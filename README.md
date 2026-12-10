@@ -621,6 +621,14 @@ turn session saving off. These files are outside the application's secret redact
 saw before it was redacted for the model can stay there. Headless launches (`-p`) are run with
 `--no-session-persistence`, and Copilot CLI uses a directory of the application (`COPILOT_HOME`).
 
+Copilot CLI writes its session log into that directory while it runs, and the log keeps a tool's output as the tool
+returned it, before the application's hook replaced a secret with a marker (seen with Copilot CLI 1.0.124). The
+directory belongs to the launch: it is in the application's runtime directory (`$XDG_RUNTIME_DIR/partnerit/launches/`),
+readable only by you, and it is removed when the launch ends. When the application itself ended without removing it
+(a crash), the next start removes it. Copilot is started with `--sync-session=off`, so the session history is not
+copied to your GitHub account either. Copilot's own export commands (`/share`) write wherever you tell them to, outside
+the redaction. The application neither reads nor stores a CLI's event stream (`--output-format json`).
+
 ## Building and testing
 
 Required tools: Rust (cargo), Node.js with npm, Docker or Podman (test targets and the server database). Building the

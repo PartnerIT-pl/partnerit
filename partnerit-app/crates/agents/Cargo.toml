@@ -17,6 +17,8 @@ partnerit-identity = { path = "../identity" }
 partnerit-mcp = { path = "../mcp" }
 # The conventions for issues are included in the instructions from one source.
 partnerit-beads = { path = "../beads" }
+# Whether the process that left a launch directory still runs (remove_stale_launch_dirs).
+libc = "=0.2.191"
 
 [dev-dependencies]
 tempfile = "3"

@@ -217,6 +217,8 @@ fn copilot_launch_directory() {
         "--deny-tool=shell(playwright:*)",
         "--deny-tool=shell(geckodriver:*)",
         "--disable-mcp-server=computer-use",
+        // job-5d5.1: the session history (tool results as the tools returned them) is not synced to the account.
+        "--sync-session=off",
     ] {
         assert!(a.contains(&f.to_string()), "{f}");
     }
@@ -327,6 +329,7 @@ fn missing_copilot_config_is_a_warning_and_env_of_enclosing_sessions_is_removed(
     assert_eq!(l.warnings().len(), 1);
     assert!(!l.dir().join("copilot-home/config.json").exists());
     assert!(!l.args().contains(&"--allow-tool=shell".into()));
+    assert!(l.args().contains(&"--sync-session=off".into()), "interactive launches too");
     // Whatever CLAUDE_CODE_* variables this test process has are removed from the launch.
     for (k, _) in std::env::vars() {
         if k.starts_with("CLAUDE_CODE_") && k != "CLAUDE_CODE_OAUTH_TOKEN" {
@@ -364,4 +367,37 @@ fn claude_turns_off_the_plugins_the_project_enables() {
     let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
     let l = prepare(&LaunchRequest { workdir: work, ..req }, &secrets).unwrap();
     assert_eq!(l.warnings().len(), 1, "{:?}", l.warnings());
+}
+
+/// job-5d5.1: a launch directory left by an application process that no longer runs (it holds Copilot CLI's session
+/// state, tool results before the hook replaced a secret) is removed; one of a running process is kept, and so is
+/// anything that is not a launch directory.
+#[test]
+fn stale_launch_directories_of_ended_processes_are_removed() {
+    let fx = Fx::new();
+    let req = fx.request(CliKind::Copilot, Mode::Interactive, "conv-fake-copilot-stale");
+    let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
+    let live = prepare(&req, &secrets).unwrap();
+    let parent = req.runtime_dir.clone();
+    // A process id that ended: a child that was started and awaited.
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let dead = child.id();
+    child.wait().unwrap();
+    let stale = parent.join(format!("launch-conv-fak-{dead}-0000abcd"));
+    std::fs::create_dir_all(stale.join("copilot-home/session-state/fake-session")).unwrap();
+    std::fs::write(stale.join("copilot-home/session-state/fake-session/events.jsonl"), "{\"fake\":true}\n").unwrap();
+    let other = parent.join("not-a-launch");
+    std::fs::create_dir_all(&other).unwrap();
+    let target = fx.base.path().join("elsewhere");
+    std::fs::create_dir_all(&target).unwrap();
+    let link = parent.join(format!("launch-conv-lnk-{dead}-0000abce"));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let removed = partnerit_agents::remove_stale_launch_dirs(&parent);
+    assert_eq!(removed, vec![stale.clone()]);
+    assert!(!stale.exists());
+    assert!(live.dir().exists(), "the launch of this (running) process is kept");
+    assert!(other.exists() && target.exists() && std::fs::symlink_metadata(&link).is_ok());
+    // A parent that does not exist is nothing to do.
+    assert!(partnerit_agents::remove_stale_launch_dirs(&fx.base.path().join("missing")).is_empty());
 }

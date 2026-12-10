@@ -689,6 +689,11 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
                 format!("@{}", dir.join("mcp.json").to_string_lossy()),
                 "--disable-builtin-mcps".into(),
                 "--no-auto-update".into(),
+                // Copilot keeps the session's event log, tool results included, in `$COPILOT_HOME/session-state/`, and
+                // when the account allows it syncs that history to the user's GitHub account (`copilot help
+                // sessions`, 1.0.124). The launch's COPILOT_HOME is removed with the launch directory, so the synced
+                // copy would be the only one left, outside the application. Turned off for this run (job-5d5.1).
+                "--sync-session=off".into(),
                 format!("--allow-tool={MCP_SERVER_NAME}"),
             ]);
             if print.is_some() {
@@ -724,6 +729,47 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
     a.extend(req.extra_args.iter().cloned());
     launch.args = a;
     Ok(launch)
+}
+
+/// Removes the launch directories under `parent` that an application process which no longer runs left behind (it
+/// ended without dropping its [`PreparedLaunch`]: a crash, a kill). Such a directory holds the launch credentials and,
+/// for Copilot CLI, the CLI's own session state, whose event log keeps tool results as the tool returned them, before
+/// the post-tool hook replaced a secret (job-5d5.1). Directories of a running process are kept, whichever process it
+/// is (another instance of the application shares the runtime directory). Returns the directories removed.
+pub fn remove_stale_launch_dirs(parent: &Path) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    let Ok(entries) = std::fs::read_dir(parent) else { return removed };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(pid) = name.to_str().and_then(launch_dir_pid) else { continue };
+        let path = e.path();
+        // Only real directories: a symbolic link with a launch name is not followed.
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) || process_alive(pid) {
+            continue;
+        }
+        if std::fs::remove_dir_all(&path).is_ok() {
+            removed.push(path);
+        }
+    }
+    removed
+}
+
+/// The application's process id in a launch directory name (`launch-<conversation>-<pid>-<suffix>`, see
+/// [`new_launch_dir`]). Read from the right: the conversation part may itself contain `-`.
+fn launch_dir_pid(name: &str) -> Option<u32> {
+    let mut parts = name.strip_prefix("launch-")?.rsplitn(3, '-');
+    let (suffix, pid, conversation) = (parts.next()?, parts.next()?, parts.next()?);
+    if conversation.is_empty() || suffix.len() != 8 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    pid.parse().ok().filter(|p| *p > 0)
+}
+
+/// Whether a process with this id exists (signal 0: EPERM means it exists under another user).
+fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    // SAFETY: kill with signal 0 sends nothing; it only checks the process.
+    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
 }
 
 #[cfg(test)]
@@ -780,6 +826,16 @@ mod tests {
         }
         for n in ["tmux_web_open", "tmux_web_snapshot", "tmux_web_click", "tmux_web_type", "tmux_web_ask_user", "tmux_web_close"] {
             assert!(named.iter().any(|x| x == n), "{n}");
+        }
+    }
+
+    #[test]
+    fn launch_dir_names_give_the_process_id() {
+        assert_eq!(launch_dir_pid("launch-abcdef12-4242-0badc0de"), Some(4242));
+        // A conversation prefix with dashes (`conv-e2e-…`).
+        assert_eq!(launch_dir_pid("launch-conv-e2e-77-00000001"), Some(77));
+        for name in ["launch-abc-4242", "launch--4242-0badc0de", "launch-abc-42x-0badc0de", "launch-abc-0-0badc0de", "launch-abc-42-0badc0dz", "other-abc-42-0badc0de", "launch-abc-42-0badc0de1"] {
+            assert_eq!(launch_dir_pid(name), None, "{name}");
         }
     }
 

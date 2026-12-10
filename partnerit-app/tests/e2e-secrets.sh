@@ -26,7 +26,8 @@
 #
 # Outputs stay in partnerit-app/tmp/e2e-secrets/<case>/ (git-ignored) and are reused by default. PARTNERIT_E2E_FRESH=1
 # runs every case again; PARTNERIT_E2E_FRESH="driver" only that one. PARTNERIT_E2E_CLIS="claude" limits the CLIs (empty: the free
-# case only). PARTNERIT_E2E_ONLY=big runs only the <cli>-big case (no container, no free case). The script deletes nothing: a fresh run moves the old outputs aside. Runs go through
+# case only). PARTNERIT_E2E_ONLY=big runs only the <cli>-big case (no container, no free case); PARTNERIT_E2E_ONLY=secrets
+# runs the free case and the <cli>-secrets cases, not <cli>-big. The script deletes nothing: a fresh run moves the old outputs aside. Runs go through
 # scripts/run-limited.sh (memory cap).
 # A saved case is reused only when the binaries it runs and the case text (this script, its assert file) are unchanged
 # (stamp.txt in the case directory, tests/e2e_cache.sh); otherwise the script says why and runs it again (paid).
@@ -175,9 +176,14 @@ Then quote exactly what steps 2 and 4 returned."
     check "copilot: the local fake token is not in the transcript (view replaced through modifiedResult)" py transcript-no-local "$st"
   fi
   check "$cli: no terminal, process or askpass launch is left; the private core was stopped" py ssh-clean "$st"
+  # job-5d5.1: the CLI's own state of the launch (Copilot CLI's session-state, with the tool results before the hook
+  # replaced them) goes with the launch directory, and no file of the case keeps a fake secret (the CLI's stream too).
+  check "$cli: the launch directory, with the CLI's own state, was removed" py launch-dir-removed "$st"
+  check "$cli: no fake secret in any file the case wrote" py no-secret "$st"
   check "$cli: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 done
 fi
+[ "${PARTNERIT_E2E_ONLY:-}" = secrets ] && CLIS=""   # the <cli>-big cases are skipped
 
 # ---- paid case per CLI: outputs too large to check (job-5d5.8 item 1; one run each)
 for cli in $CLIS; do

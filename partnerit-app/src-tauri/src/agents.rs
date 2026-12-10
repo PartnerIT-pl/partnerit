@@ -338,6 +338,11 @@ impl Agents {
             tasks: Mutex::new(Vec::new()),
             ended: Mutex::new(Vec::new()),
         });
+        // Launch directories an earlier run of the application left when it ended without removing them (a crash, a
+        // kill): they hold launch credentials and Copilot CLI's session state with unredacted tool results (job-5d5.1).
+        for d in partnerit_agents::remove_stale_launch_dirs(&agents.launches_dir()) {
+            eprintln!("[partnerit] removed the launch directory {} left by an application process that ended", d.display());
+        }
         // The host's events of a launch change what the page shows.
         let weak = Arc::downgrade(&agents);
         let mut rx = agents.host.subscribe();

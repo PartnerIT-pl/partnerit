@@ -224,6 +224,12 @@ def check(name, st, args):
         return (ssh.get("terminals_left") == 0 and ssh.get("processes_left") == 0 and ssh.get("core_stopped") is True
                 and ssh.get("askpass_launches_left") == 0)
     # ---- paid cases
+    if name == "launch-dir-removed":
+        # The launch directory holds the CLI's own state (Copilot CLI's session-state keeps tool results as the tool
+        # returned them, job-5d5.1); it must be gone when the launch ended.
+        d = s.get("launch_dir")
+        say(f"launch directory removed: {s.get('launch_dir_removed')}")
+        return s.get("launch_dir_removed") is True and bool(d) and not Path(d).exists()
     if name == "exit-code":
         say(f"exit code {s.get('exit_code')}")
         return s.get("exit_code") == int(args[0])
