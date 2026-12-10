@@ -74,6 +74,9 @@ pub struct SessionCtx {
     actor: Mutex<Option<ConversationId>>,
     /// The application's own probes (identity after login, `su` checks): recorded as internal.
     internal: AtomicBool,
+    /// Set while the application sends a read-only command on its own ([`crate::SshManager::run_labelled`]): the send
+    /// is recorded like any other, but not counted in `sends` (job-hge).
+    uncounted: AtomicBool,
     user_id: Option<String>,
     /// A one-shot permit for exactly one text of one send kind, left by the manager after the approval gate redeemed
     /// the user's approval for it; the guard consumes it ([`crate::guard::SshGuard`]).
@@ -128,6 +131,7 @@ impl SessionCtx {
             name: Mutex::new(name.to_string()),
             actor: Mutex::new(None),
             internal: AtomicBool::new(false),
+            uncounted: AtomicBool::new(false),
             user_id,
             permit: Mutex::new(None),
             sends: AtomicU64::new(0),
@@ -247,6 +251,11 @@ impl SessionCtx {
         self.internal.store(on, Ordering::SeqCst);
     }
 
+    /// While on, sends are not counted (see the field `uncounted`).
+    pub(crate) fn set_uncounted(&self, on: bool) {
+        self.uncounted.store(on, Ordering::SeqCst);
+    }
+
     /// Counts one non-internal send (see the field).
     pub(crate) fn note_send(&self) {
         self.sends.fetch_add(1, Ordering::SeqCst);
@@ -322,7 +331,9 @@ impl Observer for AuditObserver {
         match ev {
             SessionEvent::Sent { kind, text } => {
                 if !internal {
-                    self.ctx.note_send();
+                    if !self.ctx.uncounted.load(Ordering::SeqCst) {
+                        self.ctx.note_send();
+                    }
                     self.ctx.note_last(crate::guard::kind_name(*kind), text);
                 }
                 // Free text: the writer redacts it. The guard has already refused text with a secret rule.

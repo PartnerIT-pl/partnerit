@@ -356,3 +356,45 @@ async fn a_changed_session_ends_the_approval() {
     partnerit_audit::verify(&fx.audit_path).unwrap();
     fx.finish().await;
 }
+
+/// job-hge: a read-only command the application sends on its own (`run_labelled`, as the knowledge base's collection
+/// does) between a hold and its redemption must not end the approval; an ordinary agent `run` still does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_application_read_between_hold_and_redeem_keeps_the_approval() {
+    let Some(sshd) = Sshd::start("an_application_read_keeps_the_approval") else { return };
+    let script = Script::new();
+    let Some(fx) = Fx::new("an_application_read_keeps_the_approval", script.clone(), |_| {}).await else { return };
+    let m = fx.mgr().clone();
+    let (svc, panel) = Approvals::new(fx.audit.clone(), Config::new(Arc::new(partnerit_mcp::PassThroughRedactor), Some("partnerit-test-user".into())));
+    m.set_approvals(svc.clone());
+    let c1 = conv(52);
+    sshd.exec(&format!(
+        "mkdir -p /tmp/partnerit-gate/A/build/sub && for i in $(seq 1 {FILES}); do echo x > /tmp/partnerit-gate/A/build/sub/f$i; done; chown -R tester:tester /tmp/partnerit-gate"
+    ));
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let v = m.connect(&c1, Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap(), None, false, None).await.unwrap();
+    let name = v["session"].as_str().unwrap().to_string();
+    let rel = "rm -rf build";
+    let hold = || async {
+        m.run(&c1, None, "cd /tmp/partnerit-gate/A", None, None).await.unwrap();
+        id_of(&err_of(m.run(&c1, None, rel, None, None).await, "held_for_approval"))
+    };
+
+    // An application read in between: the approval still redeems.
+    let id = hold().await;
+    let o = m.run_labelled(&c1, &name, "echo collected", Duration::from_secs(15), "kb_collect", "test.read").await.unwrap();
+    assert_eq!(o.exit_code, 0);
+    panel.decide(&id, PanelDecision::Approve).unwrap();
+    assert_eq!(m.run(&c1, None, rel, None, Some(id.as_str())).await.unwrap()["exit_code"], 0);
+    assert!(!exists(&sshd, "/tmp/partnerit-gate/A/build"));
+
+    // An ordinary agent send in between still withdraws it.
+    sshd.exec("mkdir -p /tmp/partnerit-gate/A/build/sub && echo x > /tmp/partnerit-gate/A/build/sub/f1; chown -R tester:tester /tmp/partnerit-gate");
+    let id = hold().await;
+    m.run(&c1, None, "echo unrelated", None, None).await.unwrap();
+    panel.decide(&id, PanelDecision::Approve).unwrap();
+    err_of(m.run(&c1, None, rel, None, Some(id.as_str())).await, "session_changed");
+    assert!(exists(&sshd, "/tmp/partnerit-gate/A/build/sub/f1"));
+    fx.finish().await;
+}

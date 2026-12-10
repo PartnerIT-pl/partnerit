@@ -1470,7 +1470,15 @@ impl SshManager {
             let _t = self.lease(&s, who, timeout)?;
             self.ensure_ready(&s).await?;
             s.ctx.set_label(Some((command.to_string(), crate::audit::CommandLabel { tool: tool.to_string(), label: label.to_string() })));
+            // Job-hge: the caller is the application's own collector, not the agent: its commands are fixed, read-only
+            // and pass the guard as harmless, so they cannot change what a held command would act on. They are
+            // recorded as ordinary sends but not counted, or a collection would withdraw an approval held before it
+            // (`session_changed`). What the agent sends, the user's pause and `su` still move the counter; a changed
+            // working directory is still caught by the re-read in the gate. The lease is held, so no agent send
+            // overlaps this one.
+            s.ctx.set_uncounted(true);
             let r = s.term.run(command, RunOptions { timeout: Some(timeout), force: false }).await;
+            s.ctx.set_uncounted(false);
             s.ctx.set_label(None);
             match r {
                 Ok(o) => {
