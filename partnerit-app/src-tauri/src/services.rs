@@ -133,6 +133,9 @@ pub struct Running {
     sync_watcher: tauri::async_runtime::JoinHandle<()>,
     /// The standalone work mode: the status of the synchronisation is `disabled`.
     standalone: bool,
+    /// The logged-in user whose `Login` record was written; the `Logout` record names the same user. `None` without
+    /// a login (the standalone mode, the development build): neither record is written then.
+    login_user: Option<String>,
 }
 
 impl Running {
@@ -187,6 +190,9 @@ pub struct Services {
     wanted: AtomicBool,
     /// The application is ending ([`Services::close_blocking`]): nothing starts the services again.
     closing: AtomicBool,
+    /// The login that is starting the services came from the browser, not from the stored files (the `Login` record
+    /// says which); read and cleared by the start.
+    interactive_login: AtomicBool,
     /// Serialises starting and stopping.
     lifecycle: tokio::sync::Mutex<()>,
     running: Mutex<Option<Arc<Running>>>,
@@ -258,6 +264,17 @@ fn end_text(reason: partnerit_auth::EndReason) -> &'static str {
     }
 }
 
+/// The code of the `logout` record for an `EndReason`.
+fn end_code(reason: partnerit_auth::EndReason) -> &'static str {
+    use partnerit_auth::EndReason as R;
+    match reason {
+        R::Logout => "user",
+        R::Revoked => "revoked",
+        R::OfflineGrace => "offline_grace",
+        R::ExpiredNoRefresh => "expired",
+    }
+}
+
 impl Services {
     /// `data_dir` is the directory of the work mode in force (`settings::data_dir_for`).
     pub fn new(app: AppHandle, gate: Arc<Gate>, data_dir: PathBuf, runtime_dir: PathBuf, standalone: bool) -> Arc<Services> {
@@ -269,6 +286,7 @@ impl Services {
             standalone,
             wanted: AtomicBool::new(false),
             closing: AtomicBool::new(false),
+            interactive_login: AtomicBool::new(false),
             lifecycle: tokio::sync::Mutex::new(()),
             running: Mutex::new(None),
             audit: Mutex::new(None),
@@ -513,6 +531,23 @@ impl Services {
         lock(&self.audit).as_ref().filter(|(_, w)| w.path() == path).map(|(_, w)| w.head().last_seq)
     }
 
+    /// The login that comes next is an interactive one (the browser), not a restored one.
+    pub fn note_interactive_login(&self) {
+        self.interactive_login.store(true, Ordering::SeqCst);
+    }
+
+    /// Writes `login` to the audit log of the device when the services of a login have started, before the
+    /// synchronisation uploads it. Both the interactive login and the start from the stored login come here; `method`
+    /// tells which. Nothing is written without a login (the standalone mode, the development build).
+    fn record_login(&self, running: &Running) {
+        let Some(user) = running.login_user.clone() else { return };
+        let method = if self.interactive_login.swap(false, Ordering::SeqCst) { "interactive" } else { "stored" };
+        let ctx = Context { user_id: Some(user), ..Context::default() };
+        if let Err(e) = running.audit.append(&ctx, Event::Login { method: Some(method.into()) }) {
+            eprintln!("[partnerit] the login record could not be written: {e}");
+        }
+    }
+
     /// The user may work: a start that follows will create the services.
     pub fn want(&self) {
         self.wanted.store(true, Ordering::SeqCst);
@@ -535,6 +570,7 @@ impl Services {
         match self.create(core).await {
             Ok(running) => {
                 *lock(&self.running) = Some(running.clone());
+                self.record_login(&running);
                 emit_prompts(&self.app, running.prompts.view());
                 emit_approvals(&self.app, &running.panel, &running.ssh);
                 crate::sessions::emit(&self.app, crate::sessions::rows_of(&running));
@@ -738,6 +774,7 @@ impl Services {
             sync,
             sync_watcher,
             standalone: self.standalone,
+            login_user: user,
         }))
     }
 
@@ -768,7 +805,10 @@ impl Services {
 
     /// Ends the services (the end of the login, the window closing). Bounded; call it from a thread that is not a
     /// runtime worker.
-    pub fn stop_blocking(&self, reason: &str) {
+    ///
+    /// `logout_reason` is the code of the `logout` record (see `partnerit_audit::Event::Logout`); it is written after
+    /// the SSH sessions ended (their closing records come first) and before the last upload.
+    pub fn stop_blocking(&self, reason: &str, logout_reason: &str) {
         self.wanted.store(false, Ordering::SeqCst);
         let stopped = tauri::async_runtime::block_on(async {
             let _turn = self.lifecycle.lock().await;
@@ -791,6 +831,12 @@ impl Services {
             }
             if let Some(o) = &r.observer {
                 o.abort();
+            }
+            if let Some(user) = &r.login_user {
+                let ctx = Context { user_id: Some(user.clone()), ..Context::default() };
+                if let Err(e) = r.audit.append(&ctx, Event::Logout { reason: Some(logout_reason.into()) }) {
+                    eprintln!("[partnerit] the logout record could not be written: {e}");
+                }
             }
             // After the SSH sessions: their closing records are in the audit log now, and the feeder takes them.
             r.sync_watcher.abort();
@@ -848,12 +894,12 @@ impl Services {
     /// the login gate refuses the start, and a new login during the stop must be able to start the services.
     pub fn close_blocking(&self, reason: &str) {
         self.closing.store(true, Ordering::SeqCst);
-        self.stop_blocking(reason);
+        self.stop_blocking(reason, "window_closed");
     }
 
     /// The hook of the login gate.
     pub fn on_end_all(&self, reason: partnerit_auth::EndReason) {
-        self.stop_blocking(end_text(reason));
+        self.stop_blocking(end_text(reason), end_code(reason));
     }
 
     /// The last password socket (self-test).

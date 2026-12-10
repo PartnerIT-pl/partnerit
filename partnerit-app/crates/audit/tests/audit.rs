@@ -451,7 +451,7 @@ fn unknown_kinds_still_verify_and_read_back() {
     let recs = RecordReader::collect_records(&path, Filter::default()).unwrap();
     assert!(matches!(&recs[2].event, Event::Unknown { kind, .. } if kind == "future_kind"));
     // and a writer can continue after it
-    drop(open(&path).unwrap().append(&Context::default(), Event::Login {}).unwrap());
+    drop(open(&path).unwrap().append(&Context::default(), Event::Login { method: None }).unwrap());
     assert_eq!(verify(&path).unwrap().count, 4);
 }
 
@@ -476,8 +476,8 @@ fn every_event_kind_round_trips() {
         Event::SessionClosed { reason: "done".into() },
         Event::AgentLaunched { cli: "claude".into(), guarded: true },
         Event::AgentStopped { cli: "claude".into(), guarded: true },
-        Event::Login {},
-        Event::Logout {},
+        Event::Login { method: None },
+        Event::Logout { reason: None },
         Event::TicketRenewalFailed { reason: "offline".into() },
         Event::SecretDetected {
             rule: "r".into(),
@@ -598,7 +598,7 @@ fn node_verifier_agrees_with_the_rust_verifier() {
     let bytes = std::fs::read(&path).unwrap();
     let torn = dir.path().join("torn.log");
     std::fs::write(&torn, &bytes[..bytes.len() - 50]).unwrap();
-    drop(open(&torn).unwrap().append(&Context::default(), Event::Logout {}).unwrap());
+    drop(open(&torn).unwrap().append(&Context::default(), Event::Logout { reason: None }).unwrap());
     let head = verify(&torn).unwrap();
     let (ok, out) = run(&torn, None);
     println!("node (recovered): {out}");

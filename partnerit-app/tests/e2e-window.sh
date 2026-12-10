@@ -243,6 +243,41 @@ PY
   else fail "ssh: the registry of hosts did not record the container's host ($PARTNERIT_SELFTEST_DIR/data/systems/systems.json)"; fi
 }
 
+# What the login case left in the audit log: one `login` (interactive) and one `logout` (the user), the user named, the
+# chain verifying. The server check is separate (below): the logout is written after the tokens are gone, so the record
+# is uploaded by the next login.
+check_login_case() {
+  local file
+  file=$(audit_file)
+  python3 - "$file" "$USER_ID" <<'PY' && pass "login: the audit log holds login (interactive) then logout (the user), both for the user, with no other field" || fail "login: the audit log holds login (interactive) then logout (the user), both for the user, with no other field"
+import json, sys
+recs = [json.loads(l) for l in open(sys.argv[1]).read().splitlines() if l.strip().startswith("{")]
+log = [r for r in recs if r["kind"] in ("login", "logout")]
+ok = [(r["kind"], r.get("data")) for r in log] == [("login", {"method": "interactive"}), ("logout", {"reason": "user"})]
+ok = ok and all(r.get("user") == sys.argv[2] for r in log)
+if not ok:
+    print("  records:", [(r["seq"], r["kind"], r.get("user"), r.get("data")) for r in log])
+sys.exit(0 if ok else 1)
+PY
+  if node "$APP/crates/audit/tests/verify_chain.mjs" "$file" | grep -q '^OK'; then pass "login: the log with the login and logout records verifies"; else fail "login: the log does not verify"; fi
+}
+
+# After the login case and the case that logs in again (seed): the server holds the first login and the first logout of
+# the device, each once, as the numbers the local log gave them.
+check_login_server() {
+  local file device seqs got
+  file=$(audit_file)
+  device=$(basename "$file" .jsonl)
+  seqs=$(python3 -c "import json,sys;r=[json.loads(l) for l in open(sys.argv[1]).read().splitlines() if l.strip().startswith('{')];print(','.join(str(next(x['seq'] for x in r if x['kind']==k)) for k in ('login','logout')))" "$file")
+  for _ in $(seq 1 20); do
+    got=$(psql_q "select count(*) || ',' || count(distinct kind) from sync_item where device_id='$device' and stream='audit' and kind in ('login','logout') and number in ($seqs)")
+    [ "$got" = "2,2" ] && break
+    sleep 0.5
+  done
+  if [ "$got" = "2,2" ]; then pass "login: the server holds the first login and the first logout record of the device (numbers $seqs), each once"
+  else fail "login: the server holds count,kinds=$got of the records numbered $seqs (expected 2,2)"; fi
+}
+
 # What the sessions case left and recorded.
 check_sessions_case() {
   local password=$1 private
@@ -648,8 +683,15 @@ fi
 
 helper ttl 300 >/dev/null || { echo "FAIL: could not set the ticket lifetime"; exit 1; }
 run_case login pl_PL.UTF-8                      # 1, 2, 6: logged-out start, real login, terminals, nine steps, logout
+if want login; then check_login_case; fi
 run_case seed en_US.UTF-8                       # leaves a stored login
+if want login; then check_login_server; fi
 run_case stored en_US.UTF-8                     # 3: start with the stored refresh token, no browser
+if want stored; then
+  if python3 -c "import json,sys;r=[json.loads(l) for l in open(sys.argv[1]).read().splitlines() if l.strip().startswith('{') and json.loads(l)['kind']=='login'];sys.exit(0 if r[-1].get('data')=={'method':'stored'} else 1)" "$(audit_file)"; then
+    pass "stored: the start from the stored login wrote a login record with the method stored"
+  else fail "stored: the last login record of the audit log is not one with the method stored"; fi
+fi
 # A second login after the logout that the incidents case ends with: the cases that follow need a stored login.
 reseed() { local saved=$ONLY; ONLY=""; run_case seed en_US.UTF-8; ONLY=$saved; }
 if want ssh || want sessions || want audit || want incidents || want sync || want agent || want kb; then

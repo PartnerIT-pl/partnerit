@@ -318,6 +318,10 @@ impl Controller {
         // Held from before the interface state changes until the hooks are done: the tick thread sends the state too,
         // and must not show the login screen (with its notice) while the sessions are still closing.
         self.ending.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if matches!(event, AuthEvent::LoggedIn { .. }) {
+            // The `login` record of the services that start next says the login was interactive.
+            self.app.state::<Arc<Services>>().note_interactive_login();
+        }
         let effects = lock(&self.inner).ui.apply(&event);
         for effect in effects {
             match effect {

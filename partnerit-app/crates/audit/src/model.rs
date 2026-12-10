@@ -188,10 +188,21 @@ pub enum Event {
         /// Whether it ran guarded.
         guarded: bool,
     },
-    /// The user logged in.
-    Login {},
-    /// The user logged out.
-    Logout {},
+    /// The user logged in (the window's services started for this login).
+    Login {
+        /// How: `interactive` (the browser login) or `stored` (the login restored from the stored files). Absent in
+        /// records of versions that did not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
+    },
+    /// The login ended.
+    Logout {
+        /// Why: `user` (logged out), `revoked` (access revoked), `offline_grace` (the server stayed unreachable too
+        /// long), `expired` (the stored login expired and could not be renewed), `window_closed` (the window closed
+        /// while logged in). Absent in records of versions that did not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// The offline ticket could not be renewed.
     TicketRenewalFailed {
         /// Reason (free text, redacted).
