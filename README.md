@@ -599,6 +599,13 @@ boundary against a hostile agent with its own shell or against the user: the age
 the terminal core has no authentication of its own. A launch without working guards is visible in the application and
 to the manager.
 
+An interactive Claude Code launch from the window keeps its session where Claude Code always does, in your own
+configuration: the transcript under `~/.claude/projects/`, a line in `~/.claude/history.jsonl` and a project entry in
+`~/.claude.json` (owner's decision, 2026-12-10: it is your own CLI and account). Interactive Claude Code has no option to
+turn session saving off. These files are outside the application's secret redaction and audit, so a secret the agent
+saw before it was redacted for the model can stay there. Headless launches (`-p`) are run with
+`--no-session-persistence`, and Copilot CLI uses a directory of the application (`COPILOT_HOME`).
+
 ## Building and testing
 
 Required tools: Rust (cargo), Node.js with npm, Docker or Podman (test targets and the server database). Building the
