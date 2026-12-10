@@ -230,7 +230,7 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
     },
     plugins: [
       admin({ adminRoles: ['admin'], defaultRole: 'operator' }),
-      twoFactor({ issuer: 'partnerit' }),
+      twoFactor({ issuer: 'PartnerIT' }),
       // Signing key: Ed25519, public keys at /api/auth/jwks; the private key is stored encrypted with AUTH_SECRET.
       jwt({ disableSettingJwtHeader: true, jwks: { keyPairConfig: { alg: 'EdDSA', crv: 'Ed25519' } }, jwt: { issuer: env.baseUrl } }),
       oauthProvider({
@@ -241,7 +241,7 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
         refreshTokenExpiresIn: REFRESH_TOKEN_SECONDS,
         refreshTokenReuseInterval: options.refreshReuseSeconds ?? DEFAULT_REFRESH_REUSE_SECONDS,
         // The ticket lifetime is `access_token_ttl` of the resource row, which a manager changes at run time.
-        resources: [{ identifier: RESOURCE_ID, name: 'partnerit API', accessTokenTtl: DEFAULT_TICKET_SECONDS }],
+        resources: [{ identifier: RESOURCE_ID, name: 'PartnerIT API', accessTokenTtl: DEFAULT_TICKET_SECONDS }],
         resourceSeedMode: 'insertOnly',
         enforcePerClientResources: false,
         // Devices are created by /device/register only; no user may create or edit OAuth clients.

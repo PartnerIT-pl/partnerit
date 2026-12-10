@@ -1,7 +1,7 @@
 {
   "app": {
-    "title": "partnerit-server",
-    "name": "partnerit",
+    "title": "Serwer PartnerIT",
+    "name": "PartnerIT",
     "server": "serwer"
   },
   "common": {

@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "partnerit"
+    "title": "PartnerIT"
   },
   "login": {
     "starting": "Uruchamianie…",
@@ -1348,9 +1348,9 @@
       "started": "Narzędzia aplikacji działają."
     },
     "reason": {
-      "audit_locked": "Dziennik audytu trzyma inne okno partnerit albo proces, który po nim został. Zamknij to okno lub zakończ proces i spróbuj ponownie.",
+      "audit_locked": "Dziennik audytu trzyma inne okno PartnerIT albo proces, który po nim został. Zamknij to okno lub zakończ proces i spróbuj ponownie.",
       "audit_unwritable": "Nie da się zapisywać dziennika audytu. Sprawdź uprawnienia do jego folderu i wolne miejsce na dysku, a potem spróbuj ponownie.",
-      "store_locked": "Rejestr systemów albo bazę wiedzy trzyma inne okno partnerit lub proces, który po nim został. Zamknij to okno lub zakończ proces i spróbuj ponownie.",
+      "store_locked": "Rejestr systemów albo bazę wiedzy trzyma inne okno PartnerIT lub proces, który po nim został. Zamknij to okno lub zakończ proces i spróbuj ponownie.",
       "other": "Wystąpił nieoczekiwany błąd. Co zawiodło, mówią szczegóły techniczne."
     },
     "short": {

@@ -1,11 +1,11 @@
 {
-  "app.title": "partnerit",
+  "app.title": "PartnerIT",
   "app.stage": "Stage 0",
   "login.required": "Login required",
   "session.held_by_other_agent": "Held by another agent",
   "session.held_by_agent": "Held by agent {name}",
   "auth.page.success.title": "Signed in",
-  "auth.page.success.body": "You can close this tab and return to partnerit.",
+  "auth.page.success.body": "You can close this tab and return to PartnerIT.",
   "auth.page.error.title": "Sign-in failed",
-  "auth.page.error.body": "Return to partnerit and try again."
+  "auth.page.error.body": "Return to PartnerIT and try again."
 }

@@ -1,11 +1,11 @@
 {
-  "app.title": "partnerit",
+  "app.title": "PartnerIT",
   "app.stage": "Etap 0",
   "login.required": "Wymagane logowanie",
   "session.held_by_other_agent": "Zajęta przez innego agenta",
   "session.held_by_agent": "Zajęta przez agenta {name}",
   "auth.page.success.title": "Zalogowano",
-  "auth.page.success.body": "Możesz zamknąć tę kartę i wrócić do partnerit.",
+  "auth.page.success.body": "Możesz zamknąć tę kartę i wrócić do PartnerIT.",
   "auth.page.error.title": "Logowanie nie powiodło się",
-  "auth.page.error.body": "Wróć do partnerit i spróbuj ponownie."
+  "auth.page.error.body": "Wróć do PartnerIT i spróbuj ponownie."
 }

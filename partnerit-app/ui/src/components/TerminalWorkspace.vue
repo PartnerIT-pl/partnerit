@@ -73,13 +73,15 @@ const endOf = (tab: AnyTab) => (started(tab) ? endedOf(tab.session.id) : undefin
 const endedTab = (tab: AnyTab) => (isDesktop(tab) ? tab.desktop.state.status === 'ended' : tab.session.state.status === 'ended')
 /** A desktop tab whose session the user controls: the agents are paused there, which the strip keeps in sight. */
 const controlled = (tab: AnyTab) => isDesktop(tab) && tab.desktop.state.status === 'running' && userHasControl(sessionOf(tab.name, tab.kind))
-/** The tab's tooltip: an agent's tab also says where the agent works now, or how it ended. */
+/** The tab's tooltip: an agent's tab also says where the agent works now, or how it ended. An inactive tab shows its
+ *  mark as an icon alone, so the tooltip also carries the mark's words: the not-guarded state on a line of its own. */
 function tip(tab: AnyTab): string {
+  const unguarded = guardOf(tab) === 'not_guarded' ? `\n${t('agent.guard.notGuarded')}` : ''
   const end = endOf(tab)
-  if (end) return agentEndText(t, title(tab), end)
+  if (end) return agentEndText(t, title(tab), end) + unguarded
   if (controlled(tab)) return `${title(tab)}: ${t('rdp.view.userTitle')}`
   const a = started(tab) ? agentOf(tab.session.id) : undefined
-  return a ? t('agent.tabTip', { cli: title(tab), directory: a.current_directory }) : title(tab)
+  return (a ? t('agent.tabTip', { cli: title(tab), directory: a.current_directory }) : title(tab)) + unguarded
 }
 const tabOf = (el: HTMLElement) => stripTabs().find((x) => String(x.key) === el.dataset.key)
 

@@ -656,6 +656,9 @@ async function keyChecks(mode, extra) {
     await open(`tab=1&tabs=mixed${extra}`)
     const clear = `(() => { const s = document.querySelector('.tabstrip'), t = s.querySelector('[data-selected=true]'), a = s.getBoundingClientRect(), b = t.getBoundingClientRect(), f = (parseFloat(getComputedStyle(s).getPropertyValue('--fade')) || 0) - 1; const start = s.dataset.fadeStart === 'true' ? f : -1, end = s.dataset.fadeEnd === 'true' ? f : -1; return b.left >= a.left + start && b.right <= a.right - end ? 'ok' : [Math.round(a.left), Math.round(a.right), Math.round(b.left), Math.round(b.right), s.dataset.fadeStart, s.dataset.fadeEnd].join(' ') })()`
     ok(await evaluate(`document.querySelector('.tabstrip').dataset.fadeEnd === 'true' && document.querySelector('.tabstrip').dataset.fadeStart === 'false'`), 'the strip fades out at its end only, while the first tab is shown', await evaluate(`JSON.stringify(document.querySelector('.tabstrip').dataset)`))
+    // An inactive tab shows its mark as an icon alone: the tooltip carries the mark's words.
+    const markTip = `(() => { const m = document.querySelector('.tab:not([data-selected=true]) [data-testid^=tab-unguarded-]'); if (!m) return 'no inactive unguarded tab'; const words = m.querySelector('.tab-flag-label').textContent.trim().toLowerCase(), tip = m.closest('.tab').title; return tip.toLowerCase().includes(words) ? 'ok' : JSON.stringify([words, tip]) })()`
+    ok((await evaluate(markTip)) === 'ok', "an inactive unguarded agent's tab says it is not guarded in its tooltip", await evaluate(markTip))
     await evaluate(`document.querySelector('[role=tab][aria-selected=true]').focus()`)
     const total = await evaluate(`document.querySelectorAll('[role=tab]').length`)
     const seen = []
@@ -1083,7 +1086,8 @@ async function keyChecks(mode, extra) {
     ok(await evaluate(`(() => { const r = document.querySelector('[data-testid=session-row][data-kind=tunnel][data-name="ai-gate-01-vnc-5900"]'); return Boolean(r) && r.querySelectorAll('button').length === 0 })()`), 'a tunnel whose session is not there yet is a row of its own, without actions', 'other')
     ok(await evaluate(`[...${direct}.querySelectorAll('[data-testid=session-warning]')].map((w) => w.dataset.warning).join(',') === 'no_password,unencrypted'`), 'a direct session without a password carries both warnings, the stronger first', await evaluate(`[...${direct}.querySelectorAll('[data-testid=session-warning]')].map((w) => w.dataset.warning).join(',')`))
     ok(await evaluate(`!${tunnelled}.querySelector('[data-testid=session-warning]') && Boolean(${tunnelled}.querySelector('[data-testid=session-protection]'))`), 'a tunnelled session says it is protected and warns of nothing', 'other')
-    ok((await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent.trim()`)) === '6', 'the Sessions count leaves the tunnels out', await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent`))
+    // The fixtures hold two SSH, two RDP, two VNC and one web session and two tunnels: seven without the tunnels.
+    ok((await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent.trim()`)) === '7', 'the Sessions count leaves the tunnels out', await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent`))
 
     await evaluate(`${tunnelled}.querySelector('[data-testid=session-pause]').focus()`)
     await key('Enter')

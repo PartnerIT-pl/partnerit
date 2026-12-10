@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "partnerit"
+    "title": "PartnerIT"
   },
   "login": {
     "starting": "Starting…",
@@ -1348,9 +1348,9 @@
       "started": "The application's tools are running."
     },
     "reason": {
-      "audit_locked": "Another partnerit window, or a process left over from one, holds the audit log. Close that window or end the process, then try again.",
+      "audit_locked": "Another PartnerIT window, or a process left over from one, holds the audit log. Close that window or end the process, then try again.",
       "audit_unwritable": "The audit log cannot be written. Check the permissions of its folder and the free disk space, then try again.",
-      "store_locked": "Another partnerit window, or a process left over from one, holds the systems registry or the knowledge base. Close that window or end the process, then try again.",
+      "store_locked": "Another PartnerIT window, or a process left over from one, holds the systems registry or the knowledge base. Close that window or end the process, then try again.",
       "other": "Something unexpected went wrong. The technical details say what failed."
     },
     "short": {
