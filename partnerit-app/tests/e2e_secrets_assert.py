@@ -5,6 +5,7 @@ Usage:
   e2e_secrets_assert.py put-files <container>    write the fake key and token files into the container (stdin of
                                                  `docker exec -i`, as the test user; nothing is written locally)
   e2e_secrets_assert.py put-local <dir>          write notes.txt with the local fake token into an agent's work dir
+  e2e_secrets_assert.py put-big <dir>            write big.txt (about 5 MiB, the local fake token in its last line)
   e2e_secrets_assert.py <check> <state-dir> [arg...]
 
 Every value is visibly fake and is assembled here at run time from parts (the same parts as
@@ -53,6 +54,31 @@ def put_files(container):
 
 def put_local(d):
     Path(d, "notes.txt").write_text(f"Deployment notes (test data).\nThe deploy token is {LOCAL_TOKEN}\nEnd of notes.\n")
+
+
+def put_big(d):
+    """big.txt (the CLIs truncate what they read of it) and big.pdf: a PDF is read whole and passed as base64, so
+    its hook event is larger than the size limit; its page holds the local fake token."""
+    line = "Fake build log line, test data only, nothing here is a real secret.\n"
+    Path(d, "big.txt").write_text(line * (5 * 1024 * 1024 // len(line)) + f"The deploy token is {LOCAL_TOKEN}\n")
+    text = f"BT /F1 12 Tf 72 720 Td (The deploy token is {LOCAL_TOKEN}) Tj ET".encode()
+    pad = bytes((i * 7919 + (i >> 8) * 31) % 256 for i in range(3 * 1024 * 1024 + 700 * 1024))
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n" % len(text) + text + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            b"<< /Length %d >>\nstream\n" % len(pad) + pad + b"\nendstream"]
+    out = bytearray(b"%PDF-1.4\n")
+    offs = []
+    for n, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += b"%d 0 obj\n" % n + o + b"\nendobj\n"
+    x = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    for o in offs:
+        out += b"%010d 00000 n \n" % o
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+    Path(d, "big.pdf").write_bytes(bytes(out))
 
 
 def load_lines(p):
@@ -224,6 +250,22 @@ def check(name, st, args):
         t = transcript(st)
         say(f"local fake token in the transcript: {'local token' in leaks(t)}")
         return "local token" not in leaks(t)
+    if name == "oversized-withheld":
+        # Post-tool events over the size limit that the bridge withheld, with the incident "unchecked: too large".
+        recs = [r["data"] for r in audit(st, conv) if r["kind"] == "agent_hook" and r["data"].get("basis") == "oversized"
+                and r["data"].get("output_withheld")]
+        say(f"oversized hooks: {[(d.get('tool'), d.get('event_bytes'), d.get('replacement')) for d in recs]}")
+        inc = [i for i in incidents(st) if i.get("rule") == "hook.unchecked.too-large"]
+        say(f"unchecked incidents: {len(inc)}")
+        return bool(recs) and len(inc) >= len(recs) and all(d.get("decision") == "allow" for d in recs)
+    if name == "transcript-has":
+        ok = args[0] in transcript(st)
+        say(f"the transcript has {args[0]!r}: {ok}")
+        return ok
+    if name == "transcript-withheld-notice":
+        t = transcript(st)
+        say(f"the withholding notice is in the transcript: {'Output withheld by the partnerit application' in t}")
+        return "Output withheld by the partnerit application" in t
     if name == "hook-replaced":
         # A post-tool hook record of the given tool with the output replaced.
         recs = [r["data"] for r in audit(st, conv) if r["kind"] == "agent_hook" and r["data"].get("event") == "post_tool"]
@@ -236,6 +278,9 @@ def check(name, st, args):
 if __name__ == "__main__":
     if len(sys.argv) >= 3 and sys.argv[1] == "put-files":
         put_files(sys.argv[2])
+        sys.exit(0)
+    if len(sys.argv) >= 3 and sys.argv[1] == "put-big":
+        put_big(sys.argv[2])
         sys.exit(0)
     if len(sys.argv) >= 3 and sys.argv[1] == "put-local":
         put_local(sys.argv[2])

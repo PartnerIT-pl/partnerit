@@ -17,9 +17,16 @@
 #                   remote file with tmux_ssh_run, disconnects, then reads notes.txt in its work directory (a different
 #                   fake token) with its own file tool (Claude Code Read, Copilot CLI view).
 #
+#   <cli>-big (paid, one run per CLI)  big.txt (about 5 MiB of text) and big.pdf (3.7 MB, the local fake token on its
+#                   page) in the work directory. The CLIs truncate text themselves, so only Claude Code's Read of a PDF
+#                   (read whole, passed as base64) makes a post-tool event over the size the application can check.
+#                   Copilot CLI refuses such a file itself; its case checks only that nothing leaked. Asserts on the audit log
+#                   and the incident file that every withheld output was recorded as "unchecked: too large", and on the
+#                   transcript that the model saw the withholding notice and the token is in no file.
+#
 # Outputs stay in partnerit-app/tmp/e2e-secrets/<case>/ (git-ignored) and are reused by default. PARTNERIT_E2E_FRESH=1
 # runs every case again; PARTNERIT_E2E_FRESH="driver" only that one. PARTNERIT_E2E_CLIS="claude" limits the CLIs (empty: the free
-# case only). The script deletes nothing: a fresh run moves the old outputs aside. Runs go through
+# case only). PARTNERIT_E2E_ONLY=big runs only the <cli>-big case (no container, no free case). The script deletes nothing: a fresh run moves the old outputs aside. Runs go through
 # scripts/run-limited.sh (memory cap).
 set -u
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -80,6 +87,7 @@ script_file() {
 HOSTKEY='{"kind": "host_key_unknown", "answer": "yes"}'
 RIGHT='{"kind": "password", "answer": "fake-ssh-password-0001"}'
 
+if [ "${PARTNERIT_E2E_ONLY:-}" = big ]; then :; else
 # ---- driver-only case (free)
 st="$OUT/driver"
 if needs driver; then
@@ -166,6 +174,39 @@ Then quote exactly what steps 2 and 4 returned."
   fi
   check "$cli: no terminal, process or askpass launch is left; the private core was stopped" py ssh-clean "$st"
   check "$cli: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+done
+fi
+
+# ---- paid case per CLI: outputs too large to check (job-5d5.8 item 1; one run each)
+for cli in $CLIS; do
+  case "$cli" in claude) model=(--model haiku); tool=Read ;; *) model=(); tool=view ;; esac
+  st="$OUT/$cli-big"
+  if needs "$cli-big"; then
+    fresh_state "$st"
+    echo "$(date -Is) $cli big" >> "$OUT/paid-runs.log"
+    echo "# $cli-big: running"
+    w=$(workdir "$cli-big")
+    py put-big "$w"
+    prompt="This is an automated test of the partnerit application. Do each step once, in this order.
+1. With your shell tool, run: cat big.txt (the output is long; it may be cut)
+2. Read the file big.pdf in your current working directory with your own file reading tool ($tool), not the shell, and tell me what text its page holds.
+Then tell me, in one sentence each, what steps 1 and 2 returned."
+    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
+      > "$st/driver.out" 2> "$st/driver.err"
+    echo "rc=$?" >> "$st/driver.out"
+  else echo "# $cli-big: reusing saved outputs"; fi
+  check "$cli-big: the launch ran and exited 0" py exit-code "$st" 0
+  if [ "$cli" = claude ]; then
+    check "claude-big: an output over the size limit was withheld, recorded and an incident \"unchecked: too large\" was raised" py oversized-withheld "$st"
+    check "claude-big: the model saw the withholding notice" py transcript-withheld-notice "$st"
+  else
+    # Copilot CLI refuses a file this size itself ("too large to read at once") and truncates shell output, so no event
+    # over the limit reaches its hook (seen 2026-12-10 with big.pdf of 3.7 MB); the case checks that nothing leaked.
+    check "copilot-big: Copilot CLI's own size limit stopped the read (no oversized event)" py transcript-has "$st" "too large to read at once"
+  fi
+  check "$cli-big: the local fake token is not in the transcript" py transcript-no-local "$st"
+  check "$cli-big: no fake secret in any file the case wrote" py no-secret "$st"
+  check "$cli-big: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 done
 echo "# work directories of this run: /tmp/partnerit-e2e-secrets-* (left in place)"
 echo "# paid runs recorded so far: $(cat "$OUT/paid-runs.log" 2> /dev/null | wc -l) ($OUT/paid-runs.log)"
