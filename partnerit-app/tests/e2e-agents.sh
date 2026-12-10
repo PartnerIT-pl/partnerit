@@ -12,7 +12,8 @@
 #
 # Outputs stay in partnerit-app/tmp/e2e/<cli>-<case>/ (git-ignored) and are reused by default, so assertions can
 # be iterated without paying again. PARTNERIT_E2E_FRESH=1 runs every case again; PARTNERIT_E2E_FRESH="claude-main" only that one.
-# PARTNERIT_E2E_CLIS="claude" limits the CLIs. The script deletes nothing: a fresh run moves the old outputs aside. Runs go through scripts/run-limited.sh (memory cap).
+# PARTNERIT_E2E_CLIS="claude" limits the CLIs; empty runs no case, as in the other scripts, because every case here is a
+# paid CLI run. The script deletes nothing: a fresh run moves the old outputs aside. Runs go through scripts/run-limited.sh (memory cap).
 #
 # The ssh commands are `ssh -V` only: they print a version and contact no host, and the hook denies them anyway.
 set -u
@@ -20,7 +21,7 @@ APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$APP/.." && pwd)"
 LIMIT="$ROOT/scripts/run-limited.sh"
 OUT="$APP/tmp/e2e"
-CLIS="${PARTNERIT_E2E_CLIS:-claude copilot}"
+CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"  # empty: no case (every case of this script is a paid CLI run)
 FRESH="${PARTNERIT_E2E_FRESH:-}"
 mkdir -p "$OUT"
 fails=0; passes=0
@@ -121,5 +122,6 @@ for cli in $CLIS; do
 done
 echo "# work directories of this run: /tmp/partnerit-e2e-* (left in place)"
 echo "# paid runs recorded so far: $(wc -l < "$OUT/paid-runs.log" 2>/dev/null || echo 0) ($OUT/paid-runs.log)"
+[ -z "$CLIS" ] && echo "# PARTNERIT_E2E_CLIS is empty: no CLI case was run"
 echo "# $passes passed, $fails failed"
 [ "$fails" = 0 ]
