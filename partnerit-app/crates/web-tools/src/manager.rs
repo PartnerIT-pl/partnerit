@@ -1385,7 +1385,7 @@ impl WebManager {
                 exact: exact("click", &origin, Some(&el), ""),
                 display: format!("click {} on {}", describe_el(&el), origin_and_path(&s.page(&el.tab).0)),
                 picture: Some(reference.to_string()),
-                action: UnmeasuredAction::ClickElement,
+                action: UnmeasuredAction::ClickWebElement,
                 label: el.name.clone(),
                 origin: origin.clone(),
                 tab: el.tab.clone(),
@@ -1428,7 +1428,7 @@ impl WebManager {
                 exact: exact("type", &origin, Some(&el), &format!("{clear}\n{text}")),
                 display: format!("type {} into {} on {}", serde_json::to_string(text).unwrap_or_default(), describe_el(&el), origin_and_path(&s.page(&el.tab).0)),
                 picture: Some(reference.to_string()),
-                action: UnmeasuredAction::TypeIntoDesktop,
+                action: UnmeasuredAction::TypeIntoWebPage,
                 label: el.name.clone(),
                 origin: origin.clone(),
                 tab: el.tab.clone(),
@@ -1481,7 +1481,7 @@ impl WebManager {
                 exact: exact("select", &origin, Some(&el), &opt.label),
                 display: format!("choose {} in {} on {}", serde_json::to_string(&opt.label).unwrap_or_default(), describe_el(&el), origin_and_path(&s.page(&el.tab).0)),
                 picture: Some(reference.to_string()),
-                action: UnmeasuredAction::ClickElement,
+                action: UnmeasuredAction::ClickWebElement,
                 label: opt.label.clone(),
                 origin: origin.clone(),
                 tab: el.tab.clone(),
@@ -1538,7 +1538,7 @@ impl WebManager {
             let mut picture = None;
             let mut label = name_of_key.clone();
             let mut display = format!("press {key} on {page}");
-            let mut action = UnmeasuredAction::SendKeys;
+            let mut action = UnmeasuredAction::SendWebKeys;
             if block.is_none() && guard::activates(&kp) {
                 if let Some(el) = &target {
                     if let Some(b) = guard::decide_label(&el.name) {
@@ -1546,7 +1546,7 @@ impl WebManager {
                         picture = Some(el.reference.clone());
                         label = el.name.clone();
                         display = format!("press {key} on {} (acts like a click) on {page}", describe_el(el));
-                        action = UnmeasuredAction::ClickElement;
+                        action = UnmeasuredAction::ClickWebElement;
                     }
                 }
             }
@@ -1559,7 +1559,7 @@ impl WebManager {
                                 picture = Some(b.reference.clone());
                                 label = b.name.clone();
                                 display = format!("press Enter in {}: submits the form through {} on {page}", describe_el(el), describe_el(&b));
-                                action = UnmeasuredAction::ClickElement;
+                                action = UnmeasuredAction::ClickWebElement;
                             }
                         }
                     }
@@ -1629,7 +1629,7 @@ impl WebManager {
                 exact: exact("dialog", &origin, None, &format!("{}\n{}\n{answer}\n{}", d.kind, d.message, text.unwrap_or_default())),
                 display: format!("{answer} the {} dialog {} on {}", d.kind, serde_json::to_string(&d.message).unwrap_or_default(), origin_and_path(&s.page(&tab).0)),
                 picture: None,
-                action: UnmeasuredAction::ClickElement,
+                action: UnmeasuredAction::AnswerWebDialog,
                 label: d.message.clone(),
                 origin: origin.clone(),
                 tab: tab.clone(),

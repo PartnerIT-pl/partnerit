@@ -12,6 +12,7 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
         Check::Jwt => jwt_header(value),
         Check::Entropy => high_entropy(value),
         Check::ConfigPassword => !nsswitch_source(value),
+        Check::Pgpass => !hex_fingerprint_tail(value),
         Check::ConfigReference => !path_like(value) && !key.is_some_and(names_other_object),
     }
 }
@@ -65,6 +66,14 @@ fn nsswitch_source(v: &[u8]) -> bool {
         b"mdns", b"mymachines", b"extrausers", b"altfiles",
     ];
     SOURCES.iter().any(|s| v.eq_ignore_ascii_case(s))
+}
+
+/// The rest of a certificate or key fingerprint (`AB:12:CD:…`, hex pairs joined by colons) that the `.pgpass` pattern reads
+/// as `host:port:db:user:password` when the first pairs happen to fit. Four or more pairs: a real password is not that.
+fn hex_fingerprint_tail(v: &[u8]) -> bool {
+    v.len() >= 11 && v.len() % 3 == 2 && v.chunks(3).all(|c| {
+        c.len() >= 2 && c[0].is_ascii_hexdigit() && c[1].is_ascii_hexdigit() && (c.len() == 2 || c[2] == b':')
+    })
 }
 
 /// A key that names another object holding the secret (Helm `existingSecret`, `secretName`-like keys end elsewhere).

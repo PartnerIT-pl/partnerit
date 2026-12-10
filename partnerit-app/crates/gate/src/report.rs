@@ -143,6 +143,12 @@ pub enum UnmeasuredAction {
     TypeIntoDesktop,
     ClickElement,
     SendKeys,
+    /// The same three actions and a dialog answer in a web session (`partnerit-web-tools`): the origin is the section's
+    /// `server`, so the summary names a web page, not a remote desktop.
+    TypeIntoWebPage,
+    ClickWebElement,
+    SendWebKeys,
+    AnswerWebDialog,
     /// Any other forced action.
     Other,
 }
@@ -214,6 +220,10 @@ impl Outcome {
                     UnmeasuredAction::TypeIntoDesktop => "type text into the active window on the remote desktop",
                     UnmeasuredAction::ClickElement => "click an element on the remote desktop",
                     UnmeasuredAction::SendKeys => "send a key combination to the remote desktop",
+                    UnmeasuredAction::TypeIntoWebPage => "type text into an element of the web page",
+                    UnmeasuredAction::ClickWebElement => "click an element on the web page",
+                    UnmeasuredAction::SendWebKeys => "send a key combination to the web page",
+                    UnmeasuredAction::AnswerWebDialog => "answer a dialog of the web page",
                     UnmeasuredAction::Other => "run a command without a measurement rule",
                 };
                 if labels.is_empty() {

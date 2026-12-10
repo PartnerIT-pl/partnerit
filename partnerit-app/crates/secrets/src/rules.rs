@@ -49,6 +49,8 @@ pub(crate) enum Check {
     ConfigPassword,
     /// A secret or token assignment: not a file path, and not a key that names another object (`existingSecret`).
     ConfigReference,
+    /// A `.pgpass` password: not the tail of a colon-separated hex fingerprint (`AB:12:CD:…`, a public value).
+    Pgpass,
 }
 
 /// One rule: a stable identifier, the type shown in markers, a short description for the incident view.
@@ -405,7 +407,7 @@ pub(crate) static RULES: &[Rule] = &[
         // The database and user fields must contain a non-digit (or be `*`), so `/etc/shadow` lines
         // (`daemon:*:19700:0:99999:7:::`) do not look like .pgpass lines.
         pattern: r#"(?m)^[A-Za-z0-9_.*\[\]-]+:(?:[0-9]{1,5}|\*):[^:\s]*[^:\s0-9][^:\s]*:[^:\s]*[^:\s0-9][^:\s]*:([^\n]*[^\s])[ \t\r]*$"#,
-        check: Check::None,
+        check: Check::Pgpass,
         min_len: 3,
         trim_comma: false,
     },
