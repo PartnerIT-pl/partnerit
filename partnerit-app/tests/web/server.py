@@ -138,6 +138,30 @@ for (const t of ['keydown','input','click','mousedown','wheel']) {
 }
 </script>""")
 
+# Drop-downs for the trusted choice of an option (job-1zq): the page records each `input` and `change` with T for a
+# trusted event and F for one made by a script; "Region" acts like a framework that ignores events made by a script.
+SELECT = page("Select input", """
+<div class=box><label>Plan <select id="plan"><option value="none">none</option>
+<optgroup label="Small"><option value="t1">tiny</option><option value="s2" disabled>small</option></optgroup>
+<optgroup label="Large" disabled><option value="l1">large</option></optgroup>
+<optgroup label="Big"><option value="h1">huge</option><option value="h2">giant</option></optgroup></select></label></div>
+<div class=box><label>Region <select id="region"><option value="eu">Europe</option><option value="us">America</option>
+<option value="ap">Asia</option></select></label> <span id="region-state">region state=eu</span></div>
+<div class=box><label>Tags <select id="tags" multiple size="4"><option value="w">web</option><option value="d" selected>db</option>
+<option value="c" selected>cache</option><option value="q">queue</option></select></label></div>
+<div class=box><label>Locked <select id="locked" disabled><option>one</option><option>two</option></select></label></div>
+<p id="plan-log">plan events:</p><p id="plan-changes">plan changes:</p><p id="tags-log">tags events:</p>
+<script>
+const P=document.getElementById('plan'), T=document.getElementById('tags');
+for (const t of ['input','change']) {
+  P.addEventListener(t,e=>{document.getElementById('plan-log').textContent+=' '+t+'='+P.value+':'+(e.isTrusted?'T':'F')});
+  T.addEventListener(t,e=>{document.getElementById('tags-log').textContent+=' '+t+'='+[...T.selectedOptions].map(o=>o.value).join('+')+':'+(e.isTrusted?'T':'F')});
+}
+P.addEventListener('change',()=>{document.getElementById('plan-changes').textContent+=' '+P.value});
+document.getElementById('region').addEventListener('change',e=>{
+  if(!e.isTrusted)return; document.getElementById('region-state').textContent='region state='+e.target.value});
+</script>""")
+
 ANIM = page("Animation", """<p id="tick">0</p>
 <script>let n=0;setInterval(()=>{document.getElementById('tick').textContent=String(++n);document.body.style.background=n%2?'#eef':'#fee'},30)</script>""")
 
@@ -215,7 +239,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         cross = self.cross()
         routes = {"/": INDEX.replace("{CROSS}", cross), "/login": LOGIN, "/table": TABLE, "/widgets": WIDGETS.replace("{CROSS}", cross),
                   "/frames": FRAMES.replace("{CROSS}", cross), "/frame-inner": FRAME_INNER, "/long": LONG,
-                  "/admin": ADMIN, "/events": EVENTS, "/anim": ANIM, "/secret": SECRET}
+                  "/admin": ADMIN, "/events": EVENTS, "/anim": ANIM, "/secret": SECRET, "/select": SELECT}
         if u.path in routes:
             return self.send(routes[u.path])
         if u.path == "/download":

@@ -576,6 +576,7 @@ impl WebManager {
                 f
             }
             WebError::NoDialog => Fail::new(code::USAGE, "no_dialog", "No dialog of the page is open."),
+            WebError::NotSelected(_) => Fail::new(code::BUSY, e.code(), format!("{e}. The key press reached the page, but the page does not show this option. Take a snapshot to see its state.")),
             WebError::NoHistory => Fail::new(code::USAGE, "no_history", "There is no earlier page in this tab."),
             WebError::WrongElement(_) | WebError::NoSuchOption(_) | WebError::InvalidUrl(_) | WebError::NoSuchTab(_) => Fail::new(code::USAGE, e.code(), format!("{e}. Nothing was done.")),
             WebError::RefusedField(k) => Fail::new(code::BLOCKED, "refused_field", format!("Not typed: a {} field is entered only by the user.", k.as_str())),
@@ -1467,14 +1468,14 @@ impl WebManager {
             let el = self.element(&s, who, reference).await?;
             let info = s.web.select_options(reference).await.map_err(|e| self.fail(&s, e))?;
             let chosen = match &choice {
-                OptionChoice::Index(i) => info.options.get(*i),
-                OptionChoice::Value(v) => info.options.iter().find(|o| &o.value == v),
-                OptionChoice::Label(l) => info.options.iter().find(|o| &o.label == l).or_else(|| {
+                OptionChoice::Index(i) => info.options.get(*i).map(|o| (*i, o)),
+                OptionChoice::Value(v) => info.options.iter().enumerate().find(|(_, o)| &o.value == v),
+                OptionChoice::Label(l) => info.options.iter().enumerate().find(|(_, o)| &o.label == l).or_else(|| {
                     let w = l.trim().to_lowercase();
-                    info.options.iter().find(|o| o.label.trim().to_lowercase() == w)
+                    info.options.iter().enumerate().find(|(_, o)| o.label.trim().to_lowercase() == w)
                 }),
             };
-            let Some(opt) = chosen.cloned() else {
+            let Some((index, opt)) = chosen.map(|(i, o)| (i, o.clone())) else {
                 let labels: Vec<&str> = info.options.iter().map(|o| o.label.as_str()).collect();
                 return Err(Fail::new(code::USAGE, "no_such_option", format!("No such option. The options are: {}", serde_json::to_string(&labels).unwrap_or_default())).with("session", json!(s.name())));
             };
@@ -1496,7 +1497,9 @@ impl WebManager {
             let _g = self.action(&s).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
-            let out = s.web.select_option(reference, &OptionChoice::Value(opt.value.clone())).await.map_err(|e| self.fail(&s, e))?;
+            // By the index of the option the gate showed: two options may share a value (the library chooses by
+            // value the first of them).
+            let out = s.web.select_option(reference, &OptionChoice::Index(index)).await.map_err(|e| self.fail(&s, e))?;
             record(&self.audit, &s.ctx, "web_select", json!({"origin": origin, "role": el.role, "name": el.name, "option": opt.label}));
             let mut v = json!({"selected": opt.label, "in": element_json(&el)});
             self.after(&s, &mut v, out.dialog, approval, &t.notes).await;

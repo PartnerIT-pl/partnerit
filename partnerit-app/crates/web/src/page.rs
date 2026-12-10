@@ -442,7 +442,21 @@ impl WebSession {
         Ok(ElementInfo { edited_by_user: true, ..element })
     }
 
-    /// Chooses an option of a `<select>` (the page gets `input` and `change`).
+    /// Chooses an option of a `<select>` the way a user's keyboard does: the page gets one trusted `input` and one
+    /// trusted `change` with the chosen value (none when the option is already the selection, as for a user who picks
+    /// it again). The selection is read back afterwards: [`WebError::NotSelected`] when the page does not show the
+    /// option. A disabled option or a disabled `<select>` is [`WebError::WrongElement`]; options inside `<optgroup>`
+    /// are counted like the others (`HTMLSelectElement.options` order).
+    ///
+    /// How: the element gets the focus (`DOM.focus`), the selection is put on the option just before the wanted one by
+    /// script (which fires no event), and one trusted key press moves onto the wanted option: `ArrowDown` (the next
+    /// enabled option after that one is the wanted one, as it is enabled), or `Home` for the first option. On a
+    /// focused closed drop-down Chromium on Linux and Windows changes the selection on these keys without opening its
+    /// list and fires `input` and `change` at once. Deliberately not `Home` then `ArrowDown` n times, which the first
+    /// design considered: every key press fires a `change`, and a page that acts on `change` (a form submitted on
+    /// change, a framework loading data for each value) would see every option in between. A `<select multiple>` list
+    /// box takes the same keys: a plain arrow key selects only the option it moves to, so the choice becomes the only
+    /// selected option there too (as with the script this replaced; adding to a selection is not offered).
     pub async fn select_option(&self, reference: &str, choice: &OptionChoice) -> Result<ActionOutcome> {
         let rt = self.resolve(reference)?;
         self.refuse_if_dialog(&rt.tab)?;
@@ -452,12 +466,51 @@ impl WebSession {
             OptionChoice::Value(v) => ("value", json!(v)),
             OptionChoice::Label(l) => ("label", json!(l)),
         };
-        let r = self.call_on(reference, &rt, dom::SELECT_CHOOSE_JS, vec![json!(kind), wanted.clone()]).await?;
-        match r.as_i64() {
-            Some(-2) => Err(WebError::WrongElement(format!("a {} is not a select", element.tag))),
-            Some(i) if i < 0 => Err(WebError::NoSuchOption(wanted.as_str().map(str::to_owned).unwrap_or_else(|| wanted.to_string()))),
-            _ => Ok(ActionOutcome { element: Some(element), dialog: self.dialog(&rt.tab) }),
+        let found = self.call_on(reference, &rt, dom::SELECT_FIND_JS, vec![json!(kind), wanted.clone()]).await?;
+        match found["error"].as_str() {
+            Some("not_select") => return Err(WebError::WrongElement(format!("a {} is not a select", element.tag))),
+            Some("no_option") => return Err(WebError::NoSuchOption(wanted.as_str().map(str::to_owned).unwrap_or_else(|| wanted.to_string()))),
+            Some("disabled_select") => return Err(WebError::WrongElement("the select is disabled".into())),
+            Some("disabled_option") => return Err(WebError::WrongElement(format!("the option {:?} is disabled", found["label"].as_str().unwrap_or_default()))),
+            Some(other) => return Err(WebError::Protocol("select".into(), other.to_owned())),
+            None => {}
         }
+        let index = found["index"].as_i64().ok_or_else(|| WebError::Protocol("select".into(), "no option index".into()))?;
+        if found["open"].as_bool() == Some(true) {
+            // The browser's own list is open (a click on the drop-down opened it; the window draws its own list from
+            // `focused_select` because this one is not in the screencast). While it is open the keys go to it and
+            // `ArrowDown` only moves its highlight. `Escape` closes it without a change; the page does not get this
+            // key (Chromium hands key events to an open popup, not to the page).
+            for k in key_events(&KeyPress { key: "Escape".into(), modifiers: 0 }) {
+                self.call_or_dialog(&rt.tab, "Input.dispatchKeyEvent", k, &rt.session, INPUT_TIMEOUT).await?;
+            }
+        }
+        if found["already"].as_bool() == Some(true) {
+            return Ok(ActionOutcome { element: Some(element), dialog: self.dialog(&rt.tab) });
+        }
+        self.node_call(reference, &rt, "DOM.focus", json!({"backendNodeId": rt.backend})).await?;
+        let key = KeyPress { key: if index == 0 { "Home" } else { "ArrowDown" }.into(), modifiers: 0 };
+        if index > 0 {
+            self.call_on(reference, &rt, dom::SELECT_PRESET_JS, vec![json!(index - 1)]).await?;
+        }
+        let [down, up] = key_events(&key);
+        let (_, dialog) = self.call_or_dialog(&rt.tab, "Input.dispatchKeyEvent", down, &rt.session, INPUT_TIMEOUT).await?;
+        if dialog.is_some() {
+            // A handler of the page opened a dialog: the page is blocked until it is answered, so the selection cannot
+            // be read back now. The release still has to reach the page once the dialog is answered.
+            self.inner.conn.post("Input.dispatchKeyEvent", up, Some(&rt.session));
+            return Ok(ActionOutcome { element: Some(element), dialog });
+        }
+        let (_, dialog) = self.call_or_dialog(&rt.tab, "Input.dispatchKeyEvent", up, &rt.session, INPUT_TIMEOUT).await?;
+        if dialog.is_some() {
+            return Ok(ActionOutcome { element: Some(element), dialog });
+        }
+        let check = self.call_on(reference, &rt, dom::SELECT_CHECK_JS, vec![json!(index)]).await?;
+        if check["ok"].as_bool() != Some(true) {
+            let label = found["label"].as_str().unwrap_or_default();
+            return Err(WebError::NotSelected(format!("{label:?} was chosen, the select shows {}", check["selected"])));
+        }
+        Ok(ActionOutcome { element: Some(element), dialog: self.dialog(&rt.tab) })
     }
 
     /// A `<select>`'s options, for the window to draw its own list.

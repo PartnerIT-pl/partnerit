@@ -110,19 +110,34 @@ pub fn hash_function() -> String {
     )
 }
 
-/// Run on a `<select>`: its options.
+/// Run on a `<select>`: its options (an option is disabled also through a disabled `<optgroup>`).
 pub const SELECT_OPTIONS_JS: &str = "function(){const el=this;if(el.tagName!=='SELECT')return null;\
-    return {multiple:el.multiple,options:[...el.options].map(o=>({label:o.label,value:o.value,selected:o.selected,disabled:o.disabled}))}}";
+    return {multiple:el.multiple,options:[...el.options].map(o=>({label:o.label,value:o.value,selected:o.selected,disabled:o.matches(':disabled')}))}}";
 
-/// Run on a `<select>` with (kind, wanted): chooses the option by `index`, `value` or `label` (exact, then trimmed and
-/// case-insensitive), fires `input` and `change`; returns the index, -1 when there is no such option, -2 when the
-/// element is not a select.
-pub const SELECT_CHOOSE_JS: &str = "function(kind,wanted){const el=this;if(el.tagName!=='SELECT')return -2;const o=[...el.options];let i=-1;\
+/// Run on a `<select>` with (kind, wanted): finds the option by `index`, `value` or `label` (exact, then trimmed and
+/// case-insensitive) without changing anything. Returns `{error:'not_select'}`, `{error:'no_option'}`,
+/// `{error:'disabled_select'}`, `{error:'disabled_option',label}`, or `{index,label,multiple,already,open}` where
+/// `already` says the option is the whole selection now and `open` that the browser's own list of the drop-down is
+/// open (the `:open` pseudo-class; a browser without it answers false). An option is disabled also through a disabled `<optgroup>`
+/// (`:disabled` covers both; the `disabled` property does not).
+pub const SELECT_FIND_JS: &str = "function(kind,wanted){const el=this;if(el.tagName!=='SELECT')return {error:'not_select'};const o=[...el.options];let i=-1;\
     if(kind==='index'){i=(wanted>=0&&wanted<o.length)?wanted:-1}\
     else if(kind==='value'){i=o.findIndex(x=>x.value===wanted)}\
     else{i=o.findIndex(x=>x.label===wanted);if(i<0){const w=String(wanted).trim().toLowerCase();i=o.findIndex(x=>x.label.trim().toLowerCase()===w)}}\
-    if(i<0||o[i].disabled)return -1;el.selectedIndex=i;\
-    el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return i}";
+    if(i<0)return {error:'no_option'};if(el.matches(':disabled'))return {error:'disabled_select'};\
+    if(o[i].matches(':disabled'))return {error:'disabled_option',label:o[i].label};\
+    const already=el.multiple?(o[i].selected&&el.selectedOptions.length===1):el.selectedIndex===i;\
+    let open=false;try{open=el.matches(':open')}catch(x){}\
+    return {index:i,label:o[i].label,multiple:el.multiple,already,open}}";
+
+/// Run on a `<select>` with an index: makes that option the selection by script, which fires no event. Used only to
+/// put the selection next to the wanted option before the one trusted key press that moves onto it (see
+/// `WebSession::select_option`).
+pub const SELECT_PRESET_JS: &str = "function(i){this.selectedIndex=i}";
+
+/// Run on a `<select>` with an index: whether that option is now the whole selection, and the labels selected.
+pub const SELECT_CHECK_JS: &str = "function(i){const el=this;const s=[...el.selectedOptions].map(x=>x.label);\
+    return {ok:el.multiple?(!!el.options[i]&&el.options[i].selected&&s.length===1):el.selectedIndex===i,selected:s}}";
 
 /// Run on an editable element: selects all its content, so the next inserted text replaces it.
 pub const SELECT_ALL_JS: &str = "function(){if(typeof this.select==='function'){this.select()}else{const r=document.createRange();\

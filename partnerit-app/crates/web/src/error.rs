@@ -42,6 +42,9 @@ pub enum WebError {
     WrongElement(String),
     /// The `<select>` has no such option.
     NoSuchOption(String),
+    /// The `<select>` does not show the chosen option after the input that should have chosen it (the labels
+    /// selected now): the page changed it back, or the browser's keyboard did not reach it.
+    NotSelected(String),
     /// No question with this id is waiting for an answer (already answered, or never asked).
     NoSuchQuestion(u64),
     /// A URL the library cannot use.
@@ -89,6 +92,7 @@ impl WebError {
             WebError::NoDialog => "no_dialog",
             WebError::WrongElement(_) => "wrong_element",
             WebError::NoSuchOption(_) => "no_such_option",
+            WebError::NotSelected(_) => "not_selected",
             WebError::NoSuchQuestion(_) => "no_such_question",
             WebError::InvalidUrl(_) => "invalid_url",
             WebError::Io(_) => "io_error",
@@ -117,6 +121,7 @@ impl fmt::Display for WebError {
             WebError::NoDialog => write!(f, "no script dialog is open"),
             WebError::WrongElement(d) => write!(f, "wrong element: {d}"),
             WebError::NoSuchOption(o) => write!(f, "no option {o:?}"),
+            WebError::NotSelected(d) => write!(f, "the choice did not take effect: {d}"),
             WebError::NoSuchQuestion(id) => write!(f, "no open question {id}"),
             WebError::InvalidUrl(u) => write!(f, "invalid URL {u:?}"),
             WebError::Io(d) => write!(f, "{d}"),

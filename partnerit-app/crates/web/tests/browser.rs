@@ -856,6 +856,63 @@ async fn select_options_are_exposed_and_chosen() {
     h.finish().await;
 }
 
+/// job-1zq: the choice reaches the page as a user's keyboard input: trusted `input` and `change`, one of each a choice,
+/// no option in between, options in `<optgroup>` counted, disabled ones refused, the selection read back.
+#[tokio::test(flavor = "multi_thread")]
+async fn select_option_is_trusted_input() {
+    skip_without_browser!();
+    let h = H::new(Nav::AllowAll).await;
+    h.open("/select").await;
+    let s = h.snap().await;
+    let plan = one_ref(&s, "combobox", "Plan");
+    let info = h.ws.select_options(&plan).await.unwrap();
+    let disabled: Vec<&str> = info.options.iter().filter(|o| o.disabled).map(|o| o.label.as_str()).collect();
+    assert_eq!(disabled, vec!["small", "large"], "an option in a disabled optgroup is disabled too");
+
+    // The last option of the last group, an option of the first group, one right after a disabled group, the first.
+    h.ws.select_option(&plan, &OptionChoice::Label("giant".into())).await.unwrap();
+    h.ws.select_option(&plan, &OptionChoice::Value("t1".into())).await.unwrap();
+    h.ws.select_option(&plan, &OptionChoice::Label("huge".into())).await.unwrap();
+    h.ws.select_option(&plan, &OptionChoice::Index(0)).await.unwrap();
+    h.ws.select_option(&plan, &OptionChoice::Label("giant".into())).await.unwrap();
+    // Already the selection: nothing fires, as for a user who picks it again.
+    h.ws.select_option(&plan, &OptionChoice::Label("giant".into())).await.unwrap();
+    for refused in ["small", "large"] {
+        match h.ws.select_option(&plan, &OptionChoice::Label(refused.into())).await {
+            Err(WebError::WrongElement(d)) => assert!(d.contains("disabled"), "{d}"),
+            r => panic!("{refused}: {r:?}"),
+        }
+    }
+    let s = h.snap_until("plan changes: h2 t1 h1 none h2").await;
+    assert!(s.contains("plan changes: h2 t1 h1 none h2\""), "no option in between and no repeated change:\n{s}");
+    let events = s.lines().find(|l| l.contains("plan events:")).unwrap();
+    for part in ["input=h2:T change=h2:T input=t1:T change=t1:T input=h1:T change=h1:T input=none:T change=none:T input=h2:T change=h2:T"] {
+        assert!(events.contains(part), "{part} in {events}");
+    }
+    assert!(!events.contains(":F"), "an untrusted event: {events}");
+
+    // A page that ignores events made by a script takes the choice, also while the browser's own list is open (a
+    // click opened it, as the user's click in the window does; the keys then go to that list).
+    let region = one_ref(&s, "combobox", "Region");
+    h.ws.click(&region).await.unwrap();
+    h.ws.select_option(&region, &OptionChoice::Label("Asia".into())).await.unwrap();
+    h.snap_until("region state=ap").await;
+
+    // A list box with several options selected: the choice becomes the only selected option.
+    let tags = one_ref(&s, "listbox", "Tags");
+    h.ws.select_option(&tags, &OptionChoice::Label("queue".into())).await.unwrap();
+    let s = h.snap_until("change=q:T").await;
+    let events = s.lines().find(|l| l.contains("tags events:")).unwrap();
+    assert!(events.contains("input=q:T change=q:T") && !events.contains(":F"), "{events}");
+    let tags_now = h.ws.select_options(&tags).await.unwrap();
+    let selected: Vec<&str> = tags_now.options.iter().filter(|o| o.selected).map(|o| o.label.as_str()).collect();
+    assert_eq!(selected, vec!["queue"]);
+
+    let locked = one_ref(&s, "combobox", "Locked");
+    assert!(matches!(h.ws.select_option(&locked, &OptionChoice::Index(1)).await, Err(WebError::WrongElement(_))));
+    h.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn focused_element_and_the_default_button_of_a_form() {
     skip_without_browser!();
