@@ -430,6 +430,17 @@ checked: WebView2 (Windows), WKWebView (macOS), an older WebKitGTK, a screen rea
 
 The terminal is the content; the rest is a thin frame around it.
 
+One window per user session: a second start of the installed application shows and focuses the first window and exits
+(on Linux this uses the D-Bus session bus; without one, a second window starts, but its tools do not, because the audit
+log and the stores are locked by the first). Development builds and the self-test have their own guard, so they never
+hand over to an installed application that is open.
+
+The page runs under a Content-Security-Policy (`app.security.csp` in `partnerit-app/src-tauri/tauri.conf.json`): only
+its own scripts and styles, no remote content, no `eval`, no forms; the only network access is the application's own
+IPC. Inline `style` attributes are refused; the one inline-style exception is the `<style>` elements that the terminal
+widget (xterm.js) writes. The window's self-test fails a step in which the page violates the policy. The policy is
+embedded in the built page, so it does not apply to the development server (`tauri dev` loads the page from Vite).
+
 - **Top bar.** The tabs (a shell, an agent, a view of an SSH session, the desktop of an RDP session), the tools in two groups (New terminal and Start
   agent; then Approvals, Sessions, Audit, Incidents and Systems, each with a count when there is something to see) and the
   account menu (the account's id and roles, the keyboard shortcuts, Settings, Log out). In the standalone mode there

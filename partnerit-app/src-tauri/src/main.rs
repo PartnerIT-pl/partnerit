@@ -146,9 +146,33 @@ macro_rules! commands {
     };
 }
 
+/// The bundle identifier of `tauri.conf.json`, the base of the single-instance guard's identifier.
+const BUNDLE_IDENTIFIER: &str = "pl.partnerit.app";
+
+/// One window per user session (job-8vg.27). The audit log, the incident store, the registry, the knowledge base and the
+/// synchronisation queue each take an exclusive lock, so a second window would start without its tools and its audit,
+/// and the stored login is shared (a logout in one ends the other's next renewal). A second start therefore hands over
+/// to the first window, which is shown and focused, and exits. The plugin must come first: it decides before the rest
+/// of the set-up runs. On Linux it uses the D-Bus session bus; without one the window starts normally.
+fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder.plugin(
+        tauri_plugin_single_instance::Builder::new()
+            .dbus_id(mode::instance_id(mode::current_isolation(), BUNDLE_IDENTIFIER))
+            .callback(|app, _argv, _cwd| {
+                eprintln!("[partnerit] a second start was handed over to this window");
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            })
+            .build(),
+    )
+}
+
 fn main() {
     let gate = Gate::new(cfg!(feature = "dev-no-login"));
-    let builder = tauri::Builder::default().manage(Manager::new()).manage(gate.clone()).manage(std::sync::Arc::new(audit_view::FacetCache::default()));
+    let builder = single_instance(tauri::Builder::default()).manage(Manager::new()).manage(gate.clone()).manage(std::sync::Arc::new(audit_view::FacetCache::default()));
     // The test-only commands of the self-test; the list is kept on one line because the release check looks for the
     // cfg line just before every line that names the module.
     #[cfg(feature = "ui-selftest")]
@@ -207,4 +231,13 @@ fn main() {
             selftest::on_exit(handle);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_instance_identifier_base_is_the_bundle_identifier() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["identifier"], super::BUNDLE_IDENTIFIER);
+    }
 }

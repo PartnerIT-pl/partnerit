@@ -191,12 +191,22 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
   const report: Record<string, unknown> = { case: testCase, lang_env: langEnv, steps, features: featureReport() }
   let failed = false
 
+  // The Content-Security-Policy of the window (tauri.conf.json) is part of what the check proves: a violation seen
+  // during a step fails that step. WebKitGTK offers no other channel for them than this event.
+  const violations: string[] = []
+  document.addEventListener('securitypolicyviolation', (e) => {
+    violations.push(`${e.violatedDirective} blocked ${e.blockedURI || 'inline'}${e.sourceFile ? ` in ${e.sourceFile}:${e.lineNumber}` : ''}`)
+  })
+
   async function step(name: string, fn: () => Promise<string | void>): Promise<void> {
     if (failed) return
     progress(name)
     const t0 = performance.now()
     try {
       const detail = await fn()
+      // The event is queued as a task after the blocked action: let it arrive.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      if (violations.length) throw new Error(`the content security policy was violated: ${violations.splice(0).join('; ')}`)
       steps.push({ name, ok: true, ms: Math.round(performance.now() - t0), ...(detail ? { detail } : {}) })
     } catch (e) {
       failed = true

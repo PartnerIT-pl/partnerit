@@ -43,9 +43,27 @@ pub fn safe_user(user: &str) -> String {
     }
 }
 
+/// The identifier of the single-instance guard (the D-Bus name on Linux; the plugin appends `.SingleInstance`). The
+/// installed application has the bundle identifier of `tauri.conf.json`; development and the self-test have identifiers
+/// of their own, so a test run never hands over to the owner's open window and a development build never exits on it.
+pub fn instance_id(iso: Isolation, identifier: &str) -> String {
+    match iso {
+        Isolation::User => identifier.to_string(),
+        Isolation::Private { selftest: false } => format!("{identifier}_dev"),
+        Isolation::Private { selftest: true } => format!("{identifier}_selftest"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_instance_guard_of_a_test_run_is_not_the_installed_application() {
+        assert_eq!(instance_id(Isolation::User, "pl.partnerit.app"), "pl.partnerit.app");
+        assert_eq!(instance_id(Isolation::Private { selftest: false }, "pl.partnerit.app"), "pl.partnerit.app_dev");
+        assert_eq!(instance_id(Isolation::Private { selftest: true }, "pl.partnerit.app"), "pl.partnerit.app_selftest");
+    }
 
     #[test]
     fn only_a_release_build_without_test_features_uses_the_user_policy() {

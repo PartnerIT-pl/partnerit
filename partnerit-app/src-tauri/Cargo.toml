@@ -61,6 +61,11 @@ tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 # Validation of the server address (the same version that partnerit-auth uses).
 url = "=2.5.9"
 
+# A second start of the window focuses the first one and exits (job-8vg.27, see `single_instance` in main.rs). On Linux the
+# plugin uses the D-Bus session bus (zbus, already in the tree through the key ring) and starts normally without one.
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "=2.5.5"
+
 [dev-dependencies]
 tempfile = "=3.27.0"
 # The RDP test against the xrdp container (src/rdp.rs) needs a multi-threaded runtime and TCP.
