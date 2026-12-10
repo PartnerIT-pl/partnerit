@@ -242,6 +242,16 @@ pub enum Event {
         /// What the application did not receive, in English.
         missing: Vec<String>,
     },
+    /// Problems the preparation of an agent launch reported but that did not stop it (a project turning hooks off,
+    /// an unreadable settings file, an MCP name clash, ...), written once per launch and only when there are some.
+    /// A record of its own: [`Event::AgentLaunched`] has no field for them, and a new kind leaves the stored format of
+    /// the existing ones as it is (an older reader reads it as an unknown kind).
+    AgentLaunchWarnings {
+        /// Which CLI.
+        cli: String,
+        /// The warnings, in English (free text with file paths, redacted; never file contents).
+        warnings: Vec<String>,
+    },
     /// A connection to the application's socket was refused.
     AppConnectionRefused {
         /// Which role connected (free text, redacted).
@@ -348,6 +358,7 @@ impl Event {
                 apply("reason", reason);
             }
             Event::AgentStopReason { reason: Some(reason), .. } => apply("reason", reason),
+            Event::AgentLaunchWarnings { warnings, .. } => warnings.iter_mut().for_each(|w| apply("warning", w)),
             Event::AgentDirectoryChanged { directory, previous, .. } => {
                 apply("directory", directory);
                 apply("previous", previous);

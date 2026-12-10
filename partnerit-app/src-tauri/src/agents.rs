@@ -280,6 +280,10 @@ pub struct AgentView {
     pub ended: bool,
     /// Names of the application's tools this launch called, sorted.
     pub used: Vec<String>,
+    /// What the preparation of the launch reported but went on despite (a project turning hooks off, an unreadable
+    /// settings file, an MCP name clash, ...), in English; file paths and names, never file contents. Empty when
+    /// there was nothing to say. The same texts are in the audit record `agent_launch_warnings` and on stderr.
+    pub launch_warnings: Vec<String>,
 }
 
 /// The payload of [`AGENT_ENDED_EVENT`]: the program of an agent's tab ended by itself.
@@ -321,6 +325,8 @@ pub struct Launch {
     /// Dropping it removes the launch directory.
     prepared: Mutex<Option<PreparedLaunch>>,
     used: Mutex<BTreeSet<String>>,
+    /// The warnings of the launch's preparation, shown in [`AgentView::launch_warnings`].
+    warnings: Vec<String>,
     /// The guard state when the launch ended.
     final_guard: Mutex<Option<GuardState>>,
     ended: AtomicBool,
@@ -457,6 +463,7 @@ impl Agents {
             tools: state.mcp_initialized,
             ended,
             used: lock(&l.used).iter().cloned().collect(),
+            launch_warnings: l.warnings.clone(),
         }
     }
 
@@ -533,6 +540,7 @@ impl Agents {
             for w in prepared.warnings() {
                 eprintln!("[PartnerIT] agent launch: {w}");
             }
+            self.host.record_launch_warnings(&conversation, cli, prepared.warnings());
             let argv: Vec<String> = prepared.argv().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
             let env = agent_env(|k| std::env::var(k).ok(), prepared.env());
             let mut labels = BTreeMap::new();
@@ -579,6 +587,7 @@ impl Agents {
             current: Mutex::new(self.host.launch_directory(&conversation).unwrap_or(start_directory)),
             deadline_from: Mutex::new(if waits_for_prompt { None } else { Some(Instant::now()) }),
             launch_dir,
+            warnings: prepared.warnings().to_vec(),
             prepared: Mutex::new(Some(prepared)),
             used: Mutex::new(BTreeSet::new()),
             final_guard: Mutex::new(None),
@@ -941,8 +950,10 @@ mod tests {
             tools: true,
             ended: false,
             used: vec![],
+            launch_warnings: vec!["the project settings file /w/.claude/settings.json could not be read".into()],
         })
         .unwrap();
+        assert_eq!(v["launch_warnings"], json!(["the project settings file /w/.claude/settings.json could not be read"]));
         assert_eq!((v["directory"].as_str(), v["current_directory"].as_str()), (Some("/w"), Some("/w/other")));
         assert_eq!(v["waiting_for_prompt"], json!(false));
         let e = serde_json::to_value(AgentEnded {

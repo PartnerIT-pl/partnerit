@@ -304,6 +304,16 @@ impl Host {
         }
     }
 
+    /// Writes the warnings of a launch's preparation as one record (nothing when there are none). The window calls it
+    /// right after the launch is prepared; the texts hold file paths and names, never file contents.
+    pub fn record_launch_warnings(&self, conversation: &ConversationId, cli: CliKind, warnings: &[String]) {
+        if warnings.is_empty() {
+            return;
+        }
+        let event = Event::AgentLaunchWarnings { cli: cli.as_str().into(), warnings: warnings.to_vec() };
+        let _ = self.audit.append(&self.ctx(Some(conversation)), event);
+    }
+
     /// Waits until the launch is guarded or `timeout` passes. When it is still not guarded, writes `AgentLaunched`
     /// with `guarded: false` and a record with the reasons (once per launch).
     pub async fn wait_guarded(&self, conversation: &ConversationId, timeout: Duration) -> Option<GuardState> {

@@ -157,6 +157,11 @@ export interface AgentView {
   ended: boolean
   /** The application's tools this launch called. */
   used: string[]
+  /**
+   * What the launch's preparation reported but went on despite (a project turning hooks off, an unreadable settings
+   * file, an MCP name clash, ...): English texts with file paths, no file contents. Empty when there is nothing to say.
+   */
+  launch_warnings?: string[]
 }
 
 /**

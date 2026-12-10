@@ -738,6 +738,11 @@ fn own_kinds_are_typed_and_stored_like_unknown() {
             "agent_launch_not_guarded",
             json!({"cli": "claude", "missing": ["a", "b"]}),
         ),
+        (
+            Event::AgentLaunchWarnings { cli: "copilot".into(), warnings: vec!["a".into(), "b".into()] },
+            "agent_launch_warnings",
+            json!({"cli": "copilot", "warnings": ["a", "b"]}),
+        ),
         (Event::AppConnectionRefused { role: "mcp".into(), reason: "bad token".into() }, "app_connection_refused", json!({"role": "mcp", "reason": "bad token"})),
         (
             Event::AgentStopReason { cli: "claude".into(), ended_by: "program_ended".into(), reason: None, exit_code: Some(3), signal: None },
