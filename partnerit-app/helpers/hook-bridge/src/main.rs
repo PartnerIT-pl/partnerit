@@ -301,6 +301,51 @@ fn withhold(cli: Cli, output: &Value, text: &str) -> Value {
     }
 }
 
+/// The keys of the output of the built-in Claude Code tools whose output is a fixed structure, by tool name
+/// (job-5d5.8 item 4). Object keys of a withheld output are printed unscanned, and a key can itself be data (a map
+/// keyed by file paths, environment names or an access key id), so the structure is kept only when every key of the
+/// output is a schema field of the tool that produced it. An MCP tool has only the content-block keys; any other tool has no entry.
+fn schema_keys(tool: &str) -> Option<&'static [&'static str]> {
+    Some(match tool {
+        "Glob" => &["filenames", "durationMs", "numFiles", "truncated"],
+        "Grep" => &["mode", "filenames", "content", "numFiles", "numLines", "numMatches", "appliedLimit", "appliedOffset"],
+        "Read" => &[
+            "type", "file", "filePath", "content", "numLines", "startLine", "totalLines", "base64", "originalSize", "dimensions", "width",
+            "height", "originalWidth", "originalHeight", "displayWidth", "displayHeight",
+        ],
+        "Bash" => &[
+            "stdout", "stderr", "interrupted", "isImage", "noOutputExpected", "backgroundTaskId", "backgroundedByUser",
+            "assistantAutoBackgrounded", "returnCodeInterpretation", "persistedOutputPath", "persistedOutputSize", "rawOutputPath",
+            "dangerouslyDisableSandbox",
+        ],
+        // An MCP tool's output is a list of content blocks; a map in it (`structuredContent`) is not in the list.
+        t if t.starts_with("mcp__") => &["type", "text"],
+        _ => return None,
+    })
+}
+
+/// More keys than this in one object is a map of data, not a tool's fixed structure, whatever the keys are.
+const MAX_SCHEMA_KEYS: usize = 24;
+
+/// Whether `v` is only the tool's own structure: every object in it (a list is looked at through its first element,
+/// the only one [`replace_strings`] keeps) has few keys and each key is in `allowed`.
+fn only_schema_keys(v: &Value, allowed: &[&str]) -> bool {
+    match v {
+        Value::Object(m) => m.len() <= MAX_SCHEMA_KEYS && m.iter().all(|(k, x)| allowed.contains(&k.as_str()) && only_schema_keys(x, allowed)),
+        Value::Array(a) => a.first().is_none_or(|x| only_schema_keys(x, allowed)),
+        _ => true,
+    }
+}
+
+/// Whether the structure of a withheld output of `tool` may be printed (see [`schema_keys`]). Only Claude Code's
+/// replacement prints keys; Copilot's is a fixed pair.
+fn structure_is_schema(tool: &str, output: &Value) -> bool {
+    match output {
+        Value::Object(_) | Value::Array(_) => schema_keys(tool).is_some_and(|allowed| only_schema_keys(output, allowed)),
+        _ => true,
+    }
+}
+
 fn replace_strings(v: &Value, text: &str, keep: bool) -> Value {
     match v {
         Value::String(s) if keep => Value::String(s.clone()),
@@ -388,7 +433,10 @@ fn oversized(args: &Args, started: Instant, mut payload: Vec<u8>, kind: Kind) ->
     let text = notice(event_bytes, exact);
     let mut structure = false;
     if kind == Kind::PostTool {
-        let kept = output.map(|o| withhold(cli, o, &text)).filter(|w| json_len(w) <= MAX_REPLACEMENT);
+        let kept = output
+            .filter(|o| cli == Cli::Copilot || structure_is_schema(&tool, o))
+            .map(|o| withhold(cli, o, &text))
+            .filter(|w| json_len(w) <= MAX_REPLACEMENT);
         structure = kept.is_some();
         let out = kept.unwrap_or_else(|| best_effort(cli, &tool, &text));
         *WITHHELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(replacement(cli, out));

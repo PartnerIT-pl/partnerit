@@ -724,6 +724,73 @@ async fn a_withheld_output_is_small_whatever_its_shape() {
     assert_eq!(reach, vec![json!("unknown"), json!("unknown")]);
 }
 
+/// job-5d5.8 item 4: the structure of a withheld output is kept only when every key is a schema field of the built-in
+/// tool that produced it. A key outside the tool's list (a map keyed by data, here a fake access key id) or a tool
+/// without a list gives the best-effort form, so the key is not printed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withheld_output_keeps_its_structure_only_for_a_tools_own_keys() {
+    let app = App::start(PeerCheck::default());
+    let (_, _, ck) = app.launch("conv-fake-big-keys", CliKind::Claude);
+    let s = app.socket();
+    let updated = |out: &str| -> Value { serde_json::from_str::<Value>(out).unwrap_or(Value::Null)["hookSpecificOutput"]["updatedToolOutput"].clone() };
+    let big = "FAKE-OVERSIZED-CONTENT line\n".repeat(160_000);
+    let fake_key = format!("{}{}FAKEEXAMPLE00003", "AK", "IA");
+
+    // A key of the tool's own schema stays, with its value.
+    let own = json!({"tool_name":"Bash","tool_use_id":"t-keys-1","tool_input":{},
+        "tool_response":{"stdout":big,"stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}});
+    let (out, code, _) = hook("claude", "PostToolUse", &s, &ck, &own, 5000).await;
+    assert_eq!(code, Some(0));
+    let u = updated(&out);
+    assert_eq!((u["interrupted"].clone(), u["isImage"].clone()), (json!(false), json!(false)), "{u}");
+    assert!(u["stdout"].as_str().is_some_and(|t| t.contains("Output withheld")), "{u}");
+
+    // The same tool with a key outside its schema: a map keyed by data. The key is not printed.
+    let mut response = json!({"stdout":big,"stderr":"","interrupted":false});
+    response[fake_key.as_str()] = json!(1);
+    let foreign = json!({"tool_name":"Bash","tool_use_id":"t-keys-2","tool_input":{},"tool_response":response});
+    let (out, code, _) = hook("claude", "PostToolUse", &s, &ck, &foreign, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(!out.contains(&fake_key) && !out.contains("FAKE-OVERSIZED"), "{out}");
+    assert!(updated(&out)["stdout"].as_str().is_some_and(|t| t.contains("Output withheld")), "{out}");
+
+    // A foreign key nested in a built-in tool's structure is looked at too (Read keeps `file`).
+    let nested = json!({"tool_name":"Read","tool_use_id":"t-keys-3","tool_input":{},
+        "tool_response":{"type":"text","file":{"filePath":"/w/a.txt","content":big,fake_key.as_str():7}}});
+    let (out, code, _) = hook("claude", "PostToolUse", &s, &ck, &nested, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(!out.contains(&fake_key), "{out}");
+
+    // More keys than a fixed structure has, each a name of the tool's schema or not, is a map of data.
+    let mut wide = serde_json::Map::new();
+    wide.insert("filenames".into(), json!([big]));
+    for i in 0..30 {
+        wide.insert(format!("numFiles{i}"), json!(i));
+    }
+    let many = json!({"tool_name":"Glob","tool_use_id":"t-keys-4","tool_input":{},"tool_response":Value::Object(wide)});
+    let (out, code, _) = hook("claude", "PostToolUse", &s, &ck, &many, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(!out.contains("numFiles0"), "{out}");
+
+    let kinds: Vec<(Value, Value)> = app
+        .records()
+        .iter()
+        .filter_map(|r| match &r.event {
+            Event::Unknown { kind, data } if kind == partnerit_mcp::AUDIT_KIND_HOOK && data["basis"] == json!("oversized") => Some((data["tool"].clone(), data["replacement"].clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (json!("Bash"), json!("structure")),
+            (json!("Bash"), json!("best_effort")),
+            (json!("Read"), json!("best_effort")),
+            (json!("Glob"), json!("best_effort")),
+        ]
+    );
+}
+
 /// job-5d5.6, checked and left: oversized pre-tool and prompt events are refused in both CLIs' formats.
 #[tokio::test(flavor = "multi_thread")]
 async fn oversized_pre_tool_and_prompt_events_are_refused_in_both_formats() {
