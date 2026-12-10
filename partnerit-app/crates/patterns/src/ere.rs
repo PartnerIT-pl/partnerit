@@ -22,6 +22,13 @@
 //! so a change in the harness that uses a new construct fails loudly instead of matching wrongly.
 //!
 //! Like grep, a text is matched line by line: it matches when any of its lines does.
+//!
+//! Speed (job-5d5.2): the NFA alone scans about 0.5–3 MB/s per set of expressions, too slow for large outputs. Each
+//! expression therefore also gets a prefilter: the same expression translated into the `regex` crate with every
+//! character set spelled out as explicit code points (so the glibc classes and case folding are kept exactly) and the
+//! word assertions (`\b`, `\B`, `\<`, `\>`) left out. Leaving a constraint out only widens what matches, so the
+//! prefilter matches every line the NFA matches; it only picks the lines the NFA then checks. The answer always comes
+//! from the NFA, so the `regex` crate's own semantics (listed above) never decide a match.
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -57,6 +64,9 @@ pub struct Ere {
     case: Case,
     sets: Vec<CharSet>,
     prog: Vec<Inst>,
+    /// Matches at least every line the NFA matches (see the module documentation); `None` when the translation does
+    /// not compile, and then every line goes to the NFA.
+    prefilter: Option<regex::Regex>,
 }
 
 impl Ere {
@@ -71,7 +81,18 @@ impl Ere {
         let mut compiler = Compiler { sets: Vec::new(), prog: Vec::new() };
         compiler.compile(&node).map_err(|message| EreError { pattern: pattern.to_string(), position: 0, message })?;
         compiler.prog.push(Inst::Match);
-        Ok(Ere { source: pattern.to_string(), case, sets: compiler.sets, prog: compiler.prog })
+        let prefilter = prefilter(&node);
+        Ok(Ere { source: pattern.to_string(), case, sets: compiler.sets, prog: compiler.prog, prefilter })
+    }
+
+    /// Whether this expression has a prefilter (for tests: every expression of the guards should have one).
+    pub fn has_prefilter(&self) -> bool {
+        self.prefilter.is_some()
+    }
+
+    /// [`Ere::is_match`] without the prefilter: every line through the NFA (the reference for tests and benchmarks).
+    pub fn is_match_nfa(&self, text: &str) -> bool {
+        grep_lines(text).any(|line| self.is_match_line(line))
     }
 
     /// The expression as it was given.
@@ -85,7 +106,30 @@ impl Ere {
 
     /// Whether any line of `text` contains a match, as `printf '%s' "$text" | grep -Eq` answers.
     pub fn is_match(&self, text: &str) -> bool {
-        grep_lines(text).any(|line| self.is_match_line(line))
+        let Some(re) = &self.prefilter else {
+            return self.is_match_nfa(text);
+        };
+        if text.is_empty() {
+            return false;
+        }
+        // The lines of `grep_lines`: `body` split at every newline.
+        let body = text.strip_suffix('\n').unwrap_or(text);
+        let mut pos = 0;
+        while pos <= body.len() {
+            // A prefilter match never contains a newline, so the line holding its end holds all of it. A match that
+            // ends right after a newline is empty and lies on the line that starts there; one that ends on a newline
+            // lies on the line before it.
+            let Some(end) = re.shortest_match_at(body, pos) else {
+                return false;
+            };
+            let start = body[pos..end].rfind('\n').map_or(pos, |i| pos + i + 1);
+            let stop = body[end..].find('\n').map_or(body.len(), |i| end + i);
+            if self.is_match_line(&body[start..stop]) {
+                return true;
+            }
+            pos = stop + 1;
+        }
+        false
     }
 
     /// Whether this single line (no newline inside) contains a match.
@@ -138,6 +182,129 @@ pub fn grep_lines(text: &str) -> impl Iterator<Item = &str> {
     let body = text.strip_suffix('\n').unwrap_or(text);
     let empty = text.is_empty();
     body.split('\n').filter(move |_| !empty)
+}
+
+// ---- prefilter ------------------------------------------------------------------------------
+
+/// The prefilter of an expression: its translation into the `regex` crate (see the module documentation).
+fn prefilter(node: &Node) -> Option<regex::Regex> {
+    let mut pattern = String::new();
+    to_regex(node, &mut pattern);
+    // The expanded classes (glibc's alnum has about 800 ranges) and intervals make large automata; the limits are
+    // raised so that every expression of the guards compiles. A translation that still fails leaves the expression
+    // without a prefilter, which is slower but matches the same.
+    regex::RegexBuilder::new(&pattern).size_limit(64 << 20).dfa_size_limit(16 << 20).build().ok()
+}
+
+fn to_regex(node: &Node, out: &mut String) {
+    match node {
+        Node::Empty => out.push_str("(?:)"),
+        Node::Set(set) => class_to_regex(set, out),
+        Node::Assert(Assertion::LineStart) => out.push_str("(?m:^)"),
+        Node::Assert(Assertion::LineEnd) => out.push_str("(?m:$)"),
+        // The word assertions use glibc's word characters, which the `regex` crate's `\b` does not; left out, they
+        // only widen the prefilter.
+        Node::Assert(Assertion::WordBoundary | Assertion::NotWordBoundary | Assertion::WordStart | Assertion::WordEnd) => out.push_str("(?:)"),
+        Node::Cat(items) => {
+            for item in items {
+                out.push_str("(?:");
+                to_regex(item, out);
+                out.push(')');
+            }
+        }
+        Node::Alt(alts) => {
+            out.push_str("(?:");
+            for (i, alt) in alts.iter().enumerate() {
+                if i > 0 {
+                    out.push('|');
+                }
+                out.push_str("(?:");
+                to_regex(alt, out);
+                out.push(')');
+            }
+            out.push(')');
+        }
+        Node::Repeat(body, min, max) => {
+            out.push_str("(?:");
+            to_regex(body, out);
+            out.push(')');
+            match max {
+                Some(max) => out.push_str(&format!("{{{min},{max}}}")),
+                None => out.push_str(&format!("{{{min},}}")),
+            }
+        }
+    }
+}
+
+fn push_char(c: char, out: &mut String) {
+    out.push_str(&format!("\\x{{{:X}}}", c as u32));
+}
+
+fn push_range(lo: u32, hi: u32, out: &mut String) {
+    out.push_str(&format!("\\x{{{lo:X}}}-\\x{{{hi:X}}}"));
+}
+
+fn class_items(class: Class, out: &mut String) {
+    let alnum = |out: &mut String| {
+        // ASCII as `is_alnum` decides it; the table only for the rest.
+        out.push_str("0-9A-Za-z");
+        for &(lo, hi) in alnum_ranges() {
+            if hi >= 0x80 {
+                push_range(lo.max(0x80), hi, out);
+            }
+        }
+    };
+    match class {
+        Class::Alnum => alnum(out),
+        Class::Digit => out.push_str("0-9"),
+        Class::Space => {
+            for c in ['\t', '\n', '\u{0B}', '\u{0C}', '\r', ' ', '\u{1680}', '\u{2028}', '\u{2029}', '\u{205F}', '\u{3000}'] {
+                push_char(c, out);
+            }
+            push_range(0x2000, 0x2006, out);
+            push_range(0x2008, 0x200A, out);
+        }
+        Class::Word => {
+            out.push('_');
+            alnum(out);
+        }
+    }
+}
+
+/// A character set as a `regex` class that never contains the newline: a line never does, so the NFA never matches
+/// one, and the prefilter's matches then never span two lines (which `Ere::is_match` relies on).
+fn class_to_regex(set: &CharSet, out: &mut String) {
+    match set {
+        CharSet::Any => out.push_str("[^\\n]"),
+        CharSet::Chars(chars) => {
+            out.push_str("[[");
+            for &c in chars {
+                push_char(c, out);
+            }
+            out.push_str("]&&[^\\n]]");
+        }
+        CharSet::Bracket { negated, chars, ranges, classes } => {
+            let mut items = String::new();
+            for &c in chars {
+                push_char(c, &mut items);
+            }
+            for &(lo, hi) in ranges {
+                push_range(lo as u32, hi as u32, &mut items);
+            }
+            for &class in classes {
+                class_items(class, &mut items);
+            }
+            if *negated {
+                out.push_str("[^");
+                out.push_str(&items);
+                out.push_str("\\n]");
+            } else {
+                out.push_str("[[");
+                out.push_str(&items);
+                out.push_str("]&&[^\\n]]");
+            }
+        }
+    }
 }
 
 // ---- character semantics of glibc ----------------------------------------------------------
