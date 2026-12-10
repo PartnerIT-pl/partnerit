@@ -152,6 +152,13 @@ fn main() {
                 feeder.set_crash_hook(move |source| {
                     if source == at {
                         println!("CRASH after the enqueue of {source:?}, before the cursor write");
+                        // The crash is deliberate: mark the process as not dumpable first, so that the system's
+                        // crash handler (systemd-coredump) neither stores a core nor reports a crash to the user.
+                        #[cfg(target_os = "linux")]
+                        // SAFETY: prctl(PR_SET_DUMPABLE, 0) only changes a flag of this process.
+                        unsafe {
+                            libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+                        }
                         std::process::abort();
                     }
                     false

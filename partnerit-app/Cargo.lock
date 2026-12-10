@@ -3927,6 +3927,7 @@ dependencies = [
 name = "partnerit-feed"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "partnerit-audit",
  "partnerit-beads",
  "partnerit-kb",
