@@ -1,7 +1,7 @@
 //! The producers of the synchronisation. The queue (`partnerit-sync`) numbers and uploads items; this crate puts into it
 //! what the application knows: the audit log, the Beads journals, the secret incidents and the knowledge-base change
-//! list. It does not touch the network, and it is not wired into the window yet (a later package spawns
-//! [`Feeder::run`] next to the uploader and installs a [`QueueSink`]).
+//! list. It does not touch the network; the window runs [`Feeder::run`] next to the uploader and installs a [`QueueSink`]
+//! (`src-tauri/src/sync.rs`).
 //!
 //! # Streams
 //!

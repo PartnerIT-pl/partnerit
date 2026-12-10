@@ -248,6 +248,10 @@ fn note_report(shared: &Mutex<Shared>, report: &Report) {
         s.source_errors.insert(name, error.to_string());
     }
     for w in report.warnings() {
+        // A pruned journal is routine maintenance after an acknowledgement, not something for the user to act on.
+        if matches!(w, partnerit_feed::Warning::JournalPruned { .. }) {
+            continue;
+        }
         let text = w.to_string();
         if !s.warnings.contains(&text) {
             if s.warnings.len() >= KEPT_WARNINGS {
