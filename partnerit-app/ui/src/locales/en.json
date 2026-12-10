@@ -99,7 +99,8 @@
     "work_mode_invalid": "This is not a work mode. Choose standalone or multi-user.",
     "work_mode_env_invalid": "The PARTNERIT_WORK_MODE environment variable holds a value that is not a work mode (standalone or server), so it was ignored.",
     "not_in_control": "Take control of the page first: until then the agents drive it.",
-    "bad_url": "That is not a web address. Type an address that starts with http:// or https://."
+    "bad_url": "That is not a web address. Type an address that starts with http:// or https://.",
+    "tools_failed": "The application's tools did not start ({reason}). The message at the top of the window says what to do."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -1331,6 +1332,32 @@
       "last_tab": "The only tab of the page cannot be closed. To end the session, disconnect it in the sessions panel.",
       "origin_refused": "That site was refused for this session.",
       "no_history": "There is no earlier page in this tab."
+    }
+  },
+  "tools": {
+    "failed": {
+      "title": "The application's tools did not start.",
+      "effect": "Agents cannot be started, the SSH, RDP, VNC and web tools do not work, and nothing is written to the audit log.",
+      "why": "Why:",
+      "details": "Technical details",
+      "retry": "Try again",
+      "retrying": "Trying again…",
+      "retryFailed": "Trying again did not help: {detail}",
+      "announce": "The application's tools did not start. {reason}",
+      "stillFailing": "The tools still did not start.",
+      "started": "The application's tools are running."
+    },
+    "reason": {
+      "audit_locked": "Another partnerit window, or a process left over from one, holds the audit log. Close that window or end the process, then try again.",
+      "audit_unwritable": "The audit log cannot be written. Check the permissions of its folder and the free disk space, then try again.",
+      "store_locked": "Another partnerit window, or a process left over from one, holds the systems registry or the knowledge base. Close that window or end the process, then try again.",
+      "other": "Something unexpected went wrong. The technical details say what failed."
+    },
+    "short": {
+      "audit_locked": "another process holds the audit log",
+      "audit_unwritable": "the audit log cannot be written",
+      "store_locked": "another process holds the registry or the knowledge base",
+      "other": "an unexpected error"
     }
   }
 }

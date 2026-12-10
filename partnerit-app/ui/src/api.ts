@@ -605,6 +605,19 @@ export interface AgentStartRequest {
   rows: number
 }
 
+/** Why the window's tools did not start (src-tauri/src/tools_status.rs): `tools.reason.<code>`. */
+export type ToolsFailureCode = 'audit_locked' | 'audit_unwritable' | 'store_locked' | 'other'
+
+/**
+ * The state of the window's tools (the audit writer, the MCP host, the SSH, RDP, VNC and web layers, the stores):
+ * the command `tools_status`, the event `tools-status` and the answer of `tools_retry`. `reason` only when `failed`;
+ * its `detail` is English and may name paths.
+ */
+export interface ToolsStatus {
+  state: 'starting' | 'ready' | 'failed' | 'signed_out'
+  reason?: { code: ToolsFailureCode; detail: string }
+}
+
 /** Turns whatever was thrown into an `ApiError`. */
 export function asApiError(e: unknown): ApiError {
   if (e && typeof e === 'object' && 'code' in e && typeof (e as ApiError).code === 'string') return e as ApiError
@@ -710,6 +723,9 @@ export const api = {
   incidentsCounts: () => invoke<IncidentCounts>('incidents_counts'),
   incidentConfirm: (id: string) => invoke<Incident>('incident_confirm', { id }),
   incidentDismiss: (id: string) => invoke<Incident>('incident_dismiss', { id }),
+  toolsStatus: () => invoke<ToolsStatus>('tools_status'),
+  /** Starts the tools again; refused with `login_required` without a login, a no-op while they run. */
+  toolsRetry: () => invoke<ToolsStatus>('tools_retry'),
 }
 
 export { Channel }

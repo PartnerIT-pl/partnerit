@@ -4,6 +4,7 @@
 //   tabs and, at the end, what opens beside or over the terminals (Approvals, Sessions, Audit, Incidents); the account
 //   menu. The tools stay where they are when tabs open or close: the tab strip gives way, not the tools.
 //   Work area: the terminals, or the audit or incidents view over them, with one side panel at its end.
+//   Under the top bar, only when the application's tools did not start: what does not work, why, and Try again.
 //   Status bar: a failed login renewal, the synchronisation indicator, the shortcut list.
 // In the standalone work mode nothing of the synchronisation exists: no indicator, no panel, no notification.
 // The keyboard model is in keyboard.ts.
@@ -30,6 +31,7 @@ import ShortcutsDialog from './ShortcutsDialog.vue'
 import StatusBar from './StatusBar.vue'
 import SyncPanel from './SyncPanel.vue'
 import TerminalPanel from './TerminalPanel.vue'
+import ToolsFailed from './ToolsFailed.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ToastRegion from './ui/ToastRegion.vue'
@@ -473,6 +475,9 @@ watch(
       </div>
       <AccountBar />
     </header>
+
+    <!-- The tools did not start: what does not work and why, until they run (ToolsFailed.vue). -->
+    <ToolsFailed />
 
     <div class="workarea">
       <main class="deck" data-region="main" :data-view="view() ?? 'terminals'">

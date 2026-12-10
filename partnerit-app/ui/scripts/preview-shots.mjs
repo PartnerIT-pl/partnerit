@@ -499,6 +499,16 @@ const VIEWS = [
   ['kb-host-attach-offline', 'host=known&hostdialog=1&hostpick=attach0&hosterr=offline&hostsubmit=1'],
   ['kb-host-report', 'host=known&report=plain'],
   ['kb-host-report-secrets', 'host=known&report=secrets'],
+  // The application's tools did not start: the band under the top bar, per reason, its retry, and a refused launch.
+  ['tools-audit-locked', 'tools=audit_locked'],
+  ['tools-audit-unwritable', 'tools=audit_unwritable&toolsdetail=open'],
+  ['tools-store-locked', 'tools=store_locked'],
+  ['tools-other', 'tools=other&toolsdetail=open'],
+  ['tools-retry-busy', 'tools=audit_locked&toolsretry=busy'],
+  ['tools-retry-refused', 'tools=audit_locked&toolsretry=refused'],
+  ['tools-retry-ok', 'tools=audit_locked&toolsretry=ok'],
+  ['tools-starting', 'tools=starting'],
+  ['tools-agent-refused', 'tools=audit_locked&agenterror=tools&tab=3'],
 ]
 const VARIANTS = [
   ['light', { dark: false }, ''],

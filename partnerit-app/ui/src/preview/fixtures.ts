@@ -479,3 +479,23 @@ export async function elementPicture(): Promise<ArrayBuffer> {
   const blob = await new Promise<Blob>((r) => c.toBlob((b) => r(b!), 'image/png'))
   return blob.arrayBuffer()
 }
+
+/** Why the application's tools did not start, by code, as src-tauri/src/tools_status.rs words the detail (fake paths). */
+export const toolsFailures: Record<string, { code: 'audit_locked' | 'audit_unwritable' | 'store_locked' | 'other'; detail: string }> = {
+  audit_locked: {
+    code: 'audit_locked',
+    detail: 'the audit log /home/demo/.local/share/partnerit/audit/device-7f3a9c21-demo.jsonl could not be opened: the audit log is locked by another process',
+  },
+  audit_unwritable: {
+    code: 'audit_unwritable',
+    detail: 'the audit log /home/demo/.local/share/partnerit/audit/device-7f3a9c21-demo.jsonl could not be opened: Permission denied (os error 13)',
+  },
+  store_locked: {
+    code: 'store_locked',
+    detail: 'the registry of systems is held by another process: database /home/demo/.local/share/partnerit/registry/.beads/beads.db is locked',
+  },
+  other: {
+    code: 'other',
+    detail: 'the MCP host could not listen on its socket /run/user/1000/partnerit/mcp-demo.sock: Address already in use (os error 98)',
+  },
+}

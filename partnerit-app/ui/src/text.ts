@@ -9,6 +9,12 @@ type Te = (key: string) => boolean
 export function errorText(t: T, te: Te, e: ApiError): string {
   const key = `errors.${e.code}`
   const data = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>
+  // The tools did not start: the reason's own code (`tools.short.<code>`), in words; the English detail stays in the
+  // workspace's message (ToolsFailed.vue).
+  if (e.code === 'tools_failed') {
+    const short = `tools.short.${String(data.code ?? 'other')}`
+    return t(key, { reason: t(te(short) ? short : 'tools.short.other') })
+  }
   return te(key) ? t(key, { detail: '', reason: '', platform: '', ...data }) : t('errors.unknown', { detail: e.code })
 }
 

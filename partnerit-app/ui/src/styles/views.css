@@ -368,9 +368,98 @@
 
 .shell {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  /* The second row is the band of tools that did not start (ToolsFailed.vue); without it the row is empty. */
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
   block-size: 100%;
   min-inline-size: 0;
+}
+
+.shell > .topbar {
+  grid-row: 1;
+}
+
+.shell > .workarea {
+  grid-row: 3;
+}
+
+.shell > .statusbar {
+  grid-row: 4;
+}
+
+/* ---- the tools did not start: one band under the top bar, in the inline message pattern; it spans the window and
+   sits on the page's edge, so it has no radius or outer border of its own, only the line under it and the danger mark
+   on its start edge. The reason and the button share a row while there is room; the button goes under the text in a
+   narrow window or at a large text size. The detail (English, may name long paths) wraps anywhere and its height is
+   capped, so the band never takes the terminals' place. */
+.tools-failed {
+  grid-row: 2;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  column-gap: var(--space-3);
+  row-gap: var(--space-2);
+  padding-block: var(--space-2);
+  padding-inline: var(--space-3);
+  border-width: 0 0 var(--border-width);
+  border-inline-start-width: var(--mark-width);
+  border-radius: 0;
+  font-size: var(--text-md);
+}
+
+.tools-failed-body {
+  display: flex;
+  flex: 1 1 24rem;
+  flex-direction: column;
+  gap: 0;
+  min-inline-size: 0;
+  /* No single word left on a line of its own where the WebView can avoid it (typography). */
+  text-wrap: pretty;
+}
+
+.tools-failed-body > p,
+.tools-failed-lead {
+  margin: 0;
+  max-inline-size: 120ch;
+}
+
+/* The heading opens the band's first sentence, in the same line. */
+.tools-failed-title {
+  display: inline;
+  margin: 0;
+  margin-inline-end: 0.25em;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.tools-failed-retry-error {
+  color: var(--danger);
+}
+
+.tools-failed-details > summary {
+  inline-size: fit-content;
+  min-block-size: var(--target-size);
+  align-content: center;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.tools-failed-detail {
+  display: block;
+  /* Six lines; `lh` where the WebView knows it. */
+  max-block-size: 9em;
+  max-block-size: 6lh;
+  margin-block-start: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  overflow: auto;
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tools-failed-retry {
+  flex: none;
 }
 
 .topbar {

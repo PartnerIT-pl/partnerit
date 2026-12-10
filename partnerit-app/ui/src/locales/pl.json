@@ -99,7 +99,8 @@
     "work_mode_invalid": "To nie jest tryb pracy. Wybierz samodzielny albo wielostanowiskowy.",
     "work_mode_env_invalid": "Zmienna środowiskowa PARTNERIT_WORK_MODE ma wartość, która nie jest trybem pracy (standalone albo server), więc została pominięta.",
     "not_in_control": "Najpierw przejmij sterowanie stroną: do tego czasu sterują nią agenci.",
-    "bad_url": "To nie jest adres WWW. Wpisz adres zaczynający się od http:// albo https://."
+    "bad_url": "To nie jest adres WWW. Wpisz adres zaczynający się od http:// albo https://.",
+    "tools_failed": "Narzędzia aplikacji nie wystartowały ({reason}). Co zrobić, mówi komunikat u góry okna."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -1331,6 +1332,32 @@
       "last_tab": "Jedynej karty strony nie da się zamknąć. Żeby zakończyć sesję, rozłącz ją w panelu sesji.",
       "origin_refused": "Ta witryna została odrzucona w tej sesji.",
       "no_history": "W tej karcie nie ma wcześniejszej strony."
+    }
+  },
+  "tools": {
+    "failed": {
+      "title": "Narzędzia aplikacji nie wystartowały.",
+      "effect": "Nie da się uruchomić agentów, narzędzia SSH, RDP, VNC i przeglądarki nie działają, a dziennik audytu niczego nie zapisuje.",
+      "why": "Przyczyna:",
+      "details": "Szczegóły techniczne",
+      "retry": "Spróbuj ponownie",
+      "retrying": "Ponawianie…",
+      "retryFailed": "Ponowna próba nie pomogła: {detail}",
+      "announce": "Narzędzia aplikacji nie wystartowały. {reason}",
+      "stillFailing": "Narzędzia nadal nie wystartowały.",
+      "started": "Narzędzia aplikacji działają."
+    },
+    "reason": {
+      "audit_locked": "Dziennik audytu trzyma inne okno partnerit albo proces, który po nim został. Zamknij to okno lub zakończ proces i spróbuj ponownie.",
+      "audit_unwritable": "Nie da się zapisywać dziennika audytu. Sprawdź uprawnienia do jego folderu i wolne miejsce na dysku, a potem spróbuj ponownie.",
+      "store_locked": "Rejestr systemów albo bazę wiedzy trzyma inne okno partnerit lub proces, który po nim został. Zamknij to okno lub zakończ proces i spróbuj ponownie.",
+      "other": "Wystąpił nieoczekiwany błąd. Co zawiodło, mówią szczegóły techniczne."
+    },
+    "short": {
+      "audit_locked": "dziennik audytu trzyma inny proces",
+      "audit_unwritable": "nie da się zapisywać dziennika audytu",
+      "store_locked": "rejestr lub bazę wiedzy trzyma inny proces",
+      "other": "nieoczekiwany błąd"
     }
   }
 }

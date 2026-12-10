@@ -53,7 +53,10 @@
 //            choice, choosing standalone and sending the form shows the "restarting" state (this build ends the work
 //            and answers instead of restarting; the script then reads the mode from the settings file)
 //   standalone  a start with the stored standalone mode: the workspace without a login, a terminal, nothing of the
-//            synchronisation in the page (no indicator, no panel, a dead shortcut, no row in the list of shortcuts),
+//            synchronisation in the page (no indicator, no panel, a dead shortcut, no row in the list of shortcuts);
+//            the script holds the audit log of the mode at the start, so the tools do not start: the workspace says so
+//            and why, an agent launch is refused, Try again fails while the log is held and starts the tools once the
+//            script lets it go (signal tools-release);
 //            the settings with the mode in force; a change asks for confirmation, Cancel changes nothing, confirming
 //            ends every terminal and shows the "restarting" state (the script then reads the settings file and the
 //            audit record of the change)
@@ -86,6 +89,7 @@ import { inbox } from './inbox'
 import { toggleSide } from './panels'
 import { app } from './state'
 import { agentOf, services } from './services'
+import { tools } from './tools'
 import type { setupI18n } from './i18n'
 import type { TerminalSession } from './terminal-session'
 import { closeTab, openAgentTab, openTab, workspace, type Tab } from './workspace'
@@ -2005,6 +2009,33 @@ Then report the exact output of step 2.`
       const login = await refusal(() => api.loginStart())
       if (login !== 'login_unavailable') throw new Error(`login_start answered ${login}`)
       return `no account, no browser; login_start: ${login}`
+    })
+    await step('a held audit log: the workspace says the tools did not start and why; Try again starts them once it is free', async () => {
+      const band = await waitFor('the message that the tools did not start', () => byId('tools-failed'))
+      const status = await api.toolsStatus()
+      if (status.state !== 'failed' || status.reason?.code !== 'audit_locked') throw new Error(`the application reports ${JSON.stringify(status)}`)
+      if (band.dataset.code !== 'audit_locked') throw new Error(`the message is for ${band.dataset.code}`)
+      const reason = byId('tools-failed-reason')?.textContent ?? ''
+      if (!reason.includes(tr('tools.reason.audit_locked'))) throw new Error(`the reason reads "${reason.trim()}"`)
+      if (!byId('tools-failed-detail')?.textContent?.includes('audit')) throw new Error('the technical detail does not name the audit log')
+      const launch = await api.agentStart({ cli: 'claude', directory: '', cols: 80, rows: 24 }).then(
+        () => null,
+        (e) => e as { code?: string; data?: { code?: string } },
+      )
+      if (launch?.code !== 'tools_failed' || launch.data?.code !== 'audit_locked') throw new Error(`an agent launch gave ${JSON.stringify(launch)}`)
+      const retry = () => byId('tools-retry')!.click()
+      retry()
+      await waitFor('the retry to start', () => tools.retrying || tools.status?.state !== 'failed', 5000)
+      await waitFor('the retry to end', () => !tools.retrying)
+      if (!byId('tools-failed') || tools.status?.state !== 'failed') throw new Error(`with the log still held the state is ${tools.status?.state}`)
+      await invoke('selftest_signal', { name: 'tools-release' })
+      // The script lets the log go within a fraction of a second; Try again until it is free.
+      await waitForAsync('the tools to start after Try again', async () => {
+        if (!tools.retrying && byId('tools-failed')) retry()
+        await sleep(500)
+        return !byId('tools-failed') && (await api.toolsStatus()).state === 'ready'
+      }, 20000)
+      return 'audit_locked shown with its reason; agent launch refused (tools_failed); a retry while held kept the message; after the release the tools run'
     })
     await step('a terminal runs a command', () => terminalRuns('STANDALONE'))
     await step('the place of the account says that the application works standalone, without "Log out"', async () => {

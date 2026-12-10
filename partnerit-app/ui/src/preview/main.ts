@@ -61,12 +61,18 @@
 //   scroll=web            with panel=sessions: the panel scrolled to the web row
 //   dialog=disconnect-web with the sessions panel: the Disconnect confirmation of the web session
 //   holds=web             one click on a web page held, with the picture of the element
+//   tools=audit_locked|audit_unwritable|store_locked|other|starting  the application's tools did not start, for that
+//                         reason (the band under the top bar), or are still starting (nothing is shown)
+//   toolsretry=busy|fail|refused|ok  with tools=<reason>: Try again pressed; it runs on, fails again, is refused (no
+//                         login) or starts the tools (the band goes away)
+//   toolsdetail=open      with tools=<reason>: the technical details unfolded
+//   agenterror=tools      the Copilot tab (tab=3) is refused because the tools did not start
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { outcomeOf } from '../audit'
-import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SyncView, VncQuestion, WebQuestion, WorkModeState } from '../api'
+import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
 import { services } from '../services'
 import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
@@ -147,6 +153,14 @@ let prompts = F.prompts(dialog === 'again' ? 'password' : dialog && dialog in F.
 
 /** What the page asked for, for the keyboard checks of the screenshot script (never a typed value). */
 const calls: { cmd: string; args: Record<string, unknown> }[] = []
+
+/** The state of the application's tools (`tools=`): failed for a reason, starting, or ready. */
+const toolsParam = q.get('tools')
+const toolsRetry = q.get('toolsretry')
+const toolsStatus = (): ToolsStatus =>
+  toolsParam && toolsParam in F.toolsFailures
+    ? { state: 'failed', reason: F.toolsFailures[toolsParam] }
+    : { state: toolsParam === 'starting' ? 'starting' : 'ready' }
 let terminals = 0
 
 const counts = () => ({ open: incidents.filter((i) => i.state.state === 'open').length, total: incidents.length, revision: incidents.length })
@@ -211,6 +225,7 @@ mockIPC(
       case 'agent_start': {
         const r = args.request as { cli: string }
         if (r.cli === 'copilot' && q.get('agenterror') === '1') throw { code: 'agent_start_failed', data: { detail: F.AGENT_START_ERROR } }
+        if (r.cli === 'copilot' && q.get('agenterror') === 'tools') throw { code: 'tools_failed', data: F.toolsFailures.audit_locked }
         return agents.find((a) => a.cli === r.cli) ?? F.agents[0]
       }
       case 'session_view':
@@ -404,6 +419,21 @@ mockIPC(
         return empty
           ? { ok: true, count: 0, last_seq: 0, last_hash: '', record: null, kind: null, error: null }
           : { ok: true, count: 160, last_seq: 160, last_hash: 'fakehash0160', record: null, kind: null, error: null }
+      case 'tools_status':
+        return toolsStatus()
+      case 'tools_retry':
+        // Without a login the application refuses before it starts anything (no `starting`).
+        if (toolsRetry === 'refused') throw { code: 'login_required' }
+        // While it runs the application says `starting`; the answer is the new state.
+        void emit('tools-status', { state: 'starting' })
+        if (toolsRetry === 'busy') return await new Promise(() => {})
+        await new Promise((r) => setTimeout(r, 300))
+        if (toolsRetry === 'ok') {
+          void emit('tools-status', { state: 'ready' })
+          return { state: 'ready' }
+        }
+        void emit('tools-status', toolsStatus())
+        return toolsStatus()
       case 'sync_status':
       case 'sync_send_now':
         return F.sync(syncState)
@@ -583,6 +613,14 @@ async function workspaceScenario(): Promise<void> {
     }
     if (dialog === 'takeover' || dialog === 'takeover-vnc') row.querySelector<HTMLButtonElement>('[data-testid=session-takeover]')?.click()
     if (dialog === 'disconnect-rdp' || dialog === 'disconnect-vnc' || dialog === 'disconnect-web') row.querySelector<HTMLButtonElement>('[data-testid=session-disconnect]')?.click()
+  }
+  if (toolsParam && toolsParam in F.toolsFailures) {
+    await until(() => document.querySelector('[data-testid=tools-failed]'))
+    if (q.get('toolsdetail') === 'open') document.querySelector<HTMLDetailsElement>('.tools-failed-details')!.open = true
+    if (toolsRetry) {
+      click('tools-retry')
+      if (toolsRetry !== 'busy') await new Promise((r) => setTimeout(r, 500))
+    }
   }
   if (toast === 'sync') void emit('sync', F.sync('offline'))
   if (toast === 'notice') {

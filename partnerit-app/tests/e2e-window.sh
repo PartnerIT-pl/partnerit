@@ -829,7 +829,16 @@ if want mode-choice || want standalone || want mode-pinned; then
     # Run alone, the case starts from the state the first-start case leaves: the standalone mode in the settings file.
     if [ "$(stored_mode)" != standalone ]; then mkdir -p "$PARTNERIT_SELFTEST_DIR/config"; printf '{"work_mode":"standalone"}\n' >"$PARTNERIT_SELFTEST_DIR/config/settings.json"; fi
     : >"$WORK/standalone-start"
+    # The audit log of the mode is held by another process at the start (job-m7o): the tools do not start, and the
+    # page shows why. The holder lets it go when the page signals tools-release (or when the window has ended).
+    AUDIT_HELD="$PARTNERIT_SELFTEST_DIR/data/standalone/audit/device-standalone.jsonl"
+    mkdir -p -m 700 "$PARTNERIT_SELFTEST_DIR/data" "$PARTNERIT_SELFTEST_DIR/data/standalone" "$(dirname "$AUDIT_HELD")"
+    rm -f "$PARTNERIT_SELFTEST_DIR/signal-tools-release"
+    flock -x "$AUDIT_HELD" -c "for _ in \$(seq 1 1200); do [ -e '$PARTNERIT_SELFTEST_DIR/signal-tools-release' ] && break; sleep 0.1; done" &
+    HOLDER=$!
+    for _ in $(seq 1 50); do flock -n "$AUDIT_HELD" true 2>/dev/null || break; sleep 0.1; done
     run_case standalone en_US.UTF-8              # no login, no synchronisation, the settings, the change confirmed
+    : >"$PARTNERIT_SELFTEST_DIR/signal-tools-release"; wait "$HOLDER" 2>/dev/null
     if [ "$(stored_mode)" = server ]; then pass "standalone: settings.json holds the confirmed mode (server)"
     else fail "standalone: settings.json holds work_mode $(stored_mode), expected server"; fi
     python3 - "$PARTNERIT_SELFTEST_DIR/data/standalone/audit/device-standalone.jsonl" <<'PY' && pass "standalone: the standalone audit log holds the record of the change (work_mode_changed, standalone to server), once" || fail "standalone: the standalone audit log holds the record of the change (work_mode_changed, standalone to server), once"
