@@ -9,6 +9,9 @@ import type { ModelItem } from '../server/lib/models/util'
 import { ParamError, integer, listParams, oneOf, time, known } from '../server/lib/manager/params'
 import { fingerprintsOf } from '../server/lib/models/registry'
 import { BadRequest, parseLookup } from '../server/lib/registry'
+import { AUDIT_KINDS } from '../app/utils/kinds'
+import en from '../i18n/locales/en.json'
+import pl from '../i18n/locales/pl.json'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -100,6 +103,18 @@ check(stub.withheld === 'oversized' && stub.outcome === null, 'a stub of the app
 const rejected = audit(6, {}, { payload: null, rejectedRule: 'jwt_value', kind: 'login', object: '6' })
 check(rejected.rejectedRule === 'jwt_value' && rejected.kind === 'login' && rejected.seq === 6 && rejected.whoUser === null, 'a refused audit item keeps its number, kind and seq and nothing of the payload')
 
+// Web records (crates/web-tools/src/ctx.rs): custom kinds, session `web-<n>`, the origin as system and host. The server
+// has no list of kinds it accepts, so a kind it has never seen is folded like any other.
+const webClick = audit(7, { seq: 7, ts: '2026-12-01T08:10:00.000Z', kind: 'web_click', user: 'u1', conversation: 'c1', system: 'https://panel.example.test', host: 'https://panel.example.test', session: 'web-1', data: { tab: 1, origin: 'https://panel.example.test', role: 'button', name: 'Save', session: 'web-1' }, hash: 'e'.repeat(64) })
+check(webClick.kind === 'web_click' && webClick.sessionRef === 'web-1' && webClick.systemRef === 'https://panel.example.test' && webClick.hostRef === 'https://panel.example.test' && webClick.outcome === null, 'a web audit record gives the session and the origin as its place', JSON.stringify(webClick))
+const webEnded = audit(8, { seq: 8, kind: 'web_ended', data: { code: 'browser_ended', reason: 'closed' } })
+check(webEnded.kind === 'web_ended' && audit(9, { seq: 9, kind: 'web_never_seen_before', data: {} }).kind === 'web_never_seen_before', 'a web kind, known or not, is stored as sent')
+const webIncident = foldIncident(undefined, item('incidents', 9, 'incident', 'inc-web-1', record({
+  incident_id: 'inc-web-1', id: 'inc-web-1', where: { system: 'https://panel.example.test', host: 'https://panel.example.test', session: 'web-2' },
+  location: { origin: { kind: 'tool_call', tool: 'tmux_web_snapshot', call_id: 'c7' }, field: 'output', line: 1, offset: 5 },
+})))
+check(webIncident?.systemRef === 'https://panel.example.test' && webIncident.hostRef === 'https://panel.example.test' && webIncident.sessionRef === 'web-2' && webIncident.tool === 'tmux_web_snapshot', 'an incident of a web page keeps the origin as system and host, the session and the tool', JSON.stringify(webIncident))
+
 const intact = chainState({ lastNumber: 9, lastHash: 'h9' }, [])
 check(intact.intact && intact.continuous_to === 9 && intact.break_count === 0 && intact.head === 'h9', 'a chain without flags is continuous up to the last stored number')
 const broken = chainState({ lastNumber: 9, lastHash: 'h9' }, [{ number: 7, reason: 'broken_link' }, { number: 4, reason: 'broken_link' }])
@@ -144,5 +159,22 @@ check(lookupRefused({ v: 1, fingerprints: [] })?.includes('1 to 20') === true, '
 check(lookupRefused({ v: 1, fingerprints: Array.from({ length: 21 }, () => ({ kind: 'ssh-host-key', value: 'v' })) })?.includes('1 to 20') === true, 'a lookup with more than 20 fingerprints is refused')
 check(lookupRefused({ v: 1, fingerprints: [{ kind: 'password', value: 'v' }] })?.includes('kind') === true, 'a fingerprint of an unknown kind is refused')
 check(lookupRefused({ v: 1, fingerprints: [{ kind: 'ssh-host-key', value: 'v' }], machine_name: 'x'.repeat(256) })?.includes('machine_name') === true, 'an overlong machine name is refused')
+
+// ---- the kinds the pages offer ----
+// The desktop application writes these RDP, VNC and web kinds (crates/rdp-tools, crates/vnc-tools, crates/web-tools); each
+// one needs an entry in the filter list and a label in both catalogues.
+const desktopKinds = [
+  'rdp_connect', 'rdp_connected', 'rdp_connect_failed', 'rdp_disconnect', 'rdp_ended', 'rdp_resized', 'rdp_drive', 'rdp_worker', 'rdp_exec_sent', 'rdp_exec_result',
+  'rdp_exec_timeout', 'rdp_put', 'rdp_input_blocked', 'rdp_lease_refused', 'rdp_paused', 'rdp_resumed', 'rdp_password_prompt', 'rdp_certificate_prompt',
+  'vnc_connect', 'vnc_connected', 'vnc_connect_failed', 'vnc_disconnect', 'vnc_ended', 'vnc_resized', 'vnc_lease_refused', 'vnc_paused', 'vnc_resumed', 'vnc_password_prompt',
+  'web_opened', 'web_navigated', 'web_origin_allowed', 'web_origin_refused', 'web_click', 'web_key', 'web_text', 'web_select', 'web_dialog', 'web_certificate',
+  'web_secret_provided', 'web_secret_cancelled', 'web_file_chooser', 'web_download', 'web_tab', 'web_paused', 'web_resumed', 'web_user_asked', 'web_input_blocked',
+  'web_lease_refused', 'web_crashed', 'web_disconnect', 'web_ended',
+]
+const listed: readonly string[] = AUDIT_KINDS
+check(desktopKinds.every((k) => listed.includes(k)), 'every RDP, VNC and web kind is in the filter list', desktopKinds.filter((k) => !listed.includes(k)).join())
+check(new Set(AUDIT_KINDS).size === AUDIT_KINDS.length, 'no kind is listed twice')
+const labelOf = (catalogue: { auditKind: Record<string, string> }, kind: string) => catalogue.auditKind[kind]
+check(AUDIT_KINDS.every((k) => labelOf(en, k) && labelOf(pl, k)), 'every listed kind has an English and a Polish label', AUDIT_KINDS.filter((k) => !labelOf(en, k) || !labelOf(pl, k)).join())
 
 process.exit(fails > 0 ? 1 : 0)

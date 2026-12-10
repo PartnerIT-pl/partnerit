@@ -9,6 +9,7 @@ const known = computed(() => props.name || systemName(props.id))
 
 <template>
   <NoValue v-if="!id" />
+  <span v-else-if="isOrigin(id)"><code>{{ id }}</code> <span class="cell-sub">{{ t('common.page') }}</span></span>
   <span v-else-if="id === UNASSIGNED_SYSTEM" class="muted">{{ t('knowledge.unassigned') }}</span>
   <NuxtLink v-else-if="known && link !== false" :to="`/knowledge/${segment(id)}`">{{ known }}</NuxtLink>
   <span v-else-if="known">{{ known }}</span>

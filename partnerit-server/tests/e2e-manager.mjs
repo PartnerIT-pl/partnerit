@@ -382,6 +382,52 @@ const more = await send(devB, 'incidents', [decision('inc-b1', 'dismissed', 'use
 const updatedB = await get('b', '/api/manager/incidents')
 check(stored(more) && updatedB.data.items[0].state === 'dismissed' && (await get('mgr', '/api/manager/incidents?state=open')).data.total === 0, 'a decision uploaded later changes the incident\'s state in every view')
 
+// ---- web sessions: an origin is the place of a record or an incident (crates/web-tools, crates/feed) ----
+// The application has no machine for a web page: it writes the origin as the system and the host. The records and the incident
+// are uploaded after the checks above, so none of the counts above changes; they continue the chain of device B.
+const ORIGIN = 'https://panel.example.test'
+const webRecords = (() => {
+  let prev = auditB.at(-1).hash
+  return [
+    { kind: 'web_opened', data: { origin: ORIGIN, session: 'web-1' } },
+    { kind: 'web_navigated', data: { tab: 1, origin: ORIGIN, url: `${ORIGIN}/login`, by: 'user', cause: 'typed' } },
+    { kind: 'web_origin_allowed', data: { origin: ORIGIN, by: 'user' } },
+    { kind: 'web_certificate', data: { origin: ORIGIN, outcome: 'cancelled' } },
+  ].map((spec, i) => {
+    const seq = auditB.length + 1 + i
+    const record = {
+      v: 1, seq, prev, ts: `2026-12-05T08:0${i}:00.000Z`, device: devB.deviceId, user: 'user-b', conversation: 'conv-web-1', system: ORIGIN, host: ORIGIN, session: 'web-1',
+      kind: spec.kind, data: spec.data, hash: sha(`record-${devB.deviceId}-${seq}`),
+    }
+    prev = record.hash
+    return record
+  })
+})()
+const webIncident = incident('inc-web-1', { user: 'user-b', conversation: 'conv-web-1', system: ORIGIN, host: ORIGIN, session: 'web-1', at: '2026-12-05T09:00:00.000Z', route: 'tool_result', rule: 'text.secret.password' })
+webIncident.location.origin.tool = 'tmux_web_snapshot'
+const upWebAudit = await send(devB, 'audit', webRecords)
+const upWebIncident = await send(devB, 'incidents', [webIncident])
+check(stored(upWebAudit) && upWebAudit.res.data.chain_breaks.length === 0 && stored(upWebIncident), 'four web audit records and a web incident are stored, the chain of device B goes on without a break', JSON.stringify(upWebAudit.res.data))
+const webAudit = (await get('mgr', `/api/manager/audit?system=${encodeURIComponent(ORIGIN)}&sort=ts&order=asc&limit=200`)).data
+check(webAudit?.total === 4 && webAudit.items.map((r) => r.kind).join() === 'web_opened,web_navigated,web_origin_allowed,web_certificate' &&
+  webAudit.items.every((r) => r.system === ORIGIN && r.host === ORIGIN && r.session === 'web-1' && r.user === 'user-b' && r.device.name === 'views-laptop-b'),
+  'the audit view lists the web records with the origin as system and host and the web session', JSON.stringify(webAudit?.items?.[0]))
+check((await get('mgr', `/api/manager/audit?host=${encodeURIComponent(ORIGIN)}&kind=web_navigated`)).data?.total === 1 && (await get('mgr', '/api/manager/audit?kind=web_certificate')).data?.total === 1 &&
+  (await get('b', '/api/manager/audit')).data.total === 7 && (await get('a', '/api/manager/audit')).data.total === 7, 'the web kinds filter the audit view, and an operator sees the web records of their own device only')
+const webOne = await get('mgr', `/api/manager/audit/${devB.deviceId}/${auditB.length + 2}`)
+check(webOne.data?.record.kind === 'web_navigated' && webOne.data.record.system === ORIGIN && webOne.data.payload?.data.cause === 'typed', 'one web record keeps its origin and its data', webOne.text.slice(0, 300))
+const webInc = (await get('mgr', `/api/manager/incidents?system=${encodeURIComponent(ORIGIN)}`)).data
+check(webInc?.total === 1 && webInc.items[0].incident_id === 'inc-web-1' && webInc.items[0].system === ORIGIN && webInc.items[0].host === ORIGIN && webInc.items[0].session === 'web-1' && webInc.items[0].origin.tool === 'tmux_web_snapshot',
+  'the incident of a web page has the origin as system and host and the web tool as its origin', JSON.stringify(webInc?.items?.[0]))
+check((await get('mgr', '/api/manager/incidents')).data?.total === 5 && (await get('a', '/api/manager/incidents')).data?.total === 3, 'the web incident is one more in the manager\'s list and not in the other operator\'s')
+// The pages resolve a kind through the catalogue `auditKind` and show an origin (`isOrigin`) as a page. The kinds the test uploaded must
+// have a label in both catalogues and be offered by the filter, and the origin must have the shape the pages treat as one.
+const catalogues = ['en', 'pl'].map((lang) => JSON.parse(readFileSync(new URL(`../i18n/locales/${lang}.json`, import.meta.url), 'utf8')))
+const kindsSource = readFileSync(new URL('../app/utils/kinds.ts', import.meta.url), 'utf8')
+const sentKinds = [...new Set(webAudit.items.map((r) => r.kind))]
+check(sentKinds.length === 4 && sentKinds.every((k) => catalogues.every((c) => typeof c.auditKind?.[k] === 'string' && c.auditKind[k] !== k) && kindsSource.includes(`'${k}'`)) && /^https?:\/\/[^\s/?#]+$/i.test(ORIGIN),
+  'every uploaded web kind has an English and a Polish label (not the raw key) and an entry in the kind filter; the origin is shown as a page')
+
 // ---- nothing refused or secret-shaped in any answer ----
 const all = answers.join('\n')
 check(SECRETS.every((s) => !all.includes(s)) && !/Bearer\s+[A-Za-z0-9._~+/=-]{20,}/.test(all) && !/eyJ[A-Za-z0-9_-]{8,}\.eyJ/.test(all) && !/PRIVATE KEY/.test(all) && !all.includes('Ab1xAb1x'),
