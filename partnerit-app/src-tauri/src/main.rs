@@ -6,6 +6,7 @@ mod audit_view;
 mod auth;
 mod browser;
 mod bundled_core;
+mod desktop_view;
 mod error;
 mod gate;
 mod inbox;
@@ -31,6 +32,9 @@ mod settings;
 mod sidecar;
 mod sync;
 mod terminals;
+mod vnc;
+mod vnc_prompts;
+mod vnc_view;
 
 use bundled_core::Manager;
 use gate::Gate;
@@ -106,6 +110,16 @@ macro_rules! commands {
             rdp_view::rdp_view_ack,
             rdp_view::rdp_view_close,
             rdp_view::rdp_view_input,
+            vnc::vnc_prompts_pending,
+            vnc::vnc_prompt_answer,
+            vnc::vnc_session_pause,
+            vnc::vnc_session_resume,
+            vnc::vnc_session_takeover,
+            vnc::vnc_session_disconnect,
+            vnc_view::vnc_view_open,
+            vnc_view::vnc_view_ack,
+            vnc_view::vnc_view_close,
+            vnc_view::vnc_view_input,
             audit_view::audit_page,
             audit_view::audit_facets,
             audit_view::audit_verify,

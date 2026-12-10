@@ -79,7 +79,7 @@ mod wire;
 pub use connect::{connect, ConnectInfo, ConnectOptions, Security};
 pub use credentials::{CredentialAnswer, CredentialFuture, CredentialKind, CredentialRequest, CredentialSource, Credentials};
 pub use error::{security_type_name, ConnectError, EndReason, SessionError, Stage};
-pub use keys::{char_keysym, Combo, InputEvent, Key, Modifier, MouseButton};
+pub use keys::{char_keysym, text_events, Combo, InputEvent, Key, Modifier, MouseButton};
 pub use manager::{Event, Manager, NoObserver, SessionObserver};
 pub use secret::Secret;
 pub use session::{

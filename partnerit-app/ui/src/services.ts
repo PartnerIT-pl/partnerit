@@ -44,8 +44,9 @@ export const services = reactive({
 
 function setSessions(rows: SessionRow[]): void {
   services.sessionsReceived = performance.now()
-  // The window also sends RDP rows (`kind: "rdp"`, work package 2.3); the panel acts on SSH rows only until its RDP
-  // rows are built (their commands are `rdp_session_*`, and an RDP session may share its name with an SSH one).
+  // The window also sends RDP rows (`kind: "rdp"`, work package 2.3), VNC rows (`kind: "vnc"`, 3.3) and tunnel rows
+  // (`kind: "tunnel"`); the panel acts on SSH rows only until the others are built (their commands are `rdp_session_*`
+  // and `vnc_session_*`, and sessions of different kinds may share a name).
   services.sessions = rows.filter((r) => r.kind === 'ssh')
 }
 

@@ -155,7 +155,8 @@ impl Combo {
         Combo::new(&[Modifier::Super], Key::Char('r'))
     }
 
-    pub(crate) fn events(&self) -> Result<Vec<InputEvent>, String> {
+    /// The events that press the combination: modifiers down in order, the key, then everything up in reverse.
+    pub fn events(&self) -> Result<Vec<InputEvent>, String> {
         let key = self.key.keysym().ok_or_else(|| format!("no keysym for {:?}", self.key))?;
         let mods: Vec<u32> = self.modifiers.iter().map(|m| m.keysym()).collect();
         let mut ev: Vec<InputEvent> = mods.iter().map(|k| InputEvent::Key { keysym: *k, down: true }).collect();
@@ -197,7 +198,7 @@ pub enum InputEvent {
 }
 
 /// The events that type `text`. `\n` is Enter and `\t` is Tab; `\r` is skipped; other control characters are refused.
-pub(crate) fn text_events(text: &str) -> Result<Vec<InputEvent>, String> {
+pub fn text_events(text: &str) -> Result<Vec<InputEvent>, String> {
     let mut ev = Vec::with_capacity(text.len() * 2);
     for c in text.chars() {
         let keysym = match c {

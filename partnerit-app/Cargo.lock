@@ -3803,6 +3803,8 @@ dependencies = [
  "partnerit-ssh",
  "partnerit-sync",
  "partnerit-systems",
+ "partnerit-vnc",
+ "partnerit-vnc-tools",
  "serde",
  "serde_json",
  "tauri",

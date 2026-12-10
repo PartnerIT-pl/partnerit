@@ -62,209 +62,38 @@
 //! # Frame format and rate (spike 0.7, `docs/spikes/render.md`)
 //!
 //! The spike chose JPEG over a `Channel`, at most 3 frames in flight acknowledged after drawing, and only changed
-//! rectangles where the decoder reports them. A rectangle of at most [`RAW_MAX_PIXELS`] pixels goes raw instead: the
+//! rectangles where the decoder reports them. A rectangle of at most `RAW_MAX_PIXELS` (`desktop_view.rs`, 128 x 128) pixels goes raw instead: the
 //! JPEG header and the encoding cost more than the pixels there (a typed character, a blinking caret), and raw is
 //! lossless. The rate is not fixed: a new rectangle goes as soon as the window has room, so the page's drawing speed
 //! sets the rate.
 
 use crate::error::ApiError;
 use crate::services::Services;
-use partnerit_rdp::{FrameUpdate, InputEvent, Key, Modifier, MouseButton, Region, Scancode, Session};
+#[cfg(test)]
+use partnerit_rdp::Region;
+use partnerit_rdp::{InputEvent, Key, Modifier, MouseButton, Scancode};
 use partnerit_rdp_tools::RdpManager;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::State;
-use tokio::sync::{watch, Semaphore};
 
-/// Binary messages a view may have unacknowledged (spike 0.7: 3 frames in flight).
-pub const WINDOW: usize = 3;
-/// Bytes of the header of a binary message.
-pub const HEADER: usize = 16;
-pub const FORMAT_RAW: u8 = 1;
-pub const FORMAT_JPEG: u8 = 2;
-/// Flag of the last rectangle of an update.
-pub const FLAG_LAST: u8 = 1;
-/// The largest rectangle sent raw (64 KiB of pixels).
-pub const RAW_MAX_PIXELS: usize = 128 * 128;
-/// JPEG quality (spike 0.7 measured 80).
-pub const JPEG_QUALITY: u8 = 80;
-/// How often the pointer position is looked at when nothing else changes.
-const POINTER_TICK: Duration = Duration::from_millis(100);
+// The frame transport is shared with the VNC view (`desktop_view.rs`); its names stay available here.
+pub use crate::desktop_view::{ViewOpened, Views};
+#[cfg(test)]
+pub use crate::desktop_view::{FLAG_LAST, FORMAT_JPEG, FORMAT_RAW, HEADER, WINDOW};
+
+/// One RDP region as a binary message (the page's format, see `desktop_view.rs`).
+#[cfg(test)]
+pub fn encode_region(r: &Region, desktop: (u16, u16), last: bool) -> Vec<u8> {
+    crate::desktop_view::encode_rect(r.x, r.y, r.width, r.height, &r.rgba, desktop, last)
+}
+
 /// Longest text of one `text` input event.
 const MAX_TEXT: usize = 4096;
 /// Most events of one `rdp_view_input` call.
 const MAX_EVENTS: usize = 1024;
-
-#[derive(Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum Control {
-    Size { width: u16, height: u16 },
-    Pointer { x: u16, y: u16, visible: bool },
-    Closed { reason: String },
-}
-
-fn json_message(c: &Control) -> InvokeResponseBody {
-    InvokeResponseBody::Json(serde_json::to_string(c).expect("control messages serialize"))
-}
-
-/// One rectangle as a binary message: the header, then the pixels raw or as a JPEG.
-pub fn encode_region(r: &Region, desktop: (u16, u16), last: bool) -> Vec<u8> {
-    let pixels = usize::from(r.width) * usize::from(r.height);
-    let mut out = Vec::with_capacity(HEADER + if pixels <= RAW_MAX_PIXELS { pixels * 4 } else { pixels / 4 });
-    out.extend_from_slice(&[0u8; HEADER]);
-    let mut format = FORMAT_RAW;
-    if pixels > RAW_MAX_PIXELS {
-        let mut jpeg = Vec::with_capacity(pixels / 4);
-        match jpeg_encoder::Encoder::new(&mut jpeg, JPEG_QUALITY).encode(&r.rgba, r.width, r.height, jpeg_encoder::ColorType::Rgba) {
-            Ok(()) => {
-                format = FORMAT_JPEG;
-                out.extend_from_slice(&jpeg);
-            }
-            // Not expected (the size is checked by the library); the rectangle then goes raw.
-            Err(_) => out.extend_from_slice(&r.rgba),
-        }
-    } else {
-        out.extend_from_slice(&r.rgba);
-    }
-    out[0] = format;
-    out[1] = if last { FLAG_LAST } else { 0 };
-    for (i, v) in [r.x, r.y, r.width, r.height, desktop.0, desktop.1, 0].into_iter().enumerate() {
-        out[2 + i * 2..4 + i * 2].copy_from_slice(&v.to_le_bytes());
-    }
-    out
-}
-
-/// The page's open view.
-struct PageView {
-    window: Arc<Semaphore>,
-    /// Dropping it ends the forwarder.
-    _cancel: watch::Sender<()>,
-}
-
-/// The open views of one login.
-#[derive(Default)]
-pub struct Views {
-    open: Mutex<BTreeMap<u64, PageView>>,
-    next: AtomicU64,
-}
-
-/// What `rdp_view_open` returns.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ViewOpened {
-    pub view: u64,
-    pub width: u16,
-    pub height: u16,
-    /// `agent` (view only) or `user`.
-    pub control: &'static str,
-}
-
-impl Views {
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, PageView>> {
-        self.open.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// Starts sending the session's desktop to `channel`.
-    pub fn open(&self, session: Arc<Session>, paused: bool, channel: Channel<InvokeResponseBody>) -> ViewOpened {
-        let view = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-        let window = Arc::new(Semaphore::new(WINDOW));
-        let (cancel, cancelled) = watch::channel(());
-        let (width, height) = session.size();
-        tauri::async_runtime::spawn(forward(session, channel, window.clone(), cancelled));
-        self.lock().insert(view, PageView { window, _cancel: cancel });
-        ViewOpened { view, width, height, control: if paused { "user" } else { "agent" } }
-    }
-
-    /// The page drew `count` binary messages. The window never grows past [`WINDOW`], whatever the page claims.
-    pub fn ack(&self, view: u64, count: u32) {
-        if let Some(v) = self.lock().get(&view) {
-            let room = WINDOW.saturating_sub(v.window.available_permits());
-            v.window.add_permits((count as usize).min(room));
-        }
-    }
-
-    pub fn close(&self, view: u64) {
-        self.lock().remove(&view);
-    }
-
-    /// The end of the login.
-    pub fn close_all(&self) {
-        self.lock().clear();
-    }
-
-    #[cfg(test)]
-    pub fn count(&self) -> usize {
-        self.lock().len()
-    }
-}
-
-/// Sends the desktop's changes until the session ends, the page goes, or the view is closed.
-async fn forward(session: Arc<Session>, ch: Channel<InvokeResponseBody>, window: Arc<Semaphore>, mut cancelled: watch::Receiver<()>) {
-    let mut stream = session.damage();
-    let mut size = (0u16, 0u16);
-    let mut pointer: Option<(u16, u16, bool)> = None;
-    let mut tick = tokio::time::interval(POINTER_TICK);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let send_pointer = |pointer: &mut Option<(u16, u16, bool)>| -> bool {
-        let p = session.pointer();
-        let now = (p.x, p.y, p.visible);
-        if *pointer != Some(now) {
-            *pointer = Some(now);
-            return ch.send(json_message(&Control::Pointer { x: p.x, y: p.y, visible: p.visible })).is_ok();
-        }
-        true
-    };
-    loop {
-        let update: FrameUpdate = tokio::select! {
-            _ = cancelled.changed() => return,
-            _ = tick.tick() => {
-                if !send_pointer(&mut pointer) {
-                    return;
-                }
-                continue;
-            }
-            u = stream.next() => match u {
-                Some(u) => u,
-                None => {
-                    let reason = session.end_reason().map(|r| r.message()).unwrap_or_else(|| "the session ended".into());
-                    let _ = ch.send(json_message(&Control::Closed { reason }));
-                    return;
-                }
-            },
-        };
-        if (update.width, update.height) != size {
-            size = (update.width, update.height);
-            if ch.send(json_message(&Control::Size { width: size.0, height: size.1 })).is_err() {
-                return;
-            }
-        }
-        let n = update.regions.len();
-        for (i, region) in update.regions.into_iter().enumerate() {
-            tokio::select! {
-                _ = cancelled.changed() => return,
-                permit = window.acquire() => match permit {
-                    Ok(p) => p.forget(),
-                    Err(_) => return,
-                },
-            }
-            let last = i + 1 == n;
-            let msg = match tokio::task::spawn_blocking(move || encode_region(&region, size, last)).await {
-                Ok(m) => m,
-                Err(_) => return,
-            };
-            if ch.send(InvokeResponseBody::Raw(msg)).is_err() {
-                return;
-            }
-        }
-        if !send_pointer(&mut pointer) {
-            return;
-        }
-    }
-}
 
 // ---- the user's input
 

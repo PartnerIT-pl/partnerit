@@ -517,6 +517,17 @@ impl Session {
         if self.shared.input_paused.load(Ordering::SeqCst) {
             return Err(SessionError::InputPaused);
         }
+        self.send_input(events).await
+    }
+
+    /// Sends the human's input from the application's view. Unlike [`Session::input`] it is not refused while the
+    /// input is paused: [`Session::pause_input`] stops the agents' input so that the human can take the desktop (the
+    /// counterpart of `partnerit_rdp::Session::input_from_user`). Who may call it, and when, is the caller's decision.
+    pub async fn input_from_user(&self, events: &[InputEvent]) -> Result<(), SessionError> {
+        self.send_input(events).await
+    }
+
+    async fn send_input(&self, events: &[InputEvent]) -> Result<(), SessionError> {
         let (w, h) = self.size();
         for e in events {
             if let InputEvent::MouseMove { x, y } = e {

@@ -1,17 +1,17 @@
-//! The sessions panel's data and commands (work package 1.9, the counterpart of the owner's `ai-sesje` mod): every SSH
-//! and RDP session of the window with who holds it and what it is doing, the user's pause ("take the keyboard") and
+//! The sessions panel's data and commands (work package 1.9, the counterpart of the owner's `ai-sesje` mod): every SSH,
+//! RDP and VNC session of the window (and the SSH tunnels of the VNC sessions) with who holds it and what it is doing, the user's pause ("take the keyboard") and
 //! the view of a session's terminal in a tab.
 //!
 //! The data comes from the application's own state (`partnerit-ssh`'s and `partnerit-rdp-tools`' session lists, the
 //! leases, the job records, the registry of hosts and systems, the agent launches), not from tmux or log files as in
 //! the original. Rows carry summaries only: the last command is the same redacted text the audit record holds, a job
-//! is shown with its redacted command; no output and no secret is in the event. VNC sessions do not exist in the
-//! window yet.
+//! is shown with its redacted command; no output and no secret is in the event.
 //!
 //! # Rows by kind
 //!
 //! Every row has the fields of [`SessionRow`]; `kind` says which layer it belongs to and which commands act on it.
-//! SSH and RDP sessions may have the same `name` (`ai-<host>`): the page keys rows by `kind` and `name`.
+//! SSH and RDP sessions may have the same `name` (`ai-<host>`): the page keys rows by `kind` and `name` (a VNC session
+//! and its tunnel have the same name and kinds `vnc` and `tunnel`).
 //! - `ssh` (SSH sessions): commands `session_pause`, `session_resume`, `session_disconnect`, `session_view` (a terminal
 //!   tab, `terminals.rs`). `desktop` is absent.
 //! - `rdp` (RDP sessions of the agents, work package 2.3): commands `rdp_session_pause`, `rdp_session_resume`,
@@ -24,6 +24,23 @@
 //!   when; an agent may pause itself, then `by` is `agent`) or `ENDED`; `holder` and `lease_left_secs` as for SSH;
 //!   `jobs` is empty and `last_command` absent (an `exec` runs in the PowerShell worker and is not listed yet);
 //!   `desktop` is the desktop size.
+//! - `vnc` (VNC sessions of the agents, work package 3.3): commands `vnc_session_pause`, `vnc_session_resume`,
+//!   `vnc_session_takeover`, `vnc_session_disconnect` (`vnc.rs`), and the desktop view `vnc_view_open` / `vnc_view_ack` /
+//!   `vnc_view_input` / `vnc_view_close` (`vnc_view.rs`). `name` is `ai-<host>-vnc-<port>` (with a tunnel, the host is
+//!   the SSH host's). `target` is the VNC server as the agent named it, `host:port` (as the SSH host sees it when
+//!   tunnelled); `host` the desktop's name from the server, else the address; `systems` is empty; `account` is empty
+//!   (VNC has no account of its own: an Apple server's account is asked in the question, not shown here); `phase`,
+//!   `state` (`READY`, `PAUSED`, `ENDED`), `holder`, `lease_left_secs`, `paused`, `jobs` (empty), `last_command`
+//!   (absent) and `desktop` as for RDP. `vnc` says how the session is protected: `tunnelled` (the route to the SSH host
+//!   is encrypted; VNC itself never is), `via` (`account@host:port` of the SSH end) and `security` (what the server
+//!   asked for: `None`, `VNC authentication` or `Apple Remote Desktop`; the page should warn about `None` and about a
+//!   direct, unencrypted connection to loopback).
+//! - `tunnel` (the SSH tunnel of a tunnelled VNC session, from `SshManager::forwards()`): `name` is the VNC session's
+//!   name (the page shows the two together); `target` is `account@host:port` of the SSH end, `host` its host, `account`
+//!   its account; `phase` `ready` and `state` `OPEN` (a closed tunnel leaves the list); no holder, no commands: it ends
+//!   with its session, and a session ends when its tunnel does. `tunnel` has `local` (`127.0.0.1:<port>` on this
+//!   machine) and `remote` (`host:port` as the SSH host sees it). A tunnel row may appear before its VNC row (the tunnel
+//!   is up while the password question is open) and stays until the tunnel is closed.
 //!
 //! The `sessions` event is sent when the list changes. The watcher looks at it every second and on every host event
 //! (a tool call), because a lease that runs out or a command that returns is not an event of its own.
@@ -35,9 +52,11 @@ use crate::services::{Running, Services};
 use crate::terminals::Term;
 use crate::rdp::RdpLayer;
 use partnerit_identity::ConversationId;
+use crate::vnc::VncLayer;
 use partnerit_rdp_tools::{RdpManager, SessionInfo as RdpSessionInfo};
-use partnerit_ssh::{Fail, SessionInfo, SshManager};
+use partnerit_ssh::{Fail, ForwardInfo, SessionInfo, SshManager};
 use partnerit_systems::Registry;
+use partnerit_vnc_tools::{SessionInfo as VncSessionInfo, VncManager};
 use serde::Serialize;
 use serde_json::json;
 use std::sync::{Arc, Weak};
@@ -88,17 +107,37 @@ pub struct LastView {
     pub conversation: Option<String>,
 }
 
-/// The desktop of an RDP session.
+/// The desktop of an RDP or VNC session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DesktopView {
     pub width: u16,
     pub height: u16,
 }
 
+/// How a VNC session is protected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VncView {
+    /// True when the session runs through an SSH tunnel.
+    pub tunnelled: bool,
+    /// `account@host:port` of the SSH end of the tunnel.
+    pub via: Option<String>,
+    /// `None`, `VNC authentication` or `Apple Remote Desktop`.
+    pub security: &'static str,
+}
+
+/// An SSH tunnel of a VNC session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TunnelView {
+    /// `127.0.0.1:<port>` on this machine.
+    pub local: String,
+    /// `host:port` as the SSH host sees it.
+    pub remote: String,
+}
+
 /// One session as the panel shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionRow {
-    /// `ssh` or `rdp` (VNC will use its own).
+    /// `ssh`, `rdp`, `vnc` or `tunnel`.
     pub kind: &'static str,
     pub name: String,
     /// `user@host:port` as typed.
@@ -114,7 +153,8 @@ pub struct SessionRow {
     pub account: String,
     /// `connecting`, `ready` or `closed`.
     pub phase: &'static str,
-    /// The library's state. SSH: `READY`, `BUSY`, `BLOCKED`, `CONNECTING`, `CLOSED`; RDP: `READY`, `PAUSED`, `ENDED`.
+    /// The library's state. SSH: `READY`, `BUSY`, `BLOCKED`, `CONNECTING`, `CLOSED`; RDP and VNC: `READY`, `PAUSED`,
+    /// `ENDED`; a tunnel: `OPEN`.
     pub state: &'static str,
     pub holder: Option<HolderView>,
     /// Seconds until the holder's lease runs out when it stays idle; the page counts down from the moment of the event.
@@ -122,8 +162,12 @@ pub struct SessionRow {
     pub paused: Option<PausedView>,
     pub jobs: Vec<JobView>,
     pub last_command: Option<LastView>,
-    /// RDP only: the desktop size.
+    /// RDP and VNC: the desktop size.
     pub desktop: Option<DesktopView>,
+    /// VNC only: how the session is protected.
+    pub vnc: Option<VncView>,
+    /// Tunnel rows only: the two ends.
+    pub tunnel: Option<TunnelView>,
 }
 
 /// `uid:account@machine` (the identity the remote shell reported) in its parts.
@@ -226,6 +270,8 @@ pub fn rows(ssh: &SshManager, agents: &Agents, systems: Option<&Registry>) -> Ve
                     .collect(),
                 last_command: i.last_command.as_ref().map(|l| last_view(l, busy)),
                 desktop: None,
+                vnc: None,
+                tunnel: None,
                 name: i.name,
                 target: i.target,
             }
@@ -263,14 +309,82 @@ fn rdp_row(i: RdpSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         jobs: Vec::new(),
         last_command: None,
         desktop: Some(DesktopView { width: i.desktop.0, height: i.desktop.1 }),
+        vnc: None,
+        tunnel: None,
         name: i.name,
         target: i.target,
     }
 }
 
+/// The rows of the VNC sessions.
+pub fn vnc_rows(vnc: &VncManager, agents: &Agents) -> Vec<SessionRow> {
+    vnc_rows_with(vnc, |c| holder_view(agents, c))
+}
+
+/// [`vnc_rows`] with the holder's view from `holder`.
+pub(crate) fn vnc_rows_with(vnc: &VncManager, holder: impl Fn(&ConversationId) -> HolderView) -> Vec<SessionRow> {
+    let ttl = vnc.settings().lease_ttl.as_secs();
+    vnc.list().into_iter().map(|i| vnc_row(i, ttl, &holder)).collect()
+}
+
+fn vnc_row(i: VncSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> HolderView) -> SessionRow {
+    let host = if i.server_name.is_empty() { i.target.rsplit_once(':').map(|(h, _)| h).unwrap_or(&i.target).trim_matches(['[', ']']).to_string() } else { i.server_name.clone() };
+    SessionRow {
+        kind: "vnc",
+        host,
+        systems: Vec::new(),
+        system_assigned: false,
+        account: String::new(),
+        phase: if i.state == "ENDED" { "closed" } else { "ready" },
+        state: i.state,
+        holder: i.holder.as_ref().map(holder),
+        lease_left_secs: i.holder.as_ref().map(|_| ttl.saturating_sub(i.idle_secs)),
+        paused: i.paused_by.clone().zip(i.paused_since_ms).map(|(by, since_ms)| PausedView { by, since_ms }),
+        jobs: Vec::new(),
+        last_command: None,
+        desktop: Some(DesktopView { width: i.desktop.0, height: i.desktop.1 }),
+        vnc: Some(VncView { tunnelled: i.via.is_some(), via: i.via, security: i.security }),
+        tunnel: None,
+        name: i.name,
+        target: i.target,
+    }
+}
+
+/// The rows of the SSH tunnels (`SshManager::forwards()`; today only the VNC sessions open them).
+pub fn tunnel_rows(ssh: &SshManager) -> Vec<SessionRow> {
+    ssh.forwards().into_iter().map(tunnel_row).collect()
+}
+
+fn tunnel_row(f: ForwardInfo) -> SessionRow {
+    let (account, host) = target_parts(&f.target);
+    let (account, host) = (account.to_string(), host.to_string());
+    SessionRow {
+        kind: "tunnel",
+        host,
+        systems: Vec::new(),
+        system_assigned: false,
+        account,
+        phase: "ready",
+        state: "OPEN",
+        holder: None,
+        lease_left_secs: None,
+        paused: None,
+        jobs: Vec::new(),
+        last_command: None,
+        desktop: None,
+        vnc: None,
+        tunnel: Some(TunnelView { local: f.local, remote: f.remote }),
+        name: f.name,
+        target: f.target,
+    }
+}
+
+/// Every row of every kind: SSH, RDP, VNC, then the tunnels.
 pub fn rows_of(r: &Running) -> Vec<SessionRow> {
     let mut rows = rows(&r.ssh, &r.agents, r.systems.as_deref());
     rows.extend(rdp_rows(&r.rdp.mgr, &r.agents));
+    rows.extend(vnc_rows(&r.vnc.mgr, &r.agents));
+    rows.extend(tunnel_rows(&r.ssh));
     rows
 }
 
@@ -280,11 +394,12 @@ pub fn emit(app: &AppHandle, rows: Vec<SessionRow>) {
 
 /// Sends the `sessions` event whenever the list changes (the countdown of a lease is not a change). Holds weak
 /// handles, so it never keeps the services alive.
-pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, rdp: &Arc<RdpLayer>, agents: &Arc<Agents>, systems: Option<&Arc<Registry>>) -> tauri::async_runtime::JoinHandle<()> {
+pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, rdp: &Arc<RdpLayer>, vnc: &Arc<VncLayer>, agents: &Arc<Agents>, systems: Option<&Arc<Registry>>) -> tauri::async_runtime::JoinHandle<()> {
     let mut events = host.subscribe();
     let (ssh, agents, systems): (Weak<SshManager>, Weak<Agents>, Option<Weak<Registry>>) =
         (Arc::downgrade(ssh), Arc::downgrade(agents), systems.map(Arc::downgrade));
     let rdp: Weak<RdpLayer> = Arc::downgrade(rdp);
+    let vnc: Weak<VncLayer> = Arc::downgrade(vnc);
     tauri::async_runtime::spawn(async move {
         let mut last: Option<Vec<SessionRow>> = None;
         let mut tick = tokio::time::interval(TICK);
@@ -297,10 +412,12 @@ pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, 
                     }
                 }
             }
-            let (Some(ssh), Some(rdp), Some(agents)) = (ssh.upgrade(), rdp.upgrade(), agents.upgrade()) else { return };
+            let (Some(ssh), Some(rdp), Some(vnc), Some(agents)) = (ssh.upgrade(), rdp.upgrade(), vnc.upgrade(), agents.upgrade()) else { return };
             let systems = systems.as_ref().and_then(Weak::upgrade);
             let mut now = rows(&ssh, &agents, systems.as_deref());
             now.extend(rdp_rows(&rdp.mgr, &agents));
+            now.extend(vnc_rows(&vnc.mgr, &agents));
+            now.extend(tunnel_rows(&ssh));
             let mut compare = now.clone();
             for r in &mut compare {
                 r.lease_left_secs = None;
@@ -416,6 +533,49 @@ mod tests {
     }
 
     #[test]
+    fn vnc_and_tunnel_rows_carry_what_the_panel_shows() {
+        let info = |via: Option<&str>| VncSessionInfo {
+            name: "ai-127-0-0-1-vnc-5901".into(),
+            id: 4,
+            target: "127.0.0.1:5901".into(),
+            route: "direct (loopback)".into(),
+            state: "PAUSED",
+            holder: None,
+            idle_secs: 0,
+            server_name: String::new(),
+            security: "VNC authentication",
+            created_ms: 0,
+            paused_by: Some("alice".into()),
+            paused_since_ms: Some(77),
+            desktop: (1024, 768),
+            via: via.map(str::to_string),
+        };
+        let holder = |c: &ConversationId| HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None };
+        let row = vnc_row(info(None), 120, &holder);
+        assert_eq!((row.kind, row.state, row.phase, row.host.as_str(), row.account.as_str()), ("vnc", "PAUSED", "ready", "127.0.0.1", ""));
+        assert_eq!(row.paused, Some(PausedView { by: "alice".into(), since_ms: 77 }));
+        assert_eq!(row.desktop, Some(DesktopView { width: 1024, height: 768 }));
+        assert_eq!(row.vnc, Some(VncView { tunnelled: false, via: None, security: "VNC authentication" }));
+        let tunnelled = vnc_row(info(Some("tester@gate.example.test:22")), 120, &holder);
+        assert_eq!(tunnelled.vnc.map(|v| (v.tunnelled, v.via)), Some((true, Some("tester@gate.example.test:22".to_string()))));
+
+        let t = tunnel_row(ForwardInfo {
+            name: "ai-127-0-0-1-vnc-5901".into(),
+            id: 9,
+            target: "tester@gate.example.test:22".into(),
+            local: "127.0.0.1:40001".into(),
+            remote: "localhost:5901".into(),
+            terminal: "t9".into(),
+            created_ms: 0,
+        });
+        assert_eq!((t.kind, t.state, t.phase, t.host.as_str(), t.account.as_str(), t.target.as_str()), ("tunnel", "OPEN", "ready", "gate.example.test", "tester", "tester@gate.example.test:22"));
+        assert_eq!(t.tunnel, Some(TunnelView { local: "127.0.0.1:40001".into(), remote: "localhost:5901".into() }));
+        assert!(t.holder.is_none() && t.desktop.is_none() && t.vnc.is_none());
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(v["tunnel"]["remote"], "localhost:5901");
+    }
+
+    #[test]
     fn a_row_serialises_without_output_or_secrets() {
         let row = SessionRow {
             kind: "ssh",
@@ -433,6 +593,8 @@ mod tests {
             jobs: vec![JobView { id: "job-1".into(), command: "sleep 5".into(), state: "RUNNING".into(), started_ms: 1 }],
             last_command: Some(last_view(&last("run", Some(0)), false)),
             desktop: None,
+            vnc: None,
+            tunnel: None,
         };
         let v = serde_json::to_value(&row).unwrap();
         assert_eq!(v["holder"]["cli"], "claude");

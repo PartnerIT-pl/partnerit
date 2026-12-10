@@ -28,9 +28,8 @@ the window and the helper programs it starts. In the window choose "Multi-user (
 `http://127.0.0.1:38493`.
 
 **Status on 2026-12-10:** SSH work, approvals, secret redaction and the audit log work in the window on Linux, with
-the server or without it. The RDP tools are given to the window's agents, but the window's page for them (the
-certificate and password questions, the desktop view, the sessions panel rows) is not built yet; the VNC tools work
-only in a test harness so far. Windows and macOS have not been tested. The project is internal to the organisation, is built from source and has no public release; the plan is in
+the server or without it. The RDP and VNC tools are given to the window's agents, but the window's page for them (the
+questions, the desktop view, the sessions panel rows) is not built yet. Windows and macOS have not been tested. The project is internal to the organisation, is built from source and has no public release; the plan is in
 [`docs/PLAN.md`](docs/PLAN.md).
 
 ## What it does
@@ -55,11 +54,11 @@ Status as of 2026-12-10. Each row is described in full below the table.
 |---|---|---|
 | Work mode | "Standalone" (no login, no server, no synchronisation, its own data) or "server", chosen at the first start and changeable later in the settings | works on Linux; the restart on Windows and macOS is not tested |
 | Login | OAuth 2.0 (authorization code with PKCE) in the system browser; offline ticket renewed with a refresh token | works on Linux; the window shows the account's id and roles, not its name |
-| Agents in terminals | Claude Code and Copilot CLI started by the application, with tools provided by an MCP server | works on Linux; agents get the RDP tools (see `tmux_rdp_*`), not the VNC tools yet |
+| Agents in terminals | Claude Code and Copilot CLI started by the application, with tools provided by an MCP server | works on Linux; agents get the RDP and VNC tools (see `tmux_rdp_*`, `tmux_vnc_*`) |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
 | `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: works in the test driver against xrdp; in the window the tools, the questions, the sessions rows and the desktop frames are wired, but the page does not show them yet, so a connect from the window waits for a question nobody sees and is cancelled after 2 minutes |
-| `tmux_vnc_*` | VNC compiled into the application | in progress: works in the test driver against TigerVNC; not in the window yet |
-| Sessions panel | who holds which session, the last command of the holder, a bar of background jobs, pausing the agents to take the keyboard | works for SSH sessions and agents; RDP rows are sent to the page but not shown yet; VNC rows are not built |
+| `tmux_vnc_*` | VNC compiled into the application | in progress: works in the test driver against TigerVNC; in the window the tools, the password question, the sessions rows (also for the SSH tunnel) and the desktop frames are wired, but the page does not show them yet, so a connect from the window waits for a question nobody sees and is cancelled after 2 minutes |
+| Sessions panel | who holds which session, the last command of the holder, a bar of background jobs, pausing the agents to take the keyboard | works for SSH sessions and agents; RDP, VNC and SSH-tunnel rows are sent to the page but not shown yet |
 | Audit view | what the agents and the application did on this workstation, with the integrity of the log | works on Linux; reads the local file only, no export |
 | Approval gate | holds a risky command, measures its impact read-only, Proceed / Cancel | works on Linux for the SSH tools and the agent's own shell |
 | System identity | a host is recognised by the fingerprint of its SSH host key (or RDP certificate) with the machine's name; hosts belong to named systems, which carry the prefix of their issues | in progress: hosts are recorded and shared; the question "which system is this host?" and the Systems view are built, a new host is announced in the window by a notification and a count on the Systems tool |
@@ -115,8 +114,8 @@ the bar above the agent's terminal, the tab's tooltip and the Sessions panel sho
 
 Tested in the window with a stand-in CLI and one real run per CLI that connects over SSH
 (`partnerit-app/tests/e2e-window.sh`), and without the window with both real CLIs
-(`partnerit-app/tests/e2e-agents.sh`); Linux only. The window gives its agents the RDP tools (its page for them is in
-progress, see `tmux_rdp_*`), not the VNC tools yet (they work in the test driver).
+(`partnerit-app/tests/e2e-agents.sh`); Linux only. The window gives its agents the RDP and VNC tools (its page for them
+is in progress, see `tmux_rdp_*` and `tmux_vnc_*`).
 </details>
 
 <details>
@@ -180,15 +179,26 @@ RDP tools through `partnerit-desktop-tools`: connect with the password asked of 
 click, move, scroll, type, keys, pause and resume, leases between conversations, destructive typed lines held for
 approval, secrets refused, audit records; no command channel, no files and no clipboard tools) work in the test driver
 against TigerVNC, directly on loopback and through an SSH tunnel that the application opens with `ssh` for a remote
-server (`via`; `partnerit-app/tests/e2e-vnc.sh`). The view in the window and the wiring of the tools into the
-window are not built yet; servers that need VeNCrypt or TLS are not supported.
+server (`via`; `partnerit-app/tests/e2e-vnc.sh`). Servers that need VeNCrypt or TLS are not supported.
+
+In the window (work package 3.3, in progress): the tools are registered for the window's agents with the window's
+approvals and incident sink, and `via` opens its tunnel through the window's SSH layer (its host-key and password
+questions are the usual SSH questions); the VNC password goes to the page as the `vnc-prompts` event and comes back
+through `vnc_prompt_answer`, never through the agent; the sessions panel gets VNC rows (`kind: "vnc"`) with pause,
+resume, takeover by another of the window's agents and disconnect, and a row for the SSH tunnel (`kind: "tunnel"`);
+the desktop goes to the page as changed rectangles with the same transport as RDP (raw RGBA for small ones, JPEG for
+larger ones, at most three unacknowledged) and the user's mouse and keyboard come back only while the user has paused
+the agents; the end of the login and closing the window end every VNC session and close its tunnel before the SSH
+sessions end. This logic is tested against TigerVNC containers, directly and through a real SSH tunnel
+(`cargo test -p partnerit-app vnc`). The page side (the question dialog, the desktop view, the panel rows) is not built
+yet.
 </details>
 
 <details>
 <summary><b>Sessions panel</b>: what is built and tested</summary>
 
-SSH sessions and the agents of the window; RDP rows are sent by the window but the page does not show them yet, VNC
-rows are not built. A side panel of the window (the
+SSH sessions and the agents of the window; RDP, VNC and SSH-tunnel rows are sent by the window but the page does not
+show them yet. A side panel of the window (the
 "Sessions" button with a count) lists every SSH session with its host, system, account, state, the agent tab that holds
 it and when the lease runs out, its running background jobs and the last command with its result; the commands' output
 is not shown.

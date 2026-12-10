@@ -126,6 +126,8 @@ pub struct VncSession {
     vnc: Arc<Session>,
     tunnel: Option<Arc<dyn Tunnel>>,
     paused: AtomicBool,
+    /// Who paused the agents (`agent` or the user's label) and when (ms since the epoch); for the sessions panel.
+    paused_by: Mutex<Option<(String, u64)>>,
     action: tokio::sync::Mutex<()>,
     created_ms: u64,
     last_screenshot: Mutex<Option<Instant>>,
@@ -191,6 +193,13 @@ pub struct SessionInfo {
     pub server_name: String,
     pub security: &'static str,
     pub created_ms: u64,
+    /// Who paused the agents (`agent` or the user's label) and since when (ms since the epoch); `None` when not paused.
+    pub paused_by: Option<String>,
+    pub paused_since_ms: Option<u64>,
+    /// The desktop size (width, height).
+    pub desktop: (u16, u16),
+    /// `account@host:port` of the SSH end when the session runs through a tunnel.
+    pub via: Option<String>,
 }
 
 /// The tunnel of `connect`: the SSH destination and port.
@@ -570,6 +579,7 @@ impl VncManager {
             vnc: session.clone(),
             tunnel: tunnel.clone(),
             paused: AtomicBool::new(false),
+            paused_by: Mutex::new(None),
             action: tokio::sync::Mutex::new(()),
             created_ms: now_ms(),
             last_screenshot: Mutex::new(None),
@@ -728,6 +738,7 @@ impl VncManager {
             .map(|s| {
                 let holder = self.book.leases().holder(&s.id());
                 let info = s.vnc.info();
+                let paused_by = if s.paused() { s.paused_by.lock().unwrap_or_else(|p| p.into_inner()).clone() } else { None };
                 SessionInfo {
                     name: s.name(),
                     id: s.id(),
@@ -739,6 +750,10 @@ impl VncManager {
                     server_name: info.server_name,
                     security: info.security.as_str(),
                     created_ms: s.created_ms,
+                    paused_by: paused_by.clone().map(|p| p.0),
+                    paused_since_ms: paused_by.map(|p| p.1),
+                    desktop: s.vnc.size(),
+                    via: s.tunnel.as_ref().map(|t| t.ssh_target()),
                 }
             })
             .collect()
@@ -980,7 +995,9 @@ impl VncManager {
     /// The user takes over: every key is released, input tools refuse until the user resumes. Needs no lease.
     pub async fn pause(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
-        s.paused.store(true, Ordering::SeqCst);
+        if !s.paused.swap(true, Ordering::SeqCst) {
+            *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = Some(("agent".to_string(), now_ms()));
+        }
         let released = s.vnc.pause_input().await;
         record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "vnc_paused", json!({"by": "agent"}));
         let mut v = json!({
@@ -1014,7 +1031,51 @@ impl VncManager {
             return false;
         }
         s.vnc.resume_input();
+        *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = None;
         record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "vnc_resumed", json!({"by": "user"}));
+        true
+    }
+
+    /// The user takes the desktop in the window (the counterpart of the RDP manager's `pause_by_user`): the agents'
+    /// input is refused until [`VncManager::resume_by_user`], keys the client holds are released. `by` is the user's
+    /// label, kept for the sessions panel. False when there is no such session or it was already paused (then nothing
+    /// changes, also not who paused it).
+    pub async fn pause_by_user(&self, name: &str, by: &str) -> bool {
+        let Some(s) = self.by_name(name) else { return false };
+        if s.paused.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = Some((by.to_string(), now_ms()));
+        let released = s.vnc.pause_input().await;
+        record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "vnc_paused", json!({"by": "user", "user": by, "keys_released": released.is_ok()}));
+        true
+    }
+
+    /// The user's mouse and keyboard from the window's view. Only while the agents are paused; otherwise refused with
+    /// `not_paused` and nothing is sent. Counts as input sent to the session, so an approval held before it can no
+    /// longer be redeemed. Not recorded in the audit log: what the user types may be a password.
+    pub async fn user_input(&self, name: &str, events: &[partnerit_vnc::InputEvent]) -> Result<(), Fail> {
+        let Some(s) = self.by_name(name) else {
+            return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no VNC session '{}'.", shown(name))));
+        };
+        if !s.paused() {
+            return Err(Fail::new(code::BUSY, "not_paused", "The agents control this session: take control (pause) before sending input.").with("session", json!(s.name())));
+        }
+        if events.is_empty() {
+            return Ok(());
+        }
+        s.ctx.note_send();
+        s.vnc.input_from_user(events).await.map_err(|e| self.input_fail(&s, e))
+    }
+
+    /// The user ends the session from the window, whoever holds it (the page asks for confirmation first): keys
+    /// released, the connection closed, the tunnel ended, the lease forgotten. False when there is no such session.
+    pub async fn disconnect_by_user(&self, name: &str, by: &str) -> bool {
+        let Some(s) = self.by_name(name) else { return false };
+        record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "vnc_disconnect", json!({"by": "user", "user": by}));
+        *s.end_note.lock().unwrap_or_else(|p| p.into_inner()) = Some("disconnected by the user".into());
+        let _ = s.vnc.disconnect().await;
+        self.cleanup(&s, "disconnected by the user").await;
         true
     }
 }
