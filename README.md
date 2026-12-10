@@ -158,8 +158,14 @@ Your own customisations are yours to manage. The application does not police the
 install for yourself, for example Anthropic's Blast Radius approval gate: they run next to the application's own
 guards, and one that also intercepts commands, asks for approval or opens remote sessions can collide with them, for
 example by asking twice or by taking a remote session past the application (your `tmux` skill, say). Be aware of what
-you have installed. Claude Code's `disableAllHooks: true`, in your settings or the project's, also turns off the
-application's hooks; the tab then shows the launch as not guarded. Broad permissions and `bypassPermissions` mode do
+you have installed. A project cannot switch off the application's hooks in Claude Code: when its
+`.claude/settings.json` or `.claude/settings.local.json` sets `disableAllHooks: true`, the launch turns the hooks back
+on (it sets `disableAllHooks: false` in its own settings, which outrank the project's). When you set
+`disableAllHooks: true` in your own Claude Code settings, the launch keeps your choice: no hook runs, the application's
+included, and the tab shows the launch as not guarded. Copilot CLI has no setting a launch could use against a
+repository's `disableAllHooks` (in `.github/copilot/settings.json`, its `.local` file or the Claude Code files above):
+in a folder Copilot trusts, and an interactive launch always trusts its working directory, the application's hooks do
+not run, the application's log names the file, and the tab shows the launch as not guarded. Broad permissions and `bypassPermissions` mode do
 not weaken the guards: the application's pre-tool hook still refuses what it refuses (both checked with Claude Code
 2.1.341).
 

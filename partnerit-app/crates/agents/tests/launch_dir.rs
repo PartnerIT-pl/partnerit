@@ -502,7 +502,7 @@ fn claude_with_the_user_configuration_keeps_out_only_what_the_project_brings() {
     assert_eq!(s["enabledPlugins"], serde_json::json!({"proj@mkt": false, "local@mkt": false}));
     assert_eq!(s["disabledMcpjsonServers"], serde_json::json!(["proj-server"]));
     assert_eq!(s["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"], "block");
-    assert!(s.get("disableAllHooks").is_none(), "the user's own choice to turn hooks off is not overridden");
+    assert_eq!(s["disableAllHooks"], false, "no file turns hooks off; the guard hooks are forced on anyway (job-782)");
     drop(l);
 
     // The user approves every project server: none is turned off.
@@ -618,4 +618,95 @@ fn copilot_with_the_user_configuration_brings_the_users_pieces_into_its_own_home
         assert!(std::fs::symlink_metadata(h.join(f)).is_err(), "{f}");
     }
     assert!(!l.args().contains(&"--plugin-dir".into()) && !l.env().contains_key("COPILOT_SKILLS_DIRS") && !l.env().contains_key("COPILOT_PROVIDERS_CONFIG"));
+}
+
+/// job-782 (owner's decision, 2026-12-10): a project that turns every hook off (`disableAllHooks: true` in its
+/// `.claude/settings.json` or `.claude/settings.local.json`) does not turn off the launch's guard hooks: the launch's
+/// `--settings` sets `disableAllHooks: false`, which outranks them. The user's own choice in their settings is kept:
+/// the key is left out and a warning says the launch is not guarded. Without the user's configuration (the test driver)
+/// the key is always set.
+#[test]
+fn claude_forces_the_guard_hooks_on_against_the_project_but_not_against_the_user() {
+    let fx = Fx::new();
+    let work = fx.base.path().join("hooks work");
+    std::fs::create_dir_all(work.join(".claude")).unwrap();
+    let user_settings = fx.home.join(".claude/settings.json");
+    let mut n = 0;
+    let mut launch = |project: Option<&str>, local: Option<&str>, user: Option<&str>, user_config: bool| {
+        for (file, text) in [("settings.json", project), ("settings.local.json", local)] {
+            let path = work.join(".claude").join(file);
+            match text {
+                Some(t) => std::fs::write(&path, t).unwrap(),
+                None => drop(std::fs::remove_file(&path)),
+            }
+        }
+        match user {
+            Some(t) => std::fs::write(&user_settings, t).unwrap(),
+            None => drop(std::fs::remove_file(&user_settings)),
+        }
+        n += 1;
+        let mut req = fx.request(CliKind::Claude, Mode::Interactive, &format!("conv-fake-claude-hooks-{n}"));
+        req.workdir = work.clone();
+        req.user_config = user_config;
+        req.claude_user_settings = Some(user_settings.clone());
+        let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
+        let l = prepare(&req, &secrets).unwrap();
+        let s = read_json(&l.dir().join("settings.json"));
+        assert!(s["hooks"]["SessionStart"].is_array());
+        (s.get("disableAllHooks").cloned(), l.warnings().to_vec())
+    };
+    let off = Some("{\"disableAllHooks\": true}");
+    let forced = Some(serde_json::json!(false));
+    let none: Vec<String> = Vec::new();
+
+    // The project's shared file turns hooks off: forced on.
+    assert_eq!(launch(off, None, None, true), (forced.clone(), none.clone()));
+    // The project's local file turns hooks off: forced on.
+    assert_eq!(launch(None, off, None, true), (forced.clone(), none.clone()));
+    // Nothing turns hooks off: still written (the default value, and it covers files the launch does not read).
+    assert_eq!(launch(None, None, Some("{}"), true), (forced.clone(), none.clone()));
+    // The user turned hooks off: the key is left out (the user's choice holds, the project's too), with a warning.
+    let (key, warnings) = launch(off, None, off, true);
+    assert_eq!(key, None);
+    assert!(warnings.len() == 1 && warnings[0].contains("not guarded"), "{warnings:?}");
+    // The user's `false` is no choice to turn them off.
+    assert_eq!(launch(off, None, Some("{\"disableAllHooks\": false}"), true), (forced.clone(), none.clone()));
+    // Without the user's configuration the user's settings are not a source: always forced on.
+    assert_eq!(launch(off, None, off, false), (forced, none));
+}
+
+/// job-782: Copilot CLI 1.0.124 has no launch setting that outranks a repository's `disableAllHooks` (checked with
+/// `/env`), so the launch keeps its hook file and warns that it will not be guarded, naming the project's file.
+#[test]
+fn copilot_warns_when_the_project_turns_all_hooks_off() {
+    let fx = Fx::new();
+    let work = fx.base.path().join("copilot hooks work");
+    let sub = work.join("sub");
+    std::fs::create_dir_all(work.join(".git")).unwrap();
+    std::fs::create_dir_all(work.join(".github/copilot")).unwrap();
+    std::fs::create_dir_all(sub.join(".claude")).unwrap();
+    std::fs::write(work.join(".github/copilot/settings.json"), "{\"disableAllHooks\": true}").unwrap();
+    std::fs::write(sub.join(".claude/settings.json"), "{\"disableAllHooks\": false}").unwrap();
+    // Above the repository root: not the project's, not read.
+    std::fs::create_dir_all(fx.base.path().join(".claude")).unwrap();
+    std::fs::write(fx.base.path().join(".claude/settings.local.json"), "{\"disableAllHooks\": true}").unwrap();
+    let mut req = fx.request(CliKind::Copilot, Mode::Interactive, "conv-fake-copilot-hooks");
+    req.workdir = sub.clone();
+    let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    assert!(read_json(&l.dir().join("copilot-home/hooks/partnerit.json"))["hooks"]["sessionStart"].is_array());
+    assert_eq!(l.warnings().len(), 1, "{:?}", l.warnings());
+    assert!(l.warnings()[0].contains(".github/copilot/settings.json") && l.warnings()[0].contains("not guarded"), "{:?}", l.warnings());
+    drop(l);
+
+    // The local file and the Claude Code files count too; a project without the key gives no warning.
+    std::fs::remove_file(work.join(".github/copilot/settings.json")).unwrap();
+    std::fs::write(sub.join(".claude/settings.json"), "{}").unwrap();
+    assert!(partnerit_agents::workspace_hooks_off(&sub).is_empty());
+    std::fs::write(work.join(".github/copilot/settings.local.json"), "{\"disableAllHooks\": true}").unwrap();
+    std::fs::write(sub.join(".claude/settings.json"), "// comment\n{\"disableAllHooks\": true,}").unwrap();
+    assert_eq!(
+        partnerit_agents::workspace_hooks_off(&sub),
+        [sub.join(".claude/settings.json"), work.join(".github/copilot/settings.local.json")]
+    );
 }

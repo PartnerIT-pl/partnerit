@@ -12,7 +12,8 @@
 //! 2.1.337 and Copilot CLI 1.0.121), so the tests do not depend on what the workstation's user installed.
 //!
 //! - **Claude Code**, both ways: `--mcp-config`, `--settings` with the hooks (`"onFailure": "block"` on the hook entries,
-//!   see [`claude_settings`]), `claudeMdExcludes` for the user's `CLAUDE.md`, `enabledPlugins: false` for the plugins
+//!   see [`claude_settings`]), `disableAllHooks: false` against a project that turns hooks off (not when the user's own
+//!   settings do, job-782), `claudeMdExcludes` for the user's `CLAUDE.md`, `enabledPlugins: false` for the plugins
 //!   the project enables, `--append-system-prompt-file`, allow and deny rules, and `--no-chrome` (work package 8.5:
 //!   Claude in Chrome would drive the user's own browser). With the user's configuration: `--setting-sources
 //!   user,project,local` and `disabledMcpjsonServers` for the project's `.mcp.json` servers the user did not approve.
@@ -26,7 +27,8 @@
 //!   (work package 8.5, see [`workspace_mcp_servers`]). With the user's configuration the launch's `COPILOT_HOME` also
 //!   gets copies of the user's `settings.json`, `mcp-config.json` and `permissions-config.json`, links to the user's
 //!   hook files and `agents/`, the user's skill folders through `COPILOT_SKILLS_DIRS`, and each plugin the user
-//!   installed and left on through `--plugin-dir` (see [`copilot_user_plugins`]).
+//!   installed and left on through `--plugin-dir` (see [`copilot_user_plugins`]). A project's `disableAllHooks`
+//!   cannot be outranked from a launch; the launch warns about it ([`workspace_hooks_off`], job-782).
 //!
 //! The user's configuration directories are only read; nothing is written under `~/.claude`, `~/.copilot`, `~/.agents`
 //! or `~/.config`. The directory is removed when the [`PreparedLaunch`] is dropped.
@@ -384,10 +386,22 @@ pub const COPILOT_EVENTS: &[&str] = &[
 /// documented in the settings reference and seen in a `-p` probe: a server approved by the project's own settings
 /// started, the same project's server named here did not).
 ///
-/// A `disableAllHooks: true` in the user's or the project's settings also turns off these hooks (probe, 2.1.341: no
-/// SessionStart line); the launch then shows as not guarded. The launch does not set `disableAllHooks: false`, which
-/// would win, because it would also turn on again the user's own hooks that the user turned off (job-k55 report).
-pub fn claude_settings(helpers: &Helpers, key_file: &Path, home: &Path, disabled_plugins: &[String], disabled_mcp: &[String]) -> Value {
+/// `force_hooks` sets `disableAllHooks: false` (job-782). A `disableAllHooks: true` in any lower settings scope turns
+/// off these hooks too (probe, Claude Code 2.1.341, `-p`: a project's `.claude/settings.json` with it gave no
+/// SessionStart line), so a repository the agent is pointed at could switch the guards off; `false` here wins, because
+/// `--settings` outranks the user's, the project's and the local file (second probe: SessionStart fired). Owner's
+/// decision, 2026-12-10: force the hooks on against the project (shared or local file), but keep the user's own choice:
+/// [`prepare`] passes `false` when the user's own settings turn hooks off, because `false` here would also turn on
+/// again the user's own hooks. Managed (policy) settings outrank `--settings`, so an administrator's
+/// `disableAllHooks` still wins; the launch then shows as not guarded.
+pub fn claude_settings(
+    helpers: &Helpers,
+    key_file: &Path,
+    home: &Path,
+    disabled_plugins: &[String],
+    disabled_mcp: &[String],
+    force_hooks: bool,
+) -> Value {
     let mut hooks = serde_json::Map::new();
     for ev in CLAUDE_EVENTS {
         let mut entry = json!({"type": "command", "command": hook_command(CliKind::Claude, ev, helpers, key_file), "timeout": HOOK_TIMEOUT_S});
@@ -414,6 +428,9 @@ pub fn claude_settings(helpers: &Helpers, key_file: &Path, home: &Path, disabled
     }
     if !disabled_mcp.is_empty() {
         settings["disabledMcpjsonServers"] = json!(disabled_mcp);
+    }
+    if force_hooks {
+        settings["disableAllHooks"] = json!(false);
     }
     settings
 }
@@ -482,6 +499,8 @@ pub struct ClaudeUserChoices {
     pub all_project_mcp: bool,
     /// `enabledMcpjsonServers`.
     pub project_mcp: Vec<String>,
+    /// `disableAllHooks` is `true`: the user turned every hook off, the launch's guard hooks included (job-782).
+    pub hooks_off: bool,
 }
 
 impl ClaudeUserChoices {
@@ -498,6 +517,7 @@ impl ClaudeUserChoices {
                 .flatten()
                 .filter_map(|n| n.as_str().map(String::from))
                 .collect(),
+            hooks_off: v.get("disableAllHooks").and_then(Value::as_bool) == Some(true),
         })
     }
 
@@ -571,6 +591,30 @@ pub fn workspace_mcp_servers(workdir: &Path) -> (Vec<String>, Vec<PathBuf>) {
         }
     }
     (names, unread)
+}
+
+/// The project settings files that turn every hook off for Copilot CLI (`"disableAllHooks": true`), from the working
+/// directory up to the repository root: `.github/copilot/settings.json`, `.github/copilot/settings.local.json`,
+/// `.claude/settings.json` and `.claude/settings.local.json` (`copilot help config`, 1.0.124: in the primary
+/// repository's settings it "disables user, primary repository, and plugin hooks; managed policy hooks still run").
+/// Files that cannot be read are skipped: they are only a reason for a warning (job-782).
+pub fn workspace_hooks_off(workdir: &Path) -> Vec<PathBuf> {
+    let start = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    let mut found = Vec::new();
+    for dir in start.ancestors() {
+        for rel in [".github/copilot/settings.json", ".github/copilot/settings.local.json", ".claude/settings.json", ".claude/settings.local.json"] {
+            let file = dir.join(rel);
+            if let Ok(Some(v)) = read_settings(&file) {
+                if v.get("disableAllHooks").and_then(Value::as_bool) == Some(true) {
+                    found.push(file);
+                }
+            }
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    found
 }
 
 /// JSON with comments (`//`, `/* */`) and trailing commas, as Copilot reads its MCP files, made plain JSON.
@@ -817,7 +861,19 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
                     ));
                 }
             }
-            let settings = claude_settings(&req.helpers, &key_file, &req.home, &plugins, &mcp_off);
+            // The guard hooks are forced on against a project's or a local file's `disableAllHooks`, unless the user
+            // turned hooks off in their own settings (job-782, see [`claude_settings`]). The key is written even when no
+            // file sets `disableAllHooks`: the launch does not have to find every file that could (a settings file in a
+            // parent directory, one Claude Code adds later), and `false` is the default anyway. A user settings file
+            // that cannot be read counts as not turning hooks off (the warning above says it could not be read).
+            // Without the user's configuration (the test driver) the user's settings are not a source, so always.
+            let force_hooks = !(req.user_config && user.hooks_off);
+            if !force_hooks {
+                launch.warnings.push(
+                    "your Claude Code settings turn off all hooks (disableAllHooks), the application's guard hooks included, so the launch is not guarded".into(),
+                );
+            }
+            let settings = claude_settings(&req.helpers, &key_file, &req.home, &plugins, &mcp_off, force_hooks);
             write_private(&dir.join("settings.json"), &serde_json::to_vec_pretty(&settings)?)?;
             if let Some(p) = &print {
                 // The prompt goes right after `-p`: the rule options below take several values each.
@@ -968,6 +1024,23 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             for file in unread {
                 launch.warnings.push(format!(
                     "the workspace MCP file {} could not be read, so its servers are not turned off; Copilot may load them",
+                    file.display()
+                ));
+            }
+            // Deliberate difference from Claude Code (job-782): the owner's decision is to force the guard hooks on
+            // against a project's `disableAllHooks`, but Copilot CLI 1.0.124 has no launch-level way to do it. A
+            // repository's `disableAllHooks: true` turns off the launch's `hooks/partnerit.json` (checked with
+            // `/env`, no model call: "No hooks loaded" for `.github/copilot/settings.json`, its `.local` file and
+            // `.claude/settings.json`), a `"disableAllHooks": false` in the launch's `settings.json` does not bring it
+            // back, and there is no `--settings` option. Only managed policy hooks survive, and those come from
+            // `/etc/github-copilot/` (system-wide, written by an administrator) or the organisation's server policy;
+            // an undocumented test variable (`COPILOT_TEST_MANAGED_SETTINGS_FILE_PATH`) did not bring them in either.
+            // Copilot reads a repository's settings only in a folder it trusts: an interactive launch always trusts
+            // its working directory (above), a `-p` run only when the user's own trust list has it. The guard check
+            // then sees no session-start hook and the tab shows "not guarded"; the warning says why.
+            for file in workspace_hooks_off(&req.workdir) {
+                launch.warnings.push(format!(
+                    "the project settings file {} turns off all hooks (disableAllHooks), and Copilot CLI has no launch setting that outranks it: in a folder Copilot trusts, the application's guard hooks do not run and the launch is not guarded",
                     file.display()
                 ));
             }
