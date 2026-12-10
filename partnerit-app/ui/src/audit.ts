@@ -276,9 +276,16 @@ export function summaryOf(r: AuditRecord): string {
 
 export type Who = { kind: 'user' } | { kind: 'application' } | { kind: 'agent'; cli: string | null; id: string }
 
-/** Who did it: the user (a record with `by`), an agent's conversation, or the application itself. */
+/** `by` values of the web records that name an actor other than the user. The SSH, RDP and VNC records put the user's
+ *  name in `by`; the web records put an actor there (`user`, `agent`, `page`, `application`, `known_certificates`). */
+const NOT_USER_BY = new Set(['agent', 'page'])
+const APPLICATION_BY = new Set(['application', 'known_certificates'])
+
+/** Who did it: the user (a record with `by` naming the user), an agent's conversation, or the application itself. */
 export function whoOf(r: AuditRecord, facets: AuditFacets | null): Who {
-  if (str(r.data?.by)) return { kind: 'user' }
+  const by = str(r.data?.by)
+  if (by && APPLICATION_BY.has(by)) return { kind: 'application' }
+  if (by && !NOT_USER_BY.has(by)) return { kind: 'user' }
   if (r.conversation) {
     const cli = facets?.conversations.find((c) => c.id === r.conversation)?.cli ?? null
     return { kind: 'agent', cli, id: shortId(r.conversation) }
