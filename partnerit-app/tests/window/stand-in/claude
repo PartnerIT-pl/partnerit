@@ -13,11 +13,17 @@
 #        /run <cmd>    sends <cmd> to the PreToolUse hook as a Bash call from the current directory (it never runs it)
 #                      and prints "PARTNERIT-HOOK: PreToolUse exit=<code> decision=<allow|deny> approval=<id or ->";
 #        /exit <code>  runs the SessionEnd hook, prints "PARTNERIT-STAND-IN: exit <code>" and exits with that code by itself,
-#                      like a CLI the user leaves with `/exit` (job-4ga).
+#                      like a CLI the user leaves with `/exit` (job-4ga);
+#        /signal <NAME>  sends itself the signal (KILL, TERM, ...) without running any hook, like a program that is killed
+#                      from outside (job-4t5); prints "PARTNERIT-STAND-IN: signal <NAME>" first;
+#        /kill-core    kills the terminal core that runs this terminal (the nearest ancestor named partnerit-core) with
+#                      SIGKILL, so the window loses its connection to the core while the agent's tab is open (job-4t5);
+#                      prints "PARTNERIT-STAND-IN: kill-core <pid>" first.
 # Every line it prints starts with "PARTNERIT-", so the page can read them from the terminal. It never prints a credential.
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -68,6 +74,21 @@ def pre_tool_hook(settings_path, command, n):
     say(f"PARTNERIT-HOOK: PreToolUse exit={r.returncode} decision={decision} approval={approval}")
 
 
+def core_pid():
+    """The nearest ancestor process named partnerit-core, or None."""
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                if f.read().strip().startswith("partnerit-core"):
+                    return pid
+            with open(f"/proc/{pid}/stat") as f:
+                pid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+    return None
+
+
 def commands(settings, hooks, proc):
     """Reads the lines typed in the terminal until /exit."""
     n = 0
@@ -82,6 +103,21 @@ def commands(settings, hooks, proc):
         elif line.startswith("/run ") and hooks:
             n += 1
             pre_tool_hook(settings, line[5:].strip(), n)
+        elif line.startswith("/signal "):
+            name = line[8:].strip().upper().removeprefix("SIG")
+            number = getattr(signal, f"SIG{name}", None)
+            if number is None:
+                say(f"PARTNERIT-STAND-IN: error: unknown signal {name}")
+                continue
+            say(f"PARTNERIT-STAND-IN: signal {name}")
+            os.kill(os.getpid(), number)
+        elif line == "/kill-core":
+            core = core_pid()
+            if core is None:
+                say("PARTNERIT-STAND-IN: error: no partnerit-core among the ancestors")
+                continue
+            say(f"PARTNERIT-STAND-IN: kill-core {core}")
+            os.kill(core, signal.SIGKILL)
         elif line.startswith("/exit"):
             code = int(line[5:].strip() or "0")
             if hooks:

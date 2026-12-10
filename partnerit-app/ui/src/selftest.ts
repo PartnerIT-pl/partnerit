@@ -1664,6 +1664,77 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `exit 0; the tab closed by itself; announced "${expected}"; tab ${next.key} has the keyboard; pid ${pid} gone`
     })
 
+    // job-4t5: the other ends of an agent's program. `how` is what the stand-in is told to do, typed as its user would.
+    // Returns what Rust kept and what the page heard, after the launch left both lists.
+    async function endsBy(tab: Tab, how: string): Promise<AgentEnded> {
+      const heard: AgentEnded[] = []
+      const unlisten = await listen<AgentEnded>('agent_ended', (e) => { heard.push(e.payload) })
+      try {
+        type(tab.session, `${how}\r`)
+        const ended = await waitForAsync('the end in Rust', async () => (await agentState()).ended.find((e) => e.terminal === tab.session.id), 20000)
+        const event = await waitFor('the agent_ended event', () => heard.find((e) => e.terminal === tab.session.id))
+        if (JSON.stringify(event) !== JSON.stringify(ended)) throw new Error(`the event ${JSON.stringify(event)} differs from Rust's record ${JSON.stringify(ended)}`)
+        if (heard.filter((e) => e.terminal === tab.session.id).length !== 1) throw new Error('agent_ended was sent more than once')
+        await waitFor('the launch to leave the page', () => !services.agents.some((a) => a.terminal === tab.session.id))
+        return ended
+      } finally {
+        unlisten()
+      }
+    }
+
+    /** The tab of an agent that did not end cleanly: kept, with the ended bar. Returns the bar. */
+    async function keptWithBar(tab: Tab, expected: string): Promise<HTMLElement> {
+      if (!workspace.tabs.includes(tab)) throw new Error('the tab of the ended launch was closed')
+      const bar = await waitFor('the bar of the ended agent', () => document.querySelector<HTMLElement>(`[data-testid=panel-${tab.key}] [data-testid=agent-ended]`))
+      const said = bar.querySelector('[data-testid=agent-ended-text]')?.textContent?.trim()
+      if (said !== expected) throw new Error(`the tab says "${said}", expected "${expected}"`)
+      if (!byId(`tab-ended-${tab.key}`)) throw new Error('the tab in the strip carries no "ended" mark')
+      if (document.querySelector(`[data-testid=panel-${tab.key}] [data-testid=close-reason]`)) throw new Error('the end is said a second time under the terminal')
+      return bar
+    }
+
+    await step('an agent killed by a signal keeps its tab, and the ended bar names the signal', async () => {
+      const tab = await startThroughForm('claude', `${workdir}/guarded`)
+      const view = await agentRunning(tab)
+      const pid = await waitFor('the stand-in pid', () => standInPid(tab))
+      const before = await agentState()
+      const ended = await endsBy(tab, '/signal KILL')
+      if (ended.signal !== 9 || ended.exit_code !== null || ended.conversation !== view.conversation) throw new Error(`the end is ${JSON.stringify(ended)}`)
+      // The core reports a program that died of a signal as `exited` with `signal` set (not `killed`, which is its word for a kill it did itself).
+      if (ended.reason !== 'exited') throw new Error(`the end's reason is "${ended.reason}"`)
+      const after = await agentState()
+      if (after.alive.includes(pid)) throw new Error(`the stand-in ${pid} still runs`)
+      if (after.launch_dirs !== before.launch_dirs - 1) throw new Error(`launch directories ${before.launch_dirs} -> ${after.launch_dirs}`)
+      const expected = tr('agent.ended.signal', { cli: tr('agent.cli.claude'), signal: 9 })
+      const bar = await keptWithBar(tab, expected)
+      if (bar.dataset.reason !== ended.reason) throw new Error(`the bar carries ${JSON.stringify(bar.dataset)}`)
+      bar.querySelector<HTMLElement>('[data-testid=agent-ended-close]')!.click()
+      await waitFor('the tab to close', () => !workspace.tabs.includes(tab) && !byId(`tab-${tab.key}`))
+      return `signal 9 (reason "${ended.reason}"): "${expected}"; pid ${pid} gone`
+    })
+
+    await step('an agent that ends cleanly in a tab that is not selected closes it and says so in a notification', async () => {
+      const tab = await startThroughForm('claude', `${workdir}/guarded`)
+      const view = await agentRunning(tab)
+      await waitFor('the stand-in pid', () => standInPid(tab))
+      const other = await startThroughForm('claude', `${workdir}/guarded`)
+      await agentRunning(other)
+      if (workspace.activeKey !== other.key) throw new Error(`the selected tab is ${workspace.activeKey}, expected the new one ${other.key}`)
+      const before = await agentState()
+      const ended = await endsBy(tab, '/exit')
+      if (ended.reason !== 'exited' || ended.exit_code !== 0 || ended.signal !== null || ended.conversation !== view.conversation) throw new Error(`the end is ${JSON.stringify(ended)}`)
+      await waitFor('the tab to close by itself', () => !workspace.tabs.includes(tab) && !byId(`tab-${tab.key}`), 20000)
+      const toast = await waitFor('the notification of the clean end', () => byId('toast-agent-ended'), 3000)
+      const cli = tr('agent.cli.claude')
+      if (!toast.textContent?.includes(tr('agent.ended.toastClean', { cli }))) throw new Error(`the notification reads "${toast.textContent?.trim()}"`)
+      if (byId('toast-agent-failed')) throw new Error('a failure notification is shown for a clean end')
+      if (workspace.activeKey !== other.key) throw new Error('the selected tab changed')
+      const after = await agentState()
+      if (after.launch_dirs !== before.launch_dirs - 1) throw new Error(`launch directories ${before.launch_dirs} -> ${after.launch_dirs}`)
+      await closeTab(other.key)
+      return `exit 0 in a tab behind tab ${other.key}; notification "${toast.textContent?.trim()}"`
+    })
+
     await step('logout with a running launch leaves no agent process and no launch directory', async () => {
       byId('logout-button')!.click()
       await loginScreenWith('logout')
@@ -1684,6 +1755,41 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       }, 30000)
       if (!st.tools.includes('bd') || !st.mcp_socket) throw new Error(`after the second login: ${JSON.stringify(st)}`)
       return `${st.tools.length} tools`
+    })
+
+    await step('an agent whose connection to the terminal service is lost keeps its tab, and the ended bar says so', async () => {
+      const tab = await startThroughForm('claude', `${workdir}/guarded`)
+      const view = await agentRunning(tab)
+      await waitFor('the stand-in pid', () => standInPid(tab))
+      const ended = await endsBy(tab, '/kill-core')
+      if (ended.reason !== 'connection_lost' || ended.exit_code !== null || ended.signal !== null || ended.conversation !== view.conversation) throw new Error(`the end is ${JSON.stringify(ended)}`)
+      const expected = tr('agent.ended.connectionLost', { cli: tr('agent.cli.claude') })
+      const bar = await keptWithBar(tab, expected)
+      if (bar.dataset.reason !== 'connection_lost') throw new Error(`the bar carries ${JSON.stringify(bar.dataset)}`)
+      return `connection_lost: "${expected}"`
+    })
+
+    await step('after the core was lost, the login ends and the next login starts a new core with the tools', async () => {
+      byId('logout-button')!.click()
+      await loginScreenWith('logout')
+      const st = await agentState()
+      if (st.alive.length || st.launch_dirs !== 0 || st.mcp_socket) throw new Error(`left: ${JSON.stringify(st)}`)
+      // A core killed with SIGKILL cannot remove its socket file: only the process count is checked here. The next
+      // login's core takes the same path, and the end-of-run check shows that nothing is left in the end.
+      const [processes] = await leftovers()
+      if (processes !== 0) throw new Error(`the lost core is still running (${processes})`)
+      await startLogin()
+      await workspaceOpens()
+      const next = await waitForAsync('the services', async () => {
+        const s = await agentState()
+        return s.running ? s : null
+      }, 30000)
+      if (!next.tools.includes('bd') || !next.mcp_socket) throw new Error(`after the login: ${JSON.stringify(next)}`)
+      const tab = await startThroughForm('claude', `${workdir}/guarded`)
+      await agentRunning(tab)
+      const pid = await waitFor('the stand-in pid', () => standInPid(tab))
+      await closeTab(tab.key)
+      return `a new agent ran (pid ${pid}) on the new core`
     })
 
     await step('a launch is left running for the window close (the cleanup checks its exact pid)', async () => {

@@ -575,15 +575,47 @@ ok = all([
     say([(e.get("exit_code"), e.get("reason")) for e in ended if e.get("conversation") == conv] == [(3, "exited")],
         f"one agent_ended event to the page for this launch: {ended}"),
     # The launch the page closes by itself (the self-test's next step): its program exited with code 0.
-    say([(e.get("exit_code"), e.get("reason")) for e in ended if e.get("conversation") != conv] == [(0, "exited")],
-        "one more agent_ended event to the page, for the launch that exited with code 0"),
-    say(sorted(r["data"].get("exit_code") for r in recs if r["kind"] == "agent_stop_reason" and r["data"].get("ended_by") == "program_ended") == [0, 3],
-        "agent_stop_reason program_ended is recorded for exactly those two launches (exit codes 0 and 3)"),
+    say([(e.get("exit_code"), e.get("reason")) for e in ended if e.get("conversation") != conv and e.get("reason") == "exited" and e.get("signal") is None] == [(0, "exited"), (0, "exited")],
+        "two more agent_ended events to the page for launches that exited with code 0 (the tab on screen and the tab behind it)"),
+    say(sorted(r["data"]["exit_code"] for r in recs if r["kind"] == "agent_stop_reason" and r["data"].get("ended_by") == "program_ended" and r["data"].get("reason") == "exited" and r["data"].get("exit_code") is not None) == [0, 0, 3],
+        "agent_stop_reason program_ended with reason exited is recorded for exactly those three launches (exit codes 0, 0 and 3)"),
 ])
 sys.exit(0 if ok else 1)
 PY
   then pass "agent: a launch that moved with /cd and ended with /exit is recorded with its directory and how it ended"
   else fail "agent: a launch that moved with /cd and ended with /exit is recorded with its directory and how it ended"; fi
+  # job-4t5: the ends by a signal and by a lost connection to the terminal core. The window sends agent_ended once, writes
+  # agent_stopped followed by agent_stop_reason with the same conversation, and the two agree. (`gone` is not
+  # reachable from a window run: it is only the answer of a core that no longer knows the terminal when the watcher
+  # starts; its mapping has a unit test in src-tauri/src/agents.rs.)
+  if python3 - "$(audit_file)" "$first" "$PARTNERIT_SELFTEST_DIR/events.jsonl" "$events_first" <<'PY'
+import json, sys
+path, first, events_path, events_first = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+recs = [json.loads(l) for l in open(path).read().splitlines() if l.strip()][first:]
+events = [json.loads(l) for l in open(events_path).read().splitlines() if l.strip()][events_first:]
+ended = [e["payload"] for e in events if e.get("event") == "agent_ended"]
+ok = True
+def check(cond, what):
+    global ok
+    print(f"  {'ok' if cond else 'missing'}: {what}")
+    ok = ok and cond
+for name, pick in (("killed by SIGKILL", lambda e: e.get("signal") == 9), ("connection_lost", lambda e: e.get("reason") == "connection_lost")):
+    mine = [e for e in ended if pick(e)]
+    check(len(mine) == 1, f"{name}: one agent_ended event to the page ({len(mine)})")
+    if len(mine) != 1:
+        continue
+    e = mine[0]
+    kinds = [r["kind"] for r in recs if r.get("conversation") == e["conversation"]]
+    i = kinds.index("agent_stopped") if "agent_stopped" in kinds else -1
+    check(i >= 0 and kinds[i + 1:i + 2] == ["agent_stop_reason"] and kinds.count("agent_stopped") == 1, f"{name}: agent_stopped, once, followed by agent_stop_reason")
+    how = [r["data"] for r in recs if r["kind"] == "agent_stop_reason" and r.get("conversation") == e["conversation"]]
+    want = {"cli": "claude", "ended_by": "program_ended", "reason": e["reason"], "exit_code": e["exit_code"], "signal": e["signal"]}
+    check(how == [want], f"{name}: agent_stop_reason agrees with the event: {how}")
+    check(e["exit_code"] is None and ((e["signal"] == 9) if name.startswith("killed") else (e["signal"] is None)), f"{name}: no exit code, signal {e['signal']}, reason {e['reason']}")
+sys.exit(0 if ok else 1)
+PY
+  then pass "agent: a launch killed by a signal and a launch that lost its core are recorded and sent to the page with how they ended"
+  else fail "agent: a launch killed by a signal and a launch that lost its core are recorded and sent to the page with how they ended"; fi
   if [ -f "$wd/moved/victim/a.txt" ]; then pass "agent: the held rm -r did not run"; else fail "agent: the held rm -r ran"; fi
   if pgrep -f -- "$APP/tests/window/stand-in/claude" >/dev/null; then fail "agent: a stand-in process is left"; else pass "agent: no stand-in process is left"; fi
   [ "$FAILS" = "$before" ]
