@@ -237,7 +237,9 @@
       "sshSession": "Sesja SSH {session}",
       "localIn": "Własna powłoka agenta, w katalogu",
       "rdpSession": "Sesja RDP {session}",
-      "rdpEnded": "Sesja RDP {session} (zakończona)"
+      "rdpEnded": "Sesja RDP {session} (zakończona)",
+      "vncSession": "Sesja VNC {session}",
+      "vncEnded": "Sesja VNC {session} (zakończona)"
     },
     "outcome": {
       "remove_files": "Pliki do usunięcia: {files}, około {size}",
@@ -378,7 +380,9 @@
     "systems": "Systemy {systems}",
     "kind": {
       "ssh": "Sesja SSH",
-      "rdp": "Pulpit zdalny"
+      "rdp": "Pulpit zdalny",
+      "vnc": "Pulpit VNC",
+      "tunnel": "Tunel SSH"
     }
   },
   "audit": {
@@ -1108,6 +1112,63 @@
       "sizeScaled": "{width} × {height}, pomniejszony do {percent}%",
       "hintAgent": "{take} przejmuje sterowanie.",
       "hintUser": "Każdy klawisz trafia do sesji. Ctrl+Alt+End wysyła Ctrl+Alt+Del. {giveBack} oddaje sterowanie, {leave} opuszcza pulpit."
+    }
+  },
+  "vnc": {
+    "prompt": {
+      "kind": {
+        "password": "Hasło VNC",
+        "apple_account": "Hasło konta na Macu"
+      },
+      "passwordText": "Agent łączy się z serwerem VNC {target}. Hasło wpisujesz Ty.",
+      "tunnelText": "Agent łączy się z serwerem VNC {target} przez tunel SSH. Hasło VNC wpisujesz Ty.",
+      "appleText": "{target} to serwer Apple Remote Desktop. Konto macOS wskazał agent, hasło wpisujesz Ty.",
+      "direct": "Połączenie bezpośrednie, bez szyfrowania. VNC nie szyfruje ani obrazu pulpitu, ani tego, co na nim wpisujesz, więc jest bezpieczne tylko na tym komputerze albo przez tunel, który zestawiasz sam.",
+      "label": {
+        "server": "Serwer VNC",
+        "via": "Tunel SSH przez",
+        "account": "Konto macOS"
+      },
+      "fieldVnc": "Hasło VNC",
+      "fieldAccount": "Hasło konta {account}",
+      "fieldPlain": "Hasło",
+      "limit": "W haśle VNC liczy się tylko 8 pierwszych znaków, dalsze są pomijane.",
+      "limitFallback": "Jeśli serwer przejdzie na zwykłe hasło VNC, liczy się tylko 8 pierwszych znaków.",
+      "neverStored": "Wpisywane znaki są ukryte. Hasło trafia tylko do połączenia VNC: agent go nie widzi i nigdzie nie jest zapisywane.",
+      "submit": "Połącz"
+    },
+    "security": {
+      "none": "Bez hasła",
+      "vnc": "Hasło VNC",
+      "apple": "Apple Remote Desktop",
+      "other": "Zabezpieczenie: {security}"
+    },
+    "row": {
+      "noPassword": "Bez hasła: każdy, kto dotrze do {target}, może oglądać ten pulpit i nim sterować.",
+      "unencrypted": "Bez szyfrowania: agent połączył się bezpośrednio, bez tunelu SSH. Obraz pulpitu i każdy wpisany klawisz, także hasła, idą otwartym tekstem.",
+      "tunnelled": "Przez tunel SSH do {via}: szyfrowane aż do hosta SSH."
+    },
+    "tunnel": {
+      "title": "Tunel SSH",
+      "ends": "{local} na tym komputerze do {remote} na hoście SSH",
+      "waiting": "Tunel otwarty, połączenie VNC jest w toku"
+    },
+    "confirm": {
+      "text": "To kończy połączenie VNC. Agent, który używa tej sesji, ją traci. Pulpit działa dalej na serwerze.",
+      "textTunnel": "To kończy połączenie VNC i zamyka jego tunel SSH. Agent, który używa tej sesji, ją traci. Pulpit działa dalej na serwerze."
+    }
+  },
+  "desktop": {
+    "end": {
+      "client_disconnected": "Sesję rozłączono z tego okna.",
+      "login_ended": "Sesja zakończyła się razem z Twoim logowaniem.",
+      "window_closed": "Sesja zakończyła się po zamknięciu okna.",
+      "server_ended": "Serwer zakończył sesję.",
+      "taken_over": "Sesję przejęło inne połączenie.",
+      "network_lost": "Połączenie z serwerem zostało zerwane.",
+      "connection_closed": "Połączenie się zamknęło: po stronie serwera, sieci albo tunelu SSH.",
+      "failed": "Połączenie się nie powiodło.",
+      "ended": "Sesja się zakończyła, bez zapisanego powodu."
     }
   }
 }

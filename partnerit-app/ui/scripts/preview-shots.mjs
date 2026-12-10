@@ -429,6 +429,17 @@ const VIEWS = [
   ['rdp-takeover', 'dialog=takeover'],
   ['rdp-disconnect', 'dialog=disconnect-rdp'],
   ['approvals-rdp', 'panel=approvals&holds=rdp'],
+  // VNC (work package 3.3): the password question (direct, through an SSH tunnel, an Apple server), the panel's VNC and
+  // tunnel rows, the VNC desktop, the disconnect, and a command held from a VNC session.
+  ['vnc-password', 'dialog=vnc-password'],
+  ['vnc-via', 'dialog=vnc-via'],
+  ['vnc-apple', 'dialog=vnc-apple'],
+  ['sessions-vnc', 'panel=sessions&scroll=vnc'],
+  ['sessions-tunnel', 'panel=sessions&scroll=tunnel'],
+  ['desktop-vnc-agent', 'desktop=vnc-agent'],
+  ['desktop-vnc-user', 'desktop=vnc-user'],
+  ['vnc-disconnect', 'dialog=disconnect-vnc'],
+  ['approvals-vnc', 'panel=approvals&holds=vnc'],
   ['agent-start', 'dialog=agent'],
   ['shortcuts', 'dialog=shortcuts'],
   ['disconnect', 'dialog=disconnect'],
@@ -923,6 +934,114 @@ async function keyChecks(mode, extra) {
     ok((await canvasAttr('data-control')) === 'none' && (await shown('desktop-close')), 'an ended session says so and offers to close the tab', `${await canvasAttr('data-control')}`)
     await key('D', CTRL | SHIFT)
     ok((await count('rdp_session_pause')) === 0, 'Ctrl+Shift+D does nothing on an ended session', `${await count('rdp_session_pause')} pause calls`)
+  })
+
+  // VNC (work package 3.3): the password question. Its masked field is the only field and has the keyboard; the rule
+  // that only 8 characters count is said and linked to the field; a direct connection is warned about, a tunnelled one
+  // names its SSH end; the Apple account is text. Escape cancels, Enter sends, and the value is in nothing the page
+  // records. It waits while an SSH or an RDP question is open.
+  await group(mode, 'the VNC question', async (ok) => {
+    await open(`tab=1${extra}`)
+    const answers = () => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'vnc_prompt_answer').map((c) => c.args.choice))`)
+    await evaluate(`window.__preview.askVnc('password')`)
+    await waitFor(`document.querySelector('[data-testid=vnc-prompt-field]') === document.activeElement`)
+    ok(true, 'the password question opens with the password field focused')
+    ok((await evaluate(`document.querySelectorAll('[data-testid=vnc-prompt] input').length`)) === 1 && (await evaluate(`document.querySelector('[data-testid=vnc-prompt-field]').type`)) === 'password', 'the masked password field is its only field', 'other fields')
+    ok(await evaluate(`document.querySelector('[data-testid=vnc-prompt-field]').getAttribute('aria-describedby').split(' ').includes('vnc-prompt-limit') && /8/.test(document.getElementById('vnc-prompt-limit').textContent)`), 'the 8-character rule is shown and linked to the field', 'not linked')
+    ok((await shown('vnc-prompt-direct')) && !(await shown('vnc-prompt-via')), 'a direct connection is warned about and names no tunnel', 'other')
+    await key('Escape')
+    await sleep(200)
+    ok((await answers()) === '["cancel"]', 'Escape cancels the connection attempt', await answers())
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=vnc-prompt]'))`)), 'and the dialog closes', 'still open')
+    ok(!(await evaluate(`document.activeElement === document.body || document.activeElement === null`)), 'focus is not lost', await active())
+
+    await evaluate(`window.__preview.askVnc('via')`)
+    await waitFor(`document.querySelector('[data-testid=vnc-prompt-field]') === document.activeElement`)
+    ok((await evaluate(`document.querySelector('[data-testid=vnc-prompt-via]')?.textContent.trim()`)) === 'demo-admin@gate-01.example.test:22' && !(await shown('vnc-prompt-direct')), 'a tunnelled connection names its SSH end and has no warning', 'other')
+    await evaluate(`document.querySelector('[data-testid=vnc-prompt-field]').value = 'fake-vnc-password-0001'`)
+    await key('Enter')
+    await sleep(200)
+    ok((await answers()) === '["cancel","text"]', 'Enter sends the password', await answers())
+    ok(!(await evaluate(`JSON.stringify(window.__preview.calls).includes('fake-vnc-password') || document.documentElement.outerHTML.includes('fake-vnc-password')`)), 'the typed password is nowhere in the page or in what the page recorded', 'found')
+
+    await evaluate(`window.__preview.askVnc('apple')`)
+    await waitFor(`document.querySelector('[data-testid=vnc-prompt-field]') === document.activeElement`)
+    ok((await evaluate(`document.querySelector('[data-testid=vnc-prompt-account]')?.textContent.trim()`)) === 'demo-admin' && (await evaluate(`document.querySelectorAll('[data-testid=vnc-prompt] input').length`)) === 1, 'the Apple account is shown as text, not as a field', 'other')
+    await evaluate(`window.__preview.withdrawVnc()`)
+    await waitFor(`!document.querySelector('[data-testid=vnc-prompt]')`)
+
+    await evaluate(`window.__preview.ask('password')`)
+    await waitFor(`document.querySelector('[data-testid=prompt-dialog]')`)
+    await evaluate(`window.__preview.askVnc('via')`)
+    await sleep(300)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=vnc-prompt]'))`)), 'a VNC question waits while an SSH question is open', 'both open')
+    await evaluate(`window.__preview.withdraw()`)
+    await evaluate(`window.__preview.askRdp('unknown')`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
+    await sleep(200)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=vnc-prompt]'))`)), 'and while an RDP question is open', 'both open')
+    await evaluate(`window.__preview.withdrawRdp()`)
+    await waitFor(`document.querySelector('[data-testid=vnc-prompt-field]') === document.activeElement`)
+    ok(true, 'it opens, with the keyboard in its field, once the other questions are gone')
+    await evaluate(`window.__preview.withdrawVnc()`)
+    await waitFor(`!document.querySelector('[data-testid=vnc-prompt]')`)
+  })
+
+  // The VNC rows of the sessions panel: the tunnel inside its session, a tunnel of its own while its session is set up,
+  // the warnings in words; the row's actions by keyboard, Disconnect asked first with Cancel focused; View desktop opens
+  // the VNC desktop, whose keys carry their characters once the user has control.
+  await group(mode, 'the VNC rows', async (ok) => {
+    const vncRow = (name) => `document.querySelector('[data-testid=session-row][data-kind=vnc][data-name="${name}"]')`
+    const tunnelled = vncRow('ai-build-01-vnc-5901')
+    const direct = vncRow('ai-127-0-0-1-vnc-5902')
+    await open(`panel=sessions${extra}`)
+    await waitFor(tunnelled)
+    ok(await evaluate(`Boolean(${tunnelled}.querySelector('[data-testid=session-tunnel]')) && !document.querySelector('[data-testid=session-row][data-kind=tunnel][data-name="ai-build-01-vnc-5901"]')`), 'the tunnel of a VNC session is shown inside its row, not as a row of its own', 'other')
+    ok(await evaluate(`(() => { const r = document.querySelector('[data-testid=session-row][data-kind=tunnel][data-name="ai-gate-01-vnc-5900"]'); return Boolean(r) && r.querySelectorAll('button').length === 0 })()`), 'a tunnel whose session is not there yet is a row of its own, without actions', 'other')
+    ok(await evaluate(`[...${direct}.querySelectorAll('[data-testid=session-warning]')].map((w) => w.dataset.warning).join(',') === 'no_password,unencrypted'`), 'a direct session without a password carries both warnings, the stronger first', await evaluate(`[...${direct}.querySelectorAll('[data-testid=session-warning]')].map((w) => w.dataset.warning).join(',')`))
+    ok(await evaluate(`!${tunnelled}.querySelector('[data-testid=session-warning]') && Boolean(${tunnelled}.querySelector('[data-testid=session-protection]'))`), 'a tunnelled session says it is protected and warns of nothing', 'other')
+    ok((await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent.trim()`)) === '6', 'the Sessions count leaves the tunnels out', await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent`))
+
+    await evaluate(`${tunnelled}.querySelector('[data-testid=session-pause]').focus()`)
+    await key('Enter')
+    await waitFor(`${tunnelled}.querySelector('[data-testid=session-resume]')`, 3000)
+    ok((await count('vnc_session_pause')) === 1 && (await count('rdp_session_pause')) === 0, 'Take control on a VNC row calls the VNC command', `${await count('vnc_session_pause')} VNC, ${await count('rdp_session_pause')} RDP`)
+    await evaluate(`${tunnelled}.querySelector('[data-testid=session-resume]').focus()`)
+    await key('Enter')
+    await waitFor(`${tunnelled}.querySelector('[data-testid=session-pause]')`, 3000)
+    ok((await count('vnc_session_resume')) === 1, 'Give back control calls the VNC command', `${await count('vnc_session_resume')}`)
+
+    await evaluate(`${tunnelled}.querySelector('[data-testid=session-disconnect]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=confirm-disconnect]')`)
+    await sleep(100)
+    ok((await active()) === 'confirm-cancel', 'Disconnect asks first, with Cancel focused', await active())
+    ok(await evaluate(`document.querySelector('[data-testid=confirm-disconnect]').dataset.kind === 'vnc' && /SSH/.test(document.getElementById('disconnect-text').textContent)`), 'and says that the tunnel closes with the session', await evaluate(`document.getElementById('disconnect-text').textContent`))
+    await key('Escape')
+    await sleep(200)
+    ok((await count('vnc_session_disconnect')) === 0 && (await active()) === 'session-disconnect', 'Escape keeps the session and returns to Disconnect', `${await count('vnc_session_disconnect')} calls, ${await active()}`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=confirm-ok]')`)
+    await evaluate(`document.querySelector('[data-testid=confirm-ok]').focus()`)
+    await key('Enter')
+    await waitFor(`!${tunnelled}`, 3000)
+    ok((await count('vnc_session_disconnect')) === 1 && !(await evaluate(`Boolean(document.querySelector('[data-testid=session-row][data-name="ai-build-01-vnc-5901"]'))`)), 'confirmed, the session and its tunnel leave the list', `${await count('vnc_session_disconnect')} calls`)
+
+    await evaluate(`${direct}.querySelector('[data-testid=session-desktop]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=desktop-canvas]')`)
+    await sleep(500)
+    ok((await count('vnc_view_open')) === 1 && (await count('rdp_view_open')) === 0, 'View desktop opens the VNC view', `${await count('vnc_view_open')} VNC, ${await count('rdp_view_open')} RDP`)
+    await evaluate(`document.querySelector('[data-testid=desktop-canvas]').focus()`)
+    await key('D', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=desktop-bar]')?.dataset.control === 'user'`, 3000)
+    ok((await count('vnc_session_pause')) === 2, 'Ctrl+Shift+D takes control of the VNC session', `${await count('vnc_session_pause')}`)
+    await key('A')
+    await sleep(200)
+    ok((await evaluate(`window.__preview.desktopInput['key-char'] ?? 0`)) >= 2 && (await count('vnc_view_input')) >= 1, 'a key typed now goes to the session with its character', `${await evaluate(`window.__preview.desktopInput['key-char'] ?? 0`)} key events with a character`)
+    await key('D', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=desktop-bar]')?.dataset.control === 'agent'`, 3000)
+    ok((await count('vnc_session_resume')) === 2, 'Ctrl+Shift+D gives control back', `${await count('vnc_session_resume')}`)
   })
 
   // The first start: the two tiles are one radio group; nothing is chosen in advance, a tile is only marked by the

@@ -574,6 +574,12 @@
   margin-block-start: 0.15em;
 }
 
+/* How a desktop session ended: the window's words, and the library's detail under them. */
+.desktop-end-text {
+  display: flex;
+  flex-direction: column;
+}
+
 .term-status .loading {
   padding: 0;
 }
@@ -1190,6 +1196,43 @@
   align-self: flex-start;
   margin-block-start: 0.15em;
   color: var(--warning);
+}
+
+/* A tunnelled VNC session: protected, so a quiet line with the lock in the text colour, not a warning. */
+.session-protection > .icon {
+  color: var(--text-muted);
+}
+
+/* The SSH tunnel of a VNC session, inside its row: its SSH end, and under it the two ends of the forward. Addresses
+   wrap anywhere rather than widen the panel. */
+.session-tunnel-part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--border-width) solid var(--border-strong);
+}
+
+.session-tunnel {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.session-tunnel > .icon {
+  flex: none;
+  margin-block-start: 0.15em;
+  color: var(--text-muted);
+}
+
+.session-tunnel-text {
+  display: flex;
+  flex-direction: column;
+}
+
+.session-tunnel-text .muted {
+  font-size: var(--text-sm);
 }
 
 .holder {

@@ -69,6 +69,8 @@
 //            announcement does not hide the rest
 //   rdp      start with the stored login; the RDP questions, the panel's RDP row and the desktop view against the local
 //            xrdp container (free, no agent): see selftest-rdp.ts
+//   vnc      start with the stored login; the VNC question, the panel's VNC and tunnel rows and the VNC desktop view
+//            against the local TigerVNC and VNC-over-SSH containers (free, no agent): see selftest-vnc.ts
 // Everything is read from the DOM, the xterm buffer and Rust (`terminal_list`, `selftest_leftovers`); nothing looks at
 // the screen. The result goes to Rust (`selftest_report`), which prints it as one JSON object and ends the process.
 import { invoke } from '@tauri-apps/api/core'
@@ -85,6 +87,7 @@ import type { setupI18n } from './i18n'
 import type { TerminalSession } from './terminal-session'
 import { closeTab, openAgentTab, openTab, workspace, type Tab } from './workspace'
 import { rdpCase } from './selftest-rdp'
+import { vncCase } from './selftest-vnc'
 
 type I18n = Awaited<ReturnType<typeof setupI18n>>
 
@@ -2496,6 +2499,9 @@ Then report the exact output of step 2.`
       break
     case 'rdp':
       await rdpCase({ step, call, waitFor, waitForAsync, tr, report, workspaceOpens })
+      break
+    case 'vnc':
+      await vncCase({ step, call, waitFor, waitForAsync, tr, report, workspaceOpens })
       break
     default:
       await step('the case is known', async () => {

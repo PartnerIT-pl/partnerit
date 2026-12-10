@@ -11,7 +11,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { activate, closeTab, isDesktop, openTab, stripTabs, tabOfTerminal, workspace, type AnyTab, type Tab } from '../workspace'
 import { audit } from '../audit'
-import { agentOf, endedCleanly, endedOf, forgetEnded, services, sessionOf, syncShown, userHasControl } from '../services'
+import { agentOf, endedCleanly, endedOf, forgetEnded, remoteSessions, services, sessionOf, syncShown, userHasControl } from '../services'
 import { inbox } from '../inbox'
 import { agentEndText } from '../text'
 import { notify, announce, toasts, withdraw } from '../notify'
@@ -54,7 +54,7 @@ onBeforeUnmount(() => uninstall?.())
 const strip = computed(() => stripTabs())
 const title = (tab: AnyTab) =>
   isDesktop(tab)
-    ? t('rdp.view.title', { name: tab.rdp })
+    ? t('rdp.view.title', { name: tab.name })
     : tab.view
       ? t('sessions.view.title', { name: tab.view })
       : tab.agent
@@ -68,7 +68,7 @@ const guardOf = (tab: AnyTab) => (started(tab) ? agentOf(tab.session.id)?.guard 
 const endOf = (tab: AnyTab) => (started(tab) ? endedOf(tab.session.id) : undefined)
 const endedTab = (tab: AnyTab) => (isDesktop(tab) ? tab.desktop.state.status === 'ended' : tab.session.state.status === 'ended')
 /** A desktop tab whose session the user controls: the agents are paused there, which the strip keeps in sight. */
-const controlled = (tab: AnyTab) => isDesktop(tab) && tab.desktop.state.status === 'running' && userHasControl(sessionOf(tab.rdp, 'rdp'))
+const controlled = (tab: AnyTab) => isDesktop(tab) && tab.desktop.state.status === 'running' && userHasControl(sessionOf(tab.name, tab.kind))
 /** The tab's tooltip: an agent's tab also says where the agent works now, or how it ended. */
 function tip(tab: AnyTab): string {
   const end = endOf(tab)
@@ -425,7 +425,7 @@ watch(
             @click="toggleSide('sessions')"
           >
             <Icon name="sessions" /><span class="tool-label">{{ t('sessions.entry') }}</span>
-            <span v-if="services.sessions.length" class="count" data-testid="sessions-count">{{ services.sessions.length }}</span>
+            <span v-if="remoteSessions().length" class="count" data-testid="sessions-count">{{ remoteSessions().length }}</span>
           </button>
           <button
             v-tip="withKeys(t('audit.entry'), 'audit')"

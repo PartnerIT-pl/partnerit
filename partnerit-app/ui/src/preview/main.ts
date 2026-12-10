@@ -42,12 +42,20 @@
 //   desktop=agent|user|closed  the desktop of the RDP session ai-win-app01 in a tab of its own, shown: the agents have
 //                         control, the user has control, or the session has just ended
 //   holds=rdp             one command held from an RDP session
+//   dialog=vnc-password|vnc-via|vnc-apple  the password question of a VNC connection: direct, through an SSH tunnel, or
+//                         an Apple Remote Desktop server with the macOS account the agent named
+//   desktop=vnc-agent|vnc-user|vnc-closed  the desktop of the tunnelled VNC session ai-build-01-vnc-5901 in a tab
+//   scroll=vnc            with panel=sessions: the panel scrolled to its first VNC row
+//   scroll=tunnel         with panel=sessions: the panel scrolled to the tunnel whose VNC session is not there yet
+//   dialog=disconnect-vnc|takeover-vnc  with the sessions panel: the Disconnect confirmation of the tunnelled VNC session,
+//                         or handing it to an agent
+//   holds=vnc             one command held from a VNC session
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { outcomeOf } from '../audit'
-import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SyncView, WorkModeState } from '../api'
+import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SyncView, VncQuestion, WorkModeState } from '../api'
 import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
 import { openAgentTab, openDesktopTab, openSessionTab, workspace, activate } from '../workspace'
@@ -70,12 +78,20 @@ const empty = q.get('empty') === '1'
 let holds: HoldView[] =
   q.get('holds') === 'rdp'
     ? [F.holdRdp]
-    : q.get('holds') === '2' ? [F.hold, F.hold2] : q.get('holds') === '1' || ((q.get('panel') === 'approvals' || toast === 'hold') && q.get('holds') !== '0') ? [F.hold] : []
+    : q.get('holds') === 'vnc'
+      ? [F.holdVnc]
+      : q.get('holds') === '2' ? [F.hold, F.hold2] : q.get('holds') === '1' || ((q.get('panel') === 'approvals' || toast === 'hold') && q.get('holds') !== '0') ? [F.hold] : []
 const desktopParam = q.get('desktop')
+/** The desktop shown with desktop=…: the RDP session ai-win-app01, or with vnc-… the tunnelled VNC session. */
+const shownDesktop = desktopParam?.startsWith('vnc-')
+  ? { kind: 'vnc' as const, name: 'ai-build-01-vnc-5901', state: desktopParam.slice(4) }
+  : { kind: 'rdp' as const, name: 'ai-win-app01', state: desktopParam }
 let sessions: SessionRow[] = empty ? [] : structuredClone(F.sessions)
 // The user has taken control of the session whose desktop is shown.
-if (desktopParam === 'user') sessions = sessions.map((s) => (s.kind === 'rdp' && s.name === 'ai-win-app01' ? { ...s, state: 'PAUSED', paused: { by: F.ACCOUNT, since_ms: Date.now() - 45_000 } } : s))
+if (shownDesktop.state === 'user')
+  sessions = sessions.map((s) => (s.kind === shownDesktop.kind && s.name === shownDesktop.name ? { ...s, state: 'PAUSED', paused: { by: F.ACCOUNT, since_ms: Date.now() - 45_000 } } : s))
 let rdpPrompts: RdpQuestion[] = dialog?.startsWith('rdp-') && F.rdpQuestions[dialog.slice(4)] ? [F.rdpQuestions[dialog.slice(4)]] : []
+let vncPrompts: VncQuestion[] = dialog?.startsWith('vnc-') && F.vncQuestions[dialog.slice(4)] ? [F.vncQuestions[dialog.slice(4)]] : []
 let incidents: Incident[] = empty ? [] : structuredClone(F.incidents)
 let agents: AgentView[] = empty ? [] : F.agents.map((a) => (a.cli === 'claude' && q.get('cd') === '1' ? { ...a, current_directory: F.MOVED_DIRECTORY } : a))
 /** How many more times the next answered text question is asked again (what ssh does after a wrong password). */
@@ -127,7 +143,8 @@ mockIPC(
   async (cmd, raw) => {
     const args = (raw ?? {}) as Record<string, unknown>
     // Never a typed value, and nothing of the user's input or of a channel: only that the call was made.
-    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer') calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') ? {} : args })
+    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer')
+      calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') ? {} : args })
     // The registry of systems and the knowledge base (kb-mock.ts).
     const kbAnswer = kbMock.handle(cmd, args)
     if (kbAnswer) return kbAnswer.value
@@ -196,23 +213,34 @@ mockIPC(
         rdpPrompts = rdpPrompts.filter((x) => x.id !== args.id)
         void emit('rdp-prompts', { questions: rdpPrompts })
         return null
+      case 'vnc_prompts_pending':
+        return { questions: vncPrompts }
+      case 'vnc_prompt_answer':
+        // Only which question and which choice: never the value.
+        calls.push({ cmd, args: { id: args.id, choice: args.choice } })
+        vncPrompts = vncPrompts.filter((x) => x.id !== args.id)
+        void emit('vnc-prompts', { questions: vncPrompts })
+        return null
       case 'rdp_session_pause':
       case 'rdp_session_resume':
+      case 'vnc_session_pause':
+      case 'vnc_session_resume':
         sessions = sessions.map((s) =>
-          s.kind === 'rdp' && s.name === args.name
-            ? cmd === 'rdp_session_pause'
+          s.kind === cmd.slice(0, 3) && s.name === args.name
+            ? cmd.endsWith('_pause')
               ? { ...s, state: 'PAUSED', paused: { by: F.ACCOUNT, since_ms: Date.now() } }
               : { ...s, state: 'READY', paused: null }
             : s,
         )
         void emit('sessions', sessions)
         return null
-      case 'rdp_session_takeover': {
+      case 'rdp_session_takeover':
+      case 'vnc_session_takeover': {
         const agent = agents.find((a) => a.conversation === args.conversation)
         if (!agent) throw { code: 'session_failed', data: { kind: 'unknown_conversation', detail: 'The conversation is not an agent of this window.' } }
         let previous: string | null = null
         sessions = sessions.map((s) => {
-          if (s.kind !== 'rdp' || s.name !== args.name) return s
+          if (s.kind !== cmd.slice(0, 3) || s.name !== args.name) return s
           previous = s.holder?.id ?? null
           return { ...s, holder: { kind: 'agent', id: agent.conversation.slice(0, 8), cli: agent.cli, terminal: agent.terminal }, lease_left_secs: 600 }
         })
@@ -220,25 +248,32 @@ mockIPC(
         return previous
       }
       case 'rdp_session_disconnect':
+      case 'vnc_session_disconnect':
         D.endSession(String(args.name), 'the user disconnected the session')
-        sessions = sessions.filter((s) => !(s.kind === 'rdp' && s.name === args.name))
+        // A VNC session's tunnel closes with it.
+        sessions = sessions.filter((s) => !((s.kind === cmd.slice(0, 3) || (cmd === 'vnc_session_disconnect' && s.kind === 'tunnel')) && s.name === args.name))
         void emit('sessions', sessions)
         return null
-      case 'rdp_view_open': {
-        const row = sessions.find((s) => s.kind === 'rdp' && s.name === args.name)
-        if (!row?.desktop) throw { code: 'session_failed', data: { kind: 'no_session', detail: `There is no RDP session '${String(args.name)}'.` } }
+      case 'rdp_view_open':
+      case 'vnc_view_open': {
+        const kind = cmd.slice(0, 3)
+        const row = sessions.find((s) => s.kind === kind && s.name === args.name)
+        if (!row?.desktop) throw { code: 'session_failed', data: { kind: 'no_session', detail: `There is no ${kind.toUpperCase()} session '${String(args.name)}'.` } }
         const channel = args.onFrame as { onmessage: (m: unknown) => void }
-        const view = D.openView(row.name, row.desktop, row.host, (m) => channel.onmessage(m))
+        const view = D.openView(row.name, row.desktop, row.host, (m) => channel.onmessage(m), kind === 'vnc' ? 'x11' : 'windows')
         return { view, width: row.desktop.width, height: row.desktop.height, control: row.paused ? 'user' : 'agent' }
       }
       case 'rdp_view_ack':
+      case 'vnc_view_ack':
         D.ack(Number(args.view), Number(args.count))
         return null
       case 'rdp_view_close':
+      case 'vnc_view_close':
         D.closeView(Number(args.view))
         return null
-      case 'rdp_view_input': {
-        const row = sessions.find((s) => s.kind === 'rdp' && s.name === args.name)
+      case 'rdp_view_input':
+      case 'vnc_view_input': {
+        const row = sessions.find((s) => s.kind === cmd.slice(0, 3) && s.name === args.name)
         if (!row?.paused) throw { code: 'session_failed', data: { kind: 'not_paused', detail: 'The user does not have control of this session.' } }
         return D.input(args.events as RdpInput[])
       }
@@ -385,13 +420,14 @@ async function workspaceScenario(): Promise<void> {
     if (field) field.value = 'fake-wrong-password'
     document.querySelector<HTMLButtonElement>('[data-testid=prompt-submit]')?.click()
   }
-  if (desktopParam === 'agent' || desktopParam === 'user' || desktopParam === 'closed') {
-    openDesktopTab('ai-win-app01')
+  if (shownDesktop.state === 'agent' || shownDesktop.state === 'user' || shownDesktop.state === 'closed') {
+    openDesktopTab(shownDesktop.name, shownDesktop.kind)
     // The desktop is drawn: four JPEG tiles and two raw rectangles, each acknowledged.
     await until(() => (workspace.desktops[0]?.desktop.stats.rects ?? 0) >= 6)
-    if (desktopParam === 'closed') {
-      D.endSession('ai-win-app01', 'the server ended the session (the user logged off)')
-      sessions = sessions.filter((s) => !(s.kind === 'rdp' && s.name === 'ai-win-app01'))
+    if (shownDesktop.state === 'closed') {
+      if (shownDesktop.kind === 'vnc') D.endSession(shownDesktop.name, 'the VNC connection was closed (the stream ended)', 'connection_closed')
+      else D.endSession(shownDesktop.name, 'the server ended the session (the user logged off)', 'server_ended')
+      sessions = sessions.filter((s) => !(s.name === shownDesktop.name && (s.kind === shownDesktop.kind || s.kind === 'tunnel')))
       void emit('sessions', sessions)
       await until(() => workspace.desktops[0]?.desktop.state.status === 'ended')
     }
@@ -422,10 +458,13 @@ async function workspaceScenario(): Promise<void> {
       }
     }
   }
-  if (dialog === 'takeover' || dialog === 'disconnect-rdp' || (panel === 'sessions' && q.get('scroll') === 'rdp')) {
+  const rowDialog = dialog === 'takeover' || dialog === 'disconnect-rdp' ? 'rdp' : dialog === 'takeover-vnc' || dialog === 'disconnect-vnc' ? 'vnc' : null
+  const rowScroll = panel === 'sessions' && ['rdp', 'vnc', 'tunnel'].includes(q.get('scroll') ?? '') ? q.get('scroll') : null
+  if (rowDialog || rowScroll) {
+    const kind = rowDialog ?? rowScroll
     openSide('sessions')
-    await until(() => document.querySelector('[data-testid=session-row][data-kind=rdp]'))
-    const row = document.querySelector<HTMLElement>('[data-testid=session-row][data-kind=rdp]')!
+    await until(() => document.querySelector(`[data-testid=session-row][data-kind=${kind}]`))
+    const row = document.querySelector<HTMLElement>(`[data-testid=session-row][data-kind=${kind}]`)!
     for (let p = row.parentElement; p; p = p.parentElement) {
       if (/(auto|scroll)/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight) {
         // Below the panel's sticky head, which would cover the row's first line.
@@ -434,8 +473,8 @@ async function workspaceScenario(): Promise<void> {
         break
       }
     }
-    if (dialog === 'takeover') row.querySelector<HTMLButtonElement>('[data-testid=session-takeover]')?.click()
-    if (dialog === 'disconnect-rdp') row.querySelector<HTMLButtonElement>('[data-testid=session-disconnect]')?.click()
+    if (dialog === 'takeover' || dialog === 'takeover-vnc') row.querySelector<HTMLButtonElement>('[data-testid=session-takeover]')?.click()
+    if (dialog === 'disconnect-rdp' || dialog === 'disconnect-vnc') row.querySelector<HTMLButtonElement>('[data-testid=session-disconnect]')?.click()
   }
   if (toast === 'sync') void emit('sync', F.sync('offline'))
   if (toast === 'notice') {
@@ -466,6 +505,15 @@ async function scenario(): Promise<void> {
     askRdp: (kind: string) => {
       rdpPrompts = [{ ...F.rdpQuestions[kind], id: F.rdpQuestions[kind].id + calls.length * 100 }]
       void emit('rdp-prompts', { questions: rdpPrompts })
+    },
+    /** A VNC connection asks for its password (`password`, `via`, `apple`). */
+    askVnc: (kind: string) => {
+      vncPrompts = [{ ...F.vncQuestions[kind], id: F.vncQuestions[kind].id + calls.length * 100 }]
+      void emit('vnc-prompts', { questions: vncPrompts })
+    },
+    withdrawVnc: () => {
+      vncPrompts = []
+      void emit('vnc-prompts', { questions: vncPrompts })
     },
     /** The connection attempt ended: its question leaves the queue. */
     withdrawRdp: () => {

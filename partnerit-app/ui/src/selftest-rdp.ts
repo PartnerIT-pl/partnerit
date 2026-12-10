@@ -45,7 +45,7 @@ export async function rdpCase(k: RdpKit): Promise<void> {
   let pending: Promise<CallResult> | null = null
   const row = () => document.querySelector<HTMLElement>('[data-testid=session-row][data-kind=rdp]')
   const inRow = (id: string) => row()?.querySelector<HTMLElement>(`[data-testid=${id}]`) ?? null
-  const desktop = () => workspace.desktops.find((d) => d.rdp === name)
+  const desktop = () => workspace.desktops.find((d) => d.kind === 'rdp' && d.name === name)
   const bar = () => byId('desktop-bar')
   const canvas = () => byId('desktop-canvas') as HTMLCanvasElement | null
   const result: Record<string, unknown> = {}

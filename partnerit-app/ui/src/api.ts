@@ -100,6 +100,8 @@ export type HoldOrigin =
   | { kind: 'ssh'; session: string; target: string | null }
   /** An RDP session (an agent's input or `exec`): its name and target (`host:port`); null once it has ended. */
   | { kind: 'rdp'; session: string; target: string | null }
+  /** A VNC session (an agent's input): its name and target (`host:port`); null once it has ended. */
+  | { kind: 'vnc'; session: string; target: string | null }
   | { kind: 'local'; directory: string | null }
   | { kind: 'other'; origin: string }
 
@@ -199,14 +201,32 @@ export interface SessionLast {
   conversation: string | null
 }
 
+/** How a VNC session is protected (src-tauri/src/sessions.rs `VncView`). */
+export interface VncProtection {
+  /** The session runs through an SSH tunnel: the route to the SSH host is encrypted (VNC itself never is). */
+  tunnelled: boolean
+  /** `account@host:port` of the SSH end of the tunnel. */
+  via: string | null
+  /** What the server asked for: `None`, `VNC authentication` or `Apple Remote Desktop`. */
+  security: string
+}
+
+/** The two ends of the SSH tunnel of a VNC session. */
+export interface TunnelEnds {
+  /** `127.0.0.1:<port>` on this machine. */
+  local: string
+  /** `host:port` as the SSH host sees it. */
+  remote: string
+}
+
 /**
  * One remote session of the window (src-tauri/src/sessions.rs). Rows are keyed by `kind` and `name`: an SSH and an RDP
- * session may share a name. The window also sends `vnc` and `tunnel` rows (work package 3.3); `services.ts` keeps them out
- * of the panel until their page is built, and their own fields (`vnc`, `tunnel`) are typed with it.
+ * session may share a name, and a VNC session and its SSH tunnel always do.
  */
 export interface SessionRow {
-  /** `ssh`: the `session_*` commands act on it; `rdp`: the `rdp_session_*` and `rdp_view_*` commands; `vnc` and
-   * `tunnel`: not shown yet. */
+  /** `ssh`: the `session_*` commands act on it; `rdp`: the `rdp_session_*` and `rdp_view_*` commands; `vnc`: the
+   * `vnc_session_*` and `vnc_view_*` commands; `tunnel`: the SSH tunnel of the VNC session of the same name, no
+   * commands (it ends with its session). */
   kind: 'ssh' | 'rdp' | 'vnc' | 'tunnel'
   name: string
   /** SSH: `user@host:port` as typed; RDP: `host:port`. */
@@ -232,6 +252,10 @@ export interface SessionRow {
   last_command: SessionLast | null
   /** RDP and VNC: the size of the desktop. */
   desktop?: { width: number; height: number } | null
+  /** VNC only: how the session is protected. */
+  vnc?: VncProtection | null
+  /** Tunnel rows only: the two ends. */
+  tunnel?: TunnelEnds | null
 }
 
 /** One RDP question (src-tauri/src/rdp_prompts.rs). Public data only: never a password. */
@@ -261,6 +285,30 @@ export interface RdpPromptsView {
 }
 
 export type RdpChoice = 'accept' | 'reject' | 'text' | 'cancel'
+
+/** One VNC question (src-tauri/src/vnc_prompts.rs). Public data only: never a password. */
+export interface VncQuestion {
+  id: number
+  /** `password`: classic VNC authentication (only the first 8 characters count); `apple_account`: an Apple Remote
+   * Desktop server, which may take a macOS account's password or fall back to a VNC password. */
+  kind: 'password' | 'apple_account'
+  /** The VNC session's name (`ai-...`). */
+  session: string
+  /** For example `VNC 127.0.0.1:5901`, or `VNC localhost:5901 through tester@host:22`. */
+  purpose: string
+  /** `host:port` of the VNC server as the agent named it. */
+  target: string
+  /** `apple_account` only: the account the agent named, shown but not editable. */
+  account?: string | null
+  /** `account@host:port` of the SSH end when the session runs through a tunnel; absent for a direct connection. */
+  via?: string | null
+}
+
+export interface VncPromptsView {
+  questions: VncQuestion[]
+}
+
+export type VncChoice = 'text' | 'cancel'
 
 /** What `rdp_view_open` returns. */
 export interface RdpViewOpened {
@@ -505,8 +553,17 @@ export const api = {
   rdpViewClose: (view: number) => invoke<void>('rdp_view_close', { view }),
   /** Refused (`session_failed`, kind `not_paused`) unless the user has control; returns how many events were skipped. */
   rdpViewInput: (name: string, events: RdpInput[]) => invoke<number>('rdp_view_input', { name, events }),
-  // The VNC view (src-tauri/src/vnc_view.rs): the same frames and input as RDP, the commands named `vnc_view_*`. The
-  // desktop view of the page uses them; the VNC rows and question are the next work package.
+  vncPromptsPending: () => invoke<VncPromptsView>('vnc_prompts_pending'),
+  /** `value` only with `choice: 'text'` (the password); it goes to Rust and nowhere else. */
+  vncPromptAnswer: (id: number, choice: VncChoice, value?: string) => invoke<void>('vnc_prompt_answer', { id, choice, value }),
+  /** The user takes control of a VNC session: the agents' input is refused until the user gives it back. */
+  vncSessionPause: (name: string) => invoke<void>('vnc_session_pause', { name }),
+  vncSessionResume: (name: string) => invoke<void>('vnc_session_resume', { name }),
+  /** Gives the session's lease to one of the window's agents; returns the previous holder's short id. */
+  vncSessionTakeover: (name: string, conversation: string) => invoke<string | null>('vnc_session_takeover', { name, conversation }),
+  /** Ends the session and its SSH tunnel. */
+  vncSessionDisconnect: (name: string) => invoke<void>('vnc_session_disconnect', { name }),
+  // The VNC view (src-tauri/src/vnc_view.rs): the same frames and input as RDP, the commands named `vnc_view_*`.
   vncViewOpen: (name: string, onFrame: Channel<RdpViewMessage>) => invoke<RdpViewOpened>('vnc_view_open', { name, onFrame }),
   vncViewAck: (view: number, count: number) => invoke<void>('vnc_view_ack', { view, count }),
   vncViewClose: (view: number) => invoke<void>('vnc_view_close', { view }),

@@ -2,7 +2,7 @@
 import { markRaw, reactive } from 'vue'
 import { api, asApiError, type AgentCli, type OpenRequest } from './api'
 import { DesktopSession } from './desktop-session'
-import { forgetEnded, services, sessionOf, userHasControl } from './services'
+import { forgetEnded, services, sessionOf, userHasControl, type DesktopKind } from './services'
 import { TerminalSession } from './terminal-session'
 
 export interface Tab {
@@ -16,16 +16,24 @@ export interface Tab {
 }
 
 /**
- * A tab that shows an RDP session's desktop (the sessions panel's "View desktop"). It is kept in its own list beside
- * the terminal tabs, so everything that works with terminals keeps its type; the two lists share the key counter and
- * the selection, and the tab strip shows them together in the order they were opened (by key).
+ * A tab that shows an RDP or VNC session's desktop (the sessions panel's "View desktop"). It is kept in its own list
+ * beside the terminal tabs, so everything that works with terminals keeps its type; the two lists share the key counter
+ * and the selection, and the tab strip shows them together in the order they were opened (by key).
  */
 export interface DesktopTab {
   key: number
   number: number
   desktop: DesktopSession
-  /** The RDP session's name. */
-  rdp: string
+  /** The kind of the session: an RDP and a VNC session may share a name, and each kind has its own commands. */
+  kind: DesktopKind
+  /** The session's name. */
+  name: string
+}
+
+/** The commands that take and give back the control of a desktop session, per kind. */
+const CONTROL = {
+  rdp: { pause: api.rdpSessionPause, resume: api.rdpSessionResume },
+  vnc: { pause: api.vncSessionPause, resume: api.vncSessionResume },
 }
 
 export type AnyTab = Tab | DesktopTab
@@ -47,20 +55,20 @@ export function stripTabs(): AnyTab[] {
 }
 
 /**
- * A tab that shows an RDP session's desktop. What the user does in it reaches the session only while the user has
- * control (the session is paused for the agents); closing the tab leaves the session as it is. One view per session:
- * an open one is shown again.
+ * A tab that shows an RDP or VNC session's desktop. What the user does in it reaches the session only while the user
+ * has control (the session is paused for the agents); closing the tab leaves the session as it is. One view per
+ * session: an open one is shown again.
  */
-export function openDesktopTab(name: string): DesktopTab {
-  const existing = workspace.desktops.find((d) => d.rdp === name)
+export function openDesktopTab(name: string, kind: DesktopKind = 'rdp'): DesktopTab {
+  const existing = workspace.desktops.find((d) => d.name === name && d.kind === kind)
   if (existing) {
     workspace.activeKey = existing.key
     return existing
   }
   const key = nextKey++
-  const desktop = new DesktopSession(name)
-  desktop.inputAllowed = () => userHasControl(sessionOf(name, 'rdp'))
-  const tab: DesktopTab = markRaw({ key, number: key, desktop, rdp: name })
+  const desktop = new DesktopSession(name, kind)
+  desktop.inputAllowed = () => userHasControl(sessionOf(name, kind))
+  const tab: DesktopTab = markRaw({ key, number: key, desktop, kind, name })
   workspace.desktops.push(tab)
   workspace.activeKey = key
   return tab
@@ -71,11 +79,14 @@ export function activeDesktop(): DesktopTab | undefined {
   return workspace.desktops.find((t) => t.key === workspace.activeKey)
 }
 
-/** The user takes control of the RDP session: the agents are paused until the user gives it back. */
+/** The session of a desktop tab, while it exists. */
+export const sessionOfTab = (tab: DesktopTab) => sessionOf(tab.name, tab.kind)
+
+/** The user takes control of the session: the agents are paused until the user gives it back. */
 export async function takeControl(tab: DesktopTab): Promise<void> {
   tab.desktop.state.problem = null
   try {
-    await api.rdpSessionPause(tab.rdp)
+    await CONTROL[tab.kind].pause(tab.name)
   } catch (e) {
     tab.desktop.state.problem = asApiError(e)
   }
@@ -86,7 +97,7 @@ export async function giveBackControl(tab: DesktopTab): Promise<void> {
   tab.desktop.state.problem = null
   tab.desktop.releaseAll()
   try {
-    await api.rdpSessionResume(tab.rdp)
+    await CONTROL[tab.kind].resume(tab.name)
   } catch (e) {
     tab.desktop.state.problem = asApiError(e)
   }
@@ -95,7 +106,7 @@ export async function giveBackControl(tab: DesktopTab): Promise<void> {
 /** Whether the shown tab is a desktop whose session still runs (the control shortcut works there). */
 export function desktopControllable(): boolean {
   const tab = activeDesktop()
-  return Boolean(tab && tab.desktop.state.status === 'running' && sessionOf(tab.rdp, 'rdp'))
+  return Boolean(tab && tab.desktop.state.status === 'running' && sessionOfTab(tab))
 }
 
 /** Takes or gives back control of the desktop that is shown (the shortcut). */
@@ -103,7 +114,7 @@ export function toggleDesktopControl(): void {
   const tab = activeDesktop()
   if (!tab || !desktopControllable()) return
   // Either way the desktop keeps (or gets) the keyboard: typing goes on there once the user has control.
-  void (userHasControl(sessionOf(tab.rdp, 'rdp')) ? giveBackControl(tab) : takeControl(tab)).then(() => {
+  void (userHasControl(sessionOfTab(tab)) ? giveBackControl(tab) : takeControl(tab)).then(() => {
     if (activeDesktop() === tab && !tab.desktop.state.problem) tab.desktop.focus()
   })
 }

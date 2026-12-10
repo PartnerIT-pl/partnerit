@@ -1,11 +1,12 @@
 // What the application's services show in the page: the open questions of `ssh` and `su` (the password window), the
-// questions of RDP connections (`rdp-prompts`: a certificate, a password) and the
+// questions of RDP connections (`rdp-prompts`: a certificate, a password), the password questions of VNC connections
+// (`vnc-prompts`) and the
 // commands held for the user's approval (the approval panel), and the agent launches with their guard state. Read once, then replaced by the `ssh-prompts` and
 // `approvals` events. No typed answer is ever kept here: the password field's value goes straight to Rust.
 import { listen } from '@tauri-apps/api/event'
 import { reactive } from 'vue'
 import { isStandalone } from './state'
-import { api, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView } from './api'
+import { api, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion } from './api'
 
 export interface Held {
   view: HoldView
@@ -25,6 +26,8 @@ export const services = reactive({
   prompts: { questions: [], notices: [] } as PromptsView,
   /** The open RDP questions (certificate, password), oldest first: RdpPromptDialog.vue shows the first. */
   rdpPrompts: [] as RdpQuestion[],
+  /** The open VNC password questions, oldest first: VncPromptDialog.vue shows the first. */
+  vncPrompts: [] as VncQuestion[],
   holds: [] as Held[],
   panelOpen: false,
   /** The agent launches of this login, by terminal. */
@@ -47,11 +50,15 @@ export const services = reactive({
 
 function setSessions(rows: SessionRow[]): void {
   services.sessionsReceived = performance.now()
-  // The window also sends VNC rows (`kind: "vnc"`, work package 3.3) and the rows of their SSH tunnels
-  // (`kind: "tunnel"`); the panel shows SSH and RDP rows only until those are built (their commands are
-  // `vnc_session_*`, and sessions of different kinds may share a name).
-  services.sessions = rows.filter((r) => r.kind === 'ssh' || r.kind === 'rdp')
+  services.sessions = rows
 }
+
+/** The remote sessions, without the SSH tunnels of VNC sessions (a tunnel is part of its session, not one of its own). */
+export const remoteSessions = (): SessionRow[] => services.sessions.filter((s) => s.kind !== 'tunnel')
+
+/** The kinds of session whose desktop the window shows: the user takes control of them, the agents are paused. */
+export type DesktopKind = 'rdp' | 'vnc'
+export const isDesktopKind = (kind: SessionRow['kind']): kind is DesktopKind => kind === 'rdp' || kind === 'vnc'
 
 /**
  * The session row with this name and kind, if it still exists. The kind matters: an SSH and an RDP session may share a
@@ -61,8 +68,8 @@ export function sessionOf(name: string, kind: SessionRow['kind'] = 'ssh'): Sessi
   return services.sessions.find((s) => s.name === name && s.kind === kind)
 }
 
-/** The user has control of the RDP session: the agents are paused and the desktop view takes the user's input. */
-export const userHasControl = (row: SessionRow | undefined): boolean => Boolean(row && row.kind === 'rdp' && row.paused)
+/** The user has control of the RDP or VNC session: the agents are paused and the desktop view takes the user's input. */
+export const userHasControl = (row: SessionRow | undefined): boolean => Boolean(row && isDesktopKind(row.kind) && row.paused)
 
 /** The launch shown in the tab of `terminal`, if it is an agent's. */
 export function agentOf(terminal: string | null): AgentView | undefined {
@@ -107,6 +114,9 @@ export async function initServices(): Promise<void> {
   await listen<RdpPromptsView>('rdp-prompts', (e) => {
     services.rdpPrompts = e.payload.questions
   })
+  await listen<VncPromptsView>('vnc-prompts', (e) => {
+    services.vncPrompts = e.payload.questions
+  })
   await listen<HoldView[]>('approvals', (e) => setHolds(e.payload))
   await listen<AgentView[]>('agents', (e) => {
     services.agents = e.payload
@@ -125,6 +135,7 @@ export async function initServices(): Promise<void> {
   })
   services.prompts = await api.promptsPending()
   services.rdpPrompts = (await api.rdpPromptsPending()).questions
+  services.vncPrompts = (await api.vncPromptsPending()).questions
   setHolds(await api.approvalsPending())
   services.agents = await api.agentsList()
   setSessions(await api.sessionsList())

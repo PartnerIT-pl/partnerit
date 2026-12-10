@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The view of an RDP session's desktop in a tab (the sessions panel's "View desktop"). The desktop is the content; the
+// The view of an RDP or VNC session's desktop in a tab (the sessions panel's "View desktop"). The desktop is the content; the
 // panel around it stays quiet: one bar above it that says who has control and holds the actions, the desktop scaled
 // down to fit (never up: text stays sharp), and one line below with its size and the keys that matter.
 //
@@ -15,11 +15,11 @@
 // has it, the user's own pointer is the session's.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { sessionOf, userHasControl } from '../services'
+import { userHasControl } from '../services'
 import { errorText } from '../text'
 import { keysOf, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
-import { closeTab, giveBackControl, takeControl, type DesktopTab } from '../workspace'
+import { closeTab, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 
@@ -31,12 +31,13 @@ const canvas = ref<HTMLCanvasElement | null>(null)
 const stage = ref<HTMLElement | null>(null)
 const keysBar = ref<HTMLElement | null>(null)
 
-const row = computed(() => sessionOf(props.tab.rdp, 'rdp'))
+const row = computed(() => sessionOfTab(props.tab))
 const ended = computed(() => state.status === 'ended' || (state.status === 'running' && !row.value))
 const control = computed<'user' | 'agent' | 'none'>(() => (ended.value || state.status !== 'running' ? 'none' : userHasControl(row.value) ? 'user' : 'agent'))
 const byAgent = computed(() => row.value?.paused?.by === 'agent')
 
-/** The keys of the bar: what the local system would catch, sent as one combination (the names of `tmux_rdp_key`). */
+/** The keys of the bar: what the local system would catch, sent as one combination (the names of `tmux_rdp_key` and
+ * `tmux_vnc_key`, which are the same). */
 const COMBOS = [
   { name: 'ctrl+alt+Delete', label: 'Ctrl+Alt+Del' },
   { name: 'super+r', label: 'Win+R' },
@@ -70,7 +71,7 @@ const pointerStyle = computed(() => {
 const showPointer = computed(() => control.value === 'agent' && Boolean(state.pointer?.visible) && pointerStyle.value !== null)
 
 const canvasLabel = computed(() =>
-  control.value === 'user' ? t('rdp.view.canvasControl', { name: props.tab.rdp }) : t('rdp.view.canvasViewOnly', { name: props.tab.rdp }),
+  control.value === 'user' ? t('rdp.view.canvasControl', { name: props.tab.name }) : t('rdp.view.canvasViewOnly', { name: props.tab.name }),
 )
 const problemText = computed(() => (state.problem ? errorText(t, te, state.problem) : ''))
 
@@ -133,7 +134,7 @@ function sendCombo(name: string): void {
     <div class="term-bar" :data-tone="control === 'user' ? 'warning' : 'neutral'" data-testid="desktop-bar" :data-control="control">
       <template v-if="ended">
         <Icon name="power" />
-        <span class="term-bar-text" data-testid="desktop-ended">{{ t('rdp.view.ended', { name: tab.rdp }) }}</span>
+        <span class="term-bar-text" data-testid="desktop-ended">{{ t('rdp.view.ended', { name: tab.name }) }}</span>
         <button v-tip="withKeys(t('terminal.close'), 'closeTab')" type="button" class="btn btn-sm term-bar-end" data-testid="desktop-close" @click="closeTab(tab.key)">
           <Icon name="x" />{{ t('rdp.view.close') }}
         </button>
@@ -141,7 +142,7 @@ function sendCombo(name: string): void {
       <template v-else-if="control === 'user'">
         <Icon name="keyboard" />
         <span class="term-bar-text" data-testid="desktop-control-user">
-          <strong>{{ t('rdp.view.userTitle') }}</strong> {{ byAgent ? t('rdp.view.userByAgent', { name: tab.rdp }) : t('rdp.view.user', { name: tab.rdp }) }}
+          <strong>{{ t('rdp.view.userTitle') }}</strong> {{ byAgent ? t('rdp.view.userByAgent', { name: tab.name }) : t('rdp.view.user', { name: tab.name }) }}
         </span>
         <div class="term-bar-end desktop-actions">
           <div ref="keysBar" class="desktop-keys" role="toolbar" :aria-label="t('rdp.view.keys')" data-testid="desktop-keys">
@@ -165,7 +166,7 @@ function sendCombo(name: string): void {
       <template v-else-if="control === 'agent'">
         <Icon name="eye" />
         <span class="term-bar-text" data-testid="desktop-control-agent">
-          <strong>{{ t('rdp.view.agentTitle') }}</strong> {{ t('rdp.view.agent', { name: tab.rdp }) }}
+          <strong>{{ t('rdp.view.agentTitle') }}</strong> {{ t('rdp.view.agent', { name: tab.name }) }}
         </span>
         <button v-tip="withKeys(t('rdp.control.take'), 'desktopControl')" type="button" class="btn btn-sm term-bar-end" data-testid="desktop-take" aria-keyshortcuts="Control+Shift+D" @click="take()">
           <Icon name="keyboard" />{{ t('rdp.control.take') }}
@@ -173,7 +174,7 @@ function sendCombo(name: string): void {
       </template>
       <template v-else>
         <Icon name="monitor" />
-        <span class="term-bar-text">{{ t('rdp.view.opening', { name: tab.rdp }) }}</span>
+        <span class="term-bar-text">{{ t('rdp.view.opening', { name: tab.name }) }}</span>
       </template>
     </div>
     <p v-if="problemText" class="term-status" data-tone="danger" role="alert" data-testid="desktop-problem"><Icon name="alert" /><span>{{ problemText }}</span></p>
@@ -200,14 +201,19 @@ function sendCombo(name: string): void {
         </span>
       </div>
       <div v-if="state.status === 'starting'" class="desktop-overlay">
-        <LoadingState :label="t('rdp.view.opening', { name: tab.rdp })" :text="t('rdp.view.opening', { name: tab.rdp })" />
+        <LoadingState :label="t('rdp.view.opening', { name: tab.name })" :text="t('rdp.view.opening', { name: tab.name })" />
       </div>
     </div>
     <p v-if="state.status === 'error' && state.error" class="term-status" data-tone="danger" role="alert">
       <Icon name="alert" /><span data-testid="desktop-error">{{ errorText(t, te, state.error) }}</span>
     </p>
-    <p v-else-if="ended && state.reason" class="term-status" data-tone="neutral" role="status">
-      <Icon name="power" /><span data-testid="desktop-reason">{{ t('rdp.view.reason', { reason: state.reason }) }}</span>
+    <!-- Why the session ended: the window's own words for the end's code, and the client library's English text as the
+         detail under them (it names what exactly happened, but is not translated). -->
+    <p v-else-if="ended && (state.code || state.reason)" class="term-status desktop-end" data-tone="neutral" role="status">
+      <Icon name="power" /><span class="desktop-end-text">
+        <span data-testid="desktop-end" :data-code="state.code ?? ''">{{ t(`desktop.end.${state.code ?? 'ended'}`) }}</span>
+        <span v-if="state.reason" class="muted" data-testid="desktop-reason">{{ t('rdp.view.reason', { reason: state.reason }) }}</span>
+      </span>
     </p>
     <p :id="`desktop-foot-${tab.key}`" class="desktop-foot" data-testid="desktop-foot">
       <span v-if="state.width" data-testid="desktop-size">{{

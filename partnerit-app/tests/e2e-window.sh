@@ -77,8 +77,18 @@
 # log: F7, F8, F9 and a middle click that the user typed in the desktop view must have reached the X session, F10, typed
 # while the agents had control, must not; and the fake password must be in no file of the window's data directory.
 #
+# The vnc case (job-rrg.2, the page) runs the VNC question, the sessions panel's VNC and tunnel rows and the VNC desktop
+# view against two containers (`partnerit-e2e-window-vnc-<pid>`: the TigerVNC image of tests/vnc, a direct connection;
+# `partnerit-e2e-window-vncssh-<pid>`: the VNC-over-SSH image of tests/vnc-ssh, a connection through an SSH tunnel; both
+# on 127.0.0.1 with the images' visibly fake passwords), free: the direct connect with its password typed in the page,
+# the desktop drawn while the agents have control, the user's control taken, a click and a typed command sent, the
+# control given back, the session disconnected with its end in words; then the tunnelled connect with the tunnel's SSH
+# questions, its row with the tunnel inside, and its disconnect (ui/src/selftest-vnc.ts). Afterwards the script reads
+# the direct container: the file the typed command writes must hold its mark, and the q typed while the agents had
+# control must not have reached the X session; and the fake passwords must be in no file of the window's data directory.
+#
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login stored ssh
-# sessions audit incidents sync agent kb rdp revoke offline expired) runs only those cases; the stored login is made first when
+# sessions audit incidents sync agent kb rdp vnc revoke offline expired) runs only those cases; the stored login is made first when
 # a case of the server mode is among them. Without it every case runs.
 #
 # Prints one PASS:/FAIL: line per assertion; exits 0 only when all pass. The container, the server and the work
@@ -108,10 +118,16 @@ SSHD="partnerit-e2e-window-sshd-$$"
 SSHD_PORT=""
 XRDP="partnerit-e2e-window-xrdp-$$"
 XRDP_PORT=""
+VNC="partnerit-e2e-window-vnc-$$"
+VNC_PORT=""
+VNCSSH="partnerit-e2e-window-vncssh-$$"
+VNCSSH_PORT=""
 cleanup() {
   fixture_down
   [ -n "$SSHD_PORT" ] && docker stop -t 1 "$SSHD" >/dev/null 2>&1
   [ -n "$XRDP_PORT" ] && docker stop -t 1 "$XRDP" >/dev/null 2>&1
+  [ -n "$VNC_PORT" ] && docker stop -t 1 "$VNC" >/dev/null 2>&1
+  [ -n "$VNCSSH_PORT" ] && docker stop -t 1 "$VNCSSH" >/dev/null 2>&1
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -227,6 +243,49 @@ check_rdp_case() {
   else fail "rdp: the middle click did not reach the session (buttons pressed: $buttons)"; fi
   if grep -rqF -- "$password" "$PARTNERIT_SELFTEST_DIR" "$WORK"/rdp.json "$WORK"/rdp.err 2>/dev/null; then fail "rdp: the test password is in a file of the window or of its run"
   else pass "rdp: the test password is in no file of the window or of its run"; fi
+}
+
+# The two containers of the vnc case (tests/vnc, then tests/vnc-ssh, which is built on it; removed when stopped).
+wait_port() {
+  for _ in $(seq 150); do
+    (exec 3<>/dev/tcp/127.0.0.1/"$1") 2>/dev/null && return 0
+    sleep 0.2
+  done
+  return 1
+}
+start_vnc() {
+  "${LIM[@]}" docker build -q -t partnerit-vnc-tigervnc:test "$APP/tests/vnc" >/dev/null || { echo "FAIL: docker build of the test VNC server"; return 1; }
+  "${LIM[@]}" docker build -q -t partnerit-vnc-ssh:test "$APP/tests/vnc-ssh" >/dev/null || { echo "FAIL: docker build of the test VNC-over-SSH server"; return 1; }
+  docker run --rm -d --name "$VNC" -p 127.0.0.1::5901 partnerit-vnc-tigervnc:test >/dev/null || { echo "FAIL: docker run of the test VNC server"; return 1; }
+  VNC_PORT=$(docker port "$VNC" 5901/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
+  docker run --rm -d --name "$VNCSSH" -p 127.0.0.1::22 partnerit-vnc-ssh:test >/dev/null || { echo "FAIL: docker run of the test VNC-over-SSH server"; return 1; }
+  VNCSSH_PORT=$(docker port "$VNCSSH" 22/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
+  wait_port "$VNC_PORT" && wait_port "$VNCSSH_PORT" || { echo "FAIL: the VNC containers do not listen"; return 1; }
+  # The desktop's terminal of the direct container is up when the session log says so.
+  for _ in $(seq 100); do docker exec "$VNC" grep -q 'session start' /tmp/partnerit-vnc/session.log 2>/dev/null && break; sleep 0.2; done
+  sleep 2
+  echo "# containers $VNC on 127.0.0.1:$VNC_PORT and $VNCSSH on 127.0.0.1:$VNCSSH_PORT (SSH)"
+}
+
+# After the vnc case: what the user typed reached the desktop's terminal (the command wrote its file), the q typed while
+# the agents had control did not reach the X session (X key code 24 in the raw input log of tests/vnc/session.sh), and
+# the fake passwords are in no file of the data directory.
+check_vnc_case() {
+  local log="$WORK/vnc-xi2.log" typed keys p
+  typed=$(docker exec -u tester "$VNC" cat /tmp/partnerit-vnc/user-typed.txt 2>/dev/null | tr -d '\r\n')
+  if [ "$typed" = partnerit-vnc-typed-by-user ]; then pass "vnc: the command typed in the desktop view reached the desktop's terminal"
+  else fail "vnc: the command typed in the desktop view did not reach the desktop's terminal (the file holds \"$typed\")"; fi
+  if docker exec "$VNC" cat /tmp/partnerit-vnc/xi2.log >"$log" 2>/dev/null; then
+    keys=$(awk '/\(RawKeyPress\)/ { k = 1; next } k && /detail:/ { print $2; k = 0 }' "$log" | sort -un | tr '\n' ' ')
+    if [[ " $keys " == *" 24 "* ]]; then fail "vnc: the q typed while the agents had control reached the session"
+    else pass "vnc: the q typed while the agents had control did not reach the session"; fi
+  else
+    fail "vnc: the container's input log could not be read"
+  fi
+  for p in "$@"; do
+    if grep -rqF -- "$p" "$PARTNERIT_SELFTEST_DIR" "$WORK"/vnc.json "$WORK"/vnc.err 2>/dev/null; then fail "vnc: a test password is in a file of the window or of its run"; return; fi
+  done
+  pass "vnc: the test passwords are in no file of the window or of its run"
 }
 
 # The sshd container of the ssh case, with a directory of 7 files for the held rm -rf.
@@ -847,6 +906,22 @@ if want rdp; then                               # job-yd4.8: the RDP questions, 
     unset PARTNERIT_SELFTEST_RDP_TARGET PARTNERIT_SELFTEST_RDP_PORT PARTNERIT_SELFTEST_RDP_PASSWORD
     check_rdp_case "$RDP_PASSWORD"
     docker stop -t 1 "$XRDP" >/dev/null 2>&1 && XRDP_PORT=""
+  else
+    FAILS=$((FAILS+1))
+  fi
+fi
+if want vnc; then                               # job-rrg.2: the VNC question, the panel rows and the desktop view (free)
+  if start_vnc; then
+    VNC_PASSWORD=test-only-fake-vnc-pw            # visibly fake, from tests/vnc/Dockerfile
+    VNCSSH_PASSWORD=test-only-fake-ssh-pw         # visibly fake, from tests/vnc-ssh/Dockerfile
+    # The window has no VNC target of its own yet: the SSH target carries both (ui/src/selftest-vnc.ts says how).
+    export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$VNC_PORT
+    export PARTNERIT_SELFTEST_SSH_PASSWORD="$VNC_PASSWORD $VNCSSH_PASSWORD $VNCSSH_PORT"
+    run_case vnc en_US.UTF-8
+    unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
+    check_vnc_case "$VNC_PASSWORD" "$VNCSSH_PASSWORD"
+    docker stop -t 1 "$VNC" >/dev/null 2>&1 && VNC_PORT=""
+    docker stop -t 1 "$VNCSSH" >/dev/null 2>&1 && VNCSSH_PORT=""
   else
     FAILS=$((FAILS+1))
   fi

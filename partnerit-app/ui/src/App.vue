@@ -14,6 +14,7 @@ import LoginScreen from './components/LoginScreen.vue'
 import ModeChoice from './components/ModeChoice.vue'
 import PasswordDialog from './components/PasswordDialog.vue'
 import RdpPromptDialog from './components/RdpPromptDialog.vue'
+import VncPromptDialog from './components/VncPromptDialog.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
 import TerminalWorkspace from './components/TerminalWorkspace.vue'
 import LoadingState from './components/ui/LoadingState.vue'
@@ -77,6 +78,7 @@ watch(
   <TerminalWorkspace v-else-if="app.state.screen === 'workspace'" />
   <PasswordDialog v-if="app.state?.screen === 'workspace'" />
   <RdpPromptDialog v-if="app.state?.screen === 'workspace'" />
+  <VncPromptDialog v-if="app.state?.screen === 'workspace'" />
   <!-- The settings open from the workspace (the account menu) and from the login screen. -->
   <SettingsDialog v-if="ui.settingsOpen && app.state" @close="ui.settingsOpen = false" />
   <!-- The two live regions exist from the start, so what is put in them later is announced (notify.ts). -->

@@ -14,6 +14,7 @@ import type {
   RdpQuestion,
   SessionRow,
   SyncView,
+  VncQuestion,
 } from '../api'
 
 export const ACCOUNT = 'fake-user-0001'
@@ -82,7 +83,60 @@ export const sessions: SessionRow[] = [
     holder: { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' }, lease_left_secs: 420,
     paused: { by: ACCOUNT, since_ms: now - 120_000 }, jobs: [], last_command: null, desktop: { width: 1024, height: 768 },
   },
+  // VNC sessions (work package 3.3). One through an SSH tunnel (its tunnel row has the same name and comes first, as it
+  // may: the tunnel is up before the password question is answered); one direct to a loopback port, on a server without
+  // a password (both warnings); and a tunnel whose VNC session is not there yet (its password question is open).
+  {
+    kind: 'tunnel', name: 'ai-build-01-vnc-5901', target: 'demo-admin@build-01.example.test:22', host: 'build-01.example.test', systems: [], system_assigned: false,
+    account: 'demo-admin', phase: 'ready', state: 'OPEN', holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null,
+    tunnel: { local: '127.0.0.1:41873', remote: 'localhost:5901' },
+  },
+  {
+    kind: 'vnc', name: 'ai-build-01-vnc-5901', target: 'localhost:5901', host: 'build-01:1 (demo-admin)', systems: [], system_assigned: false,
+    account: '', phase: 'ready', state: 'READY',
+    holder: { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' }, lease_left_secs: 480, paused: null,
+    jobs: [], last_command: null, desktop: { width: 1024, height: 768 },
+    vnc: { tunnelled: true, via: 'demo-admin@build-01.example.test:22', security: 'VNC authentication' },
+  },
+  {
+    kind: 'vnc', name: 'ai-127-0-0-1-vnc-5902', target: '127.0.0.1:5902', host: '127.0.0.1', systems: [], system_assigned: false,
+    account: '', phase: 'ready', state: 'READY', holder: null, lease_left_secs: null, paused: null,
+    jobs: [], last_command: null, desktop: { width: 800, height: 600 },
+    vnc: { tunnelled: false, via: null, security: 'None' },
+  },
+  {
+    kind: 'tunnel', name: 'ai-gate-01-vnc-5900', target: 'demo-admin@gate-01.example.test:22', host: 'gate-01.example.test', systems: [], system_assigned: false,
+    account: 'demo-admin', phase: 'ready', state: 'OPEN', holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null,
+    tunnel: { local: '127.0.0.1:39211', remote: 'localhost:5900' },
+  },
 ]
+
+/** The VNC questions of the preview (`dialog=vnc-password|vnc-via|vnc-apple`). */
+export const vncQuestions: Record<string, VncQuestion> = {
+  password: { id: 41, kind: 'password', session: 'ai-127-0-0-1-vnc-5901', purpose: 'VNC 127.0.0.1:5901', target: '127.0.0.1:5901', account: null, via: null },
+  via: {
+    id: 42, kind: 'password', session: 'ai-gate-01-vnc-5900', purpose: 'VNC localhost:5900 through demo-admin@gate-01.example.test:22', target: 'localhost:5900',
+    account: null, via: 'demo-admin@gate-01.example.test:22',
+  },
+  apple: {
+    id: 43, kind: 'apple_account', session: 'ai-mac-01-vnc-5900', purpose: 'VNC localhost:5900 through demo-admin@mac-01.example.test:22', target: 'localhost:5900',
+    account: 'demo-admin', via: 'demo-admin@mac-01.example.test:22',
+  },
+}
+
+/** Text an agent typed into a terminal on a VNC desktop, held for approval. */
+export const holdVnc: HoldView = {
+  id: 'hold-demo-vnc',
+  command: 'sudo systemctl restart demo-build-agent',
+  origin: { kind: 'vnc', session: 'ai-build-01-vnc-5901', target: 'localhost:5901' },
+  forced: false,
+  measuring: false,
+  summary: '',
+  remaining_ms: 2 * 60_000 + 15_000,
+  sections: [
+    { title: 'sudo systemctl restart demo-build-agent', server: 'build-01.example.test', outcome: { kind: 'unmeasured', action: 'other', labels: '' }, summary: '', items: [], more: 0, notes: [{ kind: 'no_rule', text: '' }] },
+  ],
+}
 
 /** The RDP questions of the preview (`dialog=rdp-unknown|rdp-changed|rdp-password`). Fingerprints are visibly fake. */
 export const rdpQuestions: Record<string, RdpQuestion> = {

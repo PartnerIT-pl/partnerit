@@ -99,7 +99,7 @@ async function decide(id: string, decision: 'approve' | 'cancel'): Promise<void>
       <pre class="command" data-testid="hold-command" tabindex="0">{{ h.view.command }}</pre>
       <p class="hold-label">{{ t('approvals.where') }}</p>
       <p class="hold-where">
-        <Icon :name="h.view.origin.kind === 'rdp' ? 'monitor' : h.view.origin.kind === 'ssh' ? 'sessions' : 'terminal'" />
+        <Icon :name="h.view.origin.kind === 'rdp' || h.view.origin.kind === 'vnc' ? 'monitor' : h.view.origin.kind === 'ssh' ? 'sessions' : 'terminal'" />
         <span class="hold-origin" data-testid="hold-origin">
           <span>{{ originParts(t, h.view.origin).label }}</span>{{ ' ' }}<code v-if="originParts(t, h.view.origin).detail">{{ originParts(t, h.view.origin).detail }}</code>
         </span>

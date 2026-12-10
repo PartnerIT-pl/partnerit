@@ -237,7 +237,9 @@
       "sshSession": "SSH session {session}",
       "localIn": "The agent's own shell, in the directory",
       "rdpSession": "RDP session {session}",
-      "rdpEnded": "RDP session {session} (ended)"
+      "rdpEnded": "RDP session {session} (ended)",
+      "vncSession": "VNC session {session}",
+      "vncEnded": "VNC session {session} (ended)"
     },
     "outcome": {
       "remove_files": "Files to delete: {files}, about {size}",
@@ -378,7 +380,9 @@
     "systems": "Systems {systems}",
     "kind": {
       "ssh": "SSH session",
-      "rdp": "Remote desktop"
+      "rdp": "Remote desktop",
+      "vnc": "VNC desktop",
+      "tunnel": "SSH tunnel"
     }
   },
   "audit": {
@@ -1108,6 +1112,63 @@
       "sizeScaled": "{width} × {height}, scaled to {percent}%",
       "hintAgent": "{take} takes control.",
       "hintUser": "Every key goes to the session. Ctrl+Alt+End sends Ctrl+Alt+Del. {giveBack} gives control back, {leave} leaves the desktop."
+    }
+  },
+  "vnc": {
+    "prompt": {
+      "kind": {
+        "password": "VNC password",
+        "apple_account": "Mac account password"
+      },
+      "passwordText": "An agent is connecting to the VNC server {target}. You type its password.",
+      "tunnelText": "An agent is connecting to the VNC server {target} through an SSH tunnel. You type the VNC password.",
+      "appleText": "{target} is an Apple Remote Desktop server. The agent named the macOS account; you type its password.",
+      "direct": "Direct connection without encryption. VNC does not encrypt the desktop or what you type into it, so this is safe only on this computer or through a tunnel you set up yourself.",
+      "label": {
+        "server": "VNC server",
+        "via": "SSH tunnel through",
+        "account": "macOS account"
+      },
+      "fieldVnc": "VNC password",
+      "fieldAccount": "Password for {account}",
+      "fieldPlain": "Password",
+      "limit": "VNC passwords count only their first 8 characters; anything after them is ignored.",
+      "limitFallback": "If the server falls back to a VNC password, only its first 8 characters count.",
+      "neverStored": "Typed characters are hidden. The password goes only to the VNC connection: the agent never sees it, and it is not stored.",
+      "submit": "Connect"
+    },
+    "security": {
+      "none": "No password",
+      "vnc": "VNC password",
+      "apple": "Apple Remote Desktop",
+      "other": "Security: {security}"
+    },
+    "row": {
+      "noPassword": "No password: anyone who can reach {target} can see and use this desktop.",
+      "unencrypted": "Not encrypted: the agent connected directly, without an SSH tunnel. The desktop and every key typed into it, passwords too, travel in plain text.",
+      "tunnelled": "Through an SSH tunnel to {via}: encrypted up to the SSH host."
+    },
+    "tunnel": {
+      "title": "SSH tunnel",
+      "ends": "{local} on this computer to {remote} on the SSH host",
+      "waiting": "Tunnel open, the VNC connection is being set up"
+    },
+    "confirm": {
+      "text": "This ends the VNC connection. An agent that is using the session loses it. The desktop keeps running on the server.",
+      "textTunnel": "This ends the VNC connection and closes its SSH tunnel. An agent that is using the session loses it. The desktop keeps running on the server."
+    }
+  },
+  "desktop": {
+    "end": {
+      "client_disconnected": "The session was disconnected from this window.",
+      "login_ended": "The session ended with your login.",
+      "window_closed": "The session ended when the window was closed.",
+      "server_ended": "The server ended the session.",
+      "taken_over": "Another connection took over the session.",
+      "network_lost": "The connection to the server was lost.",
+      "connection_closed": "The connection closed: by the server, the network or the SSH tunnel.",
+      "failed": "The connection failed.",
+      "ended": "The session ended for no recorded reason."
     }
   }
 }

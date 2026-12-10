@@ -28,8 +28,8 @@ the window and the helper programs it starts. In the window choose "Multi-user (
 `http://127.0.0.1:38493`.
 
 **Status on 2026-12-10:** SSH work, approvals, secret redaction and the audit log work in the window on Linux, with
-the server or without it. The RDP and VNC tools are given to the window's agents; the window's page for RDP (the
-questions, the desktop view, the sessions panel rows) is built, the page for VNC is not yet. Windows and macOS have not been tested. The project is internal to the organisation, is built from source and has no public release; the plan is in
+the server or without it. The RDP and VNC tools are given to the window's agents, and the window's pages for both (the
+questions, the desktop view, the sessions panel rows) are built. Windows and macOS have not been tested. The project is internal to the organisation, is built from source and has no public release; the plan is in
 [`docs/PLAN.md`](docs/PLAN.md).
 
 ## What it does
@@ -57,8 +57,8 @@ Status as of 2026-12-10. Each row is described in full below the table.
 | Agents in terminals | Claude Code and Copilot CLI started by the application, with tools provided by an MCP server | works on Linux; agents get the RDP and VNC tools (see `tmux_rdp_*`, `tmux_vnc_*`) |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
 | `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: works in the test driver against xrdp; in the window the certificate and password questions, the sessions panel rows and the desktop view (watch, take and give back control) are built, tested against xrdp; never run against Windows from the window |
-| `tmux_vnc_*` | VNC compiled into the application | in progress: works in the test driver against TigerVNC; in the window the tools, the password question, the sessions rows (also for the SSH tunnel) and the desktop frames are wired, but the page does not show them yet, so a connect from the window waits for a question nobody sees and is cancelled after 2 minutes |
-| Sessions panel | who holds which session, the last command of the holder, a bar of background jobs, pausing the agents to take the keyboard | works for SSH and RDP sessions and agents; VNC and SSH-tunnel rows are sent to the page but not shown yet |
+| `tmux_vnc_*` | VNC compiled into the application | in progress: works in the test driver against TigerVNC; in the window the password question, the sessions panel rows (with the SSH tunnel and the warnings) and the desktop view (watch, take and give back control) are built, tested against TigerVNC directly and through an SSH tunnel; never run against a macOS or Windows VNC server |
+| Sessions panel | who holds which session, the last command of the holder, a bar of background jobs, pausing the agents to take the keyboard | works for SSH, RDP and VNC sessions (with their SSH tunnels) and agents |
 | Audit view | what the agents and the application did on this workstation, with the integrity of the log | works on Linux; reads the local file only, no export |
 | Approval gate | holds a risky command, measures its impact read-only, Proceed / Cancel | works on Linux for the SSH tools and the agent's own shell |
 | System identity | a host is recognised by the fingerprint of its SSH host key (or RDP certificate) with the machine's name; hosts belong to named systems, which carry the prefix of their issues | in progress: hosts are recorded and shared; the question "which system is this host?" and the Systems view are built, a new host is announced in the window by a notification and a count on the Systems tool |
@@ -114,8 +114,8 @@ the bar above the agent's terminal, the tab's tooltip and the Sessions panel sho
 
 Tested in the window with a stand-in CLI and one real run per CLI that connects over SSH
 (`partnerit-app/tests/e2e-window.sh`), and without the window with both real CLIs
-(`partnerit-app/tests/e2e-agents.sh`); Linux only. The window gives its agents the RDP and VNC tools (its page for RDP
-is built, the one for VNC is in progress, see `tmux_rdp_*` and `tmux_vnc_*`).
+(`partnerit-app/tests/e2e-agents.sh`); Linux only. The window gives its agents the RDP and VNC tools (its pages for both
+are built, see `tmux_rdp_*` and `tmux_vnc_*`).
 </details>
 
 <details>
@@ -196,15 +196,22 @@ the desktop goes to the page as changed rectangles with the same transport as RD
 larger ones, at most three unacknowledged) and the user's mouse and keyboard come back only while the user has paused
 the agents; the end of the login and closing the window end every VNC session and close its tunnel before the SSH
 sessions end. This logic is tested against TigerVNC containers, directly and through a real SSH tunnel
-(`cargo test -p partnerit-app vnc`). The page side (the question dialog, the desktop view, the panel rows) is not built
-yet.
+(`cargo test -p partnerit-app vnc`).
+
+The page side is built: the password question, the VNC and tunnel rows of the sessions panel and the desktop view (see
+"Remote desktops" under "How to use it"). Tested in the window against the TigerVNC containers
+(`partnerit-app/tests/e2e-window.sh`, case `vnc`: a direct connection with its password typed in the page, the row with
+its warning, the desktop drawn while the agents have control and nothing the user types sent then, control taken, a
+click and a typed command that reach the desktop's terminal, control given back, the session disconnected with its
+end in words; then a connection through an SSH tunnel with the tunnel's SSH questions, its row with the tunnel inside,
+and its disconnect) and in the preview with a fake desktop stream (light and dark theme, Polish, a small window, twice
+the text size, and the keyboard checks).
 </details>
 
 <details>
 <summary><b>Sessions panel</b>: what is built and tested</summary>
 
-SSH and RDP sessions and the agents of the window; VNC and SSH-tunnel rows are sent by the window but the page does not
-show them yet. A side panel of the window (the
+SSH, RDP and VNC sessions (a VNC session with its SSH tunnel) and the agents of the window. A side panel of the window (the
 "Sessions" button with a count) lists every SSH session with its host, system, account, state, the agent tab that holds
 it and when the lease runs out, its running background jobs and the last command with its result; the commands' output
 is not shown.
@@ -454,7 +461,7 @@ What you type is masked and goes only to `ssh`. A host-key question shows the fi
 Refuse and Accept the host key, and no text field; the keyboard starts on Refuse, and closing the dialog cancels the
 question. A notice that needs no answer (touch the security key) does not stop your work.
 
-### Remote desktops (RDP)
+### Remote desktops (RDP and VNC)
 
 When an agent connects to a Windows server, the window asks you, never the agent. A certificate the window has not
 seen shows its fingerprint with two buttons, Reject and Trust the certificate; the keyboard starts on Reject. A certificate that changed
@@ -477,7 +484,21 @@ holds it and whether you or the agents have control. Its actions are:
   Win+R, Alt+Tab and Ctrl+Shift+Esc.
 - **Give back control** (or Ctrl+Shift+D again) lets the agents go on. Keys still held are released.
 - **Hand to an agent** gives the session to another agent of the window (shown only when there is one).
-- **Disconnect** asks first, then ends the session; its desktop tab says that the session ended and offers to close.
+- **Disconnect** asks first, then ends the session; its desktop tab says that the session ended, and why, and offers to
+  close.
+
+When an agent connects to a VNC server, the window asks you for the VNC password, never the agent. The question names
+the server and, for a connection through an SSH tunnel, the SSH end it runs through; a direct connection carries a
+warning that VNC encrypts nothing. Classic VNC passwords count only their first 8 characters, which the field says. An
+Apple Remote Desktop server shows the macOS account the agent named as text, and you type its password. The tunnel's
+own questions (the host key, the SSH password) are the usual SSH questions and come first.
+
+A VNC session has its own row with the same actions as an RDP session (View desktop, Take control, Give back control,
+Hand to an agent, Disconnect). The row says how the session is protected: through an SSH tunnel (the tunnel is shown
+inside the row, with both of its ends), or with a warning for a direct, unencrypted connection, and a stronger one for a
+server without a password. A tunnel whose VNC session is still being set up shows as a row of its own until the
+password is answered. Disconnecting a tunnelled session closes its tunnel too. The desktop's tab works as for RDP; the
+keys you type are sent as the characters they produce.
 
 A command held for approval shows as a notification and in the count on Approvals. It never opens the panel by itself
 and never takes the keyboard from the terminal. In the panel the keyboard starts on Cancel, Approve is never the
@@ -526,7 +547,7 @@ partnerit-server  (Nuxt 4 + Drizzle + PostgreSQL)
 └── OAuth 2.0 authorization server · users and roles · synchronisation intake · manager views
 ```
 
-The tree is the target layout: the VNC view and the issues panel of the window are not built yet (see "Features").
+The tree is the target layout: the issues panel of the window is not built yet (see "Features").
 The terminal core, `partnerit-core`, is the project's own ([`partnerit-core/README.md`](partnerit-core/README.md), protocol
 in [`partnerit-core/PROTOCOL.md`](partnerit-core/PROTOCOL.md)). The window starts it when you may work, as a child process
 on a socket of its own (`$XDG_RUNTIME_DIR/partnerit/core/<pid>.sock`), with a pipe as its standard input. Logging out and
@@ -979,7 +1000,7 @@ Ctrl+F6. The same list is in the window (Shortcuts in the status bar), and each 
 The approved plan, the owner's decisions and the stages are in [`docs/PLAN.md`](docs/PLAN.md); the results of the
 technical spikes are in [`docs/spikes/`](docs/spikes/). Open work is tracked in Beads (`bd ready`, `bd list --status
 open`). Among the open work packages: the
-VNC view in the window (`job-rrg.2`), and the installers (`job-z2r`).
+installers (`job-z2r`).
 
 ## For coding agents
 
