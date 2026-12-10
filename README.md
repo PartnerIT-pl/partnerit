@@ -1,4 +1,9 @@
-# PartnerIT
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/partnerit-lockup-dark.svg">
+    <img alt="PartnerIT" src="branding/partnerit-lockup-light.svg" height="56">
+  </picture>
+</h1>
 
 Run Claude Code or GitHub Copilot CLI against your servers over SSH: you enter the passwords, approve the risky
 commands, and every step is in an audit log. For IT administrators and DevOps engineers: a Linux desktop window, and
@@ -1023,6 +1028,20 @@ download). The comment at the top of each handler under `server/api/sync/registr
 What the application does not upload, so no view can show it: the text of a generated knowledge document (only its hash
 and size; a station that attaches to a system regenerates the document from the facts and notes). Systems of an older
 application have no name (a page shows the system id). A Beads database that two stations both hold appears once per station.
+
+### Logo and icons
+
+The mark is two prompt chevrons on a blue square: the person's in front, the partner's one step behind. Its SVG
+masters are in `branding/`: `partnerit-icon.svg` (the app icon on the macOS grid), `partnerit-icon-full.svg` (full
+bleed), `partnerit-icon-16.svg` (drawn on the 16 px pixel grid), `partnerit-icon-mono.svg` (one colour) and the lockups
+`partnerit-lockup-light.svg` and `partnerit-lockup-dark.svg` (mark and wordmark, the text outlined). No raster is drawn
+by hand: `scripts/run-limited.sh branding/build.sh` rebuilds the window's icons in `partnerit-app/src-tauri/icons/`
+(PNG, an `.ico` that carries the 16 px drawing, an `.icns`), the server's `favicon.svg` (the 16 px drawing) and
+`apple-touch-icon.png`, the lockup PNGs and `branding/contact-sheet.png` (the three concepts drawn for the mark and the
+chosen one, at 16 to 256 px on a light and a dark taskbar). It needs `rsvg-convert`, ImageMagick 7 and `python3` and
+downloads nothing; `branding/build.sh --outline` first outlines the wordmark again from `branding/src/lockup.svg`, with
+Inkscape and the Adwaita Sans font. After changing a master, run the script and commit the masters and the rasters
+together. The `.icns` and the Windows icon have not been looked at on macOS or Windows yet.
 
 ## Tips & Tricks
 

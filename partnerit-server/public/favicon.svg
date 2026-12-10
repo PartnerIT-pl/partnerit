@@ -1,8 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-  <style>
-    rect { fill: #1d5bbf; }
-    @media (prefers-color-scheme: dark) { rect { fill: #2f6fd6; } }
-  </style>
-  <rect width="16" height="16" rx="3"/>
-  <path d="M4 5l3 3-3 3M8.5 11H12" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <title>PartnerIT</title>
+  <!-- The mark drawn for 16 px on the pixel grid (also exact at 32 px), so nothing falls between pixels at the small
+       sizes: each chevron is three pixels wide per row, rows 4 to 11, with two pixels between them. The pair sits
+       half a pixel right of the centre, since a right-pointing shape looks centred that way. -->
+  <rect width="16" height="16" rx="3.5" fill="#2f6fd6"/>
+  <path fill="#a9c6f2" shape-rendering="crispEdges" d="M3 4h3v1h-3zM4 5h3v1h-3zM5 6h3v1h-3zM6 7h3v1h-3zM6 8h3v1h-3zM5 9h3v1h-3zM4 10h3v1h-3zM3 11h3v1h-3z"/>
+  <path fill="#ffffff" shape-rendering="crispEdges" d="M8 4h3v1h-3zM9 5h3v1h-3zM10 6h3v1h-3zM11 7h3v1h-3zM11 8h3v1h-3zM10 9h3v1h-3zM9 10h3v1h-3zM8 11h3v1h-3z"/>
 </svg>
