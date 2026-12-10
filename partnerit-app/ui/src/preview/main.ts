@@ -29,6 +29,8 @@
 //   sync=up_to_date|sending|offline|halted|problem
 //   holds=0|1|2           how many commands are held (default 1 with panel=approvals or toast=hold)
 //   tabs=many             eight more terminals, to see the tab strip overflow
+//   tabs=mixed            seven more tabs of every kind (desktops, pages, session views, terminals) with long titles
+//   tab=last              the tab opened last is shown (with tabs=mixed: the view of ai-127-0-0-1-vnc-5902)
 //   agenterror=1          the Copilot tab (tab=3) fails to start with a long error
 //   cd=1                  the agent of the Claude Code tab (tab=2) moved to another, long directory with its CLI's `/cd`
 //   agentend=clean|failed|signal|lost|gone  the program of the Claude Code tab ended by itself: cleanly (the tab
@@ -516,8 +518,19 @@ async function workspaceScenario(): Promise<void> {
   openAgentTab('copilot', '~/projects/demo-infra')
   openSessionTab('ssh-2')
   if (q.get('tabs') === 'many') for (let i = 0; i < 8; i++) openTab()
+  if (q.get('tabs') === 'mixed') {
+    // Every kind of tab, with long titles, in the order a working day opens them.
+    openDesktopTab('ai-win-app01', 'rdp')
+    openTab()
+    openSessionTab('ai-build-01-vnc-5901')
+    openDesktopTab('ai-web-admin-example-test', 'web')
+    openDesktopTab('ai-build-01-vnc-5901', 'vnc')
+    openTab()
+    openSessionTab('ai-127-0-0-1-vnc-5902')
+  }
   await nextTick()
-  const tab = workspace.tabs[Number(q.get('tab') ?? 1) - 1]
+  const last = Math.max(...workspace.tabs.map((t) => t.key), ...workspace.desktops.map((t) => t.key))
+  const tab = q.get('tab') === 'last' ? { key: last } : workspace.tabs[Number(q.get('tab') ?? 1) - 1]
   if (tab) activate(tab.key)
   await new Promise((r) => setTimeout(r, 200))
 

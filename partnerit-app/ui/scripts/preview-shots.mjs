@@ -232,6 +232,14 @@ const LINT = `(() => {
       const w = title.getBoundingClientRect().width
       if (w < parseFloat(getComputedStyle(title).fontSize) * 1.4) out.push('a tab title is squeezed to ' + Math.round(w) + ' px: "' + (title.textContent || '').trim() + '"')
     }
+    // A tab cut by an end of the strip is under that end's fade, so no sliver of it (a lone letter, half an icon) shows.
+    const s = strip.getBoundingClientRect()
+    for (const tab of strip.querySelectorAll('.tab')) {
+      const t = tab.getBoundingClientRect()
+      if (t.left < s.left - 1 && t.right > s.left + 1 && strip.dataset.fadeStart !== 'true') out.push('a tab is cut by the start of the tab strip without a fade')
+      if (t.right > s.right + 1 && t.left < s.right - 1 && strip.dataset.fadeEnd !== 'true') out.push('a tab is cut by the end of the tab strip without a fade')
+    }
+    if (s.width < 4) out.push('the tab strip is squeezed to ' + Math.round(s.width) + ' px')
   }
   // The first column of a table starts in one line under its heading, also in a row that carries a mark at its start.
   for (const table of scope.querySelectorAll('.data-table')) {
@@ -387,6 +395,10 @@ const VIEWS = [
   ['login-waiting', 'screen=login-waiting'],
   ['terminal', 'tab=1&status=network'],
   ['terminal-many-tabs', 'tab=7&tabs=many'],
+  // Tabs of every kind with long titles: the first one shown (the strip fades out at its end), then the last one.
+  ['terminal-mixed-tabs', 'tab=1&tabs=mixed'],
+  ['terminal-mixed-tabs-last', 'tab=last&tabs=mixed'],
+  ['agent-unguarded-mixed-tabs', 'tab=3&tabs=mixed'],
   ['terminal-empty', 'tab=1&empty=1'],
   ['agent-guarded', 'tab=2'],
   ['agent-unguarded', 'tab=3'],
@@ -517,6 +529,7 @@ const VARIANTS = [
   ['narrow-dark', { width: 800, height: 600, dark: true }, ''],
   ['wide', { width: 2560, height: 1080 }, ''],
   ['text200', { scale: 2 }, ''],
+  ['text200-narrow', { width: 800, height: 600, scale: 2 }, ''],
   ['fallback-light', {}, '&fallback=1'],
   ['fallback-dark', { dark: true }, '&fallback=1'],
   ['fallback-narrow', { width: 800, height: 600 }, '&fallback=1'],
@@ -526,12 +539,15 @@ const VARIANTS = [
 ]
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'shortcuts', 'login', 'desktop-user'])
+// A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
+const CRAMPED = new Set(['terminal', 'terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
     await setup(opts)
     for (const [view, query] of VIEWS) {
       if (variant === 'wide' && !WIDE.has(view)) continue
+      if (variant === 'text200-narrow' && !CRAMPED.has(view)) continue
       const name = `${view}--${variant}`
       if (only && !name.includes(only)) continue
       await open(query + extra)
@@ -631,6 +647,39 @@ async function keyChecks(mode, extra) {
     const after = await evaluate(`document.querySelectorAll('[role=tab]').length`)
     ok(after === before - 1, 'Delete closes the focused tab', `${before} -> ${after} tabs`)
     ok(await evaluate(`document.activeElement?.getAttribute('role') === 'tab' && document.activeElement.getAttribute('aria-selected') === 'true'`), 'after closing, the keyboard is on the tab that is now selected', await active())
+  })
+
+  await group(mode, 'the crowded tab strip', async (ok) => {
+    // A small window with tabs of every kind: the arrows walk the whole strip, and the tab they select is always whole
+    // in view and clear of the fades at the strip's ends.
+    await setup({ width: 800, height: 600 })
+    await open(`tab=1&tabs=mixed${extra}`)
+    const clear = `(() => { const s = document.querySelector('.tabstrip'), t = s.querySelector('[data-selected=true]'), a = s.getBoundingClientRect(), b = t.getBoundingClientRect(), f = (parseFloat(getComputedStyle(s).getPropertyValue('--fade')) || 0) - 1; const start = s.dataset.fadeStart === 'true' ? f : -1, end = s.dataset.fadeEnd === 'true' ? f : -1; return b.left >= a.left + start && b.right <= a.right - end ? 'ok' : [Math.round(a.left), Math.round(a.right), Math.round(b.left), Math.round(b.right), s.dataset.fadeStart, s.dataset.fadeEnd].join(' ') })()`
+    ok(await evaluate(`document.querySelector('.tabstrip').dataset.fadeEnd === 'true' && document.querySelector('.tabstrip').dataset.fadeStart === 'false'`), 'the strip fades out at its end only, while the first tab is shown', await evaluate(`JSON.stringify(document.querySelector('.tabstrip').dataset)`))
+    await evaluate(`document.querySelector('[role=tab][aria-selected=true]').focus()`)
+    const total = await evaluate(`document.querySelectorAll('[role=tab]').length`)
+    const seen = []
+    for (let i = 1; i < total; i++) {
+      await key('ArrowRight')
+      await sleep(100)
+      const where = await evaluate(clear)
+      if (where !== 'ok') seen.push(`tab ${i + 1}: ${where}`)
+    }
+    ok(seen.length === 0, `ArrowRight through all ${total} tabs keeps the selected tab whole and clear of the fades`, seen.join('; '))
+    ok(await evaluate(`document.activeElement === [...document.querySelectorAll('[role=tab]')].pop()`), 'the arrows reach the last tab', await active())
+    ok(await evaluate(`document.querySelector('.tabstrip').dataset.fadeStart === 'true' && document.querySelector('.tabstrip').dataset.fadeEnd === 'false'`), 'at the last tab the strip fades out at its start only', await evaluate(`JSON.stringify(document.querySelector('.tabstrip').dataset)`))
+    await key('Home')
+    await sleep(100)
+    ok((await evaluate(clear)) === 'ok' && (await evaluate(`document.activeElement === document.querySelector('[role=tab]')`)), 'Home goes back to the first tab, in view', await evaluate(clear))
+    // At 200 % text in the same window the tools wrap rather than leave the window, and the strip keeps a usable width.
+    await setup({ width: 800, height: 600, scale: 2 })
+    await open(`tab=last&tabs=mixed${extra}`)
+    const out = await evaluate(`[...document.querySelectorAll('.topbar .toolbar button, .account-trigger')].filter((b) => { const r = b.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth + 0.5 || r.width < 24 }).map((b) => b.dataset.testid || b.className).join(', ')`)
+    ok(out === '', 'at 200 % text in an 800x600 window every tool is whole in the window', out)
+    const strip = await evaluate(`Math.round(document.querySelector('.tabstrip').getBoundingClientRect().width)`)
+    ok(strip >= 10 * 32 - 2, 'and the tab strip keeps its floor of 10rem', `${strip} px`)
+    ok((await evaluate(clear)) === 'ok', 'and the selected tab is whole in it', await evaluate(clear))
+    await setup({})
   })
 
   await group(mode, 'the terminal keeps its keys', async (ok) => {

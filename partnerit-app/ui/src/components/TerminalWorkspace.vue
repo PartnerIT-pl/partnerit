@@ -2,7 +2,8 @@
 // The workspace: one thin top bar, the work area and a status bar.
 //   Top bar: the terminal tabs (a tablist); one toolbar in two groups, "New terminal" and "Start agent" next to the
 //   tabs and, at the end, what opens beside or over the terminals (Approvals, Sessions, Audit, Incidents); the account
-//   menu. The tools stay where they are when tabs open or close: the tab strip gives way, not the tools.
+//   menu. The tools stay where they are when tabs open or close: the tab strip gives way, not the tools. Only when
+//   the strip is down to its floor (the selected tab, readable) does the toolbar wrap onto a second row; no tool is cut.
 //   Work area: the terminals, or the audit or incidents view over them, with one side panel at its end.
 //   Under the top bar, only when the application's tools did not start: what does not work, why, and Try again.
 //   Status bar: a failed login renewal, the synchronisation indicator, the shortcut list.
@@ -129,26 +130,85 @@ function onTabAux(e: MouseEvent, tab: AnyTab): void {
 // More tabs than fit: the strip is marked, so its end is drawn as an edge (components.css), and the selected tab is
 // kept whole in view, with its close button. That is settled again whenever the strip's layout changes: another tab
 // is selected, a tab opens or closes, the window or the text size changes.
+// Each end with tabs past it fades out (components.css); the marks follow the strip as it scrolls.
 const overflowing = ref(false)
+const fadeStart = ref(false)
+const fadeEnd = ref(false)
+// The fade is 2.5rem, narrower when the selected tab leaves less room beside it: a fade never covers the selected tab.
+const FADE_REM = 2.5
+const fade = ref(0)
 let stripObserver: ResizeObserver | null = null
+function markEdges(): void {
+  const strip = tablist.value
+  if (!strip) return
+  // scrollLeft is negative in a right-to-left strip; its magnitude is the distance from the start either way.
+  const from = Math.abs(strip.scrollLeft)
+  const room = strip.scrollWidth - strip.clientWidth
+  fadeStart.value = overflowing.value && from > 1
+  fadeEnd.value = overflowing.value && from < room - 1
+}
 function settleStrip(): void {
   const strip = tablist.value
   if (!strip) return
   overflowing.value = strip.scrollWidth > strip.clientWidth + 1
   const selected = strip.querySelector<HTMLElement>('[data-selected=true]')
-  if (!selected || !overflowing.value) return
-  // By hand, not scrollIntoView: only the strip moves, never the page around it.
-  const start = selected.offsetLeft
-  const end = start + selected.offsetWidth
-  if (start < strip.scrollLeft) strip.scrollLeft = start
-  else if (end > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = end - strip.clientWidth
+  if (selected && overflowing.value) {
+    // By hand, not scrollIntoView: only the strip moves, never the page around it. The selected tab stops clear of
+    // the fade at either end, unless it is the first or the last tab, where there is no fade.
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+    const margin = Math.floor(Math.min(FADE_REM * rem, Math.max(0, (strip.clientWidth - selected.offsetWidth) / 2)))
+    fade.value = margin
+    const at = selected.getBoundingClientRect().left - strip.getBoundingClientRect().left - strip.clientLeft + strip.scrollLeft
+    const start = at - margin
+    const end = at + selected.offsetWidth + margin
+    if (start < strip.scrollLeft) strip.scrollLeft = start
+    else if (end > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = end - strip.clientWidth
+  }
+  markEdges()
 }
-const settleSoon = () => requestAnimationFrame(() => requestAnimationFrame(settleStrip))
+// The bar is cramped when the tools on one row, the account and the strip's floor do not fit side by side: then the
+// strip keeps its floor and the toolbar wraps (views.css). Measured from the widths of the tools themselves, which do
+// not change when they wrap, so the bar leaves the cramped state as soon as one row fits again.
+const topbar = ref<HTMLElement | null>(null)
+const cramped = ref(false)
+const stripFloor = ref(0)
+/** The width of a flex container's items laid on one row, with its gaps and padding. */
+function rowWidth(el: HTMLElement): number {
+  const s = getComputedStyle(el)
+  const items = [...el.children].filter((c): c is HTMLElement => c instanceof HTMLElement && c.offsetWidth > 0 && getComputedStyle(c).position !== 'absolute')
+  const gap = parseFloat(s.columnGap) || 0
+  const own = (parseFloat(s.paddingLeft) || 0) + (parseFloat(s.paddingRight) || 0) + (parseFloat(s.borderLeftWidth) || 0) + (parseFloat(s.borderRightWidth) || 0)
+  return own + Math.max(0, items.length - 1) * gap + items.reduce((sum, c) => sum + (c.classList.contains('toolbar-group') ? rowWidth(c) : c.offsetWidth), 0)
+}
+function settleBar(): void {
+  const bar = topbar.value
+  const strip = tablist.value
+  const tools = toolbar.value
+  if (!bar || !strip || !tools) return
+  const s = getComputedStyle(bar)
+  const room = bar.clientWidth - (parseFloat(s.paddingLeft) || 0) - (parseFloat(s.paddingRight) || 0)
+  const gap = parseFloat(s.columnGap) || 0
+  const account = bar.querySelector<HTMLElement>('.account')?.offsetWidth ?? 0
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+  const floor = Math.min(10 * rem, room / 2, strip.scrollWidth)
+  stripFloor.value = Math.floor(floor)
+  cramped.value = floor + rowWidth(tools) + account + 2 * gap > room + 0.5
+}
+const settleSoon = () =>
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      settleBar()
+      settleStrip()
+    }),
+  )
 onMounted(() => {
   settleSoon()
   if (typeof ResizeObserver !== 'function' || !tablist.value) return
   stripObserver = new ResizeObserver(settleSoon)
   stripObserver.observe(tablist.value)
+  if (topbar.value) stripObserver.observe(topbar.value)
+  // A count that appears on a tool, or the account's name, widens the row the tools need.
+  for (const el of topbar.value?.querySelectorAll<HTMLElement>('.toolbar button, .account') ?? []) stripObserver.observe(el)
 })
 onBeforeUnmount(() => stripObserver?.disconnect())
 // A mark that appears on a tab (its agent ended) widens it as well.
@@ -315,7 +375,7 @@ watch(
 
 <template>
   <div class="shell" :data-side="side() ?? undefined">
-    <header class="topbar">
+    <header ref="topbar" class="topbar" :data-cramped="cramped" :style="cramped ? { '--strip-floor': `${stripFloor}px` } : undefined">
       <h1 class="visually-hidden">{{ t('app.title') }}</h1>
       <div
         ref="tablist"
@@ -325,6 +385,10 @@ watch(
         data-testid="tabs"
         data-region="tabs"
         :data-overflow="overflowing"
+        :data-fade-start="fadeStart"
+        :data-fade-end="fadeEnd"
+        :style="overflowing ? { '--fade': `${fade}px` } : undefined"
+        @scroll.passive="markEdges"
         @keydown="onTabKey"
         @wheel="onTabWheel"
       >

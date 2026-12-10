@@ -479,6 +479,31 @@
   padding-block-end: var(--border-width);
 }
 
+/* Who gives way when the bar is short of room (css-layout, intrinsic sizing): first the tab strip, which scrolls;
+   once it is down to its floor (the selected tab readable with its icon, mark and close button: 10rem, so it grows
+   with the text, never more than half the bar or more than the tabs need), the window marks the bar cramped
+   (TerminalWorkspace.vue) and the toolbar wraps its tools onto more rows instead. Flex shrink factors cannot give
+   the strip priority (the toolbar would always shrink by a fraction of a pixel and wrap), so the floor is measured. */
+.topbar[data-cramped='true'] .tabstrip {
+  flex-shrink: 1000;
+  min-inline-size: var(--strip-floor, 0);
+}
+
+.topbar[data-cramped='true'] .toolbar {
+  flex-shrink: 1;
+}
+
+/* In a cramped bar the selected tab's mark keeps its icon only, as the other tabs do, so its title stays readable;
+   the words stay in the tab's accessible name. */
+.topbar[data-cramped='true'] .tab-flag-label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .topbar .tab[data-selected='true'] {
   margin-block-end: calc(-1 * var(--border-width));
   padding-block-end: var(--border-width);

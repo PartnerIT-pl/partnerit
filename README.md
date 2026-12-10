@@ -461,8 +461,11 @@ embedded in the built page, so it does not apply to the development server (`tau
   account menu (the account's id and roles, the keyboard shortcuts, Settings, Log out). In the standalone mode there
   is no account: the button in its place reads "Standalone", and its menu has the keyboard shortcuts and Settings,
   without Log out. When the tabs do not fit, the tabs that
-  are not selected shrink to their icon and the start of their title, and then the strip scrolls; the selected tab
-  keeps its whole title and its close button (a title longer than the whole strip is shortened).
+  are not selected shrink to their icon and the first few characters of their title, and then the strip scrolls
+  (the wheel or Ctrl+Page Up/Down); an end of the strip with more tabs past it fades out. The selected tab keeps its
+  whole title and its close button and is scrolled into view (a title longer than the whole strip is shortened; the
+  full title is in the tooltip). In a small window at a large text size the strip keeps room for the selected tab and
+  the toolbar wraps its tools onto more rows; no tool is cut off.
 - **Work area.** The terminal of the selected tab. A bar above an agent's terminal says whether the launch is guarded
   and in which directory the agent works now (it follows the CLI, for example after Copilot CLI's `/cd`; a long path
   is shortened before its last directory, and the tooltip has the whole path and where the agent was started; the

@@ -157,13 +157,17 @@
 /* ---- toolbar (ui-components/toolbar): one tab stop, arrows move; groups are told apart by their place in the bar */
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
   min-inline-size: 0;
 }
 
+/* A bar too narrow for its tools wraps them onto another row rather than cut one off; the arrow keys follow the DOM
+   order, which is the reading order of the rows. */
 .toolbar-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
 }
@@ -223,9 +227,46 @@
   display: none;
 }
 
-/* More tabs than fit: the strip's end is drawn as an edge, so a tab cut there reads as "goes on", not as a fault. */
+/* More tabs than fit: the strip's end is drawn as an edge, and each end that has tabs past it fades out
+   (ui-components/tabs, "edge indicators"), so the sliver of a tab cut there reads as "goes on", never as a lone letter
+   or half an icon. The fade is a mask, so it works on any background; the window's script sets the two marks as the
+   strip scrolls, which needs neither scroll-driven animations nor scroll-state queries (WebKitGTK has neither). The
+   selected tab is scrolled clear of the fade, and the fade narrows when the selected tab leaves less room than 2.5rem
+   beside it, so it never covers the selected tab (TerminalWorkspace.vue). */
 .tabstrip[data-overflow='true'] {
+  --fade: 2.5rem;
   border-inline-end: var(--border-width) solid var(--border-strong);
+}
+
+.tabstrip[data-fade-start='true'] {
+  -webkit-mask-image: linear-gradient(to right, transparent calc(var(--fade) / 4), #000 var(--fade));
+  mask-image: linear-gradient(to right, transparent calc(var(--fade) / 4), #000 var(--fade));
+}
+
+.tabstrip[data-fade-end='true'] {
+  -webkit-mask-image: linear-gradient(to left, transparent calc(var(--fade) / 4), #000 var(--fade));
+  mask-image: linear-gradient(to left, transparent calc(var(--fade) / 4), #000 var(--fade));
+}
+
+.tabstrip[data-fade-start='true'][data-fade-end='true'] {
+  -webkit-mask-image: linear-gradient(to right, transparent calc(var(--fade) / 4), #000 var(--fade), #000 calc(100% - var(--fade)), transparent calc(100% - var(--fade) / 4));
+  mask-image: linear-gradient(to right, transparent calc(var(--fade) / 4), #000 var(--fade), #000 calc(100% - var(--fade)), transparent calc(100% - var(--fade) / 4));
+}
+
+/* The mask directions are physical: mirrored for a right-to-left language. */
+.tabstrip[data-fade-start='true']:dir(rtl) {
+  -webkit-mask-image: linear-gradient(to left, transparent calc(var(--fade) / 4), #000 var(--fade));
+  mask-image: linear-gradient(to left, transparent calc(var(--fade) / 4), #000 var(--fade));
+}
+
+.tabstrip[data-fade-end='true']:dir(rtl) {
+  -webkit-mask-image: linear-gradient(to right, transparent calc(var(--fade) / 4), #000 var(--fade));
+  mask-image: linear-gradient(to right, transparent calc(var(--fade) / 4), #000 var(--fade));
+}
+
+.tabstrip[data-fade-start='true'][data-fade-end='true']:dir(rtl) {
+  -webkit-mask-image: linear-gradient(to right, transparent calc(var(--fade) / 4), #000 var(--fade), #000 calc(100% - var(--fade)), transparent calc(100% - var(--fade) / 4));
+  mask-image: linear-gradient(to right, transparent calc(var(--fade) / 4), #000 var(--fade), #000 calc(100% - var(--fade)), transparent calc(100% - var(--fade) / 4));
 }
 
 .tab {
@@ -233,7 +274,9 @@
   display: flex;
   flex: 0 1 auto;
   align-items: center;
-  min-inline-size: 5.5rem;
+  /* Icon, close button and the first five or so characters of the title: enough to tell "ai-web…" from "ai-win…";
+     the whole title is in the tooltip and the tab's name. */
+  min-inline-size: 7.5rem;
   max-inline-size: 15rem;
   margin-block-start: var(--space-1);
   border: var(--border-width) solid transparent;
@@ -246,7 +289,7 @@
 /* A tab that carries a state mark gives up width only as far as a tab without one, so the start of its title stays
    readable next to the mark. */
 .tab[data-flagged='true'] {
-  min-inline-size: 7.5rem;
+  min-inline-size: 9rem;
 }
 
 @media (hover: hover) {
