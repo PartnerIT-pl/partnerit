@@ -697,7 +697,7 @@ impl SshManager {
                     event(&self.audit, &s.ctx, Event::LeaseAcquired {});
                     if let Some(prev) = &acq.previous_holder {
                         if prev != who {
-                            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: Some(partnerit_audit::ConversationId::new(prev.as_str())) });
+                            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: Some(prev.clone()) });
                             notes.push(format!(
                                 "NOTE: took over session '{}' from another conversation ({}): it released the session or was idle for more than {} s. The shell state (directory, variables) may have been changed by it; check it before you start.",
                                 s.name(), prev.id8(), self.settings.lease_ttl.as_secs()
@@ -772,7 +772,7 @@ impl SshManager {
         *s.baseline.lock().unwrap_or_else(|p| p.into_inner()) = Some((who.clone(), s.term.baseline()));
         s.ctx.set_actor(who);
         if acq.forced || acq.previous_holder.is_some() {
-            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.as_ref().map(|p| partnerit_audit::ConversationId::new(p.as_str())) });
+            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.as_ref().map(|p| p.clone()) });
         }
         Ok(acq.previous_holder)
     }
@@ -938,7 +938,7 @@ impl SshManager {
             Some(s) => self.shield(&s, who, "tmux_ssh_connect"),
             None => Shield::new(
                 None,
-                partnerit_secrets::Who { user: self.settings.user_id.clone(), conversation: Some(partnerit_audit::ConversationId::new(who.as_str())) },
+                partnerit_secrets::Who { user: self.settings.user_id.clone(), conversation: Some(who.clone()) },
                 partnerit_secrets::Where { system: Some(host.clone()), host: Some(host), session: None },
                 "tmux_ssh_connect",
             ),

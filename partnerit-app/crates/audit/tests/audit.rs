@@ -68,7 +68,7 @@ fn open(path: &Path) -> Result<Writer, AuditError> {
 fn ctx(conv: &str, session: &str) -> Context {
     Context {
         user_id: Some("user-fake".into()),
-        conversation: Some(ConversationId::new(conv)),
+        conversation: Some(ConversationId::native(conv).unwrap()),
         system_id: Some("system-fake".into()),
         host_id: Some("host-fake".into()),
         session_key: Some(session.into()),
@@ -393,7 +393,7 @@ fn no_secret_bytes_reach_the_file() {
         e => panic!("{e:?}"),
     }
     // the secret record carries the same context as the event that triggered it
-    assert_eq!(secrets[0].conversation, Some(ConversationId::new("conv-a")));
+    assert_eq!(secrets[0].conversation, Some(ConversationId::native("conv-a").unwrap()));
 }
 
 #[test]
@@ -429,7 +429,7 @@ fn concurrent_appends_produce_a_valid_chain() {
     let head = verify(&path).unwrap();
     assert_eq!(head.count, 800);
     for t in 0..8 {
-        let f = Filter { conversation: Some(ConversationId::new(format!("conv-{t}"))), session: None };
+        let f = Filter { conversation: Some(ConversationId::native(&format!("conv-{t}")).unwrap()), session: None };
         assert_eq!(RecordReader::collect_records(&path, f).unwrap().len(), 100);
     }
 }
@@ -471,7 +471,7 @@ fn every_event_kind_round_trips() {
         Event::ApprovalTimedOut { approval_id: "a".into(), impact_summary: "none".into() },
         Event::LeaseAcquired {},
         Event::LeaseReleased {},
-        Event::LeaseTakenOver { from: Some(ConversationId::new("conv-old")) },
+        Event::LeaseTakenOver { from: Some(ConversationId::native("conv-old").unwrap()) },
         Event::SessionOpened { transport: "ssh".into() },
         Event::SessionClosed { reason: "done".into() },
         Event::AgentLaunched { cli: "claude".into(), guarded: true },
@@ -507,11 +507,11 @@ fn reader_filters_and_tolerates_a_growing_file() {
     w.append(&ctx("conv-b", "sess-2"), started(1)).unwrap();
     w.append(&ctx("conv-a", "sess-2"), started(2)).unwrap();
 
-    let by_conv = Filter { conversation: Some(ConversationId::new("conv-a")), session: None };
+    let by_conv = Filter { conversation: Some(ConversationId::native("conv-a").unwrap()), session: None };
     assert_eq!(RecordReader::collect_records(&path, by_conv).unwrap().len(), 2);
     let by_session = Filter { conversation: None, session: Some("sess-2".into()) };
     assert_eq!(RecordReader::collect_records(&path, by_session).unwrap().len(), 2);
-    let both = Filter { conversation: Some(ConversationId::new("conv-a")), session: Some("sess-2".into()) };
+    let both = Filter { conversation: Some(ConversationId::native("conv-a").unwrap()), session: Some("sess-2".into()) };
     assert_eq!(RecordReader::collect_records(&path, both).unwrap().len(), 1);
 
     // a reader that is open while the writer keeps appending, and a half-written last line
@@ -640,7 +640,7 @@ fn the_worked_example_of_the_crate_docs_is_correct() {
     let w = open(&path).unwrap();
     let c = Context {
         user_id: Some("user-fake".into()),
-        conversation: Some(ConversationId::new("conv-fake")),
+        conversation: Some(ConversationId::native("conv-fake").unwrap()),
         system_id: Some("system-fake".into()),
         host_id: Some("host-fake".into()),
         session_key: Some("sess-fake".into()),
@@ -723,4 +723,47 @@ fn a_record_that_would_exceed_the_line_limit_is_refused() {
     };
     w.append(&ctx("c", "s"), fits).unwrap();
     assert_eq!(verify(&path).unwrap().count, 5);
+}
+
+/// The application's own kinds have variants, and a variant is stored as the very bytes the same kind written through
+/// `Event::Unknown` was (the server and old logs depend on them), and reads back typed.
+#[test]
+fn own_kinds_are_typed_and_stored_like_unknown() {
+    use serde_json::{json, Map, Value};
+    let hook: Map<String, Value> = json!({"event": "pre_tool", "decision": "deny", "programs": ["ssh"]}).as_object().unwrap().clone();
+    let cases: Vec<(Event, &str, Value)> = vec![
+        (Event::AgentHook { fields: hook.clone() }, "agent_hook", Value::Object(hook)),
+        (
+            Event::AgentLaunchNotGuarded { cli: "claude".into(), missing: vec!["a".into(), "b".into()] },
+            "agent_launch_not_guarded",
+            json!({"cli": "claude", "missing": ["a", "b"]}),
+        ),
+        (Event::AppConnectionRefused { role: "mcp".into(), reason: "bad token".into() }, "app_connection_refused", json!({"role": "mcp", "reason": "bad token"})),
+        (
+            Event::AgentStopReason { cli: "claude".into(), ended_by: "program_ended".into(), reason: None, exit_code: Some(3), signal: None },
+            "agent_stop_reason",
+            json!({"cli": "claude", "ended_by": "program_ended", "reason": null, "exit_code": 3, "signal": null}),
+        ),
+        (
+            Event::AgentDirectoryChanged { cli: "claude".into(), directory: "/a".into(), previous: "/b".into() },
+            "agent_directory_changed",
+            json!({"cli": "claude", "directory": "/a", "previous": "/b"}),
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (typed, kind, data) in cases {
+        let line_of = |name: &str, event: Event| {
+            let path = dir.path().join(name);
+            let w = open(&path).unwrap();
+            w.append(&Context::default(), event).unwrap();
+            drop(w);
+            let line = std::fs::read_to_string(&path).unwrap();
+            (path, line.split("\"kind\":").nth(1).unwrap().split(",\"hash\"").next().unwrap().to_string())
+        };
+        let (path, typed_tail) = line_of(&format!("typed-{kind}.log"), typed.clone());
+        let (_, unknown_tail) = line_of(&format!("unknown-{kind}.log"), Event::Unknown { kind: kind.into(), data });
+        assert_eq!(typed_tail, unknown_tail, "{kind}");
+        let recs = RecordReader::collect_records(&path, Filter::default()).unwrap();
+        assert_eq!(recs[0].event, typed, "{kind} reads back typed");
+    }
 }

@@ -208,7 +208,7 @@ impl KnowledgeLayer {
             None,
             Occurrence {
                 id: incident_id(),
-                who: Who { user, conversation: Some(partnerit_audit::ConversationId::new(ctx.conversation.as_str())) },
+                who: Who { user, conversation: Some(ctx.conversation.clone()) },
                 where_: Where::default(),
                 at: time::OffsetDateTime::now_utc(),
                 route: Route::Command,

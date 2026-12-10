@@ -71,7 +71,7 @@ fn beads(dir: &str) -> Beads {
 fn incident(id: &str) -> Incident {
     Incident {
         id: id.to_string(),
-        who: Who { user: Some("user-fake".into()), conversation: Some(ConversationId::new("conv-fake")) },
+        who: Who { user: Some("user-fake".into()), conversation: Some(ConversationId::native("conv-fake").unwrap()) },
         where_: Where { system: Some("system-fake".into()), host: Some("host-fake".into()), session: Some("sess-fake".into()) },
         detected_at: "2026-12-08T10:00:00.000Z".into(),
         route: Route::ToolResult,

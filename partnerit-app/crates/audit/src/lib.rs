@@ -9,15 +9,20 @@
 //!
 //! The predecessor is the plain-text log of `tmux.sh` (`log_event`, `init_log`). This log differs on purpose: it is
 //! structured, chained and synced, it is one file per device and not one per terminal session, and, unlike the
-//! predecessor, it never stores the text of a blocked command or command output. Output is recorded only as a size,
-//! and all free text goes through a [`Redactor`] before it is hashed and written.
+//! predecessor, it never stores command output (only its size and line count), and a command refused because it holds
+//! a secret is recorded by the rule that matched, not by its text. The text of other commands is stored: a command
+//! that was sent, a command held for approval and a refused command that is not a secret (for example a login-shell
+//! exit) are recorded as free text. All free text goes through a [`Redactor`] before it is hashed and written, so a
+//! secret the redactor knows is replaced by a marker.
 //!
 //! # File format
 //!
 //! One JSON object per line, UTF-8, each line ended with a single `\n` (byte `0x0A`). Fields, in this order:
 //! `v` (format version, 1), `seq` (starts at 1, no gaps), `prev` (hash of the previous record, lowercase hex),
 //! `ts` (UTC, RFC 3339, `YYYY-MM-DDTHH:MM:SS.mmmZ`), `device`, `user`, `conversation`, `system`, `host`, `session`
-//! (`null` when unknown), `kind`, `data` (object, keys sorted), `hash`. Unknown kinds are read as [`Event::Unknown`].
+//! (`null` when unknown), `kind`, `data` (object, keys sorted), `hash`. A kind this crate has no variant for is read as [`Event::Unknown`];
+//! parts of the application that write kinds of their own (`ssh_*`, `rdp_*`, `vnc_*`, `web_*`, ...) write
+//! [`Event::Unknown`] too, and the writer redacts every string in it.
 //!
 //! # The hashed bytes
 //!

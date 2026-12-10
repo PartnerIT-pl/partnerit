@@ -261,7 +261,7 @@ impl Approvals {
     fn ctx(&self, conversation: &str, session: Option<&str>) -> Context {
         Context {
             user_id: self.cfg.user_id.clone(),
-            conversation: Some(partnerit_audit::ConversationId::new(conversation)),
+            conversation: partnerit_audit::ConversationId::native(conversation).ok(),
             session_key: session.map(str::to_string),
             ..Context::default()
         }

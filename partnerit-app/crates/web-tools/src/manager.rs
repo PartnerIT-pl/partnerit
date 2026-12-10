@@ -465,7 +465,7 @@ impl WebManager {
         let acq = self.book.leases().takeover(&s.id(), who, consent, s.ctx.sends())?;
         s.ctx.set_actor(who);
         if acq.forced || acq.previous_holder.is_some() {
-            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.as_ref().map(|p| partnerit_audit::ConversationId::new(p.as_str())) });
+            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.as_ref().map(|p| p.clone()) });
         }
         self.bump();
         Ok(acq.previous_holder)
@@ -627,7 +627,7 @@ impl WebManager {
             Some(s) => self.shield(&s, who, "tmux_web_open"),
             None => Shield::new(
                 None,
-                partnerit_secrets::Who { user: self.settings.user_id.clone(), conversation: Some(partnerit_audit::ConversationId::new(who.as_str())) },
+                partnerit_secrets::Who { user: self.settings.user_id.clone(), conversation: Some(who.clone()) },
                 partnerit_secrets::Where { system: origin_of(url), host: origin_of(url), session: None },
                 "tmux_web_open",
             ),

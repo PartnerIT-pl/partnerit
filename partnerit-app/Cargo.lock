@@ -3843,6 +3843,7 @@ dependencies = [
 name = "partnerit-audit"
 version = "0.1.0"
 dependencies = [
+ "partnerit-identity",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3974,6 +3975,9 @@ dependencies = [
 [[package]]
 name = "partnerit-identity"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "partnerit-kb"

@@ -84,7 +84,7 @@ fn cli_of(i: &Incident, launch_cli: impl Fn(&str) -> Option<&'static str>) -> Op
             _ => {}
         }
     }
-    i.who.conversation.as_ref().and_then(|c| launch_cli(c.0.as_str()))
+    i.who.conversation.as_ref().and_then(|c| launch_cli(c.as_str()))
 }
 
 fn rows(store: &IncidentStore, only: Option<StateKind>, launch_cli: impl Fn(&str) -> Option<&'static str>) -> Vec<IncidentRow> {

@@ -412,7 +412,7 @@ impl KnowledgeLayer {
         let key = self.ssh().and_then(|m| m.session_key(session));
         Incident {
             id: incident_id(),
-            who: Who { user, conversation: Some(partnerit_audit::ConversationId::new(caller.conversation.as_str())) },
+            who: Who { user, conversation: Some(caller.conversation.clone()) },
             // The system, or the host while it has none (the rule of the SSH routes).
             // Several systems: the host's id, as the facts belong to the host and no one system is meant.
             where_: Where { system: Some(if let [only] = host.systems.as_slice() { only.clone() } else { host.id.clone() }), host: Some(host.id.clone()), session: key },
@@ -442,7 +442,7 @@ impl KnowledgeLayer {
         let ssh = self.ssh();
         let ctx = Context {
             user_id: ssh.as_ref().and_then(|m| m.settings().user_id.clone()),
-            conversation: Some(partnerit_audit::ConversationId::new(caller.conversation.as_str())),
+            conversation: Some(caller.conversation.clone()),
             // The audit context holds one system: the host's only one; with several, `data.systems` lists them all.
             system_id: if let [only] = systems { Some(only.id.clone()) } else { None },
             host_id: Some(host.id.clone()),

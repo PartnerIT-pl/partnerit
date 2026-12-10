@@ -116,7 +116,7 @@ impl WebCtx {
     /// origin as the host (the system, while a web page has no system of its own).
     pub fn incident_parties(&self, who: Option<&ConversationId>) -> (partnerit_secrets::Who, partnerit_secrets::Where) {
         let conversation = match who {
-            Some(c) => Some(partnerit_audit::ConversationId::new(c.as_str())),
+            Some(c) => Some(c.clone()),
             None => self.audit_context().conversation,
         };
         let origin = self.origin();
@@ -129,7 +129,7 @@ impl WebCtx {
     pub fn audit_context(&self) -> Context {
         Context {
             user_id: self.user_id.clone(),
-            conversation: self.actor.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|c| partnerit_audit::ConversationId::new(c.as_str())),
+            conversation: self.actor.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|c| c.clone()),
             session_key: Some(self.session_key()),
             ..Context::default()
         }
@@ -137,7 +137,7 @@ impl WebCtx {
 
     /// The context with `who` as the actor, without changing the session's actor.
     pub fn context_for(&self, who: &ConversationId) -> Context {
-        Context { conversation: Some(partnerit_audit::ConversationId::new(who.as_str())), ..self.audit_context() }
+        Context { conversation: Some(who.clone()), ..self.audit_context() }
     }
 
     /// The context of the user's own action (no conversation).

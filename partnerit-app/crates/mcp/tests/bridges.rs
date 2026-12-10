@@ -243,7 +243,7 @@ async fn handshake_list_call_and_guard_state() {
     app.host.end_launch(&conv);
 
     let recs = app.records();
-    let mine: Vec<&Record> = recs.iter().filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conv.as_str())).collect();
+    let mine: Vec<&Record> = recs.iter().filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(conv.as_str())).collect();
     assert!(mine.iter().any(|r| matches!(&r.event, Event::ToolCallStarted { tool, .. } if tool == "partnerit_status")));
     assert!(mine.iter().any(|r| matches!(&r.event, Event::ToolCallFinished { tool, outcome: partnerit_audit::Outcome::Ok, .. } if tool == "partnerit_status")));
     assert!(mine.iter().any(|r| matches!(&r.event, Event::AgentLaunched { cli, guarded: true } if cli == "claude")));
@@ -383,11 +383,11 @@ async fn hook_policy_through_the_bridge() {
     assert!(is_claude_deny(&out), "{out}");
 
     let recs = app.records();
-    let hooks: Vec<&Value> = recs
+    let hooks: Vec<Value> = recs
         .iter()
-        .filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conv.as_str()))
+        .filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(conv.as_str()))
         .filter_map(|r| match &r.event {
-            Event::Unknown { kind, data } if kind == partnerit_mcp::AUDIT_KIND_HOOK => Some(data),
+            Event::AgentHook { .. } => Some(r.event.data()),
             _ => None,
         })
         .collect();
@@ -426,11 +426,11 @@ async fn browser_launches_are_denied_through_the_bridge_in_both_formats() {
     assert_eq!(out, "", "fetching a URL is not a browser");
 
     let recs = app.records();
-    let hooks: Vec<&Value> = recs
+    let hooks: Vec<Value> = recs
         .iter()
-        .filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conv.as_str()))
+        .filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(conv.as_str()))
         .filter_map(|r| match &r.event {
-            Event::Unknown { kind, data } if kind == partnerit_mcp::AUDIT_KIND_HOOK => Some(data),
+            Event::AgentHook { .. } => Some(r.event.data()),
             _ => None,
         })
         .collect();
@@ -489,7 +489,7 @@ async fn secret_hooks_through_the_bridge() {
         .records()
         .iter()
         .filter(|r| matches!(r.event, Event::SecretDetected { .. }))
-        .map(|r| (r.conversation.as_ref().map(|c| c.0.clone()), serde_json::to_value(&r.event).unwrap()["data"].clone()))
+        .map(|r| (r.conversation.as_ref().map(|c| c.as_str().to_string()), serde_json::to_value(&r.event).unwrap()["data"].clone()))
         .collect();
     let routes: Vec<(bool, &str, &str)> = secrets
         .iter()
@@ -626,7 +626,7 @@ async fn oversized_post_tool_events_are_withheld_and_recorded() {
         .filter(|r| matches!(r.event, Event::SecretDetected { .. }))
         .map(|r| {
             let d = serde_json::to_value(&r.event).unwrap()["data"].clone();
-            let mine = r.conversation.as_ref().map(|c| c.0.as_str()) == Some(claude.as_str());
+            let mine = r.conversation.as_ref().map(|c| c.as_str()) == Some(claude.as_str());
             (mine, d["rule"].as_str().unwrap_or("").to_string(), d["route"].as_str().unwrap_or("").to_string(), d["reached"]["model"].as_str().unwrap_or("").to_string())
         })
         .collect();
@@ -645,10 +645,10 @@ async fn oversized_post_tool_events_are_withheld_and_recorded() {
         ],
         "{incidents:?}"
     );
-    let hooks: Vec<&Value> = recs
+    let hooks: Vec<Value> = recs
         .iter()
         .filter_map(|r| match &r.event {
-            Event::Unknown { kind, data } if kind == partnerit_mcp::AUDIT_KIND_HOOK && data["basis"] == json!("oversized") => Some(data),
+            Event::AgentHook { fields } if fields.get("basis") == Some(&json!("oversized")) => Some(r.event.data()),
             _ => None,
         })
         .collect();
@@ -661,7 +661,7 @@ async fn oversized_post_tool_events_are_withheld_and_recorded() {
     assert_eq!((hooks[5]["event"].clone(), hooks[5]["output_withheld"].clone()), (json!("post_tool_failure"), json!(false)));
     assert_eq!((hooks[6]["event_bytes"].clone(), hooks[6]["replacement"].clone()), (json!(huge_len), json!("best_effort")));
     assert!(hooks.iter().all(|h| h["decision"] == json!("allow")));
-    assert!(recs.iter().any(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(copilot.as_str())));
+    assert!(recs.iter().any(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(copilot.as_str())));
     // Nothing of the oversized payloads is in any file the test wrote (audit log, keys, tokens).
     let files = files_under(app.dir.path());
     assert!(files.iter().any(|f| f.ends_with("audit.jsonl")), "{files:?}");
@@ -710,7 +710,7 @@ async fn a_withheld_output_is_small_whatever_its_shape() {
     let kinds: Vec<(Value, Value)> = recs
         .iter()
         .filter_map(|r| match &r.event {
-            Event::Unknown { kind, data } if kind == partnerit_mcp::AUDIT_KIND_HOOK && data["basis"] == json!("oversized") => Some((data["tool"].clone(), data["replacement"].clone())),
+            Event::AgentHook { fields } if fields.get("basis") == Some(&json!("oversized")) => Some((fields["tool"].clone(), fields["replacement"].clone())),
             _ => None,
         })
         .collect();
@@ -776,7 +776,7 @@ async fn a_withheld_output_keeps_its_structure_only_for_a_tools_own_keys() {
         .records()
         .iter()
         .filter_map(|r| match &r.event {
-            Event::Unknown { kind, data } if kind == partnerit_mcp::AUDIT_KIND_HOOK && data["basis"] == json!("oversized") => Some((data["tool"].clone(), data["replacement"].clone())),
+            Event::AgentHook { fields } if fields.get("basis") == Some(&json!("oversized")) => Some((fields["tool"].clone(), fields["replacement"].clone())),
             _ => None,
         })
         .collect();
@@ -942,11 +942,11 @@ async fn the_current_directory_follows_the_hooks_and_a_held_command_is_measured_
     assert_eq!(app.host.launch_directory(&conv), None);
     assert!(app.host.end_launch_as(&conv, &end).is_none(), "ends once");
 
-    let recs: Vec<Record> = app.records().into_iter().filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conv.as_str())).collect();
+    let recs: Vec<Record> = app.records().into_iter().filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(conv.as_str())).collect();
     let custom = |kind: &str| -> Vec<Value> {
         recs.iter()
             .filter_map(|r| match &r.event {
-                Event::Unknown { kind: k, data } if k == kind => Some(data.clone()),
+                _ if r.event.kind() == kind => Some(r.event.data()),
                 _ => None,
             })
             .collect()
@@ -964,7 +964,7 @@ async fn the_current_directory_follows_the_hooks_and_a_held_command_is_measured_
     // The test driver's end_launch writes no such record.
     let (other, _, _) = app.launch("conv-fake-cwd-2", CliKind::Claude);
     app.host.end_launch(&other);
-    assert!(!app.records().iter().any(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(other.as_str())
+    assert!(!app.records().iter().any(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(other.as_str())
         && r.event.kind() == partnerit_mcp::AUDIT_KIND_STOP_REASON));
     partnerit_audit::verify(app.dir.path().join("audit.jsonl")).unwrap();
 }
@@ -1087,10 +1087,10 @@ async fn risky_shell_commands_are_held_decided_by_the_panel_and_redeemed_once() 
     let recs = app.records();
     let gates: Vec<(String, String)> = recs
         .iter()
-        .filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conv.as_str()))
+        .filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(conv.as_str()))
         .filter_map(|r| match &r.event {
-            Event::Unknown { kind, data } if kind == partnerit_mcp::AUDIT_KIND_HOOK && data["gate"].is_string() => {
-                Some((data["gate"].as_str().unwrap().to_string(), data["approval"].as_str().unwrap_or("").to_string()))
+            Event::AgentHook { fields } if fields.get("gate").is_some_and(Value::is_string) => {
+                Some((fields["gate"].as_str().unwrap().to_string(), fields.get("approval").and_then(Value::as_str).unwrap_or("").to_string()))
             }
             _ => None,
         })

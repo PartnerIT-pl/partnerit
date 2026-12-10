@@ -2,7 +2,7 @@
 //! (`partnerit-audit`).
 //!
 //! `partnerit-audit` has typed events for leases and session start and end; everything else is written as a custom kind
-//! (`Event::Unknown`, every string in it goes through the writer's redactor), as `partnerit-mcp` does for hook events:
+//! (`Event::Unknown`, every string in it goes through the writer's redactor), as the other tool crates do:
 //!
 //! | kind | the original's label | data |
 //! |---|---|---|
@@ -226,7 +226,7 @@ impl SessionCtx {
     /// Who and where, for an incident of this session.
     pub(crate) fn incident_parties(&self, who: Option<&ConversationId>) -> (partnerit_secrets::Who, partnerit_secrets::Where) {
         let conversation = match who {
-            Some(c) => Some(partnerit_audit::ConversationId::new(c.as_str())),
+            Some(c) => Some(c.clone()),
             None => self.audit_context().conversation,
         };
         (
@@ -287,7 +287,7 @@ impl SessionCtx {
     pub fn audit_context(&self) -> Context {
         Context {
             user_id: self.user_id.clone(),
-            conversation: self.actor.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|c| partnerit_audit::ConversationId::new(c.as_str())),
+            conversation: self.actor.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|c| c.clone()),
             session_key: Some(self.session_key()),
             ..Context::default()
         }
@@ -390,7 +390,7 @@ impl AskpassAudit {
 
 impl AskpassObserver for AskpassAudit {
     fn event(&self, ev: &AskpassEvent) {
-        let ctx = Context { user_id: self.user_id.clone(), conversation: ev.conversation.as_deref().map(partnerit_audit::ConversationId::new), ..Context::default() };
+        let ctx = Context { user_id: self.user_id.clone(), conversation: ev.conversation.as_deref().and_then(|c| partnerit_audit::ConversationId::native(c).ok()), ..Context::default() };
         let data = json!({
             "session": ev.session, "launch": ev.launch, "kind": ev.kind.map(|k| k.as_str()), "outcome": ev.outcome,
             "fingerprint": ev.fingerprint,

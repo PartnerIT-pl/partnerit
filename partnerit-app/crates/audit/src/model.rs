@@ -1,19 +1,12 @@
 //! The record model.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-/// Identifier of an agent conversation. Defined here for now; it will be joined with the `partnerit-identity` type later.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ConversationId(pub String);
-
-impl ConversationId {
-    /// Wraps a string.
-    pub fn new(s: impl Into<String>) -> Self {
-        Self(s.into())
-    }
-}
+/// Identifier of an agent conversation: the type of `partnerit-identity`. It is stored as the plain identifier; a
+/// stored record is read through [`ConversationId::native`] (see there), so an old record with a short or foreign
+/// identifier still reads.
+pub use partnerit_identity::ConversationId;
 
 /// Who, where and in which conversation an event happened. The device id is fixed per writer.
 ///
@@ -98,7 +91,8 @@ pub struct Reached {
 /// What happened. Serialised as `"kind":"<snake_case name>","data":{...}`.
 ///
 /// Open to additions: a stored record with a kind (or a payload) this version does not know is read as
-/// [`Event::Unknown`], and the chain still verifies because the hash covers the bytes, not the model.
+/// [`Event::Unknown`], and the chain still verifies because the hash covers the bytes, not the model. The tool crates
+/// write the kinds of their own through [`Event::Unknown`] as well.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -233,7 +227,53 @@ pub enum Event {
         /// Lowercase hex SHA-256 of the fragment.
         sha256: String,
     },
-    /// A kind or payload this version does not know. Produced only when reading.
+    /// A hook event reported by an agent CLI. The fields are the application's own set of keys (`hook`, `tool`,
+    /// `gate`, `basis`, ...) and vary with the hook, so they stay an open map. Every string in it is redacted.
+    AgentHook {
+        /// The stored fields, as they are.
+        #[serde(flatten)]
+        fields: Map<String, Value>,
+    },
+    /// An agent launch that was not guarded, written next to its [`Event::AgentLaunched`] (which has no field for
+    /// the reasons).
+    AgentLaunchNotGuarded {
+        /// Which CLI.
+        cli: String,
+        /// What the application did not receive, in English.
+        missing: Vec<String>,
+    },
+    /// A connection to the application's socket was refused.
+    AppConnectionRefused {
+        /// Which role connected (free text, redacted).
+        role: String,
+        /// Why it was refused (free text, redacted).
+        reason: String,
+    },
+    /// How an agent launch ended, written right after its [`Event::AgentStopped`].
+    AgentStopReason {
+        /// Which CLI.
+        cli: String,
+        /// Who or what ended it (`program_ended`, `tab_closed`, `session_ended`, `start_failed`).
+        ended_by: String,
+        /// The terminal core's word for how the program ended, when known (free text, redacted).
+        reason: Option<String>,
+        /// Exit code, when known.
+        exit_code: Option<i32>,
+        /// Signal number, when known.
+        signal: Option<i32>,
+    },
+    /// The CLI of a launch reported another working directory than the one known.
+    AgentDirectoryChanged {
+        /// Which CLI.
+        cli: String,
+        /// The new directory (free text, redacted).
+        directory: String,
+        /// The directory known before (free text, redacted).
+        previous: String,
+    },
+    /// A kind this version has no variant for, or a payload that does not fit its variant. Read from the log, and
+    /// also what other parts of the application write for kinds of their own (`ssh_*`, `rdp_*`, `vnc_*`, `web_*`,
+    /// `kb_collected`, ...): the writer redacts every string in it.
     #[serde(skip)]
     Unknown {
         /// The stored kind.
@@ -244,6 +284,11 @@ pub enum Event {
 }
 
 impl Event {
+    /// The stored payload (`data`), keys sorted, as it is written to the log. `Null` when the event cannot be encoded.
+    pub fn data(&self) -> Value {
+        self.wire().map(|(_, data)| data).unwrap_or(Value::Null)
+    }
+
     /// The stored kind name.
     pub fn kind(&self) -> String {
         match self.wire() {
@@ -297,6 +342,16 @@ impl Event {
             | Event::ApprovalTimedOut { impact_summary, .. } => apply("impact_summary", impact_summary),
             Event::SessionClosed { reason } | Event::TicketRenewalFailed { reason } => apply("reason", reason),
             Event::Unknown { data, .. } => redact_value(data, f),
+            Event::AgentHook { fields } => fields.values_mut().for_each(|v| redact_value(v, f)),
+            Event::AppConnectionRefused { role, reason } => {
+                apply("role", role);
+                apply("reason", reason);
+            }
+            Event::AgentStopReason { reason: Some(reason), .. } => apply("reason", reason),
+            Event::AgentDirectoryChanged { directory, previous, .. } => {
+                apply("directory", directory);
+                apply("previous", previous);
+            }
             _ => {}
         }
     }

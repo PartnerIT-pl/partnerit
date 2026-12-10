@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 fn occurrence(at: OffsetDateTime) -> Occurrence {
     Occurrence {
         id: "inc-q".into(),
-        who: Who { user: Some("u-q".into()), conversation: Some(ConversationId::new("c-q")) },
+        who: Who { user: Some("u-q".into()), conversation: Some(ConversationId::native("c-q").unwrap()) },
         where_: Where { system: Some("sys-q".into()), host: Some("h-q".into()), session: Some("s-q".into()) },
         at,
         route: Route::ToolResult,

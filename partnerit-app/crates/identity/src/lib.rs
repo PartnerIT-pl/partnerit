@@ -135,6 +135,25 @@ impl fmt::Display for ConversationId {
     }
 }
 
+/// Stored as the plain identifier.
+#[cfg(feature = "serde")]
+impl serde::Serialize for ConversationId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.id)
+    }
+}
+
+/// Reading is lenient on purpose: it goes through [`ConversationId::native`], so a stored record does not fail to
+/// parse because of a short or foreign identifier (an old log, a test value). Only an empty identifier or one longer
+/// than [`MAX_LEN`] is an error.
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for ConversationId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = <String as serde::Deserialize>::deserialize(deserializer)?;
+        ConversationId::native(&id).map_err(serde::de::Error::custom)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

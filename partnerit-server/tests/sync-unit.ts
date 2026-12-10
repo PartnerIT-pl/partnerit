@@ -93,6 +93,22 @@ check(refuses({ v: 1, stream: 'kb', items: [item(1, { system_id: 's1' })] }, 'in
 check(refuses({ v: 1, stream: 'beads', items: [item(1, { seq: 1 })] }, 'invalid_item'), 'a beads item without database_id is refused')
 check(refuses(body(Array.from({ length: 501 }, (_, i) => item(i + 1))), 'batch_too_large', 413), 'more than 500 items are refused with 413')
 check(refuses(body([item(1, { incident_id: 'i', blob: 'x'.repeat(256 * 1024) })]), 'item_too_large', 413), 'an item larger than 256 KiB is refused with 413')
+{
+  // PostgreSQL's jsonb cannot hold U+0000: such an item is stored with the text \u0000 instead of failing the batch.
+  const recovered = { v: 1, seq: 5, kind: 'log_recovered', data: { offset: 10, length: 9, sha256: hex, note: 'torn\u0000tail' }, 'ke\u0000y': ['a\u0000b', { c: '\u0000' }], hash: hex }
+  const stored = parseBatch({ v: 1, stream: 'audit', items: [{ number: 1, sha256: hex, payload: recovered }] }).items[0]!.payload
+  const hasNul = (value: unknown): boolean =>
+    typeof value === 'string' ? value.includes('\u0000') : Array.isArray(value) ? value.some(hasNul) : value && typeof value === 'object' ? Object.entries(value).some(([k, v]) => k.includes('\u0000') || hasNul(v)) : false
+  check(hasNul(recovered) && !hasNul(stored), 'no NUL character is left in the payload of an item')
+  check((stored.data as { note: string }).note === 'torn\\u0000tail', 'a NUL in a log_recovered item is replaced by the text \\u0000', JSON.stringify(stored.data))
+  check(stored.kind === 'log_recovered' && stored.hash === hex && stored.seq === 5, 'the other fields of a NUL item are kept')
+  check(Object.keys(stored).includes('ke\\u0000y') && !Object.keys(stored).some((k) => k.includes('\u0000')), 'a NUL in a key is replaced too')
+  const clean = { incident_id: 'inc-1', note: 'a literal \\u0000 text and a tab\t' }
+  check(JSON.stringify(parseBatch(body([{ number: 1, sha256: hex, payload: clean }])).items[0]!.payload) === JSON.stringify(clean), 'a payload without a NUL is passed on unchanged')
+  let deep: unknown = 'x'
+  for (let i = 0; i < 100; i++) deep = { a: deep }
+  check(refuses(body([item(1, { incident_id: 'i', deep })]), 'invalid_item'), 'a payload nested deeper than 64 levels is refused')
+}
 check(!refuses({ v: 1, stream: 'kb', items: [item(1, { system_id: 's1', document_id: 'd1' })] }, 'x'), 'a kb item with system_id and document_id is accepted')
 check(refuses({ v: 1, stream: 'registry', items: [item(1, { host_id: 'h1' })] }, 'invalid_item'), 'a registry item without a kind is refused')
 check(refuses({ v: 1, stream: 'registry', items: [item(1, { kind: 'host_created' })] }, 'invalid_item'), 'a registry item without a host or system id is refused')

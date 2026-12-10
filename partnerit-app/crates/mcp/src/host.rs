@@ -17,8 +17,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::broadcast;
 
-/// Kind of the audit record of a hook event. `partnerit-audit` has no event for it yet, so it is written as a custom kind
-/// (every string in it goes through the redactor). See the work package report.
+/// Kind of the audit record of a hook event ([`Event::AgentHook`]; every string in it goes through the redactor).
 pub const AUDIT_KIND_HOOK: &str = "agent_hook";
 /// Kind of the audit record that gives the reasons of a launch that was not guarded (`AgentLaunched` has no field
 /// for them).
@@ -256,7 +255,7 @@ impl Host {
     }
 
     fn who(&self, conversation: &ConversationId) -> partnerit_secrets::Who {
-        partnerit_secrets::Who { user: self.config.user_id.clone(), conversation: Some(partnerit_audit::ConversationId::new(conversation.as_str())) }
+        partnerit_secrets::Who { user: self.config.user_id.clone(), conversation: Some(conversation.clone()) }
     }
 
     /// The launch register.
@@ -309,7 +308,7 @@ impl Host {
             let _ = self.audit.append(&ctx, Event::AgentLaunched { cli: cli.as_str().into(), guarded: false });
             let _ = self.audit.append(
                 &ctx,
-                custom(AUDIT_KIND_NOT_GUARDED, json!({"cli": cli.as_str(), "missing": state.missing()})),
+                Event::AgentLaunchNotGuarded { cli: cli.as_str().into(), missing: state.missing().into_iter().map(String::from).collect() },
             );
         }
     }
@@ -333,13 +332,14 @@ impl Host {
         let ctx = self.ctx(Some(conversation));
         let _ = self.audit.append(&ctx, Event::AgentStopped { cli: cli.as_str().into(), guarded: state.guarded() });
         if let Some(end) = end {
-            let mut data = Map::new();
-            data.insert("cli".into(), json!(cli.as_str()));
-            data.insert("ended_by".into(), json!(end.by.as_str()));
-            data.insert("reason".into(), json!(end.reason));
-            data.insert("exit_code".into(), json!(end.exit_code));
-            data.insert("signal".into(), json!(end.signal));
-            let _ = self.audit.append(&ctx, custom(AUDIT_KIND_STOP_REASON, Value::Object(data)));
+            let event = Event::AgentStopReason {
+                cli: cli.as_str().into(),
+                ended_by: end.by.as_str().into(),
+                reason: end.reason.clone(),
+                exit_code: end.exit_code,
+                signal: end.signal,
+            };
+            let _ = self.audit.append(&ctx, event);
         }
         Some(state)
     }
@@ -369,7 +369,7 @@ impl Host {
             // Paths are free text: the audit writer redacts them like every other string.
             let _ = self.audit.append(
                 &self.ctx(Some(conversation)),
-                custom(AUDIT_KIND_DIRECTORY, json!({"cli": cli.as_str(), "directory": cwd, "previous": previous})),
+                Event::AgentDirectoryChanged { cli: cli.as_str().into(), directory: cwd.into(), previous },
             );
         }
         self.emit(HostEvent::Directory { conversation: conversation.clone(), directory: cwd.to_string() });
@@ -378,7 +378,7 @@ impl Host {
     pub(crate) fn ctx(&self, conversation: Option<&ConversationId>) -> Context {
         Context {
             user_id: self.config.user_id.clone(),
-            conversation: conversation.map(|c| partnerit_audit::ConversationId::new(c.as_str())),
+            conversation: conversation.cloned(),
             ..Context::default()
         }
     }
@@ -405,7 +405,7 @@ impl Host {
     }
 
     pub(crate) fn record_refused(&self, role: &str, reason: &str) {
-        let _ = self.audit.append(&self.ctx(None), custom(AUDIT_KIND_REFUSED, json!({"role": role, "reason": reason})));
+        let _ = self.audit.append(&self.ctx(None), Event::AppConnectionRefused { role: role.into(), reason: reason.into() });
     }
 
     pub(crate) fn next_call_id(&self) -> String {
@@ -509,7 +509,7 @@ impl Host {
             };
             data.insert("basis".into(), json!("unknown_launch"));
             data.insert("decision".into(), json!(d.as_str()));
-            let _ = self.audit.append(&self.ctx(None), custom(AUDIT_KIND_HOOK, Value::Object(data)));
+            let _ = self.audit.append(&self.ctx(None), Event::AgentHook { fields: data });
             return d;
         };
         let ctx = self.ctx(Some(&conversation));
@@ -618,7 +618,7 @@ impl Host {
             (Some(_), _) => Decision::Allow,
         };
         data.insert("decision".into(), json!(decision.as_str()));
-        let recorded = self.audit.append(&ctx, custom(AUDIT_KIND_HOOK, Value::Object(data)));
+        let recorded = self.audit.append(&ctx, Event::AgentHook { fields: data });
         // Every decision is an audit record: when the record cannot be written, events that fail closed are refused.
         let decision = if recorded.is_err() && kind.fails_closed() {
             Decision::refuse(kind, "Denied by the PartnerIT application: its audit log could not be written.")
@@ -648,7 +648,7 @@ impl Host {
             data.insert("basis".into(), json!("unknown_launch"));
             data.insert("oversized".into(), json!(true));
             data.insert("decision".into(), json!("allow"));
-            let _ = self.audit.append(&self.ctx(None), custom(AUDIT_KIND_HOOK, Value::Object(data)));
+            let _ = self.audit.append(&self.ctx(None), Event::AgentHook { fields: data });
             return Decision::Allow;
         };
         if launch_cli != cli {
@@ -680,7 +680,7 @@ impl Host {
         data.insert("secret_rules".into(), json!([incident.rule.clone()]));
         self.record_incidents(vec![incident]);
         data.insert("decision".into(), json!("allow"));
-        let _ = self.audit.append(&self.ctx(Some(&conversation)), custom(AUDIT_KIND_HOOK, Value::Object(data)));
+        let _ = self.audit.append(&self.ctx(Some(&conversation)), Event::AgentHook { fields: data });
         self.emit(HostEvent::Hook { conversation, kind, decision: "allow" });
         Decision::Allow
     }
@@ -723,11 +723,6 @@ impl Host {
             }
         }
     }
-}
-
-/// A record of a kind `partnerit-audit` does not model yet. Every string in `data` is redacted by the writer.
-fn custom(kind: &str, data: Value) -> Event {
-    Event::Unknown { kind: kind.into(), data }
 }
 
 /// Short summary of tool arguments for the audit log (the writer redacts it).

@@ -278,7 +278,7 @@ impl Tool {
     fn context(&self, ctx: &CallContext) -> Context {
         Context {
             user_id: self.user_id.clone(),
-            conversation: Some(partnerit_audit::ConversationId::new(ctx.conversation.as_str())),
+            conversation: Some(ctx.conversation.clone()),
             ..Context::default()
         }
     }

@@ -342,7 +342,7 @@ impl VncManager {
         let acq = self.book.leases().takeover(&s.id(), who, consent, 0)?;
         s.ctx.set_actor(who);
         if acq.forced || acq.previous_holder.is_some() {
-            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.as_ref().map(|p| partnerit_audit::ConversationId::new(p.as_str())) });
+            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.as_ref().map(|p| p.clone()) });
         }
         Ok(acq.previous_holder)
     }
@@ -443,7 +443,7 @@ impl VncManager {
             Some(s) => self.shield(&s, who, "tmux_vnc_connect"),
             None => Shield::new(
                 None,
-                partnerit_secrets::Who { user: self.settings.user_id.clone(), conversation: Some(partnerit_audit::ConversationId::new(who.as_str())) },
+                partnerit_secrets::Who { user: self.settings.user_id.clone(), conversation: Some(who.clone()) },
                 partnerit_secrets::Where { system: Some(shown_host.clone()), host: Some(shown_host), session: None },
                 "tmux_vnc_connect",
             ),

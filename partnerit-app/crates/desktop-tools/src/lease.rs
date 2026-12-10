@@ -81,7 +81,7 @@ impl LeaseBook {
                     event(audit, ctx, Event::LeaseAcquired {});
                     if let Some(prev) = &acq.previous_holder {
                         if prev != who {
-                            event(audit, ctx, Event::LeaseTakenOver { from: Some(partnerit_audit::ConversationId::new(prev.as_str())) });
+                            event(audit, ctx, Event::LeaseTakenOver { from: Some(prev.clone()) });
                             notes.push(takeover_note(prev));
                         }
                     }
