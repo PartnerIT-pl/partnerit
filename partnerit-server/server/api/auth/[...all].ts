@@ -25,6 +25,18 @@ async function tokenRequestFields(request: Request): Promise<{ clientId?: string
   }
 }
 
+/** The `sub` of the access token a token response carries (our own response, just issued; nothing is verified here). */
+async function subjectOfTokenResponse(response: Response): Promise<string | undefined> {
+  try {
+    const token = ((await response.clone().json()) as { access_token?: unknown }).access_token
+    if (typeof token !== 'string') return undefined
+    const sub = (JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as { sub?: unknown }).sub
+    return typeof sub === 'string' && sub ? sub : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export default defineEventHandler(async (event) => {
   const { auth, env, db } = await getApp()
   const request = toWebRequest(event)
@@ -44,7 +56,7 @@ export default defineEventHandler(async (event) => {
   const forwarded = new Request(request, { headers })
   const response = await auth.handler(forwarded)
   if (isTokenRequest && response.status === 200 && fields.clientId && (fields.grant === 'authorization_code' || fields.grant === 'refresh_token')) {
-    await markDeviceSeen(db, fields.clientId, fields.grant === 'authorization_code').catch((error: Error) => console.error('could not record the device:', error.message))
+    await markDeviceSeen(db, fields.clientId, fields.grant === 'authorization_code', await subjectOfTokenResponse(response)).catch((error: Error) => console.error('could not record the device:', error.message))
   }
   return response
 })

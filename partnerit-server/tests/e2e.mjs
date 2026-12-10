@@ -296,6 +296,15 @@ async function main() {
   check(otherLogin.stage === 'done', 'control: a complete login with password and TOTP in its own flow still yields a code and tokens', otherLogin.stage)
   const reuse = await http('POST', '/api/auth/two-factor/verify-totp', { jar: otherTab, ip: otherIp, json: { code: totp(alice.secret), oauth_query: flowX } })
   check(!reuse.data?.url && !reuse.text.includes('code='), 'a login completed in another tab does not satisfy a different pending authorization (its session is ignored)', `${reuse.status} ${reuse.text.slice(0, 80)}`)
+  // the two-factor challenge belongs to the flow in which the password was entered
+  const crossJar = new Jar()
+  const crossIp = freshIp()
+  const crossPassword = await login({ deviceId: devA, email: 'alice@example.invalid', jar: crossJar, ip: crossIp, stopAfterPassword: true })
+  const cross = await http('POST', '/api/auth/two-factor/verify-totp', { jar: crossJar, ip: crossIp, json: { code: totp(alice.secret), oauth_query: flowX } })
+  check(crossPassword.step?.data?.twoFactorRedirect === true && cross.status === 401 && !cross.text.includes('code=') && !cross.data?.url && cross.data?.code === 'INVALID_CODE',
+    'a password entered in one authorization flow and a valid TOTP sent with the oauth_query of another flow give no code (401, the ordinary invalid-code answer)', `${cross.status} ${cross.text.slice(0, 80)}`)
+  const noFlow = await http('POST', '/api/auth/two-factor/verify-totp', { jar: crossJar, ip: crossIp, json: { code: totp(alice.secret) } })
+  check(noFlow.status === 401 && !noFlow.data?.url, 'a TOTP without any flow after a password entered in a flow is refused too', `${noFlow.status}`)
   const sessionOnlyJar = await signInDirect('alice@example.invalid', USER_PASSWORD, alice.secret) // a session and no pending password step
   const sessionOnly = await http('POST', '/api/auth/two-factor/verify-totp', { jar: sessionOnlyJar, json: { code: totp(alice.secret), oauth_query: flowX } })
   check(!sessionOnly.data?.url && !sessionOnly.text.includes('code='), 'the TOTP step cannot be completed with the browser session alone', `${sessionOnly.status} ${sessionOnly.text.slice(0, 80)}`)

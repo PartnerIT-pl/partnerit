@@ -30,9 +30,14 @@ export async function canRegisterAnotherDevice(db: Db): Promise<boolean> {
 /**
  * Records a completed token request of a device. A new login (`authorization_code`) binds the device to the user who
  * logged in; a refresh only moves the "last seen" time. A revoked device is never touched again.
+ * `userId` is the `sub` of the access token that the request returned: it names the user of exactly this token request.
+ * Without it the newest refresh token of the device is used, which can be the wrong one when two logins fall in the same
+ * second (`created_at` has a resolution of one second); the caller passes it whenever the response carries a token.
  */
-export async function markDeviceSeen(db: Db, clientId: string, newLogin: boolean): Promise<void> {
-  const latestUser = sql`(select user_id from oauth_refresh_token where client_id = ${clientId} order by created_at desc limit 1)`
+export async function markDeviceSeen(db: Db, clientId: string, newLogin: boolean, userId?: string): Promise<void> {
+  const latestUser = userId
+    ? sql`(select id from "user" where id = ${userId})`
+    : sql`(select user_id from oauth_refresh_token where client_id = ${clientId} order by created_at desc limit 1)`
   await db
     .update(device)
     .set({

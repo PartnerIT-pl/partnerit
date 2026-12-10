@@ -222,9 +222,8 @@ check(ban.status === 200 && banned.status === 401 && banned.data?.error === 'use
 const devS = await enrol('sync-shared-laptop', rita)
 const ritaToken = devS.token
 check((await state(ritaToken)).status === 200, 'before the device changes hands the first user uses it')
-// The device's owner is the user of the newest refresh token, and its time has a resolution of one second: a second
-// login within the same second would leave the order undefined.
-await new Promise((resolve) => setTimeout(resolve, 1100))
+// The device's owner is the user of the token request itself (the `sub` of its access token), so logins that follow each
+// other within the same second (the resolution of a refresh token's creation time) must still hand the device over.
 const second = await login({ deviceId: devS.deviceId, email: opie.email, secret: opie.secret }).catch((error) => ({ error }))
 if (second.error) {
   check(false, 'another user can log in on an existing device', String(second.error))
@@ -232,6 +231,16 @@ if (second.error) {
   const mismatch = await state(ritaToken)
   check(mismatch.status === 401 && mismatch.data?.error === 'unknown_device', "a token whose device now belongs to another user is refused (401 unknown_device)", `${mismatch.status} ${mismatch.text}`)
   check((await state(second.access_token)).status === 200, "the device's new user is accepted")
+  // Several logins of alternating users on one device without any pause: the owner is always the user of the last one.
+  const ownerOf = async () => (await http('GET', '/api/admin/devices', { jar: adminJar, ip: '10.0.0.1' })).data?.find((d) => d.id === devS.deviceId)?.userId
+  let lastUser = opie
+  let ownerOk = (await ownerOf()) === opie.id
+  for (const user of [rita, opie, rita, opie, rita]) {
+    await login({ deviceId: devS.deviceId, email: user.email, secret: user.secret })
+    lastUser = user
+    ownerOk = ownerOk && (await ownerOf()) === user.id
+  }
+  check(ownerOk && lastUser === rita, 'five back-to-back logins of two users on one device: after each, the device belongs to the user who just logged in', `owner ${await ownerOf()}`)
 }
 
 process.exit(fails > 0 ? 1 : 0)

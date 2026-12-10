@@ -1,7 +1,7 @@
 // The authorization server: better-auth with the oauth-provider plugin. Built by a plain factory (no Nuxt auto-imports)
 // so the migration step, the administrator script, the test seeder and the `auth` CLI can load it too.
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { APIError, createAuthEndpoint, createAuthMiddleware } from 'better-auth/api'
@@ -96,9 +96,36 @@ function deviceRegistrationPlugin(db: Db, env: Env) {
     matcher: (ctx: { path?: string }) => ['/two-factor/verify-totp', '/two-factor/verify-otp', '/two-factor/verify-backup-code'].includes(ctx.path ?? ''),
     handler: createAuthMiddleware(async (ctx) => ({ context: { body: { ...(ctx.body as object), trustDevice: false } } })),
   }
+  // The two-factor challenge of the library is bound to the user only. Binding it to one authorization flow: the password
+  // step records a hash of the flow's `oauth_query` (the login page's copy of the authorization request: client, redirect
+  // URI, state, PKCE challenge, signature) in a signed cookie of its own, and the TOTP step refuses a request whose
+  // `oauth_query` hashes differently. The refusal is the library's own "Invalid code" answer and does not say why. A
+  // password step without a flow binds to the empty value, so a TOTP step that names a flow is refused as well.
+  const FLOW_COOKIE = 'partnerit_2fa_flow'
+  const flowHash = (body: unknown) => {
+    const query = (body as { oauth_query?: unknown } | undefined)?.oauth_query
+    return createHash('sha256').update(typeof query === 'string' ? query : '').digest('hex')
+  }
+  const bindChallengeToFlow = {
+    matcher: (ctx: { path?: string }) => ctx.path === '/sign-in/email',
+    handler: createAuthMiddleware(async (ctx) => {
+      const cookie = ctx.context.createAuthCookie(FLOW_COOKIE, { maxAge: 600 })
+      await ctx.setSignedCookie(cookie.name, flowHash(ctx.body), ctx.context.secret, cookie.attributes)
+    }),
+  }
+  const requireSameFlow = {
+    matcher: (ctx: { path?: string }) => ctx.path === '/two-factor/verify-totp',
+    handler: createAuthMiddleware(async (ctx) => {
+      const challenge = ctx.context.createAuthCookie('two_factor')
+      if (!(await ctx.getSignedCookie(challenge.name, ctx.context.secret))) return // no challenge: the library decides (enrolment with a session)
+      const bound = ctx.context.createAuthCookie(FLOW_COOKIE)
+      const recorded = await ctx.getSignedCookie(bound.name, ctx.context.secret)
+      if (recorded !== flowHash(ctx.body)) throw new APIError('UNAUTHORIZED', { message: 'Invalid code', code: 'INVALID_CODE' })
+    }),
+  }
   return {
     id: 'partnerit-device',
-    hooks: { before: [requireResource, freshLoginOnly, noTrustedDevices] },
+    hooks: { before: [requireResource, freshLoginOnly, noTrustedDevices, requireSameFlow], after: [bindChallengeToFlow] },
     rateLimit: [{ pathMatcher: (path: string) => path === '/device/register', window: 60, max: 10 }],
     endpoints: {
       registerDevice: createAuthEndpoint(
