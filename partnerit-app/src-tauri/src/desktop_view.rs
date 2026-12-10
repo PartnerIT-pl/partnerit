@@ -15,6 +15,22 @@
 //! pointer; VNC reports `visible` when the server has sent a cursor shape (VNC servers stop drawing the pointer into the
 //! frame once the client asks for the shape, so the page draws a marker; the shape itself is not sent yet).
 
+//!
+//! The last message is `{"type":"closed","code":"<code>","reason":"<English detail>"}`. The page shows its own text for
+//! the `code` (the `reason` is the library's English text, for a detail line or a log). The codes, stable:
+//!
+//! | code | meaning | produced by |
+//! |---|---|---|
+//! | `client_disconnected` | this application ended the session (the user's Disconnect or an agent's disconnect: the client libraries do not tell them apart) | RDP and VNC `ClientDisconnect` |
+//! | `login_ended` | the login ended (logout, revocation, offline grace, expiry) | `EndAll` with any text but the window's |
+//! | `window_closed` | the application window was closed | `EndAll("the application window was closed")` |
+//! | `server_ended` | the server ended the session (no reason, an administrator, a logoff, a time limit, a shutdown, any reason text) | RDP `ServerDisconnect`, `AdminDisconnect`, `AdminLogoff`, `UserLogoff`, `IdleTimeout`, `SessionTimeLimit`, `ServerShutdown`, `ServerReboot`, `ServerReason` |
+//! | `taken_over` | another connection took the session over | RDP `OtherConnection` |
+//! | `network_lost` | the connection broke or the server stopped answering | RDP `ConnectionLost`, `NotAnswering` |
+//! | `connection_closed` | the connection closed and the library cannot say whether the server or the network did; this includes a dying SSH tunnel (there is no separate `tunnel_closed`: the VNC library sees only a closed stream) | VNC `ConnectionClosed` |
+//! | `failed` | a protocol error or an engine failure | `Protocol`, VNC `Failed` |
+//! | `ended` | the session ended and no reason was recorded | none |
+
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -45,7 +61,7 @@ const POINTER_TICK: Duration = Duration::from_millis(100);
 enum Control {
     Size { width: u16, height: u16 },
     Pointer { x: u16, y: u16, visible: bool },
-    Closed { reason: String },
+    Closed { code: &'static str, reason: String },
 }
 
 fn json_message(c: &Control) -> InvokeResponseBody {
@@ -81,6 +97,51 @@ pub trait Source: Send + Sync + 'static {
     fn pointer(&self) -> (u16, u16, bool);
     /// Why the session ended, in English, once it has.
     fn end_message(&self) -> Option<String>;
+    /// The stable code of the end (see the table at the top), once it has ended.
+    fn end_code(&self) -> Option<&'static str>;
+}
+
+/// The text `Services::close_blocking` gives when the window closes: the one `EndAll` text that is not a login's end.
+const WINDOW_CLOSED_TEXT: &str = "the application window was closed";
+
+fn end_all_code(text: &str) -> &'static str {
+    if text == WINDOW_CLOSED_TEXT {
+        "window_closed"
+    } else {
+        "login_ended"
+    }
+}
+
+/// The code of an RDP session's end.
+pub fn rdp_end_code(r: &partnerit_rdp::EndReason) -> &'static str {
+    use partnerit_rdp::EndReason as R;
+    match r {
+        R::ClientDisconnect => "client_disconnected",
+        R::EndAll(t) => end_all_code(t),
+        R::OtherConnection => "taken_over",
+        R::ServerDisconnect
+        | R::AdminDisconnect
+        | R::AdminLogoff
+        | R::UserLogoff
+        | R::IdleTimeout
+        | R::SessionTimeLimit
+        | R::ServerShutdown
+        | R::ServerReboot
+        | R::ServerReason(_) => "server_ended",
+        R::ConnectionLost(_) | R::NotAnswering(_) => "network_lost",
+        R::Protocol(_) => "failed",
+    }
+}
+
+/// The code of a VNC session's end.
+pub fn vnc_end_code(r: &partnerit_vnc::EndReason) -> &'static str {
+    use partnerit_vnc::EndReason as R;
+    match r {
+        R::ClientDisconnect => "client_disconnected",
+        R::EndAll(t) => end_all_code(t),
+        R::ConnectionClosed => "connection_closed",
+        R::Failed(_) | R::Protocol(_) => "failed",
+    }
 }
 
 impl Source for Arc<partnerit_rdp::Session> {
@@ -107,6 +168,9 @@ impl Source for Arc<partnerit_rdp::Session> {
     fn end_message(&self) -> Option<String> {
         partnerit_rdp::Session::end_reason(self).map(|r| r.message())
     }
+    fn end_code(&self) -> Option<&'static str> {
+        partnerit_rdp::Session::end_reason(self).map(|r| rdp_end_code(&r))
+    }
 }
 
 impl Source for Arc<partnerit_vnc::Session> {
@@ -132,6 +196,9 @@ impl Source for Arc<partnerit_vnc::Session> {
     }
     fn end_message(&self) -> Option<String> {
         partnerit_vnc::Session::end_reason(self).map(|r| r.message())
+    }
+    fn end_code(&self) -> Option<&'static str> {
+        partnerit_vnc::Session::end_reason(self).map(|r| vnc_end_code(&r))
     }
 }
 
@@ -253,7 +320,8 @@ async fn forward<S: Source>(session: S, ch: Channel<InvokeResponseBody>, window:
                 Some(u) => u,
                 None => {
                     let reason = session.end_message().unwrap_or_else(|| "the session ended".into());
-                    let _ = ch.send(json_message(&Control::Closed { reason }));
+                    let code = session.end_code().unwrap_or("ended");
+                    let _ = ch.send(json_message(&Control::Closed { code, reason }));
                     return;
                 }
             },
@@ -285,5 +353,59 @@ async fn forward<S: Source>(session: S, ch: Channel<InvokeResponseBody>, window:
         if !send_pointer(&mut pointer) {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn rdp_end_reasons_map_to_stable_codes() {
+        use partnerit_rdp::EndReason as R;
+        let cases = [
+            (R::ClientDisconnect, "client_disconnected"),
+            (R::EndAll("the user logged out".into()), "login_ended"),
+            (R::EndAll(WINDOW_CLOSED_TEXT.into()), "window_closed"),
+            (R::OtherConnection, "taken_over"),
+            (R::ServerDisconnect, "server_ended"),
+            (R::AdminDisconnect, "server_ended"),
+            (R::AdminLogoff, "server_ended"),
+            (R::UserLogoff, "server_ended"),
+            (R::IdleTimeout, "server_ended"),
+            (R::SessionTimeLimit, "server_ended"),
+            (R::ServerShutdown, "server_ended"),
+            (R::ServerReboot, "server_ended"),
+            (R::ServerReason("x".into()), "server_ended"),
+            (R::ConnectionLost("reset".into()), "network_lost"),
+            (R::NotAnswering(Duration::from_secs(5)), "network_lost"),
+            (R::Protocol("x".into()), "failed"),
+        ];
+        for (reason, code) in cases {
+            assert_eq!(rdp_end_code(&reason), code, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn vnc_end_reasons_map_to_stable_codes() {
+        use partnerit_vnc::EndReason as R;
+        let cases = [
+            (R::ClientDisconnect, "client_disconnected"),
+            (R::EndAll("the user's access was revoked".into()), "login_ended"),
+            (R::EndAll(WINDOW_CLOSED_TEXT.into()), "window_closed"),
+            (R::ConnectionClosed, "connection_closed"),
+            (R::Failed("x".into()), "failed"),
+            (R::Protocol("x".into()), "failed"),
+        ];
+        for (reason, code) in cases {
+            assert_eq!(vnc_end_code(&reason), code, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn the_closed_message_carries_code_and_reason() {
+        let InvokeResponseBody::Json(j) = json_message(&Control::Closed { code: "server_ended", reason: "r".into() }) else { panic!() };
+        assert_eq!(j, r#"{"type":"closed","code":"server_ended","reason":"r"}"#);
     }
 }

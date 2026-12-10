@@ -1,6 +1,6 @@
 // The window self-test's RDP case (work package 2.3, the page), kept apart from selftest.ts, which only dispatches to
 // it. Started with the stored login, against the local xrdp container of tests/xrdp (tests/e2e-window.sh passes it in
-// PARTNERIT_SELFTEST_SSH_TARGET/PORT/PASSWORD as `tester@127.0.0.1`, its port and the image's visibly fake password),
+// PARTNERIT_SELFTEST_RDP_TARGET/PORT/PASSWORD as `tester@127.0.0.1`, its port and the image's visibly fake password),
 // free (no agent): through the test-only direct call an agent connects; the page answers the certificate question
 // (Reject has the keyboard, Trust is clicked) and the password question (the account shown, the password typed into
 // the field and in nothing the page keeps); the sessions panel shows the RDP row; "View desktop" opens the desktop in a
@@ -39,7 +39,7 @@ function press(target: HTMLElement, code: string, key: string, mods: { ctrlKey?:
 
 export async function rdpCase(k: RdpKit): Promise<void> {
   const { step, waitFor, tr } = k
-  const target = await invoke<{ target: string; port: number; password: string }>('selftest_ssh_target')
+  const target = await invoke<{ target: string; port: number; password: string }>('selftest_rdp_target')
   const [account, host] = target.target.split('@')
   let name = ''
   let pending: Promise<CallResult> | null = null

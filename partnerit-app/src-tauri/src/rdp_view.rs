@@ -47,7 +47,8 @@
 //!   and after every change; the rectangles that follow cover the whole new desktop). Resize the canvas.
 //! - `{"type":"pointer","x":X,"y":Y,"visible":B}`: where the session's pointer is (the agent's or the server's last
 //!   move). The pointer is not drawn into the frames; the page draws a marker (its shape is not sent yet).
-//! - `{"type":"closed","reason":"..."}`: the session ended (English text from the client library); last message.
+//! - `{"type":"closed","code":"...","reason":"..."}`: the session ended; last message. `code` is stable (the table in
+//!   `desktop_view.rs`; show your own text for it), `reason` the English detail from the client library.
 //!
 //! The first rectangles after opening cover the whole desktop.
 //!

@@ -67,6 +67,18 @@ pub fn selftest_ssh_target() -> Result<SshTarget, ApiError> {
     })
 }
 
+/// The RDP case's own target (`PARTNERIT_SELFTEST_RDP_TARGET`, `_PORT`, `_PASSWORD`); it falls back to nothing.
+#[tauri::command]
+pub fn selftest_rdp_target() -> Result<SshTarget, ApiError> {
+    enabled()?;
+    let get = |k: &str| std::env::var(k).map_err(|_| ApiError::with("not_available", json!({ "detail": k })));
+    Ok(SshTarget {
+        target: get("PARTNERIT_SELFTEST_RDP_TARGET")?,
+        port: get("PARTNERIT_SELFTEST_RDP_PORT")?.parse().map_err(|_| ApiError::new("not_available"))?,
+        password: get("PARTNERIT_SELFTEST_RDP_PASSWORD")?,
+    })
+}
+
 #[derive(Serialize)]
 pub struct CallResult {
     pub text: String,

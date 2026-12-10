@@ -13,7 +13,7 @@
 // the agents); Rust refuses them otherwise as well (`not_paused`). What is typed is never kept or logged: it may be a
 // password.
 import { markRaw, reactive } from 'vue'
-import { api, asApiError, Channel, type ApiError, type RdpInput, type RdpViewMessage } from './api'
+import { api, asApiError, Channel, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage } from './api'
 
 /** Bytes of the header of a binary message. */
 const HEADER = 16
@@ -28,6 +28,8 @@ export interface DesktopState {
   pointer: { x: number; y: number; visible: boolean } | null
   /** Why the session ended (English text from the client library). */
   reason: string | null
+  /** The stable code of the end, set with `reason` once the session has ended. */
+  code: DesktopEndCode | null
   /** The view could not be opened. */
   error: ApiError | null
   /** The last refused action or input (shown above the desktop until the next action). */
@@ -45,7 +47,7 @@ export interface DesktopStats {
   sent: number
 }
 
-type Queued = ArrayBuffer | { type: 'size'; width: number; height: number } | { type: 'closed'; reason: string }
+type Queued = ArrayBuffer | { type: 'size'; width: number; height: number } | { type: 'closed'; code: DesktopEndCode; reason: string }
 
 /** Draws a JPEG with `createImageBitmap` where it exists, else through an image element. */
 async function decodeJpeg(bytes: Uint8Array): Promise<CanvasImageSource & { close?: () => void }> {
@@ -89,7 +91,7 @@ const BUTTONS: Record<number, Button> = { 0: 'left', 1: 'middle', 2: 'right', 3:
 export class DesktopSession {
   readonly name: string
   readonly protocol: DesktopProtocol
-  readonly state: DesktopState = reactive({ status: 'starting', width: 0, height: 0, pointer: null, reason: null, error: null, problem: null })
+  readonly state: DesktopState = reactive({ status: 'starting', width: 0, height: 0, pointer: null, reason: null, code: null, error: null, problem: null })
   readonly stats: DesktopStats = { rects: 0, raw: 0, jpeg: 0, bytes: 0, failed: 0, sent: 0 }
   canvas: HTMLCanvasElement | null = null
   /** Whether the user has control now (the session's row says it); input is dropped otherwise. */
@@ -191,6 +193,7 @@ export class DesktopSession {
         } else {
           this.releaseAll()
           this.state.reason = m.reason
+          this.state.code = m.code
           this.state.status = 'ended'
         }
       }

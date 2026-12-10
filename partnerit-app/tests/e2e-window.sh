@@ -842,9 +842,9 @@ fi
 if want rdp; then                               # job-yd4.8: the RDP questions, the panel row and the desktop view (free)
   if start_xrdp; then
     RDP_PASSWORD=test-only-fake-password          # visibly fake, from tests/xrdp/Dockerfile
-    export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$XRDP_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$RDP_PASSWORD
+    export PARTNERIT_SELFTEST_RDP_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_RDP_PORT=$XRDP_PORT PARTNERIT_SELFTEST_RDP_PASSWORD=$RDP_PASSWORD
     run_case rdp en_US.UTF-8
-    unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
+    unset PARTNERIT_SELFTEST_RDP_TARGET PARTNERIT_SELFTEST_RDP_PORT PARTNERIT_SELFTEST_RDP_PASSWORD
     check_rdp_case "$RDP_PASSWORD"
     docker stop -t 1 "$XRDP" >/dev/null 2>&1 && XRDP_PORT=""
   else

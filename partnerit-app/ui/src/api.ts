@@ -271,11 +271,23 @@ export interface RdpViewOpened {
   control: 'agent' | 'user'
 }
 
+/** Why a desktop session ended (src-tauri/src/desktop_view.rs, table at the top); `reason` is the English detail. */
+export type DesktopEndCode =
+  | 'client_disconnected'
+  | 'login_ended'
+  | 'window_closed'
+  | 'server_ended'
+  | 'taken_over'
+  | 'network_lost'
+  | 'connection_closed'
+  | 'failed'
+  | 'ended'
+
 /** JSON messages on a desktop view's channel; the rectangles arrive as `ArrayBuffer`. */
 export type RdpViewControl =
   | { type: 'size'; width: number; height: number }
   | { type: 'pointer'; x: number; y: number; visible: boolean }
-  | { type: 'closed'; reason: string }
+  | { type: 'closed'; code: DesktopEndCode; reason: string }
 
 export type RdpViewMessage = ArrayBuffer | RdpViewControl
 

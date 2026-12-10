@@ -33,6 +33,10 @@ const LIMIT_AGENT: Duration = Duration::from_secs(180);
 #[cfg(feature = "ui-selftest")]
 const LIMIT_AGENT_PAID: Duration = Duration::from_secs(420);
 
+/// The RDP case: the connect alone takes about a minute against xrdp (two PowerShell-worker attempts fail there).
+#[cfg(feature = "ui-selftest")]
+const LIMIT_RDP: Duration = Duration::from_secs(300);
+
 /// The incident cases connect once and decide; the synchronisation cases wait out two outages of the server.
 #[cfg(feature = "ui-selftest")]
 const LIMIT_INCIDENTS: Duration = Duration::from_secs(180);
@@ -128,6 +132,7 @@ pub fn setup(app: &tauri::App) {
     let handle = app.handle().clone();
     let limit = match std::env::var("PARTNERIT_SELFTEST_CASE").as_deref() {
         Ok("ssh") => LIMIT_SSH,
+        Ok("rdp") => LIMIT_RDP,
         Ok("agent") => LIMIT_AGENT,
         Ok("agent-paid") => LIMIT_AGENT_PAID,
         Ok("incidents" | "incidents-after") => LIMIT_INCIDENTS,
