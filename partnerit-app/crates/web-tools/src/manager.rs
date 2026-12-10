@@ -1143,16 +1143,21 @@ impl WebManager {
         };
         let sends = s.ctx.sends();
         let spec = HoldSpec { display, exact: call.exact.clone(), conversation: who.as_str().to_string(), session: Some(key), origin: format!("web {}", call.tool), forced: rule.is_some(), rule, risks };
+        // The picture is taken before the hold is announced, so the approval panel finds it at once (job-1re). The
+        // application's own read: not counted as input.
+        let picture = match &call.picture {
+            Some(r) => s.web.screenshot(&call.tab, Some(r)).await.ok(),
+            None => None,
+        };
+        let mut pictures = self.pictures.lock().unwrap_or_else(|p| p.into_inner());
         match a.hold(&spec, report) {
             Ok(st) => {
                 let id = st.id.as_str().to_string();
                 self.markers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), sends);
-                if let Some(r) = &call.picture {
-                    // The application's own read: not counted as input.
-                    if let Ok(png) = s.web.screenshot(&call.tab, Some(r)).await {
-                        self.pictures.lock().unwrap_or_else(|p| p.into_inner()).insert(id, (s.id(), png));
-                    }
+                if let Some(png) = picture {
+                    pictures.insert(id, (s.id(), png));
                 }
+                drop(pictures);
                 Err(self.held_fail(s, call, &st))
             }
             Err(e) => Err(Fail::new(code::BLOCKED, "approval_gate_failed", format!("The call needs the user's approval, but {e}. Nothing was done."))),
