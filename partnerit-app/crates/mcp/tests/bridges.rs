@@ -1079,3 +1079,164 @@ async fn an_attached_image_becomes_an_image_content_block_after_the_text() {
     assert_eq!(v["result"]["content"].as_array().map(Vec::len), Some(1), "an error carries no image: {v}");
     b.finish().await;
 }
+
+/// job-8vg.25: Claude Code 2.1.x sends no `initialize`; the protocol version rides in the first request. The guarded
+/// check must count whatever the first request is, and the tools must work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_without_initialize_is_counted_whatever_its_first_request() {
+    let app = App::start(PeerCheck::default());
+    // Every request of this lifecycle carries the version and the client's capabilities inline.
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "0"},
+    });
+    for (i, first) in ["tools/call", "tools/list", "server/discover"].into_iter().enumerate() {
+        let (conv, token, _) = app.launch(&format!("conv-fake-noinit-{i}"), CliKind::Claude);
+        let mut b = Bridge::spawn(&app.socket(), &token);
+        let params = match first {
+            "tools/call" => json!({"name": "partnerit_status", "arguments": {}, "_meta": meta}),
+            _ => json!({"_meta": meta}),
+        };
+        let v = b.request(1, first, params).await;
+        assert!(v["result"].is_object(), "{first}: {v}");
+        assert!(app.host.guard_state(&conv).unwrap().mcp_initialized, "{first}: the request counts as the MCP session start");
+        // The tools keep working with no initialize at all.
+        let v = b.request(2, "tools/call", json!({"name": "partnerit_status", "arguments": {}, "_meta": meta})).await;
+        assert!(v["result"]["isError"] != json!(true) && v["result"]["content"][0]["text"].is_string(), "{first}: {v}");
+        let list = b.request(3, "tools/list", json!({"_meta": meta})).await;
+        assert_eq!(list["result"]["tools"][0]["name"], json!("partnerit_status"), "{list}");
+        b.finish().await;
+    }
+}
+
+/// A client that does send `initialize` (the standard lifecycle; Copilot's behaviour is not known) is counted by it
+/// alone, before any other request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_with_initialize_is_counted_by_it_alone() {
+    let app = App::start(PeerCheck::default());
+    let (conv, token, key) = app.launch("conv-fake-init-1", CliKind::Copilot);
+    let mut b = Bridge::spawn(&app.socket(), &token);
+    assert!(!app.host.guard_state(&conv).unwrap().mcp_initialized, "nothing arrived yet");
+    b.handshake().await;
+    let state = app.host.guard_state(&conv).unwrap();
+    assert!(state.mcp_initialized && !state.session_start, "{state:?}");
+    hook("copilot", "sessionStart", &app.socket(), &key, &json!({"source":"new"}), 3000).await;
+    assert!(app.host.guard_state(&conv).unwrap().guarded());
+    b.finish().await;
+}
+
+/// job-8vg.25: `/mcp` reconnect restarts the bridge with a token that was used. The token stays single-use; the second
+/// connection answers every request with a JSON-RPC error that tells the agent to ask the user to restart it, the
+/// refusal is audited, and the first connection is not disturbed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_with_the_used_token_gets_a_clear_error_and_is_recorded() {
+    let app = App::start(PeerCheck::default());
+    let (_, token, _) = app.launch("conv-fake-reconnect-1", CliKind::Claude);
+    let saved = std::fs::read_to_string(&token).unwrap();
+    let mut first = Bridge::spawn(&app.socket(), &token);
+    first.handshake().await;
+
+    std::fs::write(&token, &saved).unwrap();
+    let mut second = Bridge::spawn(&app.socket(), &token);
+    for (id, method) in [(1u64, "initialize"), (2, "tools/list"), (3, "tools/call")] {
+        let v = second.request(id, method, json!({"protocolVersion":"2025-06-18","name":"partnerit_status"})).await;
+        let message = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("Ask the user to restart the agent from the partnerit window"), "{method}: {v}");
+        assert!(!v.to_string().contains(saved.trim()), "the token is never echoed");
+        assert!(v["result"].is_null(), "{v}");
+    }
+    // A notification gets no answer: the next answer belongs to the next request.
+    second.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+    let v = second.request(4, "ping", json!({})).await;
+    assert!(v["error"].is_object(), "{v}");
+    let (code, err) = second.finish().await;
+    assert_eq!(code, Some(1));
+    assert!(err.contains("already used") && !err.contains(saved.trim()), "{err}");
+
+    let (err, _) = first.call(2, "partnerit_status", json!({})).await;
+    assert!(!err, "the first connection still works");
+    first.finish().await;
+    let refused: Vec<String> = app
+        .records()
+        .iter()
+        .filter(|r| r.event.kind() == partnerit_mcp::AUDIT_KIND_REFUSED)
+        .map(|r| format!("{:?}", r.event))
+        .collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].contains("already used") && !refused[0].contains(saved.trim()), "{refused:?}");
+    let calls = app.records().iter().filter(|r| matches!(r.event, Event::ToolCallStarted { .. })).count();
+    assert_eq!(calls, 1, "the refused connection reached no tool");
+}
+
+/// job-8vg.25: the hook bridge's watchdog fires when the CLI keeps stdin open and never closes it (the bridge reads
+/// the event to its end): the deny is printed once the deadline passes, not when the CLI ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hook_watchdog_fires_with_stdin_held_open() {
+    let app = App::start(PeerCheck::default());
+    let (_, _, key) = app.launch("conv-fake-watchdog-1", CliKind::Claude);
+    let bound = 800u64;
+    for (cli, event, payload) in
+        [("claude", "PreToolUse", claude_pre("ls")), ("copilot", "preToolUse", copilot_pre("ls")), ("claude", "UserPromptSubmit", json!({"prompt":"x"}))]
+    {
+        let t = Instant::now();
+        let mut child = Command::new(&helpers().1)
+            .args(["--cli", cli, "--event", event, "--deadline-ms", &bound.to_string()])
+            .arg("--socket")
+            .arg(app.socket())
+            .arg("--key-file")
+            .arg(&key)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(payload.to_string().as_bytes()).await.unwrap();
+        stdin.flush().await.unwrap();
+        // `stdin` stays open until after the answer.
+        let out = tokio::time::timeout(Duration::from_millis(bound) + LOAD_MARGIN, child.wait_with_output()).await.expect("the watchdog ended it").unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(t.elapsed() >= Duration::from_millis(bound - 100), "{cli} {event}: answered before the deadline");
+        if event == "UserPromptSubmit" {
+            assert!(is_block(&text), "{text}");
+        } else if cli == "claude" {
+            assert!(is_claude_deny(&text), "{text}");
+        } else {
+            assert!(is_copilot_deny(&text), "{text}");
+        }
+        assert_eq!(out.status.code(), Some(0));
+        drop(stdin);
+    }
+}
+
+/// job-8vg.25: `wait_guarded` returns the state of a launch that never became guarded when its timeout passes, and
+/// writes the not-guarded records once; it returns early when the launch becomes guarded, and `None` without a launch.
+#[tokio::test(flavor = "multi_thread")]
+async fn wait_guarded_times_out_records_once_and_returns_early_when_guarded() {
+    let app = App::start(PeerCheck::default());
+    let (conv, _, _) = app.launch("conv-fake-wait-1", CliKind::Claude);
+    let t = Instant::now();
+    let state = app.host.wait_guarded(&conv, Duration::from_millis(300)).await.unwrap();
+    assert!(!state.guarded() && !state.session_start && !state.mcp_initialized, "{state:?}");
+    assert!(t.elapsed() >= Duration::from_millis(290) && t.elapsed() < Duration::from_millis(300) + LOAD_MARGIN, "{:?}", t.elapsed());
+    app.host.wait_guarded(&conv, Duration::from_millis(50)).await;
+    let launched = app.records().iter().filter(|r| matches!(&r.event, Event::AgentLaunched { guarded: false, .. })).count();
+    let not_guarded = app.records().iter().filter(|r| r.event.kind() == partnerit_mcp::AUDIT_KIND_NOT_GUARDED).count();
+    assert_eq!((launched, not_guarded), (1, 1), "written once per launch");
+
+    // A launch that becomes guarded while waited for returns at once, long before the timeout.
+    let (conv2, token2, key2) = app.launch("conv-fake-wait-2", CliKind::Claude);
+    let host = app.host.clone();
+    let c2 = conv2.clone();
+    let waiter = tokio::spawn(async move { host.wait_guarded(&c2, Duration::from_secs(30)).await });
+    let mut b = Bridge::spawn(&app.socket(), &token2);
+    b.handshake().await;
+    hook("claude", "SessionStart", &app.socket(), &key2, &json!({"hook_event_name":"SessionStart","source":"startup"}), 3000).await;
+    let state = tokio::time::timeout(LOAD_MARGIN, waiter).await.expect("returned early").unwrap().unwrap();
+    assert!(state.guarded());
+    b.finish().await;
+    app.host.end_launch(&conv2);
+    assert_eq!(app.host.wait_guarded(&conv2, Duration::from_millis(50)).await, None, "an ended launch has no state");
+}

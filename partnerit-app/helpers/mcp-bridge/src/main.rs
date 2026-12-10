@@ -9,6 +9,11 @@
 //! application accepts it only once anyway). When the application is unreachable or refuses the token, the bridge
 //! exits with code 1 and a message on stderr, so the CLI shows no application tools instead of hanging. The token is
 //! never printed.
+//!
+//! A restart of the bridge after the token was used (`/mcp` reconnect) is not served: the token stays single-use. The
+//! application then marks its refusal with `"reconnect":true`; the bridge stays up, answers every request with a
+//! JSON-RPC error telling the agent to ask the user to restart the agent from the window, and exits with code 1 when
+//! stdin ends.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -49,6 +54,25 @@ fn parse_args() -> Result<Args, String> {
 fn fail(msg: &str) -> ExitCode {
     eprintln!("partnerit-mcp-bridge: {msg}");
     ExitCode::from(1)
+}
+
+/// What the agent is told when its MCP connection was restarted after the launch's one-time token was used.
+const RECONNECT_REFUSED: &str = "The partnerit MCP connection of this launch was restarted, which the application does not allow: \
+its one-time launch token was already used. Ask the user to restart the agent from the partnerit window; \
+the partnerit tools are not available in this session.";
+
+/// Answers every request on stdin with a JSON-RPC error (notifications get no answer) until stdin ends.
+fn refuse_requests() {
+    let mut out = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let Some(id) = msg.get("id").filter(|_| msg.get("method").is_some()) else { continue };
+        let answer = serde_json::json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": RECONNECT_REFUSED}});
+        if writeln!(out, "{answer}").and_then(|()| out.flush()).is_err() {
+            break;
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -105,6 +129,13 @@ fn main() -> ExitCode {
     };
     if answer.get("ok") != Some(&serde_json::Value::Bool(true)) {
         let why = answer.get("error").and_then(|e| e.as_str()).unwrap_or("refused");
+        if answer.get("reconnect") == Some(&serde_json::Value::Bool(true)) {
+            // The CLI restarted this bridge (`/mcp` reconnect) after the launch's token was used. The token stays
+            // single-use, so the session cannot continue; stay up and tell the agent what to ask of the user.
+            eprintln!("partnerit-mcp-bridge: the partnerit application refused this session: {why}");
+            refuse_requests();
+            return ExitCode::from(1);
+        }
         return fail(&format!("the partnerit application refused this session: {why}"));
     }
     let _ = stream.set_read_timeout(None);

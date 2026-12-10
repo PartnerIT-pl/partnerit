@@ -168,6 +168,11 @@ fn peer_exe(pid: Option<i32>) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
 
+/// The peer must run as the user of the application.
+fn same_user(peer_uid: u32, me: u32) -> bool {
+    peer_uid == me
+}
+
 fn exe_matches(expected: &Option<PathBuf>, pid: Option<i32>) -> bool {
     let Some(expected) = expected else { return true };
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -182,7 +187,7 @@ async fn connection(host: Arc<Host>, stream: UnixStream, check: &PeerCheck) {
     // SAFETY: geteuid has no preconditions and cannot fail.
     let me = unsafe { libc::geteuid() };
     let (read, mut write) = stream.into_split();
-    if cred.uid() != me {
+    if !same_user(cred.uid(), me) {
         host.record_refused("unknown", "the peer runs as another user");
         reply(&mut write, json!({"ok": false, "error": "refused: the peer runs as another user"})).await;
         return;
@@ -225,7 +230,13 @@ async fn connection(host: Arc<Host>, stream: UnixStream, check: &PeerCheck) {
             match host.launches().claim_token(&token) {
                 Err(refusal) => {
                     host.record_refused("mcp", refusal.message());
-                    reply(&mut write, json!({"ok": false, "error": format!("refused: {}", refusal.message())})).await;
+                    // `reconnect` tells the bridge to stay up and answer the CLI's requests with a JSON-RPC error that
+                    // asks the user to restart the agent (a `/mcp` reconnect restarts the bridge with a used token).
+                    let mut answer = json!({"ok": false, "error": format!("refused: {}", refusal.message())});
+                    if refusal == crate::launch::Refusal::AlreadyUsed {
+                        answer["reconnect"] = json!(true);
+                    }
+                    reply(&mut write, answer).await;
                 }
                 Ok((conversation, cli)) => {
                     reply(&mut write, json!({"ok": true})).await;
@@ -373,5 +384,19 @@ impl ServerHandler for McpConnection {
 impl McpConnection {
     fn host_version(&self) -> String {
         self.host.app_version().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_user;
+
+    /// A peer of another user cannot be made without root, so the decision is tested with fake user ids.
+    #[test]
+    fn only_the_applications_own_user_is_accepted() {
+        assert!(same_user(1000, 1000));
+        assert!(!same_user(1001, 1000));
+        assert!(!same_user(0, 1000));
+        assert!(!same_user(1000, 0));
     }
 }
