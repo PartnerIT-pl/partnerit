@@ -19,9 +19,9 @@
 //! pointer and the rule (never the text). When the last check still finds a secret, the body (`record` or the issue) is
 //! left out and `withheld` says why. An item above the size limit loses its body the same way.
 
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
-use partnerit_beads::{Beads, Database, JournalBreak, JournalEvent, JournalRead, Position, Target};
+use partnerit_beads::{Beads, Database, JournalBreak, JournalEvent, JournalPrune, JournalRead, Position, Target};
 use partnerit_sync::{Queue, Stream};
 use serde_json::{json, Map, Value};
 
@@ -95,8 +95,75 @@ fn identity_of(target: &Target) -> String {
     }
 }
 
-pub(crate) fn pump(queue: &Queue, beads: &Beads, cur: &mut BeadsCursor, limit: usize, rep: &mut SourceReport) {
-    for db in discover(beads, cur, rep) {
+/// Items read from the queue at once when the acknowledged ones are folded into positions.
+const ACKED_PAGE: usize = 500;
+
+/// The journal position of the last acknowledged item of each database, among the items numbered above `after` and up
+/// to `acked`. Items that the queue no longer holds (pruned after their retention) are passed over: a later item of
+/// the same database then gives the position, and a database without one is pruned at a later acknowledgement.
+fn acked_positions(queue: &Queue, after: u64, acked: u64) -> Result<BTreeMap<String, Position>> {
+    let mut folded = BeadsCursor::default();
+    let mut at = after;
+    'pages: while at < acked {
+        let page = queue.items_after(Stream::Beads, at, ACKED_PAGE)?;
+        if page.is_empty() {
+            break;
+        }
+        for item in page {
+            if item.number > acked {
+                break 'pages;
+            }
+            at = item.number;
+            if let Ok(payload) = serde_json::from_str::<Value>(&item.payload) {
+                fold(&mut folded, &payload);
+            }
+        }
+    }
+    Ok(folded.databases.into_iter().filter_map(|(id, d)| d.position.map(|p| (id, p))).collect())
+}
+
+/// Deletes the journal records that the server has acknowledged, once per acknowledged batch: `pruned_through` is the
+/// queue number up to which that was done, and the work starts only when the queue's acknowledged number is above it.
+/// Nothing at or above the last acknowledged position of a database is deleted (`Database::journal_prune` keeps the
+/// record at the position itself), so what was not uploaded, or not acknowledged, stays in the journal.
+///
+/// A position that no longer fits the journal ([`JournalPrune::Break`]) deletes nothing and is reported; the
+/// feeder's own read of the same database finds the same break and enqueues a full export, so no record is lost.
+fn prune_acked(queue: &Queue, dbs: &[Database], pruned_through: &mut u64, rep: &mut SourceReport) -> Result<()> {
+    let acked = queue.counts_of(Stream::Beads)?.acked;
+    if acked <= *pruned_through {
+        return Ok(());
+    }
+    let positions = acked_positions(queue, *pruned_through, acked)?;
+    let mut complete = true;
+    for db in dbs {
+        let who = identity(db);
+        let Some(position) = positions.get(&who.database_id) else { continue };
+        match db.journal_prune(position) {
+            Ok(JournalPrune::Pruned(0)) => {}
+            Ok(JournalPrune::Pruned(records)) => rep.warnings.push(Warning::JournalPruned { database_id: who.database_id, records }),
+            Ok(JournalPrune::Break(b)) => rep.warnings.push(Warning::JournalPruneRefused { database_id: who.database_id, reason: describe(&b) }),
+            Err(e) => {
+                // Possibly transient (the database is busy): the same range is tried again at the next pump.
+                complete = false;
+                rep.warnings.push(Warning::DatabaseUnreadable { database_id: who.database_id, reason: format!("the journal could not be pruned: {e}") });
+            }
+        }
+    }
+    if complete {
+        *pruned_through = acked;
+    }
+    Ok(())
+}
+
+pub(crate) fn pump(queue: &Queue, beads: &Beads, cur: &mut BeadsCursor, limit: usize, pruned_through: &mut u64, rep: &mut SourceReport) {
+    let dbs = discover(beads, cur, rep);
+    if let Err(e) = prune_acked(queue, &dbs, pruned_through, rep) {
+        rep.error = Some(e);
+        rep.more = false;
+        return;
+    }
+    for db in dbs {
         let who = identity(&db);
         if let Err(e) = pump_database(queue, &db, &who, cur, limit, rep) {
             rep.error = Some(e);

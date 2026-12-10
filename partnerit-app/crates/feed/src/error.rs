@@ -72,6 +72,11 @@ pub enum Warning {
     AuditSkippedLines { count: u64 },
     /// A Beads journal could not be continued; a full export was enqueued instead.
     JournalBreak { database_id: String, reason: String },
+    /// The server acknowledged journal records and they were deleted from the journal of a Beads database.
+    JournalPruned { database_id: String, records: u64 },
+    /// The position the server acknowledged does not fit the journal (replaced, pruned, another database): nothing was
+    /// deleted; the read of the journal finds the same break and enqueues a full export.
+    JournalPruneRefused { database_id: String, reason: String },
     /// A database the cursor knows has no directory (or no database) any more; it is skipped.
     DatabaseGone { database_id: String },
     /// A database could not be read this time; the others went on.
@@ -92,6 +97,8 @@ impl fmt::Display for Warning {
             Warning::AuditChain { seq, reason } => write!(f, "audit record {seq}: {reason}"),
             Warning::AuditSkippedLines { count } => write!(f, "{count} lines of the audit log are not records"),
             Warning::JournalBreak { database_id, reason } => write!(f, "{database_id}: the journal cannot be continued ({reason}); a full export was enqueued"),
+            Warning::JournalPruned { database_id, records } => write!(f, "{database_id}: {records} acknowledged journal records were deleted"),
+            Warning::JournalPruneRefused { database_id, reason } => write!(f, "{database_id}: the acknowledged journal position does not fit the journal ({reason}); nothing was deleted"),
             Warning::DatabaseGone { database_id } => write!(f, "{database_id}: the database is gone; skipped"),
             Warning::DatabaseUnreadable { database_id, reason } => write!(f, "{database_id}: {reason}"),
             Warning::Recovered { stream, items } => write!(f, "{stream}: {items} items were already in the queue after a restart"),

@@ -139,6 +139,9 @@ pub struct Feeder {
     /// nothing and report the error on every pump.
     blocked: Vec<(Source, Error)>,
     crash_hook: Mutex<Option<CrashHook>>,
+    /// The queue number of the `beads` stream up to which the acknowledged journal records were pruned (this run only:
+    /// after a restart the retained acknowledged items are folded again, which prunes nothing that is not due).
+    beads_pruned: Mutex<u64>,
 }
 
 impl Feeder {
@@ -161,7 +164,7 @@ impl Feeder {
         if cursors != before {
             cursors.store(&dir)?;
         }
-        Ok(Feeder { dir, queue, sources, config, cursors: Mutex::new(cursors), startup: Mutex::new(startup), blocked, crash_hook: Mutex::new(None) })
+        Ok(Feeder { dir, queue, sources, config, cursors: Mutex::new(cursors), startup: Mutex::new(startup), blocked, crash_hook: Mutex::new(None), beads_pruned: Mutex::new(0) })
     }
 
     pub fn queue(&self) -> &Arc<Queue> {
@@ -191,7 +194,10 @@ impl Feeder {
         let mut rep = SourceReport::default();
         match source {
             Source::Audit => audit::pump(&self.queue, self.sources.audit.as_ref()?, &mut cursors.audit, self.config.audit_batch, &mut rep),
-            Source::Beads => beads::pump(&self.queue, self.sources.beads.as_ref()?, &mut cursors.beads, self.config.beads_batch, &mut rep),
+            Source::Beads => {
+                let mut pruned = self.beads_pruned.lock().unwrap_or_else(|p| p.into_inner());
+                beads::pump(&self.queue, self.sources.beads.as_ref()?, &mut cursors.beads, self.config.beads_batch, &mut pruned, &mut rep)
+            }
             Source::Kb => kb::pump(&self.queue, self.sources.kb.as_ref()?, &mut cursors.kb, self.config.kb_batch, &mut rep),
             Source::Registry => registry::pump(&self.queue, self.sources.registry.as_ref()?, &mut cursors.registry, self.config.registry_batch, &mut rep),
         }

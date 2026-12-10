@@ -320,3 +320,89 @@ fn a_secret_in_an_issue_is_replaced_by_its_marker_with_the_rule_named() {
     feeder2.pump_beads().unwrap();
     assert!(queue2.items_after(Stream::Beads, 0, 10).unwrap().iter().all(|i| !i.payload.contains(&secret)));
 }
+
+fn journal_seqs(db: &Database, after: Option<&partnerit_beads::Position>) -> Vec<i64> {
+    match db.journal_read_from(after, None).unwrap() {
+        partnerit_beads::JournalRead::Events { events, .. } => events.iter().map(|e| e.seq).collect(),
+        partnerit_beads::JournalRead::Break(b) => panic!("unexpected break {b:?}"),
+    }
+}
+
+fn pruned_records(rep: &partnerit_feed::SourceReport) -> Vec<u64> {
+    rep.warnings.iter().filter_map(|w| if let Warning::JournalPruned { records, .. } = w { Some(*records) } else { None }).collect()
+}
+
+#[test]
+fn acknowledged_journal_records_are_pruned_once_per_batch_and_nothing_unacknowledged_is() {
+    let Some(fx) = Fixture::new() else { return };
+    let db = fx.db(Target::system(SYSTEM_A).unwrap(), "fa");
+    for n in 1..=5 {
+        db.create(&issue(&format!("issue {n}"))).unwrap();
+    }
+    let queue = queue_of(&fx);
+    let feeder = fx.feeder(&queue, 100);
+    assert_eq!(feeder.pump_beads().unwrap().enqueued, 5);
+    // Uploaded but nothing acknowledged (a failed upload): the journal keeps everything.
+    let r = feeder.pump_beads().unwrap();
+    assert!(pruned_records(&r).is_empty() && r.error.is_none(), "{r:?}");
+    assert_eq!(journal_seqs(&db, None), [1, 2, 3, 4, 5]);
+    // The server acknowledges three items: records 1 and 2 go, 3 (the acknowledged one) and the rest stay.
+    queue.ack_through(Stream::Beads, 3).unwrap();
+    let r = feeder.pump_beads().unwrap();
+    assert_eq!((pruned_records(&r), r.error.clone()), (vec![2], None), "{r:?}");
+    let all = items(&queue, Stream::Beads);
+    let at = |seq: usize| partnerit_beads::Position {
+        seq: all[seq - 1]["seq"].as_i64().unwrap(),
+        ts: all[seq - 1]["ts"].as_str().unwrap().to_string(),
+        issue_id: all[seq - 1]["issue_id"].as_str().unwrap().to_string(),
+        project_id: all[seq - 1]["project_id"].as_str().map(str::to_string),
+    };
+    assert_eq!(journal_seqs(&db, Some(&at(3))), [4, 5], "the read starts right after the acknowledged record");
+    assert!(matches!(db.journal_read_from(None, None).unwrap(), partnerit_beads::JournalRead::Break(partnerit_beads::JournalBreak::Truncated { floor: 3, .. })));
+    // The same acknowledgement again does nothing; the feeder's own reading is not disturbed.
+    let r = feeder.pump_beads().unwrap();
+    assert!(r.warnings.is_empty() && r.enqueued == 0, "{r:?}");
+    // A partial acknowledgement of a later upload: only up to the acknowledged item.
+    db.create(&issue("issue 6")).unwrap();
+    assert_eq!(feeder.pump_beads().unwrap().enqueued, 1);
+    queue.ack_through(Stream::Beads, 5).unwrap();
+    let r = feeder.pump_beads().unwrap();
+    assert_eq!(pruned_records(&r), [2], "{r:?}");
+    assert_eq!(journal_seqs(&db, Some(&at(5))), [6], "record 6 was enqueued but not acknowledged");
+    // A restart after pruning resumes without a break and without repeating items.
+    drop(feeder);
+    let feeder = fx.feeder(&queue, 100);
+    db.create(&issue("issue 7")).unwrap();
+    let r = feeder.pump_beads().unwrap();
+    assert_eq!((r.enqueued, r.error.clone()), (1, None), "{r:?}");
+    assert!(!r.warnings.iter().any(|w| matches!(w, Warning::JournalBreak { .. } | Warning::JournalPruneRefused { .. })), "{:?}", r.warnings);
+    let seqs: Vec<i64> = items(&queue, Stream::Beads).iter().map(|p| p["seq"].as_i64().unwrap()).collect();
+    assert_eq!(seqs, [1, 2, 3, 4, 5, 6, 7]);
+    assert!(kinds(&queue).iter().all(|k| k == "event"));
+}
+
+#[test]
+fn an_acknowledged_position_that_does_not_fit_the_journal_deletes_nothing_and_a_full_export_follows() {
+    let Some(fx) = Fixture::new() else { return };
+    let target = Target::system(SYSTEM_A).unwrap();
+    let db = fx.db(target.clone(), "fa");
+    db.create(&issue("before 1")).unwrap();
+    db.create(&issue("before 2")).unwrap();
+    let queue = queue_of(&fx);
+    let feeder = fx.feeder(&queue, 100);
+    assert_eq!(feeder.pump_beads().unwrap().enqueued, 2);
+    queue.ack_through(Stream::Beads, 2).unwrap();
+    // The database is made again under the same prefix: the acknowledged position belongs to another journal.
+    fs::remove_dir_all(db.dir().join(".beads")).unwrap();
+    fs::remove_file(db.dir().join("partnerit-beads.json")).unwrap();
+    let fresh = fx.db(target, "fa");
+    for n in 1..=3 {
+        fresh.create(&issue(&format!("after {n}"))).unwrap();
+    }
+    let r = feeder.pump_beads().unwrap();
+    assert_eq!(r.error, None, "{r:?}");
+    assert!(r.warnings.iter().any(|w| matches!(w, Warning::JournalPruneRefused { .. })), "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| matches!(w, Warning::JournalBreak { .. })), "{:?}", r.warnings);
+    assert_eq!(kinds(&queue)[2..], ["snapshot", "snapshot_end"]);
+    assert_eq!(journal_seqs(&fresh, None), [1, 2, 3], "nothing was deleted");
+}
