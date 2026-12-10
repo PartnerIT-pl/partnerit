@@ -720,6 +720,22 @@ async function keyChecks(mode, extra) {
     await setup({})
   })
 
+  // Every tab keeps the start of its title, in either language (job-ae1): a tab past the end of a full strip is
+  // scrolled out of view, not narrowed to its icon. The Polish tool labels are longer, so the strip is shorter and a
+  // tab may sit under the strip's end where the English one still shows; once in view it must show its title's start.
+  await group(mode, 'the tab titles in English and Polish', async (ok) => {
+    const titles = `(() => { const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16; return [...document.querySelectorAll('.tab')].filter((t) => { const e = t.querySelector('.tab-title'); return !e.textContent.trim() || e.getBoundingClientRect().width < 2.5 * rem - 0.5 }).map((t) => t.dataset.testid + ' ' + JSON.stringify(t.querySelector('.tab-title').textContent) + ' ' + Math.round(t.querySelector('.tab-title').getBoundingClientRect().width)).join('; ') })()`
+    for (const [lang, size] of [['en', {}], ['pl', {}], ['en', { width: 800, height: 600 }], ['pl', { width: 800, height: 600 }]]) {
+      await setup(size)
+      await open(`tab=1&tabs=mixed&lang=${lang}${extra}`)
+      const where = `${lang}, ${size.width ?? 1280} px`
+      const n = await evaluate(`document.querySelectorAll('.tab').length`)
+      const short = await evaluate(titles)
+      ok(n > 4 && short === '', `${where}: each of the ${n} tabs has a title at least 2.5rem wide`, short || `${n} tabs`)
+    }
+    await setup({})
+  })
+
   await group(mode, 'the terminal keeps its keys', async (ok) => {
     await open(`tab=1${extra}`)
     await evaluate(`document.querySelector('.xterm-helper-textarea').focus()`)
