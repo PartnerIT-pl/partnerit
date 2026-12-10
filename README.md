@@ -650,6 +650,9 @@ cargo test --workspace                    # library tests, including checksum ve
 `partnerit-app/sidecars/fetch.sh` downloads it for the current Linux or macOS platform into `sidecars/bin/<target>/`
 and verifies it (needs `curl`, `tar`, `python3`, `sha256sum` or `shasum`); there is no script for Windows yet.
 After fetching, `cargo test -p partnerit-sidecar -- --ignored` checks the linux x86_64 executable against the manifest.
+A new checkout or git worktree has no `sidecars/bin/` (it is gitignored), so it runs `sidecars/fetch.sh` first: the end-to-end
+scripts that need `bd` stop at once with "missing partnerit-app/sidecars/bin/<target>/bd: run partnerit-app/sidecars/fetch.sh",
+and the `partnerit-beads` and `partnerit-feed` tests that use the real `bd` fail with a message naming the same script.
 
 The terminal core is built, not downloaded. `partnerit-app/sidecars/build-core.sh [<target triple>]` (default: the
 host's triple) builds `partnerit-core/`, a Cargo workspace of its own with its build directory in

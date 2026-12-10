@@ -120,6 +120,8 @@
 set -uo pipefail
 APP=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$APP/.." && pwd)
+source "$APP/tests/e2e_sidecars.sh"
+e2e_require_bd
 SERVER="$ROOT/partnerit-server"
 LIM=()
 [ -x "$ROOT/scripts/run-limited.sh" ] && LIM=("$ROOT/scripts/run-limited.sh")

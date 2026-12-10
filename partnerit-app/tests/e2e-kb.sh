@@ -36,6 +36,8 @@
 set -u
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$APP/.." && pwd)"
+source "$APP/tests/e2e_sidecars.sh"
+e2e_require_bd
 LIMIT="$ROOT/scripts/run-limited.sh"
 OUT="$APP/tmp/e2e-kb"
 CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"  # empty: driver case only
