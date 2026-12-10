@@ -70,18 +70,30 @@ const iconOf = (tab: AnyTab): IconName => (isDesktop(tab) ? (tab.kind === 'web' 
 const started = (tab: AnyTab): tab is Tab => !isDesktop(tab) && Boolean(tab.agent) && tab.session.state.status !== 'starting'
 const guardOf = (tab: AnyTab) => (started(tab) ? agentOf(tab.session.id)?.guard : undefined)
 const endOf = (tab: AnyTab) => (started(tab) ? endedOf(tab.session.id) : undefined)
+/** An interactive Copilot CLI launch before the user's first prompt (job-ir5): its guard is not known yet. */
+const waitingOf = (tab: AnyTab) => {
+  const a = started(tab) ? agentOf(tab.session.id) : undefined
+  return Boolean(a && a.guard === 'checking' && a.waiting_for_prompt)
+}
+/** How many warnings the launch's preparation reported (job-3o6); the bar above the terminal lists them. */
+const warningsOf = (tab: AnyTab) => (started(tab) ? (agentOf(tab.session.id)?.launch_warnings.length ?? 0) : 0)
 const endedTab = (tab: AnyTab) => (isDesktop(tab) ? tab.desktop.state.status === 'ended' : tab.session.state.status === 'ended')
 /** A desktop tab whose session the user controls: the agents are paused there, which the strip keeps in sight. */
 const controlled = (tab: AnyTab) => isDesktop(tab) && tab.desktop.state.status === 'running' && userHasControl(sessionOf(tab.name, tab.kind))
 /** The tab's tooltip: an agent's tab also says where the agent works now, or how it ended. An inactive tab shows its
- *  mark as an icon alone, so the tooltip also carries the mark's words: the not-guarded state on a line of its own. */
+ *  mark as an icon alone, so the tooltip also carries the mark's words, each state on a line of its own: not guarded,
+ *  waiting for the first message, the number of launch warnings (a tab shows one mark, the tooltip all of them). */
 function tip(tab: AnyTab): string {
-  const unguarded = guardOf(tab) === 'not_guarded' ? `\n${t('agent.guard.notGuarded')}` : ''
+  const n = warningsOf(tab)
+  const marks =
+    (guardOf(tab) === 'not_guarded' ? `\n${t('agent.guard.notGuarded')}` : '') +
+    (waitingOf(tab) ? `\n${t('agent.guard.waitingBadge')}` : '') +
+    (n ? `\n${t('agent.warnings.show', { n })}` : '')
   const end = endOf(tab)
-  if (end) return agentEndText(t, title(tab), end) + unguarded
+  if (end) return agentEndText(t, title(tab), end) + marks
   if (controlled(tab)) return `${title(tab)}: ${t('rdp.view.userTitle')}`
   const a = started(tab) ? agentOf(tab.session.id) : undefined
-  return (a ? t('agent.tabTip', { cli: title(tab), directory: a.current_directory }) : title(tab)) + unguarded
+  return (a ? t('agent.tabTip', { cli: title(tab), directory: a.current_directory }) : title(tab)) + marks
 }
 const tabOf = (el: HTMLElement) => stripTabs().find((x) => String(x.key) === el.dataset.key)
 
@@ -400,7 +412,7 @@ watch(
           class="tab"
           :data-selected="tab.key === workspace.activeKey"
           :data-ended="endedTab(tab)"
-          :data-flagged="guardOf(tab) === 'not_guarded' || Boolean(endOf(tab)) || controlled(tab)"
+          :data-flagged="guardOf(tab) === 'not_guarded' || Boolean(endOf(tab)) || controlled(tab) || warningsOf(tab) > 0 || waitingOf(tab)"
           :data-testid="`tab-${tab.key}`"
           :title="tip(tab)"
           @auxclick="onTabAux($event, tab)"
@@ -435,6 +447,18 @@ watch(
               data-tone="warning"
               :data-testid="`tab-control-${tab.key}`"
             ><Icon name="keyboard" /><span class="tab-flag-label">{{ t('rdp.view.userShort') }}</span></span>
+            <span
+              v-else-if="warningsOf(tab)"
+              class="badge tab-flag"
+              data-tone="warning"
+              :data-testid="`tab-warnings-${tab.key}`"
+            ><Icon name="alert" /><span class="tab-flag-label">{{ t('agent.warnings.short') }}</span></span>
+            <span
+              v-else-if="waitingOf(tab)"
+              class="badge tab-flag"
+              data-tone="neutral"
+              :data-testid="`tab-waiting-${tab.key}`"
+            ><Icon name="message" /><span class="tab-flag-label">{{ t('agent.guard.waitingShort') }}</span></span>
           </button>
           <!-- Pointer only: the keyboard closes the focused tab with Delete, or the shown one with Ctrl+Shift+W. -->
           <span

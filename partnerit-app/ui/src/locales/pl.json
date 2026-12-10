@@ -329,11 +329,19 @@
       "notGuarded": "Niechroniony.",
       "notGuardedShort": "niechroniony",
       "noHooks": "Hooki agenta nie zgłosiły się do aplikacji.",
-      "noTools": "Agent nie połączył się z narzędziami aplikacji."
+      "noTools": "Agent nie połączył się z narzędziami aplikacji.",
+      "waiting": "Czeka na Twoją pierwszą wiadomość. {cli} zgłasza się do aplikacji dopiero po jej wysłaniu i wtedy sprawdzimy ochronę.",
+      "waitingBadge": "Czeka na Twoją pierwszą wiadomość",
+      "waitingShort": "czeka na Ciebie"
     },
     "directoryLabel": "Katalog:",
     "startedIn": "Uruchomiony w {directory}",
     "tabTip": "{cli} w {directory}",
+    "warnings": {
+      "show": "Ostrzeżenia przy uruchomieniu: {n}",
+      "title": "Ostrzeżenia przy uruchomieniu",
+      "short": "ostrzeżenia"
+    },
     "ended": {
       "clean": "{cli} zakończył pracę.",
       "failed": "{cli} zakończył pracę z błędem (kod wyjścia {code}).",
@@ -498,6 +506,7 @@
       "agent_stopped": "Agent zatrzymany",
       "agent_stop_reason": "Jak agent zakończył pracę",
       "agent_directory_changed": "Agent zmienił katalog",
+      "agent_launch_warnings": "Agent uruchomiony z ostrzeżeniami",
       "agent_hook": "Hook agenta",
       "login": "Logowanie",
       "logout": "Wylogowanie",

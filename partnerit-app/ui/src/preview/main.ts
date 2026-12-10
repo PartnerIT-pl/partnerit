@@ -32,6 +32,9 @@
 //   tabs=mixed            seven more tabs of every kind (desktops, pages, session views, terminals) with long titles
 //   tab=last              the tab opened last is shown (with tabs=mixed: the view of ai-127-0-0-1-vnc-5902)
 //   agenterror=1          the Copilot tab (tab=3) fails to start with a long error
+//   agent=waiting         the Copilot tab (tab=3) is an interactive launch waiting for the user's first prompt
+//   agent=warnings        the agent of the Claude Code tab (tab=2) was launched with two warnings of its preparation
+//                         (agent=waiting,warnings: both)
 //   cd=1                  the agent of the Claude Code tab (tab=2) moved to another, long directory with its CLI's `/cd`
 //   agentend=clean|failed|signal|lost|gone  the program of the Claude Code tab ended by itself: cleanly (the tab
 //                         closes) or not (the tab stays and says how). With tab=2 the user was looking at it; with
@@ -134,7 +137,15 @@ if (userControl)
 let rdpPrompts: RdpQuestion[] = dialog?.startsWith('rdp-') && F.rdpQuestions[dialog.slice(4)] ? [F.rdpQuestions[dialog.slice(4)]] : []
 let vncPrompts: VncQuestion[] = dialog?.startsWith('vnc-') && F.vncQuestions[dialog.slice(4)] ? [F.vncQuestions[dialog.slice(4)]] : []
 let incidents: Incident[] = empty ? [] : structuredClone(F.incidents)
-let agents: AgentView[] = empty ? [] : F.agents.map((a) => (a.cli === 'claude' && q.get('cd') === '1' ? { ...a, current_directory: F.MOVED_DIRECTORY } : a))
+const agentParam = new Set((q.get('agent') ?? '').split(','))
+let agents: AgentView[] = empty
+  ? []
+  : F.agents.map((a) => {
+      if (a.cli === 'claude' && q.get('cd') === '1') a = { ...a, current_directory: F.MOVED_DIRECTORY }
+      if (a.cli === 'claude' && agentParam.has('warnings')) a = { ...a, launch_warnings: [...F.LAUNCH_WARNINGS] }
+      if (a.cli === 'copilot' && agentParam.has('waiting')) a = { ...a, ...F.waitingCopilot }
+      return a
+    })
 /** How many more times the next answered text question is asked again (what ssh does after a wrong password). */
 let askAgain = dialog === 'again' ? 1 : 0
 const standalone = q.get('mode') === 'standalone'

@@ -386,9 +386,17 @@ async function handOver(): Promise<void> {
       <div class="entry-line">
         <StatusBadge v-if="a.ended" icon="power">{{ t('sessions.agentEnded') }}</StatusBadge>
         <StatusBadge v-else-if="a.guard === 'guarded'" tone="success" icon="shieldCheck">{{ t('agent.guard.guarded') }}</StatusBadge>
+        <StatusBadge v-else-if="a.guard === 'checking' && a.waiting_for_prompt" icon="message" data-testid="sessions-agent-waiting">{{ t('agent.guard.waitingBadge') }}</StatusBadge>
         <StatusBadge v-else-if="a.guard === 'checking'" icon="clock">{{ t('agent.guard.checking') }}</StatusBadge>
         <StatusBadge v-else tone="danger" icon="shieldOff">{{ t('agent.guard.notGuarded') }}</StatusBadge>
       </div>
+      <!-- The launch's warnings as the launch wrote them (English), like the sync panel's warnings. -->
+      <section v-if="a.launch_warnings.length" class="agent-warnings" :aria-labelledby="`agent-warnings-${a.terminal}`" data-testid="sessions-agent-warnings">
+        <h4 :id="`agent-warnings-${a.terminal}`" class="agent-warnings-title"><Icon name="alert" />{{ t('agent.warnings.title') }}</h4>
+        <ul>
+          <li v-for="(w, i) in a.launch_warnings" :key="i" data-testid="sessions-agent-warning">{{ w }}</li>
+        </ul>
+      </section>
       <p v-if="a.used.length" class="meta">{{ t('sessions.agentUsed', { tools: a.used.join(', ') }) }}</p>
       <div class="actions">
         <button type="button" class="btn btn-sm" data-testid="agent-audit" @click="showAudit({ conversation: a.conversation })"><Icon name="list" />{{ t('sessions.audit') }}</button>

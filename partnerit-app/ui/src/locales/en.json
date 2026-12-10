@@ -329,11 +329,19 @@
       "notGuarded": "Not guarded.",
       "notGuardedShort": "not guarded",
       "noHooks": "The agent's hooks did not report to the application.",
-      "noTools": "The agent did not connect to the application's tools."
+      "noTools": "The agent did not connect to the application's tools.",
+      "waiting": "Waiting for your first message. {cli} reports to the application only once you send it, so the guard is checked then.",
+      "waitingBadge": "Waiting for your first message",
+      "waitingShort": "waiting for you"
     },
     "directoryLabel": "Directory:",
     "startedIn": "Started in {directory}",
     "tabTip": "{cli} in {directory}",
+    "warnings": {
+      "show": "Launch warnings: {n}",
+      "title": "Launch warnings",
+      "short": "warnings"
+    },
     "ended": {
       "clean": "{cli} ended.",
       "failed": "{cli} ended with an error (exit code {code}).",
@@ -498,6 +506,7 @@
       "agent_stopped": "Agent stopped",
       "agent_stop_reason": "How the agent ended",
       "agent_directory_changed": "Agent changed directory",
+      "agent_launch_warnings": "Agent started with warnings",
       "agent_hook": "Hook of the agent",
       "login": "Login",
       "logout": "Logout",

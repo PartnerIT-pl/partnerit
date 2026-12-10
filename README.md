@@ -117,7 +117,14 @@ you chose in its own copy of Copilot's `config.json` (your own file is not chang
 configuration (its skills, agents, hooks and instructions) as it would after you answered "Yes"; answering "No" would
 end Copilot. Copilot runs its session-start hook only with your first prompt, so the guard check of a Copilot tab waits
 for that prompt and then gives the launch 30 seconds, as it gives Claude Code from the start; until the first prompt the
-tab shows the check as still running.
+bar above the terminal, the tab (a speech-bubble mark) and the sessions panel say that the agent waits for your first
+message, because the guard cannot be checked before it.
+
+When the preparation of a launch finds something it works around (a project settings or MCP file it cannot read, a
+project that turns hooks off, an MCP server named like one of yours), the agent still starts, and the warnings stay in
+sight for that agent: its tab carries a warning mark, a "Launch warnings" button in the bar above the terminal unfolds
+the texts (Enter or Space; they come from the launch in English), and the sessions panel lists them under the agent.
+The audit log keeps them as one record, "Agent started with warnings".
 
 The agent's own shell may not reach around the application's browser (stage 8): the pre-tool hook refuses a browser
 (Chromium, Chrome, Edge, Brave, Firefox, ...), browser automation (Playwright, Puppeteer, Selenium, a WebDriver,
@@ -165,7 +172,7 @@ on (it sets `disableAllHooks: false` in its own settings, which outrank the proj
 included, and the tab shows the launch as not guarded. Copilot CLI has no setting a launch could use against a
 repository's `disableAllHooks` (in `.github/copilot/settings.json`, its `.local` file or the Claude Code files above):
 in a folder Copilot trusts, and an interactive launch always trusts its working directory, the application's hooks do
-not run, the application's log names the file, and the tab shows the launch as not guarded. Broad permissions and `bypassPermissions` mode do
+not run, the tab's launch warnings name the file, and the tab shows the launch as not guarded. Broad permissions and `bypassPermissions` mode do
 not weaken the guards: the application's pre-tool hook still refuses what it refuses (both checked with Claude Code
 2.1.341).
 

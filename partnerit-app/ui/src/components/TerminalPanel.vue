@@ -25,6 +25,12 @@ const missing = computed(() => {
   if (!a.tools) why.push(t('agent.guard.noTools'))
   return why.join(' ')
 })
+// An interactive Copilot CLI launch before the user's first prompt (job-ir5): the guard cannot be known yet, so the bar
+// says what the agent waits for instead of "checking". Not an alarm: the neutral tone stays.
+const waiting = computed(() => Boolean(agent.value && agent.value.guard === 'checking' && agent.value.waiting_for_prompt))
+// What the launch's preparation reported and went on despite (job-3o6): a button in the bar unfolds the list below it.
+const warnings = computed(() => agent.value?.launch_warnings ?? [])
+const warningsOpen = ref(false)
 // The directory the agent works in now (job-gpf); where it started is said only once it has moved, in the tooltip.
 const directoryTip = computed(() => {
   const a = agent.value
@@ -100,12 +106,25 @@ watch(
       :data-tone="agent.guard === 'guarded' ? 'success' : agent.guard === 'checking' ? 'neutral' : 'danger'"
       data-testid="agent-guard"
       :data-guard="agent.guard"
+      :data-waiting="waiting"
       :data-ended="agent.ended"
     >
-      <Icon :name="agent.guard === 'guarded' ? 'shieldCheck' : agent.guard === 'checking' ? 'clock' : 'shieldOff'" />
+      <Icon :name="agent.guard === 'guarded' ? 'shieldCheck' : waiting ? 'message' : agent.guard === 'checking' ? 'clock' : 'shieldOff'" />
       <span v-if="agent.guard === 'guarded'">{{ t('agent.guard.guarded') }}</span>
+      <span v-else-if="waiting" class="term-bar-text" data-testid="agent-waiting">{{ t('agent.guard.waiting', { cli: t(`agent.cli.${agent.cli}`) }) }}</span>
       <span v-else-if="agent.guard === 'checking'">{{ t('agent.guard.checking') }}</span>
       <span v-else><strong class="term-bar-strong">{{ t('agent.guard.notGuarded') }}</strong> {{ missing }}</span>
+      <button
+        v-if="warnings.length"
+        type="button"
+        class="btn btn-sm term-bar-warnings"
+        :aria-expanded="warningsOpen"
+        :aria-controls="`warnings-${tab.key}`"
+        data-testid="agent-warnings-toggle"
+        @click="warningsOpen = !warningsOpen"
+      >
+        <Icon name="alert" />{{ t('agent.warnings.show', { n: warnings.length }) }}<Icon :name="warningsOpen ? 'chevronDown' : 'chevronRight'" />
+      </button>
       <span
         class="term-bar-end muted"
         :title="directoryTip"
@@ -117,6 +136,22 @@ watch(
         <PathText :path="agent.current_directory" />
       </span>
     </p>
+    <!-- The launch's warnings, folded under the bar until asked for: the texts come from the launch, in English, as the
+         window shows other backend messages (the sync panel's warnings). -->
+    <section
+      v-if="!ended && agent && warnings.length"
+      v-show="warningsOpen"
+      :id="`warnings-${tab.key}`"
+      class="term-bar term-warnings"
+      data-tone="warning"
+      :aria-label="t('agent.warnings.title')"
+      tabindex="0"
+      data-testid="agent-warnings"
+    >
+      <ul class="term-warnings-list">
+        <li v-for="(w, i) in warnings" :key="i" data-testid="agent-warning">{{ w }}</li>
+      </ul>
+    </section>
     <div
       v-if="tab.view"
       class="term-bar"

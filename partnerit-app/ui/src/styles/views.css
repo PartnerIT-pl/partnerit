@@ -641,6 +641,34 @@
   flex: none;
 }
 
+/* The button that unfolds an agent's launch warnings: an ordinary small button whose first icon carries the warning
+   colour, so the bar's own tone (the guard state) stays what the bar says first. */
+.term-bar-warnings > .icon:first-child {
+  color: var(--warning);
+}
+
+/* The launch warnings under the bar: the backend's texts, wrapped (they hold long paths), first letter raised. */
+.term-warnings-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.term-warnings-list > li::first-letter,
+.agent-warnings li::first-letter {
+  text-transform: uppercase;
+}
+
+/* Unfolded on request, it still leaves the terminal most of the window: past a third of its height it scrolls (and
+   takes the keyboard for that, since not every WebView makes a scroller focusable by itself). */
+.term-warnings {
+  max-block-size: 30vh;
+  overflow-y: auto;
+}
+
 .term-host {
   flex: 1 1 auto;
   min-block-size: 0;
@@ -1595,6 +1623,38 @@
   overflow-wrap: anywhere;
 }
 
+/* The launch warnings of an agent in the sessions panel: a quiet heading with the warning icon, the texts below. */
+.agent-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-inline-start: var(--space-2);
+  border-inline-start: var(--mark-width) solid var(--warning);
+}
+
+.agent-warnings-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+
+.agent-warnings-title > .icon {
+  color: var(--warning);
+}
+
+.agent-warnings ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 .session-host {
   overflow-wrap: anywhere;
 }
@@ -1916,6 +1976,7 @@
   .hold,
   .session.paused,
   .quoted,
+  .agent-warnings,
   .term-bar[data-tone='warning'],
   .term-bar[data-tone='danger'],
   .term-status[data-tone='danger'] {

@@ -40,8 +40,17 @@ export function appState(screen: AppState['screen'], extra: Partial<AppState> = 
 }
 
 export const agents: AgentView[] = [
-  { terminal: 'term-agent-1', conversation: 'conv-demo-0001', cli: 'claude', directory: '~/projects/demo-site', current_directory: '~/projects/demo-site', guard: 'guarded', hooks: true, tools: true, ended: false, used: ['tmux_ssh_connect', 'tmux_ssh_run'] },
-  { terminal: 'term-agent-2', conversation: 'conv-demo-0002', cli: 'copilot', directory: '~/projects/demo-infra', current_directory: '~/projects/demo-infra', guard: 'not_guarded', hooks: false, tools: true, ended: false, used: [] },
+  { terminal: 'term-agent-1', conversation: 'conv-demo-0001', cli: 'claude', directory: '~/projects/demo-site', current_directory: '~/projects/demo-site', guard: 'guarded', waiting_for_prompt: false, hooks: true, tools: true, ended: false, used: ['tmux_ssh_connect', 'tmux_ssh_run'], launch_warnings: [] },
+  { terminal: 'term-agent-2', conversation: 'conv-demo-0002', cli: 'copilot', directory: '~/projects/demo-infra', current_directory: '~/projects/demo-infra', guard: 'not_guarded', waiting_for_prompt: false, hooks: false, tools: true, ended: false, used: [], launch_warnings: [] },
+]
+
+/** An interactive Copilot CLI launch before the user's first prompt (job-ir5): the guard check has not started. */
+export const waitingCopilot: Partial<AgentView> = { guard: 'checking', waiting_for_prompt: true, hooks: false, tools: true }
+
+/** What a launch's preparation reported and went on despite (job-3o6): English texts with paths, as the backend sends. */
+export const LAUNCH_WARNINGS = [
+  'the project settings file /home/fake-user/projects/demo-site/.claude/settings.json could not be read, so its plugins are not turned off; Claude Code may load them',
+  'the project MCP file /home/fake-user/projects/demo-site/.mcp.json could not be read, so its servers are not turned off; Claude Code may load them',
 ]
 
 /** A long directory an agent moved to with its CLI's `/cd` (job-gpf): the bar must cut it cleanly. */
@@ -258,10 +267,12 @@ export const notices: PromptsView = {
 
 const KINDS = ['session_opened', 'tool_call_started', 'ssh_command_sent', 'ssh_command_result', 'approval_requested', 'ssh_command_blocked', 'secret_detected', 'ssh_connect_failed', 'ssh_su', 'tool_call_finished']
 
-/** Records of an agent launch among the newest: it moved, ended by itself, and another one was ended with its tab. */
+/** Records of an agent launch among the newest: it moved, ended by itself, another one was ended with its tab, and one
+ *  launch went on despite warnings. */
 const AGENT_RECORDS: Record<number, { kind: string; data: Record<string, unknown> }> = {
   159: { kind: 'agent_stop_reason', data: { cli: 'claude', ended_by: 'program_ended', reason: 'exited', exit_code: 3, signal: null } },
   157: { kind: 'agent_directory_changed', data: { cli: 'claude', directory: '/home/fake-user/projects/demo-infra', previous: '/home/fake-user/projects/demo-site' } },
+  153: { kind: 'agent_launch_warnings', data: { cli: 'claude', warnings: LAUNCH_WARNINGS } },
   155: { kind: 'agent_stop_reason', data: { cli: 'claude', ended_by: 'tab_closed', reason: 'killed', exit_code: null, signal: 9 } },
 }
 

@@ -404,6 +404,11 @@ const VIEWS = [
   ['agent-unguarded', 'tab=3'],
   ['agent-start-error', 'tab=3&agenterror=1'],
   ['agent-moved', 'tab=2&cd=1'],
+  // job-ir5: an interactive Copilot launch before the first prompt; job-3o6: a launch with two warnings, folded and open.
+  ['agent-waiting', 'tab=3&agent=waiting'],
+  ['agent-warnings', 'tab=2&agent=warnings,waiting'],
+  ['agent-warnings-open', 'tab=2&agent=warnings,waiting'],
+  ['sessions-agent-states', 'panel=sessions&agent=warnings,waiting&scroll=agents'],
   ['agent-ended-failed', 'tab=2&agentend=failed'],
   ['agent-ended-signal', 'tab=2&agentend=signal'],
   ['agent-ended-elsewhere', 'tab=1&agentend=failed'],
@@ -540,7 +545,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['terminal', 'terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
+const CRAMPED = new Set(['agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -554,6 +559,10 @@ if (!args.includes('--no-shots')) {
       // Only the view named 'audit' unfolds a record; 'audit-failed' shows the filtered list whole.
       if (view === 'audit') {
         await evaluate(`document.querySelectorAll('[data-testid=audit-toggle]')[6]?.click()`)
+        await sleep(200)
+      }
+      if (view === 'agent-warnings-open') {
+        await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-warnings-toggle]')?.click()`)
         await sleep(200)
       }
       await shot(name)
@@ -716,6 +725,32 @@ async function keyChecks(mode, extra) {
     await sleep(200)
     ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=agent-start]'))`)), 'Escape closes the dialog', 'still open')
     ok((await active()) === 'start-agent', 'focus returns to the button that opened the dialog', await active())
+  })
+
+  // job-ir5, job-3o6: an agent waiting for the first prompt says so; a launch's warnings unfold under the bar.
+  await group(mode, 'an agent waiting for its first prompt, and launch warnings', async (ok) => {
+    const bar = `document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-guard]')`
+    await open(`tab=3&agent=waiting${extra}`)
+    await waitFor(bar)
+    ok((await evaluate(`${bar}.dataset.waiting`)) === 'true' && (await evaluate(`${bar}.dataset.guard`)) === 'checking', 'the waiting launch is still "checking" for the guard, and marked as waiting', await evaluate(`JSON.stringify(${bar}.dataset)`))
+    const text = await evaluate(`${bar}.textContent`)
+    ok(text.includes('Waiting for your first message') && !text.includes('Checking that'), 'its bar says it waits for the first message, not that it is checking', text.trim())
+    ok(await evaluate(`Boolean(document.querySelector('[data-testid^=tab-waiting-]'))`), 'its tab carries the waiting mark', 'no mark')
+    ok((await evaluate(`document.querySelector('[data-testid^=tab-waiting-]').closest('.tab').title`)).includes('Waiting for your first message'), 'and the tab tooltip says it', await evaluate(`document.querySelector('[data-testid^=tab-waiting-]').closest('.tab').title`))
+
+    await open(`tab=2&agent=warnings${extra}`)
+    await waitFor(bar)
+    const toggle = `document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-warnings-toggle]')`
+    const list = `document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-warnings]')`
+    ok(await evaluate(`Boolean(document.querySelector('[data-testid^=tab-warnings-]'))`), 'a launch with warnings carries a mark on its tab', 'no mark')
+    ok(!(await evaluate(`${list}.getClientRects().length`)), 'the warnings are folded at first', 'shown')
+    await evaluate(`${toggle}.focus()`)
+    await key('Enter')
+    ok((await evaluate(`${toggle}.getAttribute('aria-expanded')`)) === 'true' && (await evaluate(`${list}.getClientRects().length > 0`)), 'Enter on the button unfolds them', await evaluate(`${toggle}.getAttribute('aria-expanded')`))
+    ok((await evaluate(`${list}.querySelectorAll('[data-testid=agent-warning]').length`)) === 2, 'both texts are listed', String(await evaluate(`${list}.querySelectorAll('li').length`)))
+    ok((await active()) === 'agent-warnings-toggle', 'and the keyboard stays on the button', await active())
+    await key('Space')
+    ok((await evaluate(`${toggle}.getAttribute('aria-expanded')`)) === 'false' && !(await evaluate(`${list}.getClientRects().length`)), 'Space folds them again', await evaluate(`${toggle}.getAttribute('aria-expanded')`))
   })
 
   // job-4ga: an agent's program that ends by itself. A clean end closes the tab; any other end keeps it.

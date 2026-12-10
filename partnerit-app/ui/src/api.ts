@@ -149,6 +149,11 @@ export interface AgentView {
   current_directory: string
   /** `checking` until the deadline; `not_guarded` is shown plainly. */
   guard: 'checking' | 'guarded' | 'not_guarded'
+  /**
+   * The guard check waits for the user's first prompt before its deadline counts (an interactive Copilot CLI launch,
+   * whose session-start hook runs only with the first prompt); `guard` is `checking` meanwhile.
+   */
+  waiting_for_prompt: boolean
   /** The session-start hook reported to the application. */
   hooks: boolean
   /** The application's MCP server was initialised with this launch's token. */
@@ -161,7 +166,7 @@ export interface AgentView {
    * What the launch's preparation reported but went on despite (a project turning hooks off, an unreadable settings
    * file, an MCP name clash, ...): English texts with file paths, no file contents. Empty when there is nothing to say.
    */
-  launch_warnings?: string[]
+  launch_warnings: string[]
 }
 
 /**
