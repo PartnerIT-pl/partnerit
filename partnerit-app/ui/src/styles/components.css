@@ -1,5 +1,37 @@
 /* Components. Each block names the guide it follows; enhancements sit under @supports and `:root:not(.no-enhance)`. */
 
+/* ---- the PartnerIT lockup (BrandLockup.vue): sized by its height, the width follows the drawing. The wordmark takes
+   the text colour, which is the colour of the light and the dark master; in forced colours the mark becomes the
+   one-colour mark (the chevrons cut out of the body) in system colours. A heading made of the lockup is named by
+   the visually hidden text beside it. */
+.brand-lockup {
+  display: block;
+  block-size: 2rem;
+  inline-size: auto;
+  aspect-ratio: 788 / 192;
+  max-inline-size: 100%;
+}
+
+.brand-word {
+  fill: var(--text);
+}
+
+.brand-heading {
+  line-height: 1;
+}
+
+@media (forced-colors: active) {
+  .brand-body,
+  .brand-word {
+    fill: CanvasText;
+  }
+
+  .brand-back,
+  .brand-front {
+    fill: Canvas;
+  }
+}
+
 /* ---- icons */
 .icon {
   inline-size: 1.125em;

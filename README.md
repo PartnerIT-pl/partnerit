@@ -1075,7 +1075,11 @@ by hand: `scripts/run-limited.sh branding/build.sh` rebuilds the window's icons 
 chosen one, at 16 to 256 px on a light and a dark taskbar). It needs `rsvg-convert`, ImageMagick 7 and `python3` and
 downloads nothing; `branding/build.sh --outline` first outlines the wordmark again from `branding/src/lockup.svg`, with
 Inkscape and the Adwaita Sans font. After changing a master, run the script and commit the masters and the rasters
-together. The `.icns` and the Windows icon have not been looked at on macOS or Windows yet.
+together. The `.icns` and the Windows icon have not been looked at on macOS or Windows yet. The lockup heads the
+window's start, sign-in and first-start screens and the server's sign-in page and top bar; it is drawn inline by
+`BrandLockup.vue` (one copy in `partnerit-app/ui/src/components/ui/`, one in `partnerit-server/app/components/`), with
+the wordmark in the text colour of the theme and, in forced colours, the one-colour mark. Those two files copy the
+paths of `partnerit-lockup-light.svg`: update them when the lockup master changes.
 
 ## Tips & Tricks
 

@@ -11,6 +11,7 @@ import { app } from '../state'
 import { errorText } from '../text'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
+import BrandLockup from './ui/BrandLockup.vue'
 import LoadingState from './ui/LoadingState.vue'
 
 const { t, te } = useI18n()
@@ -87,8 +88,7 @@ function cancel() {
   <main class="center-screen login" data-testid="login-screen">
     <div class="center-column">
       <header class="login-head">
-        <Icon name="terminal" />
-        <h1>{{ t('app.title') }}</h1>
+        <h1 class="brand-heading"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></h1>
       </header>
       <p class="muted">{{ t('login.intro') }}</p>
       <p v-if="noticeText" class="message" data-tone="info" data-testid="login-notice" :data-code="state.notice">

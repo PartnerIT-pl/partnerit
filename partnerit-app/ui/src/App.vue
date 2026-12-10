@@ -20,6 +20,7 @@ import SettingsDialog from './components/SettingsDialog.vue'
 import TerminalWorkspace from './components/TerminalWorkspace.vue'
 import LoadingState from './components/ui/LoadingState.vue'
 import Icon from './components/ui/Icon.vue'
+import BrandLockup from './components/ui/BrandLockup.vue'
 import { initKb, resetKb } from './kb'
 import { initRegistry, resetRegistry } from './registry'
 import { initTools } from './tools'
@@ -65,13 +66,13 @@ watch(
 <template>
   <main v-if="failure" class="center-screen">
     <div class="center-column">
-      <h1>{{ t('app.title') }}</h1>
+      <h1 class="brand-heading"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></h1>
       <p class="message" data-tone="danger" data-testid="app-error"><Icon name="alert" /><span>{{ failure }}</span></p>
     </div>
   </main>
   <main v-else-if="!app.state || app.state.screen === 'starting'" class="center-screen" data-testid="starting">
     <div class="center-column center-column-brief">
-      <h1>{{ t('app.title') }}</h1>
+      <h1 class="brand-heading"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></h1>
       <LoadingState :label="t('login.starting')" :text="t('login.starting')" />
     </div>
   </main>

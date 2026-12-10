@@ -45,7 +45,7 @@ watch(() => route.fullPath, closePanels)
   <div class="app">
     <a class="skip-link" href="#main">{{ t('shell.skip') }}</a>
     <header class="app-header">
-      <NuxtLink class="app-name" to="/">{{ t('app.name') }}<small>{{ t('app.server') }}</small></NuxtLink>
+      <NuxtLink class="app-name" to="/"><BrandLockup /><span class="visually-hidden">{{ t('app.name') + ' ' }}</span><small>{{ t('app.server') }}</small></NuxtLink>
       <nav class="primary-nav" :aria-label="t('shell.primary')">
         <button v-if="items.length" type="button" class="button nav-toggle" popovertarget="primary-menu"><AppIcon name="menu" />{{ t('shell.menu') }}</button>
         <ul id="primary-menu" ref="menu" class="nav-list popover" popover>

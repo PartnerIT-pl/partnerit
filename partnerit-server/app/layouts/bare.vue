@@ -6,7 +6,7 @@ const { t } = useI18n()
 <template>
   <div class="bare">
     <div class="bare-column">
-      <p class="bare-name">{{ t('app.name') }} · {{ t('app.server') }}</p>
+      <p class="bare-name"><BrandLockup /><span class="visually-hidden">{{ t('app.name') + ' ' }}</span><span>{{ t('app.server') }}</span></p>
       <main id="main" class="stack">
         <slot />
       </main>

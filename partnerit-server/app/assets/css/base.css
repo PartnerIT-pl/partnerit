@@ -157,9 +157,10 @@
     border-block-end: 1px solid var(--border);
   }
 
+  /* The lockup, then the muted word "server". */
   .app-name {
     display: inline-flex;
-    align-items: baseline;
+    align-items: center;
     gap: var(--space-2);
     padding-block: var(--space-2);
     color: var(--text);
@@ -502,7 +503,11 @@
     }
   }
 
+  /* The lockup, then the muted word "server". */
   .bare-name {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
     color: var(--text-muted);
     font-size: var(--text-sm);
     font-weight: 600;

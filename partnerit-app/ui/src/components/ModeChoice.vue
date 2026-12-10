@@ -19,6 +19,7 @@ import { errorText } from '../text'
 import ModeIllustration from './ModeIllustration.vue'
 import RestartingState from './RestartingState.vue'
 import Icon from './ui/Icon.vue'
+import BrandLockup from './ui/BrandLockup.vue'
 
 const { t, te } = useI18n()
 const FACTS = ['account', 'server', 'data'] as const
@@ -62,7 +63,7 @@ async function submit(): Promise<void> {
   <main class="center-screen mode-choice" data-testid="mode-choice">
     <div class="mode-column" :data-restarting="restarting ? 'true' : undefined">
       <header class="mode-head">
-        <p class="mode-brand"><Icon name="terminal" /><span>{{ t('app.title') }}</span></p>
+        <p class="mode-brand"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></p>
         <h1 v-if="!restarting" id="mode-title" ref="title" tabindex="-1">{{ t('mode.choice.title') }}</h1>
         <p v-if="!restarting" id="mode-intro" class="muted">{{ t('mode.choice.intro') }}</p>
       </header>
