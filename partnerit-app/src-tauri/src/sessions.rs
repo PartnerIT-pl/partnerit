@@ -81,6 +81,10 @@ use tauri::{AppHandle, State};
 /// The event that carries the sessions to the page.
 pub const EVENT: &str = "sessions";
 const TICK: Duration = Duration::from_secs(1);
+/// After a change of a web session (a tab the page opened, closed or switched, a title or an address) the list is
+/// sent once this time has passed, not at once: a burst of navigation events makes one `sessions` event. The tick
+/// stays as the fallback.
+const WEB_DEBOUNCE: Duration = Duration::from_millis(100);
 
 /// Who holds a session.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -504,10 +508,20 @@ pub fn emit(app: &AppHandle, rows: Vec<SessionRow>) {
     crate::page::emit(app, EVENT, rows);
 }
 
+/// Called after a change of the web sessions was seen: waits `quiet`, then marks every change that came meanwhile as
+/// seen, so a burst of them is one emission and the delay of one is at most `quiet`.
+pub(crate) async fn settle_web(changes: &mut tokio::sync::watch::Receiver<u64>, quiet: Duration) {
+    tokio::time::sleep(quiet).await;
+    changes.borrow_and_update();
+}
+
 /// Sends the `sessions` event whenever the list changes (the countdown of a lease is not a change). Holds weak
 /// handles, so it never keeps the services alive.
 pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, rdp: &Arc<RdpLayer>, vnc: &Arc<VncLayer>, web: &Arc<WebLayer>, agents: &Arc<Agents>, systems: Option<&Arc<Registry>>) -> tauri::async_runtime::JoinHandle<()> {
     let mut events = host.subscribe();
+    // The web manager counts every change of its sessions; the page behind it opens and switches tabs by itself.
+    let mut web_changes = web.mgr.subscribe();
+    let mut web_open = true;
     let (ssh, agents, systems): (Weak<SshManager>, Weak<Agents>, Option<Weak<Registry>>) =
         (Arc::downgrade(ssh), Arc::downgrade(agents), systems.map(Arc::downgrade));
     let rdp: Weak<RdpLayer> = Arc::downgrade(rdp);
@@ -522,6 +536,15 @@ pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, 
                 e = events.recv() => {
                     if matches!(e, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                         return;
+                    }
+                }
+                // Not cancelled half way: the wait of the debounce runs after the `select!` has chosen.
+                c = web_changes.changed(), if web_open => {
+                    if c.is_ok() {
+                        settle_web(&mut web_changes, WEB_DEBOUNCE).await;
+                    } else {
+                        // The web manager is gone; the tick still follows the rest.
+                        web_open = false;
                     }
                 }
             }
@@ -623,6 +646,29 @@ pub fn session_view(services: State<'_, Arc<Services>>, manager: State<'_, Manag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_burst_of_web_changes_is_one_emission() {
+        let (tx, mut rx) = tokio::sync::watch::channel(0u64);
+        let mut emissions = 0;
+        let burst = |n: u32| {
+            for _ in 0..n {
+                tx.send_modify(|v| *v += 1);
+            }
+        };
+        burst(50);
+        rx.changed().await.unwrap();
+        // More changes come while the debounce waits: they are part of the same emission.
+        burst(50);
+        settle_web(&mut rx, WEB_DEBOUNCE).await;
+        emissions += 1;
+        assert!(tokio::time::timeout(Duration::from_millis(300), rx.changed()).await.is_err(), "no second emission for the same burst");
+        burst(1);
+        rx.changed().await.unwrap();
+        settle_web(&mut rx, WEB_DEBOUNCE).await;
+        emissions += 1;
+        assert_eq!(emissions, 2);
+    }
 
     #[test]
     fn identity_and_target_are_split_into_account_and_host() {

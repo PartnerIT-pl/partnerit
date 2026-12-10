@@ -1019,4 +1019,93 @@ mod tests {
         layer.end("test over").await;
         page.abort();
     }
+
+    /// A tab the page opens itself (`target=_blank`) reaches the sessions list well before the 1 s tick.
+    #[test]
+    fn a_tab_the_page_opens_reaches_the_rows_at_once() {
+        if let Err(e) = partnerit_web::find_browser(None) {
+            println!("SKIP: no browser: {e}");
+            return;
+        }
+        if docker(&["version"]).map(|o| !o.status.success()).unwrap_or(true) {
+            println!("SKIP: docker is not available");
+            return;
+        }
+        let container = Container::start().expect("container");
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(page_opens_tab(&container));
+    }
+
+    async fn page_opens_tab(c: &Container) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while tokio::net::TcpStream::connect(("127.0.0.1", c.http)).await.is_err() {
+            assert!(Instant::now() < deadline, "the test pages did not listen");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let audit = Arc::new(Writer::open(&dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test-web-tabs".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+        let (approvals, _panel) = Approvals::new(audit.clone(), ApprovalsConfig::new(Arc::new(partnerit_secrets::AuditRedactor), Some("user-test".into())));
+        let st = settings(&dir.path().join("run"), &dir.path().join("data"), Some("user-test".into()));
+        let layer = Arc::new(WebLayer::new(audit, st, |_| {}).unwrap());
+        layer.mgr.set_approvals(approvals);
+        let who = ConversationId::native("test-window-web-tabs").unwrap();
+        let v = layer.mgr.open(&who, &format!("http://127.0.0.1:{}/widgets", c.http), "tabs", None).await.expect("open");
+        let name = v["session"].as_str().unwrap().to_string();
+        let snap = layer.mgr.snapshot(&who, Some(&name)).await.expect("snapshot");
+        let text = snap["text"].as_str().unwrap().to_string();
+        let (link, _, _) = partnerit_web_tools::find_element(&text, Some("link"), Some("link with target=_blank")).expect("the new-tab link");
+        assert_eq!(web_rows_with(&layer.mgr, other).remove(0).web.unwrap().tabs.len(), 1);
+
+        // What `sessions::watch` does on a change of the web manager: wait, settle, read the rows. Every time the
+        // rows differ from the last ones is an emission.
+        let seen = Arc::new(Mutex::new(Vec::<(Instant, usize)>::new()));
+        let watcher = {
+            let (mgr, seen) = (layer.mgr.clone(), seen.clone());
+            let mut changes = mgr.subscribe();
+            tokio::spawn(async move {
+                let mut last = 1usize;
+                while changes.changed().await.is_ok() {
+                    crate::sessions::settle_web(&mut changes, Duration::from_millis(100)).await;
+                    let tabs = web_rows_with(&mgr, other).first().and_then(|r| r.web.as_ref().map(|w| w.tabs.len())).unwrap_or(0);
+                    if tabs != last {
+                        last = tabs;
+                        seen.lock().unwrap().push((Instant::now(), tabs));
+                    }
+                }
+            })
+        };
+        let emissions = || seen.lock().unwrap().len();
+        let clicked = Instant::now();
+        layer.mgr.click(&who, Some(&name), &link, None).await.expect("click");
+        let clicked = clicked.max(Instant::now() - Duration::from_millis(1));
+        let until = Instant::now() + Duration::from_secs(5);
+        let at = loop {
+            if let Some((t, 2)) = seen.lock().unwrap().first().copied() {
+                break t;
+            }
+            assert!(Instant::now() < until, "the rows never showed the page's new tab");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let late = at.saturating_duration_since(clicked);
+        println!("new tab in the rows {late:?} after the click returned");
+        assert!(late < Duration::from_millis(500), "the rows lagged: {late:?}");
+
+        // Closing it is shown as fast, and the whole thing stayed a few emissions (no flood).
+        let closed = Instant::now();
+        layer.mgr.tabs(&who, Some(&name), "close", Some("2")).await.expect("close the tab");
+        let until = Instant::now() + Duration::from_secs(5);
+        let at = loop {
+            if let Some((t, 1)) = seen.lock().unwrap().get(1).copied() {
+                break t;
+            }
+            assert!(Instant::now() < until, "the rows never showed the closed tab");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let late = at.saturating_duration_since(closed);
+        println!("closed tab in the rows {late:?} after the call");
+        assert!(late < Duration::from_millis(500), "the rows lagged: {late:?}");
+        assert_eq!(emissions(), 2, "one emission per change of the tab count: {:?}", seen.lock().unwrap().iter().map(|e| e.1).collect::<Vec<_>>());
+        watcher.abort();
+        layer.mgr.close(&who, Some(&name)).await.ok();
+    }
 }
