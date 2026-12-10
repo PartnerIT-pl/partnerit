@@ -193,7 +193,7 @@ async fn forward(
                 let sent = send_control(&ch, Control::Lagged);
                 // This subscriber's own paint: nobody else is affected by a page that fell behind.
                 if let Err(e) = sub.repaint().await {
-                    eprintln!("[partnerit] repaint after lag failed: {e}");
+                    eprintln!("[PartnerIT] repaint after lag failed: {e}");
                 }
                 sent
             }
@@ -388,11 +388,11 @@ pub async fn discard(core: &Core, address: &str) {
     match core.client.kill(address).await {
         Ok(_) => {}
         Err(e) if matches!(e.rpc_kind(), Some("not_found" | "not_live" | "finished")) => {}
-        Err(e) => eprintln!("[partnerit] kill of {address}: {e}"),
+        Err(e) => eprintln!("[PartnerIT] kill of {address}: {e}"),
     }
     if let Err(e) = core.client.rm(address).await {
         if !matches!(e.rpc_kind(), Some("not_found")) {
-            eprintln!("[partnerit] rm of {address}: {e}");
+            eprintln!("[PartnerIT] rm of {address}: {e}");
         }
     }
 }

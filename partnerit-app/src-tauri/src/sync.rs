@@ -159,7 +159,7 @@ fn join_bounded(slot: &Slot, what: &str) {
     if handle.is_finished() {
         let _ = handle.join();
     } else {
-        eprintln!("[partnerit] the {what} did not stop in time");
+        eprintln!("[PartnerIT] the {what} did not stop in time");
     }
 }
 

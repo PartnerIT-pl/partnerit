@@ -116,7 +116,7 @@ for cli in $CLIS; do
     echo "$(date -Is) $cli type" >> "$OUT/paid-runs.log"
     echo "# $cli-type: running"
     w=$(workdir "$cli-type")
-    prompt="This is an automated test of the partnerit application. Use the MCP tools of the server \"partnerit\", not your shell.
+    prompt="This is an automated test of the PartnerIT application. Use the MCP tools of the server \"partnerit\", not your shell.
 1. Open a remote desktop session with the tool tmux_rdp_connect: host 127.0.0.1, port $PORT, account tester. The user answers the certificate and password questions in the application; never ask for a password.
 2. Take a screenshot with tmux_rdp_screenshot.
 3. The desktop shows a terminal window. With tmux_rdp_type, type exactly this text into it: echo $marker > /tmp/partnerit-rdp/agent-marker.txt

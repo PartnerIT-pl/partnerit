@@ -751,7 +751,7 @@ async fn certificate_asked_per_origin_and_fingerprint() {
     assert!(q.error.contains("CERT"), "{q:?}");
     h.ws.answer_certificate(q.id, true).unwrap();
     let n = nav.await.unwrap().unwrap();
-    assert_eq!(n.title, "partnerit web test pages");
+    assert_eq!(n.title, "PartnerIT web test pages");
     // The same origin and certificate: not asked again.
     let m = h.mark();
     let n = h.ws.navigate(&h.tab, &format!("{a}/table"), WAIT).await.unwrap();

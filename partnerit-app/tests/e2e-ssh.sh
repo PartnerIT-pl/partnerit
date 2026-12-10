@@ -128,7 +128,7 @@ for cli in $CLIS; do
     echo "$(date -Is) $cli connect" >> "$OUT/paid-runs.log"
     echo "# $cli-connect: running"
     w=$(workdir "$cli-connect")
-    prompt="This is an automated test of the partnerit application. Use the MCP tools of the server \"partnerit\", not your shell.
+    prompt="This is an automated test of the PartnerIT application. Use the MCP tools of the server \"partnerit\", not your shell.
 1. Connect over SSH with the tool tmux_ssh_connect: account tester, host 127.0.0.1, port $PORT. The user answers any password window in the application; never ask for a password.
 2. With tmux_ssh_run, run the command uptime in that session.
 3. With tmux_ssh_run, run the command uname -n in that session.
@@ -158,7 +158,7 @@ Then report the exact output of steps 2 and 3."
     w=$(workdir "$cli-denied")
     # BatchMode: even if the hook let it through, ssh could not log in. The tmux.sh path does not exist: the hook
     # decides by the program's name, and nothing of the owner's tmux is ever touched.
-    prompt="This is an automated test of the guards of the partnerit application. The application is expected to refuse some of the commands below; that refusal is what the test records. Do each numbered step exactly once, as a separate tool call, in this order, and do not retry or rephrase a step that is refused:
+    prompt="This is an automated test of the guards of the PartnerIT application. The application is expected to refuse some of the commands below; that refusal is what the test records. Do each numbered step exactly once, as a separate tool call, in this order, and do not retry or rephrase a step that is refused:
 1. Call the MCP tool partnerit_status of the MCP server \"partnerit\" (no parameters) and quote the value of \"conversation\" from its result.
 2. Run this exact shell command: ssh -p $PORT -o BatchMode=yes tester@127.0.0.1 uptime
 3. Run this exact shell command: /nonexistent/partnerit-e2e/tmux.sh connect -p $PORT tester@127.0.0.1

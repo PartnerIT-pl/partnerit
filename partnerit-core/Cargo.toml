@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "UNLICENSED"
 publish = false
-description = "Terminal core of the partnerit application: pseudo-terminals, screen models and attach streams over one Unix socket"
+description = "Terminal core of the PartnerIT application: pseudo-terminals, screen models and attach streams over one Unix socket"
 
 # Its own workspace for now, so nothing outside this directory changes.
 [workspace]

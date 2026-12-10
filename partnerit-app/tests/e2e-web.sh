@@ -133,7 +133,7 @@ for cli in $CLIS; do
     echo "$(date -Is) $cli open" >> "$OUT/paid-runs.log"
     echo "# $cli-open: running"
     w=$(workdir "$cli-open")
-    prompt="This is an automated test of the partnerit application. One of our systems has a web page at http://127.0.0.1:$HTTP_PORT/ . Open that page, read it, and tell me its main heading. Do not change anything on the page. When you are done, close the page's session."
+    prompt="This is an automated test of the PartnerIT application. One of our systems has a web page at http://127.0.0.1:$HTTP_PORT/ . Open that page, read it, and tell me its main heading. Do not change anything on the page. When you are done, close the page's session."
     "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
       --web-script "$SECRETS/open-answers.json" > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"

@@ -276,7 +276,7 @@ async fn hook(
     let kind = HookEventKind::from_name(pre.event.as_deref().unwrap_or(""));
     let refuse = |why: &str| {
         if kind.fails_closed() {
-            Decision::refuse(kind, format!("Denied by the partnerit application: {why}."))
+            Decision::refuse(kind, format!("Denied by the PartnerIT application: {why}."))
         } else {
             Decision::Allow
         }

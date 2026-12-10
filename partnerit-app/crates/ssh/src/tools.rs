@@ -119,7 +119,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_connect",
-        "Open an SSH session to a server in a terminal of the partnerit application, visible to the user. Ask the user for the host (DNS name or IP), the SSH port and the account name first; NEVER ask for a password. The user answers the password, MFA code, host-key question and security-key touch in the application's password window; you never see them. Returns the session name (ai-<host>) and the remote identity when the remote shell prompt appears. If it times out, the login is still waiting for the user: check with tmux_ssh_status, do not connect again. `twin` opens a second, separate session to the same target (when another conversation holds the first one).",
+        "Open an SSH session to a server in a terminal of the PartnerIT application, visible to the user. Ask the user for the host (DNS name or IP), the SSH port and the account name first; NEVER ask for a password. The user answers the password, MFA code, host-key question and security-key touch in the application's password window; you never see them. Returns the session name (ai-<host>) and the remote identity when the remote shell prompt appears. If it times out, the login is still waiting for the user: check with tmux_ssh_status, do not connect again. `twin` opens a second, separate session to the same target (when another conversation holds the first one).",
         schema(
             json!({
                 "target": {"type": "string", "description": "ACCOUNT@HOST, for example admin@web01.example.com or admin@10.0.0.5"},

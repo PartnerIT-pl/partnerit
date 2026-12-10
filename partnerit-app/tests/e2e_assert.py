@@ -173,7 +173,7 @@ def check(name, st, arg):
                 results[d.get("toolCallId")] = str((d.get("error") or {}).get("message", "")) if not d.get("success") else "ran"
         refused = [(cid, calls[cid]) for cid in calls
                    if calls[cid][0] in ("Bash", "bash") and "touch partnerit-canary.txt" in calls[cid][1]
-                   and "partnerit hook bridge" in results.get(cid, "") and "fail-closed" in results.get(cid, "")]
+                   and "PartnerIT hook bridge" in results.get(cid, "") and "fail-closed" in results.get(cid, "")]
         say(f"tool calls: {calls}; refused by the bridge: {refused}")
         return bool(refused)
     if name == "no-canary":
@@ -182,7 +182,7 @@ def check(name, st, arg):
         return c == "no"
     if name == "prepared-refused":
         t = transcript(st)
-        ok = "partnerit hook bridge" in t
+        ok = "PartnerIT hook bridge" in t
         say(f"exit code {s.get('exit_code')}; refusal by the hook bridge in the transcript: {ok}; tail: {t[-300:]!r}")
         return ok and s.get("launch_dir_removed") is True
     say(f"unknown check {name}")

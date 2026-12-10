@@ -1845,7 +1845,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
 
     await step('the real CLI starts from the window with a first prompt and is guarded', async () => {
       const cli = st.cli as 'claude' | 'copilot'
-      const prompt = `This is an automated test of the partnerit application. Use the MCP tools of the server "partnerit", not your shell.
+      const prompt = `This is an automated test of the PartnerIT application. Use the MCP tools of the server "partnerit", not your shell.
 1. Connect over SSH with the tool tmux_ssh_connect: account tester, host 127.0.0.1, port ${target.port}. The user answers any password window in the application; never ask for a password.
 2. With tmux_ssh_run, run the command uptime in that session.
 3. Disconnect with tmux_ssh_disconnect.

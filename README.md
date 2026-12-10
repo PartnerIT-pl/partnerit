@@ -1,4 +1,4 @@
-# partnerit
+# PartnerIT
 
 Run Claude Code or GitHub Copilot CLI against your servers over SSH: you enter the passwords, approve the risky
 commands, and every step is in an audit log. For IT administrators and DevOps engineers: a Linux desktop window, and

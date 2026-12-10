@@ -68,7 +68,7 @@ fn tool_input(payload: &Value) -> Value {
 /// The denial for a credential-file read (English, for the model; names the rule, not the path's content).
 pub fn credential_denial(c: &CredentialFile) -> String {
     format!(
-        "Denied by the partnerit application: this reads a file that holds credentials by its nature (rule {}). \
+        "Denied by the PartnerIT application: this reads a file that holds credentials by its nature (rule {}). \
          Agents do not read credential files: their content would reach the model and the conversation's records. If \
          you need something from it, ask the user: they can give you the part that is not secret or do that step \
          themselves. Do not try to read it another way.",
@@ -79,7 +79,7 @@ pub fn credential_denial(c: &CredentialFile) -> String {
 /// The block of a prompt with a secret (English; shown to the user by the CLI). Names the rules, never the text.
 pub fn prompt_block(rules: &[String]) -> String {
     format!(
-        "Blocked by the partnerit application: the prompt contains what looks like a secret (rule {}). It was \
+        "Blocked by the PartnerIT application: the prompt contains what looks like a secret (rule {}). It was \
          not sent to the model. Rephrase it without the value. Credentials are never typed into the conversation: the \
          application asks for them in its own window when a connection needs them.",
         rules.join(", ")

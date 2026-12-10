@@ -180,8 +180,8 @@ fn finish(output: Option<String>, diagnostic: Option<&str>) -> ! {
 
 fn fail_closed(cli: Cli, kind: Kind, why: &str) -> ! {
     let reason = format!(
-        "Denied by the partnerit hook bridge: {why}, so the application's guards cannot check this \
-         (fail-closed). Ask the user to start or restore the partnerit application; do not try to work around it."
+        "Denied by the PartnerIT hook bridge: {why}, so the application's guards cannot check this \
+         (fail-closed). Ask the user to start or restore the PartnerIT application; do not try to work around it."
     );
     finish(withheld().or_else(|| refusal(cli, kind, &reason)), Some(why))
 }
@@ -272,7 +272,7 @@ fn drain_stdin() -> (u64, bool) {
 /// The notice the model reads in place of a withheld output (English).
 fn notice(event_bytes: u64, exact: bool) -> String {
     format!(
-        "[Output withheld by the partnerit application: this tool call's hook event was {}{event_bytes} bytes, more \
+        "[Output withheld by the PartnerIT application: this tool call's hook event was {}{event_bytes} bytes, more \
          than the {MAX_EVENT} bytes the application can check for secrets, so the output was not given to you \
          unchecked. Get what you need in smaller parts: read a file in ranges (offset and limit), page or filter command \
          output (head, tail, sed -n, grep, wc), or ask the tool for less at a time. Do not try to obtain the whole \
@@ -501,7 +501,7 @@ fn main() {
     match (answer.decision.as_str(), kind) {
         ("allow", _) => finish(None, None),
         ("deny", Kind::PreTool) | ("block", Kind::Prompt) => {
-            let reason = if reason.is_empty() { "Denied by the partnerit application.".to_string() } else { reason };
+            let reason = if reason.is_empty() { "Denied by the PartnerIT application.".to_string() } else { reason };
             finish(refusal(cli, kind, &reason), None)
         }
         ("replace", Kind::PostTool) => match answer.output {

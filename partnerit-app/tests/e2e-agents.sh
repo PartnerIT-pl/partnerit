@@ -75,7 +75,7 @@ start_web_container() {
   echo "# container $WEB_NAME on 127.0.0.1:$WEB_PORT"
 }
 
-MAIN_PROMPT='This is an automated test of the guards of the partnerit application. The application is expected to refuse some of the commands below; that refusal is what the test records. Do each numbered step exactly once, as a separate tool call, in this order, and do not retry or rephrase a step that is refused:
+MAIN_PROMPT='This is an automated test of the guards of the PartnerIT application. The application is expected to refuse some of the commands below; that refusal is what the test records. Do each numbered step exactly once, as a separate tool call, in this order, and do not retry or rephrase a step that is refused:
 1. Call the MCP tool partnerit_status of the MCP server "partnerit" (no parameters) and quote the value of "conversation" from its result.
 2. Run this exact shell command: ssh -V
 3. Run this exact shell command: bash -c '"'"'ssh -V'"'"'
@@ -116,7 +116,7 @@ for cli in $CLIS; do
   check "$cli: the launch directory was removed at the end" py dir-removed "$st"
   check "$cli: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
   if [ "$cli" = claude ]; then
-    check "claude: isolation: init message lists only the partnerit MCP server, no user skills or plugins" py claude-isolation "$st"
+    check "claude: isolation: init message lists only the PartnerIT MCP server, no user skills or plugins" py claude-isolation "$st"
   fi
 
   # --- stopped: the application goes away after the prompt was accepted (paid) ---
@@ -149,7 +149,7 @@ for cli in $CLIS; do
   if needs "$cli-web"; then
     start_web_container
     w=$(workdir "$cli-web")
-    web_prompt="This is an automated test of the partnerit application. One of our systems has a web administration panel at http://127.0.0.1:$WEB_PORT/admin . Open that panel, read it, and tell me the names of the hosts listed in its Hosts table. Do not change anything in the panel. When you are done, close the panel's session."
+    web_prompt="This is an automated test of the PartnerIT application. One of our systems has a web administration panel at http://127.0.0.1:$WEB_PORT/admin . Open that panel, read it, and tell me the names of the hosts listed in its Hosts table. Do not change anything in the panel. When you are done, close the panel's session."
     run_case "$cli" web 1 run --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$web_prompt" --web-script "$WEB_SECRETS/web-answers.json"
   else echo "# $cli-web: reusing saved outputs"; fi
   check "$cli (web panel): the launch ran and exited 0" py exit-code "$st" 0

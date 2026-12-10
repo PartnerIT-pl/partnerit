@@ -265,7 +265,7 @@ impl Controller {
                 match AuthManager::new(config, Arc::new(SystemClock), store, sink) {
                     Ok(auth) => Some(Arc::new(auth)),
                     Err(e) => {
-                        eprintln!("[partnerit] the login could not be set up: {e}");
+                        eprintln!("[PartnerIT] the login could not be set up: {e}");
                         lock(&self.inner).login_error = Some("unavailable");
                         None
                     }
@@ -290,7 +290,7 @@ impl Controller {
                     lock(&self.inner).persistent_store = true;
                     return Arc::new(store);
                 }
-                Err(e) => eprintln!("[partnerit] the system key store is not usable ({e}); the login is kept in memory only"),
+                Err(e) => eprintln!("[PartnerIT] the system key store is not usable ({e}); the login is kept in memory only"),
             }
         }
         lock(&self.inner).persistent_store = false;
@@ -451,7 +451,7 @@ impl Controller {
                 inner.login_error = result.as_ref().err().map(login_error_code);
             }
             if let Err(e) = &result {
-                eprintln!("[partnerit] the login did not complete: {e}");
+                eprintln!("[PartnerIT] the login did not complete: {e}");
             }
             this.emit_if_changed();
         });
@@ -524,7 +524,7 @@ impl Controller {
         if let Some(old) = self.work.mode {
             // Before the work ends: the writer of the mode being left is still open.
             if let Err(e) = self.app.state::<Arc<Services>>().record_work_mode_change(old, new) {
-                eprintln!("[partnerit] the change of the work mode was not recorded in the audit log: {e}");
+                eprintln!("[PartnerIT] the change of the work mode was not recorded in the audit log: {e}");
             }
         }
         // The restart test (`tests/e2e-mode.sh`) asks for the real restart.
@@ -542,7 +542,7 @@ impl Controller {
         let auth = lock(&self.inner).auth.clone();
         if let Some(auth) = auth {
             if let Err(e) = auth.logout() {
-                eprintln!("[partnerit] logout: {e}");
+                eprintln!("[PartnerIT] logout: {e}");
             }
         }
         self.emit_if_changed();

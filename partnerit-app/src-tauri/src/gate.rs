@@ -102,11 +102,11 @@ impl Gate {
 /// The English text an agent gets when the login gate refuses its tool call (the page translates the code instead).
 pub fn refusal_for_agent(e: &ApiError) -> String {
     let why = match e.code {
-        "login_required" | "not_logged_in" => "the user is not logged in to the partnerit application",
+        "login_required" | "not_logged_in" => "the user is not logged in to the PartnerIT application",
         "ticket_expired" => "the user's login has expired and is being renewed",
         _ => "the application does not allow new work right now",
     };
-    format!("Refused by the partnerit application: {why} ({}). Nothing was run. Tell the user; new work can start after the login is valid again.", e.code)
+    format!("Refused by the PartnerIT application: {why} ({}). Nothing was run. Tell the user; new work can start after the login is valid again.", e.code)
 }
 
 #[cfg(test)]

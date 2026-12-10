@@ -187,7 +187,7 @@ fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
         tauri_plugin_single_instance::Builder::new()
             .dbus_id(mode::instance_id(mode::current_isolation(), BUNDLE_IDENTIFIER, std::env::var("PARTNERIT_SELFTEST_DIR").ok().as_deref()))
             .callback(|app, _argv, _cwd| {
-                eprintln!("[partnerit] a second start was handed over to this window");
+                eprintln!("[PartnerIT] a second start was handed over to this window");
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.unminimize();
                     let _ = window.show();
@@ -250,7 +250,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("failed to start the partnerit application");
+        .expect("failed to start the PartnerIT application");
 
     app.run(|handle, event| {
         // Closing the window ends the application, and ending the application ends every session. The stored

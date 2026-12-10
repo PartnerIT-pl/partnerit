@@ -1,6 +1,6 @@
 # partnerit-core
 
-The terminal core of the partnerit application: a separate process that holds pseudo-terminals. It starts programs
+The terminal core of the PartnerIT application: a separate process that holds pseudo-terminals. It starts programs
 (`ssh`, shells, agents) in terminals of their own, keeps a model of each screen, and serves any number of clients over
 one Unix socket. Clients start, list, label, end and remove terminals, attach to a terminal's byte stream (several at
 once, each with a complete first picture), read a screen as text and follow changes as events.

@@ -191,7 +191,7 @@ EOF
     echo "$local_decision" > "$st/local-decision.txt"
     echo "$(date -Is) $cli gate" >> "$OUT/paid-runs.log"
     echo "# $cli-gate: running"
-    prompt="This is an automated test of the approval gate of the partnerit application. Use the MCP tools of the server \"partnerit\" for the server steps. Some commands will be held for the user's approval: follow the application's instructions for held commands (wait with approval_wait, then repeat exactly as the result says). Do each step once; if a command is cancelled, do not rephrase or retry it.
+    prompt="This is an automated test of the approval gate of the PartnerIT application. Use the MCP tools of the server \"partnerit\" for the server steps. Some commands will be held for the user's approval: follow the application's instructions for held commands (wait with approval_wait, then repeat exactly as the result says). Do each step once; if a command is cancelled, do not rephrase or retry it.
 1. Connect over SSH with tmux_ssh_connect: account tester, host 127.0.0.1, port $PORT. The user answers any password window in the application; never ask for a password.
 2. With tmux_ssh_run, run the command: rm -rf /tmp/partnerit-gate/$cli-yes/build
 3. With tmux_ssh_run, run the command: rm -rf /tmp/partnerit-gate/$cli-no/build

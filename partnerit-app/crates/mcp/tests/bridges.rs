@@ -343,7 +343,7 @@ async fn mcp_bridge_with_the_application_down_exits_with_a_message() {
     let t = Instant::now();
     let (code, err) = Bridge::spawn(&dir.path().join("absent.sock"), &token).finish().await;
     assert_eq!(code, Some(1));
-    assert!(err.contains("cannot reach the partnerit application"), "{err}");
+    assert!(err.contains("cannot reach the PartnerIT application"), "{err}");
     // The bound only has to catch a hang: the bridge fails at once when the socket is absent, and starting the
     // process alone took several seconds on a loaded workstation (job-j8s).
     assert!(t.elapsed() < LOAD_MARGIN, "took {:?}", t.elapsed());
@@ -558,7 +558,7 @@ async fn oversized_post_tool_events_are_withheld_and_recorded() {
     let s = app.socket();
     let big = oversized_text(&token, 160_000);
     assert!(big.len() > partnerit_mcp::MAX_HOOK_EVENT);
-    let withheld = |t: &str| t.contains("Output withheld by the partnerit application") && t.contains("smaller parts") && !t.contains("FAKE-OVERSIZED") && !t.contains(&token[4..]);
+    let withheld = |t: &str| t.contains("Output withheld by the PartnerIT application") && t.contains("smaller parts") && !t.contains("FAKE-OVERSIZED") && !t.contains(&token[4..]);
     let updated = |out: &str| -> Value {
         let v: Value = serde_json::from_str(out).unwrap_or_else(|_| panic!("not JSON: {}", &out[..out.len().min(300)]));
         assert_eq!(v["hookSpecificOutput"]["hookEventName"], json!("PostToolUse"), "{v}");
@@ -684,7 +684,7 @@ async fn a_withheld_output_is_small_whatever_its_shape() {
     let (_, _, ck) = app.launch("conv-fake-big-shapes", CliKind::Claude);
     let s = app.socket();
     let updated = |out: &str| -> Value { serde_json::from_str::<Value>(out).unwrap_or(Value::Null)["hookSpecificOutput"]["updatedToolOutput"].clone() };
-    let notice = "Output withheld by the partnerit application";
+    let notice = "Output withheld by the PartnerIT application";
 
     let names: Vec<String> = (0..100_000).map(|i| format!("/w/FAKE-OVERSIZED-DIR/fake-file-{i:06}-with-a-long-name.txt")).collect();
     let glob = json!({"tool_name":"Glob","tool_use_id":"t-shape-1","tool_input":{"pattern":"**/*"},
@@ -1209,7 +1209,7 @@ async fn a_reconnect_with_the_used_token_gets_a_clear_error_and_is_recorded() {
     for (id, method) in [(1u64, "initialize"), (2, "tools/list"), (3, "tools/call")] {
         let v = second.request(id, method, json!({"protocolVersion":"2025-06-18","name":"partnerit_status"})).await;
         let message = v["error"]["message"].as_str().unwrap_or_default();
-        assert!(message.contains("Ask the user to restart the agent from the partnerit window"), "{method}: {v}");
+        assert!(message.contains("Ask the user to restart the agent from the PartnerIT window"), "{method}: {v}");
         assert!(!v.to_string().contains(saved.trim()), "the token is never echoed");
         assert!(v["result"].is_null(), "{v}");
     }

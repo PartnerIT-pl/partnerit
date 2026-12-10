@@ -57,9 +57,9 @@ fn fail(msg: &str) -> ExitCode {
 }
 
 /// What the agent is told when its MCP connection was restarted after the launch's one-time token was used.
-const RECONNECT_REFUSED: &str = "The partnerit MCP connection of this launch was restarted, which the application does not allow: \
-its one-time launch token was already used. Ask the user to restart the agent from the partnerit window; \
-the partnerit tools are not available in this session.";
+const RECONNECT_REFUSED: &str = "The PartnerIT MCP connection of this launch was restarted, which the application does not allow: \
+its one-time launch token was already used. Ask the user to restart the agent from the PartnerIT window; \
+the PartnerIT tools are not available in this session.";
 
 /// Answers every request on stdin with a JSON-RPC error (notifications get no answer) until stdin ends.
 fn refuse_requests() {
@@ -84,21 +84,21 @@ fn main() -> ExitCode {
         Ok(t) => t.trim().to_string(),
         Err(e) => {
             return fail(&format!(
-                "cannot read the launch token ({}); the partnerit tools are not available in this session",
+                "cannot read the launch token ({}); the PartnerIT tools are not available in this session",
                 e.kind()
             ))
         }
     };
     let _ = std::fs::remove_file(&args.token_file);
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return fail("the launch token file is malformed; the partnerit tools are not available in this session");
+        return fail("the launch token file is malformed; the PartnerIT tools are not available in this session");
     }
 
     let stream = match UnixStream::connect(&args.socket) {
         Ok(s) => s,
         Err(e) => {
             return fail(&format!(
-                "cannot reach the partnerit application at {} ({}); its tools are not available in this session",
+                "cannot reach the PartnerIT application at {} ({}); its tools are not available in this session",
                 args.socket.display(),
                 e.kind()
             ))
@@ -111,7 +111,7 @@ fn main() -> ExitCode {
         Err(e) => return fail(&format!("socket error ({})", e.kind())),
     };
     if w.write_all(preamble.as_bytes()).and_then(|()| w.flush()).is_err() {
-        return fail("the partnerit application closed the connection during the handshake");
+        return fail("the PartnerIT application closed the connection during the handshake");
     }
     drop(preamble);
 
@@ -121,22 +121,22 @@ fn main() -> ExitCode {
     let mut line = String::new();
     match (&mut reader).take(4096).read_line(&mut line) {
         Ok(n) if n > 0 => {}
-        _ => return fail("the partnerit application did not answer the handshake"),
+        _ => return fail("the PartnerIT application did not answer the handshake"),
     }
     let answer: serde_json::Value = match serde_json::from_str(&line) {
         Ok(v) => v,
-        Err(_) => return fail("the partnerit application answered the handshake with something unreadable"),
+        Err(_) => return fail("the PartnerIT application answered the handshake with something unreadable"),
     };
     if answer.get("ok") != Some(&serde_json::Value::Bool(true)) {
         let why = answer.get("error").and_then(|e| e.as_str()).unwrap_or("refused");
         if answer.get("reconnect") == Some(&serde_json::Value::Bool(true)) {
             // The CLI restarted this bridge (`/mcp` reconnect) after the launch's token was used. The token stays
             // single-use, so the session cannot continue; stay up and tell the agent what to ask of the user.
-            eprintln!("partnerit-mcp-bridge: the partnerit application refused this session: {why}");
+            eprintln!("partnerit-mcp-bridge: the PartnerIT application refused this session: {why}");
             refuse_requests();
             return ExitCode::from(1);
         }
-        return fail(&format!("the partnerit application refused this session: {why}"));
+        return fail(&format!("the PartnerIT application refused this session: {why}"));
     }
     let _ = stream.set_read_timeout(None);
 

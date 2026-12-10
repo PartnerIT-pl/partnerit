@@ -882,7 +882,7 @@ if want login; then check_login_server; fi
 # case to run and stays open (the page's own test run is off: it would end the window); the others are started against it, then every process is ended.
 check_single_instance() {
   local a="$WORK/single-a" b="$WORK/single-b" p1 p3 code=""
-  local hand_over='\[partnerit\] a second start was handed over to this window'
+  local hand_over='\[PartnerIT\] a second start was handed over to this window'
   mkdir -p "$a" "$b"
   env -u PARTNERIT_UI_SELFTEST LANG=en_US.UTF-8 PARTNERIT_SELFTEST_DIR=$a "${LIM[@]}" "$BIN" >"$WORK/single-1.out" 2>"$WORK/single-1.err" &
   p1=$!

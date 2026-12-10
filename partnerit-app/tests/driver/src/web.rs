@@ -180,7 +180,7 @@ pub(crate) async fn cmd_web_cases(o: Opts) -> R<()> {
     let name = v["session"].as_str().unwrap_or_default().to_string();
     k.check(
         "open: the session is named after the host and port; the page and its title come back; no question was asked",
-        name == format!("ai-web-127-0-0-1-{http}") && v["page"]["title"] == "partnerit web test pages" && asked(&web).is_empty(),
+        name == format!("ai-web-127-0-0-1-{http}") && v["page"]["title"] == "PartnerIT web test pages" && asked(&web).is_empty(),
         v.clone(),
     );
 

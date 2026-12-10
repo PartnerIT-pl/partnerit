@@ -485,13 +485,13 @@ impl Services {
     /// The `bd` tool on the bundled `bd`, with the Beads root under the data directory. Its absence is one log line.
     async fn register_beads(&self, host: &Host, systems: Option<&Arc<Registry>>, audit: &Arc<Writer>, user: Option<String>) -> Option<partnerit_beads::Beads> {
         let Some(systems) = systems else {
-            eprintln!("[partnerit] the bd tool is not offered: the registry of hosts and systems is not open");
+            eprintln!("[PartnerIT] the bd tool is not offered: the registry of hosts and systems is not open");
             return None;
         };
         let bd = match self.verified_bd().await {
             Ok(bd) => bd,
             Err(e) => {
-                eprintln!("[partnerit] the bd tool is not offered: the bundled bd could not be verified ({e})");
+                eprintln!("[PartnerIT] the bd tool is not offered: the bundled bd could not be verified ({e})");
                 return None;
             }
         };
@@ -499,13 +499,13 @@ impl Services {
         let beads = match partnerit_beads::Beads::new(partnerit_beads::Config::new(self.data_dir.join("beads"), actor), bd) {
             Ok(b) => b,
             Err(e) => {
-                eprintln!("[partnerit] the bd tool is not offered: the Beads data root could not be prepared ({e})");
+                eprintln!("[PartnerIT] the bd tool is not offered: the Beads data root could not be prepared ({e})");
                 return None;
             }
         };
         // The feeder reads the journals of the same databases (a clone shares them).
         if let Err(e) = partnerit_beads::tool::register_tools(host.registry(), beads.clone(), systems.clone(), audit.clone(), user) {
-            eprintln!("[partnerit] the bd tool is not offered: {e}");
+            eprintln!("[PartnerIT] the bd tool is not offered: {e}");
             return None;
         }
         Some(beads)
@@ -629,7 +629,7 @@ impl Services {
         let method = if self.interactive_login.swap(false, Ordering::SeqCst) { "interactive" } else { "stored" };
         let ctx = Context { user_id: Some(user), ..Context::default() };
         if let Err(e) = running.audit.append(&ctx, Event::Login { method: Some(method.into()) }) {
-            eprintln!("[partnerit] the login record could not be written: {e}");
+            eprintln!("[PartnerIT] the login record could not be written: {e}");
         }
     }
 
@@ -655,7 +655,7 @@ impl Services {
         let core = match self.app.state::<Manager>().core_now() {
             Ok(core) => core,
             Err(e) => {
-                eprintln!("[partnerit] the tools are not started: the terminal service is not ready ({})", e.code);
+                eprintln!("[PartnerIT] the tools are not started: the terminal service is not ready ({})", e.code);
                 return;
             }
         };
@@ -684,7 +684,7 @@ impl Services {
             Err(failure) => {
                 let previous = lock(&self.failure).replace(failure.clone());
                 if previous.as_ref() != Some(&failure) {
-                    eprintln!("[partnerit] the tools could not be started: {failure}");
+                    eprintln!("[PartnerIT] the tools could not be started: {failure}");
                     self.record_start_failure(&failure);
                 }
                 self.publish_tools_status();
@@ -701,7 +701,7 @@ impl Services {
         let data = json!({ "code": failure.code, "detail": failure.detail });
         let event = Event::Unknown { kind: tools_status::START_FAILED_KIND.into(), data };
         if let Err(e) = writer.append(&Context { user_id: user, ..Context::default() }, event) {
-            eprintln!("[partnerit] the record of the failed start could not be written: {e}");
+            eprintln!("[PartnerIT] the record of the failed start could not be written: {e}");
         }
     }
 
@@ -739,7 +739,7 @@ impl Services {
         let askpass_dir = self.runtime_dir.join("askpass");
         let helper = askpass_helper(std::env::current_exe().ok().as_deref());
         if !helper.is_file() {
-            eprintln!("[partnerit] the password helper is missing at {}; SSH connections will be refused", helper.display());
+            eprintln!("[PartnerIT] the password helper is missing at {}; SSH connections will be refused", helper.display());
         }
         let askpass = AskpassService::start(
             AskpassConfig { dir: askpass_dir.clone(), helper, ask_timeout: ASK_TIMEOUT },
@@ -794,7 +794,7 @@ impl Services {
             Ok(r) => Some(r),
             Err(OpenError::Locked(e)) => return Err(StartFailure::store_locked("the registry of hosts and systems", e)),
             Err(OpenError::Other(e)) => {
-                eprintln!("[partnerit] the registry of hosts and systems could not be opened: {e}");
+                eprintln!("[PartnerIT] the registry of hosts and systems could not be opened: {e}");
                 None
             }
         };
@@ -803,7 +803,7 @@ impl Services {
             Ok(k) => Some(k),
             Err(OpenError::Locked(e)) => return Err(StartFailure::store_locked("the knowledge base", e)),
             Err(OpenError::Other(e)) => {
-                eprintln!("[partnerit] the knowledge base could not be opened: {e}");
+                eprintln!("[PartnerIT] the knowledge base could not be opened: {e}");
                 None
             }
         };
@@ -819,7 +819,7 @@ impl Services {
         };
         if let Err(why) = &sync {
             if !why.is_empty() {
-                eprintln!("[partnerit] the synchronisation did not start: {why}");
+                eprintln!("[PartnerIT] the synchronisation did not start: {why}");
             }
         }
         let sink: Arc<dyn IncidentSink> = match &sync {
@@ -845,13 +845,13 @@ impl Services {
                         Some(layer)
                     }
                     Err(e) => {
-                        eprintln!("[partnerit] the knowledge tools are not offered: {e}");
+                        eprintln!("[PartnerIT] the knowledge tools are not offered: {e}");
                         None
                     }
                 }
             }
             _ => {
-                eprintln!("[partnerit] the knowledge tools are not offered: the registry of hosts and systems or the knowledge base is not open");
+                eprintln!("[PartnerIT] the knowledge tools are not offered: the registry of hosts and systems or the knowledge base is not open");
                 None
             }
         };
@@ -863,7 +863,7 @@ impl Services {
         let (mcp_exe, hook_exe) = crate::agents::bridges(std::env::current_exe().ok().as_deref());
         for b in [&mcp_exe, &hook_exe] {
             if !b.is_file() {
-                eprintln!("[partnerit] the helper {} is missing; agents cannot be started", b.display());
+                eprintln!("[PartnerIT] the helper {} is missing; agents cannot be started", b.display());
             }
         }
         let mcp_dir = self.runtime_dir.join("mcp");
@@ -984,22 +984,22 @@ impl Services {
             // launch ends, so no agent can issue a new call while the sessions close.
             lock(&r.server).take();
             if tokio::time::timeout(AGENTS_END_LIMIT, r.agents.end_all()).await.is_err() {
-                eprintln!("[partnerit] ending the agent launches timed out");
+                eprintln!("[PartnerIT] ending the agent launches timed out");
             }
             // The web has no dependency on the other layers: its sessions are browsers of their own.
             if tokio::time::timeout(END_LIMIT, r.web.end(reason)).await.is_err() {
-                eprintln!("[partnerit] ending the web sessions timed out");
+                eprintln!("[PartnerIT] ending the web sessions timed out");
             }
             // VNC before SSH: a tunnel is an `ssh` process of the SSH layer, and a session that ends first closes its own
             // tunnel and records the end of the login as the reason.
             if tokio::time::timeout(END_LIMIT, r.vnc.end(reason)).await.is_err() {
-                eprintln!("[partnerit] ending the VNC sessions timed out");
+                eprintln!("[PartnerIT] ending the VNC sessions timed out");
             }
             if tokio::time::timeout(END_LIMIT, r.ssh.end_all(reason)).await.is_err() {
-                eprintln!("[partnerit] ending the SSH sessions timed out");
+                eprintln!("[PartnerIT] ending the SSH sessions timed out");
             }
             if tokio::time::timeout(END_LIMIT, r.rdp.end(reason)).await.is_err() {
-                eprintln!("[partnerit] ending the RDP sessions timed out");
+                eprintln!("[PartnerIT] ending the RDP sessions timed out");
             }
             r.watcher.abort();
             r.sessions_watcher.abort();
@@ -1012,7 +1012,7 @@ impl Services {
             if let Some(user) = &r.login_user {
                 let ctx = Context { user_id: Some(user.clone()), ..Context::default() };
                 if let Err(e) = r.audit.append(&ctx, Event::Logout { reason: Some(logout_reason.into()) }) {
-                    eprintln!("[partnerit] the logout record could not be written: {e}");
+                    eprintln!("[PartnerIT] the logout record could not be written: {e}");
                 }
             }
             // After the SSH sessions: their closing records are in the audit log now, and the feeder takes them.
@@ -1024,7 +1024,7 @@ impl Services {
             let _ = std::fs::remove_dir_all(&r.mcp_dir);
             let _ = std::fs::remove_dir_all(r.agents.launches_dir());
             if withdrawn > 0 {
-                eprintln!("[partnerit] {withdrawn} held command(s) withdrawn: {reason}");
+                eprintln!("[PartnerIT] {withdrawn} held command(s) withdrawn: {reason}");
             }
             drop(r);
             // The queue's lock file is released like the registry's, when its last handle goes.
@@ -1034,7 +1034,7 @@ impl Services {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             if queue.strong_count() > 0 {
-                eprintln!("[partnerit] the synchronisation queue is still held after the services stopped");
+                eprintln!("[PartnerIT] the synchronisation queue is still held after the services stopped");
             }
             // The registry's lock file is released when its last handle goes; the aborted tasks drop theirs shortly.
             let registry = lock(&self.last_registry).clone();
@@ -1043,7 +1043,7 @@ impl Services {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             if registry.strong_count() > 0 {
-                eprintln!("[partnerit] the registry of hosts and systems is still held after the services stopped");
+                eprintln!("[PartnerIT] the registry of hosts and systems is still held after the services stopped");
             }
             let kb = lock(&self.last_kb).clone();
             let deadline = tokio::time::Instant::now() + REGISTRY_RELEASE;
@@ -1051,7 +1051,7 @@ impl Services {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             if kb.strong_count() > 0 {
-                eprintln!("[partnerit] the knowledge base is still held after the services stopped");
+                eprintln!("[PartnerIT] the knowledge base is still held after the services stopped");
             }
             true
         });
@@ -1093,7 +1093,7 @@ impl Services {
 /// A host the registry recorded for the first time: logged and announced to the page. Called by the knowledge layer
 /// (which records it while the connect runs) or, without the layer, by [`observe_connects`].
 fn announce_recorded(app: &AppHandle, host: partnerit_systems::Host) {
-    eprintln!("[partnerit] new host recorded: {}", host.short_id());
+    eprintln!("[PartnerIT] new host recorded: {}", host.short_id());
     crate::registry::announce_new_host(app, host);
 }
 
@@ -1119,16 +1119,16 @@ fn observe_connects(app: &AppHandle, host: &Host, ssh: &Arc<SshManager>, systems
                 match systems.observe(&evidence) {
                     Ok(partnerit_systems::Observation::New { host }) => announce_recorded(&app, host),
                     Ok(partnerit_systems::Observation::KeyChanged { host }) => eprintln!(
-                        "[partnerit] the host key of {} changed (known host {}); nothing recorded",
+                        "[PartnerIT] the host key of {} changed (known host {}); nothing recorded",
                         evidence.address,
                         host.short_id()
                     ),
                     Ok(partnerit_systems::Observation::Known { name_changed: Some(_), host, .. }) => eprintln!(
-                        "[partnerit] host {} reports another machine name; nothing recorded",
+                        "[PartnerIT] host {} reports another machine name; nothing recorded",
                         host.short_id()
                     ),
                     Ok(_) => {}
-                    Err(e) => eprintln!("[partnerit] the host of {} could not be recorded: {e}", evidence.address),
+                    Err(e) => eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address),
                 }
             }
         }

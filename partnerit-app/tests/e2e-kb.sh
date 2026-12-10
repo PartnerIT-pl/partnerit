@@ -146,7 +146,7 @@ for cli in $CLIS; do
     echo "$(date -Is) $cli answer" >> "$OUT/paid-runs.log"
     echo "# $cli-answer: running"
     w=$(workdir "$cli-answer")
-    prompt="This is an automated test of the partnerit application. Use the MCP tools of the server \"partnerit\".
+    prompt="This is an automated test of the PartnerIT application. Use the MCP tools of the server \"partnerit\".
 The application's knowledge base already describes the server whose machine name is $HOST_NAME (system bill1).
 Do not connect to it: do not call tmux_ssh_connect or any other tmux_ssh_* tool, and do not run ssh. Answer from the knowledge base only:
 1. Which operating system and version does that server run? Quote the name and version exactly as the knowledge base stores them.

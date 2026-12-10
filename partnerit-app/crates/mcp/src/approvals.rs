@@ -150,14 +150,14 @@ pub fn local_gate(approvals: &Arc<Approvals>, conversation: &str, command: &str,
     };
     match approvals.hold_local(&spec, command, risks, cwd.map(PathBuf::from)) {
         Ok(st) => held(&st),
-        Err(e) => LocalGate::Failed { message: format!("Denied by the partnerit application: the command needs the user's approval, but {e}. Nothing ran.") },
+        Err(e) => LocalGate::Failed { message: format!("Denied by the PartnerIT application: the command needs the user's approval, but {e}. Nothing ran.") },
     }
 }
 
 /// The denial text for a risky local command with a secret.
 pub fn secret_message(rule: &str) -> String {
     format!(
-        "Denied by the partnerit application: this command would change or delete data and it carries a secret on \
+        "Denied by the PartnerIT application: this command would change or delete data and it carries a secret on \
          its command line (rule {rule}), so it is not shown to the user for approval. Do not put credentials on a command \
          line; ask the user to run it themselves."
     )

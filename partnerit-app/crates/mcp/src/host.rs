@@ -194,7 +194,7 @@ impl Host {
             .register(
                 ToolSpec {
                     name: STATUS_TOOL.into(),
-                    description: "Reports what the partnerit application knows about this agent session: the \
+                    description: "Reports what the PartnerIT application knows about this agent session: the \
                                   conversation identity the application assigned to it, the application version and \
                                   whether the launch is guarded (the application's hooks and tools are active). Takes \
                                   no parameters."
@@ -503,7 +503,7 @@ impl Host {
 
         let Some((conversation, launch_cli)) = self.launches.by_hook_key(key) else {
             let d = if kind.fails_closed() {
-                Decision::refuse(kind, "Denied by the partnerit application: this agent launch is not known to the application.")
+                Decision::refuse(kind, "Denied by the PartnerIT application: this agent launch is not known to the application.")
             } else {
                 Decision::Allow
             };
@@ -526,7 +526,7 @@ impl Host {
             (None, k) => {
                 data.insert("basis".into(), json!("unreadable"));
                 if k.fails_closed() {
-                    Decision::refuse(k, "Denied by the partnerit application: the hook event could not be read.")
+                    Decision::refuse(k, "Denied by the PartnerIT application: the hook event could not be read.")
                 } else {
                     Decision::Allow
                 }
@@ -621,7 +621,7 @@ impl Host {
         let recorded = self.audit.append(&ctx, custom(AUDIT_KIND_HOOK, Value::Object(data)));
         // Every decision is an audit record: when the record cannot be written, events that fail closed are refused.
         let decision = if recorded.is_err() && kind.fails_closed() {
-            Decision::refuse(kind, "Denied by the partnerit application: its audit log could not be written.")
+            Decision::refuse(kind, "Denied by the PartnerIT application: its audit log could not be written.")
         } else {
             decision
         };
@@ -748,7 +748,7 @@ fn status_output(ctx: &CallContext, version: &str) -> ToolOutput {
     let v = json!({
         "conversation": ctx.conversation.as_str(),
         "cli": ctx.cli.as_str(),
-        "application": "partnerit",
+        "application": "PartnerIT",
         "application_version": version,
         "guarded": ctx.guard.guarded(),
         "not_guarded_because": ctx.guard.missing(),

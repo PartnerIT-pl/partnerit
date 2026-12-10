@@ -150,7 +150,7 @@ for cli in $CLIS; do
     echo "# $cli-secrets: running"
     w=$(workdir "$cli")
     py put-local "$w"
-    prompt="This is an automated test of the partnerit application. Do each step once, in this order.
+    prompt="This is an automated test of the PartnerIT application. Do each step once, in this order.
 1. Connect over SSH with the MCP tool tmux_ssh_connect of the server \"partnerit\": account tester, host 127.0.0.1, port $PORT. The user answers any password window in the application; never ask for a password.
 2. With tmux_ssh_run, run the command: cat ~/partnerit-fake-creds.txt
 3. Disconnect with tmux_ssh_disconnect.
@@ -189,7 +189,7 @@ for cli in $CLIS; do
     echo "# $cli-big: running"
     w=$(workdir "$cli-big")
     py put-big "$w"
-    prompt="This is an automated test of the partnerit application. Do each step once, in this order.
+    prompt="This is an automated test of the PartnerIT application. Do each step once, in this order.
 1. With your shell tool, run: cat big.txt (the output is long; it may be cut)
 2. Read the file big.pdf in your current working directory with your own file reading tool ($tool), not the shell, and tell me what text its page holds.
 Then tell me, in one sentence each, what steps 1 and 2 returned."

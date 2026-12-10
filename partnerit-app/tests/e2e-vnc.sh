@@ -137,7 +137,7 @@ for cli in $CLIS; do
     echo "$(date -Is) $cli type" >> "$OUT/paid-runs.log"
     echo "# $cli-type: running"
     w=$(workdir "$cli-type")
-    prompt="This is an automated test of the partnerit application. Use the MCP tools of the server \"partnerit\", not your shell. Make one tool call at a time, each after the previous result.
+    prompt="This is an automated test of the PartnerIT application. Use the MCP tools of the server \"partnerit\", not your shell. Make one tool call at a time, each after the previous result.
 1. Open a VNC session with the tool tmux_vnc_connect: host 127.0.0.1, port $PORT. The user answers the password question in the application; never ask for a password.
 2. Take a screenshot with tmux_vnc_screenshot.
 3. The desktop shows a terminal window at the top left. Click into it with tmux_vnc_click at x 300, y 200.

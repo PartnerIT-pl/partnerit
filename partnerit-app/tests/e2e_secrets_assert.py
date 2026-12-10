@@ -264,8 +264,8 @@ def check(name, st, args):
         return ok
     if name == "transcript-withheld-notice":
         t = transcript(st)
-        say(f"the withholding notice is in the transcript: {'Output withheld by the partnerit application' in t}")
-        return "Output withheld by the partnerit application" in t
+        say(f"the withholding notice is in the transcript: {'Output withheld by the PartnerIT application' in t}")
+        return "Output withheld by the PartnerIT application" in t
     if name == "hook-replaced":
         # A post-tool hook record of the given tool with the output replaced.
         recs = [r["data"] for r in audit(st, conv) if r["kind"] == "agent_hook" and r["data"].get("event") == "post_tool"]

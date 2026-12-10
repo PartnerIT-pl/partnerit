@@ -495,7 +495,7 @@ impl Agents {
             };
             let prepared = prepare(&request, &secrets).map_err(|e| failed(e.to_string()))?;
             for w in prepared.warnings() {
-                eprintln!("[partnerit] agent launch: {w}");
+                eprintln!("[PartnerIT] agent launch: {w}");
             }
             let argv: Vec<String> = prepared.argv().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
             let env = agent_env(|k| std::env::var(k).ok(), prepared.env());
@@ -647,7 +647,7 @@ impl Agents {
         match self.client.kill(&l.terminal).await {
             Ok(_) => {}
             Err(e) if matches!(e.rpc_kind(), Some("not_found" | "not_live" | "finished")) => {}
-            Err(e) => eprintln!("[partnerit] kill of the agent terminal {}: {e}", l.terminal),
+            Err(e) => eprintln!("[PartnerIT] kill of the agent terminal {}: {e}", l.terminal),
         }
         if let Some(p) = l.process {
             let deadline = Instant::now() + KILL_WAIT;
@@ -655,7 +655,7 @@ impl Agents {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             if p.alive() {
-                eprintln!("[partnerit] the agent program {} did not end after the kill", p.pid);
+                eprintln!("[PartnerIT] the agent program {} did not end after the kill", p.pid);
             }
         }
         if let Some(state) = self.host.end_launch_as(&l.conversation, how) {

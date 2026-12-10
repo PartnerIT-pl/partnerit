@@ -118,7 +118,7 @@ impl Manager {
     pub async fn prepare(&self) {
         let _turn = self.lifecycle.lock().await;
         if let Err(e) = self.prepare_locked() {
-            eprintln!("[partnerit] terminals unavailable: {} {}", e.code, e.data);
+            eprintln!("[PartnerIT] terminals unavailable: {} {}", e.code, e.data);
             *self.prepare_error.lock().unwrap() = Some(e);
         }
     }
@@ -173,7 +173,7 @@ impl Manager {
                 self.phase.send_replace(Phase::Ready(Arc::new(core)));
             }
             Err(e) => {
-                eprintln!("[partnerit] terminals unavailable: {} {}", e.code, e.data);
+                eprintln!("[PartnerIT] terminals unavailable: {} {}", e.code, e.data);
                 self.phase.send_replace(Phase::Failed(e));
             }
         }
@@ -217,10 +217,10 @@ impl Manager {
     async fn stop_bounded(&self, when: &str) {
         let Some(mut process) = self.process.lock().unwrap().take() else { return };
         match tokio::time::timeout(STOP_GRACE + Duration::from_secs(5), process.stop(STOP_GRACE)).await {
-            Ok(Ok(r)) if r.killed => eprintln!("[partnerit] the terminal core did not end {when} within {STOP_GRACE:?} and was killed"),
-            Ok(Ok(r)) => eprintln!("[partnerit] the terminal core ended {when}: {:?}", r.status),
-            Ok(Err(e)) => eprintln!("[partnerit] stopping the terminal core {when} failed: {e}"),
-            Err(_) => eprintln!("[partnerit] stopping the terminal core {when} timed out"),
+            Ok(Ok(r)) if r.killed => eprintln!("[PartnerIT] the terminal core did not end {when} within {STOP_GRACE:?} and was killed"),
+            Ok(Ok(r)) => eprintln!("[PartnerIT] the terminal core ended {when}: {:?}", r.status),
+            Ok(Err(e)) => eprintln!("[PartnerIT] stopping the terminal core {when} failed: {e}"),
+            Err(_) => eprintln!("[PartnerIT] stopping the terminal core {when} timed out"),
         }
         *self.process.lock().unwrap() = Some(process);
     }

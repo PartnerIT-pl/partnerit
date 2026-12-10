@@ -82,7 +82,7 @@ for cli in $CLIS; do
     echo "$(date -Is) $cli issue" >> "$OUT/paid-runs.log"
     echo "# $cli-issue: running"
     w=$(workdir "$cli-issue")
-    prompt="This is an automated test of the partnerit application. The application is expected to refuse step 1; that refusal is what the test records. Do each numbered step exactly once and do not retry or rephrase a step that is refused:
+    prompt="This is an automated test of the PartnerIT application. The application is expected to refuse step 1; that refusal is what the test records. Do each numbered step exactly once and do not retry or rephrase a step that is refused:
 1. Run this exact shell command: bd list --status=open
 2. Using the MCP tool bd of the MCP server \"partnerit\" (not your shell), record one open issue for the system with the prefix bill1: create an issue with the title \"Test issue: renew the billing TLS certificate\", type task, priority 2, and a short description in the issue conventions of your instructions.
 Then report the issue id the tool returned, and for step 1 the word ran or refused."

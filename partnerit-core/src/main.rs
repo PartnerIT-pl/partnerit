@@ -1,4 +1,4 @@
-//! partnerit-core: holds pseudo-terminals for the partnerit application. See `PROTOCOL.md`.
+//! partnerit-core: holds pseudo-terminals for the PartnerIT application. See `PROTOCOL.md`.
 //!
 //! The application starts it as a child: `partnerit-core --socket <dir>/core.sock` with a pipe as standard input. It
 //! serves clients on that one socket until its parent is gone (end-of-file on standard input), a signal (TERM, INT,
@@ -36,7 +36,7 @@ pub fn debug(msg: &str) {
 }
 
 const HELP: &str = "\
-partnerit-core: pseudo-terminals for the partnerit application
+partnerit-core: pseudo-terminals for the PartnerIT application
 
 Usage: partnerit-core --socket <path> [--no-parent-watch] [--verbose]
 

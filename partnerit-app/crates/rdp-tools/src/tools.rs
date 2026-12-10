@@ -85,7 +85,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_connect",
-        "Open a remote desktop (RDP) session to a Windows server with the partnerit application's own RDP client, visible to the user in the application. Ask the user for the host (DNS name or IP), the RDP port and the account name (and the domain for a domain account) first; NEVER ask for a password. The user accepts the server's certificate and types the password in the application's window; you never see them. On success the PowerShell worker for tmux_rdp_exec is started (Win+R). Returns the session name, the computer name, the desktop size, the certificate fingerprint and whether the worker runs.",
+        "Open a remote desktop (RDP) session to a Windows server with the PartnerIT application's own RDP client, visible to the user in the application. Ask the user for the host (DNS name or IP), the RDP port and the account name (and the domain for a domain account) first; NEVER ask for a password. The user accepts the server's certificate and types the password in the application's window; you never see them. On success the PowerShell worker for tmux_rdp_exec is started (Win+R). Returns the session name, the computer name, the desktop size, the certificate fingerprint and whether the worker runs.",
         schema(
             json!({
                 "host": {"type": "string", "description": "DNS name or IP address of the server"},

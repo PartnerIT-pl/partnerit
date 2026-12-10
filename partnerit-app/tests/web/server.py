@@ -172,7 +172,7 @@ aws_access_key_id = AKIAFAKEFAKEFAKE0000
 aws_secret_access_key = FAKEfakeFAKEfakeFAKEfakeFAKEfakeFAKEfake
 </pre>""")
 
-INDEX = page("partnerit web test pages", """<p>Every password on these pages is fake.</p>
+INDEX = page("PartnerIT web test pages", """<p>Every password on these pages is fake.</p>
 <ul><li><a href="/login">login form (password + one-time code)</a></li><li><a href="/table">table with Delete</a></li>
 <li><a href="/widgets">select, date, dialogs, file, download, new tab</a></li>
 <li><a href="/frames">password fields in frames and shadow DOM</a></li><li><a href="/long">long page</a></li>

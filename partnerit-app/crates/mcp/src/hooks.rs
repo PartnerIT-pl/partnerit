@@ -232,7 +232,7 @@ pub fn guarded_command(words: &[&str]) -> Option<String> {
 pub fn denial_message(programs: &[String]) -> String {
     let (guarded, browser): (Vec<&String>, Vec<&String>) = programs.iter().partition(|p| GUARDED_PROGRAMS.contains(&p.as_str()));
     let list = |v: &[&String]| v.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
-    let mut text = String::from("Denied by the partnerit application:");
+    let mut text = String::from("Denied by the PartnerIT application:");
     if !guarded.is_empty() {
         text.push_str(&format!(
             " this command runs {}. The agent's own shell must not run ssh, scp, sftp, sshpass, partnerit-core, bd, \

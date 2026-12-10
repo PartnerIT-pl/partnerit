@@ -1,4 +1,4 @@
-﻿# agent.ps1: the PowerShell worker of the tmux_rdp_exec tool (partnerit; port of agent.ps1 of the win-rdp skill).
+﻿# agent.ps1: the PowerShell worker of the tmux_rdp_exec tool (PartnerIT; port of agent.ps1 of the win-rdp skill).
 #
 # Started ONCE in the RDP session (the application presses Win+R and types:
 #   powershell -ExecutionPolicy Bypass -WindowStyle Minimized -File \\tsclient\ai\agent.ps1
@@ -34,7 +34,7 @@ $__aiGenFile = Join-Path $Share 'agent.gen'
 $__aiAlive = Join-Path $Share 'agent.alive'
 $__aiGen = Get-Content $__aiGenFile -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $__aiGen) { $__aiGen = '0' }
-try { $Host.UI.RawUI.WindowTitle = "partnerit: PowerShell worker for tmux_rdp_exec (generation $__aiGen) - do not close" } catch {}
+try { $Host.UI.RawUI.WindowTitle = "PartnerIT: PowerShell worker for tmux_rdp_exec (generation $__aiGen) - do not close" } catch {}
 # The heartbeat in its own thread: the main loop can be busy with a command for minutes, and the file must stay fresh.
 $__aiSync = [hashtable]::Synchronized(@{ job = ''; stop = $false; gen = $__aiGen; pid = $PID; alive = $__aiAlive })
 $__aiRs = [runspacefactory]::CreateRunspace(); $__aiRs.Open(); $__aiRs.SessionStateProxy.SetVariable('sync', $__aiSync)
