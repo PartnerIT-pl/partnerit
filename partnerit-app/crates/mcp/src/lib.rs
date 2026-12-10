@@ -36,7 +36,7 @@ pub use host::{
     CallCheck, EndedBy, Host, HostConfig, HostEvent, LaunchEnd, CALL_REFUSED, AUDIT_KIND_DIRECTORY, AUDIT_KIND_HOOK, AUDIT_KIND_NOT_GUARDED,
     AUDIT_KIND_REFUSED, AUDIT_KIND_STOP_REASON, STATUS_TOOL,
 };
-pub use images::{attach_image, collect_images, ToolImage};
+pub use images::{attach_image, check_image_size, collect_images, ToolImage, MAX_IMAGE_BYTES};
 pub use placeholder::PassThroughRedactor;
 pub use launch::{CliKind, GuardState, LaunchSecrets, LaunchTable, RegisterError};
 pub use registry::{ArgSummary, CallContext, Registry, RegistryError, ToolError, ToolFuture, ToolHandler, ToolOutput, ToolSpec};

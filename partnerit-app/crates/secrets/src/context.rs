@@ -166,8 +166,8 @@ impl RedactionContext {
             let seg = &text[pos..h.range.start];
             line += memchr::memchr_iter(b'\n', seg).count() as u64;
             out.extend_from_slice(seg);
-            let (n, correlation) = self.number(h.secret_bytes(text));
             let rule = h.rule();
+            let (n, correlation) = self.number(identity(rule, h.secret_bytes(text)));
             let m = marker(rule.kind(), n);
             let at = red_base + (out.len() - start_len);
             out.extend_from_slice(m.as_bytes());
@@ -182,6 +182,22 @@ impl RedactionContext {
             pos = h.range.end;
         }
         out.extend_from_slice(&text[pos..]);
+    }
+}
+
+/// How many leading bytes of a private-key block identify it (job-5d5.8): a header line and the first lines of the
+/// body, which carry the key's entropy. A block seen again after it grew (a truncated key on a screen that is still
+/// being filled) has the same prefix, so it keeps its number and correlation key instead of becoming a second
+/// secret. A block cut short before this many bytes still grows into a new identity; it holds almost no key material.
+pub(crate) const BLOCK_IDENTITY_BYTES: usize = 160;
+
+/// The bytes that identify a secret within its context: the whole value, except for a private-key block (the one rule
+/// shape whose match grows with the text), which is identified by its first [`BLOCK_IDENTITY_BYTES`].
+fn identity<'a>(rule: &Rule, secret: &'a [u8]) -> &'a [u8] {
+    if rule.kind() == "private-key" && secret.len() > BLOCK_IDENTITY_BYTES {
+        &secret[..BLOCK_IDENTITY_BYTES]
+    } else {
+        secret
     }
 }
 
@@ -261,6 +277,25 @@ mod tests {
     fn hmac_rfc4231_case_2() {
         let d = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
         assert_eq!(hex(&d), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    }
+
+    #[test]
+    fn a_key_block_that_grew_keeps_its_number_and_correlation() {
+        let header = "-----BEGIN OPENSSH PRIVATE KEY-----";
+        let line = |i: usize| format!("{}{i:02}", "RkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtF");
+        let cut1 = format!("{header}\n{}\n{}\n{}\n", line(1), line(2), line(3));
+        let cut2 = format!("{cut1}{}\n{}\n", line(4), line(5));
+        let mut c = RedactionContext::with_key([5; 32]);
+        let a = c.redact(&cut1);
+        let b = c.redact(&cut2);
+        assert_eq!((a.hits.len(), b.hits.len()), (1, 1), "{a:?} {b:?}");
+        assert_eq!((a.hits[0].number, &a.hits[0].correlation), (b.hits[0].number, &b.hits[0].correlation));
+        // A different key with the same header is another secret.
+        let other = format!("{header}\n{}\n{}\n", line(7).replace('R', "Q"), line(8));
+        let o = c.redact(&other);
+        assert_eq!(o.hits.len(), 1);
+        assert_ne!(o.hits[0].correlation, a.hits[0].correlation);
+        assert_eq!(o.hits[0].number, 2);
     }
 
     #[test]

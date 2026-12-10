@@ -193,6 +193,12 @@ pub fn screenshot_png(width: u32, height: u32, rgba: Vec<u8>, region: Option<Reg
         None => full,
     };
     let png = if r == full { c.png()? } else { c.crop(r).png()? };
+    // Not scaled: the grid labels are desktop coordinates, and a scaled picture would make them lie. The agent asks
+    // for a smaller piece instead.
+    partnerit_mcp::check_image_size(
+        png.len(),
+        "Ask for a smaller region (region=\"x,y,width,height\"), or drop the grid, and take the screenshot again.",
+    )?;
     Ok((png, r))
 }
 
@@ -245,6 +251,26 @@ mod tests {
         // is 0b01110 (columns 3..=5).
         assert_eq!(rgb(&img, 3, 190), [255, 25, 25]);
         assert_eq!(rgb(&img, 2, 190), [255, 255, 255]);
+    }
+
+    #[test]
+    fn a_frame_too_large_for_the_bridge_is_refused_and_a_region_of_it_is_not() {
+        // A synthetic noisy 4096x2304 frame: a PNG of it is several MiB.
+        let (w, h) = (4096u32, 2304u32);
+        let mut x = 0x1234_5678u32;
+        let rgba: Vec<u8> = (0..w * h * 4)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            })
+            .collect();
+        let e = screenshot_png(w, h, rgba.clone(), None, true).unwrap_err();
+        assert!(e.contains("too large") && e.contains("smaller region"), "{e}");
+        let region = Region { x: 0, y: 0, width: 400, height: 300 };
+        let (png, _) = screenshot_png(w, h, rgba, Some(region), true).unwrap();
+        assert!(png.len() <= partnerit_mcp::MAX_IMAGE_BYTES);
     }
 
     #[test]

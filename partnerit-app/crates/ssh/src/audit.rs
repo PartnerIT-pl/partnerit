@@ -104,9 +104,10 @@ pub struct SessionCtx {
     /// records the terminal protocol writes through the observer (the refusal on a busy terminal quotes its last
     /// line). Set once the session exists; unset for the tunnels of other layers.
     screen: OnceLock<ScreenSource>,
-    /// The secrets (rule, correlation key) for which a cut of this session's terminal already recorded an incident:
-    /// a secret on the screen is one incident however many cuts quote it (see [`crate::shield::cut_tail`]).
-    cut_reported: Mutex<Vec<(String, partnerit_secrets::CorrelationKey)>>,
+    /// The secrets (rule, correlation key) for which an incident of this session was already recorded, by a tool
+    /// result ([`crate::shield::Shield`]) or by a cut of the terminal ([`crate::shield::cut_tail`]): one detected
+    /// secret is one incident for the session's life, whichever path sees it first (job-5d5.8).
+    reported: Mutex<Vec<(String, partnerit_secrets::CorrelationKey)>>,
 }
 
 /// Where the observer reads the terminal's text from, and where a cut's incident goes.
@@ -141,7 +142,7 @@ impl SessionCtx {
             label: Mutex::new(None),
             pending_result_label: Mutex::new(None),
             screen: OnceLock::new(),
-            cut_reported: Mutex::new(Vec::new()),
+            reported: Mutex::new(Vec::new()),
         }
     }
 
@@ -158,9 +159,9 @@ impl SessionCtx {
         Some(crate::shield::cut_tail(self, &source.sink, field, &lines, n))
     }
 
-    /// `true` the first time a cut of this session reports this secret; `false` after.
-    pub(crate) fn first_cut_report(&self, rule: &str, key: &partnerit_secrets::CorrelationKey) -> bool {
-        let mut seen = self.cut_reported.lock().unwrap_or_else(|p| p.into_inner());
+    /// `true` the first time this session reports this secret, by any path; `false` after.
+    pub(crate) fn first_report(&self, rule: &str, key: &partnerit_secrets::CorrelationKey) -> bool {
+        let mut seen = self.reported.lock().unwrap_or_else(|p| p.into_inner());
         if seen.iter().any(|(r, k)| r == rule && k == key) {
             return false;
         }

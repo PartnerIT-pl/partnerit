@@ -149,6 +149,10 @@ impl Shield {
         }
         let origin = origin(self.tool);
         for (field, hit, n) in self.groups.into_vec() {
+            // A secret the session already reported (by an earlier result or by a cut) is not a second incident.
+            if self.ctx.as_ref().is_some_and(|c| !c.first_report(hit.rule.id(), &hit.correlation)) {
+                continue;
+            }
             let mut i = Incident::from_hit(
                 &hit,
                 Occurrence {
@@ -178,7 +182,7 @@ impl Shield {
 /// history above the screen: a line inside a detected block is part of its marker.
 ///
 /// The secrets whose marker is in the cut become incidents of the session (route tool result, the call being
-/// served or the session's stream as the origin), once per secret for the session's life: the same screen is cut for
+/// served or the session's stream as the origin), once per secret for the session's life, shared with the tool results ([`Shield::finish`]): the same screen is cut for
 /// an audit record and for the tool result of one operation, and again by every later status call while it shows, and
 /// that is one secret on one screen. What the cut leaves out (the lead) is not reported: it was not quoted.
 pub(crate) fn cut_tail(ctx: &SessionCtx, sink: &SinkSlot, field: &str, lines: &[String], n: usize) -> Vec<String> {
@@ -198,7 +202,7 @@ pub(crate) fn cut_tail(ctx: &SessionCtx, sink: &SinkSlot, field: &str, lines: &[
             .try_with(|c| Origin::ToolCall { tool: c.tool.clone(), call_id: c.call_id.clone() })
             .unwrap_or_else(|_| Origin::Stream { stream: ctx.session_key() });
         for (field, hit, count) in groups.into_vec() {
-            if !ctx.first_cut_report(hit.rule.id(), &hit.correlation) {
+            if !ctx.first_report(hit.rule.id(), &hit.correlation) {
                 continue;
             }
             let mut i = Incident::from_hit(

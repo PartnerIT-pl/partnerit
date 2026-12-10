@@ -58,6 +58,23 @@ pub async fn collect_images<F: Future>(call: F) -> (F::Output, Vec<ToolImage>) {
         .await
 }
 
+/// The largest image an application tool may attach (job-5d5.8). The CLI's post-tool hook event carries the image as
+/// base64 (4/3 of its size) and the bridge withholds any event over [`crate::MAX_HOOK_EVENT`] (4 MiB), so a larger
+/// picture would be lost, text and all. 2 MiB gives about 2.7 MiB as base64, leaving margin for the rest of the event.
+pub const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Refuses an image over [`MAX_IMAGE_BYTES`] with a message for the agent; `hint` says how to ask for a smaller one.
+pub fn check_image_size(len: usize, hint: &str) -> Result<(), String> {
+    if len > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "The picture is too large to return ({} KiB; the limit is {} KiB). {hint}",
+            len / 1024,
+            MAX_IMAGE_BYTES / 1024
+        ));
+    }
+    Ok(())
+}
+
 /// Standard base64 with padding, for the image content block of MCP.
 pub(crate) fn base64(data: &[u8]) -> String {
     use base64::Engine as _;
@@ -84,5 +101,14 @@ mod tests {
         let ((), images) = collect_images(async {}).await;
         assert!(images.is_empty());
         assert_eq!(base64(&[0xff, 0x00, 0x10]), "/wAQ");
+    }
+
+    #[test]
+    fn an_image_over_the_limit_is_refused_with_the_hint() {
+        assert!(check_image_size(MAX_IMAGE_BYTES, "x").is_ok());
+        let e = check_image_size(MAX_IMAGE_BYTES + 1, "Use a smaller region.").unwrap_err();
+        assert!(e.contains("too large") && e.ends_with("Use a smaller region."), "{e}");
+        // Even as base64 the limit stays well below the hook event limit.
+        assert!(MAX_IMAGE_BYTES / 3 * 4 + 64 * 1024 < crate::MAX_HOOK_EVENT);
     }
 }

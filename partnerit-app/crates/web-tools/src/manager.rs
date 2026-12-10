@@ -1249,6 +1249,8 @@ impl WebManager {
                 }
             }
             png = if rects.is_empty() { raw } else { crate::mask::mask(&raw, &rects).map_err(|e| Fail::new(code::BUSY, "screenshot_failed", format!("The picture could not be prepared: {e}")))? };
+            partnerit_mcp::check_image_size(png.len(), "Take the screenshot of one element (ref) instead of the whole viewport, or use tmux_web_snapshot.")
+                .map_err(|e| Fail::new(code::BUSY, "screenshot_too_large", e))?;
             let mut v = json!({"tab": tab, "image": "PNG", "masked_fields": rects.len()});
             if !rects.is_empty() {
                 v["note"] = json!("Password and one-time-code fields and fields the user edited are covered in the picture.");
