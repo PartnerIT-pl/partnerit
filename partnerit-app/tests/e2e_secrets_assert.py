@@ -162,10 +162,13 @@ def check(name, st, args):
         positioned = all(brief(i)["line"] is not None for i in found) if route == "tool_result" else True
         return bool(found) and positioned and all(i.get("rule") and i.get("reached") for i in found)
     if name == "incident-count":
-        # Repeats of the same secret in one result are one incident with a count.
-        x = [i for i in incidents(st) if i.get("route") == "tool_result" and i.get("rule") == "text.secret.github.token" and (i.get("occurrences") or 1) >= 2]
-        say(f"github-token tool-result incidents with a count >= 2: {[brief(i) for i in x]}")
-        return bool(x)
+        # One secret is one incident within a session (job-5d5.8): repeats in one result and in later results of the
+        # same session add no incident.
+        from collections import Counter
+        x = [i for i in incidents(st) if i.get("route") == "tool_result" and i.get("rule") == "text.secret.github.token"]
+        per = Counter((i.get("where") or {}).get("session") for i in x)
+        say(f"github-token tool-result incidents per session: {dict(per)}; {[brief(i) for i in x]}")
+        return bool(x) and all(n == 1 for n in per.values())
     if name == "incidents-audited":
         # Every incident has its secret_detected record in the audit log (the event has no incident id: matched by
         # rule and route, counted); the writer's own redaction of free-text fields (route audit_field) is extra.

@@ -94,7 +94,7 @@ free_fails=$fails
 check "driver: tmux_ssh_connect succeeds" py step-ok "$st" connect
 check "driver: cat of the key and token file returns markers only" py redacted "$st" run-creds private-key github-token
 check "driver: the same token read again gets the same number (twice in one result)" py same-number "$st"
-check "driver: the token twice in one result is one incident with a count" py incident-count "$st"
+check "driver: the token, twice in one result and read again, is one incident in its session" py incident-count "$st"
 check "driver: tmux_ssh_log while the slow job runs (one half printed) withholds the unfinished line" py no-leak "$st" log-while-half-printed "still being written"
 check "driver: tmux_ssh_wait of the slow job returns neither half" py no-leak "$st" wait
 check "driver: tmux_ssh_log after the job ended returns the joined token as a marker" py redacted "$st" log-after-end github-token

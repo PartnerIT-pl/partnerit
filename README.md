@@ -65,7 +65,7 @@ Status as of 2026-12-10. Each row is described in full below the table.
 | System identity | a host is recognised by the fingerprint of its SSH host key (or RDP certificate) with the machine's name; hosts belong to named systems, which carry the prefix of their issues | in progress: hosts are recorded and shared; the question "which system is this host?" and the Systems view are built, a new host is announced in the window by a notification and a count on the Systems tool |
 | Knowledge base | automatically collected facts about systems and a generated architecture description as agent memory | in progress: the tools work on Linux hosts; the Systems view (Ctrl+Shift+K) shows documents, notes and collection settings |
 | Open issues | [Beads](https://github.com/gastownhall/beads): one database per system, synchronised with the server | in progress: agents have the `bd` tool; the issue panel in the window is not built |
-| Secret-leak control | detection, redaction, an incident to confirm or reject, a report for the manager | works on Linux; some routes of Copilot CLI are only detected, not blocked |
+| Secret-leak control | detection, redaction, an incident to confirm or reject, a report for the manager | works on Linux; some routes of Copilot CLI are only detected, not blocked; within one SSH session a secret is one incident, however often it is shown |
 | Server | users, roles (`admin`, `manager`, `operator`), views of issues, incidents, audit and the knowledge base | works: login, synchronisation and the pages; checked in headless Chromium only |
 | Interface language | English by default, Polish when the system language (app) or `LANG` (server) is Polish | works on Linux; Windows and macOS not yet checked |
 
@@ -162,7 +162,7 @@ as a drive confined to that directory, disconnect and end of all sessions; test 
 `crates/rdp/tests/xrdp.rs`, Linux only).
 
 The `tmux_rdp_*` tools (`partnerit-rdp-tools`: connect with the certificate and password asked of the user, screenshot with
-the coordinate grid, click, move, scroll, type, keys, PowerShell through a worker with its log, files through a private
+the coordinate grid (a picture over 2 MiB is refused with a request for a smaller region, for RDP and VNC alike), click, move, scroll, type, keys, PowerShell through a worker with its log, files through a private
 per-session share, pause and resume, leases between conversations, the approval gate for destructive input and
 commands, secrets refused and redacted, audit records) work in the test driver against the xrdp container
 (`partnerit-app/tests/e2e-rdp.sh`). The PowerShell worker (`agent.ps1`, started with Win+R) is tested only with a
