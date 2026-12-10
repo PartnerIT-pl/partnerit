@@ -855,3 +855,38 @@ async fn select_options_are_exposed_and_chosen() {
     assert!(matches!(h.ws.select_option(&not_select, &OptionChoice::Index(0)).await, Err(WebError::WrongElement(_))));
     h.finish().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn focused_element_and_the_default_button_of_a_form() {
+    skip_without_browser!();
+    let h = H::new(Nav::AllowAll).await;
+    h.open("/login").await;
+    let s = h.snap().await;
+    assert!(h.ws.focused(&h.tab).await.unwrap().is_none(), "nothing is focused on a fresh page");
+    let user = one_ref(&s, "textbox", "User");
+    h.ws.focus(&user).await.unwrap();
+    let f = h.ws.focused(&h.tab).await.unwrap().expect("the focused field");
+    assert_eq!((f.role.as_str(), f.name.as_str()), ("textbox", "User"));
+    // Enter in the field submits the form through its first submit button.
+    let b = h.ws.default_button(&user).await.unwrap().expect("the form's default button");
+    assert_eq!((b.role.as_str(), b.name.as_str()), ("button", "Sign in"));
+    // A textarea does not submit on Enter; a button is no field.
+    assert!(h.ws.default_button(&one_ref(&s, "textbox", "Comment")).await.unwrap().is_none());
+    assert!(h.ws.default_button(&one_ref(&s, "button", "Sign in")).await.unwrap().is_none());
+    // A focused button.
+    h.open("/table").await;
+    let s = h.snap().await;
+    let del = one_ref(&s, "button", "Delete");
+    h.ws.focus(&del).await.unwrap();
+    let f = h.ws.focused(&h.tab).await.unwrap().expect("the focused button");
+    assert_eq!((f.role.as_str(), f.name.as_str(), f.reference.as_str()), ("button", "Delete", del.as_str()));
+    // Its box where the viewport shows it, without scrolling: the same as the scrolling one for a visible element.
+    let vb = h.ws.visible_bounds(&del).await.unwrap().expect("a laid-out button");
+    let b = h.ws.bounds(&del).await.unwrap();
+    assert!(vb.2 > 0.0 && vb.3 > 0.0 && (vb.0 - b.0).abs() < 1.0 && (vb.1 - b.1).abs() < 1.0, "{vb:?} {b:?}");
+    // The page's current title from the browser, and the listed tab refreshed with it.
+    let p = h.ws.page_info(&h.tab).await.unwrap();
+    assert_eq!(p.title, "Virtual machines");
+    assert!(h.ws.tabs().iter().any(|t| t.tab == h.tab && t.title == "Virtual machines"));
+    h.finish().await;
+}

@@ -48,6 +48,12 @@
 //!   through an SSH tunnel to the container T. Writes `<state>/vnc-cases.json` and the screenshots under
 //!   `<state>/frames/`.
 //!
+//! Web (`tmux_web_*` tools, work package 8.2, see `web.rs`): `run` with `--web-script FILE` also starts the web layer
+//! (the installed Chromium-family browser, a fresh profile per session) and registers the tools. FILE (JSON, kept outside
+//! the state and launch directories) answers the browser session's questions in place of the window: new origins,
+//! certificates, the password and one-time code, HTTP authentication, `tmux_web_ask_user`, downloads. At the end every
+//! web session is ended (`end_all`); `summary.json` has `web` with the kinds asked and the profiles left.
+//!
 //! Beads (the `bd` tool): `run` with `--beads` registers the tool with a registry that holds the test system `bill1` and a data
 //! root in a temporary directory, and writes what the database holds into `summary.json` (`beads`).
 //! - `beads-cases --state DIR`: driver-only cases of the tool without an agent CLI (see `beads.rs`). Writes
@@ -99,6 +105,7 @@ mod beads;
 mod gate;
 mod kb;
 mod rdp;
+mod web;
 mod secrets;
 mod ssh;
 mod vnc;
@@ -132,6 +139,7 @@ struct Opts {
     rdp_standin: Option<PathBuf>,
     kb_data: Option<PathBuf>,
     vnc_script: Option<PathBuf>,
+    web_script: Option<PathBuf>,
     vnc_port: Option<u16>,
     vnc_none_port: Option<u16>,
     vnc_container: Option<String>,
@@ -173,6 +181,7 @@ fn parse() -> Opts {
         rdp_standin: None,
         kb_data: None,
         vnc_script: None,
+        web_script: None,
         vnc_port: None,
         vnc_none_port: None,
         vnc_container: None,
@@ -208,6 +217,7 @@ fn parse() -> Opts {
             "--rdp-container" => o.rdp_container = Some(v()),
             "--rdp-standin" => o.rdp_standin = Some(PathBuf::from(v())),
             "--vnc-script" => o.vnc_script = Some(PathBuf::from(v())),
+            "--web-script" => o.web_script = Some(PathBuf::from(v())),
             "--vnc-port" => o.vnc_port = Some(v().parse().unwrap_or_else(|_| usage())),
             "--vnc-none-port" => o.vnc_none_port = Some(v().parse().unwrap_or_else(|_| usage())),
             "--vnc-container" => o.vnc_container = Some(v()),
@@ -407,6 +417,10 @@ async fn cmd_run(o: Opts) -> R<()> {
         Some(script) => Some(vnc::Vnc::start(script, &app, ssh.as_ref())?),
         None => None,
     };
+    let web = match &o.web_script {
+        Some(script) => Some(web::Web::start(script, &app)?),
+        None => None,
+    };
     let conv = new_conversation(cli);
     let secrets = app.host.register_launch(&conv, cli)?;
     let prompt = o.prompt.clone().unwrap_or_else(|| usage());
@@ -455,6 +469,10 @@ async fn cmd_run(o: Opts) -> R<()> {
         Some(r) => r.finish().await,
         None => Value::Null,
     };
+    let web = match web {
+        Some(w) => w.finish().await,
+        None => Value::Null,
+    };
     let approvals = app.finish_approvals();
     let kb = kb.map(kb::KbLayer::finish).unwrap_or(Value::Null);
     let beads = beads.map(beads::BeadsLayer::finish).unwrap_or(Value::Null);
@@ -465,7 +483,7 @@ async fn cmd_run(o: Opts) -> R<()> {
             "conversation": conv.as_str(), "cli": cli.as_str(), "exit_code": code, "seconds": started.elapsed().as_secs(),
             "guarded": guard.guarded(), "missing": guard.missing(), "launch_dir": dir, "launch_dir_removed": !dir.exists(),
             "application_stopped_after_prompt": *stopped.lock().unwrap(), "command": described, "warnings": warnings,
-            "ssh": ssh, "rdp": rdp, "vnc": vnc, "approvals_decided": approvals.as_array().map(Vec::len).unwrap_or(0),
+            "ssh": ssh, "rdp": rdp, "vnc": vnc, "web": web, "approvals_decided": approvals.as_array().map(Vec::len).unwrap_or(0),
         }),
     )
 }

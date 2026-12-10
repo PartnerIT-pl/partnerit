@@ -1,0 +1,2021 @@
+//! Web sessions of agents on the application's own browser session (`partnerit-web`), built the way the RDP tools are
+//! (`partnerit-rdp-tools`' `RdpManager`). There is no web driver in the original (`~/Projekty/GIT/harness`); the behaviour
+//! follows the port of `rdp.sh` where a web page has the notion, and the plan's "Web interface". Differences from the
+//! RDP tools, each also noted where it happens:
+//!
+//! - Elements are addressed by the references of the last snapshot of the page as text, not by coordinates. A
+//!   reference is usable only after this conversation took a snapshot of the session (the web baseline: references
+//!   another conversation saw are not this one's).
+//! - Every origin new to a session is a question to the user ([`WebResponder::origin`]), once for the session, whoever
+//!   caused the navigation; the agent's starting origin is allowed when it opens the session, and recorded as such.
+//! - A password or one-time-code field is never typed into by a tool: the call is refused (`refused_field`) and the
+//!   user is asked ([`WebResponder::secret`]); the value goes from the answer to the field only.
+//! - Reading the page (snapshot, screenshot, wait) is refused while the user has control: the user's typing is marked
+//!   as theirs only when control comes back, so a read in between could show it.
+//! - No pause tool: `tmux_web_ask_user` is the agent's way to hand the page to the user, and only the user takes and
+//!   gives back control in the window ([`WebManager::pause_by_user`], [`WebManager::resume_by_user`]).
+//! - Exit codes are the RDP tools' (`partnerit_desktop_tools::code`): 2 no session, 3 usage, 4 busy or paused, 5 time
+//!   limit, 6 blocked or held, 10 held by another conversation.
+
+use crate::certs::KnownCertificates;
+use crate::ctx::{event, record, record_with, WebCtx};
+use crate::guard::{self, Block};
+use crate::lease::{LeaseBook, Ticket};
+use crate::responder::*;
+use crate::shield::Shield;
+use partnerit_approvals::{Approvals, HoldSpec, State as ApprovalState, Status as ApprovalStatus};
+use partnerit_audit::{Event, Writer};
+use partnerit_desktop_tools::shield::{cut_redacted, SinkSlot};
+use partnerit_desktop_tools::{code, now_ms, shown, valid_session_name, Fail};
+use partnerit_gate::report::{Note, Outcome, Report, Section, UnmeasuredAction};
+use partnerit_identity::ConversationId;
+use partnerit_lease::{Consent, LeaseError, LeaseState, ReleaseOutcome};
+use partnerit_secrets::IncidentSink;
+use partnerit_web::{
+    origin_and_path, origin_of, ElementInfo, KeyPress, LaunchOptions, Navigated, OptionChoice, SessionEvent, SessionOptions, SweepReport, UserInput,
+    WebError, WebSession,
+};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, watch};
+
+/// Longest wait for another action on the same session (the RDP tools' 180 s).
+pub const LOCK_WAIT: Duration = Duration::from_secs(180);
+/// Longest page text returned by a snapshot (an administration page of 50 hosts is about 26 KiB).
+pub const MAX_TEXT_BYTES: usize = 200_000;
+/// Longest `tmux_web_wait`.
+pub const MAX_WAIT: Duration = Duration::from_secs(120);
+/// Longest `tmux_web_ask_user`.
+pub const MAX_ASK: Duration = Duration::from_secs(900);
+
+/// The note of every held web action: no read-only measurement of a web page exists.
+pub const NOT_MEASURABLE: &str = "Not measurable on a web page: what the action does is known only to the web application. Look at the element and its page.";
+
+/// Settings of the web layer. Set by the application (and by tests); never from tool parameters.
+#[derive(Clone)]
+pub struct WebSettings {
+    /// Idle time after which another conversation may take a session (the RDP tools' 120 s).
+    pub lease_ttl: Duration,
+    /// The application's runtime directory: session profiles under `profiles/` (swept when the manager starts),
+    /// downloads under `downloads/<session>`; both made with mode 0700 and removed with their session.
+    pub runtime_dir: PathBuf,
+    /// The known certificates of web pages (origin and fingerprint).
+    pub known_certificates: PathBuf,
+    /// A configured browser; `None` finds an installed Chromium-family one.
+    pub browser: Option<PathBuf>,
+    /// The window's device scale (fixed for a browser's life).
+    pub device_scale: f64,
+    /// A tab's CSS size until the window's view sets its own.
+    pub viewport: (u32, u32),
+    /// How long a question to the user may wait (120 s, as the SSH password window).
+    pub question_timeout: Duration,
+    /// How long `open`, `navigate` and `back` wait for a page to load (after the origin's question, if any).
+    pub load_wait: Duration,
+    /// The logged-in user, for the audit records.
+    pub user_id: Option<String>,
+}
+
+impl WebSettings {
+    pub fn new(runtime_dir: impl Into<PathBuf>, known_certificates: impl Into<PathBuf>) -> WebSettings {
+        WebSettings {
+            lease_ttl: partnerit_lease::DEFAULT_TTL,
+            runtime_dir: runtime_dir.into(),
+            known_certificates: known_certificates.into(),
+            browser: None,
+            device_scale: 1.0,
+            viewport: (1280, 800),
+            question_timeout: Duration::from_secs(120),
+            load_wait: Duration::from_secs(20),
+            user_id: None,
+        }
+    }
+
+    pub fn profile_root(&self) -> PathBuf {
+        self.runtime_dir.join("profiles")
+    }
+
+    pub fn download_root(&self) -> PathBuf {
+        self.runtime_dir.join("downloads")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Sessions
+
+/// One web session of the agents.
+pub struct Session {
+    pub(crate) ctx: Arc<WebCtx>,
+    web: WebSession,
+    purpose: String,
+    /// The tab the agents act on (a tab the page opens from it becomes the current one, as in a browser).
+    tab: Mutex<String>,
+    paused: AtomicBool,
+    /// Who paused the agents (the user's label) and when (ms since the epoch).
+    paused_by: Mutex<Option<(String, u64)>>,
+    action: tokio::sync::Mutex<()>,
+    created_ms: u64,
+    /// The conversation whose snapshot gave the current references (see the module's notes).
+    baseline: Mutex<Option<ConversationId>>,
+    /// The fields the user edited, as `end_user_control` reported them at the last resume (no values).
+    user_edits: Mutex<Vec<ElementInfo>>,
+    downloads: PathBuf,
+    refused_downloads: Mutex<HashSet<String>>,
+    cleaned: AtomicBool,
+    /// Why the application ends the session, set before it closes the browser (the end watcher writes it).
+    end_note: Mutex<Option<String>>,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+impl Session {
+    pub fn name(&self) -> String {
+        self.ctx.name()
+    }
+
+    pub fn id(&self) -> u64 {
+        self.ctx.id
+    }
+
+    /// The browser session, for the window's view (`view`, `input_from_user` go through [`WebManager::user_input`]).
+    pub fn web(&self) -> &WebSession {
+        &self.web
+    }
+
+    /// The tab the agents act on.
+    pub fn current_tab(&self) -> String {
+        let cur = self.tab.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let tabs = self.web.tabs();
+        if tabs.iter().any(|t| t.tab == cur) {
+            return cur;
+        }
+        let first = tabs.first().map(|t| t.tab.clone()).unwrap_or(cur);
+        *self.tab.lock().unwrap_or_else(|p| p.into_inner()) = first.clone();
+        first
+    }
+
+    fn set_tab(&self, tab: &str) {
+        *self.tab.lock().unwrap_or_else(|p| p.into_inner()) = tab.to_string();
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn purpose(&self) -> &str {
+        &self.purpose
+    }
+
+    fn ended(&self) -> bool {
+        self.web.end_reason().is_some() || self.cleaned.load(Ordering::SeqCst)
+    }
+
+    /// The URL and title of a tab.
+    fn page(&self, tab: &str) -> (String, String) {
+        self.web.tabs().into_iter().find(|t| t.tab == tab).map(|t| (t.url, t.title)).unwrap_or_default()
+    }
+
+    fn origin_of_tab(&self, tab: &str) -> String {
+        origin_of(&self.page(tab).0).unwrap_or_else(|| self.ctx.origin())
+    }
+
+    fn spawn(&self, f: impl std::future::Future<Output = ()> + Send + 'static) {
+        let h = tokio::spawn(f);
+        let mut t = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+        t.retain(|h| !h.is_finished());
+        t.push(h);
+    }
+
+    /// The user's edits still in the current documents of a tab.
+    fn edits_in(&self, tab: &str) -> Vec<ElementInfo> {
+        let live: HashSet<String> = self.web.edited_fields(tab).into_iter().collect();
+        self.user_edits.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|e| e.tab == tab && live.contains(&e.reference)).cloned().collect()
+    }
+}
+
+/// A session as listed for an agent or the sessions panel. Title and URL are redacted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionInfo {
+    pub name: String,
+    pub id: u64,
+    pub purpose: String,
+    /// The current page's origin.
+    pub origin: String,
+    /// The current page as origin and path.
+    pub url: String,
+    pub title: String,
+    pub tabs: usize,
+    /// `READY`, `PAUSED`, `ENDED`.
+    pub state: &'static str,
+    pub holder: Option<ConversationId>,
+    pub idle_secs: u64,
+    pub created_ms: u64,
+    pub paused_by: Option<String>,
+    pub paused_since_ms: Option<u64>,
+    /// The size of the picture in the window's view (frame pixels: the viewport times the device scale).
+    pub view: (u32, u32),
+}
+
+/// A held call through the gate.
+struct GateCall<'a> {
+    tool: &'static str,
+    /// The argument the checked text came from, for an incident.
+    field: &'static str,
+    /// Text the agent sent (checked for a secret); empty for none.
+    text: &'a str,
+    exact: String,
+    display: String,
+    /// The element whose picture the approval panel shows.
+    picture: Option<String>,
+    action: UnmeasuredAction,
+    /// The label that made the call risky (an element's name, an option, a dialog's message, a key).
+    label: String,
+    origin: String,
+    tab: String,
+    element: Option<(String, String)>,
+}
+
+/// What `tmux_web_wait` waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitFor {
+    Load,
+    Text(String),
+    Element { role: Option<String>, name: Option<String> },
+}
+
+/// All web sessions of the agents.
+pub struct WebManager {
+    me: Weak<WebManager>,
+    audit: Arc<Writer>,
+    responder: Arc<dyn WebResponder>,
+    settings: WebSettings,
+    book: LeaseBook,
+    sessions: Mutex<Vec<Arc<Session>>>,
+    ended: Mutex<HashMap<String, String>>,
+    next_id: AtomicU64,
+    open_lock: tokio::sync::Mutex<()>,
+    approvals: OnceLock<Arc<Approvals>>,
+    /// The session's input count when each hold was made, by approval id.
+    markers: Mutex<HashMap<String, u64>>,
+    /// The picture of each held element (PNG), by approval id, with the session's id.
+    pictures: Mutex<HashMap<String, (u64, Vec<u8>)>>,
+    incidents: Arc<SinkSlot>,
+    known: KnownCertificates,
+    changes: watch::Sender<u64>,
+    sweep: SweepReport,
+    watchers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+fn make_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// The session name from a URL: `ai-web-<first label of the host, or the address with dashes>`.
+pub fn default_name(url: &str) -> String {
+    let origin = origin_of(url).unwrap_or_default();
+    let host = origin.split_once("//").map(|(_, h)| h).unwrap_or(&origin);
+    let (host, port) = match host.rsplit_once(':') {
+        Some((h, p)) if !h.ends_with(']') && p.bytes().all(|b| b.is_ascii_digit()) => (h, Some(p)),
+        Some((h, p)) if h.ends_with(']') => (h, Some(p)),
+        _ => (host, None),
+    };
+    let base = if host.starts_with('[') || host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        host.replace(['.', ':', '[', ']'], "-")
+    } else {
+        host.split('.').next().unwrap_or(host).to_string()
+    };
+    let base: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
+    let base = base.trim_matches('-');
+    match port {
+        Some(p) => format!("ai-web-{base}-{p}"),
+        None => format!("ai-web-{base}"),
+    }
+}
+
+/// The exact text an approval is bound to: tool, origin, element and what is done.
+fn exact(tool: &str, origin: &str, element: Option<&ElementInfo>, detail: &str) -> String {
+    let (r, role, name) = element.map(|e| (e.reference.as_str(), e.role.as_str(), e.name.as_str())).unwrap_or_default();
+    format!("web {tool}\n{origin}\n{r}\n{role}\n{name}\n{detail}")
+}
+
+fn describe_el(e: &ElementInfo) -> String {
+    format!("{} {}", if e.role.is_empty() { &e.tag } else { &e.role }, serde_json::to_string(&e.name).unwrap_or_default())
+}
+
+fn element_json(e: &ElementInfo) -> Value {
+    let mut v = json!({"reference": e.reference, "role": e.role, "name": e.name});
+    if e.edited_by_user {
+        v["edited_by_user"] = json!(true);
+    }
+    v
+}
+
+fn dialog_json(d: &partnerit_web::DialogInfo) -> Value {
+    json!({"kind": d.kind, "message": d.message, "default_prompt": d.default_prompt, "answer_with": "tmux_web_dialog"})
+}
+
+impl WebManager {
+    /// The manager; sweeps the browser profiles left by earlier runs of the application (a killed window leaves its
+    /// profile, spike 8.0) before the first session.
+    pub fn new(audit: Arc<Writer>, responder: Arc<dyn WebResponder>, settings: WebSettings) -> Arc<WebManager> {
+        let _ = make_private_dir(&settings.runtime_dir);
+        let _ = make_private_dir(&settings.profile_root());
+        let sweep = partnerit_web::sweep(&settings.profile_root());
+        // Download directories of earlier runs: their sessions are gone.
+        if let Ok(d) = std::fs::read_dir(settings.download_root()) {
+            for e in d.flatten() {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+        let incidents = SinkSlot::new(Arc::new(partnerit_secrets::AuditSink::new(audit.clone())));
+        let known = KnownCertificates::new(&settings.known_certificates);
+        Arc::new_cyclic(|me| WebManager {
+            me: me.clone(),
+            audit,
+            responder,
+            book: LeaseBook::new(settings.lease_ttl),
+            settings,
+            sessions: Mutex::new(Vec::new()),
+            ended: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            open_lock: tokio::sync::Mutex::new(()),
+            approvals: OnceLock::new(),
+            markers: Mutex::new(HashMap::new()),
+            pictures: Mutex::new(HashMap::new()),
+            incidents,
+            known,
+            changes: watch::channel(0).0,
+            sweep,
+            watchers: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Connects the approval gate. Without it a call that needs the user's approval is refused, fail closed.
+    pub fn set_approvals(&self, approvals: Arc<Approvals>) -> bool {
+        self.approvals.set(approvals).is_ok()
+    }
+
+    /// Replaces where the incidents of the web routes go (default: the audit log).
+    pub fn set_incident_sink(&self, sink: Arc<dyn IncidentSink>) {
+        self.incidents.set(sink);
+    }
+
+    pub fn settings(&self) -> &WebSettings {
+        &self.settings
+    }
+
+    /// The audit log the manager writes to.
+    pub fn audit(&self) -> Arc<Writer> {
+        self.audit.clone()
+    }
+
+    /// What the sweep at the start removed and kept.
+    pub fn sweep_report(&self) -> &SweepReport {
+        &self.sweep
+    }
+
+    /// A counter that changes whenever a session starts, ends, changes its page, title or tabs, or is paused or
+    /// resumed: the sessions panel re-reads [`WebManager::list`] on a change.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    fn bump(&self) {
+        self.changes.send_modify(|v| *v += 1);
+    }
+
+    /// The picture (PNG) of the element a held call is about, for the approval panel.
+    pub fn held_picture(&self, approval: &str) -> Option<Vec<u8>> {
+        self.pictures.lock().unwrap_or_else(|p| p.into_inner()).get(approval).map(|p| p.1.clone())
+    }
+
+    fn all(&self) -> Vec<Arc<Session>> {
+        self.sessions.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn by_name(&self, name: &str) -> Option<Arc<Session>> {
+        self.all().into_iter().find(|s| s.name() == name)
+    }
+
+    /// The named session, for the window.
+    pub fn session(&self, name: &str) -> Option<Arc<Session>> {
+        self.by_name(name)
+    }
+
+    fn shield(&self, s: &Session, who: &ConversationId, tool: &'static str) -> Shield {
+        let (w, wh) = s.ctx.incident_parties(Some(who));
+        Shield::new(Some(s.ctx.clone()), w, wh, tool)
+    }
+
+    fn done(&self, mut sh: Shield, r: Result<Value, Fail>) -> Result<Value, Fail> {
+        let r = sh.result(r);
+        sh.finish(&self.incidents);
+        r
+    }
+
+    // ---- leases
+
+    fn lease(&self, s: &Session, who: &ConversationId, reservation: Duration) -> Result<Ticket<'_>, Fail> {
+        let ttl = self.settings.lease_ttl.as_secs();
+        self.book
+            .acquire(&self.audit, &s.ctx, who, reservation, |prev| {
+                format!(
+                    "NOTE: took over web session '{}' from another conversation ({}): it released the session or was idle for more than {} s. The page may show ITS results; do not take them for yours. Take a snapshot first: references from before are not yours.",
+                    s.name(), prev.id8(), ttl
+                )
+            })
+            .map_err(|e| self.busy(s, who, e))
+    }
+
+    /// Held by another conversation: nothing was done.
+    fn busy(&self, s: &Session, who: &ConversationId, e: LeaseError) -> Fail {
+        let LeaseError::HeldByOther { holder, idle_secs, requester_lost_it } = e;
+        record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "web_lease_refused", json!({"holder": holder, "idle_secs": idle_secs}));
+        let ttl = self.settings.lease_ttl.as_secs();
+        let first = if requester_lost_it {
+            format!("This conversation LOST web session '{}' to another agent conversation ({holder}), after {ttl} s of idle time of this conversation or by the user's takeover. NOTHING was done.", s.name())
+        } else {
+            format!("Web session '{}' is held by another agent conversation ({holder}). NOTHING was done on the page.", s.name())
+        };
+        Fail::new(
+            code::NOT_OWNER,
+            "held_by_other_conversation",
+            format!(
+                "session={} state=HELD_BY_AGENT owner={holder} idle={idle_secs}s\n{first}\nDo not fight for the session; ask the user what to do next:\n  - wait: the session becomes free after {ttl} s of idle time of the other conversation (or when it releases it)\n  - take over: only the user can do that, in the application's sessions panel (the other conversation then loses the session)\n  - open another session with tmux_web_open and another `name`.",
+                s.name()
+            ),
+        )
+        .with("session", json!(s.name()))
+        .with("state", json!("HELD_BY_AGENT"))
+        .with("holder", json!(holder))
+        .with("idle_secs", json!(idle_secs))
+    }
+
+    /// The user's takeover from the sessions panel, with the human's consent. Not a tool. Returns the previous holder.
+    pub fn takeover(&self, name: &str, who: &ConversationId, consent: Consent) -> Result<Option<ConversationId>, LeaseError> {
+        let Some(s) = self.by_name(name) else { return Ok(None) };
+        let acq = self.book.leases().takeover(&s.id(), who, consent, s.ctx.sends())?;
+        s.ctx.set_actor(who);
+        if acq.forced || acq.previous_holder.is_some() {
+            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.as_ref().map(|p| partnerit_audit::ConversationId::new(p.as_str())) });
+        }
+        self.bump();
+        Ok(acq.previous_holder)
+    }
+
+    // ---- choosing a session
+
+    fn setup_instructions() -> &'static str {
+        "Open a web session with tmux_web_open: the address of the system's web panel and what you need it for. The user answers the questions about new sites and certificates and enters passwords in the application's window; you do not see them."
+    }
+
+    /// The named session; without a name, the one this conversation holds, or the only one.
+    fn resolve(&self, who: &ConversationId, name: Option<&str>) -> Result<Arc<Session>, Fail> {
+        let all = self.all();
+        if let Some(n) = name {
+            if let Some(s) = all.iter().find(|s| s.name() == n) {
+                return Ok(s.clone());
+            }
+            let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).cloned();
+            let msg = match ended {
+                Some(why) => format!("Web session '{}' has ended: {why}. {}", shown(n), Self::setup_instructions()),
+                None => format!(
+                    "There is no web session '{}'. Sessions: {}. {}",
+                    shown(n),
+                    if all.is_empty() { "none".into() } else { all.iter().map(|s| s.name()).collect::<Vec<_>>().join(", ") },
+                    Self::setup_instructions()
+                ),
+            };
+            return Err(Fail::new(code::NOT_AVAILABLE, "no_session", msg));
+        }
+        let mine: Vec<_> = all.iter().filter(|s| self.book.leases().describe(&s.id(), who) == LeaseState::ThisConversation).cloned().collect();
+        if mine.len() == 1 {
+            return Ok(mine[0].clone());
+        }
+        match all.len() {
+            0 => Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no web session. {}", Self::setup_instructions()))),
+            1 => Ok(all[0].clone()),
+            _ => Err(Fail::new(
+                code::BUSY,
+                "several_sessions",
+                format!(
+                    "Several web sessions are open; name one in the `session` parameter (do not take one held by another conversation): {}",
+                    all.iter().map(|s| format!("{} [{}]", s.name(), self.book.leases().describe(&s.id(), who))).collect::<Vec<_>>().join(", ")
+                ),
+            )),
+        }
+    }
+
+    fn alive(&self, s: &Session) -> Result<(), Fail> {
+        if s.ended() {
+            let why = s.web.end_reason().map(|r| r.message()).unwrap_or_else(|| "the session was closed".into());
+            return Err(Fail::new(code::NOT_AVAILABLE, "session_ended", format!("Web session '{}' has ended ({why}). Nothing was done. {}", s.name(), Self::setup_instructions())));
+        }
+        Ok(())
+    }
+
+    fn not_paused(&self, s: &Session) -> Result<(), Fail> {
+        if s.paused() {
+            return Err(Fail::new(
+                code::BUSY,
+                "paused",
+                "The user has control of the page: nothing was done, and the page is not read meanwhile (what the user types is theirs). Wait; the user hands control back in the application.",
+            )
+            .with("session", json!(s.name())));
+        }
+        Ok(())
+    }
+
+    /// A reference is this conversation's only after its own snapshot of the session.
+    fn baseline(&self, s: &Session, who: &ConversationId) -> Result<(), Fail> {
+        if s.baseline.lock().unwrap_or_else(|p| p.into_inner()).as_ref() != Some(who) {
+            return Err(Fail::new(
+                code::USAGE,
+                "no_snapshot",
+                "Take a snapshot first (tmux_web_snapshot): elements are addressed by the references of this conversation's last snapshot of the session. Nothing was done.",
+            )
+            .with("session", json!(s.name())));
+        }
+        Ok(())
+    }
+
+    /// One action at a time per session.
+    async fn action<'a>(&self, s: &'a Session) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
+        match tokio::time::timeout(LOCK_WAIT, s.action.lock()).await {
+            Ok(g) => Ok(g),
+            Err(_) => Err(Fail::new(code::BUSY, "locked", format!("Another action on session '{}' has taken more than {} s; try later.", s.name(), LOCK_WAIT.as_secs()))),
+        }
+    }
+
+    /// The tool's error for a library error.
+    fn fail(&self, s: &Session, e: WebError) -> Fail {
+        let name = s.name();
+        let f = match &e {
+            WebError::UnknownReference(_) | WebError::StaleReference(_) => {
+                Fail::new(code::USAGE, e.code(), format!("{e}. Nothing was done; take a new snapshot (tmux_web_snapshot) and use its references."))
+            }
+            WebError::NavigationRefused(_) => Fail::new(
+                code::BLOCKED,
+                "origin_refused",
+                "The user refused this site for this session (or did not answer in time); it stays refused until the session ends. Do not try to reach it another way; tell the user what you need.",
+            ),
+            WebError::NavigationPending(_) => Fail::new(code::TIMEOUT, "origin_pending", "The navigation still waits for the user's answer about the new site. Wait, then take a snapshot."),
+            WebError::DialogOpen => {
+                let mut f = Fail::new(code::BUSY, "dialog_open", "A dialog of the page is open and must be answered first (tmux_web_dialog). Nothing was done.");
+                if let Some(d) = s.web.dialog(&s.current_tab()) {
+                    f = f.with("dialog", dialog_json(&d));
+                }
+                f
+            }
+            WebError::NoDialog => Fail::new(code::USAGE, "no_dialog", "No dialog of the page is open."),
+            WebError::NoHistory => Fail::new(code::USAGE, "no_history", "There is no earlier page in this tab."),
+            WebError::WrongElement(_) | WebError::NoSuchOption(_) | WebError::InvalidUrl(_) | WebError::NoSuchTab(_) => Fail::new(code::USAGE, e.code(), format!("{e}. Nothing was done.")),
+            WebError::RefusedField(k) => Fail::new(code::BLOCKED, "refused_field", format!("Not typed: a {} field is entered only by the user.", k.as_str())),
+            WebError::BrowserEnded | WebError::TargetGone(_) => Fail::new(code::NOT_AVAILABLE, e.code(), format!("{e}. {}", Self::setup_instructions())),
+            WebError::ProtocolTimeout(_) => Fail::new(code::TIMEOUT, e.code(), format!("{e}; the page may be busy. Take a snapshot to see its state.")),
+            _ => Fail::new(code::BUSY, e.code(), format!("{e}")),
+        };
+        f.with("session", json!(name))
+    }
+
+    /// Fields of the result every action shares: the page after it, the dialog it opened, the approval it used, the
+    /// lease notes, the fields the user edited (without values).
+    async fn after(&self, s: &Session, v: &mut Value, dialog: Option<partnerit_web::DialogInfo>, approval: Option<&str>, notes: &[String]) {
+        let tab = s.current_tab();
+        // The browser's current title (the listed one can lag behind a loaded page).
+        let (url, title) = match s.web.page_info(&tab).await {
+            Ok(t) => (t.url, t.title),
+            Err(_) => s.page(&tab),
+        };
+        v["session"] = json!(s.name());
+        v["page"] = json!({"url": url, "title": title});
+        let tabs = s.web.tabs().len();
+        if tabs > 1 {
+            v["tabs"] = json!(tabs);
+        }
+        if let Some(d) = dialog.or_else(|| s.web.dialog(&tab)) {
+            v["dialog"] = dialog_json(&d);
+        }
+        if let Some(a) = approval {
+            v["approval"] = json!(a);
+        }
+        if !notes.is_empty() {
+            v["notes"] = json!(notes);
+        }
+    }
+
+    // ---- open
+
+    /// `tmux_web_open`: a new browser with a fresh profile, the starting origin allowed (the agent named it), the page
+    /// loaded. The user is asked about every other origin, about certificates, and for passwords.
+    pub async fn open(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>) -> Result<Value, Fail> {
+        let r = self.open_raw(who, url, purpose, name).await;
+        let named = match &r {
+            Ok(v) => v["session"].as_str().map(str::to_string),
+            Err(f) => f.data["session"].as_str().map(str::to_string),
+        };
+        let sh = match named.and_then(|n| self.by_name(&n)) {
+            Some(s) => self.shield(&s, who, "tmux_web_open"),
+            None => Shield::new(
+                None,
+                partnerit_secrets::Who { user: self.settings.user_id.clone(), conversation: Some(partnerit_audit::ConversationId::new(who.as_str())) },
+                partnerit_secrets::Where { system: origin_of(url), host: origin_of(url), session: None },
+                "tmux_web_open",
+            ),
+        };
+        self.done(sh, r)
+    }
+
+    fn check_url(url: &str) -> Result<String, Fail> {
+        let origin = origin_of(url).ok_or_else(|| Fail::usage(format!("not a URL: '{}'. Give the full address, for example https://panel.example.org/", shown(&origin_and_path(url)))))?;
+        if !(origin.starts_with("http://") || origin.starts_with("https://")) {
+            return Err(Fail::usage(format!("only http and https addresses are opened (got {origin})")));
+        }
+        Ok(origin)
+    }
+
+    async fn open_raw(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>) -> Result<Value, Fail> {
+        let origin = Self::check_url(url)?;
+        if purpose.trim().is_empty() {
+            return Err(Fail::usage("parameter `purpose` is required: say what you need the page for (the user sees it in the questions)"));
+        }
+        if let Some(s) = guard::text_secret(purpose) {
+            return Err(Fail::new(code::BLOCKED, "blocked_secret", format!("BLOCKED (secret in the purpose, rule {}): nothing was opened.", s.rule)));
+        }
+        let name = match name {
+            Some(n) if valid_session_name(n) => n.to_string(),
+            Some(n) => return Err(Fail::usage(format!("bad session name '{}': it must be ai-<letters, digits, - or _>", shown(n)))),
+            None => default_name(url),
+        };
+        let _one = self.open_lock.lock().await;
+        if let Some(s) = self.by_name(&name) {
+            if !s.ended() {
+                return Err(Fail::new(
+                    code::BUSY,
+                    "already_open",
+                    format!("Web session '{name}' is already open; use it (tmux_web_navigate, tmux_web_snapshot), or give another `name` for a second one."),
+                )
+                .with("session", json!(name)));
+            }
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let downloads = self.settings.download_root().join(format!("web-{id}"));
+        make_private_dir(&self.settings.download_root()).and_then(|_| make_private_dir(&downloads)).map_err(|e| Fail::new(code::NOT_AVAILABLE, "io_error", format!("The session's download directory could not be made: {e}")))?;
+        let mut launch = LaunchOptions::new(self.settings.profile_root());
+        launch.executable = self.settings.browser.clone();
+        launch.device_scale = self.settings.device_scale;
+        let opts = SessionOptions { launch, download_dir: downloads.clone(), viewport: self.settings.viewport };
+        let (web, rx) = match WebSession::launch(opts).await {
+            Ok(x) => x,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&downloads);
+                let (c, kind, advice) = match &e {
+                    WebError::NoBrowser(_) => (code::NOT_AVAILABLE, "no_browser", "A Chromium-family browser (Chrome, Chromium or Edge) must be installed on this computer; tell the user."),
+                    WebError::UnsupportedPlatform => (code::NOT_AVAILABLE, "unsupported_platform", "The web interface does not work on this system yet; tell the user."),
+                    _ => (code::BUSY, "launch_failed", "Tell the user what failed."),
+                };
+                return Err(Fail::new(c, kind, format!("The browser could not be started: {e}. {advice}")));
+            }
+        };
+        let ctx = Arc::new(WebCtx::new(id, &name, self.settings.user_id.clone(), &origin));
+        ctx.set_actor(who);
+        let tab = web.first_tab().unwrap_or_default();
+        let s = Arc::new(Session {
+            ctx: ctx.clone(),
+            web: web.clone(),
+            purpose: purpose.to_string(),
+            tab: Mutex::new(tab.clone()),
+            paused: AtomicBool::new(false),
+            paused_by: Mutex::new(None),
+            action: tokio::sync::Mutex::new(()),
+            created_ms: now_ms(),
+            baseline: Mutex::new(None),
+            user_edits: Mutex::new(Vec::new()),
+            downloads,
+            refused_downloads: Mutex::new(HashSet::new()),
+            cleaned: AtomicBool::new(false),
+            end_note: Mutex::new(None),
+            tasks: Mutex::new(Vec::new()),
+        });
+        let exe = web.browser().executable().clone();
+        event(&self.audit, &ctx, Event::SessionOpened { transport: "web".into() });
+        record(
+            &self.audit,
+            &ctx,
+            "web_opened",
+            json!({"url": origin_and_path(url), "origin": origin, "purpose": purpose, "browser": format!("{:?}", exe.kind).to_lowercase(), "version": web.browser().version()}),
+        );
+        // The application's known certificates, decided ahead (a changed one is asked again).
+        for (o, fp) in self.known.all() {
+            web.decide_certificate(&o, &fp, true);
+        }
+        // The starting origin: the agent named it.
+        web.decide_origin(&origin, true);
+        record(&self.audit, &ctx, "web_origin_allowed", json!({"origin": origin, "by": "agent", "cause": "open", "top_level": true}));
+        self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
+        self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(&name);
+        self.spawn_events(&s, rx);
+        self.watch_end(&s);
+        self.bump();
+        let t = self.lease(&s, who, self.settings.load_wait + Duration::from_secs(30))?;
+        s.ctx.note_send();
+        let nav = web.navigate(&tab, url, self.settings.load_wait).await;
+        let mut v = json!({"session": s.name(), "state": "READY", "purpose": purpose});
+        match nav {
+            Ok(n) => {
+                self.navigated_json(&s, &mut v, &n);
+            }
+            Err(e) => {
+                v["load_error"] = json!(self.fail(&s, e).message);
+            }
+        }
+        self.after(&s, &mut v, None, None, &t.notes).await;
+        v["next"] = json!("Take a snapshot (tmux_web_snapshot) to read the page and get the references of its elements.");
+        Ok(v)
+    }
+
+    fn navigated_json(&self, s: &Session, v: &mut Value, n: &Navigated) {
+        s.ctx.set_origin(&s.origin_of_tab(&n.tab));
+        v["loaded"] = json!(n.loaded);
+        if let Some(e) = &n.error {
+            v["load_error"] = json!(e);
+        }
+    }
+
+    /// The session's event task: the questions to the user, the records, the panel's change counter.
+    fn spawn_events(&self, s: &Arc<Session>, mut rx: mpsc::Receiver<SessionEvent>) {
+        let weak_m = self.me.clone();
+        let weak_s = Arc::downgrade(s);
+        s.spawn(async move {
+            while let Some(e) = rx.recv().await {
+                let (Some(m), Some(s)) = (weak_m.upgrade(), weak_s.upgrade()) else { return };
+                let last = matches!(e, SessionEvent::BrowserEnded { .. });
+                m.on_event(&s, e);
+                if last {
+                    return;
+                }
+            }
+        });
+    }
+
+    fn on_event(&self, s: &Arc<Session>, e: SessionEvent) {
+        match e {
+            SessionEvent::TabOpened { tab, opener, .. } => {
+                let by_page = opener.is_some();
+                if opener.is_some_and(|o| o == s.current_tab()) {
+                    s.set_tab(&tab);
+                }
+                record(&self.audit, &s.ctx, "web_tab", json!({"action": "opened", "by": if by_page { "page" } else { "agent" }}));
+                self.bump();
+            }
+            SessionEvent::TabClosed { .. } => {
+                let _ = s.current_tab();
+                record(&self.audit, &s.ctx, "web_tab", json!({"action": "closed"}));
+                self.bump();
+            }
+            SessionEvent::TabChanged { tab, url, .. } => {
+                if tab == s.current_tab() {
+                    if let Some(o) = origin_of(&url) {
+                        s.ctx.set_origin(&o);
+                    }
+                }
+                self.bump();
+            }
+            SessionEvent::Navigation(n) => {
+                if n.question {
+                    let (m, s2) = (self.me.upgrade(), s.clone());
+                    if let Some(m) = m {
+                        s.spawn(async move { m.ask_origin(&s2, n).await });
+                    }
+                } else if n.top_level {
+                    let by = if n.cause.as_deref() == Some("api") { "agent" } else { "page" };
+                    record(&self.audit, &s.ctx, "web_navigated", json!({"url": origin_and_path(&n.url), "cause": n.cause, "redirect": n.redirect, "by": by}));
+                }
+            }
+            SessionEvent::Dialog(d) => {
+                record(&self.audit, &s.ctx, "web_dialog", json!({"kind": d.kind, "outcome": "opened", "by": "page"}));
+                self.bump();
+            }
+            SessionEvent::DialogClosed { .. } => self.bump(),
+            SessionEvent::Auth(a) => {
+                if let Some(m) = self.me.upgrade() {
+                    let s2 = s.clone();
+                    s.spawn(async move { m.ask_auth(&s2, a).await });
+                }
+            }
+            SessionEvent::FileChooser(f) => {
+                if let Some(m) = self.me.upgrade() {
+                    let s2 = s.clone();
+                    s.spawn(async move { m.ask_file(&s2, f).await });
+                }
+            }
+            SessionEvent::DownloadStarted { id, url, suggested_name, .. } => {
+                if let Some(m) = self.me.upgrade() {
+                    let s2 = s.clone();
+                    s.spawn(async move { m.ask_download(&s2, id, url, suggested_name).await });
+                }
+            }
+            SessionEvent::DownloadFinished { id, completed, path } => {
+                let refused = s.refused_downloads.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+                if refused {
+                    if let Some(p) = &path {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
+                record(&self.audit, &s.ctx, "web_download", json!({"outcome": if refused { "removed" } else if completed { "completed" } else { "failed" }}));
+            }
+            SessionEvent::Certificate(c) => {
+                if let Some(m) = self.me.upgrade() {
+                    let s2 = s.clone();
+                    s.spawn(async move { m.ask_certificate(&s2, c).await });
+                }
+            }
+            SessionEvent::Crashed { .. } => {
+                record(&self.audit, &s.ctx, "web_crashed", json!({}));
+                self.bump();
+            }
+            SessionEvent::BrowserEnded { .. } => {}
+        }
+    }
+
+    async fn ask<T>(&self, fut: Answer<T>) -> Option<T> {
+        tokio::time::timeout(self.settings.question_timeout, fut).await.ok()
+    }
+
+    async fn ask_origin(&self, s: &Arc<Session>, n: partnerit_web::NavigationRequest) {
+        let q = OriginQuestion {
+            session: s.name(),
+            purpose: s.purpose.clone(),
+            url: origin_and_path(&n.url),
+            origin: n.origin.clone(),
+            top_level: n.top_level,
+            frame: n.frame_id.clone(),
+            cause: n.cause.clone(),
+            redirect: n.redirect,
+        };
+        let (allow, by) = match self.ask(self.responder.origin(q)).await {
+            Some(OriginAnswer::Allow) => (true, "user"),
+            Some(OriginAnswer::Refuse) => (false, "user"),
+            None => (false, "timeout"),
+        };
+        let _ = s.web.answer_navigation(n.id, allow);
+        let kind = if allow { "web_origin_allowed" } else { "web_origin_refused" };
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), kind, json!({"origin": n.origin, "by": by, "cause": n.cause, "top_level": n.top_level, "url": origin_and_path(&n.url)}));
+        if allow && n.top_level {
+            record(&self.audit, &s.ctx, "web_navigated", json!({"url": origin_and_path(&n.url), "cause": n.cause, "redirect": n.redirect, "by": if n.cause.as_deref() == Some("api") { "agent" } else { "page" }}));
+        }
+    }
+
+    async fn ask_certificate(&self, s: &Arc<Session>, c: partnerit_web::CertificateQuestion) {
+        let Some(fp) = c.fingerprint.clone() else {
+            // The application's own connection could not read the certificate: nothing to show the user or to
+            // remember, so it is refused (deliberate: accepting an unseen certificate would be a blind exception).
+            let _ = s.web.answer_certificate(c.id, false);
+            record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_certificate", json!({"origin": c.origin, "error": c.error, "outcome": "refused", "by": "application", "reason": "no_fingerprint"}));
+            return;
+        };
+        let known = self.known.get(&c.origin);
+        if known.as_deref() == Some(fp.as_str()) {
+            let _ = s.web.answer_certificate(c.id, true);
+            record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_certificate", json!({"origin": c.origin, "fingerprint": fp, "changed": false, "outcome": "accepted", "by": "known_certificates"}));
+            return;
+        }
+        let q = CertificateQuestion { session: s.name(), purpose: s.purpose.clone(), origin: c.origin.clone(), url: c.url.clone(), error: c.error.clone(), fingerprint: fp.clone(), known: known.clone() };
+        let (accept, by) = match self.ask(self.responder.certificate(q)).await {
+            Some(CertificateAnswer::Accept) => (true, "user"),
+            Some(CertificateAnswer::Refuse) => (false, "user"),
+            None => (false, "timeout"),
+        };
+        let _ = s.web.answer_certificate(c.id, accept);
+        let mut remembered = false;
+        if accept {
+            remembered = self.known.set(&c.origin, &fp).is_ok();
+        }
+        record_with(
+            &self.audit,
+            &s.ctx.user_context(),
+            &s.name(),
+            "web_certificate",
+            json!({"origin": c.origin, "fingerprint": fp, "changed": known.is_some(), "error": c.error, "outcome": if accept { "accepted" } else { "refused" }, "by": by, "remembered": remembered}),
+        );
+    }
+
+    async fn ask_auth(&self, s: &Arc<Session>, a: partnerit_web::AuthRequest) {
+        let q = AuthQuestion { session: s.name(), purpose: s.purpose.clone(), origin: a.origin.clone(), url: a.url.clone(), realm: a.realm.clone(), scheme: a.scheme.clone(), proxy: a.proxy };
+        let outcome = match self.ask(self.responder.auth(q)).await {
+            Some(AuthAnswer::Provide { username, password }) => {
+                s.ctx.note_send();
+                let r = s.web.answer_auth(a.id, partnerit_web::AuthAnswer::Provide { username, password: password.expose().to_string() });
+                drop(password);
+                if r.is_ok() { "provided" } else { "failed" }
+            }
+            Some(AuthAnswer::Cancel) => {
+                let _ = s.web.answer_auth(a.id, partnerit_web::AuthAnswer::Cancel);
+                "cancelled"
+            }
+            None => {
+                let _ = s.web.answer_auth(a.id, partnerit_web::AuthAnswer::Cancel);
+                "timed_out"
+            }
+        };
+        let kind = if outcome == "provided" { "web_secret_provided" } else { "web_secret_cancelled" };
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), kind, json!({"kind": "http_auth", "origin": a.origin, "realm": a.realm, "scheme": a.scheme, "outcome": outcome}));
+    }
+
+    async fn ask_file(&self, s: &Arc<Session>, f: partnerit_web::FileChooserRequest) {
+        let q = FileQuestion { session: s.name(), origin: s.origin_of_tab(&f.tab), multiple: f.multiple };
+        let (files, outcome) = match self.ask(self.responder.file_chooser(q)).await {
+            Some(FileAnswer::Files(v)) if !v.is_empty() => (v, "allowed"),
+            Some(_) => (Vec::new(), "refused"),
+            None => (Vec::new(), "timed_out"),
+        };
+        if !files.is_empty() {
+            s.ctx.note_send();
+        }
+        let _ = s.web.answer_file_chooser(f.id, &files).await;
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_file_chooser", json!({"outcome": outcome, "files": files.len()}));
+    }
+
+    async fn ask_download(&self, s: &Arc<Session>, id: String, url: String, suggested_name: String) {
+        let origin = origin_of(&url).unwrap_or_default();
+        let q = DownloadQuestion { session: s.name(), origin: origin.clone(), url: url.clone(), suggested_name };
+        let (keep, outcome) = match self.ask(self.responder.download(q)).await {
+            Some(DownloadAnswer::Keep) => (true, "kept"),
+            Some(DownloadAnswer::Refuse) => (false, "refused"),
+            None => (false, "timed_out"),
+        };
+        if !keep {
+            s.refused_downloads.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone());
+            let _ = s.web.cancel_download(&id).await;
+        }
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_download", json!({"origin": origin, "url": url, "outcome": outcome}));
+    }
+
+    /// A password or one-time-code field: the user is asked, and the answer goes into the field and nowhere else.
+    /// Returns `provided`, `cancelled`, `timed_out` or `failed`.
+    async fn ask_secret(&self, s: &Arc<Session>, el: &ElementInfo) -> &'static str {
+        let kind = el.secret.unwrap_or(partnerit_web::SecretKind::Password);
+        let origin = s.origin_of_tab(&el.tab);
+        let q = SecretQuestion { session: s.name(), purpose: s.purpose.clone(), origin: origin.clone(), kind, role: el.role.clone(), name: el.name.clone(), reference: el.reference.clone() };
+        let outcome = match self.ask(self.responder.secret(q)).await {
+            Some(SecretAnswer::Provide(secret)) => {
+                s.ctx.note_send();
+                let r = s.web.fill_secret(&el.reference, secret.expose()).await;
+                drop(secret);
+                if r.is_ok() { "provided" } else { "failed" }
+            }
+            Some(SecretAnswer::Cancel) => "cancelled",
+            None => "timed_out",
+        };
+        let rec = if outcome == "provided" { "web_secret_provided" } else { "web_secret_cancelled" };
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), rec, json!({"kind": kind.as_str(), "origin": origin, "role": el.role, "name": el.name, "outcome": outcome}));
+        outcome
+    }
+
+    /// The refusal to type into a password or one-time-code field, turned into the question to the user.
+    async fn secret_field(&self, s: &Arc<Session>, who: &ConversationId, el: &ElementInfo, tool: &str) -> Fail {
+        let kind = el.secret.unwrap_or(partnerit_web::SecretKind::Password);
+        record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "web_input_blocked", json!({"tool": tool, "category": "secret_field", "kind": kind.as_str(), "role": el.role, "name": el.name}));
+        let outcome = self.ask_secret(s, el).await;
+        let field = format!("'{}' is a {} field", el.name, kind.as_str());
+        let msg = match outcome {
+            "provided" => format!("Not typed: {field}, and only the user enters its value. The user was asked in the application and entered it; the field now holds the user's value, which you do not see. Continue (for example submit the form)."),
+            "cancelled" => format!("Not typed: {field}, and only the user enters its value. The user was asked and declined. Do not try again; tell the user what you need."),
+            "timed_out" => format!("Not typed: {field}, and only the user enters its value. The user was asked but did not answer within {} s. Ask the user (tmux_web_ask_user) when they are there.", self.settings.question_timeout.as_secs()),
+            _ => format!("Not typed: {field}, and only the user enters its value. The user's answer could not be put into the field (the page changed); take a new snapshot."),
+        };
+        Fail::new(code::BLOCKED, "refused_field", msg)
+            .with("session", json!(s.name()))
+            .with("field", json!({"reference": el.reference, "role": el.role, "name": el.name, "kind": kind.as_str()}))
+            .with("asked_user", json!(true))
+            .with("user_answer", json!(outcome))
+    }
+
+    /// When the session ends (the agent, the user, the browser, end of all): its directory and lease go.
+    fn watch_end(&self, s: &Arc<Session>) {
+        let weak = self.me.clone();
+        let s2 = s.clone();
+        let h = tokio::spawn(async move {
+            let reason = s2.web.wait_ended().await;
+            // The profile is removed by the library's close; it is safe to call twice.
+            let _ = s2.web.close().await;
+            let note = s2.end_note.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            if let Some(m) = weak.upgrade() {
+                m.cleanup(&s2, reason.code(), &note.unwrap_or_else(|| reason.message()));
+            }
+        });
+        let mut w = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
+        w.retain(|h| !h.is_finished());
+        w.push(h);
+    }
+
+    /// The session leaves the list, its downloads directory is removed, the lease is forgotten, `web_ended` is
+    /// written once.
+    fn cleanup(&self, s: &Arc<Session>, code: &str, reason: &str) {
+        if s.cleaned.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.sessions.lock().unwrap_or_else(|p| p.into_inner()).retain(|x| !Arc::ptr_eq(x, s));
+        self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), reason.to_string());
+        self.book.leases().forget(&s.id());
+        record(&self.audit, &s.ctx, "web_ended", json!({"code": code, "reason": reason}));
+        event(&self.audit, &s.ctx, Event::SessionClosed { reason: reason.to_string() });
+        let _ = std::fs::remove_dir_all(&s.downloads);
+        for h in std::mem::take(&mut *s.tasks.lock().unwrap_or_else(|p| p.into_inner())) {
+            h.abort();
+        }
+        let id = s.id();
+        self.pictures.lock().unwrap_or_else(|p| p.into_inner()).retain(|_, (sid, _)| *sid != id);
+        self.bump();
+    }
+
+    /// Ends a session: the browser closed and its profile removed, then the cleanup.
+    async fn end_session(&self, s: &Arc<Session>, reason: &str) {
+        s.end_note.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| reason.to_string());
+        let _ = s.web.close().await;
+        let code = s.web.end_reason().map(|r| r.code()).unwrap_or("client_disconnected");
+        self.cleanup(s, code, reason);
+    }
+
+    // ---- the approval gate
+
+    fn refuse_secret(&self, s: &Session, who: &ConversationId, call: &GateCall<'_>, rule: &str) -> Fail {
+        let secret = guard::text_secret(call.text).filter(|c| c.rule == rule).unwrap_or(partnerit_secrets::CommandSecret { rule: rule.to_string(), kind: "credential".into(), range: None });
+        self.incidents.record(guard::text_incident(&s.ctx, &secret, call.text, call.field, &format!("tmux_web_{}", call.tool)));
+        record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "web_input_blocked", json!({"tool": call.tool, "category": "secret", "rule": rule}));
+        Fail::new(
+            code::BLOCKED,
+            "blocked_secret",
+            format!(
+                "BLOCKED (secret, rule {rule}): nothing was typed. Credentials are entered only by the user: type into the password field (the application then asks the user), or ask the user with tmux_web_ask_user."
+            ),
+        )
+        .with("session", json!(s.name()))
+        .with("rule", json!(rule))
+    }
+
+    fn held_fail(&self, s: &Session, call: &GateCall<'_>, st: &ApprovalStatus) -> Fail {
+        let mut f = partnerit_desktop_tools::gate::held(&s.name(), st).with("origin", json!(call.origin));
+        if let Some((role, name)) = &call.element {
+            f = f.with("element", json!({"role": role, "name": name}));
+        }
+        f
+    }
+
+    /// The guard and the approval gate for one call, after the lease and before anything is done (as the RDP tools'
+    /// gate). A secret is refused whatever the approval says. With `approval`, it is redeemed for exactly this call
+    /// (tool, origin, element, what is done), conversation and session, and only while nothing else was done in the
+    /// session (by an agent or the user) and it is not paused. Without it, a call that needs approval is held with a
+    /// picture of the element, and returned as `held_for_approval`.
+    async fn gate(&self, s: &Arc<Session>, who: &ConversationId, call: &GateCall<'_>, block: Option<Block>, approval: Option<&str>) -> Result<(), Fail> {
+        if let Some(Block::Secret(rule)) = &block {
+            return Err(self.refuse_secret(s, who, call, rule));
+        }
+        let key = s.ctx.session_key();
+        if let Some(id) = approval {
+            let Some(a) = self.approvals.get() else {
+                return Err(Fail::new(code::BLOCKED, "approval_not_valid", "The application's approval gate is not available, so no approval is valid. Nothing was done."));
+            };
+            let marker = self.markers.lock().unwrap_or_else(|p| p.into_inner()).get(id).copied();
+            let ctx = s.ctx.clone();
+            let s2 = s.clone();
+            let still_same = || async move { marker.is_some_and(|m| m == ctx.sends()) && !s2.paused() };
+            if let Err(msg) = a.redeem_checked(id, &call.exact, who.as_str(), Some(&key), still_same).await {
+                let withdrawn = a.status(who.as_str(), id).is_some_and(|st| st.state == ApprovalState::Withdrawn);
+                if withdrawn {
+                    self.markers.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+                }
+                let kind = if withdrawn { "session_changed" } else { "approval_not_valid" };
+                return Err(Fail::new(code::BLOCKED, kind, msg).with("session", json!(s.name())));
+            }
+            self.markers.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+            return Ok(());
+        }
+        let Some(Block::NeedsApproval { rule, risks }) = block else { return Ok(()) };
+        let Some(a) = self.approvals.get() else {
+            record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "web_input_blocked", json!({"tool": call.tool, "category": "needs_approval", "rule": rule, "text": call.display}));
+            return Err(Fail::new(code::BLOCKED, "blocked", format!(
+                "BLOCKED: the guard assesses this as irreversible ({}). It needs the user's approval in the application, and the approval gate is not available, so nothing was done. Do not retry it in another form; tell the user what you wanted to do and why.",
+                rule.clone().unwrap_or_else(|| risks.join(", "))
+            )).with("session", json!(s.name())));
+        };
+        if let Some(st) = a.existing(&call.exact, who.as_str(), Some(&key)) {
+            return Err(self.held_fail(s, call, &st));
+        }
+        let display = a.redact(&call.display);
+        let label = a.redact(&call.label);
+        let report = Report {
+            sections: vec![Section {
+                title: format!("web {}", call.tool),
+                server: Some(call.origin.clone()),
+                command: display.clone(),
+                outcome: Outcome::Unmeasured { action: call.action, labels: vec![label.clone()] },
+                items: Vec::new(),
+                more: 0,
+                notes: vec![Note::GuiLabel { label }, Note::CommandError { text: NOT_MEASURABLE.into() }],
+            }],
+        };
+        let sends = s.ctx.sends();
+        let spec = HoldSpec { display, exact: call.exact.clone(), conversation: who.as_str().to_string(), session: Some(key), origin: format!("web {}", call.tool), forced: rule.is_some(), rule, risks };
+        match a.hold(&spec, report) {
+            Ok(st) => {
+                let id = st.id.as_str().to_string();
+                self.markers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), sends);
+                if let Some(r) = &call.picture {
+                    // The application's own read: not counted as input.
+                    if let Ok(png) = s.web.screenshot(&call.tab, Some(r)).await {
+                        self.pictures.lock().unwrap_or_else(|p| p.into_inner()).insert(id, (s.id(), png));
+                    }
+                }
+                Err(self.held_fail(s, call, &st))
+            }
+            Err(e) => Err(Fail::new(code::BLOCKED, "approval_gate_failed", format!("The call needs the user's approval, but {e}. Nothing was done."))),
+        }
+    }
+
+    // ---- reading the page
+
+    /// `tmux_web_snapshot`: the page as text, an element per line with its reference. Values of password fields and of
+    /// fields the user edited are not in it; secrets are redacted with an incident.
+    pub async fn snapshot(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let mut sh = self.shield(&s, who, "tmux_web_snapshot");
+        let r = async {
+            let t = self.lease(&s, who, Duration::from_secs(30))?;
+            self.alive(&s)?;
+            self.not_paused(&s)?;
+            let _g = self.action(&s).await?;
+            self.not_paused(&s)?;
+            let tab = s.current_tab();
+            let snap = s.web.snapshot(&tab).await.map_err(|e| self.fail(&s, e))?;
+            *s.baseline.lock().unwrap_or_else(|p| p.into_inner()) = Some(who.clone());
+            s.ctx.set_origin(&origin_of(&snap.url).unwrap_or_else(|| s.ctx.origin()));
+            let red = sh.text("snapshot", &snap.text);
+            let (text, cut) = cut_redacted(red, MAX_TEXT_BYTES);
+            let mut v = json!({
+                "tab": tab, "elements": snap.elements, "secret_fields": snap.secret_fields, "edited_fields": snap.edited_fields,
+                "text": text,
+                "how_to_read": "One line per element: - <role> \"<name>\" [ref=<reference>]. Act on an element by its reference (tmux_web_click, tmux_web_type, tmux_web_select, tmux_web_key). Values of password fields and of fields the user edited are never shown.",
+            });
+            if cut {
+                v["note"] = json!(format!("The page text was cut to {MAX_TEXT_BYTES} bytes."));
+            }
+            let edits = s.edits_in(&tab);
+            if !edits.is_empty() {
+                v["edited_by_user"] = json!(edits.iter().map(element_json).collect::<Vec<_>>());
+            }
+            self.after(&s, &mut v, None, None, &t.notes).await;
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    /// `tmux_web_screenshot`: a PNG of the tab's viewport, or of one element. Refused when the page's text holds a
+    /// secret (a picture cannot be redacted; the snapshot can). Fields the user edited are masked.
+    pub async fn screenshot(&self, who: &ConversationId, name: Option<&str>, reference: Option<&str>) -> Result<(Value, Vec<u8>), Fail> {
+        let s = self.resolve(who, name)?;
+        let mut sh = self.shield(&s, who, "tmux_web_screenshot");
+        let mut png = Vec::new();
+        let r = async {
+            let t = self.lease(&s, who, Duration::from_secs(30))?;
+            self.alive(&s)?;
+            self.not_paused(&s)?;
+            if reference.is_some() {
+                self.baseline(&s, who)?;
+            }
+            let _g = self.action(&s).await?;
+            self.not_paused(&s)?;
+            let tab = s.current_tab();
+            // The application's own read of the page's text, for the detector.
+            let snap = s.web.snapshot(&tab).await.map_err(|e| self.fail(&s, e))?;
+            let scanned = format!("{}\n{}\n{}", snap.title, snap.url, snap.text);
+            if !partnerit_secrets::scan(&scanned).is_empty() {
+                let _ = sh.text("page_text", &scanned);
+                return Err(Fail::new(
+                    code::BLOCKED,
+                    "secret_on_page",
+                    "The page shows a secret, and a picture cannot be redacted, so no screenshot is returned. Use tmux_web_snapshot: the secret is replaced by a marker there.",
+                )
+                .with("session", json!(s.name())));
+            }
+            let raw = s.web.screenshot(&tab, reference).await.map_err(|e| self.fail(&s, e))?;
+            // Masked where the picture shows them: the fields the user edited, and every password and one-time-code
+            // field (a page shows a one-time code the user entered in plain text).
+            let mut rects = Vec::new();
+            let origin = match reference {
+                Some(r) => s.web.bounds(r).await.map(|b| (b.0, b.1)).unwrap_or((0.0, 0.0)),
+                None => (0.0, 0.0),
+            };
+            let mut hidden = s.web.edited_fields(&tab);
+            hidden.extend(masked_fields(&snap.text));
+            hidden.sort();
+            hidden.dedup();
+            for r in hidden {
+                if let Ok(Some(b)) = s.web.visible_bounds(&r).await {
+                    rects.push((b.0 - origin.0, b.1 - origin.1, b.2, b.3));
+                }
+            }
+            png = if rects.is_empty() { raw } else { crate::mask::mask(&raw, &rects).map_err(|e| Fail::new(code::BUSY, "screenshot_failed", format!("The picture could not be prepared: {e}")))? };
+            let mut v = json!({"tab": tab, "image": "PNG", "masked_fields": rects.len()});
+            if !rects.is_empty() {
+                v["note"] = json!("Password and one-time-code fields and fields the user edited are covered in the picture.");
+            }
+            self.after(&s, &mut v, None, None, &t.notes).await;
+            Ok(v)
+        }
+        .await;
+        let r = self.done(sh, r)?;
+        Ok((r, png))
+    }
+
+    /// `tmux_web_wait`: for the page to load, for a text in the page, or for an element (role and/or name), at most
+    /// `timeout`. Gives the element's reference when it appears.
+    pub async fn wait(&self, who: &ConversationId, name: Option<&str>, what: WaitFor, timeout: Duration) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let mut sh = self.shield(&s, who, "tmux_web_wait");
+        let r = async {
+            let timeout = timeout.min(MAX_WAIT);
+            let t = self.lease(&s, who, timeout + Duration::from_secs(30))?;
+            self.alive(&s)?;
+            self.not_paused(&s)?;
+            let tab = s.current_tab();
+            let start = Instant::now();
+            let mut v = match &what {
+                WaitFor::Load => {
+                    let loaded = s.web.wait_for_load(&tab, timeout).await.map_err(|e| self.fail(&s, e))?;
+                    json!({"waited_for": "load", "found": loaded})
+                }
+                WaitFor::Text(text) => loop {
+                    self.not_paused(&s)?;
+                    let snap = s.web.snapshot(&tab).await.map_err(|e| self.fail(&s, e))?;
+                    // Matched against the redacted text: a wait cannot confirm a guessed secret.
+                    if partnerit_secrets::redact(&snap.text).text.contains(text.as_str()) {
+                        break json!({"waited_for": "text", "found": true});
+                    }
+                    if start.elapsed() >= timeout {
+                        break json!({"waited_for": "text", "found": false});
+                    }
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                },
+                WaitFor::Element { role, name } => loop {
+                    self.not_paused(&s)?;
+                    let snap = s.web.snapshot(&tab).await.map_err(|e| self.fail(&s, e))?;
+                    *s.baseline.lock().unwrap_or_else(|p| p.into_inner()) = Some(who.clone());
+                    if let Some((r, ro, n)) = find_element(&snap.text, role.as_deref(), name.as_deref()) {
+                        break json!({"waited_for": "element", "found": true, "element": {"reference": r, "role": ro, "name": n}});
+                    }
+                    if start.elapsed() >= timeout {
+                        break json!({"waited_for": "element", "found": false});
+                    }
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                },
+            };
+            v["after_ms"] = json!(start.elapsed().as_millis() as u64);
+            self.after(&s, &mut v, None, None, &t.notes).await;
+            Ok(v)
+        }
+        .await;
+        let r = sh.result(r);
+        sh.finish(&self.incidents);
+        r
+    }
+
+    // ---- navigation
+
+    /// `tmux_web_navigate`: opens a URL in the current tab. An origin new to the session is asked of the user first.
+    pub async fn navigate(&self, who: &ConversationId, name: Option<&str>, url: &str) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_web_navigate");
+        let r = async {
+            let origin = Self::check_url(url)?;
+            let wait = if s.web.origin_decision(&origin).is_some() { self.settings.load_wait } else { self.settings.question_timeout + self.settings.load_wait };
+            let t = self.lease(&s, who, wait + Duration::from_secs(30))?;
+            self.alive(&s)?;
+            self.not_paused(&s)?;
+            if s.web.origin_decision(&origin) == Some(false) {
+                return Err(self.fail(&s, WebError::NavigationRefused(origin)));
+            }
+            let _g = self.action(&s).await?;
+            self.not_paused(&s)?;
+            let tab = s.current_tab();
+            s.ctx.note_send();
+            let n = s.web.navigate(&tab, url, wait).await.map_err(|e| self.fail(&s, e))?;
+            let mut v = json!({});
+            self.navigated_json(&s, &mut v, &n);
+            self.after(&s, &mut v, n.dialog, None, &t.notes).await;
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    /// `tmux_web_back`: one page back in the current tab.
+    pub async fn back(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_web_back");
+        let r = async {
+            let wait = self.settings.question_timeout + self.settings.load_wait;
+            let t = self.lease(&s, who, wait + Duration::from_secs(30))?;
+            self.alive(&s)?;
+            self.not_paused(&s)?;
+            let _g = self.action(&s).await?;
+            self.not_paused(&s)?;
+            let tab = s.current_tab();
+            s.ctx.note_send();
+            let n = s.web.back(&tab, wait).await.map_err(|e| self.fail(&s, e))?;
+            let mut v = json!({});
+            self.navigated_json(&s, &mut v, &n);
+            self.after(&s, &mut v, n.dialog, None, &t.notes).await;
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    // ---- input
+
+    /// Describes a reference for an action: the session's baseline first.
+    async fn element(&self, s: &Session, who: &ConversationId, reference: &str) -> Result<ElementInfo, Fail> {
+        self.baseline(s, who)?;
+        s.web.describe(reference).await.map_err(|e| self.fail(s, e))
+    }
+
+    /// `tmux_web_click`: a click on the element (its centre, after scrolling it into view). A destructive name is held
+    /// for the user's approval.
+    pub async fn click(&self, who: &ConversationId, name: Option<&str>, reference: &str, approval: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_web_click");
+        let r = async {
+            let t = self.lease(&s, who, Duration::from_secs(60))?;
+            self.alive(&s)?;
+            self.not_paused(&s)?;
+            let el = self.element(&s, who, reference).await?;
+            let origin = s.origin_of_tab(&el.tab);
+            let call = GateCall {
+                tool: "click",
+                field: "reference",
+                text: "",
+                exact: exact("click", &origin, Some(&el), ""),
+                display: format!("click {} on {}", describe_el(&el), origin_and_path(&s.page(&el.tab).0)),
+                picture: Some(reference.to_string()),
+                action: UnmeasuredAction::ClickElement,
+                label: el.name.clone(),
+                origin: origin.clone(),
+                tab: el.tab.clone(),
+                element: Some((el.role.clone(), el.name.clone())),
+            };
+            self.gate(&s, who, &call, guard::decide_label(&el.name), approval).await?;
+            let _g = self.action(&s).await?;
+            self.not_paused(&s)?;
+            s.ctx.note_send();
+            let out = s.web.click(reference).await.map_err(|e| self.fail(&s, e))?;
+            record(&self.audit, &s.ctx, "web_click", json!({"origin": origin, "role": el.role, "name": el.name}));
+            let mut v = json!({"clicked": element_json(&el)});
+            self.after(&s, &mut v, out.dialog, approval, &t.notes).await;
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    /// `tmux_web_type`: text into a field (`clear` replaces what is there). A password or one-time-code field is refused
+    /// and the user is asked instead; a secret in the text is refused with an incident; text a shell would run
+    /// destructively is held.
+    pub async fn type_text(&self, who: &ConversationId, name: Option<&str>, reference: &str, text: &str, clear: bool, approval: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_web_type");
+        let r = async {
+            let t = self.lease(&s, who, self.settings.question_timeout + Duration::from_secs(60))?;
+            self.alive(&s)?;
+            self.not_paused(&s)?;
+            let el = self.element(&s, who, reference).await?;
+            if el.secret.is_some() {
+                return Err(self.secret_field(&s, who, &el, "type").await);
+            }
+            let origin = s.origin_of_tab(&el.tab);
+            let n = text.chars().count();
+            let call = GateCall {
+                tool: "type",
+                field: "text",
+                text,
+                exact: exact("type", &origin, Some(&el), &format!("{clear}\n{text}")),
+                display: format!("type {} into {} on {}", serde_json::to_string(text).unwrap_or_default(), describe_el(&el), origin_and_path(&s.page(&el.tab).0)),
+                picture: Some(reference.to_string()),
+                action: UnmeasuredAction::TypeIntoDesktop,
+                label: el.name.clone(),
+                origin: origin.clone(),
+                tab: el.tab.clone(),
+                element: Some((el.role.clone(), el.name.clone())),
+            };
+            self.gate(&s, who, &call, guard::decide_text(text), approval).await?;
+            let _g = self.action(&s).await?;
+            self.not_paused(&s)?;
+            s.ctx.note_send();
+            let out = match s.web.type_text(reference, text, clear).await {
+                Err(WebError::RefusedField(_)) => return Err(self.secret_field(&s, who, &el, "type").await),
+                r => r.map_err(|e| self.fail(&s, e))?,
+            };
+            record(&self.audit, &s.ctx, "web_text", json!({"origin": origin, "role": el.role, "name": el.name, "length": n, "clear": clear}));
+            let mut v = json!({"typed_characters": n, "into": element_json(&el)});
+            self.after(&s, &mut v, out.dialog, approval, &t.notes).await;
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    /// `tmux_web_select`: an option of a `<select>` by its label, value or index. A destructive option label is held.
+    pub async fn select(&self, who: &ConversationId, name: Option<&str>, reference: &str, choice: OptionChoice, approval: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_web_select");
+        let r = async {
+            let t = self.lease(&s, who, Duration::from_secs(60))?;
+            self.alive(&s)?;
+            self.not_paused(&s)?;
+            let el = self.element(&s, who, reference).await?;
+            let info = s.web.select_options(reference).await.map_err(|e| self.fail(&s, e))?;
+            let chosen = match &choice {
+                OptionChoice::Index(i) => info.options.get(*i),
+                OptionChoice::Value(v) => info.options.iter().find(|o| &o.value == v),
+                OptionChoice::Label(l) => info.options.iter().find(|o| &o.label == l).or_else(|| {
+                    let w = l.trim().to_lowercase();
+                    info.options.iter().find(|o| o.label.trim().to_lowercase() == w)
+                }),
+            };
+            let Some(opt) = chosen.cloned() else {
+                let labels: Vec<&str> = info.options.iter().map(|o| o.label.as_str()).collect();
+                return Err(Fail::new(code::USAGE, "no_such_option", format!("No such option. The options are: {}", serde_json::to_string(&labels).unwrap_or_default())).with("session", json!(s.name())));
+            };
+            let origin = s.origin_of_tab(&el.tab);
+            let call = GateCall {
+                tool: "select",
+                field: "option",
+                text: "",
+                exact: exact("select", &origin, Some(&el), &opt.label),
+                display: format!("choose {} in {} on {}", serde_json::to_string(&opt.label).unwrap_or_default(), describe_el(&el), origin_and_path(&s.page(&el.tab).0)),
+                picture: Some(reference.to_string()),
+                action: UnmeasuredAction::ClickElement,
+                label: opt.label.clone(),
+                origin: origin.clone(),
+                tab: el.tab.clone(),
+                element: Some((el.role.clone(), el.name.clone())),
+            };
+            self.gate(&s, who, &call, guard::decide_label(&opt.label), approval).await?;
+            let _g = self.action(&s).await?;
+            self.not_paused(&s)?;
+            s.ctx.note_send();
+            let out = s.web.select_option(reference, &OptionChoice::Value(opt.value.clone())).await.map_err(|e| self.fail(&s, e))?;
+            record(&self.audit, &s.ctx, "web_select", json!({"origin": origin, "role": el.role, "name": el.name, "option": opt.label}));
+            let mut v = json!({"selected": opt.label, "in": element_json(&el)});
+            self.after(&s, &mut v, out.dialog, approval, &t.notes).await;
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    /// `tmux_web_key`: a key with modifiers, to the element (focused first) or to the focused element. Held: a dangerous
+    /// combination, Enter or Space on an element with a destructive name, Enter in a field whose form is submitted
+    /// through a button with a destructive name. A character typed into a password field is refused like `type`.
+    pub async fn key(&self, who: &ConversationId, name: Option<&str>, key: &str, reference: Option<&str>, approval: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_web_key");
+        let r = async {
+            let kp = KeyPress::parse(key).ok_or_else(|| {
+                Fail::usage(format!(
+                    "unknown key '{}': give Mod+Mod+Key with modifiers Control, Shift, Alt, Meta and a DOM key name (Enter, Escape, Tab, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home, End, F1-F12, Space) or one character",
+                    shown(key)
+                ))
+            })?;
+            let t = self.lease(&s, who, self.settings.question_timeout + Duration::from_secs(60))?;
+            self.alive(&s)?;
+            self.not_paused(&s)?;
+            let tab = match reference {
+                Some(_) => None,
+                None => Some(s.current_tab()),
+            };
+            let target = match reference {
+                Some(r) => Some(self.element(&s, who, r).await?),
+                None => s.web.focused(tab.as_deref().unwrap_or_default()).await.map_err(|e| self.fail(&s, e))?,
+            };
+            let tab = target.as_ref().map(|e| e.tab.clone()).or(tab).unwrap_or_else(|| s.current_tab());
+            if let Some(el) = &target {
+                if el.secret.is_some() && guard::types_character(&kp) {
+                    return Err(self.secret_field(&s, who, el, "key").await);
+                }
+            }
+            let origin = s.origin_of_tab(&tab);
+            let page = origin_and_path(&s.page(&tab).0);
+            let name_of_key = guard::key_name(&kp);
+            let mut block = guard::decide_key(&kp);
+            let mut picture = None;
+            let mut label = name_of_key.clone();
+            let mut display = format!("press {key} on {page}");
+            let mut action = UnmeasuredAction::SendKeys;
+            if block.is_none() && guard::activates(&kp) {
+                if let Some(el) = &target {
+                    if let Some(b) = guard::decide_label(&el.name) {
+                        block = Some(b);
+                        picture = Some(el.reference.clone());
+                        label = el.name.clone();
+                        display = format!("press {key} on {} (acts like a click) on {page}", describe_el(el));
+                        action = UnmeasuredAction::ClickElement;
+                    }
+                }
+            }
+            if block.is_none() && kp.key == "Enter" && kp.modifiers == 0 {
+                if let Some(el) = &target {
+                    if el.tag == "input" {
+                        if let Ok(Some(b)) = s.web.default_button(&el.reference).await {
+                            if let Some(bl) = guard::decide_label(&b.name) {
+                                block = Some(bl);
+                                picture = Some(b.reference.clone());
+                                label = b.name.clone();
+                                display = format!("press Enter in {}: submits the form through {} on {page}", describe_el(el), describe_el(&b));
+                                action = UnmeasuredAction::ClickElement;
+                            }
+                        }
+                    }
+                }
+            }
+            let call = GateCall {
+                tool: "key",
+                field: "key",
+                text: "",
+                exact: exact("key", &origin, target.as_ref(), &name_of_key),
+                display,
+                picture,
+                action,
+                label,
+                origin: origin.clone(),
+                tab: tab.clone(),
+                element: target.as_ref().map(|e| (e.role.clone(), e.name.clone())),
+            };
+            self.gate(&s, who, &call, block, approval).await?;
+            let _g = self.action(&s).await?;
+            self.not_paused(&s)?;
+            s.ctx.note_send();
+            if let Some(r) = reference {
+                s.web.focus(r).await.map_err(|e| self.fail(&s, e))?;
+            }
+            let out = s.web.key(&tab, &kp).await.map_err(|e| self.fail(&s, e))?;
+            let (role, ename) = target.as_ref().map(|e| (e.role.clone(), e.name.clone())).unwrap_or_default();
+            record(&self.audit, &s.ctx, "web_key", json!({"origin": origin, "key": name_of_key, "role": role, "name": ename}));
+            let mut v = json!({"pressed": key});
+            if let Some(el) = &target {
+                v["to"] = element_json(el);
+            }
+            self.after(&s, &mut v, out.dialog, approval, &t.notes).await;
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    /// `tmux_web_dialog`: answers the page's script dialog. Accepting a `confirm` (or leaving a page) whose message
+    /// looks destructive is held; the text of a `prompt` goes through the typed-text check.
+    pub async fn dialog(&self, who: &ConversationId, name: Option<&str>, accept: bool, text: Option<&str>, approval: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_web_dialog");
+        let r = async {
+            let t = self.lease(&s, who, Duration::from_secs(60))?;
+            self.alive(&s)?;
+            self.not_paused(&s)?;
+            let tab = s.current_tab();
+            let d = s.web.dialog(&tab).ok_or_else(|| self.fail(&s, WebError::NoDialog))?;
+            let origin = s.origin_of_tab(&tab);
+            let text = if d.kind == "prompt" && accept { text } else { None };
+            let mut block = None;
+            if accept {
+                if let Some(t) = text {
+                    block = guard::decide_text(t);
+                }
+                if block.is_none() && matches!(d.kind.as_str(), "confirm" | "beforeunload") {
+                    block = guard::decide_label(&d.message);
+                }
+            }
+            let answer = if accept { "accept" } else { "dismiss" };
+            let call = GateCall {
+                tool: "dialog",
+                field: "prompt_text",
+                text: text.unwrap_or_default(),
+                exact: exact("dialog", &origin, None, &format!("{}\n{}\n{answer}\n{}", d.kind, d.message, text.unwrap_or_default())),
+                display: format!("{answer} the {} dialog {} on {}", d.kind, serde_json::to_string(&d.message).unwrap_or_default(), origin_and_path(&s.page(&tab).0)),
+                picture: None,
+                action: UnmeasuredAction::ClickElement,
+                label: d.message.clone(),
+                origin: origin.clone(),
+                tab: tab.clone(),
+                element: None,
+            };
+            self.gate(&s, who, &call, block, approval).await?;
+            let _g = self.action(&s).await?;
+            self.not_paused(&s)?;
+            s.ctx.note_send();
+            s.web.answer_dialog(&tab, accept, text).map_err(|e| self.fail(&s, e))?;
+            record(&self.audit, &s.ctx, "web_dialog", json!({"kind": d.kind, "outcome": if accept { "accepted" } else { "dismissed" }, "by": "agent", "text_length": text.map(|t| t.chars().count())}));
+            let mut v = json!({"dialog": d.kind, "answer": answer});
+            self.after(&s, &mut v, None, approval, &t.notes).await;
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    /// `tmux_web_tabs`: `list`, `switch` to a tab, or `close` one (by its id or its number in the list).
+    pub async fn tabs(&self, who: &ConversationId, name: Option<&str>, action: &str, tab: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_web_tabs");
+        let r = async {
+            let t = self.lease(&s, who, Duration::from_secs(30))?;
+            self.alive(&s)?;
+            let list = s.web.tabs();
+            let pick = |want: Option<&str>| -> Result<String, Fail> {
+                let want = want.ok_or_else(|| Fail::usage("parameter `tab` is required: a tab's id or its number from the list"))?;
+                if let Ok(n) = want.parse::<usize>() {
+                    return list.get(n.wrapping_sub(1)).map(|t| t.tab.clone()).ok_or_else(|| Fail::usage(format!("no tab number {n}; there are {}", list.len())));
+                }
+                list.iter().find(|t| t.tab == want).map(|t| t.tab.clone()).ok_or_else(|| Fail::usage(format!("no tab '{}'", shown(want))))
+            };
+            let mut v = match action {
+                "list" => json!({}),
+                "switch" => {
+                    self.not_paused(&s)?;
+                    let id = pick(tab)?;
+                    s.ctx.note_send();
+                    s.set_tab(&id);
+                    s.ctx.set_origin(&s.origin_of_tab(&id));
+                    record(&self.audit, &s.ctx, "web_tab", json!({"action": "switch", "by": "agent"}));
+                    self.bump();
+                    json!({"switched_to": id, "next": "Take a snapshot of this tab before acting on it."})
+                }
+                "close" => {
+                    self.not_paused(&s)?;
+                    let id = pick(tab)?;
+                    if list.len() <= 1 {
+                        return Err(Fail::usage("this is the session's only tab; close the session with tmux_web_close"));
+                    }
+                    let _g = self.action(&s).await?;
+                    s.ctx.note_send();
+                    s.web.close_tab(&id).await.map_err(|e| self.fail(&s, e))?;
+                    record(&self.audit, &s.ctx, "web_tab", json!({"action": "close", "by": "agent"}));
+                    json!({"closed": id})
+                }
+                other => return Err(Fail::usage(format!("action must be list, switch or close (got '{}')", shown(other)))),
+            };
+            let cur = s.current_tab();
+            for t in s.web.tabs() {
+                let _ = s.web.page_info(&t.tab).await;
+            }
+            v["tabs"] = json!(s
+                .web
+                .tabs()
+                .iter()
+                .enumerate()
+                .map(|(i, t)| json!({"number": i + 1, "tab": t.tab, "url": t.url, "title": t.title, "current": t.tab == cur, "opened_by_page": t.opener.is_some()}))
+                .collect::<Vec<_>>());
+            if !t.notes.is_empty() {
+                v["notes"] = json!(t.notes);
+            }
+            v["session"] = json!(s.name());
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    /// `tmux_web_ask_user`: the agent's request to the user (log in, confirm something). Returns when the user is done
+    /// (and gave control back) or declines, or the time runs out: the outcome and what changed, never what the user
+    /// typed.
+    pub async fn ask_user(&self, who: &ConversationId, name: Option<&str>, message: &str, timeout: Option<Duration>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_web_ask_user");
+        let r = async {
+            if message.trim().is_empty() {
+                return Err(Fail::usage("parameter `message` is required: say what the user should do"));
+            }
+            let wait = timeout.unwrap_or(self.settings.question_timeout).min(MAX_ASK);
+            let t = self.lease(&s, who, wait + Duration::from_secs(30))?;
+            self.alive(&s)?;
+            if let Some(secret) = guard::text_secret(message) {
+                let call = GateCall {
+                    tool: "ask_user",
+                    field: "message",
+                    text: message,
+                    exact: String::new(),
+                    display: String::new(),
+                    picture: None,
+                    action: UnmeasuredAction::Other,
+                    label: String::new(),
+                    origin: s.ctx.origin(),
+                    tab: s.current_tab(),
+                    element: None,
+                };
+                return Err(self.refuse_secret(&s, who, &call, &secret.rule));
+            }
+            let tab = s.current_tab();
+            let q = UserRequest { session: s.name(), purpose: s.purpose.clone(), origin: s.origin_of_tab(&tab), conversation: who.as_str().to_string(), message: message.to_string() };
+            let started = Instant::now();
+            let outcome = match tokio::time::timeout(wait, self.responder.ask_user(q)).await {
+                Ok(UserAnswer::Done) => "done",
+                Ok(UserAnswer::Declined) => "declined",
+                Err(_) => "timed_out",
+            };
+            record(&self.audit, &s.ctx, "web_user_asked", json!({"message": message, "outcome": outcome, "after_s": started.elapsed().as_secs()}));
+            let tab = s.current_tab();
+            let edits = s.edits_in(&tab);
+            let mut v = json!({
+                "outcome": outcome, "paused": s.paused(),
+                "edited_by_user": edits.iter().map(element_json).collect::<Vec<_>>(),
+            });
+            v["message"] = json!(match outcome {
+                "done" => "The user is done and gave control back. Take a snapshot to see the page now; fields the user edited show no values.",
+                "declined" => "The user declined. Do not ask again for the same thing; continue without it or tell the user what you need.",
+                _ => "The user did not answer in time.",
+            });
+            if s.paused() {
+                v["note"] = json!("The user still has control of the page; wait until they give it back.");
+            }
+            self.after(&s, &mut v, None, None, &t.notes).await;
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    // ---- status, sessions, release, close
+
+    /// `tmux_web_status`: never takes the lease; refused when another conversation holds it.
+    pub async fn status(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let mut sh = self.shield(&s, who, "tmux_web_status");
+        let r = async {
+            if let Err(e) = self.book.leases().check(&s.id(), who) {
+                return Err(self.busy(&s, who, e));
+            }
+            let tab = s.current_tab();
+            let paused = s.paused();
+            let mut v = json!({
+                "state": if s.ended() { "ENDED" } else if paused { "PAUSED" } else { "READY" },
+                "control": if paused { "user" } else { "agent" }, "purpose": s.purpose,
+                "lease": self.book.leases().describe(&s.id(), who).to_string(),
+                "edited_by_user": s.edits_in(&tab).iter().map(element_json).collect::<Vec<_>>(),
+            });
+            self.after(&s, &mut v, None, None, &[]).await;
+            Ok(v)
+        }
+        .await;
+        let r = sh.result(r);
+        sh.finish(&self.incidents);
+        r
+    }
+
+    /// `tmux_web_sessions`.
+    pub fn sessions(&self, who: &ConversationId) -> Value {
+        let list: Vec<Value> = self
+            .list()
+            .into_iter()
+            .map(|i| {
+                let lease = match &i.holder {
+                    None => "free".to_string(),
+                    Some(h) if h == who => "this conversation".to_string(),
+                    Some(h) => format!("HELD: other conversation {}, idle {}s", h.id8(), i.idle_secs),
+                };
+                json!({"session": i.name, "state": i.state, "url": i.url, "title": i.title, "purpose": i.purpose, "tabs": i.tabs, "lease": lease})
+            })
+            .collect();
+        json!({
+            "sessions": list,
+            "note": "Name the session in the `session` parameter when there are several. Do not use a session held by another conversation: ask the user (wait, or a takeover by the user).",
+        })
+    }
+
+    /// Every session with owner and state, for the sessions panel. Title and URL are redacted (no incident: the
+    /// panel shows the same text again on every refresh); the URL is origin and path.
+    pub fn list(&self) -> Vec<SessionInfo> {
+        self.all()
+            .into_iter()
+            .map(|s| {
+                let holder = self.book.leases().holder(&s.id());
+                let paused = if s.paused() { s.paused_by.lock().unwrap_or_else(|p| p.into_inner()).clone() } else { None };
+                let tab = s.current_tab();
+                let (url, title) = s.page(&tab);
+                let (w, h) = self.settings.viewport;
+                let d = s.web.device_scale();
+                SessionInfo {
+                    name: s.name(),
+                    id: s.id(),
+                    purpose: partnerit_secrets::redact(&s.purpose).text,
+                    origin: origin_of(&url).unwrap_or_default(),
+                    url: partnerit_secrets::redact(&origin_and_path(&url)).text,
+                    title: partnerit_secrets::redact(&title).text,
+                    tabs: s.web.tabs().len(),
+                    state: if s.ended() { "ENDED" } else if s.paused() { "PAUSED" } else { "READY" },
+                    idle_secs: holder.as_ref().map(|h| h.idle_secs).unwrap_or(0),
+                    holder: holder.map(|h| h.holder),
+                    created_ms: s.created_ms,
+                    paused_by: paused.as_ref().map(|p| p.0.clone()),
+                    paused_since_ms: paused.map(|p| p.1),
+                    view: ((f64::from(w) * d).round() as u32, (f64::from(h) * d).round() as u32),
+                }
+            })
+            .collect()
+    }
+
+    /// `tmux_web_release`.
+    pub fn release(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        match self.book.leases().release(&s.id(), who) {
+            ReleaseOutcome::Released => {
+                s.ctx.set_actor(who);
+                event(&self.audit, &s.ctx, Event::LeaseReleased {});
+                self.bump();
+                Ok(json!({"session": s.name(), "lease": "released"}))
+            }
+            ReleaseOutcome::NotHolder { state } => Ok(json!({"session": s.name(), "lease": format!("not held by this conversation ({state})")})),
+        }
+    }
+
+    /// `tmux_web_close`: the browser ends and its profile (cookies, the login) is removed. Refused while another
+    /// conversation holds the session.
+    pub async fn close(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        {
+            let _t = self.lease(&s, who, Duration::ZERO)?;
+        }
+        let n = s.name();
+        record_with(&self.audit, &s.ctx.context_for(who), &n, "web_disconnect", json!({"by": "agent"}));
+        self.end_session(&s, "closed by the agent").await;
+        Ok(json!({"session": n, "state": "CLOSED", "message": "The browser is closed and its profile removed: the login to the page is gone with it."}))
+    }
+
+    /// Ends every session (logout, window close): browsers closed, profiles removed, `web_ended` with `reason`.
+    /// Returns how many were open.
+    pub async fn end_all(&self, reason: &str) -> usize {
+        let all = self.all();
+        for s in &all {
+            self.end_session(s, reason).await;
+        }
+        let watchers: Vec<_> = std::mem::take(&mut *self.watchers.lock().unwrap_or_else(|p| p.into_inner()));
+        for h in watchers {
+            let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
+        }
+        all.len()
+    }
+
+    // ---- the user's control
+
+    /// The user takes the page in the window: the agents' actions and reads are refused until
+    /// [`WebManager::resume_by_user`]; the form fields' state is hashed in the page so the user's edits can be told
+    /// later (their values never leave the page). False when there is no such session or it was already paused.
+    pub async fn pause_by_user(&self, name: &str, by: &str) -> bool {
+        let Some(s) = self.by_name(name) else { return false };
+        if s.paused.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = Some((by.to_string(), now_ms()));
+        let mut marked = 0;
+        for t in s.web.tabs() {
+            if s.web.begin_user_control(&t.tab).await.is_ok() {
+                marked += 1;
+            }
+        }
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_paused", json!({"by": "user", "user": by, "tabs": marked}));
+        self.bump();
+        true
+    }
+
+    /// The user gives control back: the fields they edited are remembered (reference, role, name; no values) and
+    /// reported to the agent without their values until the page is submitted or loaded again. Returns how many.
+    pub async fn resume_by_user(&self, name: &str) -> Option<usize> {
+        let s = self.by_name(name)?;
+        if !s.paused() {
+            return None;
+        }
+        let mut edits = Vec::new();
+        for t in s.web.tabs() {
+            if let Ok(e) = s.web.end_user_control(&t.tab).await {
+                edits.extend(e);
+            }
+        }
+        let n = edits.len();
+        {
+            let mut u = s.user_edits.lock().unwrap_or_else(|p| p.into_inner());
+            u.retain(|x| !edits.iter().any(|e| e.reference == x.reference));
+            u.extend(edits);
+        }
+        *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        s.paused.store(false, Ordering::SeqCst);
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_resumed", json!({"by": "user", "edited_fields": n}));
+        self.bump();
+        Some(n)
+    }
+
+    /// The user's mouse and keyboard from the window's view, to the current tab. Only while the user has control;
+    /// otherwise refused with `not_paused`. Counts as input to the session (an approval held before it can no longer be
+    /// redeemed). Not recorded: what the user types may be a password.
+    pub fn user_input(&self, name: &str, events: &[UserInput]) -> Result<(), Fail> {
+        let Some(s) = self.by_name(name) else {
+            return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no web session '{}'.", shown(name))));
+        };
+        if !s.paused() {
+            return Err(Fail::new(code::BUSY, "not_paused", "The agents control this session: take control (pause) before sending input.").with("session", json!(s.name())));
+        }
+        if events.is_empty() {
+            return Ok(());
+        }
+        s.ctx.note_send();
+        let tab = s.current_tab();
+        s.web.input_from_user(&tab, events).map_err(|e| self.fail(&s, e))
+    }
+
+    /// The user ends the session from the window, whoever holds it. False when there is no such session.
+    pub async fn disconnect_by_user(&self, name: &str, by: &str) -> bool {
+        let Some(s) = self.by_name(name) else { return false };
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_disconnect", json!({"by": "user", "user": by}));
+        self.end_session(&s, "closed by the user").await;
+        true
+    }
+}
+
+/// The references of the snapshot's lines marked as a password, a one-time code or edited by the user: the fields a
+/// screenshot covers.
+pub fn masked_fields(snapshot: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in snapshot.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("- ") else { continue };
+        let Some((_, after_role)) = rest.split_once(' ') else { continue };
+        // The name is a JSON string; the marks follow it.
+        let mut de = serde_json::Deserializer::from_str(after_role).into_iter::<String>();
+        if !matches!(de.next(), Some(Ok(_))) {
+            continue;
+        }
+        let tail = &after_role[de.byte_offset()..];
+        let Some((marks, reference)) = tail.rsplit_once("[ref=") else { continue };
+        if marks.split_whitespace().any(|t| matches!(t, "password" | "one-time-code" | "edited-by-user")) {
+            out.push(reference.split(']').next().unwrap_or_default().to_string());
+        }
+    }
+    out
+}
+
+/// The first line of a snapshot with the role (exact) and a name containing `name`: (reference, role, name).
+pub fn find_element(snapshot: &str, role: Option<&str>, name: Option<&str>) -> Option<(String, String, String)> {
+    for line in snapshot.lines() {
+        let l = line.trim_start();
+        let Some(rest) = l.strip_prefix("- ") else { continue };
+        let (r, after) = rest.split_once(' ').unwrap_or((rest, ""));
+        if role.is_some_and(|w| w != r) {
+            continue;
+        }
+        let n: String = if after.starts_with('"') {
+            let mut de = serde_json::Deserializer::from_str(after).into_iter::<String>();
+            de.next().and_then(Result::ok).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if name.is_some_and(|w| !n.contains(w)) {
+            continue;
+        }
+        let Some((_, reference)) = l.rsplit_once("[ref=") else { continue };
+        let reference = reference.split(']').next().unwrap_or_default().to_string();
+        return Some((reference, r.to_string(), n));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_from_urls() {
+        assert_eq!(default_name("https://panel.example.org/admin?x=1"), "ai-web-panel");
+        assert_eq!(default_name("http://127.0.0.1:8701/"), "ai-web-127-0-0-1-8701");
+        assert_eq!(default_name("https://[::1]:9443/"), "ai-web-1-9443");
+        assert!(valid_session_name(&default_name("http://localhost:8080")));
+    }
+
+    #[test]
+    fn elements_found_in_a_snapshot() {
+        let s = "- heading \"Hosts\" [ref=e1]\n  - button \"Delete\" [ref=e7]\n  - textbox \"User\" value=\"admin\" [ref=e9]";
+        assert_eq!(find_element(s, Some("button"), Some("Del")), Some(("e7".into(), "button".into(), "Delete".into())));
+        assert_eq!(find_element(s, None, Some("User")).map(|x| x.0), Some("e9".into()));
+        assert_eq!(find_element(s, Some("link"), None), None);
+    }
+
+    #[test]
+    fn secret_and_edited_fields_are_masked() {
+        let s = "- textbox \"Password\" password [ref=e3]\n- textbox \"One-time code\" one-time-code focused [ref=e4]\n- textbox \"User\" edited-by-user [ref=e5]\n- textbox \"password\" value=\"x\" [ref=e6]\n- button \"Sign in\" [ref=e7]";
+        assert_eq!(masked_fields(s), vec!["e3", "e4", "e5"]);
+    }
+}

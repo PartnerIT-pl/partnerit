@@ -1,0 +1,213 @@
+//! The questions of a web session to the user: the window answers them (work package 8.3), the test driver answers
+//! them from a script. Shaped like `partnerit-rdp-tools`' `RdpResponder`: each question is a future; the manager waits for it
+//! at most [`crate::WebSettings::question_timeout`] (120 s, as the SSH password window) and then drops it, which the
+//! window sees as the answer channel closing (a `tokio::sync::oneshot::Sender::closed`), so it can take the question
+//! down. A question that times out is answered the safe way (refuse, cancel) and recorded as `timeout`.
+//!
+//! What the user enters (a password, a one-time code, an HTTP account and password) goes from the answer to the
+//! browser only: [`crate::WebManager`] passes it to `partnerit_web::WebSession::fill_secret` or `answer_auth` and drops it.
+//! It is never in a tool result, an audit record, an event or a log.
+//!
+//! Defaults of this first version (decided in work package 8.2): a file chooser and a download are refused unless the
+//! window's answer allows them; the trait's default methods refuse without asking, so an answerer that does not
+//! implement them never lets a page read a local file or write one.
+
+use partnerit_web::SecretKind;
+use std::fmt;
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+
+/// A question's answer, later.
+pub type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// A value the user typed (a password, a one-time code). Not printable; zeroed when dropped.
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(s: impl Into<String>) -> Secret {
+        Secret(s.into())
+    }
+
+    /// The value, for the one place that gives it to the browser.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        // Overwrite the bytes before the allocation is freed.
+        let mut v = std::mem::take(&mut self.0).into_bytes();
+        for b in v.iter_mut() {
+            // SAFETY: `b` is a valid, aligned and exclusive reference into the vector. The volatile write keeps the
+            // compiler from removing the zeroing as a dead store.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        drop(v);
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(hidden)")
+    }
+}
+
+/// An origin new to the session: the request is held until the answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OriginQuestion {
+    pub session: String,
+    /// What the agent opened the session for.
+    pub purpose: String,
+    /// The requested URL as origin and path (no query, no fragment).
+    pub url: String,
+    pub origin: String,
+    /// The tab's own document (not a frame inside it).
+    pub top_level: bool,
+    /// The frame's id (for a frame: which one).
+    pub frame: String,
+    /// `api` (an agent's tool), `redirect`, or the browser's reason (`anchorClick`, `scriptInitiated`, ...).
+    pub cause: Option<String>,
+    pub redirect: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OriginAnswer {
+    Allow,
+    Refuse,
+}
+
+/// A TLS certificate the browser does not trust, for one origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertificateQuestion {
+    pub session: String,
+    pub purpose: String,
+    pub origin: String,
+    /// The URL as origin and path.
+    pub url: String,
+    /// The browser's error (`ERR_CERT_AUTHORITY_INVALID`, ...).
+    pub error: String,
+    /// SHA-256 of the certificate the server presented (`AA:BB:…`).
+    pub fingerprint: String,
+    /// The fingerprint accepted earlier for this origin, when the certificate has changed.
+    pub known: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertificateAnswer {
+    /// Accept, and remember the origin with this fingerprint in the known certificates.
+    Accept,
+    Refuse,
+}
+
+/// A password or one-time-code field an agent tried to type into: only the user enters its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretQuestion {
+    pub session: String,
+    pub purpose: String,
+    pub origin: String,
+    pub kind: SecretKind,
+    /// The field's accessible role and name (`textbox`, `Password`).
+    pub role: String,
+    pub name: String,
+    /// The field's reference, so the window can mark it in the picture.
+    pub reference: String,
+}
+
+#[derive(Debug)]
+pub enum SecretAnswer {
+    /// The value goes into the field (`fill_secret`) and nowhere else.
+    Provide(Secret),
+    Cancel,
+}
+
+/// HTTP authentication asked by a server (or a proxy).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthQuestion {
+    pub session: String,
+    pub purpose: String,
+    pub origin: String,
+    /// The URL as origin and path.
+    pub url: String,
+    pub realm: String,
+    /// `basic`, `digest`, `ntlm`, `negotiate`.
+    pub scheme: String,
+    pub proxy: bool,
+}
+
+#[derive(Debug)]
+pub enum AuthAnswer {
+    Provide { username: String, password: Secret },
+    Cancel,
+}
+
+/// The page opened a file chooser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileQuestion {
+    pub session: String,
+    pub origin: String,
+    pub multiple: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileAnswer {
+    /// The files the user chose, given to the page.
+    Files(Vec<PathBuf>),
+    Refuse,
+}
+
+/// A download started into the session's download directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadQuestion {
+    pub session: String,
+    pub origin: String,
+    /// The URL as origin and path.
+    pub url: String,
+    pub suggested_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadAnswer {
+    /// Keep it: the finished file stays in the session's download directory until the session ends; the window moves
+    /// it where the user wants it (`partnerit_web::SessionEvent::DownloadFinished` gives the path).
+    Keep,
+    Refuse,
+}
+
+/// An agent's request to the user (`tmux_web_ask_user`): log in, confirm something on the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserRequest {
+    pub session: String,
+    pub purpose: String,
+    /// The current page's origin.
+    pub origin: String,
+    /// The conversation that asks.
+    pub conversation: String,
+    /// The agent's words (checked for secrets before they are shown).
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserAnswer {
+    /// The user did it and gave control back.
+    Done,
+    Declined,
+}
+
+/// Whoever answers a web session's questions: the application's window, or the test driver's script.
+pub trait WebResponder: Send + Sync {
+    fn origin(&self, q: OriginQuestion) -> Answer<OriginAnswer>;
+    fn certificate(&self, q: CertificateQuestion) -> Answer<CertificateAnswer>;
+    fn secret(&self, q: SecretQuestion) -> Answer<SecretAnswer>;
+    fn auth(&self, q: AuthQuestion) -> Answer<AuthAnswer>;
+    fn ask_user(&self, q: UserRequest) -> Answer<UserAnswer>;
+    /// Refused by default (the first version gives pages no local files).
+    fn file_chooser(&self, _q: FileQuestion) -> Answer<FileAnswer> {
+        Box::pin(async { FileAnswer::Refuse })
+    }
+    /// Refused by default (the first version saves no files from pages).
+    fn download(&self, _q: DownloadQuestion) -> Answer<DownloadAnswer> {
+        Box::pin(async { DownloadAnswer::Refuse })
+    }
+}

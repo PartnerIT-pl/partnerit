@@ -298,20 +298,34 @@ impl WebSession {
     /// The element's box in the tab's viewport, CSS pixels (x, y, width, height), scrolled into view first.
     async fn element_box(&self, reference: &str, rt: &RefTarget) -> Result<(f64, f64, f64, f64)> {
         let _ = self.node_call(reference, rt, "DOM.scrollIntoViewIfNeeded", json!({"backendNodeId": rt.backend})).await;
+        self.quad_box(reference, rt).await?.ok_or_else(|| WebError::WrongElement("the element is not displayed".into()))
+    }
+
+    /// The element's box in the tab's viewport as it is now (no scrolling), CSS pixels; `None` when not laid out.
+    async fn quad_box(&self, reference: &str, rt: &RefTarget) -> Result<Option<(f64, f64, f64, f64)>> {
         let q = match self.node_call(reference, rt, "DOM.getContentQuads", json!({"backendNodeId": rt.backend})).await {
-            Err(WebError::Protocol(_, m)) if m.contains("layout object") => return Err(WebError::WrongElement("the element is not displayed".into())),
+            Err(WebError::Protocol(_, m)) if m.contains("layout object") => return Ok(None),
             r => r?,
         };
         let quad = q["quads"].as_array().and_then(|a| a.first()).and_then(Value::as_array).cloned().unwrap_or_default();
         if quad.len() < 8 {
-            return Err(WebError::WrongElement("the element is not displayed".into()));
+            return Ok(None);
         }
         let xs: Vec<f64> = quad.iter().step_by(2).filter_map(Value::as_f64).collect();
         let ys: Vec<f64> = quad.iter().skip(1).step_by(2).filter_map(Value::as_f64).collect();
         let (x0, x1) = (xs.iter().cloned().fold(f64::MAX, f64::min), xs.iter().cloned().fold(f64::MIN, f64::max));
         let (y0, y1) = (ys.iter().cloned().fold(f64::MAX, f64::min), ys.iter().cloned().fold(f64::MIN, f64::max));
         let off = self.frame_offset(&rt.session).await?;
-        Ok((x0 + off.0, y0 + off.1, x1 - x0, y1 - y0))
+        Ok(Some((x0 + off.0, y0 + off.1, x1 - x0, y1 - y0)))
+    }
+
+    /// The element's box in frame pixels (x, y, width, height) where the viewport shows it now, without scrolling it
+    /// (unlike [`WebSession::bounds`]); `None` when it is not laid out. Added for the tool layer (8.2), which masks
+    /// the fields the user edited in a screenshot.
+    pub async fn visible_bounds(&self, reference: &str) -> Result<Option<(f64, f64, f64, f64)>> {
+        let rt = self.resolve(reference)?;
+        let d = self.inner.dsf;
+        Ok(self.quad_box(reference, &rt).await?.map(|(x, y, w, h)| (x * d, y * d, w * d, h * d)))
     }
 
     /// The element's box in frame pixels (x, y, width, height), after scrolling it into view: where the window draws a
@@ -492,6 +506,66 @@ impl WebSession {
             return self.select_options(&reference).await.map(Some);
         }
         Ok(None)
+    }
+
+    /// A reference for the element behind a protocol object of a target session; the object group is released.
+    async fn reference_of_object(&self, tab: &str, session: &str, object: &str) -> Result<Option<String>> {
+        let d = self.inner.conn.call("DOM.describeNode", json!({"objectId": object}), Some(session)).await;
+        self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(session));
+        let Some(backend) = d?["node"]["backendNodeId"].as_i64() else { return Ok(None) };
+        let mut st = self.inner.st();
+        let st = &mut *st;
+        let Some(epoch) = st.sessions.get(session).map(|t| t.epoch) else { return Ok(None) };
+        Ok(Some(st.refs.reference(tab, session, epoch, backend)))
+    }
+
+    /// The element a key pressed in the tab goes to (the focused one, also inside frames and open shadow roots), with
+    /// its role and name; `None` when only the document has the focus. Added for the tool layer's gate (8.2): Enter on
+    /// a focused "Delete" button is a click on it.
+    pub async fn focused(&self, tab: &str) -> Result<Option<ElementInfo>> {
+        for (i, s) in self.tab_sessions(tab)?.into_iter().enumerate() {
+            let r = match self.inner.conn.call("Runtime.evaluate", json!({"expression": dom::FOCUSED_JS, "objectGroup": "partnerit"}), Some(&s)).await {
+                Ok(r) => r,
+                Err(WebError::TargetGone(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            if r["result"]["value"] == "frame" {
+                continue;
+            }
+            let Some(obj) = r["result"]["objectId"].as_str() else {
+                if i == 0 {
+                    return Ok(None);
+                }
+                continue;
+            };
+            let Some(reference) = self.reference_of_object(tab, &s, obj).await? else { continue };
+            return self.describe(&reference).await.map(Some);
+        }
+        Ok(None)
+    }
+
+    /// The button Enter in this field submits its form with (the form's default button), with its role and name;
+    /// `None` when Enter in it submits through no button. Added for the tool layer's gate (8.2): the submission of a
+    /// form through a destructive control is held like a click on it.
+    pub async fn default_button(&self, reference: &str) -> Result<Option<ElementInfo>> {
+        let rt = self.resolve(reference)?;
+        let object = self.object_of(reference, &rt).await?;
+        let r = self
+            .node_call(reference, &rt, "Runtime.callFunctionOn", json!({"objectId": object, "functionDeclaration": dom::DEFAULT_BUTTON_JS, "objectGroup": "partnerit"}))
+            .await;
+        let r = match r {
+            Ok(r) => r,
+            Err(e) => {
+                self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(&rt.session));
+                return Err(e);
+            }
+        };
+        let Some(obj) = r["result"]["objectId"].as_str() else {
+            self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(&rt.session));
+            return Ok(None);
+        };
+        let Some(button) = self.reference_of_object(&rt.tab, &rt.session, obj).await? else { return Ok(None) };
+        self.describe(&button).await.map(Some)
     }
 
     /// Presses a key with modifiers in the tab (to the focused element).

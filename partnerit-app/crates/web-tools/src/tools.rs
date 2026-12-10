@@ -1,0 +1,344 @@
+//! The `tmux_web_*` MCP tools: an agent's way into a system's web panel through the application's browser.
+//!
+//! The names keep the `tmux_` prefix of the SSH and RDP tools, so agents find every family the same way. Results are
+//! JSON objects in English; `tmux_web_screenshot` adds the PNG as an image content block. They never contain what the
+//! user typed (password fields, one-time codes, fields the user edited), and secrets the detector finds in the page are
+//! replaced by `[REDACTED:<type>:<n>]` before the result is returned.
+//!
+//! Deliberately absent: a tool that runs a script in the page (it would read what the user typed and bypass every
+//! check here); `pause`/`resume` tools (the user takes and gives back control in the window; the agent asks with
+//! `tmux_web_ask_user`); `takeover` (the user's action in the sessions panel).
+
+use crate::guard::summarise_args;
+use crate::manager::{WaitFor, WebManager};
+use partnerit_desktop_tools::shield::{CallInfo, CALL};
+use partnerit_desktop_tools::tool::{done, int_arg, need, schema, str_arg};
+use partnerit_desktop_tools::Fail;
+use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolHandler, ToolImage, ToolOutput, ToolSpec};
+use partnerit_web::OptionChoice;
+use serde_json::{json, Map, Value};
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Names of every tool this module registers.
+pub const TOOL_NAMES: &[&str] = &[
+    "tmux_web_open",
+    "tmux_web_status",
+    "tmux_web_sessions",
+    "tmux_web_release",
+    "tmux_web_close",
+    "tmux_web_navigate",
+    "tmux_web_back",
+    "tmux_web_snapshot",
+    "tmux_web_screenshot",
+    "tmux_web_click",
+    "tmux_web_type",
+    "tmux_web_select",
+    "tmux_web_key",
+    "tmux_web_dialog",
+    "tmux_web_wait",
+    "tmux_web_tabs",
+    "tmux_web_ask_user",
+];
+
+const SESSION: &str = "Web session name (ai-...). Optional: without it, the session this conversation holds, or the only session.";
+const APPROVAL: &str = "Only when repeating a call the application held for the user's approval: the approval id (ap-...) after approval_wait reported it approved. Valid once, for exactly the same arguments, and only while nothing else happened on the page.";
+const REFERENCE: &str = "The element's reference from your last tmux_web_snapshot (the [ref=...] of its line, for example e12)";
+
+fn session_prop() -> Value {
+    json!({"type": "string", "description": SESSION})
+}
+
+fn approval_prop() -> Value {
+    json!({"type": "string", "description": APPROVAL})
+}
+
+fn reference_prop() -> Value {
+    json!({"type": "string", "description": REFERENCE})
+}
+
+fn handler<F, Fut>(mgr: &Arc<WebManager>, f: F) -> ToolHandler
+where
+    F: Fn(Arc<WebManager>, CallContext, Map<String, Value>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value, Fail>> + Send + 'static,
+{
+    let mgr = mgr.clone();
+    let f = Arc::new(f);
+    Arc::new(move |ctx, args| {
+        let fut = f(mgr.clone(), ctx, args);
+        Box::pin(async move { done(fut.await) })
+    })
+}
+
+fn seconds(a: &Map<String, Value>, key: &str, max: Duration) -> Result<Option<Duration>, Fail> {
+    match int_arg(a, key) {
+        None => Ok(None),
+        Some(n) if n >= 1 && n as u64 <= max.as_secs() => Ok(Some(Duration::from_secs(n as u64))),
+        Some(n) => Err(Fail::usage(format!("`{key}` must be 1..{} seconds (got {n})", max.as_secs()))),
+    }
+}
+
+/// Registers the tools on `registry`. Each call writes an audit summary of its arguments ([`summarise_args`]: URLs
+/// as origin and path, the length of typed text, never a secret).
+pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), RegistryError> {
+    let summary: ArgSummary = Arc::new(summarise_args);
+    let reg = |name: &str, description: &str, input_schema: Value, h: ToolHandler| {
+        let tool = name.to_string();
+        let h: ToolHandler = Arc::new(move |ctx: CallContext, args| {
+            let info = CallInfo { tool: tool.clone(), call_id: ctx.call_id.clone() };
+            Box::pin(CALL.scope(info, h(ctx, args)))
+        });
+        registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema }, h, Some(summary.clone()))
+    };
+
+    reg(
+        "tmux_web_open",
+        "Open a system's web panel (an administration page: a router, a hypervisor, a monitoring or backup console) in the partnerit application's own browser, visible to the user in the application. Use it when the work needs the web interface; for a shell prefer the SSH tools. A fresh browser profile is used and removed when the session ends. The site you open is allowed; every OTHER site the page leads to (a link, a redirect, a new tab) is asked of the user first, and so is an unknown certificate. NEVER ask for a password: when the page wants one, type into the password field (tmux_web_type) and the application asks the user, who enters it; you never see it. Returns the session name and the page; then take a snapshot.",
+        schema(
+            json!({
+                "url": {"type": "string", "description": "The full address, http:// or https://"},
+                "purpose": {"type": "string", "description": "What you need the page for, in one sentence: the user sees it in every question about this session"},
+                "name": {"type": "string", "description": "Optional session name ai-<host-or-task> (default ai-web-<host>)"},
+            }),
+            &["url", "purpose"],
+        ),
+        handler(mgr, |m, c, a| async move {
+            let url = need(&a, "url")?.to_string();
+            let purpose = need(&a, "purpose")?.to_string();
+            m.open(&c.conversation, &url, &purpose, str_arg(&a, "name")).await
+        }),
+    )?;
+
+    reg(
+        "tmux_web_status",
+        "State of a web session: READY or PAUSED (the user has control of the page), the page, the lease, the fields the user edited (without values). Does not take the session.",
+        schema(json!({"session": session_prop()}), &[]),
+        handler(mgr, |m, c, a| async move { m.status(&c.conversation, str_arg(&a, "session")).await }),
+    )?;
+
+    reg(
+        "tmux_web_sessions",
+        "List the web sessions with their page, state and which conversation holds them. Do not use a session held by another conversation; ask the user.",
+        schema(json!({}), &[]),
+        handler(mgr, |m, c, _a| async move { Ok(m.sessions(&c.conversation)) }),
+    )?;
+
+    reg(
+        "tmux_web_release",
+        "Release this conversation's hold on the web session, so another conversation may use it at once. The browser stays open.",
+        schema(json!({"session": session_prop()}), &[]),
+        handler(mgr, |m, c, a| async move { m.release(&c.conversation, str_arg(&a, "session")) }),
+    )?;
+
+    reg(
+        "tmux_web_close",
+        "Close the web session: the browser ends and its profile (cookies, the login) is removed.",
+        schema(json!({"session": session_prop()}), &[]),
+        handler(mgr, |m, c, a| async move { m.close(&c.conversation, str_arg(&a, "session")).await }),
+    )?;
+
+    reg(
+        "tmux_web_navigate",
+        "Open a URL in the session's current tab and wait for it to load. A site new to this session is asked of the user first (the call waits for the answer); a refused site stays refused for the session.",
+        schema(json!({"url": {"type": "string", "description": "The full address, http:// or https://"}, "session": session_prop()}), &["url"]),
+        handler(mgr, |m, c, a| async move {
+            let url = need(&a, "url")?.to_string();
+            m.navigate(&c.conversation, str_arg(&a, "session"), &url).await
+        }),
+    )?;
+
+    reg(
+        "tmux_web_back",
+        "Go one page back in the current tab (the browser's Back).",
+        schema(json!({"session": session_prop()}), &[]),
+        handler(mgr, |m, c, a| async move { m.back(&c.conversation, str_arg(&a, "session")).await }),
+    )?;
+
+    reg(
+        "tmux_web_snapshot",
+        "Read the current page as text: one line per element, `- <role> \"<name>\" [ref=<reference>]`, with headings, text, links, buttons, fields (and their values), options, frames. Act on elements by these references; they are valid until the page changes, and only for the conversation that took the snapshot, so take a new one after every navigation and before acting. Values of password fields and of fields the user edited are never shown; secrets on the page are replaced by a marker. Prefer this to screenshots.",
+        schema(json!({"session": session_prop()}), &[]),
+        handler(mgr, |m, c, a| async move { m.snapshot(&c.conversation, str_arg(&a, "session")).await }),
+    )?;
+
+    {
+        let mgr2 = mgr.clone();
+        let h: ToolHandler = Arc::new(move |ctx: CallContext, a: Map<String, Value>| {
+            let m = mgr2.clone();
+            Box::pin(async move {
+                match m.screenshot(&ctx.conversation, str_arg(&a, "session"), str_arg(&a, "reference")).await {
+                    Ok((v, png)) => Ok(ToolOutput::text_with_image(serde_json::to_string_pretty(&v).unwrap_or_default(), ToolImage::png(png))),
+                    Err(f) => done(Err(f)),
+                }
+            })
+        });
+        reg(
+            "tmux_web_screenshot",
+            "A PNG picture of the current tab's visible part, or of one element (`reference`). Use it when the layout matters (a chart, a console, a map); read text with tmux_web_snapshot. Refused when the page shows a secret (a picture cannot be redacted). Fields the user edited are covered.",
+            schema(json!({"reference": reference_prop(), "session": session_prop()}), &[]),
+            h,
+        )?;
+    }
+
+    reg(
+        "tmux_web_click",
+        "Click an element by its reference (it is scrolled into view first). A click on an element whose name looks irreversible (Delete, Remove, Reset, Restart, Uninstall, ...) is held for the user's approval: the result is the error held_for_approval with an approval id; call approval_wait with it and, if approved, repeat this exact call with `approval`. An approval is void once anything else happened on the page.",
+        schema(json!({"reference": reference_prop(), "session": session_prop(), "approval": approval_prop()}), &["reference"]),
+        handler(mgr, |m, c, a| async move {
+            let r = need(&a, "reference")?.to_string();
+            m.click(&c.conversation, str_arg(&a, "session"), &r, str_arg(&a, "approval")).await
+        }),
+    )?;
+
+    reg(
+        "tmux_web_type",
+        "Type text into a field by its reference (`clear`: replace what is there, default true). Never type a password, a one-time code or another secret: text with a secret is refused. Typing into a password or one-time-code field is refused too, and the application asks the user to enter the value instead; the result says whether the user did (refused_field with user_answer provided) and the field then holds it. Text that looks like a destructive shell command is held for the user's approval (see tmux_web_click).",
+        schema(
+            json!({
+                "reference": reference_prop(),
+                "text": {"type": "string"},
+                "clear": {"type": "boolean", "description": "Replace the field's content (default true)"},
+                "session": session_prop(),
+                "approval": approval_prop(),
+            }),
+            &["reference", "text"],
+        ),
+        handler(mgr, |m, c, a| async move {
+            let r = need(&a, "reference")?.to_string();
+            let text = a.get("text").and_then(Value::as_str).ok_or_else(|| Fail::usage("parameter `text` is required"))?.to_string();
+            let clear = a.get("clear").and_then(Value::as_bool).unwrap_or(true);
+            m.type_text(&c.conversation, str_arg(&a, "session"), &r, &text, clear, str_arg(&a, "approval")).await
+        }),
+    )?;
+
+    reg(
+        "tmux_web_select",
+        "Choose an option of a drop-down list (<select>) by its reference: give `option` (the visible label), `value`, or `index` (from 0). An option whose label looks irreversible is held for the user's approval (see tmux_web_click).",
+        schema(
+            json!({
+                "reference": reference_prop(),
+                "option": {"type": "string", "description": "The option's visible label"},
+                "value": {"type": "string", "description": "The option's value attribute"},
+                "index": {"type": "integer", "description": "The option's position from 0"},
+                "session": session_prop(),
+                "approval": approval_prop(),
+            }),
+            &["reference"],
+        ),
+        handler(mgr, |m, c, a| async move {
+            let r = need(&a, "reference")?.to_string();
+            let choice = match (str_arg(&a, "option"), str_arg(&a, "value"), int_arg(&a, "index")) {
+                (Some(l), None, None) => OptionChoice::Label(l.to_string()),
+                (None, Some(v), None) => OptionChoice::Value(v.to_string()),
+                (None, None, Some(i)) if i >= 0 => OptionChoice::Index(i as usize),
+                _ => return Err(Fail::usage("give exactly one of `option`, `value` or `index` (from 0)")),
+            };
+            m.select(&c.conversation, str_arg(&a, "session"), &r, choice, str_arg(&a, "approval")).await
+        }),
+    )?;
+
+    reg(
+        "tmux_web_key",
+        "Press one key with modifiers, for example \"Enter\", \"Escape\", \"Tab\", \"Control+a\", \"Shift+Tab\", \"ArrowDown\", to the element `reference` (focused first) or to the focused element. Enter or Space on an element with an irreversible name, Enter that submits a form through such a button, and dangerous combinations (Alt+F4, Control+Alt+Delete) are held for the user's approval (see tmux_web_click).",
+        schema(
+            json!({
+                "key": {"type": "string", "description": "Modifiers (Control, Shift, Alt, Meta) and a key name joined with +"},
+                "reference": reference_prop(),
+                "session": session_prop(),
+                "approval": approval_prop(),
+            }),
+            &["key"],
+        ),
+        handler(mgr, |m, c, a| async move {
+            let key = need(&a, "key")?.to_string();
+            m.key(&c.conversation, str_arg(&a, "session"), &key, str_arg(&a, "reference"), str_arg(&a, "approval")).await
+        }),
+    )?;
+
+    reg(
+        "tmux_web_dialog",
+        "Answer the page's dialog (alert, confirm, prompt, or leaving the page), which results report under `dialog`: `accept` true (OK) or false (Cancel). For a prompt, `text` is the answer; it must not hold a secret. Accepting a confirmation whose message looks irreversible is held for the user's approval (see tmux_web_click).",
+        schema(
+            json!({
+                "accept": {"type": "boolean"},
+                "text": {"type": "string", "description": "The answer to a prompt dialog"},
+                "session": session_prop(),
+                "approval": approval_prop(),
+            }),
+            &["accept"],
+        ),
+        handler(mgr, |m, c, a| async move {
+            let accept = a.get("accept").and_then(Value::as_bool).ok_or_else(|| Fail::usage("parameter `accept` (true or false) is required"))?;
+            m.dialog(&c.conversation, str_arg(&a, "session"), accept, str_arg(&a, "text"), str_arg(&a, "approval")).await
+        }),
+    )?;
+
+    reg(
+        "tmux_web_wait",
+        "Wait until the current page has loaded (`for` load), shows a text (`for` text with `text`), or has an element (`for` element with `role` and/or `name`, a part of its name), at most `timeout_s` seconds (default 10, at most 120). Returns found true or false, and the element's reference.",
+        schema(
+            json!({
+                "for": {"type": "string", "enum": ["load", "text", "element"]},
+                "text": {"type": "string"},
+                "role": {"type": "string", "description": "The element's role as in the snapshot (button, link, textbox, ...)"},
+                "name": {"type": "string", "description": "A part of the element's name"},
+                "timeout_s": {"type": "integer"},
+                "session": session_prop(),
+            }),
+            &["for"],
+        ),
+        handler(mgr, |m, c, a| async move {
+            let what = match need(&a, "for")? {
+                "load" => WaitFor::Load,
+                "text" => WaitFor::Text(need(&a, "text")?.to_string()),
+                "element" => {
+                    let (role, name) = (str_arg(&a, "role").map(str::to_string), str_arg(&a, "name").map(str::to_string));
+                    if role.is_none() && name.is_none() {
+                        return Err(Fail::usage("`for` element needs `role` or `name`"));
+                    }
+                    WaitFor::Element { role, name }
+                }
+                other => return Err(Fail::usage(format!("`for` must be load, text or element (got '{}')", partnerit_desktop_tools::shown(other)))),
+            };
+            let t = seconds(&a, "timeout_s", crate::manager::MAX_WAIT)?.unwrap_or(Duration::from_secs(10));
+            m.wait(&c.conversation, str_arg(&a, "session"), what, t).await
+        }),
+    )?;
+
+    reg(
+        "tmux_web_tabs",
+        "The session's tabs: `action` list, switch (to `tab`, its id or number in the list) or close (`tab`). A tab the page opens from the current one becomes the current one. Take a snapshot after switching.",
+        schema(
+            json!({
+                "action": {"type": "string", "enum": ["list", "switch", "close"]},
+                "tab": {"type": "string", "description": "A tab's id or its number in the list"},
+                "session": session_prop(),
+            }),
+            &["action"],
+        ),
+        handler(mgr, |m, c, a| async move {
+            let action = need(&a, "action")?.to_string();
+            m.tabs(&c.conversation, str_arg(&a, "session"), &action, str_arg(&a, "tab")).await
+        }),
+    )?;
+
+    reg(
+        "tmux_web_ask_user",
+        "Ask the user to do something on the page themselves (log in with more than a password, solve a check, confirm a choice only they can make). The user sees your `message` in the application, takes control of the page, and gives it back. The call returns when the user is done or declines, or after `timeout_s` (default 120, at most 900): outcome done, declined or timed_out, and the fields the user edited (without their values). Do not put a secret in the message.",
+        schema(
+            json!({
+                "message": {"type": "string", "description": "What the user should do, in one or two sentences"},
+                "timeout_s": {"type": "integer"},
+                "session": session_prop(),
+            }),
+            &["message"],
+        ),
+        handler(mgr, |m, c, a| async move {
+            let message = need(&a, "message")?.to_string();
+            let t = seconds(&a, "timeout_s", crate::manager::MAX_ASK)?;
+            m.ask_user(&c.conversation, str_arg(&a, "session"), &message, t).await
+        }),
+    )?;
+    Ok(())
+}

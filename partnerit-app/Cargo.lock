@@ -4221,6 +4221,8 @@ dependencies = [
  "partnerit-systems",
  "partnerit-vnc",
  "partnerit-vnc-tools",
+ "partnerit-web",
+ "partnerit-web-tools",
  "png",
  "serde_json",
  "tempfile",
@@ -4268,6 +4270,27 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "partnerit-web-tools"
+version = "0.1.0"
+dependencies = [
+ "partnerit-approvals",
+ "partnerit-audit",
+ "partnerit-classify",
+ "partnerit-desktop-tools",
+ "partnerit-gate",
+ "partnerit-identity",
+ "partnerit-lease",
+ "partnerit-mcp",
+ "partnerit-secrets",
+ "partnerit-web",
+ "png",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
 ]
 
 [[package]]

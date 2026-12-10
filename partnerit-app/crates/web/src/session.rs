@@ -389,6 +389,27 @@ impl WebSession {
         Ok(self.wait_seq(tab, |t| &t.load_seq, from, until).await)
     }
 
+    /// The tab's URL and title as the browser has them now. [`WebSession::tabs`] keeps what the last target event said,
+    /// and a loaded page's title can lag behind there (measured in 8.2: the title stayed the URL after a page with a
+    /// `<title>` loaded). Refreshes the listed tab too. Added for the tool layer (8.2).
+    pub async fn page_info(&self, tab: &str) -> Result<TabInfo> {
+        let info = self.inner.conn.call("Target.getTargetInfo", json!({"targetId": tab}), None).await?;
+        let ti = &info["targetInfo"];
+        let (url, title) = (ti["url"].as_str().unwrap_or_default().to_owned(), ti["title"].as_str().unwrap_or_default().to_owned());
+        let (opener, changed) = {
+            let mut st = self.inner.st();
+            let Some(t) = st.tabs.get_mut(tab) else { return Err(WebError::NoSuchTab(tab.to_owned())) };
+            let changed = t.url != url || t.title != title;
+            t.url = url.clone();
+            t.title = title.clone();
+            (t.opener.clone(), changed)
+        };
+        if changed {
+            self.inner.emit(SessionEvent::TabChanged { tab: tab.to_owned(), url: url.clone(), title: title.clone() });
+        }
+        Ok(TabInfo { tab: tab.to_owned(), url, title, opener })
+    }
+
     async fn navigated(&self, tab: &str, loaded: bool, error: Option<String>) -> Result<Navigated> {
         let info = self.inner.conn.call("Target.getTargetInfo", json!({"targetId": tab}), None).await?;
         let ti = &info["targetInfo"];

@@ -136,6 +136,24 @@ pub const FOCUSED_SELECT_JS: &str = "(()=>{let e=document.activeElement;\
     if(e.tagName==='IFRAME'){let d=null;try{d=e.contentDocument}catch(x){}if(d&&d.activeElement){e=d.activeElement;continue}}break}\
     return e&&e.tagName==='SELECT'?e:(e&&e.tagName==='IFRAME'?'frame':null)})()";
 
+/// Evaluated in a document: the focused element, following open shadow roots and same-process frames as
+/// [`FOCUSED_SELECT_JS`] does; `'frame'` when the focus is in a cross-process frame; `null` when nothing but the
+/// document's body has the focus. Added for the tool layer's gate (8.2): a key goes to this element.
+pub const FOCUSED_JS: &str = "(()=>{let e=document.activeElement;\
+    while(e){if(e.shadowRoot&&e.shadowRoot.activeElement){e=e.shadowRoot.activeElement;continue}\
+    if(e.tagName==='IFRAME'){let d=null;try{d=e.contentDocument}catch(x){}if(d&&d.activeElement){e=d.activeElement;continue}return 'frame'}break}\
+    return (!e||e.tagName==='BODY'||e.tagName==='HTML')?null:e})()";
+
+/// Run on a field: the button that Enter in it would submit its form with (the form's default button: its first
+/// submit button), or `null` when Enter does not submit through a button (not an `<input>` of a text-like kind, no
+/// form, no submit button). Added for the tool layer's gate (8.2).
+pub const DEFAULT_BUTTON_JS: &str = "function(){const el=this;if(el.tagName!=='INPUT')return null;\
+    const t=(el.type||'').toLowerCase();if(['checkbox','radio','button','submit','reset','image','file','color','range','hidden'].includes(t))return null;\
+    const f=el.form;if(!f)return null;\
+    for(const c of f.elements){const k=(c.getAttribute('type')||'').toLowerCase();\
+    if(c.tagName==='BUTTON'&&(k===''||k==='submit'))return c;if(c.tagName==='INPUT'&&(k==='submit'||k==='image'))return c}\
+    return null}";
+
 /// Whether a protocol error means the element (or its document) is gone.
 pub fn is_gone_message(m: &str) -> bool {
     [
