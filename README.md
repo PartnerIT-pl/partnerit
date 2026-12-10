@@ -113,7 +113,10 @@ browser's DevTools endpoint, and a web address opened in the user's own browser 
 `env`, `sh -c`, `bash -lc` and absolute paths as for `ssh`. Fetching a URL with `curl` or `wget` stays allowed. Browser
 MCP servers stay out too: the user's own (Claude Code's `--strict-mcp-config`, Copilot's own `COPILOT_HOME`), a
 project's `.mcp.json` that Copilot would load in a trusted folder (turned off by name), Claude in Chrome
-(`--no-chrome`) and Copilot's built-in `computer-use`. The instructions tell the agent to use `tmux_web_open` for a
+(`--no-chrome`) and Copilot's built-in `computer-use`. Claude Code plugins stay out as well: a plugin the project's
+`.claude/settings.json` enables would bring its own hooks and subagents, so the launch switches each one off by name in
+its own settings; plugins from the user's settings do not load because only project settings are read, and plugin skills
+go with `--disable-slash-commands`. Plugins enabled by an organisation's managed settings cannot be switched off this way. The instructions tell the agent to use `tmux_web_open` for a
 system's web panel; whether both CLIs do so unprompted is checked by the `web` case of
 `partnerit-app/tests/e2e-agents.sh`, which has not been run yet.
 
