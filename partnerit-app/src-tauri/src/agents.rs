@@ -365,6 +365,13 @@ impl Agents {
         lock(&self.launches).values().find(|l| &l.conversation == c).cloned()
     }
 
+    /// The identifier of the launch whose conversation is `conversation` (the full form the `agents` list carries);
+    /// `None` for a conversation the window did not start. The sessions panel's takeover gives a session only to one of
+    /// these.
+    pub fn conversation_id(&self, conversation: &str) -> Option<ConversationId> {
+        lock(&self.launches).values().find(|l| l.conversation.as_str() == conversation).map(|l| l.conversation.clone())
+    }
+
     /// The CLI and the terminal (the tab) of the launch that runs `conversation`: who holds a session, for the sessions
     /// panel. `None` for a conversation the window did not start.
     pub fn launch_of(&self, conversation: &ConversationId) -> Option<(&'static str, String)> {

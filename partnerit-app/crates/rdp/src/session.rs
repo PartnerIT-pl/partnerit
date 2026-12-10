@@ -555,6 +555,15 @@ impl Session {
         self.call(|tx| Command::Input(ops, tx)).await
     }
 
+    /// Sends the human's input from the application's view. Unlike [`Session::input`] it is not refused while the
+    /// input is paused: [`Session::pause_input`] stops the agents' input so that the human can take the desktop (the
+    /// original `rdp.sh pause`, after which the viewer accepts the human's mouse and keyboard). Who may call it, and
+    /// when, is the caller's decision.
+    pub async fn input_from_user(&self, events: &[InputEvent]) -> Result<(), SessionError> {
+        let ops = events.iter().map(|e| e.operation()).collect();
+        self.call(|tx| Command::Input(ops, tx)).await
+    }
+
     pub async fn mouse_move(&self, x: u16, y: u16) -> Result<(), SessionError> {
         self.input(&[InputEvent::MouseMove { x, y }]).await
     }

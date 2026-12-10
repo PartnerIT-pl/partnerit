@@ -43,6 +43,12 @@ partnerit-systems = { path = "../crates/systems" }
 partnerit-sync = { path = "../crates/sync" }
 partnerit-feed = { path = "../crates/feed" }
 partnerit-kb-tools = { path = "../crates/kb-tools" }
+partnerit-rdp = { path = "../crates/rdp" }
+partnerit-lease = { path = "../crates/lease" }
+partnerit-rdp-tools = { path = "../crates/rdp-tools" }
+# JPEG frames of the RDP view (spike 0.7, docs/spikes/render.md). Pure Rust, no dependencies; licence MIT OR
+# Apache-2.0, and IJG for the parts derived from libjpeg.
+jpeg-encoder = "0.7"
 # The time of a decision on an incident (the version partnerit-secrets uses).
 time = { version = "=0.3.55", default-features = false, features = ["std"] }
 # The conversation identity of an agent launch (the same version as partnerit-mcp and partnerit-systems use).
@@ -55,3 +61,5 @@ url = "=2.5.9"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
+# The RDP test against the xrdp container (src/rdp.rs) needs a multi-threaded runtime and TCP.
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }

@@ -14,7 +14,10 @@
 //!   directory and the log).
 //! - A takeover of another conversation's active lease is the user's action in the application
 //!   ([`RdpManager::takeover`]); no tool does it, as in the SSH tools. Likewise only the user lifts a pause
-//!   ([`RdpManager::resume_by_user`]; the original's `resume --czlowiek`).
+//!   ([`RdpManager::resume_by_user`]; the original's `resume --czlowiek`). The user's own pause, mouse and keyboard
+//!   and disconnect come from the window's view and sessions panel ([`RdpManager::pause_by_user`],
+//!   [`RdpManager::user_input`], [`RdpManager::disconnect_by_user`]); the original's viewer (`vncviewer` on the Xvnc
+//!   screen) was view-only until `pause`, and so is the window's view.
 //! - No `--force`: the user's approval through the approval gate replaces it (`approval`), as in the SSH tools.
 //! - `exec --okno` (typing a launcher into the active console) is not ported: the worker is the only way; `view`,
 //!   `display`, `targets`, `defaults` and `stop` belong to the window.
@@ -186,6 +189,8 @@ pub struct RdpSession {
     pub(crate) rdp: Arc<Session>,
     pub(crate) share: Share,
     paused: AtomicBool,
+    /// Who paused the agents (`agent`, or the user's label from the window) and when (ms since the epoch).
+    paused_by: Mutex<Option<(String, u64)>>,
     action: tokio::sync::Mutex<()>,
     created_ms: u64,
     ps_log: String,
@@ -236,12 +241,19 @@ pub struct SessionInfo {
     pub id: u64,
     pub target: String,
     pub account: String,
+    /// The Windows domain the agent named; `None` for a local account.
+    pub domain: Option<String>,
     /// `READY`, `PAUSED`, `ENDED`.
     pub state: &'static str,
     pub holder: Option<ConversationId>,
     pub idle_secs: u64,
     pub server_name: Option<String>,
     pub created_ms: u64,
+    /// Who paused the agents (`agent` or the user's label) and since when (ms since the epoch); `None` when not paused.
+    pub paused_by: Option<String>,
+    pub paused_since_ms: Option<u64>,
+    /// The desktop size (width, height).
+    pub desktop: (u16, u16),
 }
 
 fn now_ms() -> u64 {
@@ -582,6 +594,7 @@ impl RdpManager {
             rdp: session.clone(),
             share: Share::new(dir),
             paused: AtomicBool::new(false),
+            paused_by: Mutex::new(None),
             action: tokio::sync::Mutex::new(()),
             created_ms: now_ms(),
             ps_log: worker::ps_log_name(created),
@@ -891,16 +904,21 @@ impl RdpManager {
             .into_iter()
             .map(|s| {
                 let holder = self.book.leases().holder(&s.id());
+                let paused = if s.paused() { s.paused_by.lock().unwrap_or_else(|p| p.into_inner()).clone() } else { None };
                 SessionInfo {
                     name: s.name(),
                     id: s.id(),
                     target: s.target.label(),
                     account: s.account.clone(),
+                    domain: s.domain.clone(),
                     state: if s.ended() { "ENDED" } else if s.paused() { "PAUSED" } else { "READY" },
                     idle_secs: holder.as_ref().map(|h| h.idle_secs).unwrap_or(0),
                     holder: holder.map(|h| h.holder),
                     server_name: s.rdp.info().server_name,
                     created_ms: s.created_ms,
+                    paused_by: paused.as_ref().map(|p| p.0.clone()),
+                    paused_since_ms: paused.map(|p| p.1),
+                    desktop: s.rdp.size(),
                 }
             })
             .collect()
@@ -1136,7 +1154,9 @@ impl RdpManager {
     /// resumes. Needs no lease (as the original): handing the desktop to the human is always allowed.
     pub async fn pause(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
-        s.paused.store(true, Ordering::SeqCst);
+        if !s.paused.swap(true, Ordering::SeqCst) {
+            *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = Some(("agent".into(), now_ms()));
+        }
         let released = s.rdp.pause_input().await;
         record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_paused", json!({"by": "agent"}));
         let mut v = json!({
@@ -1170,7 +1190,52 @@ impl RdpManager {
             return false;
         }
         s.rdp.resume_input();
+        *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = None;
         record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "rdp_resumed", json!({"by": "user"}));
+        true
+    }
+
+    /// The user takes the desktop in the window (the original `rdp.sh pause` run by the human, the viewer's
+    /// "take control"): the agents' input and `exec` are refused until [`RdpManager::resume_by_user`], keys the
+    /// client holds are released. `by` is the user's label, kept for the sessions panel. False when there is no such
+    /// session or it was already paused (then nothing changes, also not who paused it).
+    pub async fn pause_by_user(&self, name: &str, by: &str) -> bool {
+        let Some(s) = self.by_name(name) else { return false };
+        if s.paused.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = Some((by.to_string(), now_ms()));
+        let released = s.rdp.pause_input().await;
+        record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "rdp_paused", json!({"by": "user", "user": by, "keys_released": released.is_ok()}));
+        true
+    }
+
+    /// The user's mouse and keyboard from the window's view. Only while the agents are paused (the original: the
+    /// viewer is view-only until `pause`); otherwise refused with `not_paused`. Counts as input sent to the session, so
+    /// an approval held before it can no longer be redeemed. Not recorded in the audit log: what the user types may
+    /// be a password.
+    pub async fn user_input(&self, name: &str, events: &[partnerit_rdp::InputEvent]) -> Result<(), Fail> {
+        let Some(s) = self.by_name(name) else {
+            return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no RDP session '{}'.", shown(name))));
+        };
+        if !s.paused() {
+            return Err(Fail::new(code::BUSY, "not_paused", "The agents control this session: take control (pause) before sending input.").with("session", json!(s.name())));
+        }
+        if events.is_empty() {
+            return Ok(());
+        }
+        s.ctx.note_send();
+        s.rdp.input_from_user(events).await.map_err(|e| Fail::new(code::NOT_AVAILABLE, "input_failed", e.message()).with("session", json!(s.name())))
+    }
+
+    /// The user ends the session from the window, whoever holds it (the page asks for confirmation first): keys
+    /// released, the connection closed, the directory removed, the lease forgotten. False when there is no such
+    /// session.
+    pub async fn disconnect_by_user(&self, name: &str, by: &str) -> bool {
+        let Some(s) = self.by_name(name) else { return false };
+        record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "rdp_disconnect", json!({"by": "user", "user": by}));
+        let reason = s.rdp.disconnect().await;
+        self.cleanup(&s, &reason.message());
         true
     }
 

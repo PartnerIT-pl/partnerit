@@ -1,12 +1,29 @@
 //! The sessions panel's data and commands (work package 1.9, the counterpart of the owner's `ai-sesje` mod): every SSH
-//! session of the window with who holds it and what it is doing, the user's pause ("take the keyboard") and the
-//! view of a session's terminal in a tab.
+//! and RDP session of the window with who holds it and what it is doing, the user's pause ("take the keyboard") and
+//! the view of a session's terminal in a tab.
 //!
-//! The data comes from the application's own state (`partnerit-ssh`'s session list, the leases, the job records, the
-//! registry of hosts and systems, the agent launches), not from tmux or log files as in the original. Rows carry
-//! summaries only: the last command is the same redacted text the audit record holds, a job is shown with its
-//! redacted command; no output and no secret is in the event. RDP and VNC sessions do not exist in the window yet;
-//! every row has a `kind` (`ssh` now) so they can join the list.
+//! The data comes from the application's own state (`partnerit-ssh`'s and `partnerit-rdp-tools`' session lists, the
+//! leases, the job records, the registry of hosts and systems, the agent launches), not from tmux or log files as in
+//! the original. Rows carry summaries only: the last command is the same redacted text the audit record holds, a job
+//! is shown with its redacted command; no output and no secret is in the event. VNC sessions do not exist in the
+//! window yet.
+//!
+//! # Rows by kind
+//!
+//! Every row has the fields of [`SessionRow`]; `kind` says which layer it belongs to and which commands act on it.
+//! SSH and RDP sessions may have the same `name` (`ai-<host>`): the page keys rows by `kind` and `name`.
+//! - `ssh` (SSH sessions): commands `session_pause`, `session_resume`, `session_disconnect`, `session_view` (a terminal
+//!   tab, `terminals.rs`). `desktop` is absent.
+//! - `rdp` (RDP sessions of the agents, work package 2.3): commands `rdp_session_pause`, `rdp_session_resume`,
+//!   `rdp_session_takeover`, `rdp_session_disconnect` (`rdp.rs`), and the desktop view `rdp_view_open` /
+//!   `rdp_view_ack` / `rdp_view_input` / `rdp_view_close` (`rdp_view.rs`). How the fields are filled:
+//!   `target` is `host:port`; `host` the server's name from its certificate (Windows puts the computer name there),
+//!   else the address; `systems` is empty (the registry does not record RDP hosts yet); `account` the account the
+//!   agent named (`DOMAIN\account` for a domain account); `phase` is `ready` (`closed` only in the moment it ends: an
+//!   ended session leaves the list); `state` is `READY`, `PAUSED` (the user has control; `paused` says who and since
+//!   when; an agent may pause itself, then `by` is `agent`) or `ENDED`; `holder` and `lease_left_secs` as for SSH;
+//!   `jobs` is empty and `last_command` absent (an `exec` runs in the PowerShell worker and is not listed yet);
+//!   `desktop` is the desktop size.
 //!
 //! The `sessions` event is sent when the list changes. The watcher looks at it every second and on every host event
 //! (a tool call), because a lease that runs out or a command that returns is not an event of its own.
@@ -16,7 +33,9 @@ use crate::bundled_core::Manager;
 use crate::error::ApiError;
 use crate::services::{Running, Services};
 use crate::terminals::Term;
+use crate::rdp::RdpLayer;
 use partnerit_identity::ConversationId;
+use partnerit_rdp_tools::{RdpManager, SessionInfo as RdpSessionInfo};
 use partnerit_ssh::{Fail, SessionInfo, SshManager};
 use partnerit_systems::Registry;
 use serde::Serialize;
@@ -69,10 +88,17 @@ pub struct LastView {
     pub conversation: Option<String>,
 }
 
+/// The desktop of an RDP session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DesktopView {
+    pub width: u16,
+    pub height: u16,
+}
+
 /// One session as the panel shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionRow {
-    /// `ssh` (RDP and VNC will use their own).
+    /// `ssh` or `rdp` (VNC will use its own).
     pub kind: &'static str,
     pub name: String,
     /// `user@host:port` as typed.
@@ -88,7 +114,7 @@ pub struct SessionRow {
     pub account: String,
     /// `connecting`, `ready` or `closed`.
     pub phase: &'static str,
-    /// The library's state: `READY`, `BUSY`, `BLOCKED`, `CONNECTING`, `CLOSED`.
+    /// The library's state. SSH: `READY`, `BUSY`, `BLOCKED`, `CONNECTING`, `CLOSED`; RDP: `READY`, `PAUSED`, `ENDED`.
     pub state: &'static str,
     pub holder: Option<HolderView>,
     /// Seconds until the holder's lease runs out when it stays idle; the page counts down from the moment of the event.
@@ -96,6 +122,8 @@ pub struct SessionRow {
     pub paused: Option<PausedView>,
     pub jobs: Vec<JobView>,
     pub last_command: Option<LastView>,
+    /// RDP only: the desktop size.
+    pub desktop: Option<DesktopView>,
 }
 
 /// `uid:account@machine` (the identity the remote shell reported) in its parts.
@@ -197,6 +225,7 @@ pub fn rows(ssh: &SshManager, agents: &Agents, systems: Option<&Registry>) -> Ve
                     .map(|j| JobView { id: j.job.clone(), command: j.command.clone(), state: j.state.clone(), started_ms: j.started_ms })
                     .collect(),
                 last_command: i.last_command.as_ref().map(|l| last_view(l, busy)),
+                desktop: None,
                 name: i.name,
                 target: i.target,
             }
@@ -204,8 +233,45 @@ pub fn rows(ssh: &SshManager, agents: &Agents, systems: Option<&Registry>) -> Ve
         .collect()
 }
 
+/// The rows of the RDP sessions.
+pub fn rdp_rows(rdp: &RdpManager, agents: &Agents) -> Vec<SessionRow> {
+    rdp_rows_with(rdp, |c| holder_view(agents, c))
+}
+
+/// [`rdp_rows`] with the holder's view from `holder`.
+pub(crate) fn rdp_rows_with(rdp: &RdpManager, holder: impl Fn(&ConversationId) -> HolderView) -> Vec<SessionRow> {
+    let ttl = rdp.settings().lease_ttl.as_secs();
+    rdp.list().into_iter().map(|i| rdp_row(i, ttl, &holder)).collect()
+}
+
+fn rdp_row(i: RdpSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> HolderView) -> SessionRow {
+    let host = i.server_name.clone().unwrap_or_else(|| i.target.rsplit_once(':').map(|(h, _)| h).unwrap_or(&i.target).trim_matches(['[', ']']).to_string());
+    SessionRow {
+        kind: "rdp",
+        host,
+        systems: Vec::new(),
+        system_assigned: false,
+        account: match &i.domain {
+            Some(d) => format!("{d}\\{}", i.account),
+            None => i.account.clone(),
+        },
+        phase: if i.state == "ENDED" { "closed" } else { "ready" },
+        state: i.state,
+        holder: i.holder.as_ref().map(holder),
+        lease_left_secs: i.holder.as_ref().map(|_| ttl.saturating_sub(i.idle_secs)),
+        paused: i.paused_by.clone().zip(i.paused_since_ms).map(|(by, since_ms)| PausedView { by, since_ms }),
+        jobs: Vec::new(),
+        last_command: None,
+        desktop: Some(DesktopView { width: i.desktop.0, height: i.desktop.1 }),
+        name: i.name,
+        target: i.target,
+    }
+}
+
 pub fn rows_of(r: &Running) -> Vec<SessionRow> {
-    rows(&r.ssh, &r.agents, r.systems.as_deref())
+    let mut rows = rows(&r.ssh, &r.agents, r.systems.as_deref());
+    rows.extend(rdp_rows(&r.rdp.mgr, &r.agents));
+    rows
 }
 
 pub fn emit(app: &AppHandle, rows: Vec<SessionRow>) {
@@ -214,10 +280,11 @@ pub fn emit(app: &AppHandle, rows: Vec<SessionRow>) {
 
 /// Sends the `sessions` event whenever the list changes (the countdown of a lease is not a change). Holds weak
 /// handles, so it never keeps the services alive.
-pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, agents: &Arc<Agents>, systems: Option<&Arc<Registry>>) -> tauri::async_runtime::JoinHandle<()> {
+pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, rdp: &Arc<RdpLayer>, agents: &Arc<Agents>, systems: Option<&Arc<Registry>>) -> tauri::async_runtime::JoinHandle<()> {
     let mut events = host.subscribe();
     let (ssh, agents, systems): (Weak<SshManager>, Weak<Agents>, Option<Weak<Registry>>) =
         (Arc::downgrade(ssh), Arc::downgrade(agents), systems.map(Arc::downgrade));
+    let rdp: Weak<RdpLayer> = Arc::downgrade(rdp);
     tauri::async_runtime::spawn(async move {
         let mut last: Option<Vec<SessionRow>> = None;
         let mut tick = tokio::time::interval(TICK);
@@ -230,9 +297,10 @@ pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, 
                     }
                 }
             }
-            let (Some(ssh), Some(agents)) = (ssh.upgrade(), agents.upgrade()) else { return };
+            let (Some(ssh), Some(rdp), Some(agents)) = (ssh.upgrade(), rdp.upgrade(), agents.upgrade()) else { return };
             let systems = systems.as_ref().and_then(Weak::upgrade);
-            let now = rows(&ssh, &agents, systems.as_deref());
+            let mut now = rows(&ssh, &agents, systems.as_deref());
+            now.extend(rdp_rows(&rdp.mgr, &agents));
             let mut compare = now.clone();
             for r in &mut compare {
                 r.lease_left_secs = None;
@@ -364,6 +432,7 @@ mod tests {
             paused: None,
             jobs: vec![JobView { id: "job-1".into(), command: "sleep 5".into(), state: "RUNNING".into(), started_ms: 1 }],
             last_command: Some(last_view(&last("run", Some(0)), false)),
+            desktop: None,
         };
         let v = serde_json::to_value(&row).unwrap();
         assert_eq!(v["holder"]["cli"], "claude");

@@ -44,7 +44,9 @@ export const services = reactive({
 
 function setSessions(rows: SessionRow[]): void {
   services.sessionsReceived = performance.now()
-  services.sessions = rows
+  // The window also sends RDP rows (`kind: "rdp"`, work package 2.3); the panel acts on SSH rows only until its RDP
+  // rows are built (their commands are `rdp_session_*`, and an RDP session may share its name with an SSH one).
+  services.sessions = rows.filter((r) => r.kind === 'ssh')
 }
 
 /** The session row with this name, if it still exists. */

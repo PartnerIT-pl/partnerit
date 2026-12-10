@@ -2937,6 +2937,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-encoder"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3776,6 +3782,7 @@ name = "partnerit-app"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "jpeg-encoder",
  "partnerit-agents",
  "partnerit-approvals",
  "partnerit-audit",
@@ -3787,7 +3794,10 @@ dependencies = [
  "partnerit-i18n",
  "partnerit-identity",
  "partnerit-kb-tools",
+ "partnerit-lease",
  "partnerit-mcp",
+ "partnerit-rdp",
+ "partnerit-rdp-tools",
  "partnerit-secrets",
  "partnerit-sidecar",
  "partnerit-ssh",

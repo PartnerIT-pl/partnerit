@@ -13,6 +13,9 @@ mod kb_view;
 mod mode;
 mod page;
 mod prompts;
+mod rdp;
+mod rdp_prompts;
+mod rdp_view;
 mod registry;
 mod screen;
 mod selftest;
@@ -93,6 +96,16 @@ macro_rules! commands {
             sessions::session_resume,
             sessions::session_disconnect,
             sessions::session_view,
+            rdp::rdp_prompts_pending,
+            rdp::rdp_prompt_answer,
+            rdp::rdp_session_pause,
+            rdp::rdp_session_resume,
+            rdp::rdp_session_takeover,
+            rdp::rdp_session_disconnect,
+            rdp_view::rdp_view_open,
+            rdp_view::rdp_view_ack,
+            rdp_view::rdp_view_close,
+            rdp_view::rdp_view_input,
             audit_view::audit_page,
             audit_view::audit_facets,
             audit_view::audit_verify,

@@ -8,7 +8,8 @@
 //!   session" hook) and when the window closes ([`Services::stop_blocking`]), in this order: open password questions
 //!   are answered with a cancel and pending holds are withdrawn as cancelled by the application; the MCP socket stops
 //!   (its open connections are cut, so no agent can start a new call); every agent launch ends (its program is killed,
-//!   its credentials stop working, its directory is removed); every SSH session ends; the sockets' directories are
+//!   its credentials stop working, its directory is removed); every SSH session ends; every RDP session ends (its
+//!   open questions cancelled, its views closed, its drive directory removed: `rdp.rs`); the sockets' directories are
 //!   removed and the host with its tools, the registry and the Beads handle are dropped;
 //! - created again at the next login.
 //!
@@ -43,8 +44,9 @@
 //! device must not change), the incident store `<data directory>/incidents/<device id>.json`, the queue
 //! `<data directory>/sync/<device id>/queue` and the feeder's cursors `<data directory>/sync/<device id>/feed`. The registry of hosts and systems is `<data directory>/systems/`, the Beads databases are
 //! below `<data directory>/beads/`. The password socket is `<runtime directory>/askpass/askpass.sock`, the MCP socket
-//! of the agents `<runtime directory>/mcp/app.sock`, the launch directories `<runtime directory>/launches/`, where the
-//! runtime directory is `$XDG_RUNTIME_DIR/partnerit` for the installed application and the private temporary
+//! of the agents `<runtime directory>/mcp/app.sock`, the launch directories `<runtime directory>/launches/`, the RDP
+//! drive directories `<runtime directory>/rdp/` and the known RDP certificates `<data directory>/rdp/known_certificates`,
+//! where the runtime directory is `$XDG_RUNTIME_DIR/partnerit` for the installed application and the private temporary
 //! directory of the bundled core otherwise.
 
 use crate::agents::{Agents, ProcessId};
@@ -99,6 +101,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The services of one login.
 pub struct Running {
+    /// The RDP layer (`rdp.rs`): the manager of the agents' RDP sessions, the window's questions and the views.
+    pub rdp: Arc<crate::rdp::RdpLayer>,
     /// Read by the self-test (direct tool call, the tools offered); the agents and the socket hold their own handles.
     #[cfg_attr(not(feature = "ui-selftest"), allow(dead_code))]
     pub host: Arc<Host>,
@@ -572,7 +576,8 @@ impl Services {
                 *lock(&self.running) = Some(running.clone());
                 self.record_login(&running);
                 emit_prompts(&self.app, running.prompts.view());
-                emit_approvals(&self.app, &running.panel, &running.ssh);
+                emit_approvals(&self.app, &running.panel, &running.ssh, &running.rdp.mgr);
+                crate::page::emit(&self.app, crate::rdp_prompts::EVENT, running.rdp.prompts.view());
                 crate::sessions::emit(&self.app, crate::sessions::rows_of(&running));
                 crate::page::emit(&self.app, crate::sync::EVENT, running.sync_view());
                 crate::inbox::emit(&self.app, running.incident_store());
@@ -636,8 +641,17 @@ impl Services {
         #[cfg(feature = "ui-selftest")]
         crate::selftest_tools::adjust_ssh(&mut settings);
         let ssh = SshManager::new(core.client.clone(), askpass, audit.clone(), settings);
-        ssh.set_approvals(approvals);
+        ssh.set_approvals(approvals.clone());
         partnerit_ssh::register_tools(host.registry(), &ssh).map_err(|e| format!("the SSH tools: {e:?}"))?;
+
+        // RDP (work package 2.3, `rdp.rs`): the same approvals as SSH; the incident sink is set below with SSH's.
+        let rdp = {
+            let app = self.app.clone();
+            let settings = crate::rdp::settings(&self.runtime_dir, &self.data_dir, user.clone());
+            Arc::new(crate::rdp::RdpLayer::new(audit.clone(), settings, move |view| crate::page::emit(&app, crate::rdp_prompts::EVENT, view))?)
+        };
+        rdp.mgr.set_approvals(approvals);
+        partnerit_rdp_tools::register_tools(host.registry(), &rdp.mgr).map_err(|e| format!("the RDP tools: {e:?}"))?;
 
         // The registry of hosts and systems, and the `bd` tool on it. Either may be missing; the other tools still work.
         let systems = match self.open_registry().await {
@@ -676,6 +690,7 @@ impl Services {
         };
         host.set_incident_sink(sink.clone());
         ssh.set_incident_sink(sink.clone());
+        rdp.mgr.set_incident_sink(sink.clone());
 
         // The knowledge tools of the agents (and the digest after a connect). They need the registry and the knowledge
         // base; the Beads handle is optional (the layer then says the issue databases are not available).
@@ -727,15 +742,16 @@ impl Services {
             let app = self.app.clone();
             let panel = panel.clone();
             let ssh = Arc::downgrade(&ssh);
+            let rdp = Arc::downgrade(&rdp);
             let mut changes = panel.subscribe();
             tauri::async_runtime::spawn(async move {
                 while changes.changed().await.is_ok() {
-                    let Some(ssh) = ssh.upgrade() else { return };
-                    emit_approvals(&app, &panel, &ssh);
+                    let (Some(ssh), Some(rdp)) = (ssh.upgrade(), rdp.upgrade()) else { return };
+                    emit_approvals(&app, &panel, &ssh, &rdp.mgr);
                 }
             })
         };
-        let sessions_watcher = crate::sessions::watch(self.app.clone(), &host, &ssh, &agents, systems.as_ref());
+        let sessions_watcher = crate::sessions::watch(self.app.clone(), &host, &ssh, &rdp, &agents, systems.as_ref());
         let sync_watcher = {
             let app = self.app.clone();
             let sync = sync.clone();
@@ -754,6 +770,7 @@ impl Services {
             })
         };
         Ok(Arc::new(Running {
+            rdp,
             host,
             ssh,
             agents,
@@ -814,6 +831,7 @@ impl Services {
             let _turn = self.lifecycle.lock().await;
             let Some(r) = lock(&self.running).take() else { return false };
             r.prompts.cancel_all();
+            r.rdp.prompts.cancel_all();
             let withdrawn = r.panel.cancel_all_pending();
             // The agents first, before the SSH sessions: the socket stops (its open connections are cut), then every
             // launch ends, so no agent can issue a new call while the sessions close.
@@ -823,6 +841,9 @@ impl Services {
             }
             if tokio::time::timeout(END_LIMIT, r.ssh.end_all(reason)).await.is_err() {
                 eprintln!("[partnerit] ending the SSH sessions timed out");
+            }
+            if tokio::time::timeout(END_LIMIT, r.rdp.end(reason)).await.is_err() {
+                eprintln!("[partnerit] ending the RDP sessions timed out");
             }
             r.watcher.abort();
             r.sessions_watcher.abort();
@@ -880,6 +901,7 @@ impl Services {
         });
         if stopped {
             emit_prompts(&self.app, PromptsView::default());
+            crate::page::emit(&self.app, crate::rdp_prompts::EVENT, crate::rdp_prompts::RdpPromptsView::default());
             crate::page::emit(&self.app, APPROVALS_EVENT, Vec::<HoldView>::new());
             crate::page::emit(&self.app, crate::agents::AGENTS_EVENT, Vec::<crate::agents::AgentView>::new());
             crate::page::emit(&self.app, crate::sessions::EVENT, Vec::<crate::sessions::SessionRow>::new());
@@ -955,13 +977,13 @@ fn observe_connects(app: &AppHandle, host: &Host, ssh: &Arc<SshManager>, systems
 }
 
 #[cfg(unix)]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
 
 #[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
@@ -984,6 +1006,8 @@ fn emit_prompts(app: &AppHandle, view: PromptsView) {
 pub enum OriginView {
     /// An SSH session: its name and target (`user@host:port`), when it still exists.
     Ssh { session: String, target: Option<String> },
+    /// An RDP session (`kind == "rdp"`): its name and target (`host:port`), when it still exists.
+    Rdp { session: String, target: Option<String> },
     /// The agent's own shell, in its working directory.
     Local { directory: Option<String> },
     Other { origin: String },
@@ -1019,8 +1043,15 @@ pub struct HoldView {
     pub sections: Vec<SectionView>,
 }
 
-pub fn hold_view(s: &Status, origin: Option<partnerit_approvals::HoldOrigin>, sessions: &[partnerit_ssh::SessionInfo]) -> HoldView {
+pub fn hold_view(s: &Status, origin: Option<partnerit_approvals::HoldOrigin>, sessions: &[partnerit_ssh::SessionInfo], rdp: &[partnerit_rdp_tools::SessionInfo]) -> HoldView {
     let origin = match (&s.session, origin) {
+        (Some(key), _) if key.starts_with("rdp-") => {
+            let id = key.trim_start_matches("rdp-").parse::<u64>().ok();
+            match rdp.iter().find(|i| Some(i.id) == id) {
+                Some(i) => OriginView::Rdp { session: i.name.clone(), target: Some(i.target.clone()) },
+                None => OriginView::Rdp { session: key.clone(), target: None },
+            }
+        }
         (Some(key), _) if key.starts_with("ssh-") => {
             let id = key.trim_start_matches("ssh-").parse::<u64>().ok();
             match sessions.iter().find(|i| Some(i.id) == id) {
@@ -1067,13 +1098,14 @@ pub fn hold_view(s: &Status, origin: Option<partnerit_approvals::HoldOrigin>, se
     }
 }
 
-fn holds(panel: &Panel, ssh: &SshManager) -> Vec<HoldView> {
+fn holds(panel: &Panel, ssh: &SshManager, rdp: &partnerit_rdp_tools::RdpManager) -> Vec<HoldView> {
     let sessions = ssh.list();
-    panel.pending().iter().map(|s| hold_view(s, panel.origin(&s.id), &sessions)).collect()
+    let rdp = rdp.list();
+    panel.pending().iter().map(|s| hold_view(s, panel.origin(&s.id), &sessions, &rdp)).collect()
 }
 
-fn emit_approvals(app: &AppHandle, panel: &Panel, ssh: &SshManager) {
-    crate::page::emit(app, APPROVALS_EVENT, holds(panel, ssh));
+fn emit_approvals(app: &AppHandle, panel: &Panel, ssh: &SshManager, rdp: &partnerit_rdp_tools::RdpManager) {
+    crate::page::emit(app, APPROVALS_EVENT, holds(panel, ssh, rdp));
 }
 
 // ---- commands of the page
@@ -1101,7 +1133,7 @@ pub fn prompt_notice_dismiss(services: State<'_, Arc<Services>>, id: u64) {
 /// The pending holds (the page reads them once, then follows `approvals`).
 #[tauri::command]
 pub fn approvals_pending(services: State<'_, Arc<Services>>) -> Vec<HoldView> {
-    services.running().map(|r| holds(&r.panel, &r.ssh)).unwrap_or_default()
+    services.running().map(|r| holds(&r.panel, &r.ssh, &r.rdp.mgr)).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -1174,7 +1206,7 @@ mod tests {
 
     #[test]
     fn a_hold_shows_its_origin_measurement_and_time_left() {
-        let v = hold_view(&status(Some("ssh-3")), None, &[session(3)]);
+        let v = hold_view(&status(Some("ssh-3")), None, &[session(3)], &[]);
         assert_eq!(v.origin, OriginView::Ssh { session: "ai-127-0-0-1".into(), target: Some("tester@127.0.0.1:2222".into()) });
         assert_eq!(v.remaining_ms, 90_000);
         let s = &v.sections[0];
@@ -1183,9 +1215,9 @@ mod tests {
         assert_eq!(s.notes[0]["kind"], "timed_out");
         assert!(s.notes[0]["text"].as_str().unwrap().contains("5 s"));
 
-        let gone = hold_view(&status(Some("ssh-9")), None, &[session(3)]);
+        let gone = hold_view(&status(Some("ssh-9")), None, &[session(3)], &[]);
         assert_eq!(gone.origin, OriginView::Ssh { session: "ssh-9".into(), target: None });
-        let local = hold_view(&status(None), Some(partnerit_approvals::HoldOrigin { origin: "local shell".into(), cwd: Some("/w".into()) }), &[]);
+        let local = hold_view(&status(None), Some(partnerit_approvals::HoldOrigin { origin: "local shell".into(), cwd: Some("/w".into()) }), &[], &[]);
         assert_eq!(local.origin, OriginView::Local { directory: Some("/w".into()) });
     }
 
