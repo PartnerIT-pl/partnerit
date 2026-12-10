@@ -95,8 +95,11 @@
 # gives control back, the agent's password field is asked and answered in the page's password dialog, the agent signs
 # in and the page answers "ok"; then the user takes control again and navigates: an address typed into the address bar,
 # one on the container's HTTPS port (the certificate question, answered), Back, a new tab, the first tab selected, the
-# second closed (with one tab left it has no close button), with the tab strip and `web_tabs` agreeing at each step; and
-# Disconnect ends the session (ui/src/selftest-web.ts). It needs an installed Chromium-family browser. Afterwards the fake password
+# second closed (with one tab left it has no close button), with the tab strip and `web_tabs` agreeing at each step; the
+# HTTP login dialog of a basic-auth page, answered with the fake account; the agent's request to the user done in the
+# page, with the window's own list of a drop-down; the page's alert, confirm and prompt answered in the strip above it;
+# a Delete click held in the approval panel (the site, the element's picture, the action in words), cancelled, then
+# approved and run once; and Disconnect ends the session (ui/src/selftest-web.ts). It needs an installed Chromium-family browser. Afterwards the fake password
 # must be in no file of the window's data directory.
 #
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login stored ssh

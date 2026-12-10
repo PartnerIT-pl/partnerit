@@ -16,8 +16,18 @@
 // navigates with the window's own controls (the commands web_user_*): an address typed into the address bar, an address
 // on the HTTPS port (the certificate question is asked, checked and answered), Back, a new tab, the first tab selected
 // and the second closed; at each step the tab strip and the address agree with `web_tabs`, and with one tab left there
-// is no close button. Disconnect, confirmed, ends the session with its translated end, and the row leaves. The password
-// is in neither the page nor its data.
+// is no close button. Then (job-5fx) the agent opens the page behind HTTP basic authentication: the window asks for the
+// account and the password (the realm, the scheme, the warning about plain HTTP), the case types the fake ones and the
+// page loads. The agent puts the keyboard on the widgets page's Fruit list and asks the user (`tmux_web_ask_user`): the
+// dialog quotes the agent's words, "Do it in the page" gives the user control and leaves the request above the page; the
+// keyboard leaves the list, a click on the list opens the window's own listbox over it, beta is chosen with the arrow
+// keys and Enter, and "Done" gives control back, which is the agent's answer `done`; the page shows `select=b`. The user
+// then opens the page's alert, confirm and prompt from the keyboard and answers each in the strip above the page; the
+// page shows `confirm=true` and the prompt's answer. Last, the agent clicks Delete on the table page: the click is held,
+// the approval panel shows the session and the site, the element's picture and the action in words; Cancel sends
+// nothing and the repeat with the approval id is refused; a second attempt, approved, runs once and the same approval is
+// refused again. Disconnect, confirmed, ends the session with its translated end, and the row leaves. The password is in
+// neither the page nor its data.
 import { invoke } from '@tauri-apps/api/core'
 import { api, asApiError, type WebTabs } from './api'
 import { services } from './services'
@@ -370,6 +380,263 @@ export async function webCase(k: WebKit): Promise<void> {
     await waitFor('the address to be read-only', () => address().readOnly && !byId('web-go'), 5000)
     if (byId('web-back')?.getAttribute('aria-disabled') !== 'true') throw new Error('Back is not disabled')
     return address().value
+  })
+
+  // ---- HTTP authentication: the window asks for the account and the password, the page loads
+
+  await step('the agent opens a page behind HTTP basic authentication: the window asks, the user types the account and the password, the page loads', async () => {
+    pending = call('tmux_web_navigate', { session: name, url: `${other}/basic` })
+    const d = await waitFor('the authentication question', () => byId('web-prompt'), 30000)
+    if (d.dataset.kind !== 'auth' || d.dataset.variant !== 'auth') throw new Error(`the question is ${d.dataset.kind}/${d.dataset.variant}`)
+    const site = byId('web-prompt-site')?.textContent?.trim()
+    if (site !== other) throw new Error(`the site reads "${site}", expected ${other}`)
+    if (byId('web-prompt-realm')?.textContent?.trim() !== 'partnerit-test') throw new Error(`the realm reads "${byId('web-prompt-realm')?.textContent}"`)
+    if (byId('web-prompt-scheme')?.textContent?.trim().toLowerCase() !== 'basic') throw new Error(`the scheme reads "${byId('web-prompt-scheme')?.textContent}"`)
+    if (!byId('web-prompt-plain')) throw new Error('basic authentication over plain HTTP is not warned about')
+    const destination = byId('web-prompt-destination')?.textContent?.trim()
+    if (destination !== tr('web.prompt.auth.destination', { origin: other })) throw new Error(`the destination reads "${destination}"`)
+    const account = byId('web-prompt-account') as HTMLInputElement | null
+    const field = byId('web-prompt-field') as HTMLInputElement | null
+    if (!account || !field || field.type !== 'password' || field.autocomplete !== 'off') throw new Error('there is no account field and hidden password field without autocomplete')
+    await waitFor('the account field to have the keyboard', () => document.activeElement === account, 3000)
+    account.value = ACCOUNT
+    field.value = PASSWORD
+    byId('web-prompt-submit')!.click()
+    if (field.value !== '') throw new Error('the password field was not cleared when the answer was sent')
+    await waitFor('the question to close', () => !byId('web-prompt'), 10000)
+    const r = await pending
+    if (r.is_error) throw new Error(`navigate failed: ${r.text.slice(0, 400)}`)
+    if (r.text.includes(PASSWORD)) throw new Error('the password is in the agent\'s result')
+    const text = plain(await ok('tmux_web_snapshot', {}))
+    if (!text.includes('Basic auth passed') || !text.includes('You are in.')) throw new Error(`the page did not load: ${text.slice(0, 500)}`)
+    if (text.includes(PASSWORD)) throw new Error('the password is in the snapshot')
+    if (leaked()) throw new Error('the password is in the page')
+    return `realm partnerit-test, basic over plain HTTP warned; "You are in."`
+  })
+
+  // ---- the agent's request to the user, done in the page: the window's own drop-down list
+
+  /** A left click on the page's picture at picture pixel (x, y), as the WebView delivers it. */
+  function clickAt(x: number, y: number): void {
+    const c = canvas()!
+    const r = c.getBoundingClientRect()
+    const w = page()!.desktop.state.width
+    const h = page()!.desktop.state.height
+    const at = { clientX: r.left + ((x + 0.5) / w) * r.width, clientY: r.top + ((y + 0.5) / h) * r.height, pointerId: 1, isPrimary: true, pointerType: 'mouse', bubbles: true, cancelable: true }
+    c.dispatchEvent(new PointerEvent('pointermove', { ...at, button: -1, buttons: 0 }))
+    c.dispatchEvent(new PointerEvent('pointerdown', { ...at, button: 0, buttons: 1 }))
+    c.dispatchEvent(new PointerEvent('pointerup', { ...at, button: 0, buttons: 0 }))
+  }
+  /** The listbox's key handler, as the keyboard reaches it. */
+  const listKey = (key: string) => byId('web-select')!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+
+  await step('the agent opens the widgets page and puts the keyboard on the Fruit list', async () => {
+    await ok('tmux_web_navigate', { url: `${other}/widgets` })
+    const snap = await ok('tmux_web_snapshot', {})
+    const fruit = refOf(snap, 'Fruit')
+    // Escape on a closed list does nothing: the key only moves the page's focus to it.
+    await ok('tmux_web_key', { reference: fruit, key: 'Escape' })
+    return `Fruit [ref=${fruit}]`
+  })
+
+  let asking: Promise<CallResult> | null = null
+  let answered = false
+  const ASK = 'Choose beta in the Fruit list, then give the page back.'
+  await step('the agent asks the user (tmux_web_ask_user): the window shows its words, and "Do it in the page" gives the user control', async () => {
+    asking = call('tmux_web_ask_user', { session: name, message: ASK, timeout_s: 300 })
+    void asking.then(() => (answered = true))
+    const d = await waitFor('the agent\'s request', () => byId('web-prompt'), 30000)
+    if (d.dataset.kind !== 'ask_user') throw new Error(`the question is ${d.dataset.kind}`)
+    const words = byId('web-prompt-message')?.textContent ?? ''
+    if (!words.includes(ASK)) throw new Error(`the request reads "${words.trim()}"`)
+    await waitFor('"Do it in the page" to have the keyboard', () => document.activeElement === byId('web-prompt-in-page'), 3000)
+    byId('web-prompt-in-page')!.click()
+    await waitFor('the request to leave the dialog', () => !byId('web-prompt'), 10000)
+    await waitFor('the bar to say the user has control', () => bar()?.dataset.control === 'user', 10000)
+    const strip = await waitFor('the request above the page', () => byId('web-asked'), 5000)
+    if (!byId('web-asked-message')?.textContent?.includes(ASK)) throw new Error(`the strip reads "${strip.textContent?.trim()}"`)
+    const done = byId('desktop-give-back')?.textContent?.trim()
+    if (done !== tr('web.ask.done')) throw new Error(`the give-back button reads "${done}", expected "${tr('web.ask.done')}"`)
+    await waitFor('the row to show the request', () => inRow('session-asked'), 10000)
+    await waitFor('the page to have the keyboard', () => document.activeElement === canvas(), 3000)
+    if (answered) throw new Error('the agent\'s call returned before the user was done')
+    return `"${words.trim()}"; the bar's button reads "${done}"`
+  })
+
+  await step('a click on the drop-down opens the window\'s list over it; the user chooses beta with the keyboard', async () => {
+    const focused = await api.webSelectOptions(name)
+    if (!focused?.bounds) throw new Error(`the Fruit list is not focused or has no box: ${JSON.stringify(focused)}`)
+    if (byId('web-select')) throw new Error('the window\'s list is open before a click')
+    const b = focused.bounds
+    // The keyboard leaves the list first, so the click itself has to put it on the list and open it.
+    press(canvas()!, 'Tab', 'Tab')
+    await k.waitForAsync('the page\'s focus to leave the list', async () => ((await api.webSelectOptions(name)) === null ? true : null), 10000)
+    clickAt(b.x + b.width / 2, b.y + b.height / 2)
+    const list = await waitFor('the window\'s list', () => byId('web-select'), 10000)
+    await waitFor('the list to have the keyboard', () => document.activeElement === list, 3000)
+    const labels = [...list.querySelectorAll<HTMLElement>('[data-testid=web-option]')].map((o) => o.textContent?.trim())
+    if (labels.join(',') !== 'alpha,beta,gamma,delta') throw new Error(`the list shows ${labels.join(', ')}`)
+    const active = () => document.getElementById(list.getAttribute('aria-activedescendant') ?? '')?.dataset.index
+    if (active() !== '0') throw new Error(`the active option is ${active()}, not the selected alpha`)
+    listKey('ArrowDown')
+    await waitFor('beta to be the active option', () => active() === '1', 3000)
+    listKey('Enter')
+    await waitFor('the list to close', () => !byId('web-select'), 5000)
+    await waitFor('the page to have the keyboard again', () => document.activeElement === canvas(), 3000)
+    noProblem()
+    if (answered) throw new Error('the agent\'s call returned before the user was done')
+    return `${labels.join(', ')}; beta chosen`
+  })
+
+  await step('"Done" gives control back and answers the agent\'s request: its call returns done, and the page shows beta', async () => {
+    byId('desktop-give-back')!.click()
+    await waitFor('the bar to say the agents drive', () => bar()?.dataset.control === 'agent', 10000)
+    const r = await asking!
+    if (r.is_error || !/"outcome"\s*:\s*"done"/.test(r.text)) throw new Error(`the agent's result: ${r.text.slice(0, 400)}`)
+    await waitFor('the request to leave the page', () => !byId('web-asked'), 5000)
+    await waitFor('the request to leave the row', () => !inRow('session-asked'), 10000)
+    const text = plain(await ok('tmux_web_snapshot', {}))
+    if (!/select=b\b/.test(text)) throw new Error(`the page does not show the choice: ${text.slice(0, 800)}`)
+    return 'outcome done; the page logged select=b'
+  })
+
+  // ---- the page's script dialogs, answered in the strip above the page while the user has control
+
+  /** The strip of the page's open script dialog of `kind`. */
+  const dialogStrip = (kind: string) => waitFor(`the ${kind} dialog above the page`, () => (byId('web-dialog')?.dataset.kind === kind ? byId('web-dialog') : null), 15000)
+
+  await step('the user opens alert, confirm and prompt from the keyboard, and answers each in the strip above the page', async () => {
+    const snap = await ok('tmux_web_snapshot', {})
+    await ok('tmux_web_key', { reference: refOf(snap, 'alert'), key: 'Escape' })
+    ;(byId('desktop-take') as HTMLButtonElement).click()
+    await waitFor('the bar to say the user has control', () => bar()?.dataset.control === 'user', 10000)
+    await waitFor('the page to have the keyboard', () => document.activeElement === canvas(), 3000)
+
+    press(canvas()!, 'Enter', 'Enter')
+    const alert = await dialogStrip('alert')
+    if (byId('web-dialog-message')?.textContent?.trim() !== 'FAKE alert text') throw new Error(`the alert reads "${byId('web-dialog-message')?.textContent}"`)
+    if (byId('web-dialog-cancel')) throw new Error('an alert has a Cancel button')
+    if (!alert.textContent?.includes(tr('web.dialog.kind.alert'))) throw new Error(`the strip reads "${alert.textContent?.trim()}"`)
+    byId('web-dialog-ok')!.click()
+    await waitFor('the alert to close', () => !byId('web-dialog'), 10000)
+    noProblem()
+
+    press(canvas()!, 'Tab', 'Tab')
+    press(canvas()!, 'Enter', 'Enter')
+    await dialogStrip('confirm')
+    if (byId('web-dialog-message')?.textContent?.trim() !== 'Really?') throw new Error(`the confirm reads "${byId('web-dialog-message')?.textContent}"`)
+    if (!byId('web-dialog-cancel')) throw new Error('a confirm has no Cancel button')
+    byId('web-dialog-ok')!.click()
+    await waitFor('the confirm to close', () => !byId('web-dialog'), 10000)
+    noProblem()
+
+    press(canvas()!, 'Tab', 'Tab')
+    press(canvas()!, 'Enter', 'Enter')
+    await dialogStrip('prompt')
+    if (byId('web-dialog-message')?.textContent?.trim() !== 'Your name?') throw new Error(`the prompt reads "${byId('web-dialog-message')?.textContent}"`)
+    const answer = await waitFor('the prompt\'s field with its default', () => {
+      const f = byId('web-dialog-text') as HTMLInputElement | null
+      return f && f.value === 'x' ? f : null
+    }, 5000)
+    answer.value = 'partnerit'
+    byId('web-dialog-ok')!.click()
+    if (answer.isConnected && answer.value !== '') throw new Error('the prompt\'s field was not cleared when the answer was sent')
+    await waitFor('the prompt to close', () => !byId('web-dialog'), 10000)
+    noProblem()
+
+    ;(byId('desktop-give-back') as HTMLButtonElement).click()
+    await waitFor('the bar to say the agents drive', () => bar()?.dataset.control === 'agent', 10000)
+    const text = plain(await ok('tmux_web_snapshot', {}))
+    if (!text.includes('confirm=true') || !text.includes('prompt=partnerit')) throw new Error(`the page does not show the answers: ${text.slice(0, 800)}`)
+    return 'alert OK; confirm=true; prompt=partnerit'
+  })
+
+  // ---- a held web action: the approval panel with the site, the element's picture and the action in words
+
+  const json = (r: CallResult): Record<string, unknown> => {
+    try {
+      return JSON.parse(r.text)
+    } catch {
+      return { text: r.text }
+    }
+  }
+  /** The one pending hold in the approval panel, opened from its entry. */
+  async function webHold(): Promise<HTMLElement> {
+    const count = await waitFor('the count on the approvals entry', () => byId('approvals-count'), 30000)
+    if (count.textContent?.trim() !== '1') throw new Error(`the entry counts "${count.textContent?.trim()}"`)
+    byId('approvals-entry')!.click()
+    const panel = await waitFor('the approval panel', () => {
+      const p = byId('approvals-panel')
+      return p && p.offsetParent !== null ? p : null
+    })
+    const holds = panel.querySelectorAll<HTMLElement>('[data-testid=hold]')
+    if (holds.length !== 1) throw new Error(`${holds.length} holds in the panel`)
+    return holds[0]
+  }
+  async function checkWebHold(hold: HTMLElement): Promise<string> {
+    const origin = hold.querySelector('[data-testid=hold-origin]')?.textContent?.trim() ?? ''
+    if (!origin.includes(other) || !origin.includes(name)) throw new Error(`the origin reads "${origin}", expected the session and ${other}`)
+    const img = await waitFor('the picture of the element', () => {
+      if (hold.querySelector('[data-testid=hold-picture-none]')) throw new Error('the panel says the hold has no picture')
+      const i = hold.querySelector<HTMLImageElement>('[data-testid=hold-picture] img')
+      return i && i.complete && i.naturalWidth > 0 ? i : null
+    }, 10000)
+    if (!img.alt.includes('Delete')) throw new Error(`the picture's text reads "${img.alt}"`)
+    const outcome = hold.querySelector<HTMLElement>('[data-testid=hold-outcome]')
+    const what = tr('approvals.actionWeb.click_web_element')
+    const said = outcome?.textContent?.trim() ?? ''
+    if (outcome?.dataset.kind !== 'unmeasured' || !said.includes(what) || said.includes('click_web_element')) throw new Error(`the impact reads "${said}" (${outcome?.dataset.kind}), expected "${what}"`)
+    const cancel = hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')
+    await waitFor('Cancel to have the keyboard', () => document.activeElement === cancel, 3000)
+    return `${origin}; picture ${img.naturalWidth}x${img.naturalHeight} "${img.alt}"; "${said}"`
+  }
+  const tableText = async () => plain(await ok('tmux_web_snapshot', {}))
+
+  let deleteRef = ''
+  let heldId = ''
+  await step('the agent clicks Delete on the table page: the click is held, and the panel shows the site, the element\'s picture and the action in words', async () => {
+    await ok('tmux_web_navigate', { url: `${other}/table` })
+    deleteRef = refOf(await ok('tmux_web_snapshot', {}), 'Delete')
+    const r = await call('tmux_web_click', { session: name, reference: deleteRef })
+    const v = json(r)
+    if (!r.is_error || v.error !== 'held_for_approval') throw new Error(`the click returned: ${r.text.slice(0, 400)}`)
+    heldId = String(v.approval)
+    const hold = await webHold()
+    if (hold.dataset.id !== heldId) throw new Error(`the panel holds ${hold.dataset.id}, the agent was told ${heldId}`)
+    return `${heldId}: ${await checkWebHold(hold)}`
+  })
+
+  await step('Cancel: nothing reaches the page, and the repeat with the approval id is refused', async () => {
+    const id = heldId
+    const hold = await waitFor('the hold', () => document.querySelector<HTMLElement>(`[data-testid=hold][data-id="${id}"]`), 5000)
+    hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')!.click()
+    await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count'), 10000)
+    byId('approvals-close')!.click()
+    const repeat = await call('tmux_web_click', { session: name, reference: deleteRef, approval: id })
+    if (!repeat.is_error) throw new Error(`the repeat after Cancel ran: ${repeat.text.slice(0, 300)}`)
+    const text = await tableText()
+    if (!text.includes('nothing deleted') || !text.includes('vm-001')) throw new Error(`the page changed: ${text.slice(0, 600)}`)
+    return `${id} refused: ${String(json(repeat).error ?? repeat.text.slice(0, 80))}; "nothing deleted"`
+  })
+
+  await step('a second attempt, approved: the click runs once, and the same approval is not valid again', async () => {
+    deleteRef = refOf(await ok('tmux_web_snapshot', {}), 'Delete')
+    const r = await call('tmux_web_click', { session: name, reference: deleteRef })
+    const v = json(r)
+    if (!r.is_error || v.error !== 'held_for_approval') throw new Error(`the click returned: ${r.text.slice(0, 400)}`)
+    const id = String(v.approval)
+    const hold = await webHold()
+    await checkWebHold(hold)
+    hold.querySelector<HTMLButtonElement>('[data-testid=hold-approve]')!.click()
+    await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count'), 10000)
+    byId('approvals-close')!.click()
+    const repeat = await call('tmux_web_click', { session: name, reference: deleteRef, approval: id })
+    if (repeat.is_error) throw new Error(`the approved repeat failed: ${repeat.text.slice(0, 400)}`)
+    const again = await call('tmux_web_click', { session: name, reference: deleteRef, approval: id })
+    if (!again.is_error) throw new Error('the approval was used twice')
+    const text = await tableText()
+    if (!/deleted vm-1\b/.test(text) || text.includes('vm-001') || !text.includes('vm-002')) throw new Error(`the page does not show exactly one deletion: ${text.slice(0, 600)}`)
+    return `${id} used once: "deleted vm-1", vm-002 still there`
   })
 
   await step('Disconnect, confirmed, ends the session: the page says why in words and the row leaves', async () => {

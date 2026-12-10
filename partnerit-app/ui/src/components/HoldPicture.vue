@@ -12,15 +12,26 @@ const { t } = useI18n()
 const url = ref<string | null>(null)
 const missing = ref(false)
 
+// The hold is announced before the application has taken the element's picture (the screenshot follows the hold), so a
+// panel that opens at once can ask too early: it asks again for a few seconds before it says there is no picture.
+const TRIES = 16
+const PAUSE_MS = 250
+let gone = false
 onMounted(async () => {
-  try {
-    const bytes = await api.approvalPicture(props.id)
-    url.value = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
-  } catch {
-    missing.value = true
+  for (let i = 0; i < TRIES && !gone; i++) {
+    try {
+      const bytes = await api.approvalPicture(props.id)
+      if (gone) return
+      url.value = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+      return
+    } catch {
+      await new Promise((r) => setTimeout(r, PAUSE_MS))
+    }
   }
+  if (!gone) missing.value = true
 })
 onBeforeUnmount(() => {
+  gone = true
   if (url.value) URL.revokeObjectURL(url.value)
 })
 </script>
