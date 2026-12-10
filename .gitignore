@@ -31,3 +31,10 @@ __pycache__/
 
 # Worktrees of executors that work in isolation (created by the agent harness)
 .claude/worktrees/
+
+# Private to the owner: agent instructions, task database, local agent settings, documents, brand masters
+CLAUDE.md
+.beads/
+.claude/
+/docs/
+/branding/
