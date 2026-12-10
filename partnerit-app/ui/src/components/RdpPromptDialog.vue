@@ -1,0 +1,168 @@
+<script setup lang="ts">
+// The questions of an RDP connection (src-tauri/src/rdp_prompts.rs): one at a time, as a native modal dialog keyed by
+// the question, like the SSH password window (PasswordDialog.vue), whose parts and styles it shares. It waits while an
+// SSH question is open, so two blocking questions never stack.
+//
+//   - certificate_unknown: the server's certificate is not known yet. Its fingerprint, and two buttons; "Reject" has the
+//     keyboard and neither looks like the primary action (as the unknown host key of ssh).
+//   - certificate_changed: the server is known with another certificate. Said plainly with both fingerprints, the one
+//     trusted before and the one presented now; "Reject" is the default (it has the keyboard and is the primary
+//     button), trusting the new one is marked as the dangerous choice (ui-components/dialog: in a destructive
+//     confirmation the safe action has the focus).
+//   - password: the Windows account's password. The account (and its domain) is shown as a fact, not as a field: the
+//     agent named it and the user types only the password, as in the original `rdp.sh connect`.
+// Closing the dialog (Escape) cancels the connection attempt.
+//
+// The typed password is read from the field when it is sent, the field is cleared at once, and the value goes to Rust
+// only (`rdp_prompt_answer`): no v-model, no store, no event, no log. Autocomplete is off, so that no WebView offers to
+// keep it.
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { api, asApiError, type RdpChoice, type RdpQuestion } from '../api'
+import { services } from '../services'
+import { errorText } from '../text'
+import Icon, { type IconName } from './ui/Icon.vue'
+import ModalDialog from './ui/ModalDialog.vue'
+import ScrollArea from './ui/ScrollArea.vue'
+
+const { t, te } = useI18n()
+// An SSH question goes first; the RDP question waits until none is open.
+const current = computed(() => (services.prompts.questions.length ? null : (services.rdpPrompts[0] ?? null)))
+const waiting = computed(() => Math.max(0, services.rdpPrompts.length - 1))
+const field = ref<HTMLInputElement | null>(null)
+const problem = ref<string | null>(null)
+/** The question whose answer is on its way (per question, as in PasswordDialog.vue). */
+const sending = ref<number | null>(null)
+const busy = computed(() => current.value !== null && sending.value === current.value.id)
+
+const ICON: Record<RdpQuestion['kind'], IconName> = { certificate_unknown: 'fingerprint', certificate_changed: 'alert', password: 'lock' }
+const account = (q: RdpQuestion) => (q.domain ? `${q.domain}\\${q.account ?? ''}` : (q.account ?? ''))
+
+watch(
+  () => current.value?.id,
+  () => (problem.value = null),
+)
+
+/** Answers question `id`; nothing happens when another question is shown by now. */
+async function send(id: number, choice: RdpChoice): Promise<void> {
+  const q = current.value
+  if (!q || q.id !== id || sending.value === id) return
+  let value: string | undefined
+  if (choice === 'text') value = field.value?.value ?? ''
+  if (field.value) field.value.value = ''
+  sending.value = id
+  problem.value = null
+  try {
+    await api.rdpPromptAnswer(q.id, choice, value)
+  } catch (e) {
+    if (current.value?.id === id) problem.value = errorText(t, te, asApiError(e))
+  } finally {
+    value = undefined
+    if (sending.value === id) sending.value = null
+  }
+}
+</script>
+
+<template>
+  <ModalDialog
+    v-if="current"
+    :key="current.id"
+    labelledby="rdp-prompt-title"
+    :describedby="current.kind === 'certificate_changed' ? 'rdp-prompt-changed' : 'rdp-prompt-text'"
+    @cancel="send(current.id, 'cancel')"
+    @dismissed="send(current.id, 'cancel')"
+  >
+    <div class="modal-body prompt" data-testid="rdp-prompt" :data-kind="current.kind">
+      <div class="modal-head" :data-tone="current.kind === 'certificate_changed' ? 'danger' : undefined">
+        <Icon :name="ICON[current.kind]" />
+        <h2 id="rdp-prompt-title" data-testid="rdp-prompt-title">{{ t(`rdp.prompt.kind.${current.kind}`) }}</h2>
+      </div>
+      <!-- A changed certificate is said first and plainly, before anything else. -->
+      <p v-if="current.kind === 'certificate_changed'" id="rdp-prompt-changed" class="message" data-tone="danger" data-testid="rdp-prompt-changed">
+        <Icon name="alert" /><span>{{ t('rdp.prompt.changed', { target: current.target }) }}</span>
+      </p>
+      <p v-else id="rdp-prompt-text" class="field-hint">
+        {{ current.kind === 'password' ? t('rdp.prompt.passwordText', { target: current.target }) : t('rdp.prompt.unknownText', { target: current.target }) }}
+      </p>
+      <!-- What the question is about scrolls when the window is small; the field and the buttons stay in view. -->
+      <ScrollArea :label="t('prompt.details')">
+        <!-- For a certificate, what the decision rests on comes first: the fingerprints and the advice. The facts follow
+             (at a large text size they are the part that scrolls). -->
+        <template v-if="current.kind === 'certificate_changed'">
+          <p class="prompt-fingerprint" data-testid="rdp-prompt-known">
+            <span class="quoted-label">{{ t('rdp.prompt.knownFingerprint') }}</span>
+            <code class="fingerprint">{{ current.known_fingerprint }}</code>
+          </p>
+          <p class="prompt-fingerprint" data-testid="rdp-prompt-presented">
+            <span class="quoted-label">{{ t('rdp.prompt.presentedFingerprint') }}</span>
+            <code class="fingerprint" data-tone="danger" data-testid="rdp-prompt-fingerprint">{{ current.fingerprint }}</code>
+          </p>
+          <p class="field-hint">{{ t('rdp.prompt.changedHelp') }}</p>
+        </template>
+        <template v-else-if="current.kind === 'certificate_unknown'">
+          <p class="prompt-fingerprint">
+            <span class="quoted-label">{{ t('rdp.prompt.fingerprint') }}</span>
+            <code class="fingerprint" data-testid="rdp-prompt-fingerprint">{{ current.fingerprint }}</code>
+          </p>
+          <p class="message" data-tone="warning"><Icon name="alert" /><span>{{ t('rdp.prompt.unknownHelp') }}</span></p>
+        </template>
+        <dl class="facts">
+          <dt>{{ t('rdp.prompt.label.server') }}</dt>
+          <dd data-testid="rdp-prompt-target">{{ current.target }}</dd>
+          <template v-if="current.server_name">
+            <dt>{{ t('rdp.prompt.label.computer') }}</dt>
+            <dd data-testid="rdp-prompt-computer">{{ current.server_name }}</dd>
+          </template>
+          <template v-if="current.kind === 'password'">
+            <dt>{{ t('rdp.prompt.label.account') }}</dt>
+            <dd data-testid="rdp-prompt-account"><strong>{{ account(current) }}</strong></dd>
+          </template>
+          <dt>{{ t('prompt.label.session') }}</dt>
+          <dd data-testid="rdp-prompt-session">{{ current.session }}</dd>
+          <dt>{{ t('prompt.label.purpose') }}</dt>
+          <dd data-testid="rdp-prompt-purpose">{{ current.purpose }}</dd>
+          <template v-if="current.kind === 'password'">
+            <dt>{{ t('rdp.prompt.label.certificate') }}</dt>
+            <dd><code class="fingerprint-inline" data-testid="rdp-prompt-fingerprint">{{ current.fingerprint }}</code></dd>
+          </template>
+        </dl>
+      </ScrollArea>
+      <!-- A certificate: exactly two buttons, and Reject has the keyboard. -->
+      <div v-if="current.kind === 'certificate_unknown'" class="actions">
+        <button type="button" class="btn" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(current.id, 'reject')">{{ t('rdp.prompt.reject') }}</button>
+        <button type="button" class="btn" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(current.id, 'accept')">{{ t('rdp.prompt.accept') }}</button>
+      </div>
+      <div v-else-if="current.kind === 'certificate_changed'" class="actions">
+        <button type="button" class="btn btn-danger" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(current.id, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
+        <button type="button" class="btn btn-primary" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(current.id, 'reject')">{{ t('rdp.prompt.reject') }}</button>
+      </div>
+      <form v-else class="prompt-form" @submit.prevent="send(current.id, 'text')">
+        <div class="field">
+          <label for="rdp-prompt-field" data-testid="rdp-prompt-label">{{ t('rdp.prompt.field', { account: account(current) }) }}</label>
+          <input
+            id="rdp-prompt-field"
+            ref="field"
+            name="rdp-password"
+            type="password"
+            class="input"
+            data-testid="rdp-prompt-field"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            autofocus
+            aria-describedby="rdp-prompt-never-stored"
+            :disabled="busy"
+          />
+          <p id="rdp-prompt-never-stored" class="field-hint">{{ t('rdp.prompt.neverStored') }}</p>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn" data-testid="rdp-prompt-cancel" :disabled="busy" @click="send(current.id, 'cancel')">{{ t('prompt.cancel') }}</button>
+          <button type="submit" class="btn btn-primary" data-testid="rdp-prompt-submit" :disabled="busy">{{ t('rdp.prompt.submit') }}</button>
+        </div>
+      </form>
+      <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="rdp-prompt-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+      <p v-if="waiting" class="field-hint" data-testid="rdp-prompt-waiting">{{ t('prompt.waiting', { n: waiting }) }}</p>
+    </div>
+  </ModalDialog>
+</template>

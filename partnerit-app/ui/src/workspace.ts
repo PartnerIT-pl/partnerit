@@ -1,7 +1,8 @@
-// The open terminals of the window and which one is shown.
+// The open terminals and desktop views of the window and which one is shown.
 import { markRaw, reactive } from 'vue'
-import { api, type AgentCli, type OpenRequest } from './api'
-import { forgetEnded, services, sessionOf } from './services'
+import { api, asApiError, type AgentCli, type OpenRequest } from './api'
+import { DesktopSession } from './desktop-session'
+import { forgetEnded, services, sessionOf, userHasControl } from './services'
 import { TerminalSession } from './terminal-session'
 
 export interface Tab {
@@ -14,13 +15,98 @@ export interface Tab {
   view?: string
 }
 
+/**
+ * A tab that shows an RDP session's desktop (the sessions panel's "View desktop"). It is kept in its own list beside
+ * the terminal tabs, so everything that works with terminals keeps its type; the two lists share the key counter and
+ * the selection, and the tab strip shows them together in the order they were opened (by key).
+ */
+export interface DesktopTab {
+  key: number
+  number: number
+  desktop: DesktopSession
+  /** The RDP session's name. */
+  rdp: string
+}
+
+export type AnyTab = Tab | DesktopTab
+
+export const isDesktop = (tab: AnyTab): tab is DesktopTab => 'desktop' in tab
+
 // Tabs are `markRaw`, so the reactive array keeps their identity and types; only the list and the choice are tracked.
 export const workspace = reactive({
   tabs: [] as Tab[],
+  desktops: [] as DesktopTab[],
   activeKey: null as number | null,
-}) as { tabs: Tab[]; activeKey: number | null }
+}) as { tabs: Tab[]; desktops: DesktopTab[]; activeKey: number | null }
 
 let nextKey = 1
+
+/** Every tab in the order it was opened, as the tab strip shows them. */
+export function stripTabs(): AnyTab[] {
+  return [...workspace.tabs, ...workspace.desktops].sort((a, b) => a.key - b.key)
+}
+
+/**
+ * A tab that shows an RDP session's desktop. What the user does in it reaches the session only while the user has
+ * control (the session is paused for the agents); closing the tab leaves the session as it is. One view per session:
+ * an open one is shown again.
+ */
+export function openDesktopTab(name: string): DesktopTab {
+  const existing = workspace.desktops.find((d) => d.rdp === name)
+  if (existing) {
+    workspace.activeKey = existing.key
+    return existing
+  }
+  const key = nextKey++
+  const desktop = new DesktopSession(name)
+  desktop.inputAllowed = () => userHasControl(sessionOf(name, 'rdp'))
+  const tab: DesktopTab = markRaw({ key, number: key, desktop, rdp: name })
+  workspace.desktops.push(tab)
+  workspace.activeKey = key
+  return tab
+}
+
+/** The desktop tab that is shown, if any. */
+export function activeDesktop(): DesktopTab | undefined {
+  return workspace.desktops.find((t) => t.key === workspace.activeKey)
+}
+
+/** The user takes control of the RDP session: the agents are paused until the user gives it back. */
+export async function takeControl(tab: DesktopTab): Promise<void> {
+  tab.desktop.state.problem = null
+  try {
+    await api.rdpSessionPause(tab.rdp)
+  } catch (e) {
+    tab.desktop.state.problem = asApiError(e)
+  }
+}
+
+/** The user gives control back to the agents; keys and buttons still pressed are released first. */
+export async function giveBackControl(tab: DesktopTab): Promise<void> {
+  tab.desktop.state.problem = null
+  tab.desktop.releaseAll()
+  try {
+    await api.rdpSessionResume(tab.rdp)
+  } catch (e) {
+    tab.desktop.state.problem = asApiError(e)
+  }
+}
+
+/** Whether the shown tab is a desktop whose session still runs (the control shortcut works there). */
+export function desktopControllable(): boolean {
+  const tab = activeDesktop()
+  return Boolean(tab && tab.desktop.state.status === 'running' && sessionOf(tab.rdp, 'rdp'))
+}
+
+/** Takes or gives back control of the desktop that is shown (the shortcut). */
+export function toggleDesktopControl(): void {
+  const tab = activeDesktop()
+  if (!tab || !desktopControllable()) return
+  // Either way the desktop keeps (or gets) the keyboard: typing goes on there once the user has control.
+  void (userHasControl(sessionOf(tab.rdp, 'rdp')) ? giveBackControl(tab) : takeControl(tab)).then(() => {
+    if (activeDesktop() === tab && !tab.desktop.state.problem) tab.desktop.focus()
+  })
+}
 
 export function openTab(request: Omit<OpenRequest, 'cols' | 'rows'> = {}): Tab {
   const key = nextKey++
@@ -74,14 +160,19 @@ export function openSessionTab(name: string): Tab {
 }
 
 export async function closeTab(key: number): Promise<void> {
-  const i = workspace.tabs.findIndex((t) => t.key === key)
-  if (i < 0) return
-  const [tab] = workspace.tabs.splice(i, 1)
-  if (tab.session.id) forgetEnded(tab.session.id)
+  const strip = stripTabs()
+  const at = strip.findIndex((t) => t.key === key)
+  if (at < 0) return
+  const closing = strip[at]
+  if (isDesktop(closing)) workspace.desktops.splice(workspace.desktops.indexOf(closing), 1)
+  else workspace.tabs.splice(workspace.tabs.indexOf(closing), 1)
+  if (!isDesktop(closing) && closing.session.id) forgetEnded(closing.session.id)
   if (workspace.activeKey === key) {
-    workspace.activeKey = workspace.tabs[Math.min(i, workspace.tabs.length - 1)]?.key ?? null
+    // The tab that took its place in the strip, else the one before it.
+    const rest = stripTabs()
+    workspace.activeKey = rest[Math.min(at, rest.length - 1)]?.key ?? null
   }
-  await tab.session.dispose()
+  await (isDesktop(closing) ? closing.desktop.dispose() : closing.session.dispose())
 }
 
 export function activate(key: number): void {
@@ -98,28 +189,39 @@ export function activeTab(): Tab | undefined {
   return workspace.tabs.find((t) => t.key === workspace.activeKey)
 }
 
-/** Gives the keyboard to the terminal that is shown (the place focus goes back to when an overlay closes). */
+/**
+ * Gives the keyboard to the terminal or the desktop that is shown (the place focus goes back to when an overlay
+ * closes).
+ */
 export function focusActiveTerminal(): boolean {
+  const desktop = activeDesktop()
+  if (desktop) {
+    if (desktop.desktop.state.status === 'error') return false
+    desktop.desktop.focus()
+    return true
+  }
   const tab = activeTab()
   if (!tab || tab.session.state.status === 'error') return false
   tab.session.focus()
   return true
 }
 
-/** Shows the next (or previous) tab, wrapping around. */
-export function activateNeighbour(step: 1 | -1): Tab | undefined {
-  const n = workspace.tabs.length
+/** Shows the next (or previous) tab of the strip, wrapping around. */
+export function activateNeighbour(step: 1 | -1): AnyTab | undefined {
+  const strip = stripTabs()
+  const n = strip.length
   if (!n) return undefined
-  const i = workspace.tabs.findIndex((t) => t.key === workspace.activeKey)
-  const tab = workspace.tabs[(Math.max(i, 0) + step + n) % n]
+  const i = strip.findIndex((t) => t.key === workspace.activeKey)
+  const tab = strip[(Math.max(i, 0) + step + n) % n]
   workspace.activeKey = tab.key
   return tab
 }
 
-/** The login ended: the terminals are gone in Rust, so drop their views without waiting for answers. */
+/** The login ended: the terminals and the views are gone in Rust, so drop them without waiting for answers. */
 export async function resetWorkspace(): Promise<void> {
   const tabs = workspace.tabs.splice(0)
+  const desktops = workspace.desktops.splice(0)
   workspace.activeKey = null
   services.ended.splice(0)
-  await Promise.all(tabs.map((t) => t.session.dispose().catch(() => {})))
+  await Promise.all([...tabs.map((t) => t.session.dispose().catch(() => {})), ...desktops.map((d) => d.desktop.dispose().catch(() => {}))])
 }

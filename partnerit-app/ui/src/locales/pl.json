@@ -235,7 +235,9 @@
       "localUnknown": "Własna powłoka agenta",
       "other": "{origin}",
       "sshSession": "Sesja SSH {session}",
-      "localIn": "Własna powłoka agenta, w katalogu"
+      "localIn": "Własna powłoka agenta, w katalogu",
+      "rdpSession": "Sesja RDP {session}",
+      "rdpEnded": "Sesja RDP {session} (zakończona)"
     },
     "outcome": {
       "remove_files": "Pliki do usunięcia: {files}, około {size}",
@@ -373,7 +375,11 @@
       "gone": "Sesja {name} się zakończyła."
     },
     "audit": "Audyt",
-    "systems": "Systemy {systems}"
+    "systems": "Systemy {systems}",
+    "kind": {
+      "ssh": "Sesja SSH",
+      "rdp": "Pulpit zdalny"
+    }
   },
   "audit": {
     "entry": "Audyt",
@@ -706,7 +712,11 @@
     "list": "Lista skrótów",
     "copy": "Kopiuj zaznaczenie w terminalu",
     "paste": "Wklej do terminala",
-    "knowledge": "Otwórz lub zamknij systemy"
+    "knowledge": "Otwórz lub zamknij systemy",
+    "desktopControl": "Przejmij lub oddaj sterowanie widocznym pulpitem zdalnym",
+    "remoteCtrlAltDel": "Ctrl+Alt+Del na pulpicie zdalnym, którym sterujesz",
+    "remoteSwitch": "Przełączanie programów na pulpicie zdalnym, którym sterujesz",
+    "remoteStart": "Menu Start na pulpicie zdalnym, którym sterujesz"
   },
   "toast": {
     "close": "Zamknij powiadomienie",
@@ -1021,6 +1031,83 @@
       "allRun": "Na tym hoście działają wszystkie kolektory.",
       "skipped": "Pomijane kolektory: {n}",
       "offBy": "– wyłącza:"
+    }
+  },
+  "rdp": {
+    "prompt": {
+      "kind": {
+        "certificate_unknown": "Nieznany certyfikat serwera",
+        "certificate_changed": "Certyfikat serwera się zmienił",
+        "password": "Hasło konta Windows"
+      },
+      "unknownText": "Serwer {target} przedstawił certyfikat, którego to okno jeszcze nie widziało.",
+      "unknownHelp": "Zaufaj mu tylko wtedy, gdy odcisk zgadza się z tym, który podał administrator serwera. Od tej chwili będzie zapamiętany dla tego serwera.",
+      "changed": "Serwer {target} przedstawił inny certyfikat niż ten, który był dotąd zaufany. Tak bywa po reinstalacji serwera albo odnowieniu certyfikatu, ale tak samo wygląda inna maszyna, która odpowiada zamiast niego.",
+      "changedHelp": "Odrzuć, chyba że administrator serwera potwierdził nowy odcisk. Zaufanie zastąpi certyfikat zaufany dotąd.",
+      "knownFingerprint": "Zaufany dotąd",
+      "presentedFingerprint": "Przedstawiony teraz",
+      "fingerprint": "Odcisk certyfikatu",
+      "passwordText": "Agent łączy się z {target}. Konto wskazał agent, hasło wpisujesz Ty.",
+      "label": {
+        "server": "Serwer",
+        "computer": "Komputer",
+        "account": "Konto",
+        "certificate": "Certyfikat"
+      },
+      "reject": "Odrzuć",
+      "accept": "Zaufaj certyfikatowi",
+      "acceptChanged": "Zaufaj nowemu certyfikatowi",
+      "field": "Hasło konta {account}",
+      "neverStored": "Wpisywane znaki są ukryte. Hasło trafia tylko do połączenia RDP: agent go nie widzi i nigdzie nie jest zapisywane.",
+      "submit": "Połącz"
+    },
+    "state": {
+      "READY": "Sterują agenci",
+      "PAUSED": "Sterujesz Ty",
+      "pausedByAgent": "Wstrzymana przez agenta: sterujesz Ty",
+      "ENDED": "Zakończona"
+    },
+    "row": {
+      "desktop": "Pulpit {width} × {height}",
+      "paused": "Sterujesz od {time}: agenci nie mogą używać pulpitu.",
+      "view": "Pokaż pulpit"
+    },
+    "control": {
+      "take": "Przejmij sterowanie",
+      "giveBack": "Oddaj sterowanie"
+    },
+    "takeover": {
+      "entry": "Przekaż agentowi",
+      "title": "Przekaż {name} agentowi",
+      "text": "Wybrany agent przejmie sesję. Jeśli trzyma ją inna rozmowa, jej następne działanie na tej sesji zostanie odrzucone.",
+      "legend": "Agent",
+      "ok": "Przekaż",
+      "done": "Sesja {name} przekazana: {agent}."
+    },
+    "confirm": {
+      "text": "To kończy połączenie z pulpitem zdalnym. Agent, który używa tej sesji, ją traci. Sesja Windows pozostaje zalogowana na serwerze."
+    },
+    "view": {
+      "title": "{name} (pulpit)",
+      "opening": "Otwieranie pulpitu {name}…",
+      "agentTitle": "Tylko podgląd.",
+      "agent": "Pulpitem {name} sterują agenci. Przejmij sterowanie, żeby używać myszy i klawiatury.",
+      "userTitle": "Sterujesz Ty.",
+      "user": "Agenci czekają, aż oddasz sterowanie pulpitem {name}.",
+      "userByAgent": "Agent wstrzymał sesję {name} i zostawił ją Tobie; agenci czekają, aż oddasz sterowanie.",
+      "userShort": "Sterujesz",
+      "keys": "Wyślij klawisze do sesji",
+      "send": "Wyślij:",
+      "sendCombo": "Wyślij {keys}",
+      "ended": "Sesja {name} się zakończyła.",
+      "reason": "Powód: {reason}",
+      "close": "Zamknij kartę",
+      "canvasViewOnly": "Pulpit {name}, tylko podgląd",
+      "canvasControl": "Pulpit {name}: klawiatura i mysz trafiają do sesji",
+      "size": "{width} × {height}",
+      "sizeScaled": "{width} × {height}, pomniejszony do {percent}%",
+      "hintAgent": "{take} przejmuje sterowanie.",
+      "hintUser": "Każdy klawisz trafia do sesji. Ctrl+Alt+End wysyła Ctrl+Alt+Del. {giveBack} oddaje sterowanie, {leave} opuszcza pulpit."
     }
   }
 }

@@ -6,7 +6,7 @@
 // toolbar, account, side panel, main area, status bar), as in other desktop applications. Escape closes the overlay
 // that has the keyboard and gives it back to where it came from (or to the terminal). No shortcut decides an approval.
 // While a modal dialog is open, no shortcut runs: the dialog has the keyboard.
-import { closeTab, activateNeighbour, activeTab, focusActiveTerminal, openTab } from './workspace'
+import { closeTab, activateNeighbour, desktopControllable, focusActiveTerminal, openTab, toggleDesktopControl, workspace } from './workspace'
 import { side, toggleSide, toggleView, ui, view } from './panels'
 import { syncShown } from './services'
 
@@ -27,8 +27,7 @@ const only = (e: KeyboardEvent, ctrl: boolean, shift: boolean) => e.ctrlKey === 
 const ctrlShift = (code: string) => (e: KeyboardEvent) => only(e, true, true) && e.code === code
 
 function closeActiveTab(): void {
-  const tab = activeTab()
-  if (tab) void closeTab(tab.key)
+  if (workspace.activeKey !== null) void closeTab(workspace.activeKey)
 }
 
 function switchTab(step: 1 | -1): void {
@@ -47,6 +46,9 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'incidents', keys: ['Ctrl', 'Shift', 'X'], match: ctrlShift('KeyX'), run: () => toggleView('incidents') },
   { id: 'knowledge', keys: ['Ctrl', 'Shift', 'K'], match: ctrlShift('KeyK'), run: () => toggleView('kb') },
   { id: 'sync', keys: ['Ctrl', 'Shift', 'Y'], match: ctrlShift('KeyY'), run: () => toggleSide('sync'), available: syncShown },
+  // Only while a remote desktop is shown: otherwise the key goes to the terminal like any other. Also the way out of a
+  // desktop whose keys all go to the session.
+  { id: 'desktopControl', keys: ['Ctrl', 'Shift', 'D'], match: ctrlShift('KeyD'), run: toggleDesktopControl, available: desktopControllable },
   { id: 'nextRegion', keys: ['Ctrl', 'F6'], match: (e) => e.key === 'F6' && !e.shiftKey && !e.altKey && !e.metaKey && (e.ctrlKey || !inTerminal()), run: () => moveRegion(1) },
   { id: 'previousRegion', keys: ['Ctrl', 'Shift', 'F6'], match: (e) => e.key === 'F6' && e.shiftKey && !e.altKey && !e.metaKey && (e.ctrlKey || !inTerminal()), run: () => moveRegion(-1) },
   { id: 'shortcuts', keys: ['Ctrl', 'Shift', '?'], match: ctrlShift('Slash'), run: () => (ui.shortcutsOpen = true) },
@@ -63,8 +65,9 @@ export function keysOf(id: string): string {
 /** The label with its shortcut, as a tooltip shows it. */
 export const withKeys = (label: string, id: string) => `${label} (${keysOf(id)})`
 
+/** The keyboard is in a terminal, or in a remote desktop whose keys go to the session (the user has control). */
 export function inTerminal(): boolean {
-  return Boolean((document.activeElement as HTMLElement | null)?.closest('.xterm'))
+  return Boolean((document.activeElement as HTMLElement | null)?.closest('.xterm, .desktop-canvas[data-control=user]'))
 }
 
 function modalOpen(): boolean {

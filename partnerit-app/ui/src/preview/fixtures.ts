@@ -11,6 +11,7 @@ import type {
   Incident,
   PromptsView,
   Question,
+  RdpQuestion,
   SessionRow,
   SyncView,
 } from '../api'
@@ -67,7 +68,53 @@ export const sessions: SessionRow[] = [
     paused: { by: ACCOUNT, since_ms: now - 60_000 }, jobs: [],
     last_command: { kind: 'run', text: 'df -h /var/lib/demo-db', at_ms: now - 300_000, exit_code: 1, state: 'failed', conversation: null },
   },
+  // RDP sessions (work package 2.3): one an agent works in, one the user has taken control of. The first shares no
+  // name with an SSH row; the second does on purpose (`ssh-2`), as `ai-<host>` names may: rows are keyed by kind too.
+  {
+    kind: 'rdp', name: 'ai-win-app01', target: 'win-app01.example.test:3389', host: 'WIN-APP01', systems: ['Demo shop'], system_assigned: true,
+    account: 'EXAMPLE\\demo-admin', phase: 'ready', state: 'READY',
+    holder: { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' }, lease_left_secs: 600, paused: null,
+    jobs: [], last_command: null, desktop: { width: 1280, height: 800 },
+  },
+  {
+    kind: 'rdp', name: 'ssh-2', target: '192.0.2.40:3389', host: 'WIN-DB02', systems: [], system_assigned: false,
+    account: 'demo-admin', phase: 'ready', state: 'PAUSED',
+    holder: { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' }, lease_left_secs: 420,
+    paused: { by: ACCOUNT, since_ms: now - 120_000 }, jobs: [], last_command: null, desktop: { width: 1024, height: 768 },
+  },
 ]
+
+/** The RDP questions of the preview (`dialog=rdp-unknown|rdp-changed|rdp-password`). Fingerprints are visibly fake. */
+export const rdpQuestions: Record<string, RdpQuestion> = {
+  unknown: {
+    id: 31, kind: 'certificate_unknown', session: 'ai-win-app01', purpose: 'RDP demo-admin@win-app01.example.test:3389', target: 'win-app01.example.test:3389',
+    fingerprint: 'SHA256:FAKE00certificate00FAKE00certificate00FAKE00certificate00FAKE0000', known_fingerprint: null, server_name: 'WIN-APP01', account: null, domain: null,
+  },
+  changed: {
+    id: 32, kind: 'certificate_changed', session: 'ai-win-app01', purpose: 'RDP demo-admin@win-app01.example.test:3389', target: 'win-app01.example.test:3389',
+    fingerprint: 'SHA256:FAKE11presented11FAKE11presented11FAKE11presented11FAKE11presented',
+    known_fingerprint: 'SHA256:FAKE22trusted2222FAKE22trusted2222FAKE22trusted2222FAKE22trusted22', server_name: 'WIN-APP01', account: null, domain: null,
+  },
+  password: {
+    id: 33, kind: 'password', session: 'ai-win-app01', purpose: 'RDP demo-admin@win-app01.example.test:3389', target: 'win-app01.example.test:3389',
+    fingerprint: 'SHA256:FAKE00certificate00FAKE00certificate00FAKE00certificate00FAKE0000', known_fingerprint: null, server_name: 'WIN-APP01',
+    account: 'demo-admin', domain: 'EXAMPLE',
+  },
+}
+
+/** A command an agent typed into an RDP session's PowerShell worker, held for approval. */
+export const holdRdp: HoldView = {
+  id: 'hold-demo-rdp',
+  command: 'Remove-Item -Recurse -Force C:\\inetpub\\demo-app\\releases\\2026-11-*',
+  origin: { kind: 'rdp', session: 'ai-win-app01', target: 'win-app01.example.test:3389' },
+  forced: false,
+  measuring: false,
+  summary: '',
+  remaining_ms: 3 * 60_000 + 40_000,
+  sections: [
+    { title: 'Remove-Item -Recurse -Force C:\\inetpub\\demo-app\\releases\\2026-11-*', server: 'WIN-APP01', outcome: { kind: 'unmeasured', action: 'other', labels: '' }, summary: '', items: [], more: 0, notes: [{ kind: 'no_rule', text: '' }] },
+  ],
+}
 
 export const hold: HoldView = {
   id: 'hold-demo-1',
@@ -132,7 +179,7 @@ export const hold2: HoldView = {
   summary: '',
   remaining_ms: 48_000,
   sections: [
-    { title: 'systemctl restart demo-db', server: null, outcome: { kind: 'unmeasured', what: 'other', labels: '' }, summary: '', items: [], more: 0, notes: [{ kind: 'no_rule', text: '' }] },
+    { title: 'systemctl restart demo-db', server: null, outcome: { kind: 'unmeasured', action: 'other', labels: '' }, summary: '', items: [], more: 0, notes: [{ kind: 'no_rule', text: '' }] },
     { title: 'rm -rf /var/tmp/demo-db-dump', server: null, outcome: { kind: 'remove_files', files: 3, bytes: 52_428_800 }, summary: '', items: ['/var/tmp/demo-db-dump'], more: 0, notes: [] },
   ],
 }

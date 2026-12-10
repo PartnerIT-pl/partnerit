@@ -235,7 +235,9 @@
       "localUnknown": "The agent's own shell",
       "other": "{origin}",
       "sshSession": "SSH session {session}",
-      "localIn": "The agent's own shell, in the directory"
+      "localIn": "The agent's own shell, in the directory",
+      "rdpSession": "RDP session {session}",
+      "rdpEnded": "RDP session {session} (ended)"
     },
     "outcome": {
       "remove_files": "Files to delete: {files}, about {size}",
@@ -373,7 +375,11 @@
       "gone": "The session {name} has ended."
     },
     "audit": "Audit",
-    "systems": "Systems {systems}"
+    "systems": "Systems {systems}",
+    "kind": {
+      "ssh": "SSH session",
+      "rdp": "Remote desktop"
+    }
   },
   "audit": {
     "entry": "Audit",
@@ -706,7 +712,11 @@
     "list": "Shortcuts",
     "copy": "Copy the selection in a terminal",
     "paste": "Paste into a terminal",
-    "knowledge": "Open or close the systems"
+    "knowledge": "Open or close the systems",
+    "desktopControl": "Take or give back control of the remote desktop shown",
+    "remoteCtrlAltDel": "Ctrl+Alt+Del in a remote desktop you control",
+    "remoteSwitch": "Switch programs in a remote desktop you control",
+    "remoteStart": "Start menu in a remote desktop you control"
   },
   "toast": {
     "close": "Close the notification",
@@ -1021,6 +1031,83 @@
       "allRun": "Every collector runs on this host.",
       "skipped": "Collectors left out: {n}",
       "offBy": "switched off by"
+    }
+  },
+  "rdp": {
+    "prompt": {
+      "kind": {
+        "certificate_unknown": "Unknown server certificate",
+        "certificate_changed": "The server's certificate has changed",
+        "password": "Windows account password"
+      },
+      "unknownText": "{target} presented a certificate this window has not seen before.",
+      "unknownHelp": "Trust it only if the fingerprint is the one the server's administrator gave you. From then on it is remembered for this server.",
+      "changed": "{target} presented a different certificate from the one trusted until now. A reinstalled server or a renewed certificate does this, but so does another machine answering in its place.",
+      "changedHelp": "Reject unless the server's administrator has confirmed the new fingerprint. Trusting it replaces the certificate trusted until now.",
+      "knownFingerprint": "Trusted until now",
+      "presentedFingerprint": "Presented now",
+      "fingerprint": "Fingerprint of the certificate",
+      "passwordText": "An agent is connecting to {target}. The agent named the account; you type the password.",
+      "label": {
+        "server": "Server",
+        "computer": "Computer",
+        "account": "Account",
+        "certificate": "Certificate"
+      },
+      "reject": "Reject",
+      "accept": "Trust the certificate",
+      "acceptChanged": "Trust the new certificate",
+      "field": "Password for {account}",
+      "neverStored": "Typed characters are hidden. The password goes only to the RDP connection: the agent never sees it, and it is not stored.",
+      "submit": "Connect"
+    },
+    "state": {
+      "READY": "Agents have control",
+      "PAUSED": "You have control",
+      "pausedByAgent": "Paused by the agent: you have control",
+      "ENDED": "Ended"
+    },
+    "row": {
+      "desktop": "Desktop {width} × {height}",
+      "paused": "You have control since {time}: the agents cannot use the desktop.",
+      "view": "View desktop"
+    },
+    "control": {
+      "take": "Take control",
+      "giveBack": "Give back control"
+    },
+    "takeover": {
+      "entry": "Hand to an agent",
+      "title": "Hand {name} to an agent",
+      "text": "The agent you choose gets the session. If another conversation holds it, that conversation's next action on it is refused.",
+      "legend": "Agent",
+      "ok": "Hand over",
+      "done": "{name} is handed to {agent}."
+    },
+    "confirm": {
+      "text": "This ends the remote desktop connection. An agent that is using the session loses it. The Windows session stays signed in on the server."
+    },
+    "view": {
+      "title": "{name} (desktop)",
+      "opening": "Opening the desktop of {name}…",
+      "agentTitle": "View only.",
+      "agent": "The agents have control of {name}. Take control to use the mouse and keyboard.",
+      "userTitle": "You have control.",
+      "user": "The agents on {name} wait until you give control back.",
+      "userByAgent": "An agent paused {name} and left it to you; the agents wait until you give control back.",
+      "userShort": "You have control",
+      "keys": "Send keys to the session",
+      "send": "Send:",
+      "sendCombo": "Send {keys}",
+      "ended": "The session {name} has ended.",
+      "reason": "Reason: {reason}",
+      "close": "Close tab",
+      "canvasViewOnly": "Desktop of {name}, view only",
+      "canvasControl": "Desktop of {name}: your keys and mouse go to the session",
+      "size": "{width} × {height}",
+      "sizeScaled": "{width} × {height}, scaled to {percent}%",
+      "hintAgent": "{take} takes control.",
+      "hintUser": "Every key goes to the session. Ctrl+Alt+End sends Ctrl+Alt+Del. {giveBack} gives control back, {leave} leaves the desktop."
     }
   }
 }

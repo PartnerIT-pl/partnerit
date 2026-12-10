@@ -417,6 +417,18 @@ const VIEWS = [
   ['prompt-code', 'dialog=code'],
   ['prompt-su', 'dialog=su'],
   ['prompt-hostkey', 'dialog=hostkey'],
+  // RDP (work package 2.3): the questions of a connection, the desktop view in its three states, the panel's rows, the
+  // hand-over and the disconnect, and a command held from an RDP session.
+  ['rdp-cert-unknown', 'dialog=rdp-unknown'],
+  ['rdp-cert-changed', 'dialog=rdp-changed'],
+  ['rdp-password', 'dialog=rdp-password'],
+  ['desktop-agent', 'desktop=agent'],
+  ['desktop-user', 'desktop=user'],
+  ['desktop-closed', 'desktop=closed'],
+  ['sessions-rdp', 'panel=sessions&scroll=rdp'],
+  ['rdp-takeover', 'dialog=takeover'],
+  ['rdp-disconnect', 'dialog=disconnect-rdp'],
+  ['approvals-rdp', 'panel=approvals&holds=rdp'],
   ['agent-start', 'dialog=agent'],
   ['shortcuts', 'dialog=shortcuts'],
   ['disconnect', 'dialog=disconnect'],
@@ -468,7 +480,7 @@ const VARIANTS = [
   ['pl-narrow', { width: 800, height: 600 }, '&lang=pl'],
 ]
 // The very wide window is shown for the views whose layout depends on the width.
-const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'shortcuts', 'login'])
+const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'shortcuts', 'login', 'desktop-user'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -506,6 +518,7 @@ const KEYS = {
   Home: [36, 'Home'],
   End: [35, 'End'],
   F6: [117, 'F6'],
+  D: [68, 'KeyD', 'D'],
   A: [65, 'KeyA', 'A'],
   L: [76, 'KeyL', 'L'],
   S: [83, 'KeyS', 'S'],
@@ -795,6 +808,121 @@ async function keyChecks(mode, extra) {
     await waitFor(`!document.querySelector('[data-testid=prompt-dialog]')`)
     await waitFor(`window.__said > 0`, 3000)
     ok(true, 'the hold is announced once the dialog is closed')
+  })
+
+  // RDP (work package 2.3): the questions of a connection. A certificate has exactly two buttons and Reject has the
+  // keyboard; a changed one makes Reject the primary button; the password field is the only field, masked, and its
+  // value is in nothing the page records. An SSH question goes first: the RDP question waits until it is answered.
+  await group(mode, 'the RDP questions', async (ok) => {
+    await open(`tab=1${extra}`)
+    const answers = () => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'rdp_prompt_answer').map((c) => c.args.choice))`)
+    await evaluate(`window.__preview.askRdp('unknown')`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
+    await sleep(100)
+    ok((await active()) === 'rdp-prompt-reject', 'an unknown certificate opens with Reject focused', await active())
+    const shape = await evaluate(`[document.querySelectorAll('[data-testid=rdp-prompt] button').length, document.querySelectorAll('[data-testid=rdp-prompt] input').length].join(',')`)
+    ok(shape === '2,0', 'it has exactly two buttons and no field', shape)
+    ok(await evaluate(`document.querySelector('[data-testid=rdp-prompt-fingerprint]')?.textContent.startsWith('SHA256:')`), 'it shows the fingerprint', 'no fingerprint')
+    await key('Escape')
+    await sleep(200)
+    ok((await answers()) === '["cancel"]', 'Escape cancels the connection attempt', await answers())
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=rdp-prompt]'))`)), 'and the dialog closes', 'still open')
+    ok(!(await evaluate(`document.activeElement === document.body || document.activeElement === null`)), 'focus is not lost', await active())
+
+    await evaluate(`window.__preview.askRdp('changed')`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
+    await sleep(100)
+    ok((await active()) === 'rdp-prompt-reject', 'a changed certificate opens with Reject focused', await active())
+    ok(await evaluate(`document.querySelector('[data-testid=rdp-prompt-reject]').classList.contains('btn-primary') && document.querySelector('[data-testid=rdp-prompt-accept]').classList.contains('btn-danger')`), 'Reject is the primary button and trusting the new certificate is marked as dangerous', 'other classes')
+    ok(await evaluate(`(() => { const a = document.querySelector('[data-testid=rdp-prompt-known] code')?.textContent, b = document.querySelector('[data-testid=rdp-prompt-presented] code')?.textContent; return Boolean(a && b && a !== b) })()`), 'it shows both fingerprints, the trusted one and the presented one', 'missing')
+    ok(await evaluate(`document.querySelector('dialog[open]').getAttribute('aria-describedby') === 'rdp-prompt-changed'`), 'the dialog is described by the sentence that says the certificate changed', 'other description')
+    await key('Enter')
+    await sleep(200)
+    ok((await answers()) === '["cancel","reject"]', 'Enter on the focused button rejects', await answers())
+
+    await evaluate(`window.__preview.askRdp('password')`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt-field]') === document.activeElement`)
+    ok(true, 'the password question opens with the password field focused')
+    ok((await evaluate(`document.querySelectorAll('[data-testid=rdp-prompt] input').length`)) === 1 && (await evaluate(`document.querySelector('[data-testid=rdp-prompt-field]').type`)) === 'password', 'the masked password field is its only field', 'other fields')
+    ok((await evaluate(`document.querySelector('[data-testid=rdp-prompt-account]')?.textContent.trim()`)) === 'EXAMPLE\\demo-admin', 'the account and its domain are shown as text', await evaluate(`document.querySelector('[data-testid=rdp-prompt-account]')?.textContent`))
+    await evaluate(`document.querySelector('[data-testid=rdp-prompt-field]').value = 'fake-rdp-password-0001'`)
+    await key('Enter')
+    await sleep(200)
+    ok((await answers()) === '["cancel","reject","text"]', 'Enter sends the password', await answers())
+    ok(!(await evaluate(`JSON.stringify(window.__preview.calls).includes('fake-rdp-password') || document.documentElement.outerHTML.includes('fake-rdp-password')`)), 'the typed password is nowhere in the page or in what the page recorded', 'found')
+
+    await evaluate(`window.__preview.ask('password')`)
+    await waitFor(`document.querySelector('[data-testid=prompt-dialog]')`)
+    await evaluate(`window.__preview.askRdp('unknown')`)
+    await sleep(300)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=rdp-prompt]'))`)), 'an RDP question waits while an SSH question is open', 'both open')
+    await evaluate(`window.__preview.withdraw()`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
+    await sleep(100)
+    ok((await active()) === 'rdp-prompt-reject', 'and opens, with the keyboard, once the SSH question is gone', await active())
+    await evaluate(`window.__preview.withdrawRdp()`)
+    await waitFor(`!document.querySelector('[data-testid=rdp-prompt]')`)
+  })
+
+  // The desktop view: the canvas has the keyboard, draws and acknowledges the stream, sends nothing while the agents
+  // have control; Ctrl+Shift+D takes control, then the keys, the mouse and the wheel go to the session in desktop
+  // coordinates, Ctrl+Alt+End is Ctrl+Alt+Del, and Ctrl+Shift+D gives control back.
+  await group(mode, 'the desktop view', async (ok) => {
+    const inputs = () => count('rdp_view_input')
+    const seen = (kind) => evaluate(`window.__preview.desktopInput['${kind}'] ?? 0`)
+    const canvasAttr = (a) => evaluate(`document.querySelector('[data-testid=desktop-canvas]')?.getAttribute('${a}')`)
+    await open(`desktop=agent${extra}`)
+    await waitFor(`document.querySelector('[data-testid=desktop-canvas]')`)
+    ok((await count('rdp_view_ack')) > 0, 'the drawn rectangles are acknowledged', 'no acknowledgement')
+    ok((await active()) === 'desktop-canvas', 'the desktop has the keyboard when its tab is shown', await active())
+    ok((await canvasAttr('role')) === 'img' && Boolean(await canvasAttr('aria-label')), 'while the agents have control it is a labelled image', `${await canvasAttr('role')}`)
+    const before = await inputs()
+    await key('A')
+    ok((await inputs()) === before, 'a key typed while the agents have control is not sent', `${before} -> ${await inputs()}`)
+    await key('D', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=desktop-bar]')?.dataset.control === 'user'`, 3000)
+    ok((await count('rdp_session_pause')) === 1, 'Ctrl+Shift+D takes control', `${await count('rdp_session_pause')} pause calls`)
+    ok((await canvasAttr('role')) === 'application' && (await active()) === 'desktop-canvas', 'the desktop becomes an application region and keeps the keyboard', `${await canvasAttr('role')}, ${await active()}`)
+    await key('A')
+    await key('Tab')
+    await sleep(200)
+    ok((await seen('key')) >= 4, 'keys typed now go to the session, Tab too', `${await seen('key')} key events`)
+    ok((await active()) === 'desktop-canvas', 'Tab stays in the desktop', await active())
+    await key('End', CTRL | 1)
+    await sleep(200)
+    ok((await seen('combo:ctrl+alt+Delete')) === 1, 'Ctrl+Alt+End sends Ctrl+Alt+Del', `${await seen('combo:ctrl+alt+Delete')}`)
+    // The pointer, at two places of the scaled desktop: the middle and a quarter in from the top left.
+    const at = async (fx, fy) => {
+      const r = await evaluate(`(() => { const r = document.querySelector('[data-testid=desktop-canvas]').getBoundingClientRect(); return [r.left, r.top, r.width, r.height] })()`)
+      const x = r[0] + r[2] * fx, y = r[1] + r[3] * fy
+      await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+      await page('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+      await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+      await sleep(200)
+      return evaluate(`[window.__preview.desktopPointer.x, window.__preview.desktopPointer.y]`)
+    }
+    const mid = await at(0.5, 0.5)
+    const quarter = await at(0.25, 0.25)
+    ok(Math.abs(mid[0] - 640) <= 2 && Math.abs(mid[1] - 400) <= 2 && Math.abs(quarter[0] - 320) <= 2 && Math.abs(quarter[1] - 200) <= 2, 'a click on the scaled desktop lands at the same place of the 1280x800 desktop', `${mid} and ${quarter}`)
+    ok((await seen('button')) >= 4, 'the presses and releases are sent', `${await seen('button')} button events`)
+    const r = await evaluate(`(() => { const r = document.querySelector('[data-testid=desktop-canvas]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })()`)
+    await page('Input.dispatchMouseEvent', { type: 'mouseWheel', x: r[0], y: r[1], deltaX: 0, deltaY: 100 })
+    await sleep(200)
+    ok((await evaluate(`window.__preview.desktopPointer.wheel`)) === -120, 'one wheel notch towards the user is -120 units', `${await evaluate(`window.__preview.desktopPointer.wheel`)}`)
+    await key('D', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=desktop-bar]')?.dataset.control === 'agent'`, 3000)
+    ok((await count('rdp_session_resume')) === 1, 'Ctrl+Shift+D gives control back', `${await count('rdp_session_resume')} resume calls`)
+    const after = await inputs()
+    await key('A')
+    ok((await inputs()) === after, 'and keys are no longer sent', `${after} -> ${await inputs()}`)
+    await key('Tab', SHIFT)
+    ok((await active()) !== 'desktop-canvas', 'Shift+Tab leaves the desktop again', await active())
+
+    await open(`desktop=closed${extra}`)
+    await waitFor(`document.querySelector('[data-testid=desktop-ended]')`)
+    ok((await canvasAttr('data-control')) === 'none' && (await shown('desktop-close')), 'an ended session says so and offers to close the tab', `${await canvasAttr('data-control')}`)
+    await key('D', CTRL | SHIFT)
+    ok((await count('rdp_session_pause')) === 0, 'Ctrl+Shift+D does nothing on an ended session', `${await count('rdp_session_pause')} pause calls`)
   })
 
   // The first start: the two tiles are one radio group; nothing is chosen in advance, a tile is only marked by the

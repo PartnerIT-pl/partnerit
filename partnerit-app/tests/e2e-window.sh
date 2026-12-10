@@ -69,8 +69,16 @@
 # document and saves a switched-off collector; last, the connect must have been announced by a notification. Afterwards
 # the script reads the registry file and the settings file.
 #
+# The rdp case (job-yd4.8, the page) runs the RDP questions, the sessions panel's RDP row and the desktop view against
+# the xrdp container of tests/xrdp (`partnerit-e2e-window-xrdp-<pid>` on 127.0.0.1, its visibly fake password), free:
+# an agent's connect through the test-only direct call, the certificate and password questions answered in the page,
+# the desktop drawn in a tab while the agents have control, the user's control taken, keys and a click sent, the control
+# given back and the session disconnected (ui/src/selftest-rdp.ts). Afterwards the script reads the container's input
+# log: F7, F8, F9 and a middle click that the user typed in the desktop view must have reached the X session, F10, typed
+# while the agents had control, must not; and the fake password must be in no file of the window's data directory.
+#
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login stored ssh
-# sessions audit incidents sync agent kb revoke offline expired) runs only those cases; the stored login is made first when
+# sessions audit incidents sync agent kb rdp revoke offline expired) runs only those cases; the stored login is made first when
 # a case of the server mode is among them. Without it every case runs.
 #
 # Prints one PASS:/FAIL: line per assertion; exits 0 only when all pass. The container, the server and the work
@@ -98,9 +106,12 @@ source "$SERVER/tests/fixture.sh"
 WORK=$(mktemp -d)
 SSHD="partnerit-e2e-window-sshd-$$"
 SSHD_PORT=""
+XRDP="partnerit-e2e-window-xrdp-$$"
+XRDP_PORT=""
 cleanup() {
   fixture_down
   [ -n "$SSHD_PORT" ] && docker stop -t 1 "$SSHD" >/dev/null 2>&1
+  [ -n "$XRDP_PORT" ] && docker stop -t 1 "$XRDP" >/dev/null 2>&1
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -185,6 +196,38 @@ revoke_when_ready() {
 
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; FAILS=$((FAILS+1)); }
+
+# The xrdp container of the rdp case (tests/xrdp; removed when stopped).
+start_xrdp() {
+  "${LIM[@]}" docker build -q -t partnerit-rdp-xrdp:test "$APP/tests/xrdp" >/dev/null || { echo "FAIL: docker build of the test xrdp"; return 1; }
+  docker run --rm -d --name "$XRDP" --device /dev/fuse --cap-add SYS_ADMIN -p 127.0.0.1::3389 partnerit-rdp-xrdp:test >/dev/null \
+    || { echo "FAIL: docker run of the test xrdp"; return 1; }
+  XRDP_PORT=$(docker port "$XRDP" 3389/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
+  for _ in $(seq 100); do
+    (exec 3<>/dev/tcp/127.0.0.1/"$XRDP_PORT") 2>/dev/null && break
+    sleep 0.2
+  done
+  sleep 2   # xrdp accepts the connection a moment before it answers it
+  echo "# container $XRDP on 127.0.0.1:$XRDP_PORT"
+}
+
+# After the rdp case: what reached the X session (the raw input log of tests/xrdp/startwm.sh: an event's line, then its
+# `detail:` line with the key code or the button), and that the fake password is in no file of the data directory.
+check_rdp_case() {
+  local password=$1 log="$WORK/rdp-xi2.log" keys buttons
+  docker exec "$XRDP" cat /tmp/partnerit-rdp/xi2.log >"$log" 2>/dev/null || { fail "rdp: the container's input log could not be read"; return; }
+  # X key codes (evdev): F7 73, F8 74, F9 75, F10 76. Buttons: 2 is the middle one.
+  keys=$(awk '/\(RawKeyPress\)/ { k = 1; next } k && /detail:/ { print $2; k = 0 }' "$log" | sort -un | tr '\n' ' ')
+  buttons=$(awk '/\(RawButtonPress\)/ { b = 1; next } b && /detail:/ { print $2; b = 0 }' "$log" | sort -un | tr '\n' ' ')
+  if [[ " $keys " == *" 73 "* && " $keys " == *" 74 "* && " $keys " == *" 75 "* ]]; then pass "rdp: F7, F8 and F9 typed in the desktop view reached the session"
+  else fail "rdp: the keys typed in the desktop view did not reach the session (key codes pressed: $keys)"; fi
+  if [[ " $keys " == *" 76 "* ]]; then fail "rdp: F10, typed while the agents had control, reached the session"
+  else pass "rdp: F10, typed while the agents had control, did not reach the session"; fi
+  if [[ " $buttons " == *" 2 "* ]]; then pass "rdp: the middle click on the desktop view reached the session"
+  else fail "rdp: the middle click did not reach the session (buttons pressed: $buttons)"; fi
+  if grep -rqF -- "$password" "$PARTNERIT_SELFTEST_DIR" "$WORK"/rdp.json "$WORK"/rdp.err 2>/dev/null; then fail "rdp: the test password is in a file of the window or of its run"
+  else pass "rdp: the test password is in no file of the window or of its run"; fi
+}
 
 # The sshd container of the ssh case, with a directory of 7 files for the held rm -rf.
 start_sshd() {
@@ -795,6 +838,18 @@ if start_sshd; then
 else
   FAILS=$((FAILS+1))
 fi
+fi
+if want rdp; then                               # job-yd4.8: the RDP questions, the panel row and the desktop view (free)
+  if start_xrdp; then
+    RDP_PASSWORD=test-only-fake-password          # visibly fake, from tests/xrdp/Dockerfile
+    export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$XRDP_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$RDP_PASSWORD
+    run_case rdp en_US.UTF-8
+    unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
+    check_rdp_case "$RDP_PASSWORD"
+    docker stop -t 1 "$XRDP" >/dev/null 2>&1 && XRDP_PORT=""
+  else
+    FAILS=$((FAILS+1))
+  fi
 fi
 run_case revoke en_US.UTF-8 revoke_when_ready   # 4: revocation on the server while a terminal is open
 run_case seed en_US.UTF-8

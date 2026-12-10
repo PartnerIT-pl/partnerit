@@ -98,6 +98,8 @@ export type PromptChoice = 'text' | 'yes' | 'no' | 'cancel'
 /** Where a held command came from (src-tauri/src/services.rs). */
 export type HoldOrigin =
   | { kind: 'ssh'; session: string; target: string | null }
+  /** An RDP session (an agent's input or `exec`): its name and target (`host:port`); null once it has ended. */
+  | { kind: 'rdp'; session: string; target: string | null }
   | { kind: 'local'; directory: string | null }
   | { kind: 'other'; origin: string }
 
@@ -197,26 +199,97 @@ export interface SessionLast {
   conversation: string | null
 }
 
-/** One remote session of the window. `kind` is `ssh` now; RDP and VNC rows will join with their own. */
+/**
+ * One remote session of the window (src-tauri/src/sessions.rs). Rows are keyed by `kind` and `name`: an SSH and an RDP
+ * session may share a name. The window also sends `vnc` and `tunnel` rows (work package 3.3); `services.ts` keeps them out
+ * of the panel until their page is built, and their own fields (`vnc`, `tunnel`) are typed with it.
+ */
 export interface SessionRow {
-  kind: 'ssh'
+  /** `ssh`: the `session_*` commands act on it; `rdp`: the `rdp_session_*` and `rdp_view_*` commands; `vnc` and
+   * `tunnel`: not shown yet. */
+  kind: 'ssh' | 'rdp' | 'vnc' | 'tunnel'
   name: string
+  /** SSH: `user@host:port` as typed; RDP: `host:port`. */
   target: string
+  /** SSH: the machine's own name; RDP: the name in the server's certificate, else the address. */
   host: string
   /** The names of the systems the host belongs to, in the order they were added (a host may be in several). */
   systems: string[]
   /** `systems` is not empty. */
   system_assigned: boolean
+  /** SSH: the account the shell runs as; RDP: the account the agent named (`DOMAIN\account` for a domain account). */
   account: string
   phase: 'connecting' | 'ready' | 'closed'
-  state: 'READY' | 'BUSY' | 'BLOCKED' | 'CONNECTING' | 'CLOSED'
+  /** SSH: READY, BUSY, BLOCKED, CONNECTING, CLOSED; RDP and VNC: READY, PAUSED (someone took control from the agents),
+   * ENDED; a tunnel: OPEN. */
+  state: 'READY' | 'BUSY' | 'BLOCKED' | 'CONNECTING' | 'CLOSED' | 'PAUSED' | 'ENDED' | 'OPEN'
   holder: SessionHolder | null
   /** Seconds until the holder's lease runs out when it stays idle, when the event was sent. */
   lease_left_secs: number | null
+  /** RDP: `by` is the user's label, or `agent` when an agent paused itself. */
   paused: { by: string; since_ms: number } | null
   jobs: SessionJob[]
   last_command: SessionLast | null
+  /** RDP and VNC: the size of the desktop. */
+  desktop?: { width: number; height: number } | null
 }
+
+/** One RDP question (src-tauri/src/rdp_prompts.rs). Public data only: never a password. */
+export interface RdpQuestion {
+  id: number
+  kind: 'certificate_unknown' | 'certificate_changed' | 'password'
+  /** The RDP session's name (`ai-...`). */
+  session: string
+  /** For example `RDP tester@127.0.0.1:3389`. */
+  purpose: string
+  /** `host:port`. */
+  target: string
+  /** A certificate question: the certificate the server presented; a password: the trusted certificate it goes to. */
+  fingerprint: string
+  /** `certificate_changed` only: the certificate trusted before. */
+  known_fingerprint: string | null
+  /** The certificate's subject (Windows puts the computer name there). */
+  server_name: string | null
+  /** `password` only: the account the agent named, shown but not editable. */
+  account: string | null
+  /** `password` only; absent for a local account. */
+  domain: string | null
+}
+
+export interface RdpPromptsView {
+  questions: RdpQuestion[]
+}
+
+export type RdpChoice = 'accept' | 'reject' | 'text' | 'cancel'
+
+/** What `rdp_view_open` returns. */
+export interface RdpViewOpened {
+  view: number
+  width: number
+  height: number
+  /** Who has control when the view opens; afterwards the session's row says it (`paused`). */
+  control: 'agent' | 'user'
+}
+
+/** JSON messages on a desktop view's channel; the rectangles arrive as `ArrayBuffer`. */
+export type RdpViewControl =
+  | { type: 'size'; width: number; height: number }
+  | { type: 'pointer'; x: number; y: number; visible: boolean }
+  | { type: 'closed'; reason: string }
+
+export type RdpViewMessage = ArrayBuffer | RdpViewControl
+
+/**
+ * The user's input to a desktop view (src-tauri/src/rdp_view.rs `UserInput`, vnc_view.rs `VncInput`), in desktop
+ * coordinates. A key is `KeyboardEvent.code`; a VNC view also takes `key` (`KeyboardEvent.key`), as it sends keysyms.
+ */
+export type RdpInput =
+  | { type: 'move'; x: number; y: number }
+  | { type: 'button'; button: 'left' | 'right' | 'middle' | 'back' | 'forward'; down: boolean }
+  | { type: 'wheel'; vertical: boolean; units: number }
+  | { type: 'key'; code: string; key?: string; down: boolean }
+  | { type: 'text'; text: string }
+  | { type: 'combo'; name: string }
 
 export interface KeyRange {
   key: string
@@ -406,6 +479,26 @@ export const api = {
   sessionResume: (name: string) => invoke<void>('session_resume', { name }),
   sessionDisconnect: (name: string) => invoke<void>('session_disconnect', { name }),
   sessionView: (name: string) => invoke<SessionViewOpened>('session_view', { name }),
+  rdpPromptsPending: () => invoke<RdpPromptsView>('rdp_prompts_pending'),
+  /** `value` only with `choice: 'text'` (the password); it goes to Rust and nowhere else. */
+  rdpPromptAnswer: (id: number, choice: RdpChoice, value?: string) => invoke<void>('rdp_prompt_answer', { id, choice, value }),
+  /** The user takes control of an RDP session: the agents' input is refused until the user gives it back. */
+  rdpSessionPause: (name: string) => invoke<void>('rdp_session_pause', { name }),
+  rdpSessionResume: (name: string) => invoke<void>('rdp_session_resume', { name }),
+  /** Gives the session's lease to one of the window's agents; returns the previous holder's short id. */
+  rdpSessionTakeover: (name: string, conversation: string) => invoke<string | null>('rdp_session_takeover', { name, conversation }),
+  rdpSessionDisconnect: (name: string) => invoke<void>('rdp_session_disconnect', { name }),
+  rdpViewOpen: (name: string, onFrame: Channel<RdpViewMessage>) => invoke<RdpViewOpened>('rdp_view_open', { name, onFrame }),
+  rdpViewAck: (view: number, count: number) => invoke<void>('rdp_view_ack', { view, count }),
+  rdpViewClose: (view: number) => invoke<void>('rdp_view_close', { view }),
+  /** Refused (`session_failed`, kind `not_paused`) unless the user has control; returns how many events were skipped. */
+  rdpViewInput: (name: string, events: RdpInput[]) => invoke<number>('rdp_view_input', { name, events }),
+  // The VNC view (src-tauri/src/vnc_view.rs): the same frames and input as RDP, the commands named `vnc_view_*`. The
+  // desktop view of the page uses them; the VNC rows and question are the next work package.
+  vncViewOpen: (name: string, onFrame: Channel<RdpViewMessage>) => invoke<RdpViewOpened>('vnc_view_open', { name, onFrame }),
+  vncViewAck: (view: number, count: number) => invoke<void>('vnc_view_ack', { view, count }),
+  vncViewClose: (view: number) => invoke<void>('vnc_view_close', { view }),
+  vncViewInput: (name: string, events: RdpInput[]) => invoke<number>('vnc_view_input', { name, events }),
   auditPage: (filter: AuditFilter, before: number | null, limit: number, after: number | null) =>
     invoke<AuditPage>('audit_page', { filter, before, limit, after }),
   auditFacets: () => invoke<AuditFacets>('audit_facets'),

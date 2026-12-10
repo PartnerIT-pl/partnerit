@@ -1,0 +1,222 @@
+<script setup lang="ts">
+// The view of an RDP session's desktop in a tab (the sessions panel's "View desktop"). The desktop is the content; the
+// panel around it stays quiet: one bar above it that says who has control and holds the actions, the desktop scaled
+// down to fit (never up: text stays sharp), and one line below with its size and the keys that matter.
+//
+// Who has control is said three ways, never by colour alone: the bar's words and icon (an eye and "View only" while
+// the agents have it; a keyboard and "You have control" while the user has it, with the warning mark on the bar's
+// edge), a frame around the desktop while the user has it, and a mark on the tab (TerminalWorkspace.vue).
+//
+// The canvas is the keyboard's place in the tab: it is focusable and labelled. While the agents have control it is an
+// image of the desktop and the keyboard moves on as anywhere else (Tab, F6). While the user has control it is an
+// application region and every key goes to the session, except the window's own shortcuts (Ctrl+Shift with a letter,
+// Ctrl+Page Up/Down, Ctrl+F6): Ctrl+Shift+D takes and gives back control from the keyboard, and Ctrl+F6 leaves the
+// desktop. The session's pointer is drawn as a marker over the desktop while the agents have control; while the user
+// has it, the user's own pointer is the session's.
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { sessionOf, userHasControl } from '../services'
+import { errorText } from '../text'
+import { keysOf, withKeys } from '../keyboard'
+import { useRoving } from '../roving'
+import { closeTab, giveBackControl, takeControl, type DesktopTab } from '../workspace'
+import Icon from './ui/Icon.vue'
+import LoadingState from './ui/LoadingState.vue'
+
+const props = defineProps<{ tab: DesktopTab; active: boolean }>()
+const { t, te } = useI18n()
+const desktop = props.tab.desktop
+const state = desktop.state
+const canvas = ref<HTMLCanvasElement | null>(null)
+const stage = ref<HTMLElement | null>(null)
+const keysBar = ref<HTMLElement | null>(null)
+
+const row = computed(() => sessionOf(props.tab.rdp, 'rdp'))
+const ended = computed(() => state.status === 'ended' || (state.status === 'running' && !row.value))
+const control = computed<'user' | 'agent' | 'none'>(() => (ended.value || state.status !== 'running' ? 'none' : userHasControl(row.value) ? 'user' : 'agent'))
+const byAgent = computed(() => row.value?.paused?.by === 'agent')
+
+/** The keys of the bar: what the local system would catch, sent as one combination (the names of `tmux_rdp_key`). */
+const COMBOS = [
+  { name: 'ctrl+alt+Delete', label: 'Ctrl+Alt+Del' },
+  { name: 'super+r', label: 'Win+R' },
+  { name: 'alt+Tab', label: 'Alt+Tab' },
+  { name: 'ctrl+shift+Escape', label: 'Ctrl+Shift+Esc' },
+]
+useRoving(keysBar, { items: 'button', focusgroup: 'toolbar wrap' })
+
+// ---- scaled to fit: the desktop's size times the largest scale up to 1 that fits the stage
+
+const fit = ref({ width: 0, height: 0, scale: 1 })
+let observer: ResizeObserver | null = null
+function measure(): void {
+  const s = stage.value
+  if (!s || !state.width || !state.height) return
+  const cs = getComputedStyle(s)
+  const w = s.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+  const h = s.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)
+  if (w < 2 || h < 2) return
+  const scale = Math.min(1, w / state.width, h / state.height)
+  fit.value = { width: Math.floor(state.width * scale), height: Math.floor(state.height * scale), scale }
+}
+watch(() => [state.width, state.height], measure)
+
+const percent = computed(() => Math.round(fit.value.scale * 100))
+const pointerStyle = computed(() => {
+  const p = state.pointer
+  if (!p || !state.width || !state.height) return null
+  return { left: `${(p.x / state.width) * 100}%`, top: `${(p.y / state.height) * 100}%` }
+})
+const showPointer = computed(() => control.value === 'agent' && Boolean(state.pointer?.visible) && pointerStyle.value !== null)
+
+const canvasLabel = computed(() =>
+  control.value === 'user' ? t('rdp.view.canvasControl', { name: props.tab.rdp }) : t('rdp.view.canvasViewOnly', { name: props.tab.rdp }),
+)
+const problemText = computed(() => (state.problem ? errorText(t, te, state.problem) : ''))
+
+onMounted(() => {
+  if (stage.value && typeof ResizeObserver === 'function') {
+    observer = new ResizeObserver(measure)
+    observer.observe(stage.value)
+  }
+  if (canvas.value) void desktop.start(canvas.value)
+  desktop.setVisible(props.active)
+  if (props.active) shown()
+})
+onBeforeUnmount(() => observer?.disconnect())
+
+// A tab that becomes visible draws again and takes the keyboard, unless the keyboard is choosing tabs in the strip or
+// a dialog or the approval panel has it (as a terminal tab does).
+function shown(): void {
+  requestAnimationFrame(() => {
+    measure()
+    if (!document.activeElement?.closest('[role=tablist], dialog, [data-testid=approvals-panel]')) desktop.focus()
+  })
+}
+watch(
+  () => props.active,
+  (active) => {
+    desktop.setVisible(active)
+    if (active) shown()
+  },
+)
+
+// The control went back to the agents (from here, the sessions panel or an agent): the keys still pressed are let go.
+watch(control, (now, before) => {
+  if (before === 'user' && now !== 'user') desktop.releaseAll()
+})
+
+/** Takes control and gives the keyboard to the desktop, so typing can start at once. */
+async function take(): Promise<void> {
+  await takeControl(props.tab)
+  await nextTick()
+  if (!state.problem) desktop.focus()
+}
+const giveBack = () => giveBackControl(props.tab)
+
+/** Sends a combination and gives the keyboard back to the desktop, where the user goes on typing. */
+function sendCombo(name: string): void {
+  desktop.combo(name)
+  desktop.focus()
+}
+</script>
+
+<template>
+  <section
+    v-show="active"
+    class="term-panel desktop-panel"
+    role="tabpanel"
+    :aria-labelledby="`tabbtn-${tab.key}`"
+    :data-testid="`panel-${tab.key}`"
+    :data-control="control"
+  >
+    <div class="term-bar" :data-tone="control === 'user' ? 'warning' : 'neutral'" data-testid="desktop-bar" :data-control="control">
+      <template v-if="ended">
+        <Icon name="power" />
+        <span class="term-bar-text" data-testid="desktop-ended">{{ t('rdp.view.ended', { name: tab.rdp }) }}</span>
+        <button v-tip="withKeys(t('terminal.close'), 'closeTab')" type="button" class="btn btn-sm term-bar-end" data-testid="desktop-close" @click="closeTab(tab.key)">
+          <Icon name="x" />{{ t('rdp.view.close') }}
+        </button>
+      </template>
+      <template v-else-if="control === 'user'">
+        <Icon name="keyboard" />
+        <span class="term-bar-text" data-testid="desktop-control-user">
+          <strong>{{ t('rdp.view.userTitle') }}</strong> {{ byAgent ? t('rdp.view.userByAgent', { name: tab.rdp }) : t('rdp.view.user', { name: tab.rdp }) }}
+        </span>
+        <div class="term-bar-end desktop-actions">
+          <div ref="keysBar" class="desktop-keys" role="toolbar" :aria-label="t('rdp.view.keys')" data-testid="desktop-keys">
+            <span class="desktop-keys-label" aria-hidden="true">{{ t('rdp.view.send') }}</span>
+            <button
+              v-for="c in COMBOS"
+              :key="c.name"
+              type="button"
+              class="btn btn-sm"
+              :aria-label="t('rdp.view.sendCombo', { keys: c.label })"
+              data-testid="desktop-combo"
+              :data-combo="c.name"
+              @click="sendCombo(c.name)"
+            >{{ c.label }}</button>
+          </div>
+          <button v-tip="withKeys(t('rdp.control.giveBack'), 'desktopControl')" type="button" class="btn btn-sm btn-primary" data-testid="desktop-give-back" aria-keyshortcuts="Control+Shift+D" @click="giveBack()">
+            <Icon name="play" />{{ t('rdp.control.giveBack') }}
+          </button>
+        </div>
+      </template>
+      <template v-else-if="control === 'agent'">
+        <Icon name="eye" />
+        <span class="term-bar-text" data-testid="desktop-control-agent">
+          <strong>{{ t('rdp.view.agentTitle') }}</strong> {{ t('rdp.view.agent', { name: tab.rdp }) }}
+        </span>
+        <button v-tip="withKeys(t('rdp.control.take'), 'desktopControl')" type="button" class="btn btn-sm term-bar-end" data-testid="desktop-take" aria-keyshortcuts="Control+Shift+D" @click="take()">
+          <Icon name="keyboard" />{{ t('rdp.control.take') }}
+        </button>
+      </template>
+      <template v-else>
+        <Icon name="monitor" />
+        <span class="term-bar-text">{{ t('rdp.view.opening', { name: tab.rdp }) }}</span>
+      </template>
+    </div>
+    <p v-if="problemText" class="term-status" data-tone="danger" role="alert" data-testid="desktop-problem"><Icon name="alert" /><span>{{ problemText }}</span></p>
+    <div ref="stage" class="desktop-stage" data-testid="desktop-stage">
+      <div
+        class="desktop-frame"
+        :data-control="control"
+        :data-ended="ended"
+        :style="fit.width ? { inlineSize: `${fit.width}px`, blockSize: `${fit.height}px` } : undefined"
+      >
+        <canvas
+          ref="canvas"
+          class="desktop-canvas"
+          tabindex="0"
+          :role="control === 'user' ? 'application' : 'img'"
+          :aria-label="canvasLabel"
+          :aria-describedby="`desktop-foot-${tab.key}`"
+          :aria-keyshortcuts="control === 'user' ? 'Control+Shift+D Control+Alt+End' : 'Control+Shift+D'"
+          :data-control="control"
+          data-testid="desktop-canvas"
+        ></canvas>
+        <span v-if="showPointer" class="desktop-pointer" :style="pointerStyle ?? undefined" aria-hidden="true" data-testid="desktop-pointer">
+          <svg viewBox="0 0 16 22" focusable="false"><path d="M1 1v17l4.5-4.2 3 6.7 3-1.4-3-6.6H15z" /></svg>
+        </span>
+      </div>
+      <div v-if="state.status === 'starting'" class="desktop-overlay">
+        <LoadingState :label="t('rdp.view.opening', { name: tab.rdp })" :text="t('rdp.view.opening', { name: tab.rdp })" />
+      </div>
+    </div>
+    <p v-if="state.status === 'error' && state.error" class="term-status" data-tone="danger" role="alert">
+      <Icon name="alert" /><span data-testid="desktop-error">{{ errorText(t, te, state.error) }}</span>
+    </p>
+    <p v-else-if="ended && state.reason" class="term-status" data-tone="neutral" role="status">
+      <Icon name="power" /><span data-testid="desktop-reason">{{ t('rdp.view.reason', { reason: state.reason }) }}</span>
+    </p>
+    <p :id="`desktop-foot-${tab.key}`" class="desktop-foot" data-testid="desktop-foot">
+      <span v-if="state.width" data-testid="desktop-size">{{
+        fit.scale < 1
+          ? t('rdp.view.sizeScaled', { width: state.width, height: state.height, percent })
+          : t('rdp.view.size', { width: state.width, height: state.height })
+      }}</span>
+      <span v-if="control === 'user'">{{ t('rdp.view.hintUser', { giveBack: keysOf('desktopControl'), leave: keysOf('nextRegion') }) }}</span>
+      <span v-else-if="control === 'agent'">{{ t('rdp.view.hintAgent', { take: keysOf('desktopControl') }) }}</span>
+    </p>
+  </section>
+</template>

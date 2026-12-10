@@ -64,6 +64,10 @@ export function originParts(t: T, o: HoldOrigin): { label: string; detail: strin
       return o.target
         ? { label: t('approvals.origin.sshSession', { session: o.session }), detail: o.target }
         : { label: t('approvals.origin.sshEnded', { session: o.session }), detail: null }
+    case 'rdp':
+      return o.target
+        ? { label: t('approvals.origin.rdpSession', { session: o.session }), detail: o.target }
+        : { label: t('approvals.origin.rdpEnded', { session: o.session }), detail: null }
     case 'local':
       return o.directory ? { label: t('approvals.origin.localIn'), detail: o.directory } : { label: t('approvals.origin.localUnknown'), detail: null }
     default:

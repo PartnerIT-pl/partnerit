@@ -1,10 +1,11 @@
-// What the application's services show in the page: the open questions of `ssh` and `su` (the password window) and the
+// What the application's services show in the page: the open questions of `ssh` and `su` (the password window), the
+// questions of RDP connections (`rdp-prompts`: a certificate, a password) and the
 // commands held for the user's approval (the approval panel), and the agent launches with their guard state. Read once, then replaced by the `ssh-prompts` and
 // `approvals` events. No typed answer is ever kept here: the password field's value goes straight to Rust.
 import { listen } from '@tauri-apps/api/event'
 import { reactive } from 'vue'
 import { isStandalone } from './state'
-import { api, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type SessionRow, type SyncView } from './api'
+import { api, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView } from './api'
 
 export interface Held {
   view: HoldView
@@ -22,6 +23,8 @@ export interface EndedAgent extends AgentEnded {
 
 export const services = reactive({
   prompts: { questions: [], notices: [] } as PromptsView,
+  /** The open RDP questions (certificate, password), oldest first: RdpPromptDialog.vue shows the first. */
+  rdpPrompts: [] as RdpQuestion[],
   holds: [] as Held[],
   panelOpen: false,
   /** The agent launches of this login, by terminal. */
@@ -44,16 +47,22 @@ export const services = reactive({
 
 function setSessions(rows: SessionRow[]): void {
   services.sessionsReceived = performance.now()
-  // The window also sends RDP rows (`kind: "rdp"`, work package 2.3), VNC rows (`kind: "vnc"`, 3.3) and tunnel rows
-  // (`kind: "tunnel"`); the panel acts on SSH rows only until the others are built (their commands are `rdp_session_*`
-  // and `vnc_session_*`, and sessions of different kinds may share a name).
-  services.sessions = rows.filter((r) => r.kind === 'ssh')
+  // The window also sends VNC rows (`kind: "vnc"`, work package 3.3) and the rows of their SSH tunnels
+  // (`kind: "tunnel"`); the panel shows SSH and RDP rows only until those are built (their commands are
+  // `vnc_session_*`, and sessions of different kinds may share a name).
+  services.sessions = rows.filter((r) => r.kind === 'ssh' || r.kind === 'rdp')
 }
 
-/** The session row with this name, if it still exists. */
-export function sessionOf(name: string): SessionRow | undefined {
-  return services.sessions.find((s) => s.name === name)
+/**
+ * The session row with this name and kind, if it still exists. The kind matters: an SSH and an RDP session may share a
+ * name (`ai-<host>`), and each kind has its own commands.
+ */
+export function sessionOf(name: string, kind: SessionRow['kind'] = 'ssh'): SessionRow | undefined {
+  return services.sessions.find((s) => s.name === name && s.kind === kind)
 }
+
+/** The user has control of the RDP session: the agents are paused and the desktop view takes the user's input. */
+export const userHasControl = (row: SessionRow | undefined): boolean => Boolean(row && row.kind === 'rdp' && row.paused)
 
 /** The launch shown in the tab of `terminal`, if it is an agent's. */
 export function agentOf(terminal: string | null): AgentView | undefined {
@@ -95,6 +104,9 @@ export async function initServices(): Promise<void> {
   await listen<PromptsView>('ssh-prompts', (e) => {
     services.prompts = e.payload
   })
+  await listen<RdpPromptsView>('rdp-prompts', (e) => {
+    services.rdpPrompts = e.payload.questions
+  })
   await listen<HoldView[]>('approvals', (e) => setHolds(e.payload))
   await listen<AgentView[]>('agents', (e) => {
     services.agents = e.payload
@@ -112,6 +124,7 @@ export async function initServices(): Promise<void> {
     services.incidents = e.payload
   })
   services.prompts = await api.promptsPending()
+  services.rdpPrompts = (await api.rdpPromptsPending()).questions
   setHolds(await api.approvalsPending())
   services.agents = await api.agentsList()
   setSessions(await api.sessionsList())

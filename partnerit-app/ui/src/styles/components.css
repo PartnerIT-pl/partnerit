@@ -256,10 +256,12 @@
   }
 }
 
+/* The selected tab is as wide as its content (it does not shrink with the others), but never wider than the strip: a
+   long title with a mark, at a large text size, ellipsizes its title rather than push the close button out of view. */
 .tab[data-selected='true'] {
   flex-shrink: 0;
-  min-inline-size: max-content;
-  max-inline-size: none;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   border-color: var(--border);
   background: var(--term-bg);
   color: var(--text);

@@ -15,6 +15,9 @@
 //   submit=1              on screen=mode-choice: the choice sent, so the "restarting" state is shown
 //   scroll=end            on screen=mode-choice: scrolled to the end (what is under the tiles in a short window)
 //   scroll=agents         with panel=sessions: the panel scrolled to its list of agents
+//   scroll=rdp            with panel=sessions: the panel scrolled to its first RDP row
+//   dialog=takeover|disconnect-rdp  with the sessions panel: handing the first RDP session to an agent, or its
+//                         Disconnect confirmation
 //   tab=1..4              the tab shown (1 shell, 2 Claude Code, 3 Copilot not guarded, 4 view of session ssh-2)
 //   panel=approvals|sessions|sync
 //   view=audit|incidents|kb  (kb-mock.ts lists the parameters of the Systems view and of the question about a new host)
@@ -35,19 +38,24 @@
 //   outcome=ok|failed|refused|held  with view=audit: that outcome chosen in the filter and applied
 //   empty=1               no session, no agent, no incident, an empty audit log
 //   status=network        a failed login renewal in the status bar
+//   dialog=rdp-unknown|rdp-changed|rdp-password  a question of an RDP connection (a certificate, the password)
+//   desktop=agent|user|closed  the desktop of the RDP session ai-win-app01 in a tab of its own, shown: the agents have
+//                         control, the user has control, or the session has just ended
+//   holds=rdp             one command held from an RDP session
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { outcomeOf } from '../audit'
-import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, SessionRow, SyncView, WorkModeState } from '../api'
+import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SyncView, WorkModeState } from '../api'
 import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
-import { openAgentTab, openSessionTab, workspace, activate } from '../workspace'
+import { openAgentTab, openDesktopTab, openSessionTab, workspace, activate } from '../workspace'
 import { openSide, showView, ui } from '../panels'
 import { openTab } from '../workspace'
 import { vTip } from '../tooltip'
 import '../style.css'
+import * as D from './desktop-mock'
 import * as F from './fixtures'
 import { kbPreview } from './kb-mock'
 
@@ -60,8 +68,14 @@ const dialog = q.get('dialog')
 const toast = q.get('toast')
 const empty = q.get('empty') === '1'
 let holds: HoldView[] =
-  q.get('holds') === '2' ? [F.hold, F.hold2] : q.get('holds') === '1' || ((q.get('panel') === 'approvals' || toast === 'hold') && q.get('holds') !== '0') ? [F.hold] : []
+  q.get('holds') === 'rdp'
+    ? [F.holdRdp]
+    : q.get('holds') === '2' ? [F.hold, F.hold2] : q.get('holds') === '1' || ((q.get('panel') === 'approvals' || toast === 'hold') && q.get('holds') !== '0') ? [F.hold] : []
+const desktopParam = q.get('desktop')
 let sessions: SessionRow[] = empty ? [] : structuredClone(F.sessions)
+// The user has taken control of the session whose desktop is shown.
+if (desktopParam === 'user') sessions = sessions.map((s) => (s.kind === 'rdp' && s.name === 'ai-win-app01' ? { ...s, state: 'PAUSED', paused: { by: F.ACCOUNT, since_ms: Date.now() - 45_000 } } : s))
+let rdpPrompts: RdpQuestion[] = dialog?.startsWith('rdp-') && F.rdpQuestions[dialog.slice(4)] ? [F.rdpQuestions[dialog.slice(4)]] : []
 let incidents: Incident[] = empty ? [] : structuredClone(F.incidents)
 let agents: AgentView[] = empty ? [] : F.agents.map((a) => (a.cli === 'claude' && q.get('cd') === '1' ? { ...a, current_directory: F.MOVED_DIRECTORY } : a))
 /** How many more times the next answered text question is asked again (what ssh does after a wrong password). */
@@ -112,7 +126,8 @@ function writeLater(id: string): void {
 mockIPC(
   async (cmd, raw) => {
     const args = (raw ?? {}) as Record<string, unknown>
-    if (cmd !== 'prompt_answer') calls.push({ cmd, args: cmd.startsWith('terminal_') ? {} : args })
+    // Never a typed value, and nothing of the user's input or of a channel: only that the call was made.
+    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer') calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') ? {} : args })
     // The registry of systems and the knowledge base (kb-mock.ts).
     const kbAnswer = kbMock.handle(cmd, args)
     if (kbAnswer) return kbAnswer.value
@@ -173,6 +188,60 @@ mockIPC(
         prompts = { questions: prompts.questions, notices: [] }
         void emit('ssh-prompts', prompts)
         return null
+      case 'rdp_prompts_pending':
+        return { questions: rdpPrompts }
+      case 'rdp_prompt_answer':
+        // Only which question and which choice: never the value.
+        calls.push({ cmd, args: { id: args.id, choice: args.choice } })
+        rdpPrompts = rdpPrompts.filter((x) => x.id !== args.id)
+        void emit('rdp-prompts', { questions: rdpPrompts })
+        return null
+      case 'rdp_session_pause':
+      case 'rdp_session_resume':
+        sessions = sessions.map((s) =>
+          s.kind === 'rdp' && s.name === args.name
+            ? cmd === 'rdp_session_pause'
+              ? { ...s, state: 'PAUSED', paused: { by: F.ACCOUNT, since_ms: Date.now() } }
+              : { ...s, state: 'READY', paused: null }
+            : s,
+        )
+        void emit('sessions', sessions)
+        return null
+      case 'rdp_session_takeover': {
+        const agent = agents.find((a) => a.conversation === args.conversation)
+        if (!agent) throw { code: 'session_failed', data: { kind: 'unknown_conversation', detail: 'The conversation is not an agent of this window.' } }
+        let previous: string | null = null
+        sessions = sessions.map((s) => {
+          if (s.kind !== 'rdp' || s.name !== args.name) return s
+          previous = s.holder?.id ?? null
+          return { ...s, holder: { kind: 'agent', id: agent.conversation.slice(0, 8), cli: agent.cli, terminal: agent.terminal }, lease_left_secs: 600 }
+        })
+        void emit('sessions', sessions)
+        return previous
+      }
+      case 'rdp_session_disconnect':
+        D.endSession(String(args.name), 'the user disconnected the session')
+        sessions = sessions.filter((s) => !(s.kind === 'rdp' && s.name === args.name))
+        void emit('sessions', sessions)
+        return null
+      case 'rdp_view_open': {
+        const row = sessions.find((s) => s.kind === 'rdp' && s.name === args.name)
+        if (!row?.desktop) throw { code: 'session_failed', data: { kind: 'no_session', detail: `There is no RDP session '${String(args.name)}'.` } }
+        const channel = args.onFrame as { onmessage: (m: unknown) => void }
+        const view = D.openView(row.name, row.desktop, row.host, (m) => channel.onmessage(m))
+        return { view, width: row.desktop.width, height: row.desktop.height, control: row.paused ? 'user' : 'agent' }
+      }
+      case 'rdp_view_ack':
+        D.ack(Number(args.view), Number(args.count))
+        return null
+      case 'rdp_view_close':
+        D.closeView(Number(args.view))
+        return null
+      case 'rdp_view_input': {
+        const row = sessions.find((s) => s.kind === 'rdp' && s.name === args.name)
+        if (!row?.paused) throw { code: 'session_failed', data: { kind: 'not_paused', detail: 'The user does not have control of this session.' } }
+        return D.input(args.events as RdpInput[])
+      }
       case 'approvals_pending':
         return holds
       case 'approval_decide':
@@ -316,6 +385,17 @@ async function workspaceScenario(): Promise<void> {
     if (field) field.value = 'fake-wrong-password'
     document.querySelector<HTMLButtonElement>('[data-testid=prompt-submit]')?.click()
   }
+  if (desktopParam === 'agent' || desktopParam === 'user' || desktopParam === 'closed') {
+    openDesktopTab('ai-win-app01')
+    // The desktop is drawn: four JPEG tiles and two raw rectangles, each acknowledged.
+    await until(() => (workspace.desktops[0]?.desktop.stats.rects ?? 0) >= 6)
+    if (desktopParam === 'closed') {
+      D.endSession('ai-win-app01', 'the server ended the session (the user logged off)')
+      sessions = sessions.filter((s) => !(s.kind === 'rdp' && s.name === 'ai-win-app01'))
+      void emit('sessions', sessions)
+      await until(() => workspace.desktops[0]?.desktop.state.status === 'ended')
+    }
+  }
   if (dialog === 'agent') ui.agentStartOpen = true
   if (dialog === 'shortcuts') ui.shortcutsOpen = true
   if (dialog === 'disconnect') {
@@ -342,6 +422,21 @@ async function workspaceScenario(): Promise<void> {
       }
     }
   }
+  if (dialog === 'takeover' || dialog === 'disconnect-rdp' || (panel === 'sessions' && q.get('scroll') === 'rdp')) {
+    openSide('sessions')
+    await until(() => document.querySelector('[data-testid=session-row][data-kind=rdp]'))
+    const row = document.querySelector<HTMLElement>('[data-testid=session-row][data-kind=rdp]')!
+    for (let p = row.parentElement; p; p = p.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight) {
+        // Below the panel's sticky head, which would cover the row's first line.
+        const head = p.querySelector<HTMLElement>('.panel-head')?.getBoundingClientRect().height ?? 0
+        p.scrollTop += row.getBoundingClientRect().top - p.getBoundingClientRect().top - head - 8
+        break
+      }
+    }
+    if (dialog === 'takeover') row.querySelector<HTMLButtonElement>('[data-testid=session-takeover]')?.click()
+    if (dialog === 'disconnect-rdp') row.querySelector<HTMLButtonElement>('[data-testid=session-disconnect]')?.click()
+  }
   if (toast === 'sync') void emit('sync', F.sync('offline'))
   if (toast === 'notice') {
     prompts = F.notices
@@ -367,6 +462,19 @@ async function scenario(): Promise<void> {
       prompts = F.prompts(kind)
       void emit('ssh-prompts', prompts)
     },
+    /** An RDP connection asks (`unknown`, `changed`, `password`). */
+    askRdp: (kind: string) => {
+      rdpPrompts = [{ ...F.rdpQuestions[kind], id: F.rdpQuestions[kind].id + calls.length * 100 }]
+      void emit('rdp-prompts', { questions: rdpPrompts })
+    },
+    /** The connection attempt ended: its question leaves the queue. */
+    withdrawRdp: () => {
+      rdpPrompts = []
+      void emit('rdp-prompts', { questions: rdpPrompts })
+    },
+    /** What the desktop view sent, as counts by kind. */
+    desktopInput: D.inputSeen,
+    desktopPointer: D.pointerSeen,
     /** The application withdraws the pending question (ssh ended). */
     withdraw: () => {
       prompts = { questions: [], notices: [] }

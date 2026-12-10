@@ -1,0 +1,398 @@
+// One view of a remote desktop in the window: a canvas fed by the Rust side (src-tauri/src/rdp_view.rs and vnc_view.rs,
+// one frame transport in desktop_view.rs). RDP and VNC differ only in the commands' names and in one field of a key.
+//
+// The stream: changed rectangles as binary messages (a 16-byte header, then raw RGBA or a JPEG), and JSON messages for
+// the desktop's size, the session's pointer and the end. Every rectangle is acknowledged after it is drawn; Rust keeps at
+// most three unacknowledged and merges the changes meanwhile, so the drawing speed of the page sets the rate.
+//
+// A hidden view draws nothing (performance/efficient-background-processing: no rendering work off screen). It simply
+// stops acknowledging: Rust then waits and merges, and when the view is shown again the waiting rectangles are drawn
+// and the merged ones follow, so the picture is current at once and nothing piles up in the page.
+//
+// The user's mouse, wheel and keyboard go to the session only while the user has control (the session is paused for
+// the agents); Rust refuses them otherwise as well (`not_paused`). What is typed is never kept or logged: it may be a
+// password.
+import { markRaw, reactive } from 'vue'
+import { api, asApiError, Channel, type ApiError, type RdpInput, type RdpViewMessage } from './api'
+
+/** Bytes of the header of a binary message. */
+const HEADER = 16
+const FORMAT_RAW = 1
+const FORMAT_JPEG = 2
+
+export interface DesktopState {
+  status: 'starting' | 'running' | 'ended' | 'error'
+  width: number
+  height: number
+  /** Where the session's pointer is, in desktop coordinates (the agent's or the server's last move). */
+  pointer: { x: number; y: number; visible: boolean } | null
+  /** Why the session ended (English text from the client library). */
+  reason: string | null
+  /** The view could not be opened. */
+  error: ApiError | null
+  /** The last refused action or input (shown above the desktop until the next action). */
+  problem: ApiError | null
+}
+
+/** Counters the self-test reads. */
+export interface DesktopStats {
+  rects: number
+  raw: number
+  jpeg: number
+  bytes: number
+  failed: number
+  /** Input events sent (never their content). */
+  sent: number
+}
+
+type Queued = ArrayBuffer | { type: 'size'; width: number; height: number } | { type: 'closed'; reason: string }
+
+/** Draws a JPEG with `createImageBitmap` where it exists, else through an image element. */
+async function decodeJpeg(bytes: Uint8Array): Promise<CanvasImageSource & { close?: () => void }> {
+  const blob = new Blob([bytes as BlobPart], { type: 'image/jpeg' })
+  if (typeof createImageBitmap === 'function') return createImageBitmap(blob)
+  const url = URL.createObjectURL(blob)
+  try {
+    const img = new Image()
+    img.src = url
+    await img.decode()
+    return img
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+/**
+ * The keys of Microsoft's own Remote Desktop client for what the local system would catch: Ctrl+Alt+End is
+ * Ctrl+Alt+Del, Alt+Home opens the Start menu, Alt+Page Up and Alt+Page Down switch programs. Administrators know
+ * them, and they reach the session from any keyboard.
+ */
+function remoteCombo(e: KeyboardEvent): string | null {
+  const only = (ctrl: boolean, alt: boolean) => e.ctrlKey === ctrl && e.altKey === alt && !e.shiftKey && !e.metaKey
+  if (e.code === 'End' && only(true, true)) return 'ctrl+alt+Delete'
+  if (e.code === 'Home' && only(false, true)) return 'ctrl+Escape'
+  if (e.code === 'PageUp' && only(false, true)) return 'alt+Tab'
+  if (e.code === 'PageDown' && only(false, true)) return 'alt+shift+Tab'
+  return null
+}
+
+/** The protocol of a desktop: the commands of its view. */
+export type DesktopProtocol = 'rdp' | 'vnc'
+const VIEW = {
+  rdp: { open: api.rdpViewOpen, ack: api.rdpViewAck, close: api.rdpViewClose, input: api.rdpViewInput },
+  vnc: { open: api.vncViewOpen, ack: api.vncViewAck, close: api.vncViewClose, input: api.vncViewInput },
+}
+
+type Button = 'left' | 'middle' | 'right' | 'back' | 'forward'
+const BUTTONS: Record<number, Button> = { 0: 'left', 1: 'middle', 2: 'right', 3: 'back', 4: 'forward' }
+
+export class DesktopSession {
+  readonly name: string
+  readonly protocol: DesktopProtocol
+  readonly state: DesktopState = reactive({ status: 'starting', width: 0, height: 0, pointer: null, reason: null, error: null, problem: null })
+  readonly stats: DesktopStats = { rects: 0, raw: 0, jpeg: 0, bytes: 0, failed: 0, sent: 0 }
+  canvas: HTMLCanvasElement | null = null
+  /** Whether the user has control now (the session's row says it); input is dropped otherwise. */
+  inputAllowed: () => boolean = () => false
+
+  private view: number | null = null
+  private ctx: CanvasRenderingContext2D | null = null
+  private visible = false
+  private disposed = false
+  private queue: Queued[] = []
+  private drawing = false
+  private acks = 0
+  private ackBusy = false
+  private input: RdpInput[] = []
+  private inputBusy = false
+  private moveTo: { x: number; y: number } | null = null
+  private moveFrame = 0
+  /** Keys and buttons the session has as pressed: released when the view loses the keyboard or the control. */
+  private keys = new Map<string, string>()
+  private buttons = new Set<Button>()
+  private readonly detach: (() => void)[] = []
+
+  constructor(name: string, protocol: DesktopProtocol = 'rdp') {
+    this.name = name
+    this.protocol = protocol
+    markRaw(this)
+  }
+
+  /** Binds the canvas, opens the view in Rust and starts the stream. */
+  async start(canvas: HTMLCanvasElement): Promise<void> {
+    this.canvas = canvas
+    this.ctx = canvas.getContext('2d', { alpha: false })
+    this.listen(canvas)
+    try {
+      const channel = new Channel<RdpViewMessage>()
+      channel.onmessage = (m) => this.onMessage(m)
+      const opened = await VIEW[this.protocol].open(this.name, channel)
+      if (this.disposed) {
+        void VIEW[this.protocol].close(opened.view).catch(() => {})
+        return
+      }
+      this.view = opened.view
+      this.resize(opened.width, opened.height)
+      if (this.state.status === 'starting') this.state.status = 'running'
+      this.flushAcks()
+    } catch (e) {
+      this.state.status = 'error'
+      this.state.error = asApiError(e)
+    }
+  }
+
+  /** The panel is shown or hidden: a hidden view draws nothing and acknowledges nothing (see the head). */
+  setVisible(visible: boolean): void {
+    this.visible = visible
+    if (visible) void this.drain()
+  }
+
+  focus(): void {
+    this.canvas?.focus({ preventScroll: true })
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return
+    this.disposed = true
+    this.releaseAll()
+    cancelAnimationFrame(this.moveFrame)
+    for (const off of this.detach.splice(0)) off()
+    this.queue = []
+    const view = this.view
+    if (view !== null) await VIEW[this.protocol].close(view).catch(() => {})
+  }
+
+  // ---- the stream
+
+  private onMessage(m: RdpViewMessage): void {
+    if (this.disposed) return
+    if (m instanceof ArrayBuffer) this.queue.push(m)
+    else if (m.type === 'pointer') {
+      // Not queued: it changes often and is not acknowledged, so it is applied at once (a hidden view would pile them).
+      this.state.pointer = { x: m.x, y: m.y, visible: m.visible }
+      return
+    } else this.queue.push(m)
+    void this.drain()
+  }
+
+  /** Draws what is queued, in order, one at a time; stops while the view is hidden. */
+  private async drain(): Promise<void> {
+    if (this.drawing) return
+    this.drawing = true
+    try {
+      while (this.queue.length && this.visible && !this.disposed) {
+        const m = this.queue.shift()!
+        if (m instanceof ArrayBuffer) {
+          await this.draw(m)
+          this.acks++
+          this.flushAcks()
+        } else if (m.type === 'size') {
+          this.resize(m.width, m.height)
+        } else {
+          this.releaseAll()
+          this.state.reason = m.reason
+          this.state.status = 'ended'
+        }
+      }
+    } finally {
+      this.drawing = false
+    }
+  }
+
+  private resize(width: number, height: number): void {
+    this.state.width = width
+    this.state.height = height
+    const c = this.canvas
+    if (c && (c.width !== width || c.height !== height)) {
+      c.width = width
+      c.height = height
+    }
+  }
+
+  private async draw(buf: ArrayBuffer): Promise<void> {
+    this.stats.rects++
+    this.stats.bytes += buf.byteLength
+    const ctx = this.ctx
+    if (!ctx || buf.byteLength < HEADER) return
+    const h = new DataView(buf)
+    const format = h.getUint8(0)
+    const x = h.getUint16(2, true)
+    const y = h.getUint16(4, true)
+    const w = h.getUint16(6, true)
+    const ht = h.getUint16(8, true)
+    try {
+      if (format === FORMAT_RAW && buf.byteLength >= HEADER + w * ht * 4) {
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(buf, HEADER, w * ht * 4), w, ht), x, y)
+        this.stats.raw++
+      } else if (format === FORMAT_JPEG) {
+        const image = await decodeJpeg(new Uint8Array(buf, HEADER))
+        ctx.drawImage(image, x, y)
+        image.close?.()
+        this.stats.jpeg++
+      } else {
+        this.stats.failed++
+      }
+    } catch {
+      // A rectangle that cannot be drawn is still acknowledged, so the stream goes on; the next update repairs it.
+      this.stats.failed++
+    }
+  }
+
+  /** At most one acknowledgement call at a time; the counts that arrive meanwhile are sent together. */
+  private flushAcks(): void {
+    if (this.ackBusy || this.acks === 0 || this.view === null || this.disposed) return
+    const n = this.acks
+    this.acks = 0
+    this.ackBusy = true
+    VIEW[this.protocol]
+      .ack(this.view, n)
+      .catch(() => {})
+      .finally(() => {
+        this.ackBusy = false
+        this.flushAcks()
+      })
+  }
+
+  // ---- the user's input
+
+  /** Desktop coordinates of a pointer event on the scaled canvas. */
+  private toDesktop(e: MouseEvent): { x: number; y: number } {
+    const r = this.canvas!.getBoundingClientRect()
+    const fx = r.width ? (e.clientX - r.left) / r.width : 0
+    const fy = r.height ? (e.clientY - r.top) / r.height : 0
+    const clamp = (v: number, max: number) => Math.min(Math.max(0, Math.floor(v)), Math.max(0, max - 1))
+    return { x: clamp(fx * this.state.width, this.state.width), y: clamp(fy * this.state.height, this.state.height) }
+  }
+
+  private live(): boolean {
+    return !this.disposed && this.state.status === 'running' && this.inputAllowed()
+  }
+
+  /** Input calls go one at a time, in order; events that arrive meanwhile are joined into the next call. */
+  private send(...events: RdpInput[]): void {
+    this.input.push(...events)
+    if (this.inputBusy) return
+    this.inputBusy = true
+    void (async () => {
+      try {
+        while (this.input.length && !this.disposed) {
+          const batch = this.input.splice(0, 512)
+          try {
+            await VIEW[this.protocol].input(this.name, batch)
+            this.stats.sent += batch.length
+          } catch (e) {
+            // Refused (the control went back to the agents meanwhile, the session ended): drop what is waiting.
+            this.input = []
+            this.state.problem = asApiError(e)
+          }
+        }
+      } finally {
+        this.inputBusy = false
+      }
+    })()
+  }
+
+  /** A key event: RDP sends the key by its place (`code`); VNC also needs the character (`key`), see vnc_view.rs. */
+  private keyEvent(code: string, key: string, down: boolean): RdpInput {
+    return this.protocol === 'vnc' ? { type: 'key', code, key, down } : { type: 'key', code, down }
+  }
+
+  /** Releases every key and button the session has as pressed (the view lost the keyboard, or the control). */
+  releaseAll(): void {
+    const ups: RdpInput[] = [
+      ...[...this.buttons].map((button): RdpInput => ({ type: 'button', button, down: false })),
+      ...[...this.keys].map(([code, key]): RdpInput => this.keyEvent(code, key, false)),
+    ]
+    this.keys.clear()
+    this.buttons.clear()
+    if (ups.length && this.view !== null && !this.disposed && this.inputAllowed()) this.send(...ups)
+  }
+
+  /** Sends a key combination by name (`ctrl+alt+Delete`, `super+r`): the buttons of the panel. */
+  combo(name: string): void {
+    if (this.live()) this.send({ type: 'combo', name })
+  }
+
+  private listen(c: HTMLCanvasElement): void {
+    const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void, options?: AddEventListenerOptions) => {
+      c.addEventListener(type, fn as EventListener, options)
+      this.detach.push(() => c.removeEventListener(type, fn as EventListener, options))
+    }
+    on('pointermove', (e) => {
+      if (!this.live()) return
+      // One move a frame at most: the last position wins.
+      this.moveTo = this.toDesktop(e)
+      if (this.moveFrame) return
+      this.moveFrame = requestAnimationFrame(() => {
+        this.moveFrame = 0
+        if (this.moveTo && this.live()) this.send({ type: 'move', ...this.moveTo })
+        this.moveTo = null
+      })
+    })
+    on('pointerdown', (e) => {
+      this.focus()
+      const button = BUTTONS[e.button]
+      if (!this.live() || !button) return
+      e.preventDefault()
+      // The release then comes here even outside the canvas. A pointer the platform does not know (a pen that left)
+      // throws; the press is sent all the same.
+      try {
+        c.setPointerCapture?.(e.pointerId)
+      } catch {
+        /* not captured */
+      }
+      this.buttons.add(button)
+      this.send({ type: 'move', ...this.toDesktop(e) }, { type: 'button', button, down: true })
+    })
+    on('pointerup', (e) => {
+      const button = BUTTONS[e.button]
+      if (!button || !this.buttons.has(button)) return
+      e.preventDefault()
+      this.buttons.delete(button)
+      if (this.live()) this.send({ type: 'move', ...this.toDesktop(e) }, { type: 'button', button, down: false })
+    })
+    // The session's own context menu, not the page's.
+    on('contextmenu', (e) => {
+      if (this.live()) e.preventDefault()
+    })
+    on(
+      'wheel',
+      (e) => {
+        if (!this.live()) return
+        e.preventDefault()
+        // 120 units a notch, positive away from the user (up) or to the right. Pixels: about 100 a notch; lines: 3.
+        const per = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 120 : 1.2
+        const vertical = Math.round(-e.deltaY * per)
+        const horizontal = Math.round(e.deltaX * per)
+        const events: RdpInput[] = []
+        if (vertical) events.push({ type: 'wheel', vertical: true, units: vertical })
+        if (horizontal) events.push({ type: 'wheel', vertical: false, units: horizontal })
+        if (events.length) this.send(...events)
+      },
+      { passive: false },
+    )
+    on('keydown', (e) => {
+      // The window's own shortcuts ran before (keyboard.ts, capture phase) and stopped the event.
+      if (!this.live() || e.isComposing) return
+      e.preventDefault()
+      const combo = remoteCombo(e)
+      if (combo) {
+        if (!e.repeat) this.send({ type: 'combo', name: combo })
+        return
+      }
+      if (!e.code) return
+      // A repeat keeps the `key` of the first press (VNC: the key-up must release the keysym that was pressed).
+      const key = this.keys.get(e.code) ?? e.key
+      this.keys.set(e.code, key)
+      this.send(this.keyEvent(e.code, key, true))
+    })
+    on('keyup', (e) => {
+      const key = this.keys.get(e.code)
+      if (key === undefined) return
+      e.preventDefault()
+      this.keys.delete(e.code)
+      if (this.live()) this.send(this.keyEvent(e.code, key, false))
+    })
+    on('blur', () => this.releaseAll())
+  }
+}

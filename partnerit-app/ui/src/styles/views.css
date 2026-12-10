@@ -586,6 +586,109 @@
   color: var(--danger);
 }
 
+/* ---- the view of a remote desktop: the bar above (term-bar), the desktop scaled to fit, one quiet line below */
+
+.desktop-panel {
+  background: var(--surface-2);
+}
+
+/* The desktop's place. Its size is measured (DesktopPanel.vue) and the frame gets the desktop's size times the scale. */
+.desktop-stage {
+  position: relative;
+  display: grid;
+  flex: 1 1 auto;
+  place-items: center;
+  min-block-size: 0;
+  padding: var(--space-2);
+  overflow: hidden;
+}
+
+.desktop-frame {
+  position: relative;
+  line-height: 0;
+}
+
+.desktop-canvas {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  background: var(--term-bg);
+}
+
+/* While the user has control, a frame in the warning colour around the desktop: the agents are paused. An outline,
+   so it stays under forced colours; the keyboard's ring sits outside it. */
+.desktop-frame[data-control='user'] {
+  outline: var(--mark-width) solid var(--warning);
+}
+
+.desktop-canvas:focus-visible {
+  outline-offset: calc(var(--mark-width) + var(--focus-offset));
+}
+
+.desktop-frame[data-ended='true'] .desktop-canvas {
+  filter: grayscale(1);
+  opacity: 0.45;
+}
+
+/* The session's pointer while the agents move it: drawn like a system pointer, black edged in white, so it is seen on
+   any desktop. */
+.desktop-pointer {
+  position: absolute;
+  inline-size: 1rem;
+  block-size: 1.375rem;
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+
+.desktop-pointer svg {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  fill: #000;
+  stroke: #fff;
+  stroke-linejoin: round;
+  stroke-width: 1.25;
+}
+
+.desktop-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.desktop-actions {
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+
+.desktop-keys {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.desktop-keys-label {
+  color: var(--text-muted);
+}
+
+.desktop-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-block-start: var(--border-width) solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.desktop-foot:empty {
+  display: none;
+}
+
 /* ---- the audit and incidents views: over the terminals, full width */
 
 .main-view {
@@ -1240,6 +1343,64 @@
   font-size: var(--text-md);
   overflow-wrap: anywhere;
   user-select: all;
+}
+
+/* A question that warns (a changed certificate): the icon of the head takes the danger colour; the words say it. */
+.modal-head[data-tone='danger'] > .icon {
+  color: var(--danger);
+}
+
+/* The fingerprint presented now, when it differs from the one trusted until now. */
+.fingerprint[data-tone='danger'] {
+  border-color: var(--danger);
+}
+
+/* A fingerprint among the facts (the certificate a password goes to). */
+.fingerprint-inline {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* A choice of one among a few things described in two lines (the agent a session is handed to). */
+.choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.choice-list legend {
+  margin-block-end: var(--space-1);
+  padding: 0;
+  font-weight: 500;
+}
+
+.choice-list .choice {
+  display: flex;
+  align-items: flex-start;
+}
+
+.choice-list input {
+  margin-block-start: 0.2em;
+}
+
+.choice-text {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.choice-detail {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* The kind of a session in its row: a terminal or a desktop. */
+.session-kind {
+  flex: none;
+  color: var(--text-muted);
 }
 
 /* The shortcut list: action and keys side by side, in two columns when the dialog is wide enough. */

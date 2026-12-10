@@ -9,9 +9,9 @@
 // The keyboard model is in keyboard.ts.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { activate, closeTab, openTab, tabOfTerminal, workspace, type Tab } from '../workspace'
+import { activate, closeTab, isDesktop, openTab, stripTabs, tabOfTerminal, workspace, type AnyTab, type Tab } from '../workspace'
 import { audit } from '../audit'
-import { agentOf, endedCleanly, endedOf, forgetEnded, services, syncShown } from '../services'
+import { agentOf, endedCleanly, endedOf, forgetEnded, services, sessionOf, syncShown, userHasControl } from '../services'
 import { inbox } from '../inbox'
 import { agentEndText } from '../text'
 import { notify, announce, toasts, withdraw } from '../notify'
@@ -21,6 +21,7 @@ import { useRoving } from '../roving'
 import AccountBar from './AccountBar.vue'
 import AgentStart from './AgentStart.vue'
 import ApprovalPanel from './ApprovalPanel.vue'
+import DesktopPanel from './DesktopPanel.vue'
 import AuditView from './AuditView.vue'
 import IncidentsView from './IncidentsView.vue'
 import SessionsPanel from './SessionsPanel.vue'
@@ -49,22 +50,34 @@ onMounted(() => {
 })
 onBeforeUnmount(() => uninstall?.())
 
-const title = (tab: Tab) =>
-  tab.view ? t('sessions.view.title', { name: tab.view }) : tab.agent ? t(`agent.cli.${tab.agent}`) : t('terminal.tabTitle', { n: tab.number })
-const iconOf = (tab: Tab): IconName => (tab.view ? 'eye' : tab.agent ? 'agent' : 'terminal')
+// The terminal tabs and the desktop tabs, in the order they were opened.
+const strip = computed(() => stripTabs())
+const title = (tab: AnyTab) =>
+  isDesktop(tab)
+    ? t('rdp.view.title', { name: tab.rdp })
+    : tab.view
+      ? t('sessions.view.title', { name: tab.view })
+      : tab.agent
+        ? t(`agent.cli.${tab.agent}`)
+        : t('terminal.tabTitle', { n: tab.number })
+const iconOf = (tab: AnyTab): IconName => (isDesktop(tab) ? 'monitor' : tab.view ? 'eye' : tab.agent ? 'agent' : 'terminal')
 // The launch and the end of an agent's tab. The terminal's id is not reactive: it is set while the tab starts, so
 // both are asked only once the tab's state (which is reactive) says it has started.
-const started = (tab: Tab) => Boolean(tab.agent) && tab.session.state.status !== 'starting'
-const guardOf = (tab: Tab) => (started(tab) ? agentOf(tab.session.id)?.guard : undefined)
-const endOf = (tab: Tab) => (started(tab) ? endedOf(tab.session.id) : undefined)
+const started = (tab: AnyTab): tab is Tab => !isDesktop(tab) && Boolean(tab.agent) && tab.session.state.status !== 'starting'
+const guardOf = (tab: AnyTab) => (started(tab) ? agentOf(tab.session.id)?.guard : undefined)
+const endOf = (tab: AnyTab) => (started(tab) ? endedOf(tab.session.id) : undefined)
+const endedTab = (tab: AnyTab) => (isDesktop(tab) ? tab.desktop.state.status === 'ended' : tab.session.state.status === 'ended')
+/** A desktop tab whose session the user controls: the agents are paused there, which the strip keeps in sight. */
+const controlled = (tab: AnyTab) => isDesktop(tab) && tab.desktop.state.status === 'running' && userHasControl(sessionOf(tab.rdp, 'rdp'))
 /** The tab's tooltip: an agent's tab also says where the agent works now, or how it ended. */
-function tip(tab: Tab): string {
+function tip(tab: AnyTab): string {
   const end = endOf(tab)
   if (end) return agentEndText(t, title(tab), end)
+  if (controlled(tab)) return `${title(tab)}: ${t('rdp.view.userTitle')}`
   const a = started(tab) ? agentOf(tab.session.id) : undefined
   return a ? t('agent.tabTip', { cli: title(tab), directory: a.current_directory }) : title(tab)
 }
-const tabOf = (el: HTMLElement) => workspace.tabs.find((x) => String(x.key) === el.dataset.key)
+const tabOf = (el: HTMLElement) => stripTabs().find((x) => String(x.key) === el.dataset.key)
 
 // ---- tabs: arrows select (selection follows focus) and keep the keyboard in the strip; a click or Enter gives the
 // keyboard to the terminal; Delete closes the focused tab.
@@ -79,9 +92,9 @@ useRoving(tablist, {
 })
 useRoving(toolbar, { items: 'button', focusgroup: 'toolbar wrap' })
 
-function select(tab: Tab): void {
+function select(tab: AnyTab): void {
   activate(tab.key)
-  requestAnimationFrame(() => tab.session.focus())
+  requestAnimationFrame(() => (isDesktop(tab) ? tab.desktop.focus() : tab.session.focus()))
 }
 
 function onTabKey(e: KeyboardEvent): void {
@@ -104,7 +117,7 @@ function onTabWheel(e: WheelEvent): void {
 }
 
 /** The middle button closes a tab, as in other tabbed tools. */
-function onTabAux(e: MouseEvent, tab: Tab): void {
+function onTabAux(e: MouseEvent, tab: AnyTab): void {
   if (e.button !== 1) return
   e.preventDefault()
   void closeTab(tab.key)
@@ -136,7 +149,9 @@ onMounted(() => {
 })
 onBeforeUnmount(() => stripObserver?.disconnect())
 // A mark that appears on a tab (its agent ended) widens it as well.
-watch(() => [workspace.activeKey, workspace.tabs.length, services.ended.length], settleSoon)
+watch(() => [workspace.activeKey, workspace.tabs.length, workspace.desktops.length, services.ended.length], settleSoon)
+// So does the mark of a desktop the user takes control of.
+watch(() => strip.value.map((tab) => controlled(tab)).join(), settleSoon)
 
 const holds = computed(() => services.holds.length)
 
@@ -311,12 +326,12 @@ watch(
         @wheel="onTabWheel"
       >
         <div
-          v-for="tab in workspace.tabs"
+          v-for="tab in strip"
           :key="tab.key"
           class="tab"
           :data-selected="tab.key === workspace.activeKey"
-          :data-ended="tab.session.state.status === 'ended'"
-          :data-flagged="guardOf(tab) === 'not_guarded' || Boolean(endOf(tab))"
+          :data-ended="endedTab(tab)"
+          :data-flagged="guardOf(tab) === 'not_guarded' || Boolean(endOf(tab)) || controlled(tab)"
           :data-testid="`tab-${tab.key}`"
           :title="tip(tab)"
           @auxclick="onTabAux($event, tab)"
@@ -345,6 +360,12 @@ watch(
               data-tone="warning"
               :data-testid="`tab-ended-${tab.key}`"
             ><Icon name="alert" /><span class="tab-flag-label">{{ t('agent.ended.short') }}</span></span>
+            <span
+              v-else-if="controlled(tab)"
+              class="badge tab-flag"
+              data-tone="warning"
+              :data-testid="`tab-control-${tab.key}`"
+            ><Icon name="keyboard" /><span class="tab-flag-label">{{ t('rdp.view.userShort') }}</span></span>
           </button>
           <!-- Pointer only: the keyboard closes the focused tab with Delete, or the shown one with Ctrl+Shift+W. -->
           <span
@@ -455,7 +476,8 @@ watch(
     <div class="workarea">
       <main class="deck" data-region="main" :data-view="view() ?? 'terminals'">
         <TerminalPanel v-for="tab in workspace.tabs" :key="tab.key" :tab="tab" :active="tab.key === workspace.activeKey" />
-        <EmptyState v-if="workspace.tabs.length === 0" icon="terminal" class="deck-empty">
+        <DesktopPanel v-for="tab in workspace.desktops" :key="tab.key" :tab="tab" :active="tab.key === workspace.activeKey" />
+        <EmptyState v-if="strip.length === 0" icon="terminal" class="deck-empty">
           {{ t('terminal.none') }}
           <template #action>
             <button type="button" class="btn btn-primary" @click="openTab()"><Icon name="plus" />{{ t('terminal.new') }}</button>

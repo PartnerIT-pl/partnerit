@@ -16,6 +16,11 @@ const rows = [
   { id: 'copy', keys: [['Ctrl', 'Shift', 'C']] },
   { id: 'paste', keys: [['Ctrl', 'Shift', 'V']] },
   { id: 'regionOutside', keys: [['F6'], ['Shift', 'F6']] },
+  // Handled by the view of a remote desktop while the user has control (desktop-session.ts): the keys of Microsoft's
+  // Remote Desktop client for what the local system would catch.
+  { id: 'remoteCtrlAltDel', keys: [['Ctrl', 'Alt', 'End']] },
+  { id: 'remoteSwitch', keys: [['Alt', 'Page Up'], ['Alt', 'Page Down']] },
+  { id: 'remoteStart', keys: [['Alt', 'Home']] },
   { id: 'deleteTab', keys: [['Delete']] },
   { id: 'escape', keys: [['Escape']] },
 ]
