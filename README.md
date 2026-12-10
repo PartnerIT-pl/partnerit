@@ -1157,4 +1157,4 @@ a subagent.
 
 ## Licence
 
-The project is internal to the organisation and is not published; its licence is not decided yet.
+The source is published at https://github.com/PartnerIT-pl/partnerit. Its licence is not decided yet.
