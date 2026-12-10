@@ -1,0 +1,249 @@
+//! What a page session tells its owner. Some events are questions with an `id`: the page waits until the owner answers
+//! with the matching `WebSession::answer_*` call. When the owner cannot be told (its queue is full or gone), the
+//! library answers the safe way itself: a navigation and a certificate are refused, a dialog is dismissed, an
+//! authentication is cancelled.
+
+use crate::dom::{FrameKind, ShadowKind};
+use crate::error::SecretKind;
+use serde::Serialize;
+use std::path::PathBuf;
+
+/// Events the owner may have unread before the library answers questions itself.
+pub const EVENT_QUEUE: usize = 256;
+
+/// A tab (a page target).
+pub type TabId = String;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SessionEvent {
+    /// A tab was opened: by the page (`target=_blank`, `window.open`; `opener` is set) or by [`crate::WebSession::new_tab`].
+    /// A tab opened by the page arrives paused and is resumed after the library has set it up, so its first document
+    /// request is held like any other.
+    TabOpened { tab: TabId, opener: Option<TabId>, url: String },
+    TabClosed { tab: TabId },
+    /// The tab's address or title changed.
+    TabChanged { tab: TabId, url: String, title: String },
+    /// A document request (a top-level page or a frame). `question` is true when the origin is new to the session:
+    /// the request is held until [`crate::WebSession::answer_navigation`]. Otherwise the request has already gone on
+    /// (the origin was allowed before) and the event is for the record.
+    Navigation(NavigationRequest),
+    /// A script dialog opened. Input that waits for the page would block until it is answered
+    /// ([`crate::WebSession::answer_dialog`]); the library's input calls refuse with `dialog_open` meanwhile.
+    Dialog(DialogInfo),
+    DialogClosed { tab: TabId },
+    /// The server asks for HTTP authentication. Answer with [`crate::WebSession::answer_auth`].
+    Auth(AuthRequest),
+    /// The page opened a file chooser. Answer with [`crate::WebSession::answer_file_chooser`].
+    FileChooser(FileChooserRequest),
+    /// A download started into the session's download directory. [`crate::WebSession::cancel_download`] stops it.
+    DownloadStarted { id: String, tab: Option<TabId>, url: String, suggested_name: String },
+    /// A download ended: `path` is the saved file when it completed.
+    DownloadFinished { id: String, completed: bool, path: Option<PathBuf> },
+    /// A certificate the browser does not trust. The browser's warning page is never shown: the request waits for
+    /// [`crate::WebSession::answer_certificate`]. A decision is remembered for the origin and the fingerprint.
+    Certificate(CertificateQuestion),
+    /// The tab's renderer crashed.
+    Crashed { tab: TabId },
+    /// The browser ended (the last event).
+    BrowserEnded { code: &'static str },
+}
+
+/// Why a document is requested, where the browser says (`Page.frameRequestedNavigation`), or the library's own call.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NavigationRequest {
+    /// The question's id (also present when `question` is false, for the record).
+    pub id: u64,
+    pub tab: TabId,
+    pub url: String,
+    pub origin: String,
+    /// The tab's own document (not a frame). (A frame's first request is held in its parent before the browser
+    /// decides whether it gets a process of its own, so no frame kind is given here.)
+    pub top_level: bool,
+    pub frame_id: String,
+    /// `api` (this library's navigate, back, reload), `redirect`, or the browser's reason (`anchorClick`,
+    /// `scriptInitiated`, `formSubmissionPost`, `metaTagRefresh`, `reload`, …); `None` when unknown.
+    pub cause: Option<String>,
+    /// Whether this request is a redirect hop of an earlier one.
+    pub redirect: bool,
+    /// Whether the origin is new to the session and the request waits for an answer.
+    pub question: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DialogInfo {
+    pub tab: TabId,
+    /// `alert`, `confirm`, `prompt`, `beforeunload`.
+    pub kind: String,
+    pub message: String,
+    pub default_prompt: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AuthRequest {
+    pub id: u64,
+    pub tab: TabId,
+    /// The URL as origin and path (no query).
+    pub url: String,
+    pub origin: String,
+    /// `basic`, `digest`, `ntlm`, `negotiate`.
+    pub scheme: String,
+    pub realm: String,
+    /// The challenge came from a proxy.
+    pub proxy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FileChooserRequest {
+    pub id: u64,
+    pub tab: TabId,
+    pub multiple: bool,
+    /// The file input's reference, when it is known.
+    pub reference: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CertificateQuestion {
+    pub id: u64,
+    /// The URL as origin and path.
+    pub url: String,
+    pub origin: String,
+    /// The browser's error (`ERR_CERT_AUTHORITY_INVALID`, `ERR_CERT_COMMON_NAME_INVALID`, …).
+    pub error: String,
+    /// SHA-256 of the server's certificate as this application's own connection saw it (`AA:BB:…`); `None` when that
+    /// connection failed. A question without a fingerprint cannot be remembered.
+    pub fingerprint: Option<String>,
+}
+
+/// How to answer an HTTP authentication.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AuthAnswer {
+    /// The user's credentials, from the window's question. Not stored by the library.
+    Provide { username: String, password: String },
+    Cancel,
+}
+
+/// A password or one-time-code field found on the page.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SecretField {
+    pub reference: String,
+    pub kind: SecretKind,
+    pub frame: FrameKind,
+    pub shadow: Option<ShadowKind>,
+}
+
+/// An element as the tool layer gates and records it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ElementInfo {
+    pub reference: String,
+    pub tab: TabId,
+    /// The accessibility role (`button`, `link`, `textbox`, …).
+    pub role: String,
+    /// The accessible name.
+    pub name: String,
+    /// The element's tag, lowercase.
+    pub tag: String,
+    pub secret: Option<SecretKind>,
+    /// The user edited it while in control (its value stays out of snapshots).
+    pub edited_by_user: bool,
+}
+
+/// What an input call did.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ActionOutcome {
+    pub element: Option<ElementInfo>,
+    /// A script dialog the action opened; the page waits for its answer.
+    pub dialog: Option<DialogInfo>,
+}
+
+/// The result of a navigation, back or reload.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Navigated {
+    pub tab: TabId,
+    pub url: String,
+    pub title: String,
+    /// The load event came within the time given.
+    pub loaded: bool,
+    /// The browser's network error (`net::ERR_CONNECTION_REFUSED`, `net::ERR_CERT_AUTHORITY_INVALID`, …).
+    pub error: Option<String>,
+    /// A dialog (`beforeunload`) holds the navigation.
+    pub dialog: Option<DialogInfo>,
+}
+
+/// A tab as listed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TabInfo {
+    pub tab: TabId,
+    pub url: String,
+    pub title: String,
+    pub opener: Option<TabId>,
+}
+
+/// A page as text.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Snapshot {
+    pub tab: TabId,
+    pub url: String,
+    pub title: String,
+    pub text: String,
+    /// Lines with a reference.
+    pub elements: usize,
+    /// Password and one-time-code fields on the page (values never shown).
+    pub secret_fields: usize,
+    /// Fields edited by the user (values not shown).
+    pub edited_fields: usize,
+}
+
+/// An option of a `<select>`.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct SelectOption {
+    pub label: String,
+    pub value: String,
+    pub selected: bool,
+    pub disabled: bool,
+}
+
+/// A `<select>`'s options, for the window to draw its own list (the open list is not in the screencast).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SelectInfo {
+    pub reference: String,
+    pub multiple: bool,
+    pub options: Vec<SelectOption>,
+    /// The element's box in frame pixels (x, y, width, height), where the list is drawn.
+    pub bounds: Option<(f64, f64, f64, f64)>,
+}
+
+/// How to choose an option.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OptionChoice {
+    Index(usize),
+    Value(String),
+    Label(String),
+}
+
+/// Why a session ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    /// The owner closed it ([`crate::WebSession::close`]).
+    Closed,
+    /// The browser ended by itself (crashed, killed, or its pipe broke).
+    BrowserExited,
+}
+
+impl EndReason {
+    /// The code in the desktop view's table (`desktop_view.rs`): `client_disconnected` or `browser_ended`.
+    pub fn code(self) -> &'static str {
+        match self {
+            EndReason::Closed => "client_disconnected",
+            EndReason::BrowserExited => "browser_ended",
+        }
+    }
+    pub fn message(self) -> String {
+        match self {
+            EndReason::Closed => "the web session was closed".into(),
+            EndReason::BrowserExited => "the browser ended".into(),
+        }
+    }
+}

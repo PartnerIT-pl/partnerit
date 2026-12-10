@@ -1,0 +1,608 @@
+//! The browser process: finding an installed Chromium-family browser, starting it headless on a pipe with a fresh
+//! profile, ending it, and sweeping the profiles that ended sessions left behind.
+//!
+//! Measured in spike 8.0 (job-1sj.1): the browser and all its helper processes end 0.06–0.19 s after its pipe closes,
+//! also when the owning process is killed, but the profile directory stays. So [`Browser::close`] removes the profile
+//! itself (with a retry: helpers still write to it for a moment), and [`sweep`] removes the profiles of owners that
+//! died, when the application starts.
+
+use crate::cdp::{Connection, Event};
+use crate::error::{Result, WebError};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+
+/// The family member found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrowserKind {
+    Chromium,
+    Chrome,
+    Edge,
+    /// A configured path whose name is none of the known ones.
+    Other,
+}
+
+/// An installed browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserExe {
+    pub path: PathBuf,
+    pub kind: BrowserKind,
+}
+
+/// Known names on `PATH`, in the order they are tried (the spike measured Chromium, Chrome and Edge alike).
+#[cfg(not(windows))]
+const KNOWN: &[(&str, BrowserKind)] = &[
+    ("chromium", BrowserKind::Chromium),
+    ("chromium-browser", BrowserKind::Chromium),
+    ("google-chrome-stable", BrowserKind::Chrome),
+    ("google-chrome", BrowserKind::Chrome),
+    ("microsoft-edge-stable", BrowserKind::Edge),
+    ("microsoft-edge", BrowserKind::Edge),
+];
+#[cfg(windows)]
+const KNOWN: &[(&str, BrowserKind)] = &[("chrome.exe", BrowserKind::Chrome), ("msedge.exe", BrowserKind::Edge)];
+
+/// Install locations that are not on `PATH` (macOS application bundles, Windows program folders).
+fn known_paths() -> Vec<(PathBuf, BrowserKind)> {
+    let mut v = Vec::new();
+    if cfg!(target_os = "macos") {
+        v.push(("/Applications/Chromium.app/Contents/MacOS/Chromium".into(), BrowserKind::Chromium));
+        v.push(("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(), BrowserKind::Chrome));
+        v.push(("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge".into(), BrowserKind::Edge));
+    }
+    if cfg!(windows) {
+        for base in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
+            if let Some(b) = std::env::var_os(base) {
+                let b = PathBuf::from(b);
+                v.push((b.join("Google/Chrome/Application/chrome.exe"), BrowserKind::Chrome));
+                v.push((b.join("Microsoft/Edge/Application/msedge.exe"), BrowserKind::Edge));
+            }
+        }
+    }
+    v
+}
+
+fn kind_of(path: &Path) -> BrowserKind {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if name.contains("edge") {
+        BrowserKind::Edge
+    } else if name.contains("chromium") {
+        BrowserKind::Chromium
+    } else if name.contains("chrome") {
+        BrowserKind::Chrome
+    } else {
+        BrowserKind::Other
+    }
+}
+
+fn is_executable(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
+}
+
+/// Finds a browser: the configured path first (an error when it is set but not executable), then the known names on
+/// `PATH`, then the known install locations.
+pub fn find_browser(configured: Option<&Path>) -> Result<BrowserExe> {
+    if let Some(p) = configured {
+        if is_executable(p) {
+            return Ok(BrowserExe { path: p.to_path_buf(), kind: kind_of(p) });
+        }
+        return Err(WebError::NoBrowser(format!("the configured browser {} is not an executable file", p.display())));
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for (name, kind) in KNOWN {
+        for dir in std::env::split_paths(&path) {
+            let p = dir.join(name);
+            if is_executable(&p) {
+                return Ok(BrowserExe { path: p, kind: *kind });
+            }
+        }
+    }
+    for (p, kind) in known_paths() {
+        if is_executable(&p) {
+            return Ok(BrowserExe { path: p, kind });
+        }
+    }
+    let names: Vec<&str> = KNOWN.iter().map(|k| k.0).collect();
+    Err(WebError::NoBrowser(format!("none of {} on PATH", names.join(", "))))
+}
+
+/// How to start the browser.
+#[derive(Debug, Clone)]
+pub struct LaunchOptions {
+    /// A configured browser; `None` finds one ([`find_browser`]).
+    pub executable: Option<PathBuf>,
+    /// The directory under which the session's profile is made (under the application's runtime directory). Made with
+    /// mode 0700 when missing. [`sweep`] works on the same directory.
+    pub profile_root: PathBuf,
+    /// The device scale factor (the window's). Fixed for the browser's life: the screencast follows only this flag
+    /// (spike 8.0).
+    pub device_scale: f64,
+    /// The default timeout of a protocol call.
+    pub call_timeout: Duration,
+}
+
+impl LaunchOptions {
+    pub fn new(profile_root: impl Into<PathBuf>) -> LaunchOptions {
+        LaunchOptions { executable: None, profile_root: profile_root.into(), device_scale: 1.0, call_timeout: Duration::from_secs(15) }
+    }
+}
+
+/// The switches of every start. No `--remote-debugging-port`, ever: the pipe is the only way in.
+pub(crate) const SWITCHES: &[&str] = &[
+    "--headless=new",
+    "--remote-debugging-pipe",
+    "--no-first-run",
+    "--no-default-browser-check",
+    // The password store, sync and autofill off (spike 8.0, item 10, with the preferences below).
+    "--disable-sync",
+    "--password-store=basic",
+    "--use-mock-keychain",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-default-apps",
+    "--disable-extensions",
+    "--disable-features=PasswordManagerOnboarding,AutofillServerCommunication,Translate,MediaRouter,OptimizationHints",
+    "--metrics-recording-only",
+    "--mute-audio",
+    // Larger than any view: the screencast is cut to the browser window's size; the view's size is set by emulation.
+    "--window-size=3840,2160",
+];
+
+/// The profile's preferences, written before the first start: no password manager, no leak check, no autofill, no
+/// sign-in, no welcome page.
+pub(crate) const PREFERENCES: &str = r#"{"credentials_enable_service":false,"profile":{"password_manager_enabled":false,"password_manager_leak_detection":false},"autofill":{"profile_enabled":false,"credit_card_enabled":false,"enabled":false},"signin":{"allowed":false},"browser":{"has_seen_welcome_page":true},"download":{"prompt_for_download":false}}"#;
+
+/// The prefix of a session's profile directory under the profile root.
+pub const PROFILE_PREFIX: &str = "session-";
+/// The file in a profile that names its owner (`<pid> <start time>`).
+pub const OWNER_FILE: &str = "partnerit-owner";
+
+/// The running browser of one session.
+pub struct Browser {
+    pub(crate) conn: Arc<Connection>,
+    exe: BrowserExe,
+    pid: u32,
+    version: String,
+    profile: PathBuf,
+    exited: watch::Receiver<bool>,
+    closed: AtomicBool,
+}
+
+impl std::fmt::Debug for Browser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Browser").field("exe", &self.exe).field("pid", &self.pid).field("profile", &self.profile).finish()
+    }
+}
+
+static PROFILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+impl Browser {
+    /// Starts the browser with a fresh profile and waits for its first answer.
+    pub async fn launch(opts: &LaunchOptions) -> Result<(Browser, mpsc::Receiver<Event>)> {
+        let exe = find_browser(opts.executable.as_deref())?;
+        make_private_dir(&opts.profile_root)?;
+        let profile = opts.profile_root.join(format!(
+            "{PROFILE_PREFIX}{}-{}",
+            std::process::id(),
+            PROFILE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        make_profile(&profile)?;
+        let mut args: Vec<String> = SWITCHES.iter().map(|s| s.to_string()).collect();
+        args.push(format!("--user-data-dir={}", profile.display()));
+        args.push(format!("--force-device-scale-factor={}", opts.device_scale));
+        args.push("about:blank".into());
+        let spawned = match spawn(&exe.path, &args) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = remove_profile(&profile);
+                return Err(e);
+            }
+        };
+        let (conn, events) = Connection::new(spawned.to_browser, spawned.from_browser, opts.call_timeout);
+        let mut b = Browser { conn, exe, pid: spawned.pid, version: String::new(), profile, exited: spawned.exited, closed: AtomicBool::new(false) };
+        match b.conn.call_timeout("Browser.getVersion", json!({}), None, Duration::from_secs(20)).await {
+            Ok(v) => b.version = v["product"].as_str().unwrap_or_default().to_owned(),
+            Err(e) => {
+                b.close().await.ok();
+                return Err(WebError::LaunchFailed(format!("{} did not answer on its pipe: {e}", b.exe.path.display())));
+            }
+        }
+        Ok((b, events))
+    }
+
+    pub fn executable(&self) -> &BrowserExe {
+        &self.exe
+    }
+    /// The browser's product and version (`Chrome/…`, from `Browser.getVersion`).
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+    pub fn profile_dir(&self) -> &Path {
+        &self.profile
+    }
+    pub fn connection(&self) -> &Arc<Connection> {
+        &self.conn
+    }
+    /// Whether the browser's main process has exited.
+    pub fn has_exited(&self) -> bool {
+        *self.exited.borrow()
+    }
+
+    async fn wait_exit(&self, d: Duration) -> bool {
+        let mut rx = self.exited.clone();
+        let r = tokio::time::timeout(d, rx.wait_for(|e| *e)).await;
+        matches!(r, Ok(Ok(_)))
+    }
+
+    /// Ends the browser and removes its profile: `Browser.close`, a wait, then the pipe closed and the process group
+    /// killed, then the profile removed with a retry. Safe to call twice.
+    pub async fn close(&self) -> Result<()> {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        if !self.conn.is_ended() {
+            let _ = self.conn.call_timeout("Browser.close", json!({}), None, Duration::from_secs(2)).await;
+        }
+        if !self.wait_exit(Duration::from_secs(3)).await {
+            self.conn.close_pipe();
+            kill_group(self.pid);
+            self.wait_exit(Duration::from_secs(3)).await;
+        }
+        self.conn.close_pipe();
+        // Helpers of the group that outlive the main process (none were seen in the spike) go too.
+        kill_group(self.pid);
+        let profile = self.profile.clone();
+        tokio::task::spawn_blocking(move || remove_profile(&profile)).await.map_err(|e| WebError::Io(e.to_string()))?
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Not closed by the owner: the pipe's end ends the browser; the profile is removed off this thread.
+        self.conn.close_pipe();
+        kill_group(self.pid);
+        let profile = self.profile.clone();
+        let _ = std::thread::Builder::new().name("partnerit-web-cleanup".into()).spawn(move || {
+            let _ = remove_profile(&profile);
+        });
+    }
+}
+
+fn make_private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| WebError::Io(format!("cannot make {}: {e}", dir.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+fn make_profile(profile: &Path) -> Result<()> {
+    let io = |e: std::io::Error| WebError::Io(format!("cannot make the profile {}: {e}", profile.display()));
+    make_private_dir(&profile.join("Default"))?;
+    std::fs::write(profile.join(OWNER_FILE), owner_stamp(std::process::id()).unwrap_or_default()).map_err(io)?;
+    std::fs::write(profile.join("Default/Preferences"), PREFERENCES).map_err(io)?;
+    Ok(())
+}
+
+/// Removes a profile directory, retrying while the browser's helpers still write into it (spike 8.0 saw "directory
+/// not empty" right after the main process ended).
+pub(crate) fn remove_profile(profile: &Path) -> Result<()> {
+    let mut last = None;
+    for _ in 0..30 {
+        match std::fs::remove_dir_all(profile) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(WebError::Io(format!("cannot remove the profile {}: {}", profile.display(), last.map(|e| e.to_string()).unwrap_or_default())))
+}
+
+/// What [`sweep`] did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SweepReport {
+    /// Profiles of dead owners, removed.
+    pub removed: Vec<PathBuf>,
+    /// Profiles of owners still alive, kept.
+    pub kept: Vec<PathBuf>,
+    /// Profiles that could not be removed, with the reason.
+    pub failed: Vec<(PathBuf, String)>,
+}
+
+/// Removes the session profiles under `root` whose owner process has died (the owner file names its pid and start
+/// time, so a reused pid does not keep a profile). A profile without a readable owner file is removed when it is older
+/// than a minute (an owner that died between making the directory and writing the file). Run at the application's
+/// start, before the first session.
+pub fn sweep(root: &Path) -> SweepReport {
+    let mut report = SweepReport::default();
+    let Ok(entries) = std::fs::read_dir(root) else { return report };
+    for e in entries.flatten() {
+        let path = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(PROFILE_PREFIX) || !path.is_dir() {
+            continue;
+        }
+        let alive = match std::fs::read_to_string(path.join(OWNER_FILE)) {
+            Ok(stamp) => owner_alive(&stamp),
+            Err(_) => {
+                let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).unwrap_or_default();
+                age < Duration::from_secs(60)
+            }
+        };
+        if alive {
+            report.kept.push(path);
+            continue;
+        }
+        match remove_profile(&path) {
+            Ok(()) => report.removed.push(path),
+            Err(err) => report.failed.push((path, err.to_string())),
+        }
+    }
+    report
+}
+
+/// `<pid> <start time>` of a process (the start time from `/proc` on Linux; empty elsewhere).
+pub(crate) fn owner_stamp(pid: u32) -> Option<String> {
+    Some(format!("{pid} {}", start_time(pid).unwrap_or_default()))
+}
+
+fn start_time(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Field 22 counts from the whole line; the name (field 2) may contain spaces, so count after its last ')'.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(19).map(str::to_owned)
+}
+
+/// Whether the owner named by a stamp still runs (the same pid with the same start time).
+pub(crate) fn owner_alive(stamp: &str) -> bool {
+    let mut it = stamp.split_whitespace();
+    let Some(pid) = it.next().and_then(|p| p.parse::<u32>().ok()) else { return false };
+    let recorded = it.next().unwrap_or_default();
+    if !process_exists(pid) {
+        return false;
+    }
+    match start_time(pid) {
+        Some(now) if !recorded.is_empty() => now == recorded,
+        _ => true,
+    }
+}
+
+#[cfg(unix)]
+fn process_exists(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    // Signal 0: only the check. EPERM means it exists under another user.
+    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+}
+
+#[cfg(not(unix))]
+fn process_exists(_pid: u32) -> bool {
+    // Windows: not built yet (see `spawn`). Assume alive so nothing is removed by mistake.
+    true
+}
+
+#[cfg(unix)]
+fn kill_group(pid: u32) {
+    if let Ok(pid) = i32::try_from(pid) {
+        if pid > 1 {
+            // The browser leads its own process group (set in `spawn`).
+            unsafe {
+                libc::killpg(pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_group(_pid: u32) {}
+
+struct Spawned {
+    pid: u32,
+    to_browser: std::fs::File,
+    from_browser: std::fs::File,
+    exited: watch::Receiver<bool>,
+}
+
+#[cfg(unix)]
+fn pipe_pair() -> Result<(std::os::fd::RawFd, std::os::fd::RawFd)> {
+    let mut fds = [0; 2];
+    // O_CLOEXEC: the parent's descriptors are not inherited; the child gets its two ends through dup2 in `pre_exec`.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(WebError::LaunchFailed(format!("pipe: {}", std::io::Error::last_os_error())));
+    }
+    Ok((fds[0], fds[1]))
+}
+
+/// Starts the browser with the pipe on its descriptors 3 and 4.
+///
+/// The child is started and waited for by a thread of its own that lives exactly as long as the child: on Linux
+/// `PR_SET_PDEATHSIG` fires when the *thread* that forked the child ends, not the process, so a fork from a short-lived
+/// runtime thread (tokio's blocking pool ends idle threads) would kill the browser early.
+#[cfg(unix)]
+fn spawn(exe: &Path, args: &[String]) -> Result<Spawned> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let (to_browser_r, to_browser_w) = pipe_pair()?;
+    let (from_browser_r, from_browser_w) = match pipe_pair() {
+        Ok(p) => p,
+        Err(e) => {
+            unsafe {
+                libc::close(to_browser_r);
+                libc::close(to_browser_w);
+            }
+            return Err(e);
+        }
+    };
+    let mut cmd = Command::new(exe);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null());
+    match std::env::var_os("PARTNERIT_WEB_BROWSER_LOG").and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()) {
+        Some(f) => cmd.stderr(f),
+        None => cmd.stderr(Stdio::null()),
+    };
+    let parent = unsafe { libc::getpid() };
+    unsafe {
+        cmd.pre_exec(move || {
+            // Its own process group, so `close` can end every helper with one signal.
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Moved above 100 first: one of the pipe's descriptors may itself be 3 or 4.
+            let a = libc::fcntl(to_browser_r, libc::F_DUPFD, 100);
+            let b = libc::fcntl(from_browser_w, libc::F_DUPFD, 100);
+            if a < 0 || b < 0 || libc::dup2(a, 3) < 0 || libc::dup2(b, 4) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(a);
+            libc::close(b);
+            // Belt and braces: the browser ends when its pipe closes, which happens when this process dies for any
+            // reason (measured). PDEATHSIG also covers a browser that would ignore the pipe.
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                if libc::getppid() != parent {
+                    libc::_exit(1);
+                }
+            }
+            let _ = parent;
+            Ok(())
+        });
+    }
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (exited_tx, exited_rx) = watch::channel(false);
+    std::thread::Builder::new()
+        .name("partnerit-web-browser".into())
+        .spawn(move || {
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = started_tx.send(Err(e));
+                    return;
+                }
+            };
+            let _ = started_tx.send(Ok(child.id()));
+            let _ = child.wait();
+            exited_tx.send_replace(true);
+        })
+        .map_err(|e| WebError::LaunchFailed(e.to_string()))?;
+    let started = started_rx.recv().map_err(|e| WebError::LaunchFailed(e.to_string()));
+    unsafe {
+        // The child's ends; the child has its own copies (or failed to start).
+        libc::close(to_browser_r);
+        libc::close(from_browser_w);
+    }
+    let pid = match started {
+        Ok(Ok(pid)) => pid,
+        Ok(Err(e)) => {
+            unsafe {
+                libc::close(to_browser_w);
+                libc::close(from_browser_r);
+            }
+            return Err(WebError::LaunchFailed(format!("{}: {e}", exe.display())));
+        }
+        Err(e) => {
+            unsafe {
+                libc::close(to_browser_w);
+                libc::close(from_browser_r);
+            }
+            return Err(e);
+        }
+    };
+    Ok(Spawned {
+        pid,
+        to_browser: unsafe { std::fs::File::from_raw_fd(to_browser_w) },
+        from_browser: unsafe { std::fs::File::from_raw_fd(from_browser_r) },
+        exited: exited_rx,
+    })
+}
+
+/// Windows has no `pre_exec`, no `PR_SET_PDEATHSIG` and no process groups. The Windows path will need: the two pipe
+/// handles made inheritable and passed with `--remote-debugging-io-pipes=<read>,<write>` (the browser's Windows form of
+/// the pipe switch), the inheritance limited to them with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, and a job object with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` in place of the death signal and the process group.
+#[cfg(not(unix))]
+fn spawn(_exe: &Path, _args: &[String]) -> Result<Spawned> {
+    Err(WebError::UnsupportedPlatform)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_debugging_port_switch() {
+        assert!(SWITCHES.contains(&"--remote-debugging-pipe"));
+        assert!(!SWITCHES.iter().any(|s| s.starts_with("--remote-debugging-port") || s.contains("ignore-certificate-errors")));
+        let p: serde_json::Value = serde_json::from_str(PREFERENCES).unwrap();
+        assert_eq!(p["credentials_enable_service"], false);
+        assert_eq!(p["profile"]["password_manager_enabled"], false);
+    }
+
+    #[test]
+    fn configured_path_must_exist() {
+        assert!(matches!(find_browser(Some(Path::new("/nonexistent/chromium"))), Err(WebError::NoBrowser(_))));
+        assert_eq!(kind_of(Path::new("/usr/bin/microsoft-edge-stable")), BrowserKind::Edge);
+        assert_eq!(kind_of(Path::new("/usr/bin/google-chrome")), BrowserKind::Chrome);
+        assert_eq!(kind_of(Path::new("/opt/x/chromium")), BrowserKind::Chromium);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sweep_removes_profiles_of_dead_owners_only() {
+        let root = tempfile::tempdir().unwrap();
+        // Alive: this process.
+        let mine = root.path().join(format!("{PROFILE_PREFIX}mine"));
+        std::fs::create_dir_all(mine.join("Default")).unwrap();
+        std::fs::write(mine.join(OWNER_FILE), owner_stamp(std::process::id()).unwrap()).unwrap();
+        // Dead: a child that has exited.
+        let mut c = std::process::Command::new("true").spawn().unwrap();
+        let dead_pid = c.id();
+        c.wait().unwrap();
+        let dead = root.path().join(format!("{PROFILE_PREFIX}dead"));
+        std::fs::create_dir_all(dead.join("Default/Cache")).unwrap();
+        std::fs::write(dead.join("Default/Cache/x"), b"x").unwrap();
+        std::fs::write(dead.join(OWNER_FILE), format!("{dead_pid} 1")).unwrap();
+        // Reused pid: this process's pid with another start time.
+        let reused = root.path().join(format!("{PROFILE_PREFIX}reused"));
+        std::fs::create_dir_all(&reused).unwrap();
+        std::fs::write(reused.join(OWNER_FILE), format!("{} 1", std::process::id())).unwrap();
+        // Young profile without an owner file: kept for now.
+        let young = root.path().join(format!("{PROFILE_PREFIX}young"));
+        std::fs::create_dir_all(&young).unwrap();
+        // Not a profile: never touched.
+        let other = root.path().join("something-else");
+        std::fs::create_dir_all(&other).unwrap();
+
+        let r = sweep(root.path());
+        let mut removed = r.removed.clone();
+        removed.sort();
+        let mut want = vec![dead.clone(), reused.clone()];
+        want.sort();
+        assert_eq!(removed, want);
+        assert!(mine.exists() && young.exists() && other.exists());
+        assert!(!dead.exists() && !reused.exists());
+        assert!(r.failed.is_empty());
+        assert!(sweep(&root.path().join("missing")).removed.is_empty());
+    }
+}

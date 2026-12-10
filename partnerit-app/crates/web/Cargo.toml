@@ -1,0 +1,28 @@
+[package]
+name = "partnerit-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The web interface's engine: an installed Chromium-family browser driven over the DevTools protocol on a pipe, and a page session"
+
+# Every dependency is already in the workspace's lock file (no new third-party crate). No WebSocket and no CDP crate:
+# the protocol client is this crate's own (`src/cdp.rs`), on the browser's `--remote-debugging-pipe`.
+
+[dependencies]
+tokio = { version = "=1.54.1", features = ["rt", "sync", "time", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "=1.0.154"
+base64 = "0.22"
+sha2 = "=0.10.9"
+# The certificate's fingerprint is read by the crate's own TLS connection to the host (spike 8.0, item 8): rustls with
+# the `ring` provider, built explicitly and never installed as the process default.
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+tracing = "=0.1.44"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
+[dev-dependencies]
+tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "process"] }
+tempfile = "=3.27.0"

@@ -1,0 +1,272 @@
+//! The view source: a tab's screencast (JPEG frames) for the window's desktop view, with the view's flow control, and
+//! the user's input. Shaped so the window (work package 8.3) can implement `desktop_view::Source` on it: frames are
+//! whole JPEG pictures of the viewport in frame (device) pixels, the size follows the frames, the pointer is the
+//! user's last position, and the end is the session's [`crate::EndReason`].
+//!
+//! Flow control: the browser's `Page.screencastFrameAck` is sent only when the view acknowledges a frame
+//! ([`FrameStream::ack`]), so the view's drawing speed sets the rate. At most `max_unacked` frames are handed out
+//! unacknowledged; a frame that arrives beyond that is held (unacknowledged to the browser) until the view catches up.
+
+use crate::error::{Result, WebError};
+use crate::input::UserInput;
+use crate::session::{Inner, WebSession};
+use base64::Engine;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::sync::Weak;
+use tokio::sync::mpsc;
+
+/// One screencast frame.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub tab: String,
+    /// The JPEG as the browser encoded it.
+    pub jpeg: Vec<u8>,
+    /// The picture's size in pixels (read from the JPEG).
+    pub width: u16,
+    pub height: u16,
+    /// The viewport's CSS size and the page's scroll offset at the frame (from the frame's metadata).
+    pub css_width: f64,
+    pub css_height: f64,
+    pub scroll_x: f64,
+    pub scroll_y: f64,
+    /// Counts the tab's frames from 1.
+    pub seq: u64,
+}
+
+pub(crate) struct View {
+    tx: mpsc::Sender<Frame>,
+    max: usize,
+    /// The browser's ids of frames handed out and not yet acknowledged by the view.
+    unacked: VecDeque<i64>,
+    /// Frames received beyond `max`, not acknowledged to the browser.
+    held: VecDeque<(i64, Frame)>,
+    seq: u64,
+    pub css: (u32, u32),
+}
+
+/// The width and height of a JPEG (the first start-of-frame marker).
+pub fn jpeg_size(b: &[u8]) -> Option<(u16, u16)> {
+    if b.len() < 4 || b[0] != 0xFF || b[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2;
+    while i + 9 < b.len() {
+        if b[i] != 0xFF {
+            return None;
+        }
+        let marker = b[i + 1];
+        if marker == 0xFF {
+            i += 1;
+            continue;
+        }
+        let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            let h = u16::from_be_bytes([b[i + 5], b[i + 6]]);
+            let w = u16::from_be_bytes([b[i + 7], b[i + 8]]);
+            return Some((w, h));
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+/// A screencast frame from the browser (called by the event task: only state changes and posts).
+pub(crate) fn on_frame(ws: &WebSession, session: &str, p: &Value) {
+    let inner = &ws.inner;
+    let id = p["sessionId"].as_i64().unwrap_or_default();
+    let ack = |id: i64| inner.conn.post("Page.screencastFrameAck", json!({"sessionId": id}), Some(session));
+    let mut st = inner.st();
+    let Some((tab_id, tab)) = st.tabs.iter_mut().find(|(_, t)| t.session == session) else { return };
+    let Some(view) = tab.view.as_mut() else {
+        // A frame after the view stopped.
+        ack(id);
+        return;
+    };
+    let Ok(jpeg) = base64::engine::general_purpose::STANDARD.decode(p["data"].as_str().unwrap_or_default()) else {
+        ack(id);
+        return;
+    };
+    let Some((width, height)) = jpeg_size(&jpeg) else {
+        ack(id);
+        return;
+    };
+    let m = &p["metadata"];
+    view.seq += 1;
+    let frame = Frame {
+        tab: tab_id.clone(),
+        jpeg,
+        width,
+        height,
+        css_width: m["deviceWidth"].as_f64().unwrap_or_default(),
+        css_height: m["deviceHeight"].as_f64().unwrap_or_default(),
+        scroll_x: m["scrollOffsetX"].as_f64().unwrap_or_default(),
+        scroll_y: m["scrollOffsetY"].as_f64().unwrap_or_default(),
+        seq: view.seq,
+    };
+    if view.unacked.len() < view.max && view.held.is_empty() {
+        if view.tx.try_send(frame).is_ok() {
+            view.unacked.push_back(id);
+        } else {
+            ack(id);
+        }
+    } else {
+        view.held.push_back((id, frame));
+        // Safety valve (the browser keeps only a few frames in flight, so this is not expected): the oldest held
+        // frame is dropped and acknowledged rather than letting memory grow.
+        if view.held.len() > view.max * 2 {
+            if let Some((old, _)) = view.held.pop_front() {
+                ack(old);
+            }
+        }
+    }
+}
+
+/// The frames of one tab's view. Dropping it stops the screencast.
+pub struct FrameStream {
+    rx: mpsc::Receiver<Frame>,
+    tab: String,
+    inner: Weak<Inner>,
+}
+
+impl FrameStream {
+    /// The next frame; `None` once the view or the session has ended.
+    pub async fn next(&mut self) -> Option<Frame> {
+        self.rx.recv().await
+    }
+
+    /// The view has drawn `count` frames: the browser may send more.
+    pub fn ack(&self, count: usize) {
+        if let Some(i) = self.inner.upgrade() {
+            WebSession { inner: i }.ack_frames(&self.tab, count);
+        }
+    }
+
+    pub fn tab(&self) -> &str {
+        &self.tab
+    }
+}
+
+impl Drop for FrameStream {
+    fn drop(&mut self) {
+        if let Some(i) = self.inner.upgrade() {
+            WebSession { inner: i }.stop_view(&self.tab);
+        }
+    }
+}
+
+impl WebSession {
+    /// Starts the view of a tab at a CSS size: the viewport is set to it, the screencast starts at the device scale.
+    /// At most `max_unacked` frames are handed out before the view acknowledges (the desktop view's window is 3). A
+    /// view already open on the tab is replaced.
+    pub async fn view(&self, tab: &str, css: (u32, u32), max_unacked: usize) -> Result<FrameStream> {
+        let max = max_unacked.max(1);
+        let (tx, rx) = mpsc::channel(max);
+        self.stop_view(tab);
+        {
+            let mut st = self.inner.st();
+            let t = st.tabs.get_mut(tab).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))?;
+            t.view = Some(View { tx, max, unacked: VecDeque::new(), held: VecDeque::new(), seq: 0, css });
+        }
+        self.resize_view(tab, css).await?;
+        Ok(FrameStream { rx, tab: tab.to_owned(), inner: std::sync::Arc::downgrade(&self.inner) })
+    }
+
+    /// Changes the view's CSS size (the window was resized). The device scale stays the launch's.
+    pub async fn resize_view(&self, tab: &str, css: (u32, u32)) -> Result<()> {
+        let s = self.tab_session(tab)?;
+        let css = (css.0.max(50), css.1.max(50));
+        let restart = match self.inner.st().tabs.get_mut(tab).and_then(|t| t.view.as_mut()) {
+            Some(v) => {
+                v.css = css;
+                // The screencast restarts at the new size: frames of the old one are no longer acknowledged (the
+                // browser forgets them), and the held ones were never shown.
+                let was = !v.unacked.is_empty() || v.seq > 0;
+                v.unacked.clear();
+                v.held.clear();
+                was
+            }
+            None => false,
+        };
+        let d = self.inner.dsf;
+        let c = &self.inner.conn;
+        if restart {
+            let _ = c.call("Page.stopScreencast", json!({}), Some(&s)).await;
+        }
+        c.call("Emulation.setDeviceMetricsOverride", json!({"width": css.0, "height": css.1, "deviceScaleFactor": d, "mobile": false}), Some(&s)).await?;
+        let (w, h) = ((css.0 as f64 * d).round() as u32, (css.1 as f64 * d).round() as u32);
+        c.call("Page.startScreencast", json!({"format": "jpeg", "quality": crate::JPEG_QUALITY, "maxWidth": w, "maxHeight": h}), Some(&s)).await?;
+        Ok(())
+    }
+
+    /// The view drew `count` frames: acknowledges them to the browser and hands out held ones.
+    pub fn ack_frames(&self, tab: &str, count: usize) {
+        let mut st = self.inner.st();
+        let Some(t) = st.tabs.get_mut(tab) else { return };
+        let session = t.session.clone();
+        let Some(v) = t.view.as_mut() else { return };
+        for _ in 0..count {
+            let Some(id) = v.unacked.pop_front() else { break };
+            self.inner.conn.post("Page.screencastFrameAck", json!({"sessionId": id}), Some(&session));
+        }
+        while v.unacked.len() < v.max {
+            let Some((id, f)) = v.held.pop_front() else { break };
+            if v.tx.try_send(f).is_ok() {
+                v.unacked.push_back(id);
+            } else {
+                self.inner.conn.post("Page.screencastFrameAck", json!({"sessionId": id}), Some(&session));
+            }
+        }
+    }
+
+    /// Frames handed out and not yet acknowledged by the view.
+    pub fn unacked_frames(&self, tab: &str) -> usize {
+        self.inner.st().tabs.get(tab).and_then(|t| t.view.as_ref()).map(|v| v.unacked.len()).unwrap_or(0)
+    }
+
+    pub(crate) fn stop_view(&self, tab: &str) {
+        let mut st = self.inner.st();
+        let Some(t) = st.tabs.get_mut(tab) else { return };
+        let Some(v) = t.view.take() else { return };
+        let s = t.session.clone();
+        self.inner.conn.post("Page.stopScreencast", json!({}), Some(&s));
+        for id in v.unacked.into_iter().chain(v.held.into_iter().map(|h| h.0)) {
+            self.inner.conn.post("Page.screencastFrameAck", json!({"sessionId": id}), Some(&s));
+        }
+    }
+
+    /// The user's input from the window's view (frame pixels). Sent without waiting for the page: a script dialog
+    /// opened by a click would otherwise hold the call (spike 8.0).
+    pub fn input_from_user(&self, tab: &str, events: &[UserInput]) -> Result<()> {
+        let mut st = self.inner.st();
+        let t = st.tabs.get_mut(tab).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))?;
+        let s = t.session.clone();
+        for e in events {
+            for (m, p) in t.input.translate(e, self.inner.dsf) {
+                self.inner.conn.post(m, p, Some(&s));
+            }
+        }
+        Ok(())
+    }
+
+    /// The user's pointer in frame pixels.
+    pub fn pointer(&self, tab: &str) -> (f64, f64) {
+        self.inner.st().tabs.get(tab).map(|t| t.input.pointer(self.inner.dsf)).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_jpeg_size() {
+        // SOI, APP0 (length 16), SOF0 with 8-bit precision, height 300, width 640.
+        let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        b.extend_from_slice(&[0u8; 14]);
+        b.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x11, 0x08, 0x01, 0x2C, 0x02, 0x80, 0x03]);
+        b.extend_from_slice(&[0u8; 12]);
+        assert_eq!(jpeg_size(&b), Some((640, 300)));
+        assert_eq!(jpeg_size(b"not a jpeg"), None);
+    }
+}

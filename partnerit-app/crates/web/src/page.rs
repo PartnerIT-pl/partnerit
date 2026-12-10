@@ -1,0 +1,633 @@
+//! What the tools do on a page: the snapshot with references, the password-field detection, the element's role and
+//! name for the gate, the actions by reference, the user-edited fields, the screenshot and the `<select>` options.
+
+use crate::dom::{self, FrameKind};
+use crate::error::{Result, SecretKind, WebError};
+use crate::events::*;
+use crate::input::{key_events, KeyPress};
+use crate::session::{NodeKey, WebSession};
+use crate::snapshot::{render, FieldMark, RefTarget, Tree};
+use base64::Engine;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::Duration;
+
+/// How long an input call may wait for the page.
+const INPUT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A secret field found in one target session.
+struct Found {
+    session: String,
+    backend: i64,
+    kind: SecretKind,
+    frame: FrameKind,
+    shadow: Option<dom::ShadowKind>,
+}
+
+impl WebSession {
+    /// Where a reference points, if it is still usable.
+    fn resolve(&self, reference: &str) -> Result<RefTarget> {
+        let st = self.inner.st();
+        let rt = st.refs.get(reference).cloned().ok_or_else(|| WebError::UnknownReference(reference.to_owned()))?;
+        if !st.tabs.contains_key(&rt.tab) {
+            return Err(WebError::TargetGone(rt.tab));
+        }
+        match st.sessions.get(&rt.session) {
+            Some(ts) if ts.epoch == rt.epoch => Ok(rt),
+            _ => Err(WebError::StaleReference(reference.to_owned())),
+        }
+    }
+
+    fn key_of(rt: &RefTarget) -> NodeKey {
+        (rt.session.clone(), rt.epoch, rt.backend)
+    }
+
+    /// A call about an element: a gone node or frame becomes a stale reference.
+    async fn node_call(&self, reference: &str, rt: &RefTarget, method: &str, params: Value) -> Result<Value> {
+        match self.inner.conn.call(method, params, Some(&rt.session)).await {
+            Err(WebError::Protocol(_, m)) if dom::is_gone_message(&m) => Err(WebError::StaleReference(reference.to_owned())),
+            Err(WebError::TargetGone(_)) => Err(WebError::StaleReference(reference.to_owned())),
+            r => r,
+        }
+    }
+
+    async fn object_of(&self, reference: &str, rt: &RefTarget) -> Result<String> {
+        let r = self.node_call(reference, rt, "DOM.resolveNode", json!({"backendNodeId": rt.backend, "objectGroup": "partnerit"})).await?;
+        r["object"]["objectId"].as_str().map(str::to_owned).ok_or_else(|| WebError::StaleReference(reference.to_owned()))
+    }
+
+    async fn call_on(&self, reference: &str, rt: &RefTarget, function: &str, args: Vec<Value>) -> Result<Value> {
+        let object = self.object_of(reference, rt).await?;
+        let r = self
+            .node_call(
+                reference,
+                rt,
+                "Runtime.callFunctionOn",
+                json!({"objectId": object, "functionDeclaration": function, "arguments": args.into_iter().map(|a| json!({"value": a})).collect::<Vec<_>>(), "returnByValue": true, "awaitPromise": true}),
+            )
+            .await;
+        self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(&rt.session));
+        let r = r?;
+        if let Some(e) = r.get("exceptionDetails") {
+            return Err(WebError::Protocol("Runtime.callFunctionOn".into(), e["text"].as_str().unwrap_or("exception").to_owned()));
+        }
+        Ok(r["result"]["value"].clone())
+    }
+
+    /// The element behind a reference: its role and name (for the gate and the audit), its tag, whether it is a
+    /// secret field and whether the user edited it.
+    pub async fn describe(&self, reference: &str) -> Result<ElementInfo> {
+        let rt = self.resolve(reference)?;
+        let node = self.node_call(reference, &rt, "DOM.describeNode", json!({"backendNodeId": rt.backend})).await?;
+        let node = &node["node"];
+        let tag = node["nodeName"].as_str().unwrap_or_default().to_owned();
+        let attrs: HashMap<String, String> = node["attributes"]
+            .as_array()
+            .map(|a| a.chunks(2).filter_map(|p| Some((p.first()?.as_str()?.to_ascii_lowercase(), p.get(1)?.as_str()?.to_owned()))).collect())
+            .unwrap_or_default();
+        let key = Self::key_of(&rt);
+        let mut secret = dom::secret_kind(&tag, &attrs);
+        {
+            let mut st = self.inner.st();
+            if secret.is_some() {
+                st.secret_sticky.insert(key.clone());
+            } else if st.secret_sticky.contains(&key) {
+                secret = Some(SecretKind::Password);
+            }
+        }
+        let ax = self
+            .node_call(reference, &rt, "Accessibility.getPartialAXTree", json!({"backendNodeId": rt.backend, "fetchRelatives": false}))
+            .await
+            .unwrap_or_default();
+        let n = ax["nodes"]
+            .as_array()
+            .and_then(|a| a.iter().find(|n| n["backendDOMNodeId"].as_i64() == Some(rt.backend)).or_else(|| a.first()))
+            .cloned()
+            .unwrap_or_default();
+        // A masked value in the tree is a password, whatever the DOM says.
+        if secret.is_none() && n["value"]["value"].as_str().is_some_and(|v| !v.is_empty() && v.chars().all(|c| c == '•')) {
+            secret = Some(SecretKind::Password);
+        }
+        let edited = self.inner.st().edited.contains(&key);
+        Ok(ElementInfo {
+            reference: reference.to_owned(),
+            tab: rt.tab.clone(),
+            role: n["role"]["value"].as_str().unwrap_or_default().to_owned(),
+            name: n["name"]["value"].as_str().unwrap_or_default().to_owned(),
+            tag: tag.to_ascii_lowercase(),
+            secret,
+            edited_by_user: edited,
+        })
+    }
+
+    /// Every password and one-time-code field of a target session's documents.
+    async fn find_secrets(&self, session: &str, is_frame: bool) -> Result<Vec<Found>> {
+        let doc = self.inner.conn.call("DOM.getDocument", json!({"depth": -1, "pierce": true}), Some(session)).await;
+        // `getDocument` turns on the DOM domain's events for the whole tree; they are not needed.
+        self.inner.conn.post("DOM.disable", json!({}), Some(session));
+        let doc = match doc {
+            Err(WebError::TargetGone(_)) => return Ok(Vec::new()),
+            r => r?,
+        };
+        Ok(dom::controls(&doc["root"])
+            .into_iter()
+            .filter_map(|c| {
+                let kind = dom::secret_kind(&c.tag, &c.attrs)?;
+                let frame = if is_frame {
+                    FrameKind::CrossProcessFrame
+                } else if c.in_frame {
+                    FrameKind::SameProcessFrame
+                } else {
+                    FrameKind::Main
+                };
+                Some(Found { session: session.to_owned(), backend: c.backend, kind, frame, shadow: c.shadow })
+            })
+            .collect())
+    }
+
+    async fn all_secrets(&self, tab: &str) -> Result<Vec<Found>> {
+        let mut out = Vec::new();
+        for (i, s) in self.tab_sessions(tab)?.into_iter().enumerate() {
+            out.extend(self.find_secrets(&s, i > 0).await?);
+        }
+        let mut st = self.inner.st();
+        let st = &mut *st;
+        for f in &out {
+            if let Some(ts) = st.sessions.get(&f.session) {
+                st.secret_sticky.insert((f.session.clone(), ts.epoch, f.backend));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The password and one-time-code fields of a tab: its document, its frames (also cross-origin ones, which are
+    /// targets of their own) and open and closed shadow roots.
+    pub async fn secret_fields(&self, tab: &str) -> Result<Vec<SecretField>> {
+        let found = self.all_secrets(tab).await?;
+        let mut st = self.inner.st();
+        let st = &mut *st;
+        Ok(found
+            .into_iter()
+            .filter_map(|f| {
+                let epoch = st.sessions.get(&f.session)?.epoch;
+                let reference = st.refs.reference(tab, &f.session, epoch, f.backend);
+                Some(SecretField { reference, kind: f.kind, frame: f.frame, shadow: f.shadow })
+            })
+            .collect())
+    }
+
+    /// The page as text: the accessibility tree of the tab and of its frames, pruned, with a reference per element.
+    /// Values of secret fields and of fields the user edited are not in it.
+    pub async fn snapshot(&self, tab: &str) -> Result<Snapshot> {
+        self.refuse_if_dialog(tab)?;
+        let sessions = self.tab_sessions(tab)?;
+        let secrets = self.all_secrets(tab).await?;
+        let c = self.inner.conn.clone();
+        let mut trees: Vec<Tree> = Vec::new();
+        // (session, frame id) → tree index; and the frames to link to their owners.
+        let mut index: HashMap<(String, String), usize> = HashMap::new();
+        let mut links: Vec<(String, String, Option<String>, usize)> = Vec::new();
+        for (si, s) in sessions.iter().enumerate() {
+            let epoch = match self.inner.st().sessions.get(s) {
+                Some(ts) => ts.epoch,
+                None => continue,
+            };
+            let ft = match c.call("Page.getFrameTree", json!({}), Some(s)).await {
+                Ok(v) => v,
+                Err(WebError::TargetGone(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            let mut frames: Vec<(String, Option<String>)> = Vec::new();
+            let mut stack = vec![&ft["frameTree"]];
+            while let Some(f) = stack.pop() {
+                frames.push((f["frame"]["id"].as_str().unwrap_or_default().to_owned(), f["frame"]["parentId"].as_str().map(str::to_owned)));
+                for ch in f["childFrames"].as_array().into_iter().flatten() {
+                    stack.push(ch);
+                }
+            }
+            for (fi, (fid, parent)) in frames.into_iter().enumerate() {
+                let params = if fi == 0 { json!({}) } else { json!({"frameId": fid}) };
+                let nodes = match c.call("Accessibility.getFullAXTree", params, Some(s)).await {
+                    Ok(v) => v["nodes"].as_array().cloned().unwrap_or_default(),
+                    Err(WebError::Protocol(..)) if fi > 0 => continue,
+                    Err(WebError::TargetGone(_)) if si > 0 => continue,
+                    Err(e) => return Err(e),
+                };
+                let idx = trees.len();
+                trees.push(Tree { session: s.clone(), epoch, nodes, frames: HashMap::new() });
+                index.insert((s.clone(), fid.clone()), idx);
+                if fi > 0 {
+                    links.push((s.clone(), fid, parent, idx));
+                } else if si > 0 {
+                    links.push((s.clone(), fid, None, idx));
+                }
+            }
+        }
+        for (s, fid, parent, idx) in links {
+            // The owner (`<iframe>`) is in the same session for a frame of the same process, in the parent target's
+            // session for a cross-process frame.
+            let owner_session = match &parent {
+                Some(_) => s.clone(),
+                None => match self.inner.st().sessions.get(&s).and_then(|t| t.parent.clone()) {
+                    Some(p) => p,
+                    None => continue,
+                },
+            };
+            let Ok(o) = c.call("DOM.getFrameOwner", json!({"frameId": fid}), Some(&owner_session)).await else { continue };
+            let Some(owner) = o["backendNodeId"].as_i64() else { continue };
+            let host = match &parent {
+                Some(pid) => index.get(&(s.clone(), pid.clone())).copied(),
+                None => trees.iter().position(|t| t.session == owner_session && t.nodes.iter().any(|n| n["backendDOMNodeId"].as_i64() == Some(owner))),
+            };
+            if let Some(h) = host {
+                trees[h].frames.insert(owner, idx);
+            }
+        }
+        let secret_map: HashMap<(String, i64), SecretKind> = secrets.iter().map(|f| ((f.session.clone(), f.backend), f.kind)).collect();
+        let info = c.call("Target.getTargetInfo", json!({"targetId": tab}), None).await?;
+        let mut st = self.inner.st();
+        let st = &mut *st;
+        let epochs: HashMap<String, u64> = st.sessions.iter().map(|(k, v)| (k.clone(), v.epoch)).collect();
+        let sticky = &st.secret_sticky;
+        let edited = &st.edited;
+        let mut edited_count = 0;
+        let mark = |s: &str, b: i64| -> Option<FieldMark> {
+            if let Some(k) = secret_map.get(&(s.to_owned(), b)) {
+                return Some(FieldMark::Secret(*k));
+            }
+            let key = (s.to_owned(), epochs.get(s).copied().unwrap_or_default(), b);
+            if sticky.contains(&key) {
+                return Some(FieldMark::Secret(SecretKind::Password));
+            }
+            edited.contains(&key).then_some(FieldMark::EditedByUser)
+        };
+        let r = render(&trees, tab, &mut st.refs, &mark);
+        edited_count += st.edited.iter().filter(|k| sessions.contains(&k.0) && epochs.get(&k.0) == Some(&k.1)).count();
+        Ok(Snapshot {
+            tab: tab.to_owned(),
+            url: info["targetInfo"]["url"].as_str().unwrap_or_default().to_owned(),
+            title: info["targetInfo"]["title"].as_str().unwrap_or_default().to_owned(),
+            text: r.text,
+            elements: r.elements,
+            secret_fields: secrets.len(),
+            edited_fields: edited_count,
+        })
+    }
+
+    /// The offset of a cross-process frame's viewport in its tab's viewport (CSS pixels); zero for the tab itself.
+    async fn frame_offset(&self, session: &str) -> Result<(f64, f64)> {
+        let mut off = (0.0, 0.0);
+        let mut cur = session.to_owned();
+        for _ in 0..16 {
+            let (target, parent) = match self.inner.st().sessions.get(&cur) {
+                Some(ts) if ts.is_frame => (ts.target.clone(), ts.parent.clone()),
+                _ => break,
+            };
+            let Some(parent) = parent else { break };
+            let o = self.inner.conn.call("DOM.getFrameOwner", json!({"frameId": target}), Some(&parent)).await?;
+            let b = o["backendNodeId"].as_i64().unwrap_or_default();
+            let bm = self.inner.conn.call("DOM.getBoxModel", json!({"backendNodeId": b}), Some(&parent)).await?;
+            let q = &bm["model"]["content"];
+            off.0 += q[0].as_f64().unwrap_or_default();
+            off.1 += q[1].as_f64().unwrap_or_default();
+            cur = parent;
+        }
+        Ok(off)
+    }
+
+    /// The element's box in the tab's viewport, CSS pixels (x, y, width, height), scrolled into view first.
+    async fn element_box(&self, reference: &str, rt: &RefTarget) -> Result<(f64, f64, f64, f64)> {
+        let _ = self.node_call(reference, rt, "DOM.scrollIntoViewIfNeeded", json!({"backendNodeId": rt.backend})).await;
+        let q = match self.node_call(reference, rt, "DOM.getContentQuads", json!({"backendNodeId": rt.backend})).await {
+            Err(WebError::Protocol(_, m)) if m.contains("layout object") => return Err(WebError::WrongElement("the element is not displayed".into())),
+            r => r?,
+        };
+        let quad = q["quads"].as_array().and_then(|a| a.first()).and_then(Value::as_array).cloned().unwrap_or_default();
+        if quad.len() < 8 {
+            return Err(WebError::WrongElement("the element is not displayed".into()));
+        }
+        let xs: Vec<f64> = quad.iter().step_by(2).filter_map(Value::as_f64).collect();
+        let ys: Vec<f64> = quad.iter().skip(1).step_by(2).filter_map(Value::as_f64).collect();
+        let (x0, x1) = (xs.iter().cloned().fold(f64::MAX, f64::min), xs.iter().cloned().fold(f64::MIN, f64::max));
+        let (y0, y1) = (ys.iter().cloned().fold(f64::MAX, f64::min), ys.iter().cloned().fold(f64::MIN, f64::max));
+        let off = self.frame_offset(&rt.session).await?;
+        Ok((x0 + off.0, y0 + off.1, x1 - x0, y1 - y0))
+    }
+
+    /// The element's box in frame pixels (x, y, width, height), after scrolling it into view: where the window draws a
+    /// marker or crops the picture of the element an approval is about.
+    pub async fn bounds(&self, reference: &str) -> Result<(f64, f64, f64, f64)> {
+        let rt = self.resolve(reference)?;
+        let (x, y, w, h) = self.element_box(reference, &rt).await?;
+        let d = self.inner.dsf;
+        Ok((x * d, y * d, w * d, h * d))
+    }
+
+    /// Whether the point hits the element (or something inside it): a covering element (an overlay, a cookie banner)
+    /// would get the click instead, and the gate would have judged the wrong element. Only checked in the tab's own
+    /// document; true when it cannot be told.
+    async fn hits(&self, reference: &str, rt: &RefTarget, tab_session: &str, x: f64, y: f64) -> bool {
+        if rt.session != tab_session {
+            return true;
+        }
+        let Ok(hit) = self.inner.conn.call("DOM.getNodeForLocation", json!({"x": x.round() as i64, "y": y.round() as i64, "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": true}), Some(tab_session)).await else {
+            return true;
+        };
+        let Some(hb) = hit["backendNodeId"].as_i64() else { return true };
+        if hb == rt.backend {
+            return true;
+        }
+        let Ok(r) = self.inner.conn.call("DOM.resolveNode", json!({"backendNodeId": hb, "objectGroup": "partnerit"}), Some(tab_session)).await else { return true };
+        let Some(hit_obj) = r["object"]["objectId"].as_str().map(str::to_owned) else { return true };
+        let Ok(target) = self.object_of(reference, rt).await else { return true };
+        let r = self
+            .inner
+            .conn
+            .call(
+                "Runtime.callFunctionOn",
+                json!({"objectId": target, "functionDeclaration": "function(h){let n=h;while(n){if(n===this)return true;n=n.parentNode||n.host}return false}",
+                       "arguments": [{"objectId": hit_obj}], "returnByValue": true}),
+                Some(tab_session),
+            )
+            .await;
+        self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(tab_session));
+        r.map(|v| v["result"]["value"].as_bool().unwrap_or(true)).unwrap_or(true)
+    }
+
+    /// Clicks the element (left button, its centre, after scrolling it into view). The page sees trusted events.
+    pub async fn click(&self, reference: &str) -> Result<ActionOutcome> {
+        let rt = self.resolve(reference)?;
+        self.refuse_if_dialog(&rt.tab)?;
+        let ts = self.tab_session(&rt.tab)?;
+        let element = self.describe(reference).await?;
+        let (x, y, w, h) = self.element_box(reference, &rt).await?;
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        if !self.hits(reference, &rt, &ts, cx, cy).await {
+            return Err(WebError::WrongElement("another element covers it".into()));
+        }
+        self.inner.conn.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": cx, "y": cy}), Some(&ts)).await?;
+        for t in ["mousePressed", "mouseReleased"] {
+            let (_, dialog) = self
+                .call_or_dialog(&rt.tab, "Input.dispatchMouseEvent", json!({"type": t, "x": cx, "y": cy, "button": "left", "buttons": if t == "mousePressed" {1} else {0}, "clickCount": 1}), &ts, INPUT_TIMEOUT)
+                .await?;
+            if dialog.is_some() {
+                if t == "mousePressed" {
+                    // The release still has to reach the page once the dialog is answered.
+                    self.inner.conn.post("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "buttons": 0, "clickCount": 1}), Some(&ts));
+                }
+                return Ok(ActionOutcome { element: Some(element), dialog });
+            }
+        }
+        Ok(ActionOutcome { element: Some(element), dialog: None })
+    }
+
+    /// Types text into the element (focus, then `Input.insertText`); `clear` replaces what is there. Refused with
+    /// [`WebError::RefusedField`] for a password or one-time-code field: only the user enters those.
+    pub async fn type_text(&self, reference: &str, text: &str, clear: bool) -> Result<ActionOutcome> {
+        let rt = self.resolve(reference)?;
+        self.refuse_if_dialog(&rt.tab)?;
+        let element = self.describe(reference).await?;
+        if let Some(k) = element.secret {
+            return Err(WebError::RefusedField(k));
+        }
+        self.put_text(reference, &rt, text, clear).await?;
+        let dialog = self.dialog(&rt.tab);
+        Ok(ActionOutcome { element: Some(element), dialog })
+    }
+
+    async fn put_text(&self, reference: &str, rt: &RefTarget, text: &str, clear: bool) -> Result<()> {
+        self.node_call(reference, rt, "DOM.focus", json!({"backendNodeId": rt.backend})).await?;
+        if clear {
+            self.call_on(reference, rt, dom::SELECT_ALL_JS, vec![]).await?;
+            if text.is_empty() {
+                for k in key_events(&KeyPress { key: "Delete".into(), modifiers: 0 }) {
+                    self.call_or_dialog(&rt.tab, "Input.dispatchKeyEvent", k, &rt.session, INPUT_TIMEOUT).await?;
+                }
+                return Ok(());
+            }
+        }
+        if !text.is_empty() {
+            // Sent to the element's own target: it works for a cross-process frame too (spike 8.0).
+            self.call_or_dialog(&rt.tab, "Input.insertText", json!({"text": text}), &rt.session, INPUT_TIMEOUT).await?;
+        }
+        Ok(())
+    }
+
+    /// The window's entry point for the user's answer to a password question: puts the text into the field (its
+    /// content replaced). The field is then treated as edited by the user, so its value stays out of snapshots. Never
+    /// to be offered to an agent.
+    pub async fn fill_secret(&self, reference: &str, secret: &str) -> Result<ElementInfo> {
+        let rt = self.resolve(reference)?;
+        self.refuse_if_dialog(&rt.tab)?;
+        let element = self.describe(reference).await?;
+        if !matches!(element.tag.as_str(), "input" | "textarea") {
+            return Err(WebError::WrongElement(format!("a {} is not a text field", element.tag)));
+        }
+        self.put_text(reference, &rt, secret, true).await?;
+        self.inner.st().edited.insert(Self::key_of(&rt));
+        Ok(ElementInfo { edited_by_user: true, ..element })
+    }
+
+    /// Chooses an option of a `<select>` (the page gets `input` and `change`).
+    pub async fn select_option(&self, reference: &str, choice: &OptionChoice) -> Result<ActionOutcome> {
+        let rt = self.resolve(reference)?;
+        self.refuse_if_dialog(&rt.tab)?;
+        let element = self.describe(reference).await?;
+        let (kind, wanted) = match choice {
+            OptionChoice::Index(i) => ("index", json!(i)),
+            OptionChoice::Value(v) => ("value", json!(v)),
+            OptionChoice::Label(l) => ("label", json!(l)),
+        };
+        let r = self.call_on(reference, &rt, dom::SELECT_CHOOSE_JS, vec![json!(kind), wanted.clone()]).await?;
+        match r.as_i64() {
+            Some(-2) => Err(WebError::WrongElement(format!("a {} is not a select", element.tag))),
+            Some(i) if i < 0 => Err(WebError::NoSuchOption(wanted.as_str().map(str::to_owned).unwrap_or_else(|| wanted.to_string()))),
+            _ => Ok(ActionOutcome { element: Some(element), dialog: self.dialog(&rt.tab) }),
+        }
+    }
+
+    /// A `<select>`'s options, for the window to draw its own list.
+    pub async fn select_options(&self, reference: &str) -> Result<SelectInfo> {
+        let rt = self.resolve(reference)?;
+        let v = self.call_on(reference, &rt, dom::SELECT_OPTIONS_JS, vec![]).await?;
+        if v.is_null() {
+            return Err(WebError::WrongElement("not a select".into()));
+        }
+        let options: Vec<SelectOption> = serde_json::from_value(v["options"].clone()).unwrap_or_default();
+        let bounds = self.element_box(reference, &rt).await.ok().map(|(x, y, w, h)| {
+            let d = self.inner.dsf;
+            (x * d, y * d, w * d, h * d)
+        });
+        Ok(SelectInfo { reference: reference.to_owned(), multiple: v["multiple"].as_bool().unwrap_or(false), options, bounds })
+    }
+
+    /// The focused `<select>` of a tab, if any (the open list is not in the screencast: the window draws it from
+    /// this and answers with [`WebSession::select_option`]).
+    pub async fn focused_select(&self, tab: &str) -> Result<Option<SelectInfo>> {
+        // The tab's document first; its cross-process frames only when the focus is in one of them.
+        for (i, s) in self.tab_sessions(tab)?.into_iter().enumerate() {
+            let r = match self.inner.conn.call("Runtime.evaluate", json!({"expression": dom::FOCUSED_SELECT_JS, "objectGroup": "partnerit"}), Some(&s)).await {
+                Ok(r) => r,
+                Err(WebError::TargetGone(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            if r["result"]["value"] == "frame" {
+                continue;
+            }
+            let Some(obj) = r["result"]["objectId"].as_str() else {
+                if i == 0 {
+                    return Ok(None);
+                }
+                continue;
+            };
+            let d = self.inner.conn.call("DOM.describeNode", json!({"objectId": obj}), Some(&s)).await;
+            self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(&s));
+            let Some(backend) = d?["node"]["backendNodeId"].as_i64() else { continue };
+            let reference = {
+                let mut st = self.inner.st();
+                let st = &mut *st;
+                let Some(epoch) = st.sessions.get(&s).map(|t| t.epoch) else { continue };
+                st.refs.reference(tab, &s, epoch, backend)
+            };
+            return self.select_options(&reference).await.map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Presses a key with modifiers in the tab (to the focused element).
+    pub async fn key(&self, tab: &str, key: &KeyPress) -> Result<ActionOutcome> {
+        self.refuse_if_dialog(tab)?;
+        let s = self.tab_session(tab)?;
+        for k in key_events(key) {
+            let (_, dialog) = self.call_or_dialog(tab, "Input.dispatchKeyEvent", k, &s, INPUT_TIMEOUT).await?;
+            if dialog.is_some() {
+                return Ok(ActionOutcome { element: None, dialog });
+            }
+        }
+        Ok(ActionOutcome { element: None, dialog: None })
+    }
+
+    /// Focuses the element.
+    pub async fn focus(&self, reference: &str) -> Result<ElementInfo> {
+        let rt = self.resolve(reference)?;
+        self.refuse_if_dialog(&rt.tab)?;
+        self.node_call(reference, &rt, "DOM.focus", json!({"backendNodeId": rt.backend})).await?;
+        self.describe(reference).await
+    }
+
+    /// Scrolls the element into view.
+    pub async fn scroll_to(&self, reference: &str) -> Result<ElementInfo> {
+        let rt = self.resolve(reference)?;
+        self.refuse_if_dialog(&rt.tab)?;
+        self.node_call(reference, &rt, "DOM.scrollIntoViewIfNeeded", json!({"backendNodeId": rt.backend})).await?;
+        self.describe(reference).await
+    }
+
+    /// Scrolls the tab by CSS pixels (a wheel event in the middle of the viewport).
+    pub async fn scroll_by(&self, tab: &str, dx: f64, dy: f64) -> Result<()> {
+        self.refuse_if_dialog(tab)?;
+        let s = self.tab_session(tab)?;
+        let m = self.inner.conn.call("Page.getLayoutMetrics", json!({}), Some(&s)).await?;
+        let vp = &m["cssVisualViewport"];
+        let (x, y) = (vp["clientWidth"].as_f64().unwrap_or(800.0) / 2.0, vp["clientHeight"].as_f64().unwrap_or(600.0) / 2.0);
+        self.call_or_dialog(tab, "Input.dispatchMouseEvent", json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy}), &s, INPUT_TIMEOUT).await?;
+        Ok(())
+    }
+
+    /// A PNG of the tab's viewport, or of one element.
+    pub async fn screenshot(&self, tab: &str, reference: Option<&str>) -> Result<Vec<u8>> {
+        let s = self.tab_session(tab)?;
+        let mut params = json!({"format": "png"});
+        if let Some(r) = reference {
+            let rt = self.resolve(r)?;
+            if rt.tab != tab {
+                return Err(WebError::WrongElement("the element is in another tab".into()));
+            }
+            let (x, y, w, h) = self.element_box(r, &rt).await?;
+            let m = self.inner.conn.call("Page.getLayoutMetrics", json!({}), Some(&s)).await?;
+            let (px, py) = (m["cssVisualViewport"]["pageX"].as_f64().unwrap_or(0.0), m["cssVisualViewport"]["pageY"].as_f64().unwrap_or(0.0));
+            params["clip"] = json!({"x": x + px, "y": y + py, "width": w.max(1.0), "height": h.max(1.0), "scale": 1});
+        }
+        let v = self.inner.conn.call("Page.captureScreenshot", params, Some(&s)).await?;
+        base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap_or_default()).map_err(|e| WebError::Protocol("Page.captureScreenshot".into(), e.to_string()))
+    }
+
+    // ----------------------------------------------------------------------------------------------------------------
+    // The user's control
+
+    /// Hashes of every form control of the tab, computed in the page (SHA-256): (key, (hash, empty)).
+    async fn control_hashes(&self, tab: &str) -> Result<HashMap<NodeKey, (String, bool)>> {
+        let mut out = HashMap::new();
+        let f = dom::hash_function();
+        for s in self.tab_sessions(tab)? {
+            let Some(epoch) = self.inner.st().sessions.get(&s).map(|t| t.epoch) else { continue };
+            let doc = self.inner.conn.call("DOM.getDocument", json!({"depth": -1, "pierce": true}), Some(&s)).await;
+            self.inner.conn.post("DOM.disable", json!({}), Some(&s));
+            let Ok(doc) = doc else { continue };
+            for c in dom::controls(&doc["root"]) {
+                let Ok(r) = self.inner.conn.call("DOM.resolveNode", json!({"backendNodeId": c.backend, "objectGroup": "partnerit-hash"}), Some(&s)).await else { continue };
+                let Some(obj) = r["object"]["objectId"].as_str() else { continue };
+                let Ok(v) = self.inner.conn.call("Runtime.callFunctionOn", json!({"objectId": obj, "functionDeclaration": f, "returnByValue": true}), Some(&s)).await else { continue };
+                let v = &v["result"]["value"];
+                if let Some(h) = v["h"].as_str() {
+                    out.insert((s.clone(), epoch, c.backend), (h.to_owned(), v["empty"].as_bool().unwrap_or(false)));
+                }
+            }
+            self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit-hash"}), Some(&s));
+        }
+        Ok(out)
+    }
+
+    /// The user takes control of the tab: the form controls' state is hashed in the page (the values do not leave it).
+    pub async fn begin_user_control(&self, tab: &str) -> Result<()> {
+        self.refuse_if_dialog(tab)?;
+        let h = self.control_hashes(tab).await?;
+        if let Some(t) = self.inner.st().tabs.get_mut(tab) {
+            t.baseline = Some(h);
+        }
+        Ok(())
+    }
+
+    /// The user gives control back: the controls whose state changed (or that appeared with a value) are the user's
+    /// edits. Their values stay out of snapshots until the document is replaced (submitted or loaded again). Returns
+    /// them.
+    pub async fn end_user_control(&self, tab: &str) -> Result<Vec<ElementInfo>> {
+        self.refuse_if_dialog(tab)?;
+        let before = self.inner.st().tabs.get_mut(tab).and_then(|t| t.baseline.take()).unwrap_or_default();
+        let after = self.control_hashes(tab).await?;
+        let changed: Vec<NodeKey> = after
+            .iter()
+            .filter(|(k, (h, empty))| match before.get(*k) {
+                Some((h0, _)) => h0 != h,
+                None => !*empty,
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let refs: Vec<String> = {
+            let mut st = self.inner.st();
+            let st = &mut *st;
+            changed
+                .iter()
+                .map(|k| {
+                    st.edited.insert(k.clone());
+                    st.refs.reference(tab, &k.0, k.1, k.2)
+                })
+                .collect()
+        };
+        let mut out = Vec::new();
+        for r in refs {
+            if let Ok(e) = self.describe(&r).await {
+                out.push(e);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The fields of a tab the user edited (references), in the current documents.
+    pub fn edited_fields(&self, tab: &str) -> Vec<String> {
+        let mut st = self.inner.st();
+        let st = &mut *st;
+        let keys: Vec<NodeKey> = st.edited.iter().filter(|k| st.sessions.get(&k.0).is_some_and(|s| s.tab == tab && s.epoch == k.1)).cloned().collect();
+        keys.into_iter().map(|k| st.refs.reference(tab, &k.0, k.1, k.2)).collect()
+    }
+}

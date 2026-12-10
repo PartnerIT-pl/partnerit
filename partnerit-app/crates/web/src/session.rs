@@ -1,0 +1,1142 @@
+//! A page session: one browser, its tabs and their frames, the navigation hold, the questions to the owner, and the
+//! state the snapshot, the actions and the view share (`page.rs`, `view.rs`).
+//!
+//! Targets: the browser auto-attaches every page target with `waitForDebuggerOnStart` (spike 8.0: a tab opened by the
+//! page arrives paused, before its first request), and each page auto-attaches its cross-process frames the same way.
+//! A new target is set up (the hold, the file chooser, emulation) before it runs, so nothing it loads escapes the hold.
+//! Other targets (workers, the browser's own UI) are resumed and left.
+//!
+//! The event task changes state and sends answers that need no reply (`post`); anything that waits for the browser
+//! runs in a task of its own, so the protocol client's reader is never held up (see `cdp.rs`).
+
+use crate::browser::{Browser, LaunchOptions};
+use crate::cdp::{Connection, Event};
+use crate::error::{Result, WebError};
+use crate::events::*;
+use crate::input::InputState;
+use crate::origin::{host_port, origin_and_path, origin_of};
+use crate::snapshot::RefTable;
+use crate::view::View;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, watch};
+
+/// How to start a session.
+#[derive(Debug, Clone)]
+pub struct SessionOptions {
+    pub launch: LaunchOptions,
+    /// Where downloads are saved (made when missing).
+    pub download_dir: PathBuf,
+    /// The CSS size of a tab's viewport until a view sets its own.
+    pub viewport: (u32, u32),
+}
+
+impl SessionOptions {
+    pub fn new(profile_root: impl Into<PathBuf>, download_dir: impl Into<PathBuf>) -> SessionOptions {
+        SessionOptions { launch: LaunchOptions::new(profile_root), download_dir: download_dir.into(), viewport: (1280, 800) }
+    }
+}
+
+/// The document requests held (resource type `Document`: top-level pages and frames, at the request stage, before
+/// anything is sent), and HTTP authentication handed to the owner.
+pub(crate) fn fetch_params() -> Value {
+    json!({"patterns": [{"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}], "handleAuthRequests": true})
+}
+
+/// The key of an element in one document generation of one target: (protocol session, epoch, backend node id).
+pub(crate) type NodeKey = (String, u64, i64);
+
+pub(crate) struct Tab {
+    pub session: String,
+    pub url: String,
+    pub title: String,
+    pub opener: Option<String>,
+    /// Running and reported (its document requests are held).
+    pub ready: bool,
+    /// Every setup step done (page events, file chooser, emulation).
+    pub set_up: bool,
+    pub order: u64,
+    pub load_seq: watch::Sender<u64>,
+    pub nav_seq: watch::Sender<u64>,
+    pub dialog_seq: watch::Sender<u64>,
+    pub dialog: Option<(DialogInfo, String)>,
+    pub input: InputState,
+    pub view: Option<View>,
+    /// Hashes of the form controls when the user took control.
+    pub baseline: Option<HashMap<NodeKey, (String, bool)>>,
+    /// A navigation this library asked for (its URL and when), for the `api` cause.
+    pub api_nav: Option<(String, Instant)>,
+}
+
+/// A protocol session of a target the library keeps: a tab's or a cross-process frame's.
+pub(crate) struct TargetSession {
+    pub target: String,
+    pub tab: String,
+    /// The session of the parent target (for a frame).
+    pub parent: Option<String>,
+    pub is_frame: bool,
+    /// The document generation: one more each time the target's root frame commits a new document.
+    pub epoch: u64,
+}
+
+struct NavQuestion {
+    origin: String,
+    held: Vec<(String, String)>,
+}
+
+struct CertQuestion {
+    origin: String,
+    fingerprint: Option<String>,
+    events: Vec<i64>,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub tabs: HashMap<String, Tab>,
+    pub sessions: HashMap<String, TargetSession>,
+    order: u64,
+    pub refs: RefTable,
+    origins: HashMap<String, bool>,
+    nav_questions: HashMap<u64, NavQuestion>,
+    nav_by_origin: HashMap<String, u64>,
+    frame_reasons: HashMap<String, (String, String)>,
+    certs: HashMap<(String, String), bool>,
+    cert_questions: HashMap<u64, CertQuestion>,
+    cert_by_key: HashMap<(String, Option<String>), u64>,
+    auth: HashMap<u64, (String, String)>,
+    choosers: HashMap<u64, (String, i64)>,
+    downloads: HashMap<String, String>,
+    /// Fields seen as secret in a document generation stay secret in it (a page may switch a field to `type=text`
+    /// to show the password).
+    pub secret_sticky: HashSet<NodeKey>,
+    pub edited: HashSet<NodeKey>,
+}
+
+pub(crate) struct Inner {
+    pub browser: Browser,
+    pub conn: Arc<Connection>,
+    pub dsf: f64,
+    pub viewport: (u32, u32),
+    download_dir: PathBuf,
+    st: Mutex<State>,
+    events: mpsc::Sender<SessionEvent>,
+    ended: watch::Sender<Option<EndReason>>,
+    tabs_seq: watch::Sender<u64>,
+    next_id: AtomicU64,
+    closing: AtomicBool,
+}
+
+/// A web session: one browser with its own fresh profile, its tabs, and the questions the owner answers. Cloning gives
+/// another handle to the same session.
+#[derive(Clone)]
+pub struct WebSession {
+    pub(crate) inner: Arc<Inner>,
+}
+
+impl Inner {
+    pub(crate) fn st(&self) -> MutexGuard<'_, State> {
+        self.st.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Tells the owner; false when the event could not be queued (the caller then answers a question itself).
+    fn emit(&self, e: SessionEvent) -> bool {
+        match self.events.try_send(e) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!("a web session event could not be queued: {err}");
+                false
+            }
+        }
+    }
+
+    fn bump(s: &watch::Sender<u64>) {
+        s.send_modify(|v| *v += 1);
+    }
+}
+
+impl WebSession {
+    /// Starts the browser and sets up the session. Events come out of the returned queue; questions among them must be
+    /// answered, or the page waits.
+    pub async fn launch(opts: SessionOptions) -> Result<(WebSession, mpsc::Receiver<SessionEvent>)> {
+        let (browser, cdp_events) = Browser::launch(&opts.launch).await?;
+        std::fs::create_dir_all(&opts.download_dir).map_err(|e| WebError::Io(format!("cannot make {}: {e}", opts.download_dir.display())))?;
+        let download_dir = std::fs::canonicalize(&opts.download_dir).unwrap_or(opts.download_dir.clone());
+        let (tx, rx) = mpsc::channel(EVENT_QUEUE);
+        let conn = browser.conn.clone();
+        let inner = Arc::new(Inner {
+            browser,
+            conn: conn.clone(),
+            dsf: opts.launch.device_scale,
+            viewport: opts.viewport,
+            download_dir,
+            st: Mutex::new(State::default()),
+            events: tx,
+            ended: watch::channel(None).0,
+            tabs_seq: watch::channel(0).0,
+            next_id: AtomicU64::new(1),
+            closing: AtomicBool::new(false),
+        });
+        tokio::spawn(event_loop(Arc::downgrade(&inner), cdp_events));
+        let session = WebSession { inner };
+        if let Err(e) = session.setup_browser().await {
+            let _ = session.close().await;
+            return Err(e);
+        }
+        Ok((session, rx))
+    }
+
+    async fn setup_browser(&self) -> Result<()> {
+        let c = &self.inner.conn;
+        let mut seq = self.inner.tabs_seq.subscribe();
+        c.call("Target.setDiscoverTargets", json!({"discover": true}), None).await?;
+        c.call("Security.enable", json!({}), None).await?;
+        // The browser's certificate warning page must never be shown (the user could click through it in the
+        // picture). Per-origin decisions rely on this deprecated method (spike 8.0); without it the session does not
+        // start.
+        c.call("Security.setOverrideCertificateErrors", json!({"override": true}), None)
+            .await
+            .map_err(|e| WebError::LaunchFailed(format!("per-origin certificate decisions are not available in this browser: {e}")))?;
+        c.call(
+            "Browser.setDownloadBehavior",
+            json!({"behavior": "allowAndName", "downloadPath": self.inner.download_dir, "eventsEnabled": true}),
+            None,
+        )
+        .await?;
+        c.call("Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}), None).await?;
+        // The first tab (about:blank) is attached by the call above and set up by a task.
+        let deadline = tokio::time::sleep(Duration::from_secs(15));
+        tokio::pin!(deadline);
+        loop {
+            if self.inner.st().tabs.values().any(|t| t.set_up) {
+                return Ok(());
+            }
+            tokio::select! {
+                r = seq.changed() => if r.is_err() { return Err(WebError::BrowserEnded) },
+                _ = &mut deadline => return Err(WebError::LaunchFailed("the first tab was not ready".into())),
+            }
+        }
+    }
+
+    /// The browser's executable, version, process id and profile directory.
+    pub fn browser(&self) -> &Browser {
+        &self.inner.browser
+    }
+
+    /// The device scale factor fixed at launch (frame pixels per CSS pixel).
+    pub fn device_scale(&self) -> f64 {
+        self.inner.dsf
+    }
+
+    /// Ends the browser and removes its profile.
+    pub async fn close(&self) -> Result<()> {
+        self.inner.closing.store(true, Ordering::SeqCst);
+        self.inner.ended.send_if_modified(|e| {
+            if e.is_none() {
+                *e = Some(EndReason::Closed);
+                true
+            } else {
+                false
+            }
+        });
+        self.inner.browser.close().await
+    }
+
+    /// Why the session ended, once it has.
+    pub fn end_reason(&self) -> Option<EndReason> {
+        *self.inner.ended.borrow()
+    }
+
+    /// Waits until the session ends.
+    pub async fn wait_ended(&self) -> EndReason {
+        let mut rx = self.inner.ended.subscribe();
+        loop {
+            if let Some(r) = *rx.borrow_and_update() {
+                return r;
+            }
+            if rx.changed().await.is_err() {
+                return EndReason::BrowserExited;
+            }
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------------------------------
+    // Tabs
+
+    /// The tabs, oldest first.
+    pub fn tabs(&self) -> Vec<TabInfo> {
+        let st = self.inner.st();
+        let mut v: Vec<(&String, &Tab)> = st.tabs.iter().filter(|(_, t)| t.ready).collect();
+        v.sort_by_key(|(_, t)| t.order);
+        v.into_iter().map(|(id, t)| TabInfo { tab: id.clone(), url: t.url.clone(), title: t.title.clone(), opener: t.opener.clone() }).collect()
+    }
+
+    /// The oldest tab.
+    pub fn first_tab(&self) -> Option<TabId> {
+        self.tabs().first().map(|t| t.tab.clone())
+    }
+
+    /// Opens an empty tab and waits until it is set up.
+    pub async fn new_tab(&self) -> Result<TabId> {
+        let mut seq = self.inner.tabs_seq.subscribe();
+        let r = self.inner.conn.call("Target.createTarget", json!({"url": "about:blank"}), None).await?;
+        let id = r["targetId"].as_str().unwrap_or_default().to_owned();
+        let deadline = tokio::time::sleep(Duration::from_secs(10));
+        tokio::pin!(deadline);
+        loop {
+            if self.inner.st().tabs.get(&id).is_some_and(|t| t.set_up) {
+                return Ok(id);
+            }
+            tokio::select! {
+                r = seq.changed() => if r.is_err() { return Err(WebError::BrowserEnded) },
+                _ = &mut deadline => return Err(WebError::TargetGone(id)),
+            }
+        }
+    }
+
+    pub async fn close_tab(&self, tab: &str) -> Result<()> {
+        self.tab_session(tab)?;
+        self.inner.conn.call("Target.closeTarget", json!({"targetId": tab}), None).await?;
+        Ok(())
+    }
+
+    pub(crate) fn tab_session(&self, tab: &str) -> Result<String> {
+        self.inner.st().tabs.get(tab).map(|t| t.session.clone()).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))
+    }
+
+    /// The protocol sessions of a tab: its own first, then its cross-process frames.
+    pub(crate) fn tab_sessions(&self, tab: &str) -> Result<Vec<String>> {
+        let st = self.inner.st();
+        let own = st.tabs.get(tab).map(|t| t.session.clone()).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))?;
+        let mut v = vec![own];
+        let mut frames: Vec<&String> = st.sessions.iter().filter(|(_, s)| s.tab == tab && s.is_frame).map(|(k, _)| k).collect();
+        frames.sort();
+        v.extend(frames.into_iter().cloned());
+        Ok(v)
+    }
+
+    // ----------------------------------------------------------------------------------------------------------------
+    // Dialogs and the wait for the page
+
+    /// The script dialog open on a tab.
+    pub fn dialog(&self, tab: &str) -> Option<DialogInfo> {
+        self.inner.st().tabs.get(tab).and_then(|t| t.dialog.as_ref().map(|d| d.0.clone()))
+    }
+
+    pub(crate) fn refuse_if_dialog(&self, tab: &str) -> Result<()> {
+        if self.dialog(tab).is_some() {
+            return Err(WebError::DialogOpen);
+        }
+        Ok(())
+    }
+
+    fn seq_rx(&self, tab: &str, which: fn(&Tab) -> &watch::Sender<u64>) -> Result<watch::Receiver<u64>> {
+        self.inner.st().tabs.get(tab).map(|t| which(t).subscribe()).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))
+    }
+
+    /// A call that the page may hold with a script dialog (input, navigation): returns early with the dialog when one
+    /// opens on the tab meanwhile (the call itself is answered after the dialog closes, and that answer is dropped).
+    pub(crate) async fn call_or_dialog(&self, tab: &str, method: &str, params: Value, session: &str, timeout: Duration) -> Result<(Option<Value>, Option<DialogInfo>)> {
+        let mut rx = self.seq_rx(tab, |t| &t.dialog_seq)?;
+        let start = *rx.borrow_and_update();
+        let conn = self.inner.conn.clone();
+        let opened = async move {
+            loop {
+                if rx.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+                if *rx.borrow() != start {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            r = conn.call_timeout(method, params, Some(session), timeout) => Ok((Some(r?), None)),
+            _ = opened => Ok((None, self.dialog(tab))),
+        }
+    }
+
+    /// Waits until a counter of the tab passes `from`.
+    async fn wait_seq(&self, tab: &str, which: fn(&Tab) -> &watch::Sender<u64>, from: u64, until: Instant) -> bool {
+        let Ok(mut rx) = self.seq_rx(tab, which) else { return false };
+        let left = until.saturating_duration_since(Instant::now());
+        tokio::time::timeout(left, rx.wait_for(|v| *v > from)).await.map(|r| r.is_ok()).unwrap_or(false)
+    }
+
+    /// Waits until the tab's document has loaded (`document.readyState` is `complete`, or the next load event), at
+    /// most `timeout`. False when it did not.
+    pub async fn wait_for_load(&self, tab: &str, timeout: Duration) -> Result<bool> {
+        let until = Instant::now() + timeout;
+        let s = self.tab_session(tab)?;
+        let from = *self.seq_rx(tab, |t| &t.load_seq)?.borrow();
+        let r = self
+            .inner
+            .conn
+            .call_timeout("Runtime.evaluate", json!({"expression": "document.readyState", "returnByValue": true}), Some(&s), timeout)
+            .await;
+        if let Ok(v) = r {
+            if v["result"]["value"] == "complete" {
+                return Ok(true);
+            }
+        }
+        Ok(self.wait_seq(tab, |t| &t.load_seq, from, until).await)
+    }
+
+    async fn navigated(&self, tab: &str, loaded: bool, error: Option<String>) -> Result<Navigated> {
+        let info = self.inner.conn.call("Target.getTargetInfo", json!({"targetId": tab}), None).await?;
+        let ti = &info["targetInfo"];
+        Ok(Navigated {
+            tab: tab.to_owned(),
+            url: ti["url"].as_str().unwrap_or_default().to_owned(),
+            title: ti["title"].as_str().unwrap_or_default().to_owned(),
+            loaded,
+            error,
+            dialog: None,
+        })
+    }
+
+    fn mark_api_nav(&self, tab: &str, url: &str) {
+        if let Some(t) = self.inner.st().tabs.get_mut(tab) {
+            t.api_nav = Some((url.to_owned(), Instant::now()));
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------------------------------
+    // Navigation
+
+    /// Opens a URL in a tab and waits up to `wait` for it: the origin's question (when the origin is new), the
+    /// commit, then the load. A refused origin is [`WebError::NavigationRefused`]; a question still unanswered when
+    /// `wait` runs out is [`WebError::NavigationPending`] (the request stays held until the answer).
+    pub async fn navigate(&self, tab: &str, url: &str, wait: Duration) -> Result<Navigated> {
+        if origin_of(url).is_none() {
+            return Err(WebError::InvalidUrl(url.to_owned()));
+        }
+        self.refuse_if_dialog(tab)?;
+        let s = self.tab_session(tab)?;
+        let until = Instant::now() + wait;
+        let load0 = *self.seq_rx(tab, |t| &t.load_seq)?.borrow();
+        self.mark_api_nav(tab, url);
+        let (v, dialog) = match self.call_or_dialog(tab, "Page.navigate", json!({"url": url}), &s, wait).await {
+            Err(WebError::ProtocolTimeout(_)) => return Err(WebError::NavigationPending(url.to_owned())),
+            r => r?,
+        };
+        if let Some(d) = dialog {
+            let mut n = self.navigated(tab, false, None).await?;
+            n.dialog = Some(d);
+            return Ok(n);
+        }
+        let v = v.unwrap_or_default();
+        let error = v["errorText"].as_str().filter(|e| !e.is_empty()).map(str::to_owned);
+        if error.as_deref() == Some("net::ERR_BLOCKED_BY_CLIENT") {
+            return Err(WebError::NavigationRefused(origin_and_path(url)));
+        }
+        // A same-document navigation (a fragment) has no loader and no load event.
+        let loaded = if error.is_some() {
+            false
+        } else if v.get("loaderId").and_then(Value::as_str).is_none() {
+            true
+        } else {
+            self.wait_seq(tab, |t| &t.load_seq, load0, until).await
+        };
+        self.navigated(tab, loaded, error).await
+    }
+
+    async fn history_move(&self, tab: &str, wait: Duration, act: impl std::future::Future<Output = Result<Value>>) -> Result<Navigated> {
+        let until = Instant::now() + wait;
+        let nav0 = *self.seq_rx(tab, |t| &t.nav_seq)?.borrow();
+        act.await?;
+        let committed = self.wait_seq(tab, |t| &t.nav_seq, nav0, until).await;
+        if let Some(d) = self.dialog(tab) {
+            let mut n = self.navigated(tab, false, None).await?;
+            n.dialog = Some(d);
+            return Ok(n);
+        }
+        if !committed {
+            // Held for an answer about the origin, or slow.
+            return self.navigated(tab, false, None).await;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        let loaded = self.wait_for_load(tab, left).await.unwrap_or(false);
+        let n = self.navigated(tab, loaded, None).await?;
+        if n.url.starts_with("chrome-error:") {
+            return Err(WebError::NavigationRefused("the page could not be loaded".into()));
+        }
+        Ok(n)
+    }
+
+    /// Goes back one page in the tab's history.
+    pub async fn back(&self, tab: &str, wait: Duration) -> Result<Navigated> {
+        self.refuse_if_dialog(tab)?;
+        let s = self.tab_session(tab)?;
+        let h = self.inner.conn.call("Page.getNavigationHistory", json!({}), Some(&s)).await?;
+        let i = h["currentIndex"].as_i64().unwrap_or(0);
+        if i <= 0 {
+            return Err(WebError::NoHistory);
+        }
+        let entry = &h["entries"][(i - 1) as usize];
+        let id = entry["id"].clone();
+        self.mark_api_nav(tab, entry["url"].as_str().unwrap_or_default());
+        let conn = self.inner.conn.clone();
+        self.history_move(tab, wait, async move { conn.call("Page.navigateToHistoryEntry", json!({"entryId": id}), Some(&s)).await }).await
+    }
+
+    /// Loads the tab's page again.
+    pub async fn reload(&self, tab: &str, wait: Duration) -> Result<Navigated> {
+        self.refuse_if_dialog(tab)?;
+        let s = self.tab_session(tab)?;
+        let url = self.inner.st().tabs.get(tab).map(|t| t.url.clone()).unwrap_or_default();
+        self.mark_api_nav(tab, &url);
+        let conn = self.inner.conn.clone();
+        self.history_move(tab, wait, async move { conn.call("Page.reload", json!({}), Some(&s)).await }).await
+    }
+
+    // ----------------------------------------------------------------------------------------------------------------
+    // Answers
+
+    /// Answers a navigation question. The decision is remembered for the origin for the rest of the session, and every
+    /// request of that origin held meanwhile goes on or is refused with it.
+    pub fn answer_navigation(&self, id: u64, allow: bool) -> Result<()> {
+        let q = {
+            let mut st = self.inner.st();
+            let q = st.nav_questions.remove(&id).ok_or(WebError::NoSuchQuestion(id))?;
+            st.nav_by_origin.remove(&q.origin);
+            st.origins.insert(q.origin.clone(), allow);
+            q
+        };
+        for (s, rid) in q.held {
+            self.release_request(&s, &rid, allow);
+        }
+        Ok(())
+    }
+
+    fn release_request(&self, session: &str, request: &str, allow: bool) {
+        if allow {
+            self.inner.conn.post("Fetch.continueRequest", json!({"requestId": request}), Some(session));
+        } else {
+            self.inner.conn.post("Fetch.failRequest", json!({"requestId": request, "errorReason": "BlockedByClient"}), Some(session));
+        }
+    }
+
+    /// Decides an origin ahead of any request (for example the address the owner opened the session with, when the
+    /// owner has asked the user already). `origin` is as [`crate::origin_of`] gives it.
+    pub fn decide_origin(&self, origin: &str, allow: bool) {
+        self.inner.st().origins.insert(origin.to_owned(), allow);
+    }
+
+    /// The session's decision about an origin, if any.
+    pub fn origin_decision(&self, origin: &str) -> Option<bool> {
+        self.inner.st().origins.get(origin).copied()
+    }
+
+    /// Answers the script dialog open on a tab (`prompt_text` for a `prompt`).
+    pub fn answer_dialog(&self, tab: &str, accept: bool, prompt_text: Option<&str>) -> Result<()> {
+        let (_, session) = self.inner.st().tabs.get_mut(tab).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))?.dialog.take().ok_or(WebError::NoDialog)?;
+        let mut p = json!({"accept": accept});
+        if let Some(t) = prompt_text {
+            p["promptText"] = json!(t);
+        }
+        self.inner.conn.post("Page.handleJavaScriptDialog", p, Some(&session));
+        Ok(())
+    }
+
+    /// Answers an HTTP authentication. The credentials go to the browser and are not kept.
+    pub fn answer_auth(&self, id: u64, answer: AuthAnswer) -> Result<()> {
+        let (s, rid) = self.inner.st().auth.remove(&id).ok_or(WebError::NoSuchQuestion(id))?;
+        let resp = match answer {
+            AuthAnswer::Provide { username, password } => json!({"response": "ProvideCredentials", "username": username, "password": password}),
+            AuthAnswer::Cancel => json!({"response": "CancelAuth"}),
+        };
+        self.inner.conn.post("Fetch.continueWithAuth", json!({"requestId": rid, "authChallengeResponse": resp}), Some(&s));
+        Ok(())
+    }
+
+    /// Answers a file chooser: the files to give the page; none cancels.
+    pub async fn answer_file_chooser(&self, id: u64, files: &[PathBuf]) -> Result<()> {
+        let (s, backend) = self.inner.st().choosers.remove(&id).ok_or(WebError::NoSuchQuestion(id))?;
+        if files.is_empty() {
+            return Ok(());
+        }
+        let files: Vec<String> = files.iter().map(|f| std::fs::canonicalize(f).unwrap_or(f.clone()).display().to_string()).collect();
+        self.inner.conn.call("DOM.setFileInputFiles", json!({"files": files, "backendNodeId": backend}), Some(&s)).await?;
+        Ok(())
+    }
+
+    /// Stops a download.
+    pub async fn cancel_download(&self, id: &str) -> Result<()> {
+        self.inner.conn.call("Browser.cancelDownload", json!({"guid": id}), None).await?;
+        Ok(())
+    }
+
+    /// Answers a certificate question. With a fingerprint the decision is remembered for that origin and that
+    /// certificate; another origin, or a changed certificate, is asked again.
+    pub fn answer_certificate(&self, id: u64, accept: bool) -> Result<()> {
+        let q = {
+            let mut st = self.inner.st();
+            let q = st.cert_questions.remove(&id).ok_or(WebError::NoSuchQuestion(id))?;
+            st.cert_by_key.remove(&(q.origin.clone(), q.fingerprint.clone()));
+            if let Some(fp) = &q.fingerprint {
+                st.certs.insert((q.origin.clone(), fp.clone()), accept);
+            }
+            q
+        };
+        for ev in q.events {
+            self.answer_cert_event(ev, accept);
+        }
+        Ok(())
+    }
+
+    /// Records a decision about a certificate ahead of time (the application's known certificates).
+    pub fn decide_certificate(&self, origin: &str, fingerprint: &str, accept: bool) {
+        self.inner.st().certs.insert((origin.to_owned(), fingerprint.to_owned()), accept);
+    }
+
+    fn answer_cert_event(&self, event: i64, accept: bool) {
+        self.inner.conn.post("Security.handleCertificateError", json!({"eventId": event, "action": if accept {"continue"} else {"cancel"}}), None);
+    }
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+// The event task
+
+async fn event_loop(inner: Weak<Inner>, mut events: mpsc::Receiver<Event>) {
+    while let Some(ev) = events.recv().await {
+        let Some(i) = inner.upgrade() else { return };
+        handle(&WebSession { inner: i }, ev);
+    }
+    // The pipe closed.
+    if let Some(i) = inner.upgrade() {
+        let by_owner = i.closing.load(Ordering::SeqCst);
+        let reason = if by_owner { EndReason::Closed } else { EndReason::BrowserExited };
+        i.ended.send_if_modified(|e| {
+            if e.is_none() {
+                *e = Some(reason);
+                true
+            } else {
+                false
+            }
+        });
+        let code = i.ended.borrow().map(|r| r.code()).unwrap_or("browser_ended");
+        i.emit(SessionEvent::BrowserEnded { code });
+        // Wake every waiter on a tab's counters.
+        i.st().tabs.clear();
+        Inner::bump(&i.tabs_seq);
+    }
+}
+
+fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn handle(ws: &WebSession, ev: Event) {
+    let inner = &ws.inner;
+    let p = &ev.params;
+    let from = ev.session.clone();
+    match ev.method.as_str() {
+        "Target.attachedToTarget" => attached(ws, from, p),
+        "Target.detachedFromTarget" => {
+            let s = str_of(p, "sessionId");
+            let mut st = inner.st();
+            if let Some(ts) = st.sessions.remove(s) {
+                if !ts.is_frame && st.tabs.get(&ts.tab).is_some_and(|t| t.session == s) {
+                    drop(st);
+                    tab_gone(ws, &ts.tab);
+                }
+            }
+        }
+        "Target.targetDestroyed" => {
+            let t = str_of(p, "targetId");
+            if inner.st().tabs.contains_key(t) {
+                tab_gone(ws, t);
+            }
+        }
+        "Target.targetCrashed" => {
+            let t = str_of(p, "targetId");
+            if inner.st().tabs.contains_key(t) {
+                inner.emit(SessionEvent::Crashed { tab: t.to_owned() });
+            }
+        }
+        "Target.targetInfoChanged" => {
+            let ti = &p["targetInfo"];
+            let t = str_of(ti, "targetId");
+            let changed = {
+                let mut st = inner.st();
+                match st.tabs.get_mut(t) {
+                    Some(tab) if tab.ready => {
+                        let (u, ti) = (str_of(ti, "url").to_owned(), str_of(ti, "title").to_owned());
+                        let c = tab.url != u || tab.title != ti;
+                        tab.url = u;
+                        tab.title = ti;
+                        c.then(|| (tab.url.clone(), tab.title.clone()))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some((url, title)) = changed {
+                inner.emit(SessionEvent::TabChanged { tab: t.to_owned(), url, title });
+            }
+        }
+        "Page.frameNavigated" => {
+            let Some(s) = from else { return };
+            let frame = &p["frame"];
+            let fid = str_of(frame, "id");
+            let mut st = inner.st();
+            let st = &mut *st;
+            let Some(ts) = st.sessions.get_mut(&s) else { return };
+            if fid != ts.target {
+                return;
+            }
+            // The target's root frame has a new document: its references, secret marks and edits are of the old one.
+            let old = ts.epoch;
+            ts.epoch += 1;
+            let (tab, is_frame) = (ts.tab.clone(), ts.is_frame);
+            st.refs.retire(&s, old);
+            st.secret_sticky.retain(|k| !(k.0 == s && k.1 == old));
+            st.edited.retain(|k| !(k.0 == s && k.1 == old));
+            if !is_frame {
+                if let Some(t) = st.tabs.get_mut(&tab) {
+                    t.url = str_of(frame, "url").to_owned();
+                    t.baseline = None;
+                    Inner::bump(&t.nav_seq);
+                }
+            }
+        }
+        "Page.loadEventFired" => {
+            let Some(s) = from else { return };
+            let st = inner.st();
+            if let Some(t) = st.tabs.values().find(|t| t.session == s) {
+                Inner::bump(&t.load_seq);
+            }
+        }
+        "Page.javascriptDialogOpening" => {
+            let Some(s) = from else { return };
+            let info = {
+                let mut st = inner.st();
+                let Some(tab) = st.sessions.get(&s).map(|t| t.tab.clone()) else { return };
+                let Some(t) = st.tabs.get_mut(&tab) else { return };
+                let info = DialogInfo {
+                    tab: tab.clone(),
+                    kind: str_of(p, "type").to_owned(),
+                    message: str_of(p, "message").to_owned(),
+                    default_prompt: str_of(p, "defaultPrompt").to_owned(),
+                    url: origin_and_path(str_of(p, "url")),
+                };
+                t.dialog = Some((info.clone(), s.clone()));
+                Inner::bump(&t.dialog_seq);
+                info
+            };
+            if !inner.emit(SessionEvent::Dialog(info.clone())) {
+                let _ = ws.answer_dialog(&info.tab, false, None);
+            }
+        }
+        "Page.javascriptDialogClosed" => {
+            let Some(s) = from else { return };
+            let tab = {
+                let mut st = inner.st();
+                let Some(tab) = st.sessions.get(&s).map(|t| t.tab.clone()) else { return };
+                if let Some(t) = st.tabs.get_mut(&tab) {
+                    t.dialog = None;
+                }
+                tab
+            };
+            inner.emit(SessionEvent::DialogClosed { tab });
+        }
+        "Page.frameRequestedNavigation" => {
+            let mut st = inner.st();
+            // Reasons are matched to the next held request of the frame; ones never matched (a navigation that
+            // needed no network request) must not pile up.
+            if st.frame_reasons.len() > 1000 {
+                st.frame_reasons.clear();
+            }
+            st.frame_reasons.insert(str_of(p, "frameId").to_owned(), (str_of(p, "url").to_owned(), str_of(p, "reason").to_owned()));
+        }
+        "Page.fileChooserOpened" => {
+            let Some(s) = from else { return };
+            let id = inner.id();
+            let backend = p.get("backendNodeId").and_then(Value::as_i64);
+            let req = {
+                let mut st = inner.st();
+                let st = &mut *st;
+                let Some(ts) = st.sessions.get(&s) else { return };
+                let (tab, epoch) = (ts.tab.clone(), ts.epoch);
+                let reference = backend.map(|b| st.refs.reference(&tab, &s, epoch, b));
+                if let Some(b) = backend {
+                    st.choosers.insert(id, (s.clone(), b));
+                }
+                FileChooserRequest { id, tab, multiple: str_of(p, "mode") == "selectMultiple", reference }
+            };
+            if !inner.emit(SessionEvent::FileChooser(req)) {
+                inner.st().choosers.remove(&id);
+            }
+        }
+        "Fetch.requestPaused" => {
+            let Some(s) = from else { return };
+            paused(ws, &s, p);
+        }
+        "Fetch.authRequired" => {
+            let Some(s) = from else { return };
+            let id = inner.id();
+            let rid = str_of(p, "requestId").to_owned();
+            let ch = &p["authChallenge"];
+            let req = {
+                let mut st = inner.st();
+                let Some(tab) = st.sessions.get(&s).map(|t| t.tab.clone()) else { return };
+                st.auth.insert(id, (s.clone(), rid));
+                AuthRequest {
+                    id,
+                    tab,
+                    url: origin_and_path(str_of(&p["request"], "url")),
+                    origin: str_of(ch, "origin").to_owned(),
+                    scheme: str_of(ch, "scheme").to_owned(),
+                    realm: str_of(ch, "realm").to_owned(),
+                    proxy: str_of(ch, "source") == "Proxy",
+                }
+            };
+            if !inner.emit(SessionEvent::Auth(req)) {
+                let _ = ws.answer_auth(id, AuthAnswer::Cancel);
+            }
+        }
+        "Browser.downloadWillBegin" => {
+            let guid = str_of(p, "guid").to_owned();
+            let frame = str_of(p, "frameId");
+            let tab = {
+                let mut st = inner.st();
+                st.downloads.insert(guid.clone(), str_of(p, "suggestedFilename").to_owned());
+                st.tabs.contains_key(frame).then(|| frame.to_owned())
+            };
+            inner.emit(SessionEvent::DownloadStarted {
+                id: guid,
+                tab,
+                url: origin_and_path(str_of(p, "url")),
+                suggested_name: str_of(p, "suggestedFilename").to_owned(),
+            });
+        }
+        "Browser.downloadProgress" => {
+            let state = str_of(p, "state");
+            if state == "inProgress" {
+                return;
+            }
+            let guid = str_of(p, "guid").to_owned();
+            let suggested = inner.st().downloads.remove(&guid).unwrap_or_default();
+            let path = (state == "completed").then(|| finish_download(&inner.download_dir, &guid, &suggested)).flatten();
+            inner.emit(SessionEvent::DownloadFinished { id: guid, completed: state == "completed", path });
+        }
+        "Security.certificateError" => {
+            let event = p.get("eventId").and_then(Value::as_i64).unwrap_or_default();
+            let url = str_of(p, "requestURL").to_owned();
+            let error = str_of(p, "errorType").to_owned();
+            let ws = ws.clone();
+            tokio::spawn(async move { certificate_error(ws, event, url, error).await });
+        }
+        "Page.screencastFrame" => {
+            let Some(s) = from else { return };
+            crate::view::on_frame(ws, &s, p);
+        }
+        "Inspector.targetCrashed" => {
+            let Some(s) = from else { return };
+            let tab = inner.st().sessions.get(&s).map(|t| t.tab.clone());
+            if let Some(tab) = tab {
+                inner.emit(SessionEvent::Crashed { tab });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn tab_gone(ws: &WebSession, tab: &str) {
+    let inner = &ws.inner;
+    {
+        let mut st = inner.st();
+        if st.tabs.remove(tab).is_none() {
+            return;
+        }
+        st.sessions.retain(|_, s| s.tab != tab);
+    }
+    Inner::bump(&inner.tabs_seq);
+    inner.emit(SessionEvent::TabClosed { tab: tab.to_owned() });
+}
+
+fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
+    let inner = &ws.inner;
+    let s = str_of(p, "sessionId").to_owned();
+    let info = &p["targetInfo"];
+    let target = str_of(info, "targetId").to_owned();
+    let kind = str_of(info, "type");
+    let waiting = p.get("waitingForDebugger").and_then(Value::as_bool).unwrap_or(false);
+    let leave = |inner: &Inner| {
+        inner.conn.post("Runtime.runIfWaitingForDebugger", json!({}), Some(&s));
+        inner.conn.post("Target.detachFromTarget", json!({"sessionId": s}), parent.as_deref());
+    };
+    match kind {
+        "page" => {
+            {
+                let mut st = inner.st();
+                // The same tab attached a second time (by the browser and by its opener): one session is enough.
+                if st.tabs.contains_key(&target) {
+                    drop(st);
+                    leave(inner);
+                    return;
+                }
+                st.order += 1;
+                let order = st.order;
+                st.tabs.insert(
+                    target.clone(),
+                    Tab {
+                        session: s.clone(),
+                        url: str_of(info, "url").to_owned(),
+                        title: str_of(info, "title").to_owned(),
+                        opener: info.get("openerId").and_then(Value::as_str).map(str::to_owned),
+                        ready: false,
+                        set_up: false,
+                        order,
+                        load_seq: watch::channel(0).0,
+                        nav_seq: watch::channel(0).0,
+                        dialog_seq: watch::channel(0).0,
+                        dialog: None,
+                        input: InputState::default(),
+                        view: None,
+                        baseline: None,
+                        api_nav: None,
+                    },
+                );
+                st.sessions.insert(s.clone(), TargetSession { target: target.clone(), tab: target.clone(), parent: None, is_frame: false, epoch: 0 });
+            }
+            let ws = ws.clone();
+            tokio::spawn(async move { setup_page(ws, target, s, waiting).await });
+        }
+        "iframe" => {
+            let tab = parent.as_ref().and_then(|ps| inner.st().sessions.get(ps).map(|t| t.tab.clone()));
+            let Some(tab) = tab else {
+                leave(inner);
+                return;
+            };
+            inner.st().sessions.insert(s.clone(), TargetSession { target, tab, parent: parent.clone(), is_frame: true, epoch: 0 });
+            let ws = ws.clone();
+            tokio::spawn(async move { setup_frame(ws, s, waiting).await });
+        }
+        _ => leave(inner),
+    }
+}
+
+/// Runs setup calls in order; false when the target or the browser is gone.
+async fn run_steps(c: &Connection, s: &str, what: &str, steps: Vec<(&str, Value)>) -> bool {
+    for (m, params) in steps {
+        if let Err(e) = c.call(m, params, Some(s)).await {
+            tracing::warn!("setting up {what}: {m}: {e}");
+            if matches!(e, WebError::TargetGone(_) | WebError::BrowserEnded) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The steps a paused target answers before it runs (handled by the browser process): the hold of document requests
+/// and the attachment of its frames. The rest needs the target's renderer, which a paused target does not answer
+/// (seen: `Page.enable` on a paused tab did not answer), so it follows the resume.
+fn before_resume() -> Vec<(&'static str, Value)> {
+    vec![("Fetch.enable", fetch_params()), ("Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}))]
+}
+
+async fn setup_page(ws: WebSession, target: String, s: String, waiting: bool) {
+    let c = ws.inner.conn.clone();
+    let (w, h) = ws.inner.viewport;
+    let what = format!("tab {target}");
+    if !run_steps(&c, &s, &what, before_resume()).await {
+        return;
+    }
+    if waiting {
+        let _ = c.call("Runtime.runIfWaitingForDebugger", json!({}), Some(&s)).await;
+    }
+    // Reported as soon as it runs: a tab whose first request waits for the owner's answer does not answer the
+    // renderer-side steps below until then (seen in the tests), and the owner needs to know the tab to ask about it.
+    let (opener, url) = {
+        let mut st = ws.inner.st();
+        let Some(t) = st.tabs.get_mut(&target) else { return };
+        t.ready = true;
+        (t.opener.clone(), t.url.clone())
+    };
+    Inner::bump(&ws.inner.tabs_seq);
+    ws.inner.emit(SessionEvent::TabOpened { tab: target.clone(), opener, url });
+    let after = vec![
+        ("Page.enable", json!({})),
+        ("Page.setInterceptFileChooserDialog", json!({"enabled": true})),
+        ("Emulation.setDeviceMetricsOverride", json!({"width": w, "height": h, "deviceScaleFactor": ws.inner.dsf, "mobile": false})),
+        // A headless page has no window focus; with this it behaves as the focused page (focus events, `:focus`).
+        ("Emulation.setFocusEmulationEnabled", json!({"enabled": true})),
+    ];
+    if !run_steps(&c, &s, &what, after).await {
+        return;
+    }
+    if let Some(t) = ws.inner.st().tabs.get_mut(&target) {
+        t.set_up = true;
+    }
+    Inner::bump(&ws.inner.tabs_seq);
+}
+
+async fn setup_frame(ws: WebSession, s: String, waiting: bool) {
+    let c = ws.inner.conn.clone();
+    if !run_steps(&c, &s, "a frame", before_resume()).await {
+        return;
+    }
+    if waiting {
+        let _ = c.call("Runtime.runIfWaitingForDebugger", json!({}), Some(&s)).await;
+    }
+    run_steps(&c, &s, "a frame", vec![("Page.enable", json!({})), ("Page.setInterceptFileChooserDialog", json!({"enabled": true}))]).await;
+}
+
+/// A document request held at the request stage.
+fn paused(ws: &WebSession, s: &str, p: &Value) {
+    let inner = &ws.inner;
+    let rid = str_of(p, "requestId").to_owned();
+    let url = str_of(&p["request"], "url").to_owned();
+    let frame_id = str_of(p, "frameId").to_owned();
+    let redirect = p.get("redirectedRequestId").is_some();
+    let origin = origin_of(&url).unwrap_or_else(|| "invalid:".into());
+    let id = inner.id();
+    let (req, decision) = {
+        let mut st = inner.st();
+        let st = &mut *st;
+        let Some(tab) = st.sessions.get(s).map(|t| t.tab.clone()) else {
+            // (Posting needs no lock of the state.)
+            ws.release_request(s, &rid, false);
+            return;
+        };
+        let top_level = frame_id == tab;
+        let mut cause = None;
+        if redirect {
+            cause = Some("redirect".to_owned());
+        } else if top_level {
+            if let Some(t) = st.tabs.get_mut(&tab) {
+                if let Some((u, at)) = t.api_nav.take() {
+                    if at.elapsed() < Duration::from_secs(60) && u.trim_end_matches('/') == url.trim_end_matches('/') {
+                        cause = Some("api".to_owned());
+                    }
+                }
+            }
+        }
+        if cause.is_none() {
+            if let Some((u, reason)) = st.frame_reasons.remove(&frame_id) {
+                if u.trim_end_matches('/') == url.trim_end_matches('/') {
+                    cause = Some(reason);
+                }
+            }
+        }
+        let decision = st.origins.get(&origin).copied();
+        let mut req = NavigationRequest { id, tab, url: url.clone(), origin: origin.clone(), top_level, frame_id, cause, redirect, question: decision.is_none() };
+        if decision.is_none() {
+            if let Some(q) = st.nav_by_origin.get(&origin).copied() {
+                // A question about this origin is open: the request waits for the same answer.
+                if let Some(nq) = st.nav_questions.get_mut(&q) {
+                    nq.held.push((s.to_owned(), rid));
+                }
+                return;
+            }
+            st.nav_by_origin.insert(origin.clone(), id);
+            st.nav_questions.insert(id, NavQuestion { origin: origin.clone(), held: vec![(s.to_owned(), rid.clone())] });
+        }
+        req.url = url;
+        (req, decision)
+    };
+    match decision {
+        Some(allow) => {
+            ws.release_request(s, &rid, allow);
+            inner.emit(SessionEvent::Navigation(req));
+        }
+        None => {
+            if !inner.emit(SessionEvent::Navigation(req)) {
+                // Nobody to ask: refused, and not remembered.
+                let q = {
+                    let mut st = inner.st();
+                    st.nav_by_origin.remove(&origin);
+                    st.nav_questions.remove(&id)
+                };
+                for (s, rid) in q.map(|q| q.held).unwrap_or_default() {
+                    ws.release_request(&s, &rid, false);
+                }
+            }
+        }
+    }
+}
+
+async fn certificate_error(ws: WebSession, event: i64, url: String, error: String) {
+    let origin = origin_of(&url).unwrap_or_default();
+    let fingerprint = match host_port(&origin) {
+        Some((host, port)) => tokio::task::spawn_blocking(move || crate::tls::fetch_fingerprint(&host, port, Duration::from_secs(5)))
+            .await
+            .ok()
+            .and_then(|r| r.map_err(|e| tracing::warn!("reading the certificate of {origin}: {e}")).ok()),
+        None => None,
+    };
+    let inner = &ws.inner;
+    let id = inner.id();
+    let q = {
+        let mut st = inner.st();
+        if let Some(fp) = &fingerprint {
+            if let Some(accept) = st.certs.get(&(origin.clone(), fp.clone())).copied() {
+                drop(st);
+                ws.answer_cert_event(event, accept);
+                return;
+            }
+        }
+        let key = (origin.clone(), fingerprint.clone());
+        if let Some(q) = st.cert_by_key.get(&key).copied() {
+            if let Some(cq) = st.cert_questions.get_mut(&q) {
+                cq.events.push(event);
+                return;
+            }
+        }
+        st.cert_by_key.insert(key, id);
+        st.cert_questions.insert(id, CertQuestion { origin: origin.clone(), fingerprint: fingerprint.clone(), events: vec![event] });
+        CertificateQuestion { id, url: origin_and_path(&url), origin, error, fingerprint }
+    };
+    if !inner.emit(SessionEvent::Certificate(q)) {
+        let _ = ws.answer_certificate(id, false);
+    }
+}
+
+/// Moves a finished download (saved under its id) to its suggested name, made safe and unique.
+fn finish_download(dir: &std::path::Path, guid: &str, suggested: &str) -> Option<PathBuf> {
+    let from = dir.join(guid);
+    let mut name: String = suggested.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c }).collect();
+    name = name.trim_start_matches('.').trim().to_owned();
+    if name.is_empty() {
+        name = "download".into();
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (name[..i].to_owned(), name[i..].to_owned()),
+        _ => (name.clone(), String::new()),
+    };
+    let mut to = dir.join(&name);
+    let mut n = 1;
+    while to.exists() {
+        to = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    match std::fs::rename(&from, &to) {
+        Ok(()) => Some(to),
+        Err(_) => from.exists().then_some(from),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_names_are_safe_and_unique() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("g1"), b"a").unwrap();
+        std::fs::write(d.path().join("g2"), b"b").unwrap();
+        std::fs::write(d.path().join("g3"), b"c").unwrap();
+        assert_eq!(finish_download(d.path(), "g1", "report.txt").unwrap(), d.path().join("report.txt"));
+        assert_eq!(finish_download(d.path(), "g2", "report.txt").unwrap(), d.path().join("report (1).txt"));
+        assert_eq!(finish_download(d.path(), "g3", "../../etc/passwd").unwrap(), d.path().join("_.._etc_passwd"));
+    }
+}

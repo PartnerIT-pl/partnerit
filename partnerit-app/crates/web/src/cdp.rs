@@ -1,0 +1,307 @@
+//! The DevTools-protocol client of this crate, on the browser's `--remote-debugging-pipe` (the browser reads commands
+//! on its descriptor 3 and writes answers and events on its descriptor 4, one JSON message per NUL-terminated record).
+//! No TCP port and no WebSocket: nothing else on the machine can attach to the browser.
+//!
+//! - Calls carry an id; the answer is matched by it, with a timeout ([`Connection::call`]). [`Connection::post`] sends
+//!   without waiting, for input events: the answer to a mouse release comes only after the page's click handler
+//!   returns, and a script dialog opened there holds it (spike 8.0).
+//! - Targets are multiplexed on the one pipe by `sessionId` (flattened attach).
+//! - Events go to one consumer through a bounded queue. When the queue is full the reading thread waits, so the
+//!   browser's writes wait too: a slow consumer slows the browser instead of growing memory. The consumer must
+//!   therefore never wait for an answer while it holds an event (an answer cannot be read while the reader waits);
+//!   the page session's event task follows that rule (it only changes state and starts tasks).
+
+use crate::error::{Result, WebError};
+use crate::framing::{encode, Framer};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot, watch};
+
+/// Events the reader may have queued for the consumer before it waits.
+pub const EVENT_QUEUE: usize = 1024;
+
+/// An event from the browser.
+#[derive(Debug, Clone)]
+pub struct Event {
+    pub method: String,
+    pub params: Value,
+    /// The target session it came from; `None` for the browser itself.
+    pub session: Option<String>,
+}
+
+type Reply = std::result::Result<Value, (String, i64)>;
+
+/// One protocol connection to one browser.
+pub struct Connection {
+    writer: Mutex<Option<File>>,
+    next: AtomicU64,
+    pending: Mutex<HashMap<u64, (String, oneshot::Sender<Reply>)>>,
+    ended: watch::Sender<bool>,
+    default_timeout: Duration,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Connection {
+    /// A connection on the two ends of the pipe: `to_browser` (the browser's descriptor 3) and `from_browser` (its
+    /// descriptor 4). Starts the reading thread; the events come out of the returned queue.
+    pub fn new(to_browser: File, from_browser: File, default_timeout: Duration) -> (Arc<Connection>, mpsc::Receiver<Event>) {
+        let (tx, rx) = mpsc::channel(EVENT_QUEUE);
+        let (ended, _) = watch::channel(false);
+        let c = Arc::new(Connection {
+            writer: Mutex::new(Some(to_browser)),
+            next: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            ended,
+            default_timeout,
+        });
+        let weak = Arc::downgrade(&c);
+        std::thread::Builder::new()
+            .name("partnerit-web-pipe".into())
+            .spawn(move || read_loop(from_browser, weak, tx))
+            .expect("the pipe's reading thread starts");
+        (c, rx)
+    }
+
+    /// Whether the pipe has closed (the browser ended or [`Connection::close_pipe`] ran).
+    pub fn is_ended(&self) -> bool {
+        *self.ended.borrow()
+    }
+
+    /// Waits until the pipe has closed.
+    pub async fn wait_ended(&self) {
+        let mut rx = self.ended.subscribe();
+        let _ = rx.wait_for(|e| *e).await;
+    }
+
+    /// Closes the commands' end of the pipe. The browser ends when it sees it closed (spike 8.0: within 0.2 s).
+    pub fn close_pipe(&self) {
+        lock(&self.writer).take();
+    }
+
+    fn write(&self, id: u64, method: &str, params: Value, session: Option<&str>) -> Result<()> {
+        let mut m = json!({"id": id, "method": method, "params": params});
+        if let Some(s) = session {
+            m["sessionId"] = json!(s);
+        }
+        let bytes = encode(&m);
+        let mut w = lock(&self.writer);
+        let Some(f) = w.as_mut() else { return Err(WebError::BrowserEnded) };
+        f.write_all(&bytes).map_err(|_| WebError::BrowserEnded)
+    }
+
+    /// A call and its result, with the connection's default timeout.
+    pub async fn call(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value> {
+        self.call_timeout(method, params, session, self.default_timeout).await
+    }
+
+    /// A call and its result. A protocol error becomes [`WebError::Protocol`], or [`WebError::TargetGone`] when the
+    /// target session no longer exists.
+    pub async fn call_timeout(&self, method: &str, params: Value, session: Option<&str>, timeout: Duration) -> Result<Value> {
+        if self.is_ended() {
+            return Err(WebError::BrowserEnded);
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        lock(&self.pending).insert(id, (method.to_owned(), tx));
+        if let Err(e) = self.write(id, method, params, session) {
+            lock(&self.pending).remove(&id);
+            return Err(e);
+        }
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(Ok(v))) => Ok(v),
+            Ok(Ok(Err((msg, _code)))) => Err(protocol_error(method, &msg, session)),
+            Ok(Err(_)) => Err(WebError::BrowserEnded),
+            Err(_) => {
+                lock(&self.pending).remove(&id);
+                Err(WebError::ProtocolTimeout(method.to_owned()))
+            }
+        }
+    }
+
+    /// A call whose answer is not awaited (the answer is read and dropped).
+    pub fn post(&self, method: &str, params: Value, session: Option<&str>) {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let _ = self.write(id, method, params, session);
+    }
+
+    fn deliver(&self, id: u64, reply: Reply) {
+        if let Some((_, tx)) = lock(&self.pending).remove(&id) {
+            let _ = tx.send(reply);
+        }
+    }
+
+    fn end(&self) {
+        self.ended.send_replace(true);
+        // Dropping the senders wakes every waiting call with `BrowserEnded`.
+        lock(&self.pending).clear();
+        lock(&self.writer).take();
+    }
+}
+
+fn protocol_error(method: &str, message: &str, session: Option<&str>) -> WebError {
+    if message.contains("Session with given id not found") || message.contains("No target with given id") {
+        return WebError::TargetGone(session.unwrap_or_default().to_owned());
+    }
+    WebError::Protocol(method.to_owned(), message.to_owned())
+}
+
+fn read_loop(mut from_browser: File, conn: std::sync::Weak<Connection>, events: mpsc::Sender<Event>) {
+    let mut framer = Framer::default();
+    let mut chunk = vec![0u8; 1 << 16];
+    loop {
+        let n = match from_browser.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let records = match framer.push(&chunk[..n]) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(bytes = e.0, "the browser sent a message above the limit; closing the connection");
+                break;
+            }
+        };
+        for raw in records {
+            let Ok(mut v) = serde_json::from_slice::<Value>(&raw) else {
+                tracing::warn!("the browser sent a record that is not JSON");
+                continue;
+            };
+            let Some(c) = conn.upgrade() else { return };
+            if let Some(id) = v.get("id").and_then(Value::as_u64) {
+                let reply = match v.get_mut("error") {
+                    Some(e) => Err((
+                        e.get("message").and_then(Value::as_str).unwrap_or("error").to_owned(),
+                        e.get("code").and_then(Value::as_i64).unwrap_or(0),
+                    )),
+                    None => Ok(v.get_mut("result").map(Value::take).unwrap_or(Value::Null)),
+                };
+                c.deliver(id, reply);
+                continue;
+            }
+            drop(c);
+            let Some(method) = v.get("method").and_then(Value::as_str).map(str::to_owned) else { continue };
+            let ev = Event {
+                method,
+                params: v.get_mut("params").map(Value::take).unwrap_or(Value::Null),
+                session: v.get("sessionId").and_then(Value::as_str).map(str::to_owned),
+            };
+            // Backpressure: waits while the consumer's queue is full. A consumer that has gone away is fine.
+            let _ = events.blocking_send(ev);
+        }
+    }
+    if let Some(c) = conn.upgrade() {
+        c.end();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::fd::FromRawFd;
+
+    fn pipe() -> (File, File) {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) }
+    }
+
+    /// A fake browser on the other ends: answers every call with its method, sends one event per call, and an error
+    /// for `Fail.me`.
+    fn fake_browser(mut commands: File, mut out: File, slow: bool) {
+        std::thread::spawn(move || {
+            let mut framer = Framer::default();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = match commands.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                };
+                for raw in framer.push(&buf[..n]).unwrap() {
+                    let v: Value = serde_json::from_slice(&raw).unwrap();
+                    let id = v["id"].as_u64().unwrap();
+                    let method = v["method"].as_str().unwrap().to_owned();
+                    if method == "Hang.forever" {
+                        continue;
+                    }
+                    let mut ev = json!({"method": "Test.event", "params": {"n": id}});
+                    if let Some(s) = v.get("sessionId") {
+                        ev["sessionId"] = s.clone();
+                    }
+                    if out.write_all(&encode(&ev)).is_err() {
+                        return;
+                    }
+                    let reply = if method == "Fail.me" {
+                        json!({"id": id, "error": {"code": -32000, "message": "No node found for given backend id"}})
+                    } else if method == "Gone.session" {
+                        json!({"id": id, "error": {"code": -32001, "message": "Session with given id not found."}})
+                    } else {
+                        json!({"id": id, "result": {"method": method}})
+                    };
+                    if slow {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    if out.write_all(&encode(&reply)).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn calls_events_errors_and_end() {
+        let (cmd_r, cmd_w) = pipe();
+        let (ev_r, ev_w) = pipe();
+        fake_browser(cmd_r, ev_w, false);
+        let (c, mut events) = Connection::new(cmd_w, ev_r, Duration::from_millis(500));
+        let r = c.call("Page.enable", json!({}), Some("S1")).await.unwrap();
+        assert_eq!(r["method"], "Page.enable");
+        let e = events.recv().await.unwrap();
+        assert_eq!((e.method.as_str(), e.session.as_deref()), ("Test.event", Some("S1")));
+        assert!(matches!(c.call("Fail.me", json!({}), None).await, Err(WebError::Protocol(m, _)) if m == "Fail.me"));
+        assert!(matches!(c.call("Gone.session", json!({}), Some("S9")).await, Err(WebError::TargetGone(s)) if s == "S9"));
+        assert!(matches!(c.call("Hang.forever", json!({}), None).await, Err(WebError::ProtocolTimeout(_))));
+        // Closing the commands' end ends the fake browser, whose end of the event pipe then closes.
+        c.close_pipe();
+        tokio::time::timeout(Duration::from_secs(2), c.wait_ended()).await.unwrap();
+        assert!(matches!(c.call("Page.enable", json!({}), None).await, Err(WebError::BrowserEnded)));
+    }
+
+    #[tokio::test]
+    async fn a_slow_consumer_bounds_the_queue() {
+        let (cmd_r, cmd_w) = pipe();
+        let (ev_r, ev_w) = pipe();
+        fake_browser(cmd_r, ev_w, false);
+        let (c, mut events) = Connection::new(cmd_w, ev_r, Duration::from_secs(5));
+        // Many calls not awaited: each makes one event, nobody reads events yet. (Few enough that the rest fits the
+        // pipe's buffer: more would block the fake browser's writes and then this test's own writes.)
+        let posts = EVENT_QUEUE + 300;
+        for _ in 0..posts {
+            c.post("Page.enable", json!({}), None);
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The reader waits on the full queue: at most EVENT_QUEUE events are held, and it stays so.
+        assert_eq!(events.len(), EVENT_QUEUE);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(events.len(), EVENT_QUEUE);
+        let n = 0;
+        // Reading on lets everything through; the answers then flow again.
+        let reader = tokio::spawn(async move {
+            let mut m = 0;
+            while tokio::time::timeout(Duration::from_millis(500), events.recv()).await.ok().flatten().is_some() {
+                m += 1;
+            }
+            m
+        });
+        assert!(c.call("Page.enable", json!({}), None).await.is_ok());
+        let rest = reader.await.unwrap();
+        assert_eq!(n + rest, posts + 1);
+    }
+}
