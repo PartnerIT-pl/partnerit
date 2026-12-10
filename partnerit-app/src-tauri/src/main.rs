@@ -157,7 +157,7 @@ const BUNDLE_IDENTIFIER: &str = "pl.partnerit.app";
 fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder.plugin(
         tauri_plugin_single_instance::Builder::new()
-            .dbus_id(mode::instance_id(mode::current_isolation(), BUNDLE_IDENTIFIER))
+            .dbus_id(mode::instance_id(mode::current_isolation(), BUNDLE_IDENTIFIER, std::env::var("PARTNERIT_SELFTEST_DIR").ok().as_deref()))
             .callback(|app, _argv, _cwd| {
                 eprintln!("[partnerit] a second start was handed over to this window");
                 if let Some(window) = app.get_webview_window("main") {

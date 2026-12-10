@@ -37,9 +37,24 @@ struct Fx {
 }
 
 /// Writes an executable stand-in that prints `version_line` (whatever its arguments).
+///
+/// Executing a file while a process still holds it open for writing fails with ETXTBSY ("Text file busy"). Another test
+/// thread may fork between our `open` and `close`; the child keeps a copy of the descriptor until its own `exec`. A
+/// rename does not help (the inode is the same), so the file is written under a temporary name, closed, and
+/// then probed until an `exec` succeeds, which means no stray copy of the descriptor is left (job-j8s).
 fn stand_in(path: &Path, version_line: &str) {
-    std::fs::write(path, format!("#!/bin/sh\necho '{version_line}'\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, format!("#!/bin/sh\necho '{version_line}'\n")).unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(&tmp, path).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match std::process::Command::new(path).output() {
+            Ok(_) => break,
+            Err(e) if e.raw_os_error() == Some(26) && std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => panic!("stand-in {} cannot be run: {e}", path.display()),
+        }
+    }
 }
 
 impl Fx {

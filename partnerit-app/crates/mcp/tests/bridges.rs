@@ -146,6 +146,10 @@ impl Bridge {
     }
 }
 
+/// Margin added to the time limits of the fail-closed paths: they must not hang, but a helper process can take
+/// several seconds just to start while the whole workspace is being tested.
+const LOAD_MARGIN: Duration = Duration::from_secs(10);
+
 /// Runs the hook bridge with a payload; returns stdout, the exit code and the time it took.
 async fn hook(cli: &str, event: &str, socket: &Path, key: &Path, payload: &Value, deadline_ms: u64) -> (String, Option<i32>, Duration) {
     let t = Instant::now();
@@ -340,7 +344,9 @@ async fn mcp_bridge_with_the_application_down_exits_with_a_message() {
     let (code, err) = Bridge::spawn(&dir.path().join("absent.sock"), &token).finish().await;
     assert_eq!(code, Some(1));
     assert!(err.contains("cannot reach the partnerit application"), "{err}");
-    assert!(t.elapsed() < Duration::from_secs(3));
+    // The bound only has to catch a hang: the bridge fails at once when the socket is absent, and starting the
+    // process alone took several seconds on a loaded workstation (job-j8s).
+    assert!(t.elapsed() < LOAD_MARGIN, "took {:?}", t.elapsed());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -743,10 +749,10 @@ async fn hook_bridge_fails_closed_in_both_formats() {
         let (out, code, took) = hook("claude", "PreToolUse", sock, &key, &claude_pre("ls"), bound).await;
         assert!(is_claude_deny(&out) && code == Some(0), "{name}: {out}");
         assert!(out.contains("fail-closed"), "{name}: {out}");
-        assert!(took < Duration::from_millis(bound + 1500), "{name}: took {took:?}");
+        assert!(took < Duration::from_millis(bound) + LOAD_MARGIN, "{name}: took {took:?}");
         let (out, code, took) = hook("copilot", "preToolUse", sock, &key, &copilot_pre("ls"), bound).await;
         assert!(is_copilot_deny(&out) && code == Some(0), "{name}: {out}");
-        assert!(took < Duration::from_millis(bound + 1500), "{name}: took {took:?}");
+        assert!(took < Duration::from_millis(bound) + LOAD_MARGIN, "{name}: took {took:?}");
         let (out, _, _) = hook("claude", "UserPromptSubmit", sock, &key, &json!({"prompt":"FAKE-CONTENT"}), bound).await;
         assert!(is_block(&out), "{name}: {out}");
         let (out, _, _) = hook("copilot", "userPromptSubmitted", sock, &key, &json!({"prompt":"FAKE-CONTENT"}), bound).await;
@@ -894,8 +900,10 @@ async fn risky_shell_commands_are_held_decided_by_the_panel_and_redeemed_once() 
     };
 
     // Held, fast (the measurement runs in the background), with the id; repeating finds the same hold.
-    let (out, _, took) = hook("claude", "PreToolUse", &s, &key, &pre("rm -rf build", &cwd), 5000).await;
-    assert!(is_claude_deny(&out) && took < Duration::from_secs(4), "{out} after {took:?}");
+    // The bridge's own deadline is long here, so that an answer that waited for the measurement would show as
+    // reaching it; the bound is below that deadline and generous for a loaded machine (job-j8s).
+    let (out, _, took) = hook("claude", "PreToolUse", &s, &key, &pre("rm -rf build", &cwd), 15000).await;
+    assert!(is_claude_deny(&out) && took < Duration::from_secs(12), "{out} after {took:?}");
     let r = reason(&out);
     assert!(r.contains("approval_wait") && r.contains("run exactly the same shell command again"), "{r}");
     let first = id_in(&r);
@@ -912,7 +920,7 @@ async fn risky_shell_commands_are_held_decided_by_the_panel_and_redeemed_once() 
 
     // The measured report reaches the panel.
     let t = Instant::now();
-    while panel.pending()[0].measuring && t.elapsed() < Duration::from_secs(10) {
+    while panel.pending()[0].measuring && t.elapsed() < Duration::from_secs(60) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(panel.pending()[0].summary.starts_with("delete 5 files"), "{}", panel.pending()[0].summary);

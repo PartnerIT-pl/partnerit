@@ -88,8 +88,13 @@
 # control must not have reached the X session; and the fake passwords must be in no file of the window's data directory.
 #
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login stored ssh
-# sessions audit incidents sync agent kb rdp vnc revoke offline expired) runs only those cases; the stored login is made first when
+# sessions audit incidents sync agent kb rdp vnc revoke offline expired single-instance) runs only those cases; the stored login is made first when
 # a case of the server mode is among them. Without it every case runs.
+#
+# The single-instance step (job-wzb, needs no login; a "case" of its own for PARTNERIT_E2E_ONLY, but without a result object):
+# the window is started with no case, so it stays open. A second start with the same PARTNERIT_SELFTEST_DIR must exit 0 and
+# the first window must log the hand-over; a start with another directory (another identifier of the guard) must keep
+# running. Without it two window runs at once, from two checkouts, would hand over to each other.
 #
 # Prints one PASS:/FAIL: line per assertion; exits 0 only when all pass. The container, the server and the work
 # directory are removed at the end, also after a failure.
@@ -194,7 +199,7 @@ run_case() {
 needs_login() {
   local c
   for c in $ONLY; do
-    case $c in mode-choice | standalone | mode-pinned) ;; *) return 0 ;; esac
+    case $c in mode-choice | standalone | mode-pinned | single-instance) ;; *) return 0 ;; esac
   done
   return 1
 }
@@ -820,6 +825,35 @@ run_case login pl_PL.UTF-8                      # 1, 2, 6: logged-out start, rea
 if want login; then check_login_case; fi
 run_case seed en_US.UTF-8                       # leaves a stored login
 if want login; then check_login_server; fi
+# The single-instance guard of the self-test: the identifier follows PARTNERIT_SELFTEST_DIR (job-wzb). The first window has no
+# case to run and stays open (the page's own test run is off: it would end the window); the others are started against it, then every process is ended.
+check_single_instance() {
+  local a="$WORK/single-a" b="$WORK/single-b" p1 p3 code=""
+  local hand_over='\[partnerit\] a second start was handed over to this window'
+  mkdir -p "$a" "$b"
+  env -u PARTNERIT_UI_SELFTEST LANG=en_US.UTF-8 PARTNERIT_SELFTEST_DIR=$a "${LIM[@]}" "$BIN" >"$WORK/single-1.out" 2>"$WORK/single-1.err" &
+  p1=$!
+  sleep 8   # the guard is the first plugin; its D-Bus name is taken long before the page is up
+  if ! kill -0 "$p1" 2>/dev/null; then fail "single-instance: the first window did not stay open"; return; fi
+  env -u PARTNERIT_UI_SELFTEST LANG=en_US.UTF-8 PARTNERIT_SELFTEST_DIR=$a timeout 30 "${LIM[@]}" "$BIN" >"$WORK/single-2.out" 2>"$WORK/single-2.err"
+  code=$?
+  if [ "$code" = 0 ]; then pass "single-instance: a second start with the same directory exited 0"
+  else fail "single-instance: a second start with the same directory exited $code (0 expected; 124 is a timeout)"; fi
+  sleep 1
+  if grep -q "$hand_over" "$WORK/single-1.err"; then pass "single-instance: the first window logged the hand-over"
+  else fail "single-instance: the first window did not log the hand-over"; fi
+  if kill -0 "$p1" 2>/dev/null; then pass "single-instance: the first window is still open"; else fail "single-instance: the first window ended"; fi
+  env -u PARTNERIT_UI_SELFTEST LANG=en_US.UTF-8 PARTNERIT_SELFTEST_DIR=$b "${LIM[@]}" "$BIN" >"$WORK/single-3.out" 2>"$WORK/single-3.err" &
+  p3=$!
+  sleep 8
+  if kill -0 "$p3" 2>/dev/null; then pass "single-instance: a start with another directory keeps running"
+  else fail "single-instance: a start with another directory ended (the identifier does not follow the directory)"; fi
+  if grep -q "$hand_over" "$WORK/single-1.err" && [ "$(grep -c "$hand_over" "$WORK/single-1.err")" = 1 ]; then pass "single-instance: the other directory's start was not handed over to the first window"
+  else fail "single-instance: the first window logged more than one hand-over"; fi
+  kill "$p3" "$p1" 2>/dev/null
+  wait "$p3" "$p1" 2>/dev/null
+}
+if want single-instance; then check_single_instance; fi
 run_case stored en_US.UTF-8                     # 3: start with the stored refresh token, no browser
 if want stored; then
   if python3 -c "import json,sys;r=[json.loads(l) for l in open(sys.argv[1]).read().splitlines() if l.strip().startswith('{') and json.loads(l)['kind']=='login'];sys.exit(0 if r[-1].get('data')=={'method':'stored'} else 1)" "$(audit_file)"; then
