@@ -334,3 +334,34 @@ fn missing_copilot_config_is_a_warning_and_env_of_enclosing_sessions_is_removed(
         }
     }
 }
+
+#[test]
+fn claude_turns_off_the_plugins_the_project_enables() {
+    let fx = Fx::new();
+    let work = fx.base.path().join("plugin work");
+    std::fs::create_dir_all(work.join(".claude")).unwrap();
+    std::fs::write(
+        work.join(".claude/settings.json"),
+        "{\"enabledPlugins\": {\"on@mkt\": true, \"off@mkt\": false, \"other@mkt\": true}}",
+    )
+    .unwrap();
+    let mut req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-plugins");
+    req.workdir = work.clone();
+    let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    let s = read_json(&l.dir().join("settings.json"));
+    assert_eq!(s["enabledPlugins"], serde_json::json!({"on@mkt": false, "other@mkt": false}));
+    assert!(s["hooks"]["PreToolUse"].is_array() && l.warnings().is_empty(), "{:?}", l.warnings());
+    assert!(has_pair(l.args(), "--setting-sources", "project"));
+
+    // No project file: no `enabledPlugins` key. An unreadable one: a warning.
+    let req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-noplugins");
+    let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    assert!(read_json(&l.dir().join("settings.json")).get("enabledPlugins").is_none());
+    std::fs::write(work.join(".claude/settings.json"), "{not json").unwrap();
+    let req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-badplugins");
+    let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
+    let l = prepare(&LaunchRequest { workdir: work, ..req }, &secrets).unwrap();
+    assert_eq!(l.warnings().len(), 1, "{:?}", l.warnings());
+}

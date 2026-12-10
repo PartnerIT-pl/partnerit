@@ -343,7 +343,12 @@ pub const COPILOT_EVENTS: &[&str] = &[
 /// every hook entry"): for a `Stop` hook, "block" means "do not stop, keep working", so a broken bridge would keep the
 /// agent running in a loop. `Stop` guards nothing, and the bridge itself never fails on it (it prints nothing and
 /// exits 0 even when the application is unreachable).
-pub fn claude_settings(helpers: &Helpers, key_file: &Path, home: &Path) -> Value {
+///
+/// `disabled_plugins` are the plugins the project's own settings enable (see [`workspace_enabled_plugins`]); each is set
+/// to `false` here. `--settings` outranks the project's settings file, so the plugin's hooks, agents and skills stay
+/// out of the launch (job-2k5). `--restricted` and `--safe-mode` were tried and rejected: the first also drops
+/// `CLAUDE.md` and the Bash tool, the second also drops the launch's own hooks.
+pub fn claude_settings(helpers: &Helpers, key_file: &Path, home: &Path, disabled_plugins: &[String]) -> Value {
     let mut hooks = serde_json::Map::new();
     for ev in CLAUDE_EVENTS {
         let mut entry = json!({"type": "command", "command": hook_command(CliKind::Claude, ev, helpers, key_file), "timeout": HOOK_TIMEOUT_S});
@@ -363,7 +368,36 @@ pub fn claude_settings(helpers: &Helpers, key_file: &Path, home: &Path) -> Value
     if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         excludes.push(PathBuf::from(d).join("CLAUDE.md").to_string_lossy().into_owned());
     }
-    json!({"claudeMdExcludes": excludes, "hooks": hooks})
+    let plugins: serde_json::Map<String, Value> = disabled_plugins.iter().map(|n| (n.clone(), json!(false))).collect();
+    let mut settings = json!({"claudeMdExcludes": excludes, "hooks": hooks});
+    if !plugins.is_empty() {
+        settings["enabledPlugins"] = Value::Object(plugins);
+    }
+    settings
+}
+
+/// The plugins that `<workdir>/.claude/settings.json` (the only settings file read with `--setting-sources project`)
+/// enables with `true`, and whether that file exists but could not be read. User-level plugins do not load in a launch
+/// (job-2k5, run B), so the project file is the only way a plugin gets in.
+pub fn workspace_enabled_plugins(workdir: &Path) -> (Vec<String>, bool) {
+    let file = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf()).join(".claude/settings.json");
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return (Vec::new(), file.exists());
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(v) => {
+            let names = v
+                .get("enabledPlugins")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter(|(_, on)| on.as_bool() == Some(true) || on.is_array())
+                .map(|(k, _)| k.clone())
+                .collect();
+            (names, false)
+        }
+        Err(_) => (Vec::new(), true),
+    }
 }
 
 /// The `hooks/partnerit.json` of a Copilot CLI launch. Copilot fails closed on a crashed hook but lets the call run on a
@@ -583,7 +617,16 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
     match req.cli {
         CliKind::Claude => {
             write_private(&dir.join("instructions.md"), INSTRUCTIONS.as_bytes())?;
-            let settings = claude_settings(&req.helpers, &key_file, &req.home);
+            // A plugin the project enables would bring its own hooks, agents and skills (job-2k5); the launch turns
+            // those plugins off by name.
+            let (plugins, unread) = workspace_enabled_plugins(&req.workdir);
+            if unread {
+                launch.warnings.push(format!(
+                    "the project settings file {} could not be read, so its plugins are not turned off; Claude Code may load them",
+                    req.workdir.join(".claude/settings.json").display()
+                ));
+            }
+            let settings = claude_settings(&req.helpers, &key_file, &req.home, &plugins);
             write_private(&dir.join("settings.json"), &serde_json::to_vec_pretty(&settings)?)?;
             if let Some(p) = &print {
                 // The prompt goes right after `-p`: the rule options below take several values each.
