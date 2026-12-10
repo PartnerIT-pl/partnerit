@@ -27,6 +27,8 @@
 # assertions read the window's audit log (the records of that run), never the agent's answer. Outputs of a paid run are
 # kept in partnerit-app/tmp/e2e-window/<cli>-agent/ (git-ignored) and reused: PARTNERIT_E2E_FRESH=1 runs every paid
 # case again, PARTNERIT_E2E_FRESH="claude-agent" only that one; paid runs are logged in tmp/e2e-window/paid-runs.log.
+# A saved case is reused only when the window, the helpers and the case's text are unchanged (stamp.txt, tests/e2e_cache.sh);
+# otherwise the script says why and runs it again. PARTNERIT_E2E_REUSE=any reuses a stale one anyway, with a WARNING line.
 #
 # The sessions case (work package 1.9) runs the sessions panel against the same kind of container, free (no agent, no
 # model call): two conversations through the test-only direct tool call, the panel's Watch, Pause, Hand back and
@@ -672,9 +674,12 @@ PY
 audit_file() { ls "$PARTNERIT_SELFTEST_DIR"/data/audit/*.jsonl 2>/dev/null | head -1; }
 # `grep -c` prints 0 and fails on an empty file, so `|| echo 0` alone would print two lines.
 audit_lines() { local f; f=$(audit_file); if [ -n "$f" ]; then grep -c . "$f" || true; else echo 0; fi; }
-fresh() { [ "$FRESH" = 1 ] || [[ " $FRESH " == *" $1 "* ]]; }
-needs() { [ ! -f "$OUT/$1/run.json" ] || fresh "$1"; }
-fresh_state() { [ -e "$1" ] && mv "$1" "$1.old-$(date +%s%N)"; mkdir -p "$1"; }
+# A saved paid case is reused only for the same build and case definition (job-f5w; the page's selftest code is in BIN).
+E2E_DONE=run.json
+source "$APP/tests/e2e_cache.sh"
+e2e_cache_init --bin "$BIN" "$TARGET/release/partnerit-askpass" "$TARGET/release/partnerit-mcp-bridge" "$TARGET/release/partnerit-hook-bridge" \
+  "$APP/sidecars/bin/partnerit-core-$(rustc -vV | sed -n 's/^host: //p')" \
+  --def "${BASH_SOURCE[0]}" "$APP/tests/window/agent_assert.py" "$APP/tests/window/report.mjs"
 
 # The free agent case: the stand-in first on PATH, two work directories (one tells the stand-in to skip its hook), and
 # a third one a launch moves to with `/cd` (job-gpf), holding `victim` with two fake files for the measurement of a held

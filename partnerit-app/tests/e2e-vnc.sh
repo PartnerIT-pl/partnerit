@@ -23,6 +23,9 @@
 # every case again; PARTNERIT_E2E_FRESH="claude-type" only that one. PARTNERIT_E2E_CLIS="claude" limits the CLIs (empty: the free
 # case only). The script deletes nothing: a fresh run moves the old outputs aside. Runs go through scripts/run-limited.sh
 # (memory cap).
+# A saved case is reused only when the binaries it runs and the case text (this script, its assert file) are unchanged
+# (stamp.txt in the case directory, tests/e2e_cache.sh); otherwise the script says why and runs it again (paid).
+# PARTNERIT_E2E_REUSE=any reuses a stale case anyway, with a WARNING line.
 set -u
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$APP/.." && pwd)"
@@ -39,9 +42,6 @@ pass() { echo "PASS: $*"; passes=$((passes+1)); }
 fail() { echo "FAIL: $*"; fails=$((fails+1)); }
 check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
 py() { python3 "$APP/tests/e2e_vnc_assert.py" "$@"; }
-fresh() { [ "$FRESH" = 1 ] || [[ " $FRESH " == *" $1 "* ]]; }
-needs() { [ ! -f "$OUT/$1/summary.json" ] || fresh "$1"; }
-fresh_state() { [ -e "$1" ] && mv "$1" "$1.old-$(date +%s%N)"; mkdir -p "$1"; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-vnc-$1-XXXXXX"; }
 
 # The terminal core the driver starts (sidecars/build-core.sh: partnerit-core/ built for this host).
@@ -49,6 +49,8 @@ CARGO_TERM_QUIET=true "$LIMIT" "$APP/sidecars/build-core.sh" > /dev/null || { ec
 "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
+source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
+e2e_cache_init --bin "$DRIVER" "$CORE" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" "$APP/target/debug/partnerit-askpass" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_vnc_assert.py"
 
 # ---- the containers (started only when a case needs them)
 NAME="partnerit-e2e-vnc-$$"

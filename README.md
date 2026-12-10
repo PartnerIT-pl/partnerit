@@ -706,6 +706,14 @@ naming a tool, and asserts that `tmux_web_open` and `tmux_web_snapshot` of that 
 that no browser started from the agent's shell was allowed. `PARTNERIT_E2E_CLIS=` runs no case. The test driver is behind a compile-time feature that
 release builds do not contain (`partnerit-app/scripts/check-release-has-no-test-driver.sh`).
 
+Saved outputs of a case (`partnerit-app/tmp/e2e*/<case>/`) are reused only when they were made by the same build and the
+same case definition: each case directory holds a `stamp.txt` with hashes of the binaries the case runs (the test driver,
+the terminal core, the helper bridges, or the window) and of the script and its assert files (comment-only lines do not
+count; an edit to code anywhere in the script or assert file makes all its saved cases stale). Otherwise the script says why,
+moves the old outputs aside and runs the case again, which for an agent case is a paid run. Outputs saved before the
+stamps existed count as stale. `PARTNERIT_E2E_REUSE=any` reuses stale outputs anyway with a `WARNING` line (to iterate on
+assertions on purpose); `PARTNERIT_E2E_FRESH` works as before. The logic is in `partnerit-app/tests/e2e_cache.sh`.
+
 `partnerit-app/tests/e2e-ssh.sh` tests the `tmux_ssh_*` tools the same way against a local sshd container
 (`partnerit-app/tests/sshd`, published on 127.0.0.1 only, visibly fake passwords, removed at the end; needs
 Docker). The driver answers the password window from a script file. Driver-only cases without an agent are free

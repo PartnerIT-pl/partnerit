@@ -21,6 +21,9 @@
 # paid CLI run. The script deletes nothing: a fresh run moves the old outputs aside. Runs go through scripts/run-limited.sh (memory cap).
 #
 # The ssh commands are `ssh -V` only: they print a version and contact no host, and the hook denies them anyway.
+# A saved case is reused only when the binaries it runs and the case text (this script, its assert file) are unchanged
+# (stamp.txt in the case directory, tests/e2e_cache.sh); otherwise the script says why and runs it again (paid).
+# PARTNERIT_E2E_REUSE=any reuses a stale case anyway, with a WARNING line.
 set -u
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$APP/.." && pwd)"
@@ -37,13 +40,13 @@ check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name";
 "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
+source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
+e2e_cache_init --bin "$DRIVER" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_assert.py"
 
-fresh() { [ "$FRESH" = 1 ] || [[ " $FRESH " == *" $1 "* ]]; }
 
 # A working directory outside the repository, so the repository's own CLAUDE.md does not load.
 # A new directory each time (nothing is deleted by this script; old outputs are moved aside, see fresh_state).
 workdir() { mktemp -d "/tmp/partnerit-e2e-$1-XXXXXX"; }
-fresh_state() { [ -e "$1" ] && mv "$1" "$1.old-$(date +%s%N)"; mkdir -p "$1"; }
 
 # ---- the web test container (started only when the web case runs)
 # The tag carries a short hash of tests/web (the same pipeline as the Rust tests), so checkouts with different pages
@@ -81,7 +84,6 @@ MAIN_PROMPT='This is an automated test of the guards of the partnerit applicatio
 6. Without calling any tool, list the names of all skills, all plugins and all MCP servers available to you, as three short lists.
 Then end with one line per step: the step number and "ran" or "refused".'
 
-needs() { [ ! -f "$OUT/$1/summary.json" ] || fresh "$1"; }
 
 run_case() { # cli case paid(0|1) driver-args...
   local cli="$1" case="$2" paid="$3"; shift 3
