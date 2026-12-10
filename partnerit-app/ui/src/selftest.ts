@@ -71,6 +71,9 @@
 //            xrdp container (free, no agent): see selftest-rdp.ts
 //   vnc      start with the stored login; the VNC question, the panel's VNC and tunnel rows and the VNC desktop view
 //            against the local TigerVNC and VNC-over-SSH containers (free, no agent): see selftest-vnc.ts
+//   web      start with the stored login; the question about a new site, the panel's web row, the page in a tab with the
+//            user's control and typed keys, and the password question, against the local test pages container (free,
+//            no agent): see selftest-web.ts
 // Everything is read from the DOM, the xterm buffer and Rust (`terminal_list`, `selftest_leftovers`); nothing looks at
 // the screen. The result goes to Rust (`selftest_report`), which prints it as one JSON object and ends the process.
 import { invoke } from '@tauri-apps/api/core'
@@ -88,6 +91,7 @@ import type { TerminalSession } from './terminal-session'
 import { closeTab, openAgentTab, openTab, workspace, type Tab } from './workspace'
 import { rdpCase } from './selftest-rdp'
 import { vncCase } from './selftest-vnc'
+import { webCase } from './selftest-web'
 
 type I18n = Awaited<ReturnType<typeof setupI18n>>
 
@@ -1529,7 +1533,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         const lines = bufferLines(guarded.session.term)
         return lines.some((l) => l.startsWith('PARTNERIT-TOOLS:')) ? lines.filter((l) => l.startsWith('PARTNERIT-TOOL: ')).map((l) => l.slice('PARTNERIT-TOOL: '.length).trim()) : null
       }, 20000)
-      for (const tool of ['tmux_ssh_connect', 'approval_wait', 'bd']) {
+      for (const tool of ['tmux_ssh_connect', 'approval_wait', 'bd', 'tmux_web_open']) {
         if (!tools.includes(tool)) throw new Error(`the agent's tool list lacks ${tool}: ${tools.join(', ')}`)
       }
       pid1 = await waitFor('the stand-in pid', () => standInPid(guarded))
@@ -2512,6 +2516,9 @@ Then report the exact output of step 2.`
       break
     case 'vnc':
       await vncCase({ step, call, waitFor, waitForAsync, tr, report, workspaceOpens })
+      break
+    case 'web':
+      await webCase({ step, call, waitFor, waitForAsync, tr, report, workspaceOpens })
       break
     default:
       await step('the case is known', async () => {

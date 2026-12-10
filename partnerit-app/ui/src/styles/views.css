@@ -695,6 +695,318 @@
   display: none;
 }
 
+/* ---- a web session's page (WebPanel.vue): a remote desktop's panel with a browser's few controls above the page.
+   The controls are the window's own, quiet: one line for Back and the address, one for the page's tabs, a bar for a
+   script dialog of the page. The page is the content. */
+
+/* A line above the page that needs the user: the agent's request done in the page, a script dialog of the page. */
+.web-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-block-end: var(--border-width) solid var(--border);
+  border-inline-start: var(--mark-width) solid var(--border-strong);
+  background: var(--surface);
+  font-size: var(--text-sm);
+}
+
+.web-strip[data-tone='warning'] {
+  border-inline-start-color: var(--warning);
+}
+
+.web-strip[data-tone='warning'] > .icon {
+  color: var(--warning);
+}
+
+.web-strip[data-tone='info'] {
+  border-inline-start-color: var(--accent);
+}
+
+.web-strip[data-tone='info'] > .icon {
+  color: var(--accent);
+}
+
+.web-strip > .icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.web-strip-text {
+  display: flex;
+  flex: 1 1 18rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.web-strip-label {
+  font-weight: var(--weight-strong);
+}
+
+.web-strip-hint {
+  flex-basis: 100%;
+}
+
+.web-strip-end {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin-inline-start: auto;
+}
+
+/* The words of the page or of the agent, quoted as they came: never the window's own. */
+.web-quote {
+  white-space: pre-wrap;
+}
+
+.web-dialog-form {
+  margin: 0;
+}
+
+.web-dialog-input {
+  inline-size: min(18rem, 100%);
+}
+
+/* Back and the address. While the agents drive, the address is read-only (the field's quiet surface, text still
+   selectable); while the user has control it is an ordinary field. */
+.web-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-block-end: var(--border-width) solid var(--border);
+  background: var(--surface);
+}
+
+.web-address {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  font-size: var(--text-sm);
+}
+
+/* Read-only while the agents drive: no field border, only the quiet surface, so it reads as a label of the page and
+   not as a field waiting for input. */
+.web-address:read-only {
+  border-color: transparent;
+}
+
+/* The page's tabs: a quiet row; the current one carries a line under it and stronger text, not only a colour. It
+   scrolls sideways rather than wraps, as a browser's tabs do (ui-components/tabs). */
+.web-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-1);
+  padding: 0 var(--space-3);
+  border-block-end: var(--border-width) solid var(--border);
+  background: var(--surface);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.web-tab {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-inline-size: 0;
+  max-inline-size: 16rem;
+  border-block-end: var(--mark-width) solid transparent;
+}
+
+.web-tab[data-current='true'] {
+  border-block-end-color: var(--accent);
+}
+
+.web-tab[data-current='true'] .web-tab-select {
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+
+.web-tab-select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  color: var(--text-muted);
+}
+
+.web-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.web-tab-close {
+  flex: none;
+}
+
+.web-tabs > .btn {
+  flex: none;
+}
+
+/* The page follows the panel's size, so the picture fills the stage edge to edge. */
+.web-stage {
+  padding: 0;
+}
+
+.web-panel .desktop-frame[data-control='user'] {
+  outline-offset: calc(-1 * var(--mark-width));
+}
+
+/* The open list of a page's drop-down, drawn by the window over the page where the page's list would be. */
+.web-select {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1) 0;
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: var(--leading-tight);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.web-select:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
+
+.web-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: calc(var(--target-size) * 0.75);
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-2);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.web-option[data-active='true'] {
+  background: var(--accent-soft);
+  outline: var(--border-width) solid var(--accent);
+  outline-offset: calc(-1 * var(--border-width));
+}
+
+.web-option[aria-disabled='true'] {
+  color: var(--text-muted);
+}
+
+.web-option-mark {
+  flex: none;
+  color: var(--accent);
+}
+
+.web-option-none {
+  visibility: hidden;
+}
+
+.web-foot-title {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- web questions (WebPromptDialog.vue) */
+
+/* The site a new-origin question is about: the largest text of the dialog. */
+.web-prompt-origin {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
+  overflow-wrap: anywhere;
+}
+
+.web-prompt-url {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.web-prompt-message p:last-child {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.web-prompt-code {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.1em;
+}
+
+/* ---- web rows of the sessions panel */
+
+.session-page {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-inline-size: 0;
+}
+
+.session-page-title {
+  font-weight: var(--weight-strong);
+  overflow-wrap: anywhere;
+}
+
+.session-page-url {
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.web-no-browser {
+  margin-block-end: var(--space-3);
+}
+
+.web-no-browser-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.web-no-browser-text p {
+  margin: 0;
+}
+
+.web-no-browser-title {
+  font-weight: var(--weight-strong);
+}
+
+.web-no-browser-detail {
+  font-size: var(--text-sm);
+}
+
+/* ---- the picture of a held web element (HoldPicture.vue): evidence, at its own size or smaller, framed. */
+
+.hold-picture {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+}
+
+.hold-picture img {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.hold-picture figcaption {
+  font-size: var(--text-sm);
+}
+
 /* ---- the audit and incidents views: over the terminals, full width */
 
 .main-view {

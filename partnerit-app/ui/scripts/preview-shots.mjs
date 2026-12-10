@@ -192,8 +192,9 @@ const LINT = `(() => {
     }
     return null
   }
-  // What lies over the page by design: an open panel, view, menu or popover covers what is under it.
-  const OVERLAY = '.side-panel, .main-view, .popover-panel, .menu, dialog'
+  // What lies over the page by design: an open panel, view, menu or popover covers what is under it, and the window's
+  // list of a web page's drop-down covers the page.
+  const OVERLAY = '.side-panel, .main-view, .popover-panel, .menu, dialog, .web-select'
   const controls = [...scope.querySelectorAll('button, input, select, textarea, a[href], [role=tab], [tabindex="0"]')].filter((e) => visible(e) && !e.closest('.xterm'))
   for (const e of controls) {
     const r = e.getBoundingClientRect()
@@ -440,6 +441,29 @@ const VIEWS = [
   ['desktop-vnc-user', 'desktop=vnc-user'],
   ['vnc-disconnect', 'dialog=disconnect-vnc'],
   ['approvals-vnc', 'panel=approvals&holds=vnc'],
+  // Web sessions (work package 8.4): the page in a tab (the agents drive, the user has control, several tabs, the
+  // window's list of a drop-down, a script dialog of the page in both controls, the agent's request done in the page,
+  // the end), the five questions, the web row, no browser, the disconnect, and a click held with the element's picture.
+  ['web-page-agent', 'desktop=web-agent'],
+  ['web-page-user', 'desktop=web-user'],
+  ['web-page-tabs', 'desktop=web-tabs'],
+  ['web-page-select', 'desktop=web-select'],
+  ['web-page-dialog', 'desktop=web-dialog'],
+  ['web-page-prompt', 'desktop=web-prompt'],
+  ['web-page-asked', 'desktop=web-asked'],
+  ['web-page-closed', 'desktop=web-closed'],
+  ['web-origin', 'dialog=web-origin'],
+  ['web-origin-agent', 'dialog=web-origin-agent'],
+  ['web-certificate', 'dialog=web-certificate'],
+  ['web-certificate-changed', 'dialog=web-certificate-changed'],
+  ['web-password', 'dialog=web-password'],
+  ['web-code', 'dialog=web-code'],
+  ['web-auth', 'dialog=web-auth'],
+  ['web-ask', 'dialog=web-ask'],
+  ['web-sessions', 'panel=sessions&scroll=web'],
+  ['web-no-browser', 'panel=sessions&browser=missing'],
+  ['web-disconnect', 'dialog=disconnect-web'],
+  ['web-approvals', 'panel=approvals&holds=web'],
   ['agent-start', 'dialog=agent'],
   ['shortcuts', 'dialog=shortcuts'],
   ['disconnect', 'dialog=disconnect'],

@@ -20,6 +20,8 @@ interface Stream {
   inFlight: number
   width: number
   height: number
+  host: string
+  look: 'windows' | 'x11' | 'web'
 }
 
 const streams = new Map<number, Stream>()
@@ -56,12 +58,85 @@ function paintX(c: HTMLCanvasElement, host: string): HTMLCanvasElement {
   return c
 }
 
+/** Where the fake web page draws its "Role" drop-down, for a page of `width` (picture pixels). */
+export function webSelectBounds(width: number): { x: number; y: number; width: number; height: number } {
+  const nav = width >= 720 ? 180 : 0
+  return { x: nav + 24, y: 128, width: 200, height: 32 }
+}
+
+/** Draws the fake web page of a web session: a plain admin console with a filter and a table of users. */
+function paintWeb(c: HTMLCanvasElement, host: string): HTMLCanvasElement {
+  const g = c.getContext('2d')!
+  const { width, height } = c
+  g.fillStyle = '#ffffff'
+  g.fillRect(0, 0, width, height)
+  g.fillStyle = '#1f3347'
+  g.fillRect(0, 0, width, 48)
+  g.fillStyle = '#ffffff'
+  g.font = '600 15px sans-serif'
+  g.fillText('Demo admin console', 20, 30)
+  g.font = '13px sans-serif'
+  g.fillText(`demo-admin · ${host}`, Math.max(220, width - 220), 30)
+  const nav = width >= 720 ? 180 : 0
+  if (nav) {
+    g.fillStyle = '#f2f4f6'
+    g.fillRect(0, 48, nav, height - 48)
+    g.fillStyle = '#1b1d21'
+    for (const [i, item] of ['Dashboard', 'Users', 'Roles', 'Audit log', 'Settings'].entries()) {
+      if (i === 1) {
+        g.fillStyle = '#dde5ee'
+        g.fillRect(0, 70 + i * 32, nav, 30)
+        g.fillStyle = '#1b1d21'
+      }
+      g.fillText(item, 20, 90 + i * 32)
+    }
+  }
+  const x = nav + 24
+  g.fillStyle = '#1b1d21'
+  g.font = '600 22px sans-serif'
+  g.fillText('Users', x, 92)
+  g.font = '13px sans-serif'
+  g.fillText('Role', x, 120)
+  const b = webSelectBounds(width)
+  g.strokeStyle = '#8a939c'
+  g.strokeRect(b.x + 0.5, b.y + 0.5, b.width - 1, b.height - 1)
+  g.fillText('Operator', b.x + 10, b.y + 21)
+  g.fillText('▾', b.x + b.width - 20, b.y + 21)
+  g.fillStyle = '#2f6fb3'
+  g.fillRect(b.x + b.width + 16, b.y, 90, b.height)
+  g.fillStyle = '#ffffff'
+  g.fillText('Filter', b.x + b.width + 42, b.y + 21)
+  const rows = [
+    ['demo-user-0003', 'Operator', '2026-12-09'],
+    ['demo-user-0007', 'Operator', '2026-11-02'],
+    ['demo-user-0012', 'Operator', '2026-08-17'],
+    ['demo-user-0019', 'Operator', '2026-12-10'],
+  ]
+  const ty = 196
+  g.fillStyle = '#f2f4f6'
+  g.fillRect(x, ty, Math.min(640, width - x - 24), 32)
+  g.fillStyle = '#1b1d21'
+  g.font = '600 13px sans-serif'
+  ;['Account', 'Role', 'Last sign-in'].forEach((h, i) => g.fillText(h, x + 12 + i * 200, ty + 21))
+  g.font = '13px sans-serif'
+  rows.forEach((r, j) => {
+    r.forEach((v, i) => g.fillText(v, x + 12 + i * 200, ty + 56 + j * 34))
+    g.strokeStyle = '#e3e6ea'
+    g.beginPath()
+    g.moveTo(x, ty + 66 + j * 34 + 0.5)
+    g.lineTo(x + Math.min(640, width - x - 24), ty + 66 + j * 34 + 0.5)
+    g.stroke()
+  })
+  return c
+}
+
 /** Draws the fake desktop of a session. */
-function paint(width: number, height: number, host: string, look: 'windows' | 'x11' = 'windows'): HTMLCanvasElement {
+function paint(width: number, height: number, host: string, look: 'windows' | 'x11' | 'web' = 'windows'): HTMLCanvasElement {
   const c = document.createElement('canvas')
   c.width = width
   c.height = height
   if (look === 'x11') return paintX(c, host)
+  if (look === 'web') return paintWeb(c, host)
   const g = c.getContext('2d')!
   g.fillStyle = '#245a8c'
   g.fillRect(0, 0, width, height)
@@ -153,10 +228,15 @@ function pump(s: Stream): void {
 }
 
 /** `rdp_view_open` and `vnc_view_open`: starts a stream of the session's desktop to `sink`. */
-export function openView(name: string, size: { width: number; height: number }, host: string, sink: Sink, look: 'windows' | 'x11' = 'windows'): number {
+export function openView(name: string, size: { width: number; height: number }, host: string, sink: Sink, look: 'windows' | 'x11' | 'web' = 'windows'): number {
   const view = nextView++
-  const s: Stream = { view, name, sink, queue: [], inFlight: 0, width: size.width, height: size.height }
+  const s: Stream = { view, name, sink, queue: [], inFlight: 0, width: size.width, height: size.height, host, look }
   streams.set(view, s)
+  // A web page comes as whole JPEG frames, and the browser draws no pointer.
+  if (look === 'web') {
+    void webFrame(s)
+    return view
+  }
   void (async () => {
     const picture = paint(size.width, size.height, host, look)
     sink({ type: 'size', width: size.width, height: size.height })
@@ -174,6 +254,30 @@ export function openView(name: string, size: { width: number; height: number }, 
     sink({ type: 'pointer', x: Math.round(size.width * 0.5), y: Math.round(size.height * 0.36), visible: true })
   })()
   return view
+}
+
+/** One whole frame of a web page, at the stream's size. */
+async function webFrame(s: Stream): Promise<void> {
+  const picture = paint(s.width, s.height, s.host, 'web')
+  s.sink({ type: 'size', width: s.width, height: s.height })
+  s.queue.push(await jpegTile(picture, 0, 0, s.width, s.height, true))
+  pump(s)
+}
+
+/** `web_view_resize`: the browser's viewport follows the panel, and the page is drawn again at the new size. */
+export function resizeWeb(name: string, width: number, height: number): void {
+  for (const s of streams.values()) {
+    if (s.name !== name || s.look !== 'web' || (s.width === width && s.height === height)) continue
+    s.width = width
+    s.height = height
+    void webFrame(s)
+  }
+}
+
+/** The size the web page of session `name` is drawn at, if a view of it is open. */
+export function webSize(name: string): { width: number; height: number } | null {
+  for (const s of streams.values()) if (s.name === name && s.look === 'web') return { width: s.width, height: s.height }
+  return null
 }
 
 export function ack(view: number, count: number): void {

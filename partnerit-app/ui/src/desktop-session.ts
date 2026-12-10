@@ -1,5 +1,7 @@
-// One view of a remote desktop in the window: a canvas fed by the Rust side (src-tauri/src/rdp_view.rs and vnc_view.rs,
-// one frame transport in desktop_view.rs). RDP and VNC differ only in the commands' names and in one field of a key.
+// One view of a remote desktop or of a web session's page in the window: a canvas fed by the Rust side
+// (src-tauri/src/rdp_view.rs, vnc_view.rs and web_view.rs, one frame transport in desktop_view.rs). The three differ only
+// in the commands' names, in one field of a key, and for the web in text input (a character a key press does not type
+// plainly, such as AltGr's or a paste, goes as text).
 //
 // The stream: changed rectangles as binary messages (a 16-byte header, then raw RGBA or a JPEG), and JSON messages for
 // the desktop's size, the session's pointer and the end. Every rectangle is acknowledged after it is drawn; Rust keeps at
@@ -79,11 +81,29 @@ function remoteCombo(e: KeyboardEvent): string | null {
 }
 
 /** The protocol of a desktop: the commands of its view. */
-export type DesktopProtocol = 'rdp' | 'vnc'
+export type DesktopProtocol = 'rdp' | 'vnc' | 'web'
 const VIEW = {
   rdp: { open: api.rdpViewOpen, ack: api.rdpViewAck, close: api.rdpViewClose, input: api.rdpViewInput },
   vnc: { open: api.vncViewOpen, ack: api.vncViewAck, close: api.vncViewClose, input: api.vncViewInput },
+  web: { open: api.webViewOpen, ack: api.webViewAck, close: api.webViewClose, input: api.webViewInput },
 }
+
+/** The longest text of one `text` event of the web view (web_view.rs `MAX_TEXT`). */
+const MAX_TEXT = 4096
+
+/**
+ * A key whose character the web view must get as text, not as a key: a printable character typed with AltGr (`ł` and
+ * `@` on a Polish layout), which the browser would read as Ctrl+Alt with the plain key (web_view.rs, "The user's input").
+ */
+function altGraphText(e: KeyboardEvent): string | null {
+  if ([...e.key].length !== 1) return null
+  const altGraph = e.getModifierState?.('AltGraph') || (e.ctrlKey && e.altKey && !e.metaKey)
+  return altGraph ? e.key : null
+}
+
+/** Ctrl+V or Shift+Insert: the user pastes the window's clipboard into the page (the browser's own clipboard is empty). */
+const isPaste = (e: KeyboardEvent) =>
+  (e.code === 'KeyV' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) || (e.code === 'Insert' && e.shiftKey && !e.ctrlKey && !e.altKey)
 
 type Button = 'left' | 'middle' | 'right' | 'back' | 'forward'
 const BUTTONS: Record<number, Button> = { 0: 'left', 1: 'middle', 2: 'right', 3: 'back', 4: 'forward' }
@@ -96,6 +116,8 @@ export class DesktopSession {
   canvas: HTMLCanvasElement | null = null
   /** Whether the user has control now (the session's row says it); input is dropped otherwise. */
   inputAllowed: () => boolean = () => false
+  /** Called after the user's click was sent (the web view then asks whether a drop-down list opened). */
+  onClick: (() => void) | null = null
 
   private view: number | null = null
   private ctx: CanvasRenderingContext2D | null = null
@@ -151,6 +173,16 @@ export class DesktopSession {
 
   focus(): void {
     this.canvas?.focus({ preventScroll: true })
+  }
+
+  /** Inserts text into the page's focused field (web only; cut to the view's limit). */
+  text(text: string): void {
+    if (this.protocol === 'web' && text && this.live()) this.send({ type: 'text', text: text.slice(0, MAX_TEXT) })
+  }
+
+  /** The user has control and the view runs: what the user does goes to the session. */
+  get interactive(): boolean {
+    return this.live()
   }
 
   async dispose(): Promise<void> {
@@ -295,9 +327,9 @@ export class DesktopSession {
     })()
   }
 
-  /** A key event: RDP sends the key by its place (`code`); VNC also needs the character (`key`), see vnc_view.rs. */
+  /** A key event: RDP sends the key by its place (`code`); VNC and the web also need the character (`key`). */
   private keyEvent(code: string, key: string, down: boolean): RdpInput {
-    return this.protocol === 'vnc' ? { type: 'key', code, key, down } : { type: 'key', code, down }
+    return this.protocol === 'rdp' ? { type: 'key', code, down } : { type: 'key', code, key, down }
   }
 
   /** Releases every key and button the session has as pressed (the view lost the keyboard, or the control). */
@@ -353,6 +385,7 @@ export class DesktopSession {
       e.preventDefault()
       this.buttons.delete(button)
       if (this.live()) this.send({ type: 'move', ...this.toDesktop(e) }, { type: 'button', button, down: false })
+      if (button === 'left' && this.live()) this.onClick?.()
     })
     // The session's own context menu, not the page's.
     on('contextmenu', (e) => {
@@ -377,8 +410,19 @@ export class DesktopSession {
     on('keydown', (e) => {
       // The window's own shortcuts ran before (keyboard.ts, capture phase) and stopped the event.
       if (!this.live() || e.isComposing) return
+      if (this.protocol === 'web') {
+        // The paste event that follows carries the window's clipboard (below); the key itself is not sent.
+        if (isPaste(e)) return
+        const text = altGraphText(e)
+        if (text) {
+          e.preventDefault()
+          this.send({ type: 'text', text })
+          return
+        }
+      }
       e.preventDefault()
-      const combo = remoteCombo(e)
+      // A browser has no Ctrl+Alt+Del or Start menu: the web view sends Alt+Home and the like as the keys they are.
+      const combo = this.protocol === 'web' ? null : remoteCombo(e)
       if (combo) {
         if (!e.repeat) this.send({ type: 'combo', name: combo })
         return
@@ -397,5 +441,18 @@ export class DesktopSession {
       if (this.live()) this.send(this.keyEvent(e.code, key, false))
     })
     on('blur', () => this.releaseAll())
+    if (this.protocol !== 'web') return
+    // What an input method composed, and a paste: inserted as text. The canvas is not editable, so the paste event goes
+    // to the focused canvas or to the document; either way it is taken while the canvas has the keyboard.
+    on('compositionend', (e) => {
+      if (this.live() && e.data) this.send({ type: 'text', text: e.data.slice(0, MAX_TEXT) })
+    })
+    const paste = (e: ClipboardEvent) => {
+      if (document.activeElement !== c || !this.live()) return
+      e.preventDefault()
+      this.text(e.clipboardData?.getData('text/plain') ?? '')
+    }
+    document.addEventListener('paste', paste)
+    this.detach.push(() => document.removeEventListener('paste', paste))
   }
 }

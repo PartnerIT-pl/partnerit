@@ -9,18 +9,23 @@
 //   - RDP and VNC: View desktop (a desktop tab), Audit, Take control / Give back control, Hand to an agent (the lease
 //     goes to one of the window's agents, also from another conversation: the click is the consent the original's
 //     takeover asked for), Disconnect. Disconnect asks first, for every kind.
+// A web row (`kind` web: an agent's browser session) shows the page: its title and address, what the agent opened it
+// for, how many tabs it has, a script dialog that waits for an answer and an agent's request the user is doing in the
+// page; its actions are those of a desktop, with "Show page" opening the page in a tab (WebPanel.vue). When no
+// Chromium-family browser is installed, the panel says so at its top and names what to install (`web_status`, read
+// whenever the panel opens): the agents cannot open web pages until one is.
 // A VNC row says how the session is protected, in words and with an icon, never by colour alone: through an SSH tunnel
 // (encrypted up to the SSH host), or a warning for a direct connection (VNC encrypts nothing) and a stronger one for a
 // server without a password. Its SSH tunnel is shown inside the row, as part of the session (ui-components/card: one
 // article per item, the parts in reading order); a tunnel whose VNC session does not exist yet (the password question
 // is still open) is a row of its own, without actions: it ends with its session.
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type AgentView, type SessionRow } from '../api'
 import { withKeys } from '../keyboard'
 import { announce } from '../notify'
 import { closeSide, showView } from '../panels'
-import { isDesktopKind, services, type DesktopKind } from '../services'
+import { askedInPage, finishAskedInPage, isDesktopKind, readWebStatus, services, type DesktopKind } from '../services'
 import { errorText, formatTime } from '../text'
 import { openDesktopTab, openSessionTab, workspace } from '../workspace'
 import EmptyState from './ui/EmptyState.vue'
@@ -67,7 +72,25 @@ const STATE: Record<SessionRow['state'], { tone: Tone; icon: IconName }> = {
 const DESKTOP = {
   rdp: { pause: api.rdpSessionPause, resume: api.rdpSessionResume, takeover: api.rdpSessionTakeover, disconnect: api.rdpSessionDisconnect },
   vnc: { pause: api.vncSessionPause, resume: api.vncSessionResume, takeover: api.vncSessionTakeover, disconnect: api.vncSessionDisconnect },
+  web: { pause: api.webSessionPause, resume: api.webSessionResume, takeover: api.webSessionTakeover, disconnect: api.webSessionDisconnect },
 } satisfies Record<DesktopKind, unknown>
+
+/** Whether the panel must say that no browser is installed (the web sessions cannot start). */
+const noBrowser = computed(() => services.webStatus?.browser.available === false)
+watch(
+  () => services.sessionsOpen,
+  (open) => open && void readWebStatus(),
+  { immediate: true },
+)
+const checking = ref(false)
+async function checkBrowser(): Promise<void> {
+  checking.value = true
+  await readWebStatus()
+  checking.value = false
+}
+
+/** A remote desktop (RDP or VNC), whose row shows the desktop's size. */
+const isRemoteDesktop = (s: SessionRow) => s.kind === 'rdp' || s.kind === 'vnc'
 
 /** The tunnel of a VNC session, while it is open. */
 const tunnelOf = (s: SessionRow) => services.sessions.find((x) => x.kind === 'tunnel' && x.name === s.name)
@@ -80,7 +103,7 @@ const rows = computed(() =>
   services.sessions.filter((s) => s.kind !== 'tunnel' || !services.sessions.some((x) => x.kind === 'vnc' && x.name === s.name)),
 )
 
-const KIND_ICON: Record<SessionRow['kind'], IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', tunnel: 'tunnel' }
+const KIND_ICON: Record<SessionRow['kind'], IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', web: 'globe', tunnel: 'tunnel' }
 
 /** What the VNC server asked for, in words; an unknown value is shown as the server named it. */
 function securityText(s: SessionRow): string {
@@ -152,7 +175,13 @@ function showAudit(filter: { session?: string; conversation?: string }): void {
 }
 
 const pause = (s: SessionRow) => act(() => (isDesktopKind(s.kind) ? DESKTOP[s.kind].pause(s.name) : api.sessionPause(s.name)))
-const resume = (s: SessionRow) => act(() => (isDesktopKind(s.kind) ? DESKTOP[s.kind].resume(s.name) : api.sessionResume(s.name)))
+const resume = (s: SessionRow) =>
+  act(async () => {
+    if (!isDesktopKind(s.kind)) return api.sessionResume(s.name)
+    await DESKTOP[s.kind].resume(s.name)
+    // Giving control of a web session back answers the agent's request the user did in the page.
+    if (s.kind === 'web') await finishAskedInPage(s.name)
+  })
 
 function askDisconnect(s: SessionRow): void {
   confirming.value = { name: s.name, kind: s.kind, tunnelled: Boolean(s.vnc?.tunnelled) }
@@ -168,6 +197,7 @@ async function disconnect(): Promise<void> {
 function confirmText(c: { kind: SessionRow['kind']; tunnelled: boolean }): string {
   if (c.kind === 'rdp') return t('rdp.confirm.text')
   if (c.kind === 'vnc') return c.tunnelled ? t('vnc.confirm.textTunnel') : t('vnc.confirm.text')
+  if (c.kind === 'web') return t('web.confirm.text')
   return t('sessions.confirm.text')
 }
 
@@ -208,6 +238,16 @@ async function handOver(): Promise<void> {
     @close="closeSide()"
   >
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="sessions-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+    <!-- No browser: the agents cannot open web pages; what to install, and a check after installing. -->
+    <section v-if="noBrowser" class="message web-no-browser" data-tone="warning" data-testid="web-no-browser" aria-labelledby="web-no-browser-title">
+      <Icon name="globe" />
+      <div class="web-no-browser-text">
+        <p id="web-no-browser-title" class="web-no-browser-title">{{ t('web.status.title') }}</p>
+        <p>{{ t('web.status.text') }}</p>
+        <p v-if="services.webStatus?.browser.detail" class="muted web-no-browser-detail" data-testid="web-no-browser-detail">{{ services.webStatus.browser.detail }}</p>
+        <button type="button" class="btn btn-sm" data-testid="web-status-check" :disabled="checking" @click="checkBrowser()"><Icon name="refresh" />{{ t('web.status.check') }}</button>
+      </div>
+    </section>
     <EmptyState v-if="!rows.length" icon="sessions" testid="sessions-none">{{ t('sessions.none') }}</EmptyState>
     <article
       v-for="s in rows"
@@ -226,14 +266,33 @@ async function handOver(): Promise<void> {
         <span class="muted mono" data-testid="session-name">{{ s.name }}</span>
       </div>
       <p class="meta" data-testid="session-where">
-        <span v-if="isDesktopKind(s.kind)" data-testid="session-desktop-size">{{
+        <span v-if="isRemoteDesktop(s)" data-testid="session-desktop-size">{{
           s.desktop ? t('rdp.row.desktop', { width: s.desktop.width, height: s.desktop.height }) : t(`sessions.kind.${s.kind}`)
         }}</span>
         <span v-if="s.kind === 'vnc'" data-testid="session-security" :data-security="s.vnc?.security ?? ''">{{ securityText(s) }}</span>
-        <span v-if="s.kind !== 'tunnel'" data-testid="session-system" :data-assigned="s.system_assigned" :data-count="s.systems.length">{{ systemText(s) }}</span>
+        <span v-if="s.kind === 'web'">{{ t('sessions.kind.web') }}</span>
+        <span v-if="s.kind !== 'tunnel' && s.kind !== 'web'" data-testid="session-system" :data-assigned="s.system_assigned" :data-count="s.systems.length">{{ systemText(s) }}</span>
         <span v-if="s.account" data-testid="session-account">{{ t('sessions.account', { account: s.account }) }}</span>
-        <span class="mono" data-testid="session-target">{{ s.target }}</span>
+        <!-- A web row shows its origin in the page address below. -->
+        <span v-if="s.kind !== 'web'" class="mono" data-testid="session-target">{{ s.target }}</span>
       </p>
+      <!-- A web session's page: its title and address, what it was opened for, its tabs, a dialog that waits. -->
+      <template v-if="s.kind === 'web' && s.web">
+        <p class="session-page" data-testid="session-page">
+          <span class="session-page-title" data-testid="session-page-title">{{ s.web.title || t('web.tabs.untitled') }}</span>
+          <span class="mono muted session-page-url" data-testid="session-page-url">{{ s.web.url }}</span>
+        </p>
+        <p class="meta">
+          <span v-if="s.web.purpose" data-testid="session-purpose">{{ t('web.row.purpose', { purpose: s.web.purpose }) }}</span>
+          <span data-testid="session-tabs" :data-count="s.web.tabs.length">{{ t('web.row.tabs', { n: s.web.tabs.length }) }}</span>
+        </p>
+        <p v-if="s.web.dialog" class="message" data-tone="warning" data-testid="session-dialog" :data-kind="s.web.dialog.kind">
+          <Icon name="message" /><span>{{ s.web.dialog.message ? t('web.row.dialog', { message: s.web.dialog.message }) : t('web.row.dialogEmpty') }}</span>
+        </p>
+        <p v-if="askedInPage(s.name)" class="message" data-tone="info" data-testid="session-asked">
+          <Icon name="message" /><span>{{ t('web.row.asked', { message: askedInPage(s.name)?.message ?? '' }) }}</span>
+        </p>
+      </template>
       <!-- How a VNC session is protected: said in words, with an icon, and the stronger warning first. -->
       <template v-if="s.kind === 'vnc' && s.vnc">
         <p v-if="s.vnc.security === 'None'" class="message" data-tone="danger" data-testid="session-warning" data-warning="no_password">
@@ -265,7 +324,11 @@ async function handOver(): Promise<void> {
       <p v-if="s.paused" class="session-note">
         <Icon :name="isDesktopKind(s.kind) ? 'keyboard' : 'pause'" />
         <span data-testid="session-paused">{{
-          isDesktopKind(s.kind) ? t('rdp.row.paused', { time: clock(s.paused.since_ms) }) : t('sessions.paused')
+          s.kind === 'web'
+            ? t('web.row.paused', { time: clock(s.paused.since_ms) })
+            : isDesktopKind(s.kind)
+              ? t('rdp.row.paused', { time: clock(s.paused.since_ms) })
+              : t('sessions.paused')
         }}</span>
       </p>
       <p v-if="s.kind !== 'tunnel'" class="holder" data-testid="session-holder" :data-kind="s.holder?.kind ?? 'free'" :data-id="s.holder?.id ?? ''">
@@ -286,10 +349,14 @@ async function handOver(): Promise<void> {
         <span class="muted">{{ clock(s.last_command.at_ms) }} · {{ lastResult(s) }}</span>
       </p>
       <div v-if="isDesktopKind(s.kind)" class="actions">
-        <button type="button" class="btn btn-sm" data-testid="session-desktop" @click="watchSession(s)"><Icon name="monitor" />{{ t('rdp.row.view') }}</button>
+        <button type="button" class="btn btn-sm" data-testid="session-desktop" @click="watchSession(s)">
+          <Icon :name="s.kind === 'web' ? 'globe' : 'monitor'" />{{ s.kind === 'web' ? t('web.row.view') : t('rdp.row.view') }}
+        </button>
         <button type="button" class="btn btn-sm" data-testid="session-audit" @click="showAudit({ session: s.name })"><Icon name="list" />{{ t('sessions.audit') }}</button>
         <button v-if="!s.paused" type="button" class="btn btn-sm" data-testid="session-pause" @click="pause(s)"><Icon name="keyboard" />{{ t('rdp.control.take') }}</button>
-        <button v-else type="button" class="btn btn-sm btn-primary" data-testid="session-resume" @click="resume(s)"><Icon name="play" />{{ t('rdp.control.giveBack') }}</button>
+        <button v-else type="button" class="btn btn-sm btn-primary" data-testid="session-resume" @click="resume(s)">
+          <Icon name="play" />{{ s.kind === 'web' && askedInPage(s.name) ? t('web.ask.done') : t('rdp.control.giveBack') }}
+        </button>
         <button v-if="canHand(s)" type="button" class="btn btn-sm" data-testid="session-takeover" aria-haspopup="dialog" @click="startHanding(s)"><Icon name="agent" />{{ t('rdp.takeover.entry') }}</button>
         <button type="button" class="btn btn-sm btn-danger" data-testid="session-disconnect" @click="askDisconnect(s)"><Icon name="power" />{{ t('sessions.disconnect') }}</button>
       </div>

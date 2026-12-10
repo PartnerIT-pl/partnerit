@@ -72,6 +72,10 @@ export function originParts(t: T, o: HoldOrigin): { label: string; detail: strin
       return o.target
         ? { label: t('approvals.origin.vncSession', { session: o.session }), detail: o.target }
         : { label: t('approvals.origin.vncEnded', { session: o.session }), detail: null }
+    case 'web':
+      return o.origin
+        ? { label: t('approvals.origin.webSession', { session: o.session }), detail: o.origin }
+        : { label: t('approvals.origin.webEnded', { session: o.session }), detail: null }
     case 'local':
       return o.directory ? { label: t('approvals.origin.localIn'), detail: o.directory } : { label: t('approvals.origin.localUnknown'), detail: null }
     default:
@@ -82,8 +86,11 @@ export function originParts(t: T, o: HoldOrigin): { label: string; detail: strin
 const str = (v: unknown) => (v == null ? '' : String(v))
 const list = (v: unknown) => (Array.isArray(v) ? v.map(String).join(' ') : '')
 
-/** The measured outcome of one section, translated where the page knows the kind; else the gate's English summary. */
-export function outcomeText(t: T, s: HoldSection): string {
+/**
+ * The measured outcome of one section, translated where the page knows the kind; else the gate's English summary. `web`:
+ * the hold comes from a web session, whose actions are on a page, not on a remote desktop.
+ */
+export function outcomeText(t: T, s: HoldSection, web = false): string {
   const o = s.outcome
   switch (o.kind) {
     case 'remove_files':
@@ -107,15 +114,22 @@ export function outcomeText(t: T, s: HoldSection): string {
     case 'too_many_fragments':
       return t('approvals.outcome.too_many_fragments', { title: str(o.title) })
     case 'unmeasured':
-      return t('approvals.outcome.unmeasured', { what: t(`approvals.action.${str(o.action)}`), labels: list(o.labels) })
+      return t('approvals.outcome.unmeasured', { what: t(`approvals.${web ? 'actionWeb' : 'action'}.${str(o.action)}`), labels: list(o.labels) })
     default:
       return s.summary
   }
 }
 
-/** A note under a section, translated where the page knows the kind; else the gate's English text. */
-export function noteText(t: T, n: { kind: string; text: string } & Record<string, unknown>): string {
+/**
+ * A note under a section, translated where the page knows the kind; else the gate's English text. `web`: the hold comes
+ * from a web session, whose one `command_error` note says that a web action cannot be measured.
+ */
+export function noteText(t: T, n: { kind: string; text: string } & Record<string, unknown>, web = false): string {
   switch (n.kind) {
+    case 'gui_label':
+      return t('approvals.note.gui_label', { label: str(n.label) })
+    case 'command_error':
+      return web ? t('approvals.note.web_unmeasurable') : n.text
     case 'timed_out':
       return t('approvals.note.timed_out', { seconds: str(n.seconds) })
     case 'count_capped':

@@ -102,6 +102,9 @@ export type HoldOrigin =
   | { kind: 'rdp'; session: string; target: string | null }
   /** A VNC session (an agent's input): its name and target (`host:port`); null once it has ended. */
   | { kind: 'vnc'; session: string; target: string | null }
+  /** A web session (an agent's click, typing or key): its name and the origin of its page; null once it has ended. The
+   * held element has a picture (`approval_picture`). */
+  | { kind: 'web'; session: string; origin: string | null }
   | { kind: 'local'; directory: string | null }
   | { kind: 'other'; origin: string }
 
@@ -219,6 +222,35 @@ export interface TunnelEnds {
   remote: string
 }
 
+/** A tab of the browser of a web session (src-tauri/src/sessions.rs `WebTabView`). */
+export interface WebTab {
+  /** The tab's identifier. */
+  tab: string
+  /** Origin and path, never a query. */
+  url: string
+  title: string
+  /** The tab the agents act on and the view shows. */
+  current: boolean
+}
+
+/** A script dialog of the page that waits for an answer (`alert`, `confirm`, `prompt`, `beforeunload`). */
+export interface WebDialog {
+  kind: 'alert' | 'confirm' | 'prompt' | 'beforeunload' | string
+  message: string
+  default_prompt: string
+}
+
+/** The page of a web session. Titles, addresses, purposes and dialog texts are the page's own, redacted for secrets. */
+export interface WebPage {
+  origin: string
+  url: string
+  title: string
+  /** What the agent opened the session for. */
+  purpose: string
+  tabs: WebTab[]
+  dialog: WebDialog | null
+}
+
 /**
  * One remote session of the window (src-tauri/src/sessions.rs). Rows are keyed by `kind` and `name`: an SSH and an RDP
  * session may share a name, and a VNC session and its SSH tunnel always do.
@@ -226,8 +258,8 @@ export interface TunnelEnds {
 export interface SessionRow {
   /** `ssh`: the `session_*` commands act on it; `rdp`: the `rdp_session_*` and `rdp_view_*` commands; `vnc`: the
    * `vnc_session_*` and `vnc_view_*` commands; `tunnel`: the SSH tunnel of the VNC session of the same name, no
-   * commands (it ends with its session). */
-  kind: 'ssh' | 'rdp' | 'vnc' | 'tunnel'
+   * commands (it ends with its session); `web`: the `web_session_*` and `web_view_*` commands. */
+  kind: 'ssh' | 'rdp' | 'vnc' | 'web' | 'tunnel'
   name: string
   /** SSH: `user@host:port` as typed; RDP: `host:port`. */
   target: string
@@ -256,6 +288,8 @@ export interface SessionRow {
   vnc?: VncProtection | null
   /** Tunnel rows only: the two ends. */
   tunnel?: TunnelEnds | null
+  /** Web rows only: the page. */
+  web?: WebPage | null
 }
 
 /** One RDP question (src-tauri/src/rdp_prompts.rs). Public data only: never a password. */
@@ -310,6 +344,71 @@ export interface VncPromptsView {
 
 export type VncChoice = 'text' | 'cancel'
 
+/** One question of a web session (src-tauri/src/web_prompts.rs). Public data only: never a typed answer. */
+export interface WebQuestion {
+  id: number
+  kind: 'origin' | 'certificate' | 'secret' | 'auth' | 'ask_user'
+  /** The web session's name (`ai-web-...`). */
+  session: string
+  /** What the agent opened the session for. */
+  purpose: string
+  /** The site the question is about (`https://host:port`); for `ask_user` the current page's. */
+  origin: string
+  /** `origin`, `certificate`, `auth`: origin and path, never a query. */
+  url?: string
+  /** `origin`: `api` (an agent's tool), `redirect`, or the browser's reason (`anchorClick`, `scriptInitiated`, ...). */
+  cause?: string
+  /** `origin`: the tab's own document, not a frame inside it. */
+  top_level?: boolean
+  redirect?: boolean
+  frame?: string
+  /** `certificate`: the browser's error name, such as `ERR_CERT_AUTHORITY_INVALID`. */
+  error?: string
+  /** `certificate`: the SHA-256 fingerprint the server presented. */
+  fingerprint?: string
+  /** `certificate`: the fingerprint accepted before for this origin; set when the certificate changed. */
+  known_fingerprint?: string
+  /** `secret`: what the field takes. */
+  secret_kind?: 'password' | 'one-time-code'
+  /** `secret`: the field's accessible role and name (the page's own text). */
+  field_role?: string
+  field_name?: string
+  reference?: string
+  /** `auth`: the realm, the scheme (`basic`, `digest`, `ntlm`, `negotiate`), and whether a proxy asks. */
+  realm?: string
+  scheme?: string
+  proxy?: boolean
+  /** `ask_user`: the agent's words, already checked for secrets, and the asking conversation. */
+  message?: string
+  conversation?: string
+}
+
+export interface WebPromptsView {
+  questions: WebQuestion[]
+}
+
+export type WebChoice = 'allow' | 'refuse' | 'accept' | 'reject' | 'text' | 'done' | 'declined' | 'cancel'
+
+/** The `<select>` that has the focus in a web session's page (`web_select_options`). */
+export interface WebSelect {
+  reference: string
+  multiple: boolean
+  options: { index: number; label: string; value: string; selected: boolean; disabled: boolean }[]
+  /** Where the page draws the select, in picture pixels; absent when it is not visible. */
+  bounds?: { x: number; y: number; width: number; height: number } | null
+}
+
+/** Whether an installed Chromium-family browser is found (`web_status`). */
+export interface WebStatus {
+  browser: { available: boolean; kind?: 'chromium' | 'chrome' | 'edge' | 'other'; path?: string; error_code?: string; detail?: string }
+}
+
+/** The tabs of a web session (`web_tabs`, work package job-z9y). */
+export interface WebTabs {
+  active: string
+  tabs: { tab: string; url: string; title: string }[]
+}
+
 /** What `rdp_view_open` returns. */
 export interface RdpViewOpened {
   view: number
@@ -330,6 +429,8 @@ export type DesktopEndCode =
   | 'connection_closed'
   | 'failed'
   | 'ended'
+  /** A web session's browser ended by itself. */
+  | 'browser_ended'
 
 /** JSON messages on a desktop view's channel; the rectangles arrive as `ArrayBuffer`. */
 export type RdpViewControl =
@@ -568,6 +669,36 @@ export const api = {
   vncViewAck: (view: number, count: number) => invoke<void>('vnc_view_ack', { view, count }),
   vncViewClose: (view: number) => invoke<void>('vnc_view_close', { view }),
   vncViewInput: (name: string, events: RdpInput[]) => invoke<number>('vnc_view_input', { name, events }),
+  // The web sessions (src-tauri/src/web.rs, web_prompts.rs, web_view.rs): the same view and input as VNC, plus the
+  // questions, the window's own drop-down list, the answers to script dialogs and the user's navigation.
+  webPromptsPending: () => invoke<WebPromptsView>('web_prompts_pending'),
+  /** `value` (and `account` for HTTP authentication) only with `choice: 'text'`; they go to Rust and nowhere else. */
+  webPromptAnswer: (id: number, choice: WebChoice, value?: string, account?: string) => invoke<void>('web_prompt_answer', { id, choice, value, account }),
+  webSessionPause: (name: string) => invoke<void>('web_session_pause', { name }),
+  webSessionResume: (name: string) => invoke<void>('web_session_resume', { name }),
+  webSessionTakeover: (name: string, conversation: string) => invoke<string | null>('web_session_takeover', { name, conversation }),
+  /** Ends the session: the browser closes and its profile (cookies, the login) is removed. */
+  webSessionDisconnect: (name: string) => invoke<void>('web_session_disconnect', { name }),
+  webViewOpen: (name: string, onFrame: Channel<RdpViewMessage>) => invoke<RdpViewOpened>('web_view_open', { name, onFrame }),
+  webViewAck: (view: number, count: number) => invoke<void>('web_view_ack', { view, count }),
+  webViewClose: (view: number) => invoke<void>('web_view_close', { view }),
+  webViewInput: (name: string, events: RdpInput[]) => invoke<number>('web_view_input', { name, events }),
+  /** The page's viewport in CSS pixels (the panel's size). */
+  webViewResize: (name: string, width: number, height: number) => invoke<void>('web_view_resize', { name, width, height }),
+  webSelectOptions: (name: string) => invoke<WebSelect | null>('web_select_options', { name }),
+  webSelectChoose: (name: string, reference: string, index: number) => invoke<void>('web_select_choose', { name, reference, index }),
+  /** `text` only for `prompt`; it is not recorded. */
+  webDialogAnswer: (name: string, accept: boolean, text?: string) => invoke<void>('web_dialog_answer', { name, accept, text }),
+  webStatus: () => invoke<WebStatus>('web_status'),
+  /** The PNG picture of the element a held web call is about. */
+  approvalPicture: (id: string) => invoke<ArrayBuffer>('approval_picture', { id }),
+  // The user's own navigation while in control (work package job-z9y; refused with `not_in_control` otherwise).
+  webTabs: (name: string) => invoke<WebTabs>('web_tabs', { name }),
+  webUserNavigate: (name: string, url: string) => invoke<void>('web_user_navigate', { name, url }),
+  webUserBack: (name: string) => invoke<void>('web_user_back', { name }),
+  webUserTabSelect: (name: string, tab: string) => invoke<void>('web_user_tab_select', { name, tab }),
+  webUserTabClose: (name: string, tab: string) => invoke<void>('web_user_tab_close', { name, tab }),
+  webUserTabNew: (name: string, url: string | null) => invoke<void>('web_user_tab_new', { name, url }),
   auditPage: (filter: AuditFilter, before: number | null, limit: number, after: number | null) =>
     invoke<AuditPage>('audit_page', { filter, before, limit, after }),
   auditFacets: () => invoke<AuditFacets>('audit_facets'),

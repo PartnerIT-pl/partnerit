@@ -1,0 +1,265 @@
+// The window self-test's web case (work package 8.4, the page), kept apart from selftest.ts, which only dispatches to
+// it. Started with the stored login, free (no agent), against the test pages container of tests/web that
+// tests/e2e-window.sh starts (`PARTNERIT_SELFTEST_WEB_URL`, read through `selftest_web_target`). The pages hold only
+// visibly fake values; the login page accepts the account `admin` with the password `FAKE-password-123`.
+//
+// Through the test-only direct call an agent opens a web session on the test pages (`http://127.0.0.1:<port>`) and goes
+// to the login page under another origin (`http://localhost:<port>`): the window asks about the new site, the case
+// checks the question and allows it. The sessions panel shows the web row (page title, address, purpose, tabs); "Show
+// page" opens the page in a tab that draws while the agents drive, sends nothing typed then (Rust refuses it too) and
+// shows the address read-only. The agent clicks the User field; the user takes control, types the account as key
+// events and gives control back with Ctrl+Shift+D; the agent's status lists the field as edited by the user. The agent
+// then tries to type into the password field: the window asks the user, the case checks that the dialog says the value
+// goes to the page and not to the agent, types the password, and the field is cleared at once. The agent signs in and
+// the page answers "ok" (so the user's typed account and password reached the page). Disconnect, confirmed, ends the
+// session with its translated end, and the row leaves. The password is in neither the page nor its data.
+import { invoke } from '@tauri-apps/api/core'
+import { api, asApiError } from './api'
+import { services } from './services'
+import { workspace } from './workspace'
+
+interface CallResult {
+  text: string
+  is_error: boolean
+}
+
+/** What selftest.ts lends the case. */
+export interface WebKit {
+  step: (name: string, fn: () => Promise<string | void>) => Promise<void>
+  call: (tool: string, args: Record<string, unknown>) => Promise<CallResult>
+  waitFor: <T>(what: string, fn: () => T | undefined | false | null, ms?: number) => Promise<T>
+  waitForAsync: <T>(what: string, fn: () => Promise<T | undefined | false | null>, ms?: number) => Promise<T>
+  tr: (key: string, named?: Record<string, unknown>) => string
+  report: Record<string, unknown>
+  workspaceOpens: () => Promise<string>
+}
+
+/** The test page's visibly fake password (tests/web/server.py) and the account the user types. */
+const PASSWORD = 'FAKE-password-123'
+const ACCOUNT = 'admin'
+
+const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid=${id}]`)
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** A key pressed and released on the page, as the WebView delivers it. */
+function press(target: HTMLElement, code: string, key: string, mods: { ctrlKey?: boolean; shiftKey?: boolean } = {}): void {
+  for (const type of ['keydown', 'keyup']) target.dispatchEvent(new KeyboardEvent(type, { code, key, bubbles: true, cancelable: true, ...mods }))
+}
+
+/** The text of a tool's result with JSON unescaped, for reading snapshot lines. */
+function plain(r: CallResult): string {
+  try {
+    return JSON.stringify(JSON.parse(r.text), null, 1).replace(/\\"/g, '"').replace(/\\n/g, '\n')
+  } catch {
+    return r.text
+  }
+}
+
+/** The reference of the element named `name` in a snapshot (`- <role> "<name>" ... [ref=<reference>]`). */
+function refOf(r: CallResult, name: string): string {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const m = new RegExp(`- [\\w ]+ "${escaped}"[^\\n]*?\\[ref=([^\\]]+)\\]`).exec(plain(r))
+  if (!m) throw new Error(`no element "${name}" in the snapshot: ${plain(r).slice(0, 600)}`)
+  return m[1]
+}
+
+export async function webCase(k: WebKit): Promise<void> {
+  const { step, call, waitFor, tr } = k
+  const target = await invoke<{ url: string }>('selftest_web_target')
+  const base = target.url.replace(/\/$/, '')
+  const port = new URL(base).port
+  const other = `http://localhost:${port}`
+  let name = ''
+  let pending: Promise<CallResult> | null = null
+  const row = () => document.querySelector<HTMLElement>(`[data-testid=session-row][data-kind=web][data-name="${name}"]`)
+  const inRow = (id: string) => row()?.querySelector<HTMLElement>(`[data-testid=${id}]`) ?? null
+  const page = () => workspace.desktops.find((d) => d.kind === 'web' && d.name === name)
+  const bar = () => byId('desktop-bar')
+  const canvas = () => byId('desktop-canvas') as HTMLCanvasElement | null
+  const result: Record<string, unknown> = {}
+  k.report.web = result
+  const leaked = () => JSON.stringify(services).includes(PASSWORD) || document.documentElement.outerHTML.includes(PASSWORD)
+  const ok = async (tool: string, args: Record<string, unknown>) => {
+    const r = await call(tool, { session: name, ...args })
+    if (r.is_error) throw new Error(`${tool} failed: ${r.text.slice(0, 400)}`)
+    return r
+  }
+
+  await step('the workspace opens from the stored login and the window finds a browser', async () => {
+    await k.workspaceOpens()
+    const s = await api.webStatus()
+    if (!s.browser.available) throw new Error(`no browser: ${JSON.stringify(s.browser)}`)
+    result.browser = s.browser.kind
+    return `${s.browser.kind} at ${s.browser.path}`
+  })
+
+  await step('an agent opens a web session on the test pages', async () => {
+    const r = await call('tmux_web_open', { url: `${base}/`, purpose: 'Window self-test of the web page' })
+    if (r.is_error) throw new Error(`open failed: ${r.text.slice(0, 400)}`)
+    const m = /"session"\s*:\s*"([^"]+)"/.exec(r.text)
+    if (!m) throw new Error(`no session in the result: ${r.text.slice(0, 300)}`)
+    name = m[1]
+    result.session = name
+    return name
+  })
+
+  await step('a new site asks the user: the question names the site and the agent as its cause; Allow lets it open', async () => {
+    pending = call('tmux_web_navigate', { session: name, url: `${other}/login` })
+    const d = await waitFor('the question about the new site', () => byId('web-prompt'), 30000)
+    if (d.dataset.kind !== 'origin') throw new Error(`the question is ${d.dataset.kind}`)
+    const shown = byId('web-prompt-origin')?.textContent?.trim()
+    if (shown !== other) throw new Error(`the site reads "${shown}", expected ${other}`)
+    if (byId('web-prompt-cause')?.dataset.cause !== 'api') throw new Error(`the cause is ${byId('web-prompt-cause')?.dataset.cause}`)
+    if (document.activeElement !== byId('web-prompt-refuse')) throw new Error('Refuse does not have the keyboard')
+    byId('web-prompt-allow')!.click()
+    await waitFor('the question to close', () => !byId('web-prompt'), 10000)
+    const r = await pending
+    if (r.is_error) throw new Error(`navigate failed: ${r.text.slice(0, 400)}`)
+    return `"${byId('web-prompt-title')?.textContent ?? tr('web.prompt.kind.origin')}" ${shown}`
+  })
+
+  await step('the sessions panel shows the web row: its page, purpose, tabs, state and holder', async () => {
+    byId('sessions-entry')!.click()
+    await waitFor('the web row', () => row(), 30000)
+    await waitFor('the holder of the row', () => inRow('session-holder')?.dataset.kind === 'selftest', 10000)
+    await waitFor('the row to show the login page', () => inRow('session-page-url')?.textContent?.includes('/login'), 15000)
+    const kind = document.getElementById(`session-web-${name}-kind`)?.textContent?.trim()
+    if (kind !== tr('sessions.kind.web')) throw new Error(`the row's kind reads "${kind}"`)
+    if (inRow('session-tabs')?.dataset.count !== '1') throw new Error(`the row counts ${inRow('session-tabs')?.dataset.count} tabs`)
+    if (!inRow('session-purpose')?.textContent?.includes('Window self-test')) throw new Error(`the purpose reads "${inRow('session-purpose')?.textContent}"`)
+    if (inRow('session-state')?.dataset.state !== 'READY') throw new Error(`the row's state is ${inRow('session-state')?.dataset.state}`)
+    return `${inRow('session-page-title')?.textContent?.trim()} · ${inRow('session-page-url')?.textContent?.trim()}`
+  })
+
+  await step('Show page opens the page in a tab: drawn, acknowledged, the agents drive, the address is read-only', async () => {
+    ;(inRow('session-desktop') as HTMLButtonElement).click()
+    const tab = await waitFor('the page tab', () => page(), 5000)
+    await waitFor('frames drawn', () => tab.desktop.stats.rects > 0, 30000)
+    if (tab.desktop.state.status !== 'running') throw new Error(`the view is ${tab.desktop.state.status}: ${JSON.stringify(tab.desktop.state.error)}`)
+    if (bar()?.dataset.control !== 'agent') throw new Error(`the bar says ${bar()?.dataset.control}`)
+    const c = canvas()!
+    if (c.getAttribute('role') !== 'img' || !c.getAttribute('aria-label')) throw new Error('the page is not a labelled image')
+    const address = byId('web-address') as HTMLInputElement
+    if (!address.readOnly) throw new Error('the address can be edited while the agents drive')
+    await waitFor('the address to show the login page', () => address.value.includes('localhost') && address.value.includes('/login'), 10000)
+    const colours = () => {
+      const px = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data
+      const seen = new Set<number>()
+      for (let i = 0; i < px.length && seen.size < 8; i += 4 * 97) seen.add((px[i] << 16) | (px[i + 1] << 8) | px[i + 2])
+      return seen.size
+    }
+    await waitFor('the page to be drawn (more than one colour in the canvas)', () => colours() >= 2, 30000)
+    result.frames = tab.desktop.stats.rects
+    return `${c.width}x${c.height}, ${tab.desktop.stats.rects} frames, address ${address.value}`
+  })
+
+  await step('keys typed while the agents drive are not sent, and Rust refuses them as well', async () => {
+    const tab = page()!
+    const before = tab.desktop.stats.sent
+    canvas()!.focus()
+    press(canvas()!, 'KeyQ', 'q')
+    await sleep(300)
+    if (tab.desktop.stats.sent !== before) throw new Error(`${tab.desktop.stats.sent - before} events were sent`)
+    const refused = await api.webViewInput(name, [{ type: 'key', code: 'KeyQ', key: 'q', down: true }, { type: 'key', code: 'KeyQ', key: 'q', down: false }]).then(
+      () => 'taken',
+      (e) => asApiError(e).data?.kind ?? asApiError(e).code,
+    )
+    if (refused !== 'not_paused') throw new Error(`the direct input was ${refused}`)
+    return refused
+  })
+
+  let userRef = ''
+  let passwordRef = ''
+  await step('the agent reads the login page and clicks the User field', async () => {
+    const snap = await ok('tmux_web_snapshot', {})
+    userRef = refOf(snap, 'User')
+    passwordRef = refOf(snap, 'Password')
+    await ok('tmux_web_click', { reference: userRef })
+    return `User [ref=${userRef}], Password [ref=${passwordRef}]`
+  })
+
+  await step('Take control: the bar and the row say the user has control, the address is editable, the page has the keyboard', async () => {
+    ;(byId('desktop-take') as HTMLButtonElement).click()
+    await waitFor('the bar to say the user has control', () => bar()?.dataset.control === 'user' && byId('desktop-control-user'), 10000)
+    await waitFor('the row to say paused', () => inRow('session-state')?.dataset.state === 'PAUSED', 10000)
+    await waitFor('the page to have the keyboard', () => document.activeElement === canvas(), 3000)
+    if (canvas()!.getAttribute('role') !== 'application') throw new Error('the page is not an application region')
+    if ((byId('web-address') as HTMLInputElement).readOnly) throw new Error('the address is still read-only')
+    return `"${byId('desktop-control-user')!.textContent?.trim()}"`
+  })
+
+  await step('the user types the account into the User field as key events', async () => {
+    const tab = page()!
+    const before = tab.desktop.stats.sent
+    for (const ch of ACCOUNT) press(canvas()!, `Key${ch.toUpperCase()}`, ch)
+    await sleep(800)
+    if (tab.desktop.state.problem) throw new Error(`the session refused the input: ${JSON.stringify(tab.desktop.state.problem)}`)
+    const sent = tab.desktop.stats.sent - before
+    if (sent < ACCOUNT.length * 2) throw new Error(`only ${sent} events were sent`)
+    result.sent = sent
+    return `${sent} events`
+  })
+
+  await step('Ctrl+Shift+D gives control back, and the agent sees the field as edited by the user', async () => {
+    press(canvas()!, 'KeyD', 'D', { ctrlKey: true, shiftKey: true })
+    await waitFor('the bar to say the agents drive', () => bar()?.dataset.control === 'agent', 10000)
+    await waitFor('the row to say ready', () => inRow('session-state')?.dataset.state === 'READY', 10000)
+    const status = await ok('tmux_web_status', {})
+    if (!/"edited_by_user"\s*:\s*\[\s*\{/.test(status.text) || !plain(status).includes('"User"')) throw new Error(`the status lists no edited User field: ${status.text.slice(0, 500)}`)
+    return 'User listed as edited by the user'
+  })
+
+  await step('the agent types into the password field: the window asks the user, who types the password', async () => {
+    pending = call('tmux_web_type', { session: name, reference: passwordRef, text: 'not-a-password' })
+    const d = await waitFor('the password question', () => byId('web-prompt'), 30000)
+    if (d.dataset.kind !== 'secret' || d.dataset.variant !== 'password') throw new Error(`the question is ${d.dataset.kind}/${d.dataset.variant}`)
+    const destination = byId('web-prompt-destination')?.textContent?.trim()
+    if (destination !== tr('web.prompt.secret.destination')) throw new Error(`the destination reads "${destination}"`)
+    if (byId('web-prompt-site')?.textContent?.trim() !== other) throw new Error(`the site reads "${byId('web-prompt-site')?.textContent}"`)
+    const field = byId('web-prompt-field') as HTMLInputElement | null
+    if (!field || field.type !== 'password' || field.autocomplete !== 'off') throw new Error('there is no hidden password field without autocomplete')
+    await waitFor('the password field to have the keyboard', () => document.activeElement === field, 3000)
+    field.value = PASSWORD
+    byId('web-prompt-submit')!.click()
+    if (field.value !== '') throw new Error('the field was not cleared when the answer was sent')
+    await waitFor('the question to close', () => !byId('web-prompt'), 10000)
+    const r = await pending
+    if (!r.is_error || !r.text.includes('refused_field') || !/"user_answer"\s*:\s*"provided"/.test(r.text)) throw new Error(`the agent's result: ${r.text.slice(0, 400)}`)
+    if (r.text.includes(PASSWORD)) throw new Error('the password is in the agent\'s result')
+    if (leaked()) throw new Error('the password is in the page')
+    return 'refused_field, user_answer provided'
+  })
+
+  await step('the agent signs in: the page accepts the account and the password the user typed', async () => {
+    const snap = await ok('tmux_web_snapshot', {})
+    await ok('tmux_web_click', { reference: refOf(snap, 'Sign in') })
+    const end = performance.now() + 20000
+    let text = ''
+    while (performance.now() < end) {
+      text = plain(await ok('tmux_web_snapshot', {}))
+      if (text.includes('Signed in')) break
+      await sleep(500)
+    }
+    if (!text.includes('Signed in') || !/\bok\b/.test(text)) throw new Error(`the page did not sign in: ${text.slice(0, 500)}`)
+    if (text.includes(PASSWORD)) throw new Error('the password is in the snapshot')
+    return 'Signed in: ok'
+  })
+
+  await step('Disconnect, confirmed, ends the session: the page says why in words and the row leaves', async () => {
+    ;(inRow('session-disconnect') as HTMLButtonElement).click()
+    await waitFor('the confirmation', () => byId('confirm-disconnect'), 5000)
+    const text = document.getElementById('disconnect-text')?.textContent?.trim()
+    if (text !== tr('web.confirm.text')) throw new Error(`the confirmation reads "${text}"`)
+    byId('confirm-ok')!.click()
+    await waitFor('the page to say the session ended', () => byId('desktop-ended'), 15000)
+    await waitFor('the row to leave', () => !row(), 15000)
+    const tab = page()!
+    const code = tab.desktop.state.code
+    const shown = byId('desktop-end')?.textContent?.trim() ?? ''
+    if (code !== 'client_disconnected' && code !== 'browser_ended') throw new Error(`the end's code is ${code}`)
+    if (shown !== tr(`desktop.end.${code}`)) throw new Error(`the end reads "${shown}"`)
+    if (leaked()) throw new Error('the password is in the page')
+    result.code = code
+    return `"${shown}" (${tab.desktop.state.reason})`
+  })
+}

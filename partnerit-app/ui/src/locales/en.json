@@ -97,7 +97,9 @@
     "login_unavailable": "Logging in is possible only in the multi-user mode.",
     "work_mode_from_environment": "The work mode is set by the PARTNERIT_WORK_MODE environment variable and cannot be changed here.",
     "work_mode_invalid": "This is not a work mode. Choose standalone or multi-user.",
-    "work_mode_env_invalid": "The PARTNERIT_WORK_MODE environment variable holds a value that is not a work mode (standalone or server), so it was ignored."
+    "work_mode_env_invalid": "The PARTNERIT_WORK_MODE environment variable holds a value that is not a work mode (standalone or server), so it was ignored.",
+    "not_in_control": "Take control of the page first: until then the agents drive it.",
+    "bad_url": "That is not a web address. Type an address that starts with http:// or https://."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -239,7 +241,9 @@
       "rdpSession": "RDP session {session}",
       "rdpEnded": "RDP session {session} (ended)",
       "vncSession": "VNC session {session}",
-      "vncEnded": "VNC session {session} (ended)"
+      "vncEnded": "VNC session {session} (ended)",
+      "webSession": "Web session {session}",
+      "webEnded": "Web session {session} (ended)"
     },
     "outcome": {
       "remove_files": "Files to delete: {files}, about {size}",
@@ -259,7 +263,11 @@
       "type_into_desktop": "text typed into the remote desktop",
       "click_element": "a click on the remote desktop",
       "send_keys": "a key combination on the remote desktop",
-      "other": "a command without a measurement rule"
+      "other": "a command without a measurement rule",
+      "click_web_element": "a click on an element of the web page",
+      "type_into_web_page": "text typed into an element of the web page",
+      "send_web_keys": "a key combination sent to the web page",
+      "answer_web_dialog": "an answer to a dialog of the web page"
     },
     "note": {
       "timed_out": "The measurement was stopped after {seconds} s; the result may be incomplete.",
@@ -270,12 +278,32 @@
       "no_rule": "No measurement rule: read the command and decide.",
       "no_rule_forced": "No measurement rule for this command: read it above and approve only if you mean it.",
       "directory_not_found": "Directory {dir} not found, so the effect cannot be measured.",
-      "paths": "Paths: {targets}"
+      "paths": "Paths: {targets}",
+      "gui_label": "Element: {label}",
+      "web_unmeasurable": "Not measurable on a web page: only the web application knows what the action does. Look at the element and its page."
     },
     "held": "Held",
     "what": "Command",
     "where": "Where it runs",
-    "impact": "Measured impact"
+    "impact": "Measured impact",
+    "actionWeb": {
+      "type_into_terminal": "text typed into the terminal session",
+      "type_into_desktop": "text typed into the web page",
+      "click_element": "a click on the web page",
+      "send_keys": "a key combination on the web page",
+      "other": "an action without a measurement rule",
+      "click_web_element": "a click on an element of the web page",
+      "type_into_web_page": "text typed into an element of the web page",
+      "send_web_keys": "a key combination sent to the web page",
+      "answer_web_dialog": "an answer to a dialog of the web page"
+    },
+    "element": "Element",
+    "picture": {
+      "alt": "The element {label} on the page",
+      "altPlain": "The element on the page",
+      "caption": "As the page shows it now; password fields and fields you edited are covered.",
+      "none": "No picture of the element."
+    }
   },
   "agent": {
     "cli": {
@@ -382,7 +410,8 @@
       "ssh": "SSH session",
       "rdp": "Remote desktop",
       "vnc": "VNC desktop",
-      "tunnel": "SSH tunnel"
+      "tunnel": "SSH tunnel",
+      "web": "Web page"
     }
   },
   "audit": {
@@ -1168,7 +1197,140 @@
       "network_lost": "The connection to the server was lost.",
       "connection_closed": "The connection closed: by the server, the network or the SSH tunnel.",
       "failed": "The connection failed.",
-      "ended": "The session ended for no recorded reason."
+      "ended": "The session ended for no recorded reason.",
+      "browser_ended": "The browser ended by itself."
+    }
+  },
+  "web": {
+    "view": {
+      "title": "{name} (page)",
+      "opening": "Opening the page of {name}…",
+      "agent": "The agents drive the browser of {name}. Take control to use the page yourself.",
+      "user": "The agents on {name} wait until you give control back.",
+      "userByAgent": "An agent left {name} to you; the agents wait until you give control back.",
+      "ended": "The web session {name} has ended.",
+      "canvasViewOnly": "Page of {name}, view only",
+      "canvasControl": "Page of {name}: your keys and mouse go to the page",
+      "hintUser": "Every key goes to the page. {giveBack} gives control back, {leave} leaves the page."
+    },
+    "ask": {
+      "inPage": "The agent asks you:",
+      "inPageButton": "Do it in the page",
+      "done": "Done: give back control",
+      "decline": "Decline"
+    },
+    "nav": {
+      "back": "Back",
+      "backAgent": "Back: take control first",
+      "address": "Address",
+      "readonly": "Read-only while the agents drive the browser. Take control to type an address.",
+      "go": "Open"
+    },
+    "tabs": {
+      "label": "Tabs of the page",
+      "untitled": "Untitled page",
+      "close": "Close the tab {title}",
+      "new": "New tab"
+    },
+    "dialog": {
+      "kind": {
+        "alert": "The page shows a message",
+        "confirm": "The page asks for a confirmation",
+        "prompt": "The page asks for an answer",
+        "beforeunload": "The page asks whether to leave it",
+        "other": "The page shows a dialog"
+      },
+      "agent": "The agent may answer it, or {take} takes control so you can.",
+      "answer": "Answer to the page",
+      "ok": "OK",
+      "cancel": "Cancel",
+      "leave": "Leave the page",
+      "stay": "Stay"
+    },
+    "select": {
+      "label": "Options of the drop-down list"
+    },
+    "prompt": {
+      "kind": {
+        "origin": "A new site in a web session",
+        "certificate": "Untrusted certificate of a site",
+        "certificateChanged": "The site's certificate has changed",
+        "password": "Password for a page",
+        "code": "One-time code for a page",
+        "auth": "The site asks for an account and a password",
+        "ask_user": "The agent asks you"
+      },
+      "origin": {
+        "agent": "The agent wants to open this site:",
+        "link": "A link or a form on the page leads to this site:",
+        "redirect": "The page redirects to this site:",
+        "script": "A script on the page opens this site:",
+        "frame": "A frame inside the page loads this site:",
+        "help": "An allowed site stays allowed until the session ends. A refused site stays blocked for this session.",
+        "allow": "Allow the site",
+        "refuse": "Refuse"
+      },
+      "certificate": {
+        "text": "{origin} presented a certificate the browser does not trust.",
+        "help": "Trust it only if the fingerprint is the one the system's administrator gave you. From then on it is remembered for this site.",
+        "changed": "{origin} presented a different certificate from the one trusted until now. A renewed certificate does this, but so does another machine answering in its place.",
+        "changedHelp": "Reject unless the system's administrator has confirmed the new fingerprint. Trusting it replaces the certificate trusted until now."
+      },
+      "secret": {
+        "text": "The agent wants to fill the password field “{field}” on {origin}. Agents never type passwords: you do.",
+        "textCode": "The agent wants to fill the one-time code field “{field}” on {origin}. Agents never type codes: you do.",
+        "unnamed": "unnamed field",
+        "destination": "What you type goes straight into the page's field. The agent does not see it: it learns only that the field was filled.",
+        "field": "Password for “{field}”",
+        "fieldCode": "One-time code for “{field}”",
+        "neverStored": "Typed characters are hidden. The password is not stored anywhere.",
+        "neverStoredCode": "The code is not stored anywhere.",
+        "submit": "Fill in the field"
+      },
+      "auth": {
+        "text": "{origin} asks for an account and a password before it shows the page.",
+        "proxyText": "A proxy on the way to {origin} asks for an account and a password.",
+        "destination": "The account and the password go only to the site. The agent does not see them.",
+        "plain": "The connection is not encrypted: with Basic authentication the password travels in plain text.",
+        "account": "Account",
+        "password": "Password",
+        "submit": "Sign in"
+      },
+      "ask": {
+        "text": "On the web session {session} ({origin}). Do it in the page yourself, then give control back.",
+        "label": "The agent's words"
+      },
+      "label": {
+        "site": "Site",
+        "address": "Address",
+        "error": "Error",
+        "field": "Field",
+        "realm": "Realm",
+        "scheme": "Method"
+      }
+    },
+    "status": {
+      "title": "No web browser for the agents",
+      "text": "Agents open web panels in an installed Chromium-family browser, and none was found on this computer. Install Google Chrome, Chromium or Microsoft Edge, then check again.",
+      "check": "Check again"
+    },
+    "row": {
+      "view": "Show page",
+      "purpose": "For: {purpose}",
+      "tabs": "Tabs: {n}",
+      "dialog": "The page waits for an answer to a dialog: “{message}”",
+      "dialogEmpty": "The page waits for an answer to a dialog.",
+      "asked": "The agent asked you: “{message}” Give control back when you are done.",
+      "paused": "You have control since {time}: the agents cannot use the page."
+    },
+    "confirm": {
+      "text": "This closes the browser of the session and removes its profile: cookies and the login are gone. An agent that is using the session loses it."
+    },
+    "error": {
+      "no_such_tab": "That tab is no longer open.",
+      "last_tab": "The only tab of the page cannot be closed. To end the session, disconnect it in the sessions panel.",
+      "origin_refused": "That site was refused for this session.",
+      "no_history": "There is no earlier page in this tab."
     }
   }
 }

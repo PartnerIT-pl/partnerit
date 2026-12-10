@@ -3,13 +3,16 @@
 // the time left. Cancel is the default action and has the keyboard; only these two buttons decide. Both are plain
 // buttons outside any form, so Enter on anything else never approves, and no shortcut or toast approves either. A new
 // hold does not open the panel by itself; it is announced (TerminalWorkspace.vue).
+// A hold from a web session names the session and the site, and shows a picture of the element the action is about
+// (HoldPicture.vue); its impact is said to be unmeasurable on a web page instead of a count.
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, asApiError } from '../api'
+import { api, asApiError, type HoldView } from '../api'
 import { closeSide } from '../panels'
 import { withKeys } from '../keyboard'
 import { services, timeLeft } from '../services'
 import { errorText, formatTime, noteText, originParts, outcomeText } from '../text'
+import HoldPicture from './HoldPicture.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import SidePanel from './ui/SidePanel.vue'
@@ -55,6 +58,21 @@ watch(
   { immediate: true },
 )
 
+const isWeb = (h: HoldView) => h.origin.kind === 'web'
+
+/** The element a held web action is about: the label the gate measured, for the picture's text alternative. */
+function elementLabel(h: HoldView): string {
+  for (const s of h.sections) {
+    const labels = s.outcome.labels
+    if (Array.isArray(labels) && labels.length) return String(labels[0])
+    const note = s.notes.find((n) => n.kind === 'gui_label')
+    if (note?.label) return String(note.label)
+  }
+  return ''
+}
+
+const ORIGIN_ICON = { rdp: 'monitor', vnc: 'monitor', web: 'globe', ssh: 'sessions', local: 'terminal', other: 'terminal' } as const
+
 async function decide(id: string, decision: 'approve' | 'cancel'): Promise<void> {
   problem.value = null
   try {
@@ -99,23 +117,27 @@ async function decide(id: string, decision: 'approve' | 'cancel'): Promise<void>
       <pre class="command" data-testid="hold-command" tabindex="0">{{ h.view.command }}</pre>
       <p class="hold-label">{{ t('approvals.where') }}</p>
       <p class="hold-where">
-        <Icon :name="h.view.origin.kind === 'rdp' || h.view.origin.kind === 'vnc' ? 'monitor' : h.view.origin.kind === 'ssh' ? 'sessions' : 'terminal'" />
+        <Icon :name="ORIGIN_ICON[h.view.origin.kind]" />
         <span class="hold-origin" data-testid="hold-origin">
           <span>{{ originParts(t, h.view.origin).label }}</span>{{ ' ' }}<code v-if="originParts(t, h.view.origin).detail">{{ originParts(t, h.view.origin).detail }}</code>
         </span>
       </p>
+      <template v-if="isWeb(h.view)">
+        <p class="hold-label">{{ t('approvals.element') }}</p>
+        <HoldPicture :id="h.view.id" :label="elementLabel(h.view)" />
+      </template>
       <p class="hold-label">{{ t('approvals.impact') }}</p>
       <p v-if="h.view.forced" class="muted">{{ t('approvals.forced') }}</p>
       <p v-if="h.view.measuring" class="muted" data-testid="hold-measuring">{{ t('approvals.measuring') }}</p>
       <section v-for="(s, i) in h.view.sections" :key="i" class="hold-section">
         <!-- The part of the command a section measures is named only when the command has several parts. -->
         <p v-if="h.view.sections.length > 1 || s.title.trim() !== h.view.command.trim()" class="hold-title" data-testid="hold-title">{{ s.title }}<span v-if="s.server" class="muted"> · {{ t('approvals.server', { server: s.server }) }}</span></p>
-        <p class="hold-outcome" data-testid="hold-outcome" :data-kind="s.outcome.kind">{{ outcomeText(t, s) }}</p>
+        <p class="hold-outcome" data-testid="hold-outcome" :data-kind="s.outcome.kind">{{ outcomeText(t, s, isWeb(h.view)) }}</p>
         <ul v-if="s.items.length" class="hold-items">
           <li v-for="item in s.items" :key="item" class="mono">{{ item }}</li>
           <li v-if="s.more" class="muted">{{ t('approvals.more', { n: s.more }) }}</li>
         </ul>
-        <p v-for="(n, j) in s.notes" :key="j" class="muted" data-testid="hold-note">{{ noteText(t, n) }}</p>
+        <p v-for="(n, j) in s.notes" :key="j" class="muted" data-testid="hold-note">{{ noteText(t, n, isWeb(h.view)) }}</p>
       </section>
       <div class="actions hold-actions">
         <button type="button" class="btn" data-testid="hold-cancel" @click="decide(h.view.id, 'cancel')">

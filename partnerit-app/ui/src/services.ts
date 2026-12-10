@@ -1,12 +1,13 @@
 // What the application's services show in the page: the open questions of `ssh` and `su` (the password window), the
 // questions of RDP connections (`rdp-prompts`: a certificate, a password), the password questions of VNC connections
-// (`vnc-prompts`) and the
+// (`vnc-prompts`), the questions of web sessions (`web-prompts`: a new site, a certificate, a password or one-time code,
+// an HTTP login, the agent's request to the user) and the
 // commands held for the user's approval (the approval panel), and the agent launches with their guard state. Read once, then replaced by the `ssh-prompts` and
 // `approvals` events. No typed answer is ever kept here: the password field's value goes straight to Rust.
 import { listen } from '@tauri-apps/api/event'
 import { reactive } from 'vue'
 import { isStandalone } from './state'
-import { api, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion } from './api'
+import { api, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
 export interface Held {
   view: HoldView
@@ -28,6 +29,13 @@ export const services = reactive({
   rdpPrompts: [] as RdpQuestion[],
   /** The open VNC password questions, oldest first: VncPromptDialog.vue shows the first. */
   vncPrompts: [] as VncQuestion[],
+  /** The open questions of web sessions, oldest first: WebPromptDialog.vue shows the first (the agent's requests the
+   * user chose to answer in the page wait in the page's tab instead, see `askInPage`). */
+  webPrompts: [] as WebQuestion[],
+  /** The `ask_user` questions the user is answering in the page itself (with control taken): their ids. */
+  askInPage: [] as number[],
+  /** Whether an installed browser is found; null until the page asked (`web_status`). */
+  webStatus: null as WebStatus | null,
   holds: [] as Held[],
   panelOpen: false,
   /** The agent launches of this login, by terminal. */
@@ -53,17 +61,16 @@ function setSessions(rows: SessionRow[]): void {
   services.sessions = rows
 }
 
-/**
- * The remote sessions, without the SSH tunnels of VNC sessions (a tunnel is part of its session, not one of its own),
- * and without the web sessions (`kind` `web`, work package 8.3) until their page exists: work package 8.4 adds `web` to
- * the row type and removes it from the list below.
- */
-const HIDDEN_KINDS: readonly string[] = ['tunnel', 'web']
+/** The remote sessions, without the SSH tunnels of VNC sessions (a tunnel is part of its session, not one of its own). */
+const HIDDEN_KINDS: readonly string[] = ['tunnel']
 export const remoteSessions = (): SessionRow[] => services.sessions.filter((s) => !HIDDEN_KINDS.includes(s.kind))
 
-/** The kinds of session whose desktop the window shows: the user takes control of them, the agents are paused. */
-export type DesktopKind = 'rdp' | 'vnc'
-export const isDesktopKind = (kind: SessionRow['kind']): kind is DesktopKind => kind === 'rdp' || kind === 'vnc'
+/**
+ * The kinds of session whose picture the window shows: the user takes control of them, the agents are paused. A web
+ * session's page is a picture on the same transport as a remote desktop (src-tauri/src/web_view.rs).
+ */
+export type DesktopKind = 'rdp' | 'vnc' | 'web'
+export const isDesktopKind = (kind: SessionRow['kind']): kind is DesktopKind => kind === 'rdp' || kind === 'vnc' || kind === 'web'
 
 /**
  * The session row with this name and kind, if it still exists. The kind matters: an SSH and an RDP session may share a
@@ -73,7 +80,7 @@ export function sessionOf(name: string, kind: SessionRow['kind'] = 'ssh'): Sessi
   return services.sessions.find((s) => s.name === name && s.kind === kind)
 }
 
-/** The user has control of the RDP or VNC session: the agents are paused and the desktop view takes the user's input. */
+/** The user has control of the RDP, VNC or web session: the agents are paused and the desktop view takes the user's input. */
 export const userHasControl = (row: SessionRow | undefined): boolean => Boolean(row && isDesktopKind(row.kind) && row.paused)
 
 /** The launch shown in the tab of `terminal`, if it is an agent's. */
@@ -122,6 +129,10 @@ export async function initServices(): Promise<void> {
   await listen<VncPromptsView>('vnc-prompts', (e) => {
     services.vncPrompts = e.payload.questions
   })
+  await listen<WebPromptsView>('web-prompts', (e) => {
+    services.webPrompts = e.payload.questions
+    forgetAnswered()
+  })
   await listen<HoldView[]>('approvals', (e) => setHolds(e.payload))
   await listen<AgentView[]>('agents', (e) => {
     services.agents = e.payload
@@ -141,6 +152,7 @@ export async function initServices(): Promise<void> {
   services.prompts = await api.promptsPending()
   services.rdpPrompts = (await api.rdpPromptsPending()).questions
   services.vncPrompts = (await api.vncPromptsPending()).questions
+  services.webPrompts = (await api.webPromptsPending()).questions
   setHolds(await api.approvalsPending())
   services.agents = await api.agentsList()
   setSessions(await api.sessionsList())
@@ -164,6 +176,31 @@ export function resetInbox(): void {
   services.syncOpen = false
   services.incidents = { open: 0, total: 0, revision: 0 }
   services.inboxRead = false
+}
+
+/** The `ask_user` questions that have left the queue (answered, timed out, the login ended) are no longer in the page. */
+function forgetAnswered(): void {
+  services.askInPage = services.askInPage.filter((id) => services.webPrompts.some((q) => q.id === id))
+}
+
+/** The agent's request to the user on web session `name` that the user answers in the page, if one is open. */
+export function askedInPage(name: string): WebQuestion | undefined {
+  return services.webPrompts.find((q) => q.kind === 'ask_user' && q.session === name && services.askInPage.includes(q.id))
+}
+
+/** The user gave control of web session `name` back: the agent's request the user did in the page is answered "done". */
+export async function finishAskedInPage(name: string): Promise<void> {
+  const asked = askedInPage(name)
+  if (asked) await api.webPromptAnswer(asked.id, 'done')
+}
+
+/** Reads whether an installed browser is found; a failed call leaves the last answer. */
+export async function readWebStatus(): Promise<void> {
+  try {
+    services.webStatus = await api.webStatus()
+  } catch {
+    // The command is not there (an older build) or failed: nothing is claimed about the browser.
+  }
 }
 
 /** Milliseconds left before the hold is refused. */

@@ -97,7 +97,9 @@
     "login_unavailable": "Logowanie jest możliwe tylko w trybie wielostanowiskowym.",
     "work_mode_from_environment": "Tryb pracy ustawia zmienna środowiskowa PARTNERIT_WORK_MODE i nie można go tu zmienić.",
     "work_mode_invalid": "To nie jest tryb pracy. Wybierz samodzielny albo wielostanowiskowy.",
-    "work_mode_env_invalid": "Zmienna środowiskowa PARTNERIT_WORK_MODE ma wartość, która nie jest trybem pracy (standalone albo server), więc została pominięta."
+    "work_mode_env_invalid": "Zmienna środowiskowa PARTNERIT_WORK_MODE ma wartość, która nie jest trybem pracy (standalone albo server), więc została pominięta.",
+    "not_in_control": "Najpierw przejmij sterowanie stroną: do tego czasu sterują nią agenci.",
+    "bad_url": "To nie jest adres WWW. Wpisz adres zaczynający się od http:// albo https://."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -239,7 +241,9 @@
       "rdpSession": "Sesja RDP {session}",
       "rdpEnded": "Sesja RDP {session} (zakończona)",
       "vncSession": "Sesja VNC {session}",
-      "vncEnded": "Sesja VNC {session} (zakończona)"
+      "vncEnded": "Sesja VNC {session} (zakończona)",
+      "webSession": "Sesja przeglądarki {session}",
+      "webEnded": "Sesja przeglądarki {session} (zakończona)"
     },
     "outcome": {
       "remove_files": "Pliki do usunięcia: {files}, około {size}",
@@ -259,7 +263,11 @@
       "type_into_desktop": "tekst wpisywany na zdalnym pulpicie",
       "click_element": "kliknięcie na zdalnym pulpicie",
       "send_keys": "kombinacja klawiszy na zdalnym pulpicie",
-      "other": "polecenie bez reguły pomiaru"
+      "other": "polecenie bez reguły pomiaru",
+      "click_web_element": "kliknięcie elementu na stronie WWW",
+      "type_into_web_page": "tekst wpisywany w element strony WWW",
+      "send_web_keys": "kombinacja klawiszy wysłana do strony WWW",
+      "answer_web_dialog": "odpowiedź na okno dialogowe strony WWW"
     },
     "note": {
       "timed_out": "Pomiar przerwano po {seconds} s; wynik może być niepełny.",
@@ -270,12 +278,32 @@
       "no_rule": "Brak reguły pomiaru: przeczytaj polecenie i zdecyduj.",
       "no_rule_forced": "Brak reguły pomiaru dla tego polecenia: przeczytaj je powyżej i zatwierdź tylko wtedy, gdy tego chcesz.",
       "directory_not_found": "Nie znaleziono katalogu {dir}, więc skutku nie da się zmierzyć.",
-      "paths": "Ścieżki: {targets}"
+      "paths": "Ścieżki: {targets}",
+      "gui_label": "Element: {label}",
+      "web_unmeasurable": "Na stronie WWW nie da się tego zmierzyć: co robi to działanie, wie tylko aplikacja WWW. Obejrzyj element i jego stronę."
     },
     "held": "Wstrzymane",
     "what": "Polecenie",
     "where": "Gdzie się wykona",
-    "impact": "Zmierzone skutki"
+    "impact": "Zmierzone skutki",
+    "actionWeb": {
+      "type_into_terminal": "tekst wpisywany do sesji terminala",
+      "type_into_desktop": "tekst wpisywany na stronie WWW",
+      "click_element": "kliknięcie na stronie WWW",
+      "send_keys": "kombinacja klawiszy na stronie WWW",
+      "other": "działanie bez reguły pomiaru",
+      "click_web_element": "kliknięcie elementu na stronie WWW",
+      "type_into_web_page": "tekst wpisywany w element strony WWW",
+      "send_web_keys": "kombinacja klawiszy wysłana do strony WWW",
+      "answer_web_dialog": "odpowiedź na okno dialogowe strony WWW"
+    },
+    "element": "Element",
+    "picture": {
+      "alt": "Element {label} na stronie",
+      "altPlain": "Element na stronie",
+      "caption": "Tak, jak strona pokazuje go teraz; pola haseł i pola edytowane przez Ciebie są zakryte.",
+      "none": "Brak obrazu elementu."
+    }
   },
   "agent": {
     "cli": {
@@ -382,7 +410,8 @@
       "ssh": "Sesja SSH",
       "rdp": "Pulpit zdalny",
       "vnc": "Pulpit VNC",
-      "tunnel": "Tunel SSH"
+      "tunnel": "Tunel SSH",
+      "web": "Strona WWW"
     }
   },
   "audit": {
@@ -1168,7 +1197,140 @@
       "network_lost": "Połączenie z serwerem zostało zerwane.",
       "connection_closed": "Połączenie się zamknęło: po stronie serwera, sieci albo tunelu SSH.",
       "failed": "Połączenie się nie powiodło.",
-      "ended": "Sesja się zakończyła, bez zapisanego powodu."
+      "ended": "Sesja się zakończyła, bez zapisanego powodu.",
+      "browser_ended": "Przeglądarka zakończyła się sama."
+    }
+  },
+  "web": {
+    "view": {
+      "title": "{name} (strona)",
+      "opening": "Otwieranie strony {name}…",
+      "agent": "Przeglądarką {name} sterują agenci. Przejmij sterowanie, żeby samemu używać strony.",
+      "user": "Agenci czekają, aż oddasz sterowanie stroną {name}.",
+      "userByAgent": "Agent zostawił Ci sesję {name}; agenci czekają, aż oddasz sterowanie.",
+      "ended": "Sesja przeglądarki {name} się zakończyła.",
+      "canvasViewOnly": "Strona {name}, tylko podgląd",
+      "canvasControl": "Strona {name}: klawiatura i mysz trafiają do strony",
+      "hintUser": "Każdy klawisz trafia do strony. {giveBack} oddaje sterowanie, {leave} opuszcza stronę."
+    },
+    "ask": {
+      "inPage": "Agent prosi Cię:",
+      "inPageButton": "Zrób to na stronie",
+      "done": "Gotowe: oddaj sterowanie",
+      "decline": "Odmów"
+    },
+    "nav": {
+      "back": "Wstecz",
+      "backAgent": "Wstecz: najpierw przejmij sterowanie",
+      "address": "Adres",
+      "readonly": "Tylko do odczytu, dopóki przeglądarką sterują agenci. Przejmij sterowanie, żeby wpisać adres.",
+      "go": "Otwórz"
+    },
+    "tabs": {
+      "label": "Karty strony",
+      "untitled": "Strona bez tytułu",
+      "close": "Zamknij kartę {title}",
+      "new": "Nowa karta"
+    },
+    "dialog": {
+      "kind": {
+        "alert": "Strona wyświetla komunikat",
+        "confirm": "Strona prosi o potwierdzenie",
+        "prompt": "Strona prosi o odpowiedź",
+        "beforeunload": "Strona pyta, czy ją opuścić",
+        "other": "Strona wyświetla okno dialogowe"
+      },
+      "agent": "Może na nie odpowiedzieć agent albo Ty, gdy przejmiesz sterowanie ({take}).",
+      "answer": "Odpowiedź dla strony",
+      "ok": "OK",
+      "cancel": "Anuluj",
+      "leave": "Opuść stronę",
+      "stay": "Zostań"
+    },
+    "select": {
+      "label": "Opcje listy rozwijanej"
+    },
+    "prompt": {
+      "kind": {
+        "origin": "Nowa witryna w sesji przeglądarki",
+        "certificate": "Niezaufany certyfikat witryny",
+        "certificateChanged": "Certyfikat witryny się zmienił",
+        "password": "Hasło dla strony",
+        "code": "Kod jednorazowy dla strony",
+        "auth": "Witryna prosi o konto i hasło",
+        "ask_user": "Agent prosi Cię o pomoc"
+      },
+      "origin": {
+        "agent": "Agent chce otworzyć tę witrynę:",
+        "link": "Do tej witryny prowadzi link albo formularz na stronie:",
+        "redirect": "Strona przekierowuje do tej witryny:",
+        "script": "Skrypt na stronie otwiera tę witrynę:",
+        "frame": "Ramka wewnątrz strony wczytuje tę witrynę:",
+        "help": "Dozwolona witryna pozostaje dozwolona do końca sesji. Odrzucona pozostaje zablokowana w tej sesji.",
+        "allow": "Zezwól na witrynę",
+        "refuse": "Odrzuć"
+      },
+      "certificate": {
+        "text": "Witryna {origin} przedstawiła certyfikat, któremu przeglądarka nie ufa.",
+        "help": "Zaufaj mu tylko wtedy, gdy odcisk zgadza się z tym, który podał administrator systemu. Od tej chwili będzie zapamiętany dla tej witryny.",
+        "changed": "Witryna {origin} przedstawiła inny certyfikat niż ten, który był dotąd zaufany. Tak bywa po odnowieniu certyfikatu, ale tak samo wygląda inna maszyna, która odpowiada zamiast niej.",
+        "changedHelp": "Odrzuć, chyba że administrator systemu potwierdził nowy odcisk. Zaufanie zastąpi certyfikat zaufany dotąd."
+      },
+      "secret": {
+        "text": "Agent chce wypełnić pole hasła „{field}” na {origin}. Agenci nigdy nie wpisują haseł: robisz to Ty.",
+        "textCode": "Agent chce wypełnić pole kodu jednorazowego „{field}” na {origin}. Agenci nigdy nie wpisują kodów: robisz to Ty.",
+        "unnamed": "pole bez nazwy",
+        "destination": "To, co wpiszesz, trafia prosto do pola na stronie. Agent tego nie widzi: dowiaduje się tylko, że pole zostało wypełnione.",
+        "field": "Hasło do pola „{field}”",
+        "fieldCode": "Kod jednorazowy do pola „{field}”",
+        "neverStored": "Wpisywane znaki są ukryte. Hasło nie jest nigdzie zapisywane.",
+        "neverStoredCode": "Kod nie jest nigdzie zapisywany.",
+        "submit": "Wypełnij pole"
+      },
+      "auth": {
+        "text": "Zanim witryna {origin} pokaże stronę, prosi o konto i hasło.",
+        "proxyText": "Serwer pośredniczący w drodze do {origin} prosi o konto i hasło.",
+        "destination": "Konto i hasło trafiają tylko do witryny. Agent ich nie widzi.",
+        "plain": "Połączenie nie jest szyfrowane: przy uwierzytelnianiu Basic hasło idzie otwartym tekstem.",
+        "account": "Konto",
+        "password": "Hasło",
+        "submit": "Zaloguj"
+      },
+      "ask": {
+        "text": "W sesji przeglądarki {session} ({origin}). Zrób to samodzielnie na stronie, a potem oddaj sterowanie.",
+        "label": "Słowa agenta"
+      },
+      "label": {
+        "site": "Witryna",
+        "address": "Adres",
+        "error": "Błąd",
+        "field": "Pole",
+        "realm": "Obszar",
+        "scheme": "Metoda"
+      }
+    },
+    "status": {
+      "title": "Agenci nie mają przeglądarki",
+      "text": "Agenci otwierają panele WWW w zainstalowanej przeglądarce z rodziny Chromium, a na tym komputerze nie znaleziono żadnej. Zainstaluj Google Chrome, Chromium albo Microsoft Edge, a potem sprawdź ponownie.",
+      "check": "Sprawdź ponownie"
+    },
+    "row": {
+      "view": "Pokaż stronę",
+      "purpose": "Cel: {purpose}",
+      "tabs": "Karty: {n}",
+      "dialog": "Strona czeka na odpowiedź w oknie dialogowym: „{message}”",
+      "dialogEmpty": "Strona czeka na odpowiedź w oknie dialogowym.",
+      "asked": "Agent poprosił Cię: „{message}” Oddaj sterowanie, gdy skończysz.",
+      "paused": "Sterujesz od {time}: agenci nie mogą używać strony."
+    },
+    "confirm": {
+      "text": "To zamyka przeglądarkę tej sesji i usuwa jej profil: ciasteczka i zalogowanie znikają. Agent, który używa tej sesji, ją traci."
+    },
+    "error": {
+      "no_such_tab": "Ta karta nie jest już otwarta.",
+      "last_tab": "Jedynej karty strony nie da się zamknąć. Żeby zakończyć sesję, rozłącz ją w panelu sesji.",
+      "origin_refused": "Ta witryna została odrzucona w tej sesji.",
+      "no_history": "W tej karcie nie ma wcześniejszej strony."
     }
   }
 }

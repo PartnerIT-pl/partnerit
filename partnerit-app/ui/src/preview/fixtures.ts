@@ -15,6 +15,7 @@ import type {
   SessionRow,
   SyncView,
   VncQuestion,
+  WebQuestion,
 } from '../api'
 
 export const ACCOUNT = 'fake-user-0001'
@@ -355,3 +356,126 @@ export const AGENT_LAST_SCREEN = [
   'demo-cli ended.',
   '',
 ].join('\r\n')
+
+// ---- web sessions (stage 8): the agent's browser on a fake admin console under example.test.
+
+/** The web session of the preview: an agent checks the users of a fake admin console. */
+export const WEB_NAME = 'ai-web-admin-example-test'
+export const webRow: SessionRow = {
+  kind: 'web', name: WEB_NAME, target: 'https://admin.example.test', host: 'admin.example.test', systems: [], system_assigned: false,
+  account: '', phase: 'ready', state: 'READY',
+  holder: { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' }, lease_left_secs: 600, paused: null,
+  jobs: [], last_command: null, desktop: { width: 1280, height: 800 },
+  web: {
+    origin: 'https://admin.example.test',
+    url: 'https://admin.example.test/users',
+    title: 'Users · Demo admin console',
+    purpose: 'Check which accounts still have the operator role',
+    tabs: [{ tab: 'tab-demo-1', url: 'https://admin.example.test/users', title: 'Users · Demo admin console', current: true }],
+    dialog: null,
+  },
+}
+
+/** More tabs of the same session (`desktop=web-tabs`): the page opened a report and the help in tabs of their own. */
+export const webMoreTabs = [
+  { tab: 'tab-demo-2', url: 'https://admin.example.test/reports/roles', title: 'Role report for the last 90 days · Demo admin console', current: false },
+  { tab: 'tab-demo-3', url: 'https://docs.example.test/admin/roles', title: 'Roles and permissions · Demo documentation', current: false },
+]
+
+/** The script dialogs of the page (`desktop=web-dialog|web-prompt`). */
+export const webDialogs = {
+  confirm: { kind: 'confirm', message: 'Remove the operator role from demo-user-0007?', default_prompt: '' },
+  prompt: { kind: 'prompt', message: 'Reason for the change (kept in the console log):', default_prompt: 'quarterly review' },
+}
+
+/** The options of the page's "Role" drop-down (`desktop=web-select`). */
+export const webOptions = [
+  { index: 0, label: 'Any role', value: '', selected: false, disabled: false },
+  { index: 1, label: 'Administrator', value: 'admin', selected: false, disabled: false },
+  { index: 2, label: 'Operator', value: 'operator', selected: true, disabled: false },
+  { index: 3, label: 'Auditor', value: 'auditor', selected: false, disabled: false },
+  { index: 4, label: 'Read-only (retired)', value: 'readonly', selected: false, disabled: true },
+  { index: 5, label: 'Service account', value: 'service', selected: false, disabled: false },
+]
+
+const WEB_PURPOSE = 'Check which accounts still have the operator role'
+
+/** The questions of web sessions (`dialog=web-<key>`). Fingerprints are visibly fake. */
+export const webQuestions: Record<string, WebQuestion> = {
+  origin: {
+    id: 51, kind: 'origin', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://sso.example.test',
+    url: 'https://sso.example.test/login', cause: 'redirect', top_level: true, redirect: true,
+  },
+  'origin-agent': {
+    id: 52, kind: 'origin', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://status.example.test:8443',
+    url: 'https://status.example.test:8443/incidents/current', cause: 'api', top_level: true,
+  },
+  certificate: {
+    id: 53, kind: 'certificate', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test', url: 'https://admin.example.test/users',
+    error: 'ERR_CERT_AUTHORITY_INVALID', fingerprint: 'SHA256:FAKE33webcert333FAKE33webcert333FAKE33webcert333FAKE33webcert33',
+  },
+  'certificate-changed': {
+    id: 54, kind: 'certificate', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test', url: 'https://admin.example.test/users',
+    error: 'ERR_CERT_AUTHORITY_INVALID', fingerprint: 'SHA256:FAKE44presented44FAKE44presented44FAKE44presented44FAKE44present',
+    known_fingerprint: 'SHA256:FAKE55trusted5555FAKE55trusted5555FAKE55trusted5555FAKE55trusted55',
+  },
+  password: {
+    id: 55, kind: 'secret', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://sso.example.test', secret_kind: 'password',
+    field_role: 'textbox', field_name: 'Password', reference: 'e14',
+  },
+  code: {
+    id: 56, kind: 'secret', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://sso.example.test', secret_kind: 'one-time-code',
+    field_role: 'textbox', field_name: 'Verification code from your authenticator app', reference: 'e19',
+  },
+  auth: {
+    id: 57, kind: 'auth', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'http://legacy.example.test:8080', url: 'http://legacy.example.test:8080/status',
+    realm: 'Legacy monitoring', scheme: 'basic', proxy: false,
+  },
+  ask: {
+    id: 58, kind: 'ask_user', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://sso.example.test',
+    message: 'Please confirm the sign-in on your phone and choose the "Demo admins" tenant; then give control back.', conversation: 'conv-demo-0001',
+  },
+}
+
+/** A click on a web page, held for approval: the button is named by the gate, the picture shows it. */
+export const holdWeb: HoldView = {
+  id: 'hold-demo-web',
+  command: 'click "Remove role" [ref=e42]',
+  origin: { kind: 'web', session: WEB_NAME, origin: 'https://admin.example.test' },
+  forced: false,
+  measuring: false,
+  summary: '',
+  remaining_ms: 2 * 60_000 + 40_000,
+  sections: [
+    {
+      title: 'click "Remove role" [ref=e42]', server: 'admin.example.test', outcome: { kind: 'unmeasured', action: 'click_web_element', labels: ['Remove role'] }, summary: '', items: [], more: 0,
+      notes: [
+        { kind: 'gui_label', text: '', label: 'Remove role' },
+        { kind: 'command_error', text: 'Not measurable on a web page: what the action does is known only to the web application. Look at the element and its page.' },
+      ],
+    },
+  ],
+}
+
+/** `approval_picture` of the held click: the "Remove role" button on its row, drawn here as a PNG. */
+export async function elementPicture(): Promise<ArrayBuffer> {
+  const c = document.createElement('canvas')
+  c.width = 360
+  c.height = 64
+  const g = c.getContext('2d')!
+  g.fillStyle = '#ffffff'
+  g.fillRect(0, 0, c.width, c.height)
+  g.fillStyle = '#1b1d21'
+  g.font = '13px sans-serif'
+  g.fillText('demo-user-0007', 12, 37)
+  g.fillText('Operator', 140, 37)
+  g.fillStyle = '#b3261e'
+  g.fillRect(236, 16, 112, 32)
+  g.fillStyle = '#ffffff'
+  g.fillText('Remove role', 254, 37)
+  g.strokeStyle = '#e8a33d'
+  g.lineWidth = 3
+  g.strokeRect(232.5, 12.5, 119, 39)
+  const blob = await new Promise<Blob>((r) => c.toBlob((b) => r(b!), 'image/png'))
+  return blob.arrayBuffer()
+}

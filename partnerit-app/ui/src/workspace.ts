@@ -2,7 +2,7 @@
 import { markRaw, reactive } from 'vue'
 import { api, asApiError, type AgentCli, type OpenRequest } from './api'
 import { DesktopSession } from './desktop-session'
-import { forgetEnded, services, sessionOf, userHasControl, type DesktopKind } from './services'
+import { finishAskedInPage, forgetEnded, services, sessionOf, userHasControl, type DesktopKind } from './services'
 import { TerminalSession } from './terminal-session'
 
 export interface Tab {
@@ -16,7 +16,8 @@ export interface Tab {
 }
 
 /**
- * A tab that shows an RDP or VNC session's desktop (the sessions panel's "View desktop"). It is kept in its own list
+ * A tab that shows an RDP or VNC session's desktop (the sessions panel's "View desktop"), or a web session's page ("Show
+ * page", WebPanel.vue). It is kept in its own list
  * beside the terminal tabs, so everything that works with terminals keeps its type; the two lists share the key counter
  * and the selection, and the tab strip shows them together in the order they were opened (by key).
  */
@@ -34,6 +35,7 @@ export interface DesktopTab {
 const CONTROL = {
   rdp: { pause: api.rdpSessionPause, resume: api.rdpSessionResume },
   vnc: { pause: api.vncSessionPause, resume: api.vncSessionResume },
+  web: { pause: api.webSessionPause, resume: api.webSessionResume },
 }
 
 export type AnyTab = Tab | DesktopTab
@@ -92,12 +94,17 @@ export async function takeControl(tab: DesktopTab): Promise<void> {
   }
 }
 
-/** The user gives control back to the agents; keys and buttons still pressed are released first. */
+/**
+ * The user gives control back to the agents; keys and buttons still pressed are released first. On a web session whose
+ * agent asked the user for something that the user did in the page (`ask_user`), giving control back is the answer
+ * "done": the agent's call returns (web_prompts.rs: the page hands control back first, then answers).
+ */
 export async function giveBackControl(tab: DesktopTab): Promise<void> {
   tab.desktop.state.problem = null
   tab.desktop.releaseAll()
   try {
     await CONTROL[tab.kind].resume(tab.name)
+    if (tab.kind === 'web') await finishAskedInPage(tab.name)
   } catch (e) {
     tab.desktop.state.problem = asApiError(e)
   }

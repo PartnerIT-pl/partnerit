@@ -52,6 +52,11 @@ const PATHS = {
   layers: ['M12 4l8.5 4.25L12 12.5 3.5 8.25z', 'M3.5 12.25L12 16.5l8.5-4.25', 'M3.5 16.25L12 20.5l8.5-4.25'],
   chevronLeft: ['M15 6l-6 6 6 6'],
   bulb: ['M9.5 18h5', 'M10.5 21h3', 'M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z'],
+  // A web session: a globe; its page's Back and the address's Go; a script dialog or an agent's request: a speech box.
+  globe: ['M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z', 'M3.5 12h17', 'M12 3c2.4 2.5 3.6 5.5 3.6 9s-1.2 6.5-3.6 9', 'M12 3c-2.4 2.5-3.6 5.5-3.6 9s1.2 6.5 3.6 9'],
+  arrowLeft: ['M19 12H5', 'M11 6l-6 6 6 6'],
+  arrowRight: ['M5 12h14', 'M13 6l6 6-6 6'],
+  message: ['M4 5h16v11H10l-4 3.5V16H4z'],
 } as const
 
 export type IconName = keyof typeof PATHS

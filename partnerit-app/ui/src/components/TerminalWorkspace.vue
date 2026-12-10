@@ -22,6 +22,7 @@ import AccountBar from './AccountBar.vue'
 import AgentStart from './AgentStart.vue'
 import ApprovalPanel from './ApprovalPanel.vue'
 import DesktopPanel from './DesktopPanel.vue'
+import WebPanel from './WebPanel.vue'
 import AuditView from './AuditView.vue'
 import IncidentsView from './IncidentsView.vue'
 import SessionsPanel from './SessionsPanel.vue'
@@ -54,13 +55,13 @@ onBeforeUnmount(() => uninstall?.())
 const strip = computed(() => stripTabs())
 const title = (tab: AnyTab) =>
   isDesktop(tab)
-    ? t('rdp.view.title', { name: tab.name })
+    ? t(tab.kind === 'web' ? 'web.view.title' : 'rdp.view.title', { name: tab.name })
     : tab.view
       ? t('sessions.view.title', { name: tab.view })
       : tab.agent
         ? t(`agent.cli.${tab.agent}`)
         : t('terminal.tabTitle', { n: tab.number })
-const iconOf = (tab: AnyTab): IconName => (isDesktop(tab) ? 'monitor' : tab.view ? 'eye' : tab.agent ? 'agent' : 'terminal')
+const iconOf = (tab: AnyTab): IconName => (isDesktop(tab) ? (tab.kind === 'web' ? 'globe' : 'monitor') : tab.view ? 'eye' : tab.agent ? 'agent' : 'terminal')
 // The launch and the end of an agent's tab. The terminal's id is not reactive: it is set while the tab starts, so
 // both are asked only once the tab's state (which is reactive) says it has started.
 const started = (tab: AnyTab): tab is Tab => !isDesktop(tab) && Boolean(tab.agent) && tab.session.state.status !== 'starting'
@@ -476,7 +477,10 @@ watch(
     <div class="workarea">
       <main class="deck" data-region="main" :data-view="view() ?? 'terminals'">
         <TerminalPanel v-for="tab in workspace.tabs" :key="tab.key" :tab="tab" :active="tab.key === workspace.activeKey" />
-        <DesktopPanel v-for="tab in workspace.desktops" :key="tab.key" :tab="tab" :active="tab.key === workspace.activeKey" />
+        <template v-for="tab in workspace.desktops" :key="tab.key">
+          <WebPanel v-if="tab.kind === 'web'" :tab="tab" :active="tab.key === workspace.activeKey" />
+          <DesktopPanel v-else :tab="tab" :active="tab.key === workspace.activeKey" />
+        </template>
         <EmptyState v-if="strip.length === 0" icon="terminal" class="deck-empty">
           {{ t('terminal.none') }}
           <template #action>

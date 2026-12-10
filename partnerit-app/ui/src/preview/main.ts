@@ -50,12 +50,24 @@
 //   dialog=disconnect-vnc|takeover-vnc  with the sessions panel: the Disconnect confirmation of the tunnelled VNC session,
 //                         or handing it to an agent
 //   holds=vnc             one command held from a VNC session
+//   desktop=web-agent|web-user|web-closed  the page of the web session ai-web-admin-example-test in a tab: the agents
+//                         drive the browser, the user has control, or the session has just ended
+//   desktop=web-tabs|web-select|web-dialog|web-prompt|web-asked  the page with three tabs (user's control), with the
+//                         window's list of the page's drop-down open, with a confirm dialog of the page (user's
+//                         control), with a prompt dialog (the agents drive), with the agent's request done in the page
+//   dialog=web-origin|web-origin-agent|web-certificate|web-certificate-changed|web-password|web-code|web-auth|web-ask
+//                         a question of a web session
+//   browser=missing       no Chromium-family browser is installed (the sessions panel says so)
+//   scroll=web            with panel=sessions: the panel scrolled to the web row
+//   dialog=disconnect-web with the sessions panel: the Disconnect confirmation of the web session
+//   holds=web             one click on a web page held, with the picture of the element
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { outcomeOf } from '../audit'
-import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SyncView, VncQuestion, WorkModeState } from '../api'
+import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SyncView, VncQuestion, WebQuestion, WorkModeState } from '../api'
+import { services } from '../services'
 import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
 import { openAgentTab, openDesktopTab, openSessionTab, workspace, activate } from '../workspace'
@@ -80,15 +92,36 @@ let holds: HoldView[] =
     ? [F.holdRdp]
     : q.get('holds') === 'vnc'
       ? [F.holdVnc]
+      : q.get('holds') === 'web'
+        ? [F.holdWeb]
       : q.get('holds') === '2' ? [F.hold, F.hold2] : q.get('holds') === '1' || ((q.get('panel') === 'approvals' || toast === 'hold') && q.get('holds') !== '0') ? [F.hold] : []
 const desktopParam = q.get('desktop')
 /** The desktop shown with desktop=…: the RDP session ai-win-app01, or with vnc-… the tunnelled VNC session. */
 const shownDesktop = desktopParam?.startsWith('vnc-')
   ? { kind: 'vnc' as const, name: 'ai-build-01-vnc-5901', state: desktopParam.slice(4) }
-  : { kind: 'rdp' as const, name: 'ai-win-app01', state: desktopParam }
-let sessions: SessionRow[] = empty ? [] : structuredClone(F.sessions)
+  : desktopParam?.startsWith('web-')
+    ? { kind: 'web' as const, name: F.WEB_NAME, state: desktopParam.slice(4) }
+    : { kind: 'rdp' as const, name: 'ai-win-app01', state: desktopParam }
+/** The page states in which the user has control of the web session. */
+const WEB_USER = ['user', 'tabs', 'select', 'dialog', 'asked']
+const userControl = shownDesktop.state === 'user' || (shownDesktop.kind === 'web' && WEB_USER.includes(shownDesktop.state ?? ''))
+let sessions: SessionRow[] = empty ? [] : [...structuredClone(F.sessions), structuredClone(F.webRow)]
+if (shownDesktop.kind === 'web') {
+  const web = sessions.find((s) => s.kind === 'web')!.web!
+  if (shownDesktop.state === 'tabs') web.tabs = [...web.tabs, ...structuredClone(F.webMoreTabs)]
+  if (shownDesktop.state === 'dialog') web.dialog = { ...F.webDialogs.confirm }
+  if (shownDesktop.state === 'prompt') web.dialog = { ...F.webDialogs.prompt }
+}
+/** Whether a Chromium-family browser is found (`browser=missing`: none). */
+const browserMissing = q.get('browser') === 'missing'
+let webPrompts: WebQuestion[] =
+  dialog?.startsWith('web-') && F.webQuestions[dialog.slice(4)]
+    ? [F.webQuestions[dialog.slice(4)]]
+    : shownDesktop.kind === 'web' && shownDesktop.state === 'asked'
+      ? [F.webQuestions.ask]
+      : []
 // The user has taken control of the session whose desktop is shown.
-if (shownDesktop.state === 'user')
+if (userControl)
   sessions = sessions.map((s) => (s.kind === shownDesktop.kind && s.name === shownDesktop.name ? { ...s, state: 'PAUSED', paused: { by: F.ACCOUNT, since_ms: Date.now() - 45_000 } } : s))
 let rdpPrompts: RdpQuestion[] = dialog?.startsWith('rdp-') && F.rdpQuestions[dialog.slice(4)] ? [F.rdpQuestions[dialog.slice(4)]] : []
 let vncPrompts: VncQuestion[] = dialog?.startsWith('vnc-') && F.vncQuestions[dialog.slice(4)] ? [F.vncQuestions[dialog.slice(4)]] : []
@@ -143,8 +176,8 @@ mockIPC(
   async (cmd, raw) => {
     const args = (raw ?? {}) as Record<string, unknown>
     // Never a typed value, and nothing of the user's input or of a channel: only that the call was made.
-    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer')
-      calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') ? {} : args })
+    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'web_prompt_answer')
+      calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') ? {} : args })
     // The registry of systems and the knowledge base (kb-mock.ts).
     const kbAnswer = kbMock.handle(cmd, args)
     if (kbAnswer) return kbAnswer.value
@@ -221,10 +254,70 @@ mockIPC(
         vncPrompts = vncPrompts.filter((x) => x.id !== args.id)
         void emit('vnc-prompts', { questions: vncPrompts })
         return null
+      case 'web_prompts_pending':
+        return { questions: webPrompts }
+      case 'web_prompt_answer':
+        // Only which question and which choice: never the value.
+        calls.push({ cmd, args: { id: args.id, choice: args.choice } })
+        webPrompts = webPrompts.filter((x) => x.id !== args.id)
+        void emit('web-prompts', { questions: webPrompts })
+        return null
+      case 'web_status':
+        return browserMissing
+          ? { browser: { available: false, error_code: 'no_browser', detail: 'Looked for google-chrome, chromium, chromium-browser and microsoft-edge on PATH.' } }
+          : { browser: { available: true, kind: 'chromium', path: '/usr/bin/chromium' } }
+      case 'web_view_resize':
+        D.resizeWeb(String(args.name), Number(args.width), Number(args.height))
+        return null
+      case 'web_select_options': {
+        const size = D.webSize(String(args.name))
+        if (!size) return null
+        return { reference: 'e31', multiple: false, options: F.webOptions, bounds: D.webSelectBounds(size.width) }
+      }
+      case 'web_select_choose':
+        return null
+      case 'web_dialog_answer':
+        sessions = sessions.map((s) => (s.kind === 'web' && s.name === args.name && s.web ? { ...s, web: { ...s.web, dialog: null } } : s))
+        void emit('sessions', sessions)
+        return null
+      case 'web_tabs': {
+        const row = sessions.find((s) => s.kind === 'web' && s.name === args.name)
+        if (!row?.web) throw { code: 'session_failed', data: { kind: 'no_session', detail: 'There is no such web session.' } }
+        return {
+          active: row.web.tabs.find((x) => x.current)?.tab ?? '',
+          tabs: row.web.tabs.map((x) => ({ tab: x.tab, url: x.current ? `${x.url}?role=operator&page=1` : x.url, title: x.title })),
+        }
+      }
+      case 'web_user_navigate':
+      case 'web_user_back':
+      case 'web_user_tab_select':
+      case 'web_user_tab_close':
+      case 'web_user_tab_new': {
+        const row = sessions.find((s) => s.kind === 'web' && s.name === args.name)
+        if (!row?.paused) throw { code: 'not_in_control', data: null }
+        if (cmd === 'web_user_back') throw { code: 'session_failed', data: { kind: 'no_history', detail: 'There is no earlier page in this tab.' } }
+        const web = structuredClone(row.web!)
+        if (cmd === 'web_user_tab_select') web.tabs = web.tabs.map((x) => ({ ...x, current: x.tab === args.tab }))
+        if (cmd === 'web_user_tab_close') {
+          if (web.tabs.length < 2) throw { code: 'session_failed', data: { kind: 'last_tab', detail: 'The only tab cannot be closed.' } }
+          web.tabs = web.tabs.filter((x) => x.tab !== args.tab)
+          if (!web.tabs.some((x) => x.current)) web.tabs[0].current = true
+        }
+        if (cmd === 'web_user_tab_new') web.tabs = [...web.tabs.map((x) => ({ ...x, current: false })), { tab: `tab-demo-${web.tabs.length + 10}`, url: 'about:blank', title: '', current: true }]
+        if (cmd === 'web_user_navigate') web.tabs = web.tabs.map((x) => (x.current ? { ...x, url: String(args.url), title: '' } : x))
+        const current = web.tabs.find((x) => x.current)!
+        sessions = sessions.map((s) => (s === row ? { ...s, web: { ...web, url: current.url, title: current.title } } : s))
+        void emit('sessions', sessions)
+        return null
+      }
+      case 'approval_picture':
+        return await F.elementPicture()
       case 'rdp_session_pause':
       case 'rdp_session_resume':
       case 'vnc_session_pause':
       case 'vnc_session_resume':
+      case 'web_session_pause':
+      case 'web_session_resume':
         sessions = sessions.map((s) =>
           s.kind === cmd.slice(0, 3) && s.name === args.name
             ? cmd.endsWith('_pause')
@@ -235,7 +328,8 @@ mockIPC(
         void emit('sessions', sessions)
         return null
       case 'rdp_session_takeover':
-      case 'vnc_session_takeover': {
+      case 'vnc_session_takeover':
+      case 'web_session_takeover': {
         const agent = agents.find((a) => a.conversation === args.conversation)
         if (!agent) throw { code: 'session_failed', data: { kind: 'unknown_conversation', detail: 'The conversation is not an agent of this window.' } }
         let previous: string | null = null
@@ -249,30 +343,35 @@ mockIPC(
       }
       case 'rdp_session_disconnect':
       case 'vnc_session_disconnect':
+      case 'web_session_disconnect':
         D.endSession(String(args.name), 'the user disconnected the session')
         // A VNC session's tunnel closes with it.
         sessions = sessions.filter((s) => !((s.kind === cmd.slice(0, 3) || (cmd === 'vnc_session_disconnect' && s.kind === 'tunnel')) && s.name === args.name))
         void emit('sessions', sessions)
         return null
       case 'rdp_view_open':
-      case 'vnc_view_open': {
+      case 'vnc_view_open':
+      case 'web_view_open': {
         const kind = cmd.slice(0, 3)
         const row = sessions.find((s) => s.kind === kind && s.name === args.name)
         if (!row?.desktop) throw { code: 'session_failed', data: { kind: 'no_session', detail: `There is no ${kind.toUpperCase()} session '${String(args.name)}'.` } }
         const channel = args.onFrame as { onmessage: (m: unknown) => void }
-        const view = D.openView(row.name, row.desktop, row.host, (m) => channel.onmessage(m), kind === 'vnc' ? 'x11' : 'windows')
+        const view = D.openView(row.name, row.desktop, row.host, (m) => channel.onmessage(m), kind === 'web' ? 'web' : kind === 'vnc' ? 'x11' : 'windows')
         return { view, width: row.desktop.width, height: row.desktop.height, control: row.paused ? 'user' : 'agent' }
       }
       case 'rdp_view_ack':
       case 'vnc_view_ack':
+      case 'web_view_ack':
         D.ack(Number(args.view), Number(args.count))
         return null
       case 'rdp_view_close':
       case 'vnc_view_close':
+      case 'web_view_close':
         D.closeView(Number(args.view))
         return null
       case 'rdp_view_input':
-      case 'vnc_view_input': {
+      case 'vnc_view_input':
+      case 'web_view_input': {
         const row = sessions.find((s) => s.kind === cmd.slice(0, 3) && s.name === args.name)
         if (!row?.paused) throw { code: 'session_failed', data: { kind: 'not_paused', detail: 'The user does not have control of this session.' } }
         return D.input(args.events as RdpInput[])
@@ -420,12 +519,20 @@ async function workspaceScenario(): Promise<void> {
     if (field) field.value = 'fake-wrong-password'
     document.querySelector<HTMLButtonElement>('[data-testid=prompt-submit]')?.click()
   }
-  if (shownDesktop.state === 'agent' || shownDesktop.state === 'user' || shownDesktop.state === 'closed') {
+  if (shownDesktop.state && (shownDesktop.kind === 'web' || ['agent', 'user', 'closed'].includes(shownDesktop.state))) {
+    if (shownDesktop.kind === 'web' && shownDesktop.state === 'asked') services.askInPage = [F.webQuestions.ask.id]
     openDesktopTab(shownDesktop.name, shownDesktop.kind)
-    // The desktop is drawn: four JPEG tiles and two raw rectangles, each acknowledged.
-    await until(() => (workspace.desktops[0]?.desktop.stats.rects ?? 0) >= 6)
+    // The desktop is drawn: four JPEG tiles and two raw rectangles, each acknowledged; a web page is one whole frame,
+    // drawn again once the page follows the panel's size.
+    await until(() => (workspace.desktops[0]?.desktop.stats.rects ?? 0) >= (shownDesktop.kind === 'web' ? 2 : 6))
+    if (shownDesktop.kind === 'web' && shownDesktop.state === 'select') {
+      // The user clicked the page's drop-down: the window asks the page and draws its own list.
+      workspace.desktops[0].desktop.onClick?.()
+      await until(() => document.querySelector('[data-testid=web-select]'))
+    }
     if (shownDesktop.state === 'closed') {
-      if (shownDesktop.kind === 'vnc') D.endSession(shownDesktop.name, 'the VNC connection was closed (the stream ended)', 'connection_closed')
+      if (shownDesktop.kind === 'web') D.endSession(shownDesktop.name, 'the user disconnected the session', 'client_disconnected')
+      else if (shownDesktop.kind === 'vnc') D.endSession(shownDesktop.name, 'the VNC connection was closed (the stream ended)', 'connection_closed')
       else D.endSession(shownDesktop.name, 'the server ended the session (the user logged off)', 'server_ended')
       sessions = sessions.filter((s) => !(s.name === shownDesktop.name && (s.kind === shownDesktop.kind || s.kind === 'tunnel')))
       void emit('sessions', sessions)
@@ -458,8 +565,9 @@ async function workspaceScenario(): Promise<void> {
       }
     }
   }
-  const rowDialog = dialog === 'takeover' || dialog === 'disconnect-rdp' ? 'rdp' : dialog === 'takeover-vnc' || dialog === 'disconnect-vnc' ? 'vnc' : null
-  const rowScroll = panel === 'sessions' && ['rdp', 'vnc', 'tunnel'].includes(q.get('scroll') ?? '') ? q.get('scroll') : null
+  const rowDialog =
+    dialog === 'takeover' || dialog === 'disconnect-rdp' ? 'rdp' : dialog === 'takeover-vnc' || dialog === 'disconnect-vnc' ? 'vnc' : dialog === 'disconnect-web' ? 'web' : null
+  const rowScroll = panel === 'sessions' && ['rdp', 'vnc', 'tunnel', 'web'].includes(q.get('scroll') ?? '') ? q.get('scroll') : null
   if (rowDialog || rowScroll) {
     const kind = rowDialog ?? rowScroll
     openSide('sessions')
@@ -474,7 +582,7 @@ async function workspaceScenario(): Promise<void> {
       }
     }
     if (dialog === 'takeover' || dialog === 'takeover-vnc') row.querySelector<HTMLButtonElement>('[data-testid=session-takeover]')?.click()
-    if (dialog === 'disconnect-rdp' || dialog === 'disconnect-vnc') row.querySelector<HTMLButtonElement>('[data-testid=session-disconnect]')?.click()
+    if (dialog === 'disconnect-rdp' || dialog === 'disconnect-vnc' || dialog === 'disconnect-web') row.querySelector<HTMLButtonElement>('[data-testid=session-disconnect]')?.click()
   }
   if (toast === 'sync') void emit('sync', F.sync('offline'))
   if (toast === 'notice') {
