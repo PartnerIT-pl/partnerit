@@ -37,4 +37,9 @@ CLAUDE.md
 .beads/
 .claude/
 /docs/
-/branding/
+# branding/ stays private except the files README.md links to
+/branding/*
+!/branding/partnerit-lockup-light.svg
+!/branding/partnerit-lockup-dark.svg
+!/branding/screenshot-agent-approval-light.png
+!/branding/screenshot-agent-approval-dark.png
