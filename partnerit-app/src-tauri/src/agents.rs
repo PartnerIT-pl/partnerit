@@ -523,6 +523,9 @@ impl Agents {
                 runtime_dir: self.launches_dir(),
                 helpers: Helpers { mcp_bridge, hook_bridge, socket: self.socket.clone() },
                 copilot_config: home.as_deref().map(partnerit_agents::default_copilot_config),
+                // The window runs the CLI with the user's own configuration (owner's decision, 2026-12-10, job-k55).
+                claude_user_settings: None,
+                user_config: true,
                 home: home.clone().unwrap_or_default(),
                 extra_args,
             };
@@ -916,6 +919,11 @@ mod tests {
         assert_eq!(guard_shown(hooks_only, false, Some(wait), wait), Guard::NotGuarded);
         assert_eq!(guard_shown(both, false, None, wait), Guard::Guarded);
         assert_eq!(guard_shown(both, true, Some(Duration::from_secs(99)), wait), Guard::Guarded);
+        // job-k55: the user's own `disableAllHooks: true` also turns off the launch's hooks (probe, Claude Code
+        // 2.1.341): the MCP server starts but no session-start hook arrives, so the launch shows as not guarded.
+        let mcp_only = GuardState { session_start: false, mcp_initialized: true };
+        assert_eq!(guard_shown(mcp_only, false, Some(Duration::from_secs(29)), wait), Guard::Checking);
+        assert_eq!(guard_shown(mcp_only, false, Some(wait), wait), Guard::NotGuarded);
     }
 
     /// The page's contract: both directories in the view, and the payload of `agent_ended`.

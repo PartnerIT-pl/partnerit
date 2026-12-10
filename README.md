@@ -107,7 +107,8 @@ account's id and roles, not its name: the ticket carries no name yet.
 
 "Start agent" in the window starts Claude Code or Copilot CLI (found on `PATH`, not bundled) in a new tab, in a working
 directory you choose, with the application's MCP server on a private socket (the SSH tools, `approval_wait`, `bd`,
-`partnerit_status`), the launch directory with hooks, instructions and deny rules, and isolation from the user's own skills;
+`partnerit_status`), and the launch directory with hooks, instructions and deny rules. The CLI otherwise runs with your
+own configuration, as when you start it in a terminal (see "Your own configuration" below);
 each agent tab shows whether the launch is guarded and says plainly when it is not; closing the tab, logging out and
 closing the window end the launch and its process.
 
@@ -122,20 +123,45 @@ The agent's own shell may not reach around the application's browser (stage 8): 
 (Chromium, Chrome, Edge, Brave, Firefox, ...), browser automation (Playwright, Puppeteer, Selenium, a WebDriver,
 `agent-browser`, `browser-use`, also through `npx` or `python -m`), any command with a debugging port, a request to a
 browser's DevTools endpoint, and a web address opened in the user's own browser (`xdg-open`, `open`), seen through
-`env`, `sh -c`, `bash -lc` and absolute paths as for `ssh`. Fetching a URL with `curl` or `wget` stays allowed. Browser
-MCP servers stay out too: the user's own (Claude Code's `--strict-mcp-config`, Copilot's own `COPILOT_HOME`), a
-project's `.mcp.json` that Copilot would load in a trusted folder (turned off by name), Claude in Chrome
-(`--no-chrome`) and Copilot's built-in `computer-use`. Plugins a project enables stay out as well: a plugin the
-project's `.claude/settings.json` enables would bring its own hooks and subagents into a launch on a system the agent was
-merely pointed at, so the launch switches each one off by name in its own settings, and plugin skills go with
-`--disable-slash-commands`. Plugins enabled by an organisation's managed settings cannot be switched off this way.
+`env`, `sh -c`, `bash -lc` and absolute paths as for `ssh`. Fetching a URL with `curl` or `wget` stays allowed. Claude
+in Chrome stays off (`--no-chrome`), and so do Copilot's built-in `computer-use` server and its built-in
+`computer-use` and `browser-use` plugins. A browser MCP server or plugin you installed yourself (a Playwright server,
+for example) does load, as your other MCP servers do (see below); the instructions tell the agent that the
+application's browser replaces it, but nothing enforces that.
 
-Your own customisations are yours to manage (owner's decision, 2026-12-10). The application does not police the
-plugins, hooks, skills and mods you install for yourself, for example Anthropic's Blast Radius approval gate: they may
-run next to the application's own guards, and one that also intercepts commands, asks for approval or opens remote
-sessions can collide with them, for example by asking twice or by taking a remote session past the application. Be aware
-of what you have installed. Today a Claude Code launch from the window reads project settings only, so plugins enabled
-in your user settings do not load there; Copilot CLI runs with the application's own `COPILOT_HOME`.
+**Your own configuration** (owner's decision, 2026-12-10). An agent started from the window works the way it does when
+you start the CLI yourself: with your plugins, hooks, permissions and permission mode, skills and MCP servers. The
+application adds its own MCP server, hooks, instructions and deny rules on top.
+
+- Claude Code reads your user settings, the project's settings and the project's local settings
+  (`--setting-sources user,project,local`), loads your MCP servers (`~/.claude.json`, your plugins', claude.ai
+  connectors) next to the application's, and your skills and slash commands work. Your global `~/.claude/CLAUDE.md`
+  stays out (the application's instructions are in its place), and so does auto memory.
+- Copilot CLI keeps the application's own `COPILOT_HOME` (its session state stays in the launch directory, see
+  "Protection limits"). The launch copies your `settings.json`, `mcp-config.json` and `permissions-config.json` into
+  it, links your hook files and `agents/`, reads your skills in place from `~/.copilot/skills` and `~/.agents/skills`,
+  and loads each plugin you installed and left on. Your personal Copilot instructions stay out. Nothing is written
+  into `~/.copilot`: a server you add with `/mcp` or an approval you keep for later lasts only for that launch.
+
+What a *project* brings and you did not choose stays out, because the agent may be pointed at a repository you do not
+control. A plugin that the project's `.claude/settings.json` or `.claude/settings.local.json` enables would bring its
+own hooks and subagents, so the launch switches it off by name, unless you enable the same plugin in your own
+settings. The servers of a project's `.mcp.json` are switched off by name too (Claude Code would start them in a
+headless run without asking, and a project's own settings can approve them); to use one from the window, approve it
+in your own `~/.claude/settings.json` (`enabledMcpjsonServers`, or `enableAllProjectMcpServers`). Copilot does not
+discover plugins itself in a launch, so a repository's plugins do not load, and it turns off the project's MCP
+servers by name (a project server with the name of one of yours turns yours off too; the application's log says so).
+Plugins enabled by an organisation's managed settings cannot be switched off this way. The test driver and the
+end-to-end tests run without your configuration, so the tests do not depend on what is installed on the workstation.
+
+Your own customisations are yours to manage. The application does not police the plugins, hooks, skills and mods you
+install for yourself, for example Anthropic's Blast Radius approval gate: they run next to the application's own
+guards, and one that also intercepts commands, asks for approval or opens remote sessions can collide with them, for
+example by asking twice or by taking a remote session past the application (your `tmux` skill, say). Be aware of what
+you have installed. Claude Code's `disableAllHooks: true`, in your settings or the project's, also turns off the
+application's hooks; the tab then shows the launch as not guarded. Broad permissions and `bypassPermissions` mode do
+not weaken the guards: the application's pre-tool hook still refuses what it refuses (both checked with Claude Code
+2.1.341).
 
 The instructions tell the agent to use `tmux_web_open` for a
 system's web panel; whether both CLIs do so unprompted is checked by the `web` case of
@@ -624,7 +650,9 @@ The guards protect against a mistake of a cooperating agent, against typing a co
 conversations interfering with each other, and against credentials passing through the model. They are not a security
 boundary against a hostile agent with its own shell or against the user: the agent runs under the user's account, and
 the terminal core has no authentication of its own. A launch without working guards is visible in the application and
-to the manager.
+to the manager. An agent started from the window also runs with your own plugins, hooks, skills and MCP servers
+(owner's decision, 2026-12-10); the application does not check what they do, and one of them can reach a server or a
+browser past the application's tools, leases and audit.
 
 An interactive Claude Code launch from the window keeps its session where Claude Code always does, in your own
 configuration: the transcript under `~/.claude/projects/`, a line in `~/.claude/history.jsonl` and a project entry in

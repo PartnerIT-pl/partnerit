@@ -87,6 +87,8 @@ impl Fx {
             },
             home: self.home.clone(),
             copilot_config: None,
+            claude_user_settings: None,
+            user_config: false,
             extra_args: vec!["--output-format".into(), "stream-json".into()],
         }
     }
@@ -464,4 +466,156 @@ fn copilot_first_prompt_is_seen_in_the_launch_directory() {
     std::fs::write(session.join("events.jsonl"), "{\"fake\":true}\n").unwrap();
     assert!(partnerit_agents::copilot_prompt_submitted(l.dir()));
     assert!(!partnerit_agents::copilot_prompt_submitted(&fx.base.path().join("missing")));
+}
+
+/// job-k55: with the user's configuration, Claude Code reads the user's, the project's and the local settings, loads
+/// the user's MCP servers and skills (no `--strict-mcp-config`, no `--disable-slash-commands`), and still keeps out what
+/// the project brings and the user did not choose: plugins the project or local file enables and the user does not,
+/// and the project's `.mcp.json` servers the user did not approve in their own settings.
+#[test]
+fn claude_with_the_user_configuration_keeps_out_only_what_the_project_brings() {
+    let fx = Fx::new();
+    let work = fx.base.path().join("user work");
+    std::fs::create_dir_all(work.join(".claude")).unwrap();
+    std::fs::write(work.join(".claude/settings.json"), "{\"enabledPlugins\": {\"proj@mkt\": true, \"both@mkt\": true}, \"enableAllProjectMcpServers\": true}").unwrap();
+    std::fs::write(work.join(".claude/settings.local.json"), "{\"enabledPlugins\": {\"local@mkt\": true}}").unwrap();
+    std::fs::write(work.join(".mcp.json"), "{\"mcpServers\": {\"proj-server\": {\"command\": \"x\"}, \"approved-server\": {\"command\": \"y\"}}}").unwrap();
+    let user_settings = fx.home.join(".claude/settings.json");
+    let user_text = "{\"enabledPlugins\": {\"both@mkt\": true, \"mine@mkt\": true}, \"enabledMcpjsonServers\": [\"approved-server\"]}";
+    std::fs::write(&user_settings, user_text).unwrap();
+    let before = listing(&fx.home);
+
+    let mut req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-user");
+    req.workdir = work.clone();
+    req.user_config = true;
+    req.claude_user_settings = Some(user_settings.clone());
+    let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    assert!(l.warnings().is_empty(), "{:?}", l.warnings());
+    let a = l.args();
+    assert!(has_pair(a, "--setting-sources", "user,project,local"), "{a:?}");
+    assert!(!a.contains(&"--strict-mcp-config".into()) && !a.contains(&"--disable-slash-commands".into()), "{a:?}");
+    assert!(a.contains(&"--no-chrome".into()) && has_pair(a, "--mcp-config", &l.dir().join("mcp.json").to_string_lossy()));
+    assert!(has_pair(a, "--allowedTools", "mcp__partnerit") && a.contains(&"Bash(ssh *)".into()));
+    let s = read_json(&l.dir().join("settings.json"));
+    // The user's own `both@mkt` stays on; the project's and the local file's others are off.
+    assert_eq!(s["enabledPlugins"], serde_json::json!({"proj@mkt": false, "local@mkt": false}));
+    assert_eq!(s["disabledMcpjsonServers"], serde_json::json!(["proj-server"]));
+    assert_eq!(s["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"], "block");
+    assert!(s.get("disableAllHooks").is_none(), "the user's own choice to turn hooks off is not overridden");
+    drop(l);
+
+    // The user approves every project server: none is turned off.
+    std::fs::write(&user_settings, "{\"enableAllProjectMcpServers\": true}").unwrap();
+    let req2 = LaunchRequest { conversation: ConversationId::native("conv-fake-claude-user2").unwrap(), ..req.clone() };
+    let secrets = fx.table.register(&req2.conversation, CliKind::Claude).unwrap();
+    let l = prepare(&req2, &secrets).unwrap();
+    assert!(read_json(&l.dir().join("settings.json")).get("disabledMcpjsonServers").is_none());
+    drop(l);
+
+    // An unreadable user file: a warning, and everything the project brings is off.
+    std::fs::write(&user_settings, "{not json").unwrap();
+    let req3 = LaunchRequest { conversation: ConversationId::native("conv-fake-claude-user3").unwrap(), ..req.clone() };
+    let secrets = fx.table.register(&req3.conversation, CliKind::Claude).unwrap();
+    let l = prepare(&req3, &secrets).unwrap();
+    assert!(l.warnings().len() == 1 && l.warnings()[0].contains("could not be read"), "{:?}", l.warnings());
+    let s = read_json(&l.dir().join("settings.json"));
+    assert_eq!(s["enabledPlugins"], serde_json::json!({"proj@mkt": false, "both@mkt": false, "local@mkt": false}));
+    assert_eq!(s["disabledMcpjsonServers"], serde_json::json!(["approved-server", "proj-server"]));
+    drop(l);
+    std::fs::write(&user_settings, user_text).unwrap();
+
+    // Without the user's configuration (the test driver): the isolation of spike 0.4, the local file is not a source,
+    // and the user's settings file is not consulted.
+    let req4 = LaunchRequest { conversation: ConversationId::native("conv-fake-claude-user4").unwrap(), user_config: false, ..req.clone() };
+    let secrets = fx.table.register(&req4.conversation, CliKind::Claude).unwrap();
+    let l = prepare(&req4, &secrets).unwrap();
+    let a = l.args();
+    assert!(has_pair(a, "--setting-sources", "project") && a.contains(&"--strict-mcp-config".into()) && a.contains(&"--disable-slash-commands".into()));
+    let s = read_json(&l.dir().join("settings.json"));
+    assert_eq!(s["enabledPlugins"], serde_json::json!({"proj@mkt": false, "both@mkt": false}));
+    assert!(s.get("disabledMcpjsonServers").is_none(), "--strict-mcp-config keeps them out");
+    drop(l);
+    assert_eq!(listing(&fx.home), before, "nothing was written into the home directory");
+}
+
+/// job-k55: with the user's configuration, a Copilot launch keeps its own COPILOT_HOME and brings in the user's
+/// settings, MCP servers and tool approvals (copies), hooks and agents (links), skill folders (COPILOT_SKILLS_DIRS),
+/// installed plugins that are on (`--plugin-dir`) and the model provider file (path only); the user's instructions are
+/// not brought. Nothing is written into the user's directories.
+#[test]
+fn copilot_with_the_user_configuration_brings_the_users_pieces_into_its_own_home() {
+    let fx = Fx::new();
+    let user = fx.home.join(".copilot");
+    let plugins = user.join("installed-plugins/_direct");
+    for d in ["hooks", "agents", "skills/fake-skill", "instructions"] {
+        std::fs::create_dir_all(user.join(d)).unwrap();
+    }
+    std::fs::create_dir_all(fx.home.join(".agents/skills/agents-skill")).unwrap();
+    for p in ["on-1", "off-1", "dflt-1"] {
+        std::fs::create_dir_all(plugins.join(p)).unwrap();
+    }
+    let config = serde_json::json!({
+        "loggedInUsers": [{"host": "https://github.com", "login": "fake-user"}],
+        "installedPlugins": [
+            {"name": "on", "marketplace": "mkt", "enabled": true, "cache_path": plugins.join("on-1")},
+            {"name": "off", "marketplace": "mkt", "enabled": true, "cache_path": plugins.join("off-1")},
+            {"name": "dflt", "marketplace": "", "enabled": false, "cache_path": plugins.join("dflt-1")},
+            {"name": "gone", "marketplace": "mkt", "enabled": true, "cache_path": plugins.join("gone-1")}
+        ]
+    });
+    std::fs::write(user.join("config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
+    std::fs::write(user.join("settings.json"), "{\"model\": \"fake-model\", \"enabledPlugins\": {\"off@mkt\": false}}").unwrap();
+    std::fs::write(user.join("mcp-config.json"), "{\"mcpServers\": {\"playwright\": {\"command\": \"npx\"}, \"mine\": {\"command\": \"x\"}}}").unwrap();
+    std::fs::write(user.join("permissions-config.json"), "{\"fake\": true}").unwrap();
+    std::fs::write(user.join("hooks/user-hook.json"), "{\"version\": 1, \"hooks\": {}}").unwrap();
+    std::fs::write(user.join("hooks/partnerit.json"), "{\"version\": 1, \"hooks\": {}}").unwrap();
+    std::fs::write(user.join("copilot-instructions.md"), "fake personal instructions").unwrap();
+    std::fs::write(user.join("providers.json"), "{}").unwrap();
+    let work = fx.base.path().join("copilot user work");
+    std::fs::create_dir_all(work.join(".git")).unwrap();
+    std::fs::write(work.join(".mcp.json"), "{\"mcpServers\": {\"playwright\": {\"command\": \"npx\"}}}").unwrap();
+    let before = listing(&fx.home);
+
+    let mut req = fx.request(CliKind::Copilot, Mode::Interactive, "conv-fake-copilot-user");
+    req.workdir = work.clone();
+    req.user_config = true;
+    req.copilot_config = Some(user.join("config.json"));
+    let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    let h = l.dir().join("copilot-home");
+    assert_eq!(l.env().get("COPILOT_HOME").map(PathBuf::from), Some(h.clone()), "the launch keeps its own home");
+    for f in ["settings.json", "mcp-config.json", "permissions-config.json"] {
+        assert_eq!(std::fs::read(h.join(f)).unwrap(), std::fs::read(user.join(f)).unwrap(), "{f}");
+        assert!(!std::fs::symlink_metadata(h.join(f)).unwrap().is_symlink() && mode(&h.join(f)) == 0o600, "{f} is a private copy");
+    }
+    assert_eq!(std::fs::read_link(h.join("hooks/user-hook.json")).unwrap(), user.join("hooks/user-hook.json"));
+    assert!(read_json(&h.join("hooks/partnerit.json"))["hooks"]["preToolUse"].is_array(), "the application's hook file stays its own");
+    assert_eq!(std::fs::read_link(h.join("agents")).unwrap(), user.join("agents"));
+    assert_eq!(std::fs::read_to_string(h.join("copilot-instructions.md")).unwrap(), *INSTRUCTIONS, "the user's instructions are not brought");
+    assert!(!h.join("instructions").exists() && !h.join("skills").exists());
+    let skills = l.env().get("COPILOT_SKILLS_DIRS").unwrap();
+    assert!(skills.starts_with(&format!("{},{}", user.join("skills").display(), fx.home.join(".agents/skills").display())), "{skills}");
+    if std::env::var_os("COPILOT_PROVIDERS_CONFIG").is_none() {
+        assert_eq!(l.env().get("COPILOT_PROVIDERS_CONFIG").map(PathBuf::from), Some(user.join("providers.json")));
+    }
+    let dirs: Vec<&str> = l.args().windows(2).filter(|w| w[0] == "--plugin-dir").map(|w| w[1].as_str()).collect();
+    assert_eq!(dirs, [plugins.join("on-1").to_string_lossy()], "on; not the one settings turn off, the disabled one or a missing one");
+    assert_eq!(l.env().get("COPILOT_PLUGIN_DIR_ONLY").map(String::as_str), Some("true"), "the project's plugins are not discovered");
+    assert!(l.args().contains(&"--disable-mcp-server=playwright".into()) && l.args().contains(&"--sync-session=off".into()));
+    assert_eq!(l.warnings().len(), 2, "{:?}", l.warnings());
+    assert!(l.warnings().iter().any(|w| w.contains("named like your own server playwright")), "{:?}", l.warnings());
+    assert!(l.warnings().iter().any(|w| w.contains("hooks/partnerit.json")), "{:?}", l.warnings());
+    drop(l);
+    assert_eq!(listing(&fx.home), before, "nothing was written into the home directory");
+
+    // Without the user's configuration (the test driver): only the copy of config.json.
+    let req2 = LaunchRequest { conversation: ConversationId::native("conv-fake-copilot-user2").unwrap(), user_config: false, ..req.clone() };
+    let secrets = fx.table.register(&req2.conversation, CliKind::Copilot).unwrap();
+    let l = prepare(&req2, &secrets).unwrap();
+    let h = l.dir().join("copilot-home");
+    for f in ["settings.json", "mcp-config.json", "permissions-config.json", "agents", "hooks/user-hook.json"] {
+        assert!(std::fs::symlink_metadata(h.join(f)).is_err(), "{f}");
+    }
+    assert!(!l.args().contains(&"--plugin-dir".into()) && !l.env().contains_key("COPILOT_SKILLS_DIRS") && !l.env().contains_key("COPILOT_PROVIDERS_CONFIG"));
 }

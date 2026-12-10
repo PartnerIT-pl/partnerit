@@ -1,24 +1,35 @@
 //! `partnerit-agents`: the private directory, the command line and the environment of one agent launch.
 //!
 //! For every launch the application generates a directory (mode 0700) with the MCP configuration, the hook settings,
-//! the instructions and the launch credentials, so that nothing is written into the user's own configuration and the
-//! user's own skills, plugins, instructions and MCP servers do not load. The options follow the recommended launch of
-//! spike 0.4 (`docs/spikes/hooks.md`), checked against Claude Code 2.1.337 and Copilot CLI 1.0.121:
+//! the instructions and the launch credentials, so that nothing is written into the user's own configuration.
 //!
-//! - **Claude Code:** `--setting-sources project`, `--strict-mcp-config`, `--mcp-config`, `--settings` with the hooks
-//!   (`"onFailure": "block"` on the hook entries, see [`claude_settings`]) and `claudeMdExcludes` for the user's
-//!   `CLAUDE.md`, `--disable-slash-commands`, `--append-system-prompt-file`, allow and deny rules, and `--no-chrome`
-//!   (work package 8.5: Claude in Chrome would drive the user's own browser).
-//! - **Copilot CLI:** an application-owned `COPILOT_HOME` with a copy of the user's `config.json` (login identity, no
-//!   token; an interactive launch adds its working directory to `trustedFolders`, see [`copilot_config_trusting`]),
-//!   `hooks/partnerit.json` and `copilot-instructions.md`; `COPILOT_PLUGIN_DIR_ONLY=true`, `COPILOT_AUTO_UPDATE=false`,
+//! What else loads depends on [`LaunchRequest::user_config`]. Owner's decision, 2026-12-10 (job-k55): a launch from the
+//! window runs with the user's own configuration, as the CLI does when the user starts it in a terminal (plugins,
+//! hooks, permissions and permission mode, skills, the user's own MCP servers), and the application's MCP server and
+//! hooks are added on top; the user is responsible for collisions. What the *project* brings and the user did not
+//! choose stays out: plugins the project's settings enable, and the servers of the project's MCP files. The test driver
+//! sets `user_config: false` and keeps the isolation of spike 0.4 (`docs/spikes/hooks.md`, checked against Claude Code
+//! 2.1.337 and Copilot CLI 1.0.121), so the tests do not depend on what the workstation's user installed.
+//!
+//! - **Claude Code**, both ways: `--mcp-config`, `--settings` with the hooks (`"onFailure": "block"` on the hook entries,
+//!   see [`claude_settings`]), `claudeMdExcludes` for the user's `CLAUDE.md`, `enabledPlugins: false` for the plugins
+//!   the project enables, `--append-system-prompt-file`, allow and deny rules, and `--no-chrome` (work package 8.5:
+//!   Claude in Chrome would drive the user's own browser). With the user's configuration: `--setting-sources
+//!   user,project,local` and `disabledMcpjsonServers` for the project's `.mcp.json` servers the user did not approve.
+//!   Without it: `--setting-sources project`, `--strict-mcp-config` and `--disable-slash-commands`.
+//! - **Copilot CLI**, both ways: an application-owned `COPILOT_HOME` (the CLI's session state stays in the launch
+//!   directory, job-5d5.1) with a copy of the user's `config.json` (login identity, no token; an interactive launch adds
+//!   its working directory to `trustedFolders`, see [`copilot_config_trusting`]), `hooks/partnerit.json` and
+//!   `copilot-instructions.md`; `COPILOT_PLUGIN_DIR_ONLY=true`, `COPILOT_AUTO_UPDATE=false`,
 //!   `--additional-mcp-config`, `--disable-builtin-mcps`, `--no-auto-update`, allow and deny rules, and
 //!   `--disable-mcp-server` for the built-in `computer-use` and for every server of the project's workspace MCP files
-//!   (work package 8.5, see [`workspace_mcp_servers`]).
+//!   (work package 8.5, see [`workspace_mcp_servers`]). With the user's configuration the launch's `COPILOT_HOME` also
+//!   gets copies of the user's `settings.json`, `mcp-config.json` and `permissions-config.json`, links to the user's
+//!   hook files and `agents/`, the user's skill folders through `COPILOT_SKILLS_DIRS`, and each plugin the user
+//!   installed and left on through `--plugin-dir` (see [`copilot_user_plugins`]).
 //!
-//! Reading the user's Copilot `config.json` is the only access to the user's configuration directories; nothing is
-//! written under `~/.claude`, `~/.copilot`, `~/.agents` or `~/.config`. The directory is removed when the
-//! [`PreparedLaunch`] is dropped.
+//! The user's configuration directories are only read; nothing is written under `~/.claude`, `~/.copilot`, `~/.agents`
+//! or `~/.config`. The directory is removed when the [`PreparedLaunch`] is dropped.
 //!
 //! Before anything is written, [`prepare`] checks that `partnerit-hook-bridge` speaks the application's hook protocol
 //! ([`check_hook_bridge`]): a helper of another build is refused with an error naming both versions.
@@ -139,10 +150,26 @@ pub struct LaunchRequest {
     pub helpers: Helpers,
     /// The user's home directory.
     pub home: PathBuf,
-    /// Where the user's Copilot `config.json` is read from; see [`default_copilot_config`].
+    /// Where the user's Copilot `config.json` is read from; see [`default_copilot_config`]. Its directory is the user's
+    /// Copilot home, from which a launch with [`Self::user_config`] takes the rest of the user's Copilot configuration.
     pub copilot_config: Option<PathBuf>,
+    /// Where the user's Claude Code settings are read from; `None` means [`default_claude_user_settings`].
+    pub claude_user_settings: Option<PathBuf>,
+    /// Whether the CLI runs with the user's own configuration (owner's decision, 2026-12-10, job-k55): `true` in the
+    /// window, `false` in the test driver and the tests, which must not depend on what the workstation's user installed
+    /// (their own approval gate or hooks would change the results). An explicit option rather than a guess from the
+    /// environment, so a test cannot pick up the user's configuration by accident.
+    pub user_config: bool,
     /// Arguments appended after the generated ones (output format and the like).
     pub extra_args: Vec<String>,
+}
+
+/// `$CLAUDE_CONFIG_DIR/settings.json` when the variable is set, else `<home>/.claude/settings.json`.
+pub fn default_claude_user_settings(home: &Path) -> PathBuf {
+    match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(d) if !d.is_empty() => PathBuf::from(d).join("settings.json"),
+        _ => home.join(".claude/settings.json"),
+    }
 }
 
 /// `$COPILOT_HOME/config.json` when the variable is set, else `<home>/.copilot/config.json`.
@@ -345,11 +372,22 @@ pub const COPILOT_EVENTS: &[&str] = &[
 /// agent running in a loop. `Stop` guards nothing, and the bridge itself never fails on it (it prints nothing and
 /// exits 0 even when the application is unreachable).
 ///
-/// `disabled_plugins` are the plugins the project's own settings enable (see [`workspace_enabled_plugins`]); each is set
-/// to `false` here. `--settings` outranks the project's settings file, so the plugin's hooks, agents and skills stay
-/// out of the launch (job-2k5). `--restricted` and `--safe-mode` were tried and rejected: the first also drops
-/// `CLAUDE.md` and the Bash tool, the second also drops the launch's own hooks.
-pub fn claude_settings(helpers: &Helpers, key_file: &Path, home: &Path, disabled_plugins: &[String]) -> Value {
+/// `disabled_plugins` are the plugins the project's own settings enable and the user does not (see
+/// [`workspace_enabled_plugins`]); each is set to `false` here. `--settings` outranks the project's settings file, so
+/// the plugin's hooks, agents and skills stay out of the launch (job-2k5). `--restricted` and `--safe-mode` were tried
+/// and rejected: the first also drops `CLAUDE.md` and the Bash tool, the second also drops the launch's own hooks.
+///
+/// `disabled_mcp` are the servers of the project's `.mcp.json` the user did not approve (job-k55); they go into
+/// `disabledMcpjsonServers`. Without `--strict-mcp-config` Claude Code loads a project's servers in `-p` without asking,
+/// and a project's own `.claude/settings.json` can approve them (`enableAllProjectMcpServers`); a
+/// `disabledMcpjsonServers` entry in any settings file rejects the server whatever approves it (Claude Code 2.1.341,
+/// documented in the settings reference and seen in a `-p` probe: a server approved by the project's own settings
+/// started, the same project's server named here did not).
+///
+/// A `disableAllHooks: true` in the user's or the project's settings also turns off these hooks (probe, 2.1.341: no
+/// SessionStart line); the launch then shows as not guarded. The launch does not set `disableAllHooks: false`, which
+/// would win, because it would also turn on again the user's own hooks that the user turned off (job-k55 report).
+pub fn claude_settings(helpers: &Helpers, key_file: &Path, home: &Path, disabled_plugins: &[String], disabled_mcp: &[String]) -> Value {
     let mut hooks = serde_json::Map::new();
     for ev in CLAUDE_EVENTS {
         let mut entry = json!({"type": "command", "command": hook_command(CliKind::Claude, ev, helpers, key_file), "timeout": HOOK_TIMEOUT_S});
@@ -374,30 +412,98 @@ pub fn claude_settings(helpers: &Helpers, key_file: &Path, home: &Path, disabled
     if !plugins.is_empty() {
         settings["enabledPlugins"] = Value::Object(plugins);
     }
+    if !disabled_mcp.is_empty() {
+        settings["disabledMcpjsonServers"] = json!(disabled_mcp);
+    }
     settings
 }
 
-/// The plugins that `<workdir>/.claude/settings.json` (the only settings file read with `--setting-sources project`)
-/// enables with `true`, and whether that file exists but could not be read. User-level plugins do not load in a launch
-/// (job-2k5, run B), so the project file is the only way a plugin gets in.
-pub fn workspace_enabled_plugins(workdir: &Path) -> (Vec<String>, bool) {
-    let file = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf()).join(".claude/settings.json");
-    let Ok(text) = std::fs::read_to_string(&file) else {
-        return (Vec::new(), file.exists());
-    };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(v) => {
-            let names = v
-                .get("enabledPlugins")
-                .and_then(Value::as_object)
+/// The names a settings object's `enabledPlugins` turns on (`true`, or a list of versions).
+fn enabled_plugin_names(settings: &Value) -> Vec<String> {
+    settings
+        .get("enabledPlugins")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, on)| on.as_bool() == Some(true) || on.is_array())
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+/// A JSON settings file: `Ok(None)` when it does not exist, `Err(())` when it exists but cannot be read as JSON.
+fn read_settings(file: &Path) -> Result<Option<Value>, ()> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => serde_json::from_str::<Value>(&strip_jsonc(&text)).map(Some).map_err(|_| ()),
+        Err(_) if !file.exists() => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// The plugins the project's settings files enable with `true`, and the files that exist but could not be read.
+/// `<workdir>/.claude/settings.json` is always read; `<workdir>/.claude/settings.local.json` when `with_local` (it is a
+/// setting source only in a launch with the user's configuration). The local file is treated like the project's: it
+/// lies in the project directory, and the launch cannot tell whether the user or the repository put it there.
+/// Without the user's configuration, user-level plugins do not load (job-2k5, run B), so the project files are the
+/// only way a plugin gets in.
+pub fn workspace_enabled_plugins(workdir: &Path, with_local: bool) -> (Vec<String>, Vec<PathBuf>) {
+    let dir = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf()).join(".claude");
+    let mut files = vec![dir.join("settings.json")];
+    if with_local {
+        files.push(dir.join("settings.local.json"));
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut unread = Vec::new();
+    for file in files {
+        match read_settings(&file) {
+            Ok(Some(v)) => {
+                for n in enabled_plugin_names(&v) {
+                    if !names.contains(&n) {
+                        names.push(n);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(()) => unread.push(file),
+        }
+    }
+    (names, unread)
+}
+
+/// What the user chose in their own Claude Code settings file (job-k55): the plugins it enables, and which servers of
+/// a project's `.mcp.json` it approves (`enableAllProjectMcpServers: true` approves all, `enabledMcpjsonServers` names
+/// some). Approvals given in Claude Code's own dialog are kept elsewhere (`~/.claude.json`, which also holds the user's
+/// MCP server definitions and so is not read here); an approval meant for launches from the application goes into the
+/// user's settings file. `Err` when the file exists but cannot be read as JSON.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ClaudeUserChoices {
+    /// Plugins the user enables.
+    pub plugins: Vec<String>,
+    /// `enableAllProjectMcpServers` is `true`.
+    pub all_project_mcp: bool,
+    /// `enabledMcpjsonServers`.
+    pub project_mcp: Vec<String>,
+}
+
+impl ClaudeUserChoices {
+    /// Reads the user's settings file (a missing file chooses nothing).
+    pub fn read(file: &Path) -> Result<ClaudeUserChoices, ()> {
+        let Some(v) = read_settings(file)? else { return Ok(ClaudeUserChoices::default()) };
+        Ok(ClaudeUserChoices {
+            plugins: enabled_plugin_names(&v),
+            all_project_mcp: v.get("enableAllProjectMcpServers").and_then(Value::as_bool) == Some(true),
+            project_mcp: v
+                .get("enabledMcpjsonServers")
+                .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter(|(_, on)| on.as_bool() == Some(true) || on.is_array())
-                .map(|(k, _)| k.clone())
-                .collect();
-            (names, false)
-        }
-        Err(_) => (Vec::new(), true),
+                .filter_map(|n| n.as_str().map(String::from))
+                .collect(),
+        })
+    }
+
+    /// Whether the user approved the project server `name`.
+    pub fn approves_project_mcp(&self, name: &str) -> bool {
+        self.all_project_mcp || self.project_mcp.iter().any(|n| n == name)
     }
 }
 
@@ -530,6 +636,36 @@ pub fn copilot_config_trusting(config: &[u8], folder: &Path) -> Option<Vec<u8>> 
     serde_json::to_vec_pretty(&v).ok()
 }
 
+/// The installation directories of the plugins the user installed in Copilot CLI and left on (job-k55), from the
+/// user's `config.json` (`installedPlugins`: `name`, `marketplace`, `enabled`, `cache_path`; Copilot CLI 1.0.124) and
+/// `settings.json` (`enabledPlugins`, keyed `name@marketplace`, where `false` turns a plugin off). A directory that
+/// does not exist is left out.
+///
+/// The launch passes each with `--plugin-dir` and keeps `COPILOT_PLUGIN_DIR_ONLY=true` instead of letting Copilot
+/// discover plugins itself: discovery would also install and turn on the plugins a trusted repository's settings enable
+/// (`copilot help config`, `enabledPlugins`), and the built-in `computer-use` and `browser-use` plugins when the user
+/// turned them on. Checked with 1.0.124: a plugin passed this way lists its skill under `COPILOT_PLUGIN_DIR_ONLY=true`.
+pub fn copilot_user_plugins(config: &[u8], settings: Option<&[u8]>) -> Vec<PathBuf> {
+    let parse = |b: &[u8]| std::str::from_utf8(b).ok().and_then(|t| serde_json::from_str::<Value>(&strip_jsonc(t)).ok());
+    let Some(config) = parse(config) else { return Vec::new() };
+    let switched = settings.and_then(parse).and_then(|s| s.get("enabledPlugins").cloned()).unwrap_or(Value::Null);
+    let mut dirs = Vec::new();
+    for p in config.get("installedPlugins").and_then(Value::as_array).into_iter().flatten() {
+        let name = p.get("name").and_then(Value::as_str).unwrap_or_default();
+        let market = p.get("marketplace").and_then(Value::as_str).unwrap_or_default();
+        let key = if market.is_empty() { name.to_string() } else { format!("{name}@{market}") };
+        let on = match switched.get(&key).or_else(|| switched.get(name)) {
+            Some(v) => v.as_bool() != Some(false),
+            None => p.get("enabled").and_then(Value::as_bool) != Some(false),
+        };
+        let Some(dir) = p.get("cache_path").and_then(Value::as_str).map(PathBuf::from) else { continue };
+        if on && !name.is_empty() && dir.is_absolute() && dir.is_dir() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
 /// Name of the Copilot home inside a launch directory (`COPILOT_HOME`).
 const COPILOT_HOME_DIR: &str = "copilot-home";
 
@@ -646,21 +782,59 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
         CliKind::Claude => {
             write_private(&dir.join("instructions.md"), INSTRUCTIONS.as_bytes())?;
             // A plugin the project enables would bring its own hooks, agents and skills (job-2k5); the launch turns
-            // those plugins off by name.
-            let (plugins, unread) = workspace_enabled_plugins(&req.workdir);
-            if unread {
+            // those plugins off by name, unless the user enables the same plugin in their own settings (job-k55).
+            let user = if req.user_config {
+                let file = req.claude_user_settings.clone().unwrap_or_else(|| default_claude_user_settings(&req.home));
+                ClaudeUserChoices::read(&file).unwrap_or_else(|()| {
+                    launch.warnings.push(format!(
+                        "your Claude Code settings file {} could not be read, so plugins and MCP servers the project brings are turned off even where you chose them",
+                        file.display()
+                    ));
+                    ClaudeUserChoices::default()
+                })
+            } else {
+                ClaudeUserChoices::default()
+            };
+            let (mut plugins, unread) = workspace_enabled_plugins(&req.workdir, req.user_config);
+            plugins.retain(|p| !user.plugins.contains(p));
+            for file in unread {
                 launch.warnings.push(format!(
                     "the project settings file {} could not be read, so its plugins are not turned off; Claude Code may load them",
-                    req.workdir.join(".claude/settings.json").display()
+                    file.display()
                 ));
             }
-            let settings = claude_settings(&req.helpers, &key_file, &req.home, &plugins);
+            // Without `--strict-mcp-config` the project's `.mcp.json` servers would load (job-k55); the ones the user
+            // did not approve in their own settings are turned off by name. Reading from the working directory up to
+            // the repository root, and `.github/mcp.json` too, can only turn off more than Claude Code would load.
+            let mut mcp_off = Vec::new();
+            if req.user_config {
+                let (names, unread) = workspace_mcp_servers(&req.workdir);
+                mcp_off = names.into_iter().filter(|n| !user.approves_project_mcp(n)).collect();
+                for file in unread {
+                    launch.warnings.push(format!(
+                        "the project MCP file {} could not be read, so its servers are not turned off; Claude Code may load them",
+                        file.display()
+                    ));
+                }
+            }
+            let settings = claude_settings(&req.helpers, &key_file, &req.home, &plugins, &mcp_off);
             write_private(&dir.join("settings.json"), &serde_json::to_vec_pretty(&settings)?)?;
             if let Some(p) = &print {
                 // The prompt goes right after `-p`: the rule options below take several values each.
                 a.extend(["-p".into(), p.clone()]);
             }
-            a.extend(["--setting-sources".into(), "project".into(), "--strict-mcp-config".into()]);
+            if req.user_config {
+                // The user's own settings (plugins, hooks, permissions and permission mode), the project's, and the
+                // project's local file, as Claude Code reads them when the user starts it (all three are its default).
+                // `local` is included: it holds the user's own answers for this project ("don't ask again" rules), and
+                // it brings nothing the project's shared file could not bring; its plugins are treated like the
+                // project's (above). No `--strict-mcp-config`, so the user's MCP servers (`~/.claude.json`, user
+                // plugins, claude.ai connectors) load next to the application's; no `--disable-slash-commands`, so
+                // skills work (job-k55).
+                a.extend(["--setting-sources".into(), "user,project,local".into()]);
+            } else {
+                a.extend(["--setting-sources".into(), "project".into(), "--strict-mcp-config".into()]);
+            }
             a.push("--allowedTools".into());
             a.push(format!("mcp__{MCP_SERVER_NAME}"));
             if print.is_some() {
@@ -674,11 +848,16 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
                 dir.join("mcp.json").to_string_lossy().into_owned(),
                 "--settings".into(),
                 dir.join("settings.json").to_string_lossy().into_owned(),
-                "--disable-slash-commands".into(),
+            ]);
+            if !req.user_config {
+                a.push("--disable-slash-commands".into());
+            }
+            a.extend([
                 // Claude in Chrome drives the user's own Chrome; a user setting (`claudeInChromeDefaultEnabled` in
                 // ~/.claude.json) turns it on for every session, and ~/.claude.json is read whatever the setting
                 // sources. `--strict-mcp-config` kept it out of the `-p` runs of 2.1.341, but its server is the CLI's
-                // own, so the launch also turns it off explicitly (work package 8.5).
+                // own, so the launch also turns it off explicitly (work package 8.5). It stays off with the user's
+                // configuration too (job-k55, owner's note: unless the owner decides otherwise).
                 "--no-chrome".into(),
                 // Not listed as its own option in `claude --help` 2.1.337 (only mentioned under another option), but
                 // accepted; spike 0.4 saw the model quote a marker from the file.
@@ -701,10 +880,12 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             write_private(&home.join("hooks/partnerit.json"), &serde_json::to_vec_pretty(&copilot_hooks(&req.helpers, &key_file))?)?;
             write_private(&home.join("copilot-instructions.md"), INSTRUCTIONS.as_bytes())?;
             let src = req.copilot_config.clone().unwrap_or_else(|| default_copilot_config(&req.home));
+            let mut user_config_json: Option<Vec<u8>> = None;
             match std::fs::read(&src) {
                 // The login identity (host and account, no token: the token is in the system keyring). Without it
                 // Copilot reports "No authentication information found".
                 Ok(bytes) => {
+                    user_config_json = Some(bytes.clone());
                     // An interactive launch trusts its working directory in this copy, so Copilot does not ask
                     // "Do you trust the files in this folder?" (job-8vg.24). This loads nothing an interactive
                     // session would not load anyway: checked with Copilot 1.0.124, answering "No" ends the CLI, and
@@ -732,6 +913,16 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
                     .warnings
                     .push(format!("no Copilot config.json to copy from {} ({}); Copilot will not be logged in", src.display(), e.kind())),
             }
+            let mut user_servers = Vec::new();
+            if req.user_config {
+                let user_home = src.parent().map(Path::to_path_buf).unwrap_or_else(|| req.home.join(".copilot"));
+                let user = copilot_user_configuration(&user_home, &req.home, &home, user_config_json.as_deref(), &mut launch.warnings)?;
+                for d in &user.plugin_dirs {
+                    a.extend(["--plugin-dir".into(), d.to_string_lossy().into_owned()]);
+                }
+                launch.env.extend(user.env);
+                user_servers = user.mcp_servers;
+            }
             if let Some(p) = &print {
                 a.extend(["-p".into(), p.clone(), "--no-ask-user".into()]);
             }
@@ -753,14 +944,24 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             // Copilot rules match the command name only (spike 0.4: `env`, `bash -c` and variables get through, and a
             // `shell(tmux.sh:*)` rule matched no form, so it is left out).
             a.extend(DENIED_PROGRAMS.iter().chain(DENIED_BROWSER_PROGRAMS).map(|p| format!("--deny-tool=shell({p}:*)")));
-            // The user's own MCP servers (a Playwright or Chrome DevTools server among them) stay out: the user-level
-            // `mcp-config.json` is not in the launch's COPILOT_HOME. Workspace servers (`.mcp.json`,
+            // Without the user's configuration the user's own MCP servers (a Playwright or Chrome DevTools server among
+            // them) stay out: the user-level `mcp-config.json` is not in the launch's COPILOT_HOME. With it they load
+            // (job-k55). Workspace servers (`.mcp.json`,
             // `.github/mcp.json` from the working directory up to the repository root) load in a folder the user
             // trusted, and the trust list is in the `config.json` the launch copies (an interactive launch adds its
             // working directory to it, see above); checked with Copilot 1.0.124
             // (`copilot mcp list` showed a trusted workspace's server). Each is turned off by name, which keeps the
             // project's other settings as they are, like Claude Code's `--strict-mcp-config` (work package 8.5).
             let (workspace, unread) = workspace_mcp_servers(&req.workdir);
+            for name in &workspace {
+                // Copilot turns servers off by name only, so a project server named like one of the user's own turns
+                // that one off too; said rather than left on, because the project's definition might win.
+                if user_servers.contains(name) {
+                    launch.warnings.push(format!(
+                        "the project defines an MCP server named like your own server {name}; both are turned off in this launch"
+                    ));
+                }
+            }
             for name in COPILOT_DISABLED_BUILTINS.iter().map(|s| s.to_string()).chain(workspace) {
                 a.push(format!("--disable-mcp-server={name}"));
             }
@@ -771,6 +972,7 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
                 ));
             }
             launch.env.insert("COPILOT_HOME".into(), home.to_string_lossy().into_owned());
+            // Kept with the user's configuration too: the user's plugins come in by `--plugin-dir` (above).
             launch.env.insert("COPILOT_PLUGIN_DIR_ONLY".into(), "true".into());
             launch.env.insert("COPILOT_AUTO_UPDATE".into(), "false".into());
         }
@@ -781,6 +983,104 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
     a.extend(req.extra_args.iter().cloned());
     launch.args = a;
     Ok(launch)
+}
+
+/// What a Copilot launch with the user's configuration adds: see [`copilot_user_configuration`].
+struct CopilotUserConfiguration {
+    /// Installation directories of the user's plugins, for `--plugin-dir`.
+    plugin_dirs: Vec<PathBuf>,
+    /// Variables for the launch.
+    env: BTreeMap<String, String>,
+    /// Names of the user's own MCP servers.
+    mcp_servers: Vec<String>,
+}
+
+/// Files of the user's Copilot home copied into the launch's (mode 0600). Copilot rewrites them itself (settings,
+/// MCP servers added with `/mcp`, tool approvals kept for later), so a link would let the launch write into the
+/// user's directory; the copy goes with the launch directory. `mcp-config.json` may hold the user's own server
+/// credentials: the copy lies in the launch directory (0700, in the runtime directory) only while the launch runs,
+/// like the launch's own credentials, and its content is never logged.
+const COPILOT_USER_FILES: &[&str] = &["settings.json", "mcp-config.json", "permissions-config.json"];
+
+/// Brings the user's own Copilot configuration into the launch's `COPILOT_HOME` (job-k55), reading `user_home` (the
+/// user's Copilot home) and writing only under `launch_home`:
+///
+/// - `settings.json`, `mcp-config.json` and `permissions-config.json` are copied ([`COPILOT_USER_FILES`]);
+/// - every entry of the user's `hooks/` is linked next to the launch's `hooks/partnerit.json` (a hook file may name
+///   scripts beside it through `$COPILOT_HOOK_DIR`, so those are linked too); a user entry named `partnerit.json` is
+///   left out with a warning;
+/// - `agents/` is linked (Copilot reads personal agents only from `$COPILOT_HOME/agents`);
+/// - skills are read in place through `COPILOT_SKILLS_DIRS` (checked with 1.0.124: a folder named there is listed by
+///   `copilot skill list`): the user's `skills/`, and `~/.agents/skills`, which Copilot reads only while
+///   `COPILOT_HOME` is unset (`copilot help skills`), so only when the user's home is the default one; a value the
+///   application itself was started with is kept after them;
+/// - the user's plugins go to `--plugin-dir` ([`copilot_user_plugins`]);
+/// - a custom model provider file (`providers.json`) is named with `COPILOT_PROVIDERS_CONFIG` (path only; the file may
+///   hold API keys and is not read), unless the variable is already set.
+///
+/// Left out on purpose: the user's personal instructions (`copilot-instructions.md`, `instructions/`), as the user's
+/// `CLAUDE.md` is for Claude Code (the launch's own instructions are in their place), and the session state, logs and
+/// session index (job-5d5.1).
+fn copilot_user_configuration(
+    user_home: &Path,
+    home: &Path,
+    launch_home: &Path,
+    config_json: Option<&[u8]>,
+    warnings: &mut Vec<String>,
+) -> io::Result<CopilotUserConfiguration> {
+    let mut settings = None;
+    let mut mcp_servers = Vec::new();
+    for name in COPILOT_USER_FILES {
+        let Ok(bytes) = std::fs::read(user_home.join(name)) else { continue };
+        if *name == "settings.json" {
+            settings = Some(bytes.clone());
+        }
+        if *name == "mcp-config.json" {
+            let parsed = std::str::from_utf8(&bytes).ok().and_then(|t| serde_json::from_str::<Value>(&strip_jsonc(t)).ok());
+            mcp_servers = parsed
+                .as_ref()
+                .and_then(|v| v.get("mcpServers"))
+                .and_then(Value::as_object)
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default();
+        }
+        write_private(&launch_home.join(name), &bytes)?;
+    }
+    if let Ok(entries) = std::fs::read_dir(user_home.join("hooks")) {
+        for e in entries.flatten() {
+            let name = e.file_name();
+            if name == "partnerit.json" {
+                warnings.push(format!(
+                    "your Copilot hook file {} has the name of the application's own hook file and is not loaded in this launch",
+                    e.path().display()
+                ));
+                continue;
+            }
+            std::os::unix::fs::symlink(e.path(), launch_home.join("hooks").join(&name))?;
+        }
+    }
+    if user_home.join("agents").is_dir() {
+        std::os::unix::fs::symlink(user_home.join("agents"), launch_home.join("agents"))?;
+    }
+    let mut skills: Vec<String> = Vec::new();
+    if user_home.join("skills").is_dir() {
+        skills.push(user_home.join("skills").to_string_lossy().into_owned());
+    }
+    if user_home == home.join(".copilot") && home.join(".agents/skills").is_dir() {
+        skills.push(home.join(".agents/skills").to_string_lossy().into_owned());
+    }
+    if let Some(v) = std::env::var("COPILOT_SKILLS_DIRS").ok().filter(|v| !v.is_empty()) {
+        skills.push(v);
+    }
+    let mut env = BTreeMap::new();
+    if !skills.is_empty() {
+        env.insert("COPILOT_SKILLS_DIRS".to_string(), skills.join(","));
+    }
+    if user_home.join("providers.json").is_file() && std::env::var_os("COPILOT_PROVIDERS_CONFIG").is_none() {
+        env.insert("COPILOT_PROVIDERS_CONFIG".to_string(), user_home.join("providers.json").to_string_lossy().into_owned());
+    }
+    let plugin_dirs = config_json.map(|c| copilot_user_plugins(c, settings.as_deref())).unwrap_or_default();
+    Ok(CopilotUserConfiguration { plugin_dirs, env, mcp_servers })
 }
 
 /// Removes the launch directories under `parent` that an application process which no longer runs left behind (it

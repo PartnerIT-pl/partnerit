@@ -1353,7 +1353,7 @@ async fn wait_first_prompt_returns_on_the_session_start_hook_or_the_other_signal
     let not_guarded = recs.iter().filter(|r| r.event.kind() == partnerit_mcp::AUDIT_KIND_NOT_GUARDED).count();
     let launched_2 = recs
         .iter()
-        .filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conv2.as_str()) && matches!(r.event, Event::AgentLaunched { .. }))
+        .filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(conv2.as_str()) && matches!(r.event, Event::AgentLaunched { .. }))
         .count();
     assert_eq!((not_guarded, launched_2), (1, 0));
 }

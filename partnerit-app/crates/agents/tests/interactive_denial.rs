@@ -61,8 +61,10 @@ fn read_json(p: &Path) -> Value {
 fn hook_records(audit: &Path, conversation: &ConversationId) -> Vec<Value> {
     let recs: Vec<Record> = RecordReader::collect_records(audit, Filter::default()).unwrap();
     recs.into_iter()
-        .filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conversation.as_str()))
+        .filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(conversation.as_str()))
         .filter_map(|r| match r.event {
+            // Typed since c48eb55; an older record of the same kind still reads as `Unknown`.
+            Event::AgentHook { fields } => Some(Value::Object(fields)),
             Event::Unknown { kind, data } if kind == AUDIT_KIND_HOOK => Some(data),
             _ => None,
         })
@@ -103,6 +105,8 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
             helpers: Helpers { mcp_bridge: mcp_bridge.clone(), hook_bridge: hook_bridge.clone(), socket: socket.clone() },
             home: home.clone(),
             copilot_config: None,
+            claude_user_settings: None,
+            user_config: false,
             extra_args: Vec::new(),
         };
         let launch = prepare(&req, &secrets).unwrap();

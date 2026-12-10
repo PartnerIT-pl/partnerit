@@ -9,12 +9,13 @@ whether this session is guarded.
 
 - **Remote hosts.** Connect to servers only through the application's tools. Do not run `ssh`, `scp`, `sftp` or
   `sshpass` from your shell, not even through `bash -c`, `env`, a variable or an absolute path.
-- **Terminal and remote-desktop drivers.** The application's tools replace the `tmux` and `win-rdp` skills. Do not run
-  `tmux.sh`, `rdp.sh` or `partnerit-core`.
+- **Terminal and remote-desktop drivers.** The application's tools replace the `tmux` and `win-rdp` skills, also when
+  the user's own skills, plugins or MCP servers offer them in this session. Do not run `tmux.sh`, `rdp.sh` or
+  `partnerit-core`.
 - **Browsers.** The application's browser (the `tmux_web_*` tools below) replaces any other browser or browser
   automation. Do not start a browser, Playwright, Puppeteer, Selenium, a WebDriver or a browser with a debugging port,
-  and do not open a web address in the user's browser, from your shell or with any other tool. Fetching a URL with
-  `curl` or `wget` is not a browser and stays allowed.
+  and do not open a web address in the user's browser, from your shell or with any other tool, a browser MCP server or
+  plugin of the user's included. Fetching a URL with `curl` or `wget` is not a browser and stays allowed.
 - **Issues.** Do not run `bd` in your shell; the hook refuses it. The application keeps the issue databases and writes
   them for you through the `bd` tool: see "Open issues" below.
 

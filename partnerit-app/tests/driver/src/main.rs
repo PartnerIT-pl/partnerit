@@ -372,6 +372,9 @@ fn request(o: &Opts, cli: CliKind, conversation: &ConversationId, socket: &Path,
         runtime_dir: o.state.join("launches"),
         helpers: Helpers { mcp_bridge: h.join("partnerit-mcp-bridge"), hook_bridge: h.join("partnerit-hook-bridge"), socket: socket.to_path_buf() },
         copilot_config: Some(partnerit_agents::default_copilot_config(&home)),
+        // The tests must not depend on the user's own plugins and hooks (job-k55).
+        claude_user_settings: None,
+        user_config: false,
         home,
         extra_args: extra,
     }
