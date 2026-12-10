@@ -146,6 +146,11 @@ fn claude_launch_directory() {
     assert!(has_pair(a, "--append-system-prompt-file", &d.join("instructions.md").to_string_lossy()));
     assert!(has_pair(a, "--allowedTools", "mcp__partnerit") && a.contains(&"Bash".into()));
     assert!(a.contains(&"Bash(ssh *)".into()) && a.contains(&"Bash(*tmux.sh*)".into()));
+    // Work package 8.5: browsers by rule, and Claude in Chrome off.
+    for r in ["Bash(chromium *)", "Bash(google-chrome *)", "Bash(firefox *)", "Bash(playwright *)", "Bash(npx playwright *)", "Bash(chromedriver *)"] {
+        assert!(a.contains(&r.to_string()), "{r}");
+    }
+    assert!(a.contains(&"--no-chrome".into()));
     assert!(a.contains(&"--no-session-persistence".into()));
     assert!(has_pair(a, "--model", "haiku"));
     assert_eq!(&a[a.len() - 2..], ["--output-format", "stream-json"]);
@@ -200,7 +205,19 @@ fn copilot_launch_directory() {
     let a = l.args();
     assert!(has_pair(a, "-p", "say hi") && a.contains(&"--no-ask-user".into()));
     assert!(has_pair(a, "--additional-mcp-config", &format!("@{}", d.join("mcp.json").display())));
-    for f in ["--disable-builtin-mcps", "--no-auto-update", "--allow-tool=partnerit", "--allow-tool=shell", "--deny-tool=shell(ssh:*)", "--deny-tool=shell(bd:*)"] {
+    for f in [
+        "--disable-builtin-mcps",
+        "--no-auto-update",
+        "--allow-tool=partnerit",
+        "--allow-tool=shell",
+        "--deny-tool=shell(ssh:*)",
+        "--deny-tool=shell(bd:*)",
+        // Work package 8.5.
+        "--deny-tool=shell(chromium:*)",
+        "--deny-tool=shell(playwright:*)",
+        "--deny-tool=shell(geckodriver:*)",
+        "--disable-mcp-server=computer-use",
+    ] {
         assert!(a.contains(&f.to_string()), "{f}");
     }
     assert_eq!(l.env().get("COPILOT_HOME").map(PathBuf::from), Some(h.clone()));
@@ -210,6 +227,44 @@ fn copilot_launch_directory() {
     drop(l);
     assert!(!d.exists());
     assert_eq!(listing(&fx.home), before, "nothing was written into the home directory");
+}
+
+/// Work package 8.5: the MCP servers of the project's workspace files (a browser server among them) are turned off by
+/// name for Copilot, which loads them in a folder the user trusted; files above the repository root are not read, a
+/// server named like the application's own is not turned off, and an unreadable file is a warning.
+#[test]
+fn copilot_turns_off_the_workspace_mcp_servers() {
+    let fx = Fx::new();
+    let outer = fx.base.path().join("outer");
+    let repo = outer.join("repo");
+    let work = repo.join("sub/dir");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join(".github")).unwrap();
+    // JSONC, as Copilot reads it: comments and a trailing comma.
+    std::fs::write(
+        work.join(".mcp.json"),
+        "// the project's servers\n{\"mcpServers\": {\"playwright\": {\"type\": \"local\", \"command\": \"npx\", \"args\": [\"@playwright/mcp\"]}, /* ours */ \"partnerit\": {\"command\": \"x\"},},}\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join(".github/mcp.json"), "{\"mcpServers\": {\"chrome-devtools\": {\"command\": \"npx\", \"args\": [\"chrome-devtools-mcp\"]}, \"url//like\": {}}}").unwrap();
+    std::fs::write(outer.join(".mcp.json"), "{\"mcpServers\": {\"above-the-repository\": {}}}").unwrap();
+    std::fs::write(repo.join("sub/.mcp.json"), "{not json").unwrap();
+
+    let mut req = fx.request(CliKind::Copilot, Mode::Interactive, "conv-fake-copilot-ws");
+    req.workdir = work.clone();
+    let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    let off: Vec<&str> = l.args().iter().filter_map(|a| a.strip_prefix("--disable-mcp-server=")).collect();
+    assert_eq!(off, ["computer-use", "playwright", "chrome-devtools", "url//like"]);
+    assert_eq!(l.warnings().len(), 1, "{:?}", l.warnings());
+    assert!(l.warnings()[0].contains("sub/.mcp.json"), "{:?}", l.warnings());
+
+    // Claude Code reads no workspace file: `--strict-mcp-config` keeps them out.
+    let req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-ws");
+    let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
+    let l = prepare(&LaunchRequest { workdir: work, ..req }, &secrets).unwrap();
+    assert!(l.args().contains(&"--strict-mcp-config".into()) && !l.args().iter().any(|a| a.starts_with("--disable-mcp-server")));
 }
 
 #[test]

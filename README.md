@@ -58,7 +58,7 @@ Status as of 2026-12-10. Each row is described in full below the table.
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
 | `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: works in the test driver against xrdp; in the window the certificate and password questions, the sessions panel rows and the desktop view (watch, take and give back control) are built, tested against xrdp; never run against Windows from the window |
 | `tmux_vnc_*` | VNC compiled into the application | in progress: works in the test driver against TigerVNC; in the window the password question, the sessions panel rows (with the SSH tunnel and the warnings) and the desktop view (watch, take and give back control) are built, tested against TigerVNC directly and through an SSH tunnel; never run against a macOS or Windows VNC server |
-| `tmux_web_*` | A web browser in the window as one more interface to a system's web panels: driven by the agents through the application's tools, with the lease, the gate, the audit and secret control, and the user stepping in for passwords and confirmations | in progress (stage 8 of `docs/PLAN.md`): the engine library `partnerit-web` is built (it starts an installed Chrome, Chromium or Edge headless on a pipe with a fresh profile, holds every navigation to a new origin for a question, gives the page as text with references, never shows or types password and one-time-code values, and streams the page as pictures for the desktop view; tested against a container of test pages, `crates/web/tests/browser.rs`); the tools (`partnerit-web-tools`: open, navigate, back, snapshot, screenshot, click, type, select, key, dialog, wait, tabs, ask_user, close, status, sessions, release) work in the test driver (`run --web-script`) and are tested against the same container (`crates/web-tools/tests/web_tools.rs`): every new site, certificate, password, one-time code and HTTP login is a question to the user, a click on Delete and the like waits for the approval panel, secrets on a page are redacted; the window (questions, sessions panel, page view) and the agent launch are not built |
+| `tmux_web_*` | A web browser in the window as one more interface to a system's web panels: driven by the agents through the application's tools, with the lease, the gate, the audit and secret control, and the user stepping in for passwords and confirmations | in progress (stage 8 of `docs/PLAN.md`): the engine library `partnerit-web` is built (it starts an installed Chrome, Chromium or Edge headless on a pipe with a fresh profile, holds every navigation to a new origin for a question, gives the page as text with references, never shows or types password and one-time-code values, and streams the page as pictures for the desktop view; tested against a container of test pages, `crates/web/tests/browser.rs`); the tools (`partnerit-web-tools`: open, navigate, back, snapshot, screenshot, click, type, select, key, dialog, wait, tabs, ask_user, close, status, sessions, release) work in the test driver (`run --web-script`) and are tested against the same container (`crates/web-tools/tests/web_tools.rs`): every new site, certificate, password, one-time code and HTTP login is a question to the user, a click on Delete and the like waits for the approval panel, secrets on a page are redacted; the agent launch tells the agents about the browser and refuses browsers and browser automation started from their own shell (see "Agents in terminals"); the window (questions, sessions panel, page view) is not built |
 | Sessions panel | who holds which session, the last command of the holder, a bar of background jobs, pausing the agents to take the keyboard | works for SSH, RDP and VNC sessions (with their SSH tunnels) and agents |
 | Audit view | what the agents and the application did on this workstation, with the integrity of the log | works on Linux; reads the local file only, no export |
 | Approval gate | holds a risky command, measures its impact read-only, Proceed / Cancel | works on Linux for the SSH tools and the agent's own shell |
@@ -105,6 +105,17 @@ directory you choose, with the application's MCP server on a private socket (the
 `partnerit_status`), the launch directory with hooks, instructions and deny rules, and isolation from the user's own skills;
 each agent tab shows whether the launch is guarded and says plainly when it is not; closing the tab, logging out and
 closing the window end the launch and its process.
+
+The agent's own shell may not reach around the application's browser (stage 8): the pre-tool hook refuses a browser
+(Chromium, Chrome, Edge, Brave, Firefox, ...), browser automation (Playwright, Puppeteer, Selenium, a WebDriver,
+`agent-browser`, `browser-use`, also through `npx` or `python -m`), any command with a debugging port, a request to a
+browser's DevTools endpoint, and a web address opened in the user's own browser (`xdg-open`, `open`), seen through
+`env`, `sh -c`, `bash -lc` and absolute paths as for `ssh`. Fetching a URL with `curl` or `wget` stays allowed. Browser
+MCP servers stay out too: the user's own (Claude Code's `--strict-mcp-config`, Copilot's own `COPILOT_HOME`), a
+project's `.mcp.json` that Copilot would load in a trusted folder (turned off by name), Claude in Chrome
+(`--no-chrome`) and Copilot's built-in `computer-use`. The instructions tell the agent to use `tmux_web_open` for a
+system's web panel; whether both CLIs do so unprompted is checked by the `web` case of
+`partnerit-app/tests/e2e-agents.sh`, which has not been run yet.
 
 When the CLI ends by itself (for example after `/exit`), its launch ends the same way, leaves the sessions panel, and
 the audit log records how it ended (`agent_stop_reason` with the exit code); after a clean end (exit code 0) its tab
@@ -688,8 +699,11 @@ the first process, nothing recorded outside `<data>/standalone/`) and server to 
 <summary><b>Agents and tools through the headless test driver</b>: <code>e2e-agents</code>, <code>e2e-ssh</code>, <code>e2e-rdp</code>, <code>e2e-vnc</code>, <code>e2e-gate</code>, <code>e2e-beads</code>, <code>e2e-kb</code>, <code>e2e-secrets</code></summary>
 
 `partnerit-app/tests/e2e-agents.sh` starts Claude Code and Copilot CLI through the headless test driver and
-asserts on the application's audit log. It needs both CLIs installed and logged in, and it costs four short model
-runs; saved outputs are reused unless `PARTNERIT_E2E_FRESH=1` is set. The test driver is behind a compile-time feature that
+asserts on the application's audit log. It needs both CLIs installed and logged in, and it costs six short model
+runs; saved outputs are reused unless `PARTNERIT_E2E_FRESH=1` is set. Its `web` case asks each CLI to read a web panel of
+the test-page container (`partnerit-app/tests/web`, needs Docker and an installed Chromium-family browser) without
+naming a tool, and asserts that `tmux_web_open` and `tmux_web_snapshot` of that conversation are in the audit log and
+that no browser started from the agent's shell was allowed. `PARTNERIT_E2E_CLIS=` runs no case. The test driver is behind a compile-time feature that
 release builds do not contain (`partnerit-app/scripts/check-release-has-no-test-driver.sh`).
 
 `partnerit-app/tests/e2e-ssh.sh` tests the `tmux_ssh_*` tools the same way against a local sshd container

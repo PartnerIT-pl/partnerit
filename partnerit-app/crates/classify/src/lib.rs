@@ -6,17 +6,20 @@
 //! - [`posix`]: risky POSIX commands with their working directory ([`posix::PosixRisk`]);
 //! - [`powershell`]: the PowerShell scanner, argument parser and classifier ([`powershell::PsRisk`]);
 //! - [`guard`]: the drivers' guard decisions and the approval assessment for remote commands;
-//! - [`detect`]: whether a local command line runs one of a set of programs.
+//! - [`detect`]: whether a local command line runs one of a set of programs;
+//! - [`browser`]: whether a local command starts a web browser or browser automation (the port's own, work package 8.5).
 //!
 //! The measurement code of blast-radius (from line 1066 on) belongs to the gate, not here.
 
+pub mod browser;
 pub mod detect;
 pub mod guard;
 pub mod posix;
 pub mod powershell;
 pub mod shell;
 
-pub use detect::{detect_programs, Detection, Unseen};
+pub use browser::browser_launch;
+pub use detect::{detect_programs, detect_with, program_named, Detection, Matcher, Unseen};
 pub use guard::{Assessment, Context, Refusal};
 pub use posix::PosixRisk;
 pub use powershell::PsRisk;

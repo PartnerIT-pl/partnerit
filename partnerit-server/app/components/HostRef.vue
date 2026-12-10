@@ -8,7 +8,6 @@ const known = computed(() => props.name || hostName(props.id))
 
 <template>
   <NoValue v-if="!id" />
-  <span v-else-if="isOrigin(id)"><code>{{ id }}</code> <span class="cell-sub">{{ t('common.page') }}</span></span>
   <span v-else-if="known">{{ known }}</span>
   <CopyValue v-else :value="id" :what="t('common.hostId')" short />
 </template>

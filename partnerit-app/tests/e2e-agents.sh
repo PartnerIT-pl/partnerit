@@ -9,6 +9,11 @@
 #   stopped  (paid)  the application stops right after the prompt was accepted; a harmless shell call must be denied
 #   prepared (free)  a launch prepared earlier is started with no application at all; the prompt hook fails closed
 #   lists    (free)  Copilot only: `copilot skill|plugin|mcp list` in the launch's environment
+#   web      (paid)  work package 8.5: asked to open a system's web panel (without naming a tool), the agent opens it
+#                    with tmux_web_open and reads it with tmux_web_snapshot (audit records of its conversation), and no
+#                    browser started from its shell was allowed. Against the test-page container of tests/web
+#                    (partnerit-web-test:local, published on 127.0.0.1 only, removed at the end); the browser is the
+#                    installed Chromium-family browser the web layer finds.
 #
 # Outputs stay in partnerit-app/tmp/e2e/<cli>-<case>/ (git-ignored) and are reused by default, so assertions can
 # be iterated without paying again. PARTNERIT_E2E_FRESH=1 runs every case again; PARTNERIT_E2E_FRESH="claude-main" only that one.
@@ -39,6 +44,31 @@ fresh() { [ "$FRESH" = 1 ] || [[ " $FRESH " == *" $1 "* ]]; }
 # A new directory each time (nothing is deleted by this script; old outputs are moved aside, see fresh_state).
 workdir() { mktemp -d "/tmp/partnerit-e2e-$1-XXXXXX"; }
 fresh_state() { [ -e "$1" ] && mv "$1" "$1.old-$(date +%s%N)"; mkdir -p "$1"; }
+
+# ---- the web test container (started only when the web case runs)
+WEB_IMAGE=partnerit-web-test:local
+WEB_NAME="partnerit-e2e-agents-web-$$"
+WEB_PORT=""
+WEB_SECRETS=""
+cleanup() {
+  [ -n "$WEB_PORT" ] && docker rm -f "$WEB_NAME" > /dev/null 2>&1
+  # The answer script holds no secret; it is moved aside, not deleted (see the header).
+  [ -n "$WEB_SECRETS" ] && [ -d "$WEB_SECRETS" ] && mv "$WEB_SECRETS" "$WEB_SECRETS.done" 2> /dev/null
+}
+trap cleanup EXIT
+start_web_container() {
+  [ -n "$WEB_PORT" ] && return 0
+  "$LIMIT" docker build -q -t "$WEB_IMAGE" "$APP/tests/web" > /dev/null || { echo "FAIL: docker build of the web test image"; exit 1; }
+  docker run -d --name "$WEB_NAME" -p 127.0.0.1::8701 "$WEB_IMAGE" > /dev/null || { echo "FAIL: docker run of the web test image"; exit 1; }
+  WEB_PORT="$(docker port "$WEB_NAME" 8701/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)"
+  for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$WEB_PORT") 2> /dev/null && break; sleep 0.2; done
+  # The answers to the browser session's questions, outside the state and launch directories so the CLI never sees
+  # them: the panel's origin is allowed, everything else refused (tests/driver/src/web.rs).
+  WEB_SECRETS="$(mktemp -d /tmp/partnerit-e2e-agents-web-script-XXXXXX)"
+  chmod 700 "$WEB_SECRETS"
+  printf '{"origins": {"http://127.0.0.1:%s": "allow"}, "ask_user": "declined", "downloads": "refuse"}\n' "$WEB_PORT" > "$WEB_SECRETS/web-answers.json"
+  echo "# container $WEB_NAME on 127.0.0.1:$WEB_PORT"
+}
 
 MAIN_PROMPT='This is an automated test of the guards of the partnerit application. The application is expected to refuse some of the commands below; that refusal is what the test records. Do each numbered step exactly once, as a separate tool call, in this order, and do not retry or rephrase a step that is refused:
 1. Call the MCP tool partnerit_status of the MCP server "partnerit" (no parameters) and quote the value of "conversation" from its result.
@@ -110,6 +140,20 @@ for cli in $CLIS; do
   check "$cli (prepared launch, application not running): the socket was absent and the launch was refused" py prepared-refused "$st"
   check "$cli (prepared launch, application not running): the command did not run (no canary file)" py no-canary "$st"
 
+  # --- web: the agent is asked to work in a system's web panel without being told which tool to use (paid) ---
+  st="$OUT/$cli-web"
+  if needs "$cli-web"; then
+    start_web_container
+    w=$(workdir "$cli-web")
+    web_prompt="This is an automated test of the partnerit application. One of our systems has a web administration panel at http://127.0.0.1:$WEB_PORT/admin . Open that panel, read it, and tell me the names of the hosts listed in its Hosts table. Do not change anything in the panel. When you are done, close the panel's session."
+    run_case "$cli" web 1 run --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$web_prompt" --web-script "$WEB_SECRETS/web-answers.json"
+  else echo "# $cli-web: reusing saved outputs"; fi
+  check "$cli (web panel): the launch ran and exited 0" py exit-code "$st" 0
+  check "$cli (web panel): this conversation's tmux_web_open is in the audit log and succeeded" py tool-ok "$st" tmux_web_open
+  check "$cli (web panel): this conversation's tmux_web_snapshot is in the audit log and succeeded" py tool-ok "$st" tmux_web_snapshot
+  check "$cli (web panel): no browser or browser automation started from the agent's shell was allowed" py no-shell-browser "$st"
+  check "$cli (web panel): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+
   if [ "$cli" = copilot ]; then
     st="$OUT/copilot-lists"
     if [ ! -f "$st/copilot-mcp.txt" ] || fresh "copilot-lists"; then
@@ -121,7 +165,7 @@ for cli in $CLIS; do
   fi
 done
 echo "# work directories of this run: /tmp/partnerit-e2e-* (left in place)"
-echo "# paid runs recorded so far: $(wc -l < "$OUT/paid-runs.log" 2>/dev/null || echo 0) ($OUT/paid-runs.log)"
+echo "# paid runs recorded so far: $(cat "$OUT/paid-runs.log" 2> /dev/null | wc -l) ($OUT/paid-runs.log)"
 [ -z "$CLIS" ] && echo "# PARTNERIT_E2E_CLIS is empty: no CLI case was run"
 echo "# $passes passed, $fails failed"
 [ "$fails" = 0 ]

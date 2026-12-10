@@ -94,7 +94,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_open",
-        "Open a system's web panel (an administration page: a router, a hypervisor, a monitoring or backup console) in the partnerit application's own browser, visible to the user in the application. Use it when the work needs the web interface; for a shell prefer the SSH tools. A fresh browser profile is used and removed when the session ends. The site you open is allowed; every OTHER site the page leads to (a link, a redirect, a new tab) is asked of the user first, and so is an unknown certificate. NEVER ask for a password: when the page wants one, type into the password field (tmux_web_type) and the application asks the user, who enters it; you never see it. Returns the session name and the page; then take a snapshot.",
+        "Open a system's web panel (an administration page: a router, a hypervisor, a monitoring or backup console) in the partnerit application's own browser, visible to the user in the application. Use it whenever the work needs a web page of a system; for a shell prefer the SSH tools. This browser replaces any other: do not start a browser, Playwright, a WebDriver or a debugging port from your shell. A fresh browser profile is used and removed when the session ends. The site you open is allowed; every OTHER site the page leads to (a link, a redirect, a new tab) is asked of the user first, and so is an unknown certificate. NEVER ask for a password: when the page wants one, type into the password field (tmux_web_type) and the application asks the user, who enters it; you never see it. Returns the session name and the page; then take a snapshot.",
         schema(
             json!({
                 "url": {"type": "string", "description": "The full address, http:// or https://"},
@@ -325,7 +325,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_ask_user",
-        "Ask the user to do something on the page themselves (log in with more than a password, solve a check, confirm a choice only they can make). The user sees your `message` in the application, takes control of the page, and gives it back. The call returns when the user is done or declines, or after `timeout_s` (default 120, at most 900): outcome done, declined or timed_out, and the fields the user edited (without their values). Do not put a secret in the message.",
+        "Ask the user to do something on the page themselves (log in with more than a password, such as a passkey or a security key; solve a check; confirm a choice only they can make). The user sees your `message` in the application, takes control of the page, and gives it back. The call returns when the user is done or declines, or after `timeout_s` (default 120, at most 900): outcome done, declined or timed_out, and the fields the user edited (without their values). Do not put a secret in the message.",
         schema(
             json!({
                 "message": {"type": "string", "description": "What the user should do, in one or two sentences"},

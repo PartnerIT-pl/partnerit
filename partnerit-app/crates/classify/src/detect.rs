@@ -61,7 +61,25 @@ pub enum Detection {
 
 /// Whether `line` would run one of `names`.
 pub fn detect_programs(line: &str, names: &[&str]) -> Detection {
-    let mut ctx = Ctx { names, runs: Vec::new(), unseen: Vec::new() };
+    detect_with(line, &|words: &[&str]| program_named(words, names))
+}
+
+/// `words[0]`'s last path component when it is one of `names`: the matcher of [`detect_programs`].
+pub fn program_named(words: &[&str], names: &[&str]) -> Option<String> {
+    let base = basename(words.first()?);
+    names.contains(&base).then(|| base.to_string())
+}
+
+/// What a [`detect_with`] matcher gets: the words of one simple command from its command word on (wrappers are offered
+/// to it before they are peeled, so `sudo chromium` is offered as `["sudo", "chromium"]` and then as `["chromium"]`). It
+/// answers a label for the audit log and the denial message when the command is one it looks for.
+pub type Matcher<'a> = dyn Fn(&[&str]) -> Option<String> + 'a;
+
+/// Like [`detect_programs`], with a matcher that sees the whole command (its arguments too), for rules that depend on
+/// more than the program name (`npx playwright`, `chromium --remote-debugging-port=9222`, `xdg-open <URL>`). A shell
+/// running a script file offers the file as a one-word command.
+pub fn detect_with(line: &str, matcher: &Matcher<'_>) -> Detection {
+    let mut ctx = Ctx { matcher, runs: Vec::new(), unseen: Vec::new() };
     let mut vars = BTreeMap::new();
     ctx.scan_text(line, &mut vars, 0);
     if !ctx.runs.is_empty() {
@@ -86,7 +104,7 @@ const RESERVED: [&str; 12] = ["then", "do", "else", "elif", "if", "while", "unti
 const DECLARATIONS: [&str; 5] = ["export", "local", "declare", "readonly", "typeset"];
 
 struct Ctx<'a> {
-    names: &'a [&'a str],
+    matcher: &'a Matcher<'a>,
     runs: Vec<String>,
     unseen: Vec<Unseen>,
 }
@@ -482,8 +500,9 @@ impl Ctx<'_> {
                 return;
             }
             let base = basename(w);
-            if self.names.contains(&base) {
-                self.runs.push(base.to_string());
+            let plain: Vec<&str> = words.iter().map(|x| x.w.as_str()).collect();
+            if let Some(label) = (self.matcher)(&plain) {
+                self.runs.push(label);
                 return;
             }
             if w.contains('$') {
@@ -717,9 +736,8 @@ impl Ctx<'_> {
             return;
         }
         if let Some(script) = words.get(i) {
-            let base = basename(&script.w);
-            if self.names.contains(&base) {
-                self.runs.push(base.to_string());
+            if let Some(label) = (self.matcher)(&[script.w.as_str()]) {
+                self.runs.push(label);
             } else {
                 self.unseen.push(Unseen::ScriptFile(script.w.clone()));
             }

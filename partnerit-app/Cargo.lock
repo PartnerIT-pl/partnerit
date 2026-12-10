@@ -3773,6 +3773,7 @@ dependencies = [
  "partnerit-beads",
  "partnerit-identity",
  "partnerit-mcp",
+ "partnerit-web-tools",
  "serde_json",
  "tempfile",
 ]

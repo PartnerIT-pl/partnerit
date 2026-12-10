@@ -407,6 +407,40 @@ async fn hook_policy_through_the_bridge() {
     assert!(!raw.contains("FAKE-CONTENT"));
 }
 
+/// Work package 8.5: a browser started from the agent's shell is denied through the real bridge, in both CLIs' output
+/// formats, and the audit record names what was found; fetching a URL is allowed.
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_launches_are_denied_through_the_bridge_in_both_formats() {
+    let app = App::start(PeerCheck::default());
+    let (conv, _, key) = app.launch("conv-fake-hook-web", CliKind::Claude);
+    let s = app.socket();
+    let (out, code, _) = hook("claude", "PreToolUse", &s, &key, &claude_pre("chromium --remote-debugging-port=9222"), 3000).await;
+    assert!(is_claude_deny(&out) && code == Some(0), "{out}");
+    assert!(out.contains("tmux_web_open"), "{out}");
+    let (out, code, _) = hook("copilot", "preToolUse", &s, &key, &copilot_pre("env /usr/bin/chromium --headless"), 3000).await;
+    assert!(is_copilot_deny(&out) && code == Some(0), "{out}");
+    assert!(out.contains("tmux_web_open"), "{out}");
+    let (out, _, _) = hook("copilot", "preToolUse", &s, &key, &copilot_pre("bash -lc 'npx playwright test'"), 3000).await;
+    assert!(is_copilot_deny(&out), "{out}");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &claude_pre("curl -fsS https://example.org"), 3000).await;
+    assert_eq!(out, "", "fetching a URL is not a browser");
+
+    let recs = app.records();
+    let hooks: Vec<&Value> = recs
+        .iter()
+        .filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conv.as_str()))
+        .filter_map(|r| match &r.event {
+            Event::Unknown { kind, data } if kind == partnerit_mcp::AUDIT_KIND_HOOK => Some(data),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hooks.len(), 4, "{hooks:?}");
+    assert_eq!((&hooks[0]["decision"], &hooks[0]["programs"]), (&json!("deny"), &json!(["chromium"])));
+    assert_eq!((&hooks[1]["decision"], &hooks[1]["programs"]), (&json!("deny"), &json!(["chromium"])));
+    assert_eq!((&hooks[2]["decision"], &hooks[2]["programs"]), (&json!("deny"), &json!(["npx playwright"])));
+    assert_eq!((&hooks[3]["decision"], &hooks[3]["basis"]), (&json!("allow"), &json!("no")));
+}
+
 /// Work package 6.2: the secret checks of the hooks through the real bridge, in both CLIs' formats.
 #[tokio::test(flavor = "multi_thread")]
 async fn secret_hooks_through_the_bridge() {

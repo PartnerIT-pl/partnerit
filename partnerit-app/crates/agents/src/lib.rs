@@ -7,10 +7,13 @@
 //!
 //! - **Claude Code:** `--setting-sources project`, `--strict-mcp-config`, `--mcp-config`, `--settings` with the hooks
 //!   (`"onFailure": "block"` on the hook entries, see [`claude_settings`]) and `claudeMdExcludes` for the user's
-//!   `CLAUDE.md`, `--disable-slash-commands`, `--append-system-prompt-file`, allow and deny rules.
+//!   `CLAUDE.md`, `--disable-slash-commands`, `--append-system-prompt-file`, allow and deny rules, and `--no-chrome`
+//!   (work package 8.5: Claude in Chrome would drive the user's own browser).
 //! - **Copilot CLI:** an application-owned `COPILOT_HOME` with a copy of the user's `config.json` (login identity, no
 //!   token), `hooks/partnerit.json` and `copilot-instructions.md`; `COPILOT_PLUGIN_DIR_ONLY=true`, `COPILOT_AUTO_UPDATE=false`,
-//!   `--additional-mcp-config`, `--disable-builtin-mcps`, `--no-auto-update`, allow and deny rules.
+//!   `--additional-mcp-config`, `--disable-builtin-mcps`, `--no-auto-update`, allow and deny rules, and
+//!   `--disable-mcp-server` for the built-in `computer-use` and for every server of the project's workspace MCP files
+//!   (work package 8.5, see [`workspace_mcp_servers`]).
 //!
 //! Reading the user's Copilot `config.json` is the only access to the user's configuration directories; nothing is
 //! written under `~/.claude`, `~/.copilot`, `~/.agents` or `~/.config`. The directory is removed when the
@@ -52,6 +55,36 @@ pub const HOOK_DEADLINE_MS: u64 = 5000;
 /// are bypassable, spike 0.4 section 6). The hook still sees calls the rules deny (it runs first: spike logs
 /// `claude-t9`, `copilot-c6`), so every refusal is in the audit log.
 const DENIED_PROGRAMS: &[&str] = &["ssh", "scp", "sftp", "sshpass", "partnerit-core", "bd"];
+
+/// Browsers and browser automation denied by rule in the CLI, the same extra layer as [`DENIED_PROGRAMS`] (work package
+/// 8.5). The hook's check (`partnerit_classify::browser_launch`) is what decides; it also sees wrappers, `npx`, `python
+/// -m`, debugging ports, DevTools endpoints and web addresses opened in the user's browser, which a rule on the command
+/// name cannot express. Only names are listed here, so a rule never refuses a text tool that merely mentions a flag.
+const DENIED_BROWSER_PROGRAMS: &[&str] = &[
+    "chromium",
+    "chromium-browser",
+    "chrome",
+    "google-chrome",
+    "google-chrome-stable",
+    "microsoft-edge",
+    "microsoft-edge-stable",
+    "msedge",
+    "brave",
+    "brave-browser",
+    "firefox",
+    "playwright",
+    "puppeteer",
+    "chromedriver",
+    "geckodriver",
+    "msedgedriver",
+    "agent-browser",
+    "browser-use",
+];
+
+/// Copilot's built-in MCP servers that `--disable-builtin-mcps` does not name (1.0.124 lists only github-mcp-server
+/// and githubiq): `computer-use` drives the desktop, the user's own browser included. It is off by default and a
+/// setting turns it on, so the launch turns it off by name.
+const COPILOT_DISABLED_BUILTINS: &[&str] = &["computer-use"];
 
 /// Variables of the launching process that must not reach the agent: those of an enclosing agent session (the
 /// application may itself run inside one during development). (The variables of the terminal core the application
@@ -364,6 +397,90 @@ fn stripped_env() -> Vec<String> {
     v
 }
 
+/// The MCP server names of Copilot's workspace files (`.mcp.json` and `.github/mcp.json`) from `workdir` up to the
+/// repository root (the first directory with `.git`; without one, up to the file system root, which only turns off
+/// more), and the files that exist but could not be read. Both files of a directory are read, although Copilot ignores
+/// `.github/mcp.json` next to a `.mcp.json`: turning off a server that would not load changes nothing. A server named
+/// like the application's own is skipped: it would turn off the application's server.
+pub fn workspace_mcp_servers(workdir: &Path) -> (Vec<String>, Vec<PathBuf>) {
+    let mut names: Vec<String> = Vec::new();
+    let mut unread = Vec::new();
+    let start = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    for dir in start.ancestors() {
+        for file in [dir.join(".mcp.json"), dir.join(".github/mcp.json")] {
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                if file.exists() {
+                    unread.push(file);
+                }
+                continue;
+            };
+            match serde_json::from_str::<Value>(&strip_jsonc(&text)) {
+                Ok(v) => {
+                    for name in v.get("mcpServers").and_then(Value::as_object).into_iter().flat_map(|m| m.keys()) {
+                        if !name.eq_ignore_ascii_case(MCP_SERVER_NAME) && !names.contains(name) {
+                            names.push(name.clone());
+                        }
+                    }
+                }
+                Err(_) => unread.push(file),
+            }
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    (names, unread)
+}
+
+/// JSON with comments (`//`, `/* */`) and trailing commas, as Copilot reads its MCP files, made plain JSON.
+fn strip_jsonc(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            '"' => {
+                out.push('"');
+                i += 1;
+                while i < c.len() && c[i] != '"' {
+                    if c[i] == '\\' && i + 1 < c.len() {
+                        out.push(c[i]);
+                        i += 1;
+                    }
+                    out.push(c[i]);
+                    i += 1;
+                }
+                out.push('"');
+                i += 1;
+            }
+            '/' if c.get(i + 1) == Some(&'/') => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '/' if c.get(i + 1) == Some(&'*') => {
+                i += 2;
+                while i < c.len() && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
+                    i += 1;
+                }
+                i += 2;
+            }
+            ',' => {
+                let next = c[i + 1..].iter().position(|x| !x.is_whitespace()).map(|p| c[i + 1 + p]);
+                if !matches!(next, Some('}') | Some(']')) {
+                    out.push(',');
+                }
+                i += 1;
+            }
+            x => {
+                out.push(x);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 /// Longest wait for a helper's `--version` line.
 const VERSION_WAIT: Duration = Duration::from_secs(5);
 
@@ -479,14 +596,19 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
                 a.extend(["Bash".into(), "Read".into(), "Write".into()]);
             }
             a.push("--disallowedTools".into());
-            a.extend(DENIED_PROGRAMS.iter().map(|p| format!("Bash({p} *)")));
-            a.extend(["Bash(*tmux.sh*)".into(), "Bash(*rdp.sh*)".into()]);
+            a.extend(DENIED_PROGRAMS.iter().chain(DENIED_BROWSER_PROGRAMS).map(|p| format!("Bash({p} *)")));
+            a.extend(["Bash(*tmux.sh*)".into(), "Bash(*rdp.sh*)".into(), "Bash(npx playwright *)".into()]);
             a.extend([
                 "--mcp-config".into(),
                 dir.join("mcp.json").to_string_lossy().into_owned(),
                 "--settings".into(),
                 dir.join("settings.json").to_string_lossy().into_owned(),
                 "--disable-slash-commands".into(),
+                // Claude in Chrome drives the user's own Chrome; a user setting (`claudeInChromeDefaultEnabled` in
+                // ~/.claude.json) turns it on for every session, and ~/.claude.json is read whatever the setting
+                // sources. `--strict-mcp-config` kept it out of the `-p` runs of 2.1.341, but its server is the CLI's
+                // own, so the launch also turns it off explicitly (work package 8.5).
+                "--no-chrome".into(),
                 // Not listed as its own option in `claude --help` 2.1.337 (only mentioned under another option), but
                 // accepted; spike 0.4 saw the model quote a marker from the file.
                 "--append-system-prompt-file".into(),
@@ -531,7 +653,23 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             }
             // Copilot rules match the command name only (spike 0.4: `env`, `bash -c` and variables get through, and a
             // `shell(tmux.sh:*)` rule matched no form, so it is left out).
-            a.extend(DENIED_PROGRAMS.iter().map(|p| format!("--deny-tool=shell({p}:*)")));
+            a.extend(DENIED_PROGRAMS.iter().chain(DENIED_BROWSER_PROGRAMS).map(|p| format!("--deny-tool=shell({p}:*)")));
+            // The user's own MCP servers (a Playwright or Chrome DevTools server among them) stay out: the user-level
+            // `mcp-config.json` is not in the launch's COPILOT_HOME. Workspace servers (`.mcp.json`,
+            // `.github/mcp.json` from the working directory up to the repository root) load in a folder the user
+            // trusted, and the trust list is in the `config.json` the launch copies; checked with Copilot 1.0.124
+            // (`copilot mcp list` showed a trusted workspace's server). Each is turned off by name, which keeps the
+            // project's other settings as they are, like Claude Code's `--strict-mcp-config` (work package 8.5).
+            let (workspace, unread) = workspace_mcp_servers(&req.workdir);
+            for name in COPILOT_DISABLED_BUILTINS.iter().map(|s| s.to_string()).chain(workspace) {
+                a.push(format!("--disable-mcp-server={name}"));
+            }
+            for file in unread {
+                launch.warnings.push(format!(
+                    "the workspace MCP file {} could not be read, so its servers are not turned off; Copilot may load them",
+                    file.display()
+                ));
+            }
             launch.env.insert("COPILOT_HOME".into(), home.to_string_lossy().into_owned());
             launch.env.insert("COPILOT_PLUGIN_DIR_ONLY".into(), "true".into());
             launch.env.insert("COPILOT_AUTO_UPDATE".into(), "false".into());
@@ -569,8 +707,36 @@ mod tests {
             // The knowledge-base section of work package 4.2.
             "kb_system", "kb_search", "kb_collect", "kb_note", "`knowledge` field", "exist only when your tool list has them", "Never put a secret in a note",
             // A host in several systems (job-1tm.2).
-            "knowledge.systems", "system_required", "not_in_system"] {
+            "knowledge.systems", "system_required", "not_in_system",
+            // The browser of work package 8.5: what it is for, how it is opened, the work loop, new sites, credentials,
+            // approvals, and that it replaces every other browser.
+            "web administration panel", "tmux_web_open", "`purpose`", "tmux_web_snapshot", "last snapshot of this conversation",
+            "asked of the user", "Passwords and one-time codes are entered by the user", "tmux_web_ask_user", "passkey",
+            "approval like a destructive command", "replaces any other browser or browser", "automation. Do not start a browser",
+            "Playwright", "debugging port", "`curl` or `wget`", "tmux_web_release"] {
             assert!(INSTRUCTIONS.contains(needle), "{needle}");
+        }
+    }
+
+    /// Work package 8.5: every `tmux_web_*` name in the instructions is a tool `partnerit-web-tools` registers, and the
+    /// tools the work loop needs are named.
+    #[test]
+    fn the_instructions_name_only_web_tools_that_exist() {
+        let mut named = Vec::new();
+        let mut rest = INSTRUCTIONS.as_str();
+        while let Some(i) = rest.find("tmux_web_") {
+            let tail = &rest[i..];
+            let end = tail.find(|c: char| !(c.is_ascii_lowercase() || c == '_')).unwrap_or(tail.len());
+            named.push(tail[..end].to_string());
+            rest = &tail[end..];
+        }
+        // `tmux_web_*` as the family's name.
+        named.retain(|n| n != "tmux_web_");
+        for n in &named {
+            assert!(partnerit_web_tools::TOOL_NAMES.contains(&n.as_str()), "the instructions name {n}, which is not a web tool");
+        }
+        for n in ["tmux_web_open", "tmux_web_snapshot", "tmux_web_click", "tmux_web_type", "tmux_web_ask_user", "tmux_web_close"] {
+            assert!(named.iter().any(|x| x == n), "{n}");
         }
     }
 

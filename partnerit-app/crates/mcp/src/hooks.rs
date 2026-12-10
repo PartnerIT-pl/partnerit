@@ -5,8 +5,9 @@
 //! decision; the bridge prints it in the format of the calling CLI.
 //!
 //! Policy, first version (work package 1.3):
-//! - pre-tool event of a shell tool: [`partnerit_classify::detect_programs`] over the command line for the programs in
-//!   [`GUARDED_PROGRAMS`]. `Runs` is denied with a message that points the agent to the application's tools;
+//! - pre-tool event of a shell tool: [`partnerit_classify::detect_with`] over the command line for the programs in
+//!   [`GUARDED_PROGRAMS`] and for a web browser or browser automation ([`partnerit_classify::browser_launch`], work
+//!   package 8.5). `Runs` is denied with a message that points the agent to the application's tools;
 //!   `CannotTell` is allowed and the reasons are recorded; anything else is allowed;
 //! - every other pre-tool event is allowed;
 //! - post-tool and prompt events are received and recorded. [`OutputFilter`] and [`PromptFilter`] stay extension
@@ -15,7 +16,7 @@
 //!   ([`crate::secret_hooks`]) and run whatever filters are set.
 
 use crate::launch::CliKind;
-use partnerit_classify::{detect_programs, Detection};
+use partnerit_classify::{browser_launch, detect_with, program_named, Detection};
 use serde_json::Value;
 
 /// Programs the agent's own shell must not run: the application's tools replace them. `partnerit-core` (the
@@ -215,18 +216,41 @@ pub trait PreToolPolicy: Send + Sync {
     fn decide(&self, cli: CliKind, tool: &ToolUse) -> PolicyDecision;
 }
 
-/// The first policy: shell commands that run one of [`GUARDED_PROGRAMS`] are denied.
+/// The first policy: shell commands that run one of [`GUARDED_PROGRAMS`], or start a web browser or browser automation
+/// (work package 8.5: a browser, Playwright, a WebDriver, a debugging port, a DevTools endpoint, a web address opened
+/// in the user's browser), are denied.
 #[derive(Debug, Clone, Default)]
 pub struct ShellProgramPolicy;
 
-/// The message the agent sees when a command is denied (English).
+/// Whether a command line runs a guarded program or starts a browser: the matcher of [`ShellProgramPolicy`].
+pub fn guarded_command(words: &[&str]) -> Option<String> {
+    program_named(words, GUARDED_PROGRAMS).or_else(|| browser_launch(words))
+}
+
+/// The message the agent sees when a command is denied (English). `programs` are the labels of the detection: names
+/// from [`GUARDED_PROGRAMS`], or what [`browser_launch`] found.
 pub fn denial_message(programs: &[String]) -> String {
-    format!(
-        "Denied by the partnerit application: this command runs {}. The agent's own shell must not run ssh, scp, \
-         sftp, sshpass, partnerit-core, bd, tmux.sh or rdp.sh. Use the application's MCP tools (server `partnerit`) for remote \
-         sessions and issues instead, and do not retry the command in another form.",
-        programs.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ")
-    )
+    let (guarded, browser): (Vec<&String>, Vec<&String>) = programs.iter().partition(|p| GUARDED_PROGRAMS.contains(&p.as_str()));
+    let list = |v: &[&String]| v.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
+    let mut text = String::from("Denied by the partnerit application:");
+    if !guarded.is_empty() {
+        text.push_str(&format!(
+            " this command runs {}. The agent's own shell must not run ssh, scp, sftp, sshpass, partnerit-core, bd, \
+             tmux.sh or rdp.sh. Use the application's MCP tools (server `partnerit`) for remote sessions and issues instead.",
+            list(&guarded)
+        ));
+    }
+    if !browser.is_empty() {
+        text.push_str(&format!(
+            " this command starts a web browser or browser automation ({}). The agent's own shell must not start a \
+             browser, Playwright, Puppeteer, Selenium, a WebDriver, a browser with a debugging port, or open a web \
+             address in the user's browser. Use the application's browser instead: open the page with the MCP tool \
+             tmux_web_open (server `partnerit`) and work with the other tmux_web_* tools.",
+            list(&browser)
+        ));
+    }
+    text.push_str(" Do not retry the command in another form.");
+    text
 }
 
 impl PreToolPolicy for ShellProgramPolicy {
@@ -234,7 +258,7 @@ impl PreToolPolicy for ShellProgramPolicy {
         let Some(command) = &tool.command else {
             return PolicyDecision { decision: Decision::Allow, basis: Basis::NotShell };
         };
-        match detect_programs(command, GUARDED_PROGRAMS) {
+        match detect_with(command, &guarded_command) {
             Detection::Runs(programs) => {
                 PolicyDecision { decision: Decision::Deny { reason: denial_message(&programs) }, basis: Basis::Runs(programs) }
             }
@@ -344,6 +368,51 @@ mod tests {
         assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::NotShell));
         let d = decide(CliKind::Claude, json!({"tool_name":"mcp__partnerit__partnerit_status","tool_input":{}}));
         assert_eq!(d.basis, Basis::NotShell);
+    }
+
+    /// Work package 8.5: a browser or browser automation started from the agent's shell is denied in both payload
+    /// shapes, with a message that points to `tmux_web_open`; fetching a URL stays allowed. The full set of forms is
+    /// the corpus of `partnerit-classify` (`tests/fixtures/browser-corpus.json`).
+    #[test]
+    fn browser_policy_table() {
+        let deny = [
+            ("chromium --remote-debugging-port=9222", "chromium"),
+            ("/usr/bin/google-chrome-stable --headless", "google-chrome-stable"),
+            ("env chromium --headless", "chromium"),
+            ("sh -c 'chromium --remote-debugging-port=9222'", "chromium"),
+            ("bash -lc 'firefox --headless'", "firefox"),
+            ("npx playwright test", "npx playwright"),
+            ("npx -y @playwright/mcp@latest", "npx @playwright/mcp"),
+            ("python3 -m playwright codegen", "python -m playwright"),
+            ("chromedriver --port=9515", "chromedriver"),
+            ("my-electron-app --remote-debugging-port=9229", "--remote-debugging-port"),
+            ("curl http://localhost:9222/json/version", "a browser DevTools endpoint"),
+            ("xdg-open https://example.org", "a web address opened in the user's browser"),
+            ("agent-browser open https://example.org", "agent-browser"),
+        ];
+        for (cmd, label) in deny {
+            for p in [claude_bash(cmd), copilot_bash(cmd)] {
+                let d = decide(CliKind::Claude, p);
+                assert_eq!(d.basis, Basis::Runs(vec![label.to_string()]), "{cmd}");
+                let Decision::Deny { reason } = &d.decision else { panic!("{cmd}: {d:?}") };
+                assert!(reason.contains("tmux_web_open") && reason.contains(label) && !reason.contains("must not run ssh"), "{cmd}: {reason}");
+            }
+        }
+        for cmd in ["curl https://example.org", "wget -qO- https://example.org/health", "curl http://localhost:8080/", "echo chromium", "grep -rn remote-debugging-port src", "npm install playwright", "xdg-open report.pdf"] {
+            for p in [claude_bash(cmd), copilot_bash(cmd)] {
+                let d = decide(CliKind::Copilot, p);
+                assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::No), "{cmd}");
+            }
+        }
+        // One line with both kinds: one message that names both.
+        let d = decide(CliKind::Claude, claude_bash("ssh h true; chromium"));
+        assert_eq!(d.basis, Basis::Runs(vec!["ssh".into(), "chromium".into()]));
+        let Decision::Deny { reason } = d.decision else { panic!() };
+        assert!(reason.contains("must not run ssh") && reason.contains("tmux_web_open"), "{reason}");
+        // The ssh message is unchanged in substance.
+        let d = decide(CliKind::Claude, claude_bash("ssh -V"));
+        let Decision::Deny { reason } = d.decision else { panic!() };
+        assert!(reason.contains("application's MCP tools") && !reason.contains("tmux_web_open"), "{reason}");
     }
 
     #[test]

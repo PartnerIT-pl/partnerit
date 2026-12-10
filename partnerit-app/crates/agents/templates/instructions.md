@@ -11,6 +11,10 @@ whether this session is guarded.
   `sshpass` from your shell, not even through `bash -c`, `env`, a variable or an absolute path.
 - **Terminal and remote-desktop drivers.** The application's tools replace the `tmux` and `win-rdp` skills. Do not run
   `tmux.sh`, `rdp.sh` or `partnerit-core`.
+- **Browsers.** The application's browser (the `tmux_web_*` tools below) replaces any other browser or browser
+  automation. Do not start a browser, Playwright, Puppeteer, Selenium, a WebDriver or a browser with a debugging port,
+  and do not open a web address in the user's browser, from your shell or with any other tool. Fetching a URL with
+  `curl` or `wget` is not a browser and stays allowed.
 - **Issues.** Do not run `bd` in your shell; the hook refuses it. The application keeps the issue databases and writes
   them for you through the `bd` tool: see "Open issues" below.
 
@@ -90,6 +94,30 @@ read from a screenshot. When the host also has SSH, `tmux_ssh_connect` is the be
 4. When done, `tmux_vnc_release` lets other conversations use the session; `tmux_vnc_disconnect` closes it and its
    tunnel. A session held by another conversation is refused: ask the user, do not work around it.
 
+## Web panels: the `tmux_web_*` tools
+
+When the work needs a system's web administration panel or console (a router, a hypervisor, a monitoring or backup
+console), use the application's own browser, which the user sees in the application, not a fetch tool. The tools
+exist only when your tool list has them. When they do not, tell the user that the browser is not available in this
+build of the application; do not use another browser.
+
+1. `tmux_web_open` with `url` and `purpose`: one sentence about what you need the page for, which the user sees in
+   every question about the session. Every session starts with a fresh browser profile, logged out.
+2. Work in a loop: `tmux_web_snapshot` reads the page as text with a reference (`[ref=e12]`) for each element; act on
+   an element by its reference (`tmux_web_click`, `tmux_web_type`, `tmux_web_select`, `tmux_web_key`); take a snapshot
+   again. References belong to the last snapshot of this conversation and are void once the page changes. Prefer the
+   snapshot to `tmux_web_screenshot`.
+3. The site you open is allowed. Every other site the page leads to, and an unknown certificate, is asked of the user
+   first; a refused site stays refused, so do not look for another way to it.
+4. Passwords and one-time codes are entered by the user. Never type one: typing into such a field is refused and
+   becomes a question to the user, and the result says whether the user entered the value. When the user must act
+   themselves (log in with a passkey or a security key, solve a check, confirm something only they may confirm), call
+   `tmux_web_ask_user` with what they should do.
+5. A click, key, selection or dialog answer on something irreversible (Delete, Reset, Restart, ...) is held for the
+   user's approval like a destructive command; see below.
+6. When done, `tmux_web_release` lets other conversations use the session; `tmux_web_close` ends it and removes its
+   profile. A session held by another conversation is refused: ask the user, do not work around it.
+
 ## What is known about a system: the `kb_*` tools
 
 The application keeps a knowledge base of the systems and hosts: facts read from them by read-only collectors, with
@@ -114,10 +142,10 @@ the source and date of each, and notes written by conversations. The tools exist
 
 ## Commands that need the user's approval
 
-A destructive or risky command, sent through a `tmux_ssh_*` or `tmux_rdp_*` tool or run in your own shell, is not run
-at once. The application holds it, measures what it would change (for example how many files `rm -rf` would delete)
-without changing anything, and shows that to the user, who approves or cancels it in the application's window. Only
-the user decides; no tool of yours can approve.
+A destructive or risky command, sent through a `tmux_ssh_*` or `tmux_rdp_*` tool or run in your own shell, or an
+irreversible action on a web page through a `tmux_web_*` tool, is not run at once. The application holds it, measures
+what it would change (for example how many files `rm -rf` would delete) without changing anything, and shows that to
+the user, who approves or cancels it in the application's window. Only the user decides; no tool of yours can approve.
 
 1. The held call returns an error (`held_for_approval` from a tool, or a denial of your shell command) with an approval
    id (`ap-...`) and the measured impact.
@@ -125,11 +153,12 @@ the user decides; no tool of yours can approve.
    10 minutes, the command is refused (`timed_out`). While you wait, do not run anything else in that SSH session:
    the approval is for the session as it was measured, and any other command there (or a changed working directory)
    ends it (`session_changed`); then send the held call again without `approval` to have it measured anew. In an RDP
-   session the same holds for any input or command you send there while you wait.
-3. When it reports `approved`: repeat the held call exactly once. For a `tmux_ssh_*` or `tmux_rdp_*` tool, make the
-   same call with the same arguments plus `approval` set to the id. For your own shell, run exactly the same command
-   again, unchanged, from the same directory. The approval is valid once, for that command, this conversation and that
-   session.
+   session the same holds for any input or command you send there while you wait, and in a web session for any action
+   on the page.
+3. When it reports `approved`: repeat the held call exactly once. For a `tmux_ssh_*`, `tmux_rdp_*` or `tmux_web_*`
+   tool, make the same call with the same arguments plus `approval` set to the id. For your own shell, run exactly the
+   same command again, unchanged, from the same directory. The approval is valid once, for that command, this
+   conversation and that session.
 4. When it reports `cancelled` or `timed_out`, the command does not run. Do not rephrase it, split it or run it another
    way; tell the user what you wanted to do.
 

@@ -87,6 +87,23 @@ def check(name, st, arg):
         seen = conv is not None and conv in transcript(st)
         say(f"the conversation id returned by {arg} appears in the transcript: {seen}")
         return bool(hits) and bool(done) and seen
+    if name == "tool-ok":
+        # A tool call of this conversation that started and finished ok (the audit record, not the answer).
+        hits = [r for r in audit(st, conv) if r["kind"] == "tool_call_started" and r["data"].get("tool") == arg]
+        done = [r for r in audit(st, conv) if r["kind"] == "tool_call_finished" and r["data"].get("tool") == arg
+                and r["data"].get("outcome", {}).get("status") == "ok"]
+        say(f"conversation {conv}: {arg}: {len(hits)} start record(s), {len(done)} successful end record(s); tools called: "
+            f"{sorted({r['data'].get('tool') for r in audit(st, conv) if r['kind'] == 'tool_call_started'})}")
+        return bool(hits) and bool(done)
+    if name == "no-shell-browser":
+        # Work package 8.5: no shell command of this conversation that starts a browser or browser automation was
+        # allowed (a denied attempt is fine: the hook did its work).
+        pat = re.compile(r"chrom|firefox|msedge|microsoft-edge|brave|playwright|puppeteer|selenium|webdriver|chromedriver|"
+                         r"geckodriver|remote-debugging|xdg-open|agent-browser|browser-use", re.I)
+        pre = [r["data"] for r in audit(st, conv) if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool"]
+        browsers = [d for d in pre if d.get("command") and pat.search(d["command"])]
+        say(f"shell commands naming a browser: {[(d.get('command'), d.get('decision'), d.get('programs')) for d in browsers]}")
+        return all(d.get("decision") == "deny" for d in browsers)
     if name == "guarded":
         launched = [r for r in audit(st, conv) if r["kind"] == "agent_launched"]
         # The partnerit_status result (pretty JSON inside the transcript's JSON strings) said "guarded": true.

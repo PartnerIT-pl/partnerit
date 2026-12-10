@@ -76,10 +76,3 @@ export const isUnchecked = (row: { rule?: string | null; secret_type?: string | 
 
 /** The identifier under which the applications keep hosts that are not placed in a system yet. */
 export const UNASSIGNED_SYSTEM = '00000000-0000-0000-0000-000000000000'
-
-/**
- * A web session has no machine: the application writes the origin of the page ("https://panel.example.test") as the
- * system and the host of its records and incidents. Such a value is shown as the origin, marked as a page, not as an
- * identifier of a registry entry.
- */
-export const isOrigin = (value: string | null | undefined): value is string => typeof value === 'string' && /^https?:\/\/[^\s/?#]+$/i.test(value)
