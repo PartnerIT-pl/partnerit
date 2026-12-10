@@ -34,7 +34,9 @@ OUT="$APP/tmp/e2e-web"
 CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"  # empty: the free case only
 FRESH="${PARTNERIT_E2E_FRESH:-}"
 ONLY="${PARTNERIT_E2E_ONLY:-}"
-IMAGE=partnerit-web-test:local
+# The tag carries a short hash of tests/web (the same pipeline as the Rust tests), so checkouts with different pages
+# never share an image; other tags are left alone.
+IMAGE="partnerit-web-test:$(cd "$APP/tests/web" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)"
 mkdir -p "$OUT"
 fails=0; passes=0
 pass() { echo "PASS: $*"; passes=$((passes+1)); }
@@ -65,7 +67,7 @@ trap cleanup EXIT
 published() { docker port "$NAME" "$1/tcp" | sed -n 's/^127\.0\.0\.1://p' | head -1; }
 start_container() {
   [ -n "$HTTP_PORT" ] && return 0
-  "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/web" > /dev/null || { echo "FAIL: docker build of the web test image"; exit 1; }
+  docker image inspect "$IMAGE" > /dev/null 2>&1 || "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/web" > /dev/null || { echo "FAIL: docker build of the web test image"; exit 1; }
   docker run -d --name "$NAME" -p 127.0.0.1::8701 -p 127.0.0.1::8702 "$IMAGE" > /dev/null || { echo "FAIL: docker run of the web test image"; exit 1; }
   HTTP_PORT="$(published 8701)"; HTTPS_PORT="$(published 8702)"
   for _ in $(seq 100); do

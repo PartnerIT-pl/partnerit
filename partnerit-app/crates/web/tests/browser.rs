@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, Semaphore};
 
-const IMAGE: &str = "partnerit-web-test:local";
+static IMAGE: OnceLock<String> = OnceLock::new();
 static BROWSERS: Semaphore = Semaphore::const_new(2);
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 const WAIT: Duration = Duration::from_secs(20);
@@ -31,14 +31,44 @@ fn skip_reason() -> Option<String> {
             return Some("Docker is not available".into());
         }
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/web");
-        let out = std::process::Command::new("docker").args(["build", "-q", "-t", IMAGE]).arg(&dir).output();
-        match out {
-            Ok(o) if o.status.success() => None,
-            Ok(o) => panic!("docker build of the test pages failed: {}", String::from_utf8_lossy(&o.stderr)),
-            Err(e) => panic!("docker build: {e}"),
+        match ensure_image(&dir) {
+            Ok(tag) => {
+                let _ = IMAGE.set(tag);
+                None
+            }
+            Err(e) => panic!("{e}"),
         }
     })
     .clone()
+}
+
+/// The tag of the test pages image: a short hash of the `tests/web` contents (the same pipeline as the shell scripts:
+/// sha256 of the sorted `sha256sum` listing), so checkouts with different pages never share a tag.
+fn image_tag(dir: &Path) -> String {
+    let out = std::process::Command::new("sh")
+        .args(["-c", "cd \"$1\" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12", "sh"])
+        .arg(dir)
+        .output()
+        .expect("sh runs");
+    assert!(out.status.success(), "hash of the test pages: {}", String::from_utf8_lossy(&out.stderr));
+    format!("partnerit-web-test:{}", String::from_utf8_lossy(&out.stdout).trim())
+}
+
+/// Builds the image from `dir` only when its tag is missing; tags of other contents are left alone.
+fn ensure_image(dir: &Path) -> std::result::Result<String, String> {
+    let tag = image_tag(dir);
+    let present = std::process::Command::new("docker").args(["image", "inspect", &tag]).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e| e.to_string())?;
+    if !present.success() {
+        let out = std::process::Command::new("docker").args(["build", "-q", "-t", &tag]).arg(dir).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("docker build of the test pages failed: {}", String::from_utf8_lossy(&out.stderr)));
+        }
+    }
+    Ok(tag)
+}
+
+fn image() -> &'static str {
+    IMAGE.get().expect("skip_reason ran first")
 }
 
 macro_rules! skip_without_browser {
@@ -79,7 +109,7 @@ fn host_port(name: &str, port: &str) -> u16 {
 impl Container {
     fn start() -> Container {
         let name = format!("partnerit-web-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst));
-        let out = docker(&["run", "-d", "--name", &name, "-p", "127.0.0.1::8701", "-p", "127.0.0.1::8702", IMAGE]);
+        let out = docker(&["run", "-d", "--name", &name, "-p", "127.0.0.1::8701", "-p", "127.0.0.1::8702", image()]);
         assert!(out.status.success(), "docker run: {}", String::from_utf8_lossy(&out.stderr));
         let mut c = Container { name, http: 0, https: 0 };
         c.http = host_port(&c.name, "8701/tcp");

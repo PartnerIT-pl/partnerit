@@ -46,7 +46,9 @@ workdir() { mktemp -d "/tmp/partnerit-e2e-$1-XXXXXX"; }
 fresh_state() { [ -e "$1" ] && mv "$1" "$1.old-$(date +%s%N)"; mkdir -p "$1"; }
 
 # ---- the web test container (started only when the web case runs)
-WEB_IMAGE=partnerit-web-test:local
+# The tag carries a short hash of tests/web (the same pipeline as the Rust tests), so checkouts with different pages
+# never share an image; other tags are left alone.
+WEB_IMAGE="partnerit-web-test:$(cd "$APP/tests/web" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)"
 WEB_NAME="partnerit-e2e-agents-web-$$"
 WEB_PORT=""
 WEB_SECRETS=""
@@ -58,7 +60,7 @@ cleanup() {
 trap cleanup EXIT
 start_web_container() {
   [ -n "$WEB_PORT" ] && return 0
-  "$LIMIT" docker build -q -t "$WEB_IMAGE" "$APP/tests/web" > /dev/null || { echo "FAIL: docker build of the web test image"; exit 1; }
+  docker image inspect "$WEB_IMAGE" > /dev/null 2>&1 || "$LIMIT" docker build -q -t "$WEB_IMAGE" "$APP/tests/web" > /dev/null || { echo "FAIL: docker build of the web test image"; exit 1; }
   docker run -d --name "$WEB_NAME" -p 127.0.0.1::8701 "$WEB_IMAGE" > /dev/null || { echo "FAIL: docker run of the web test image"; exit 1; }
   WEB_PORT="$(docker port "$WEB_NAME" 8701/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)"
   for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$WEB_PORT") 2> /dev/null && break; sleep 0.2; done

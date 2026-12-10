@@ -414,12 +414,38 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    const IMAGE: &str = "partnerit-web-test:local";
     /// The visibly fake password of the test pages (`tests/web/server.py`).
     const PASSWORD: &str = "FAKE-password-123";
 
     fn docker(args: &[&str]) -> std::io::Result<std::process::Output> {
         Command::new("docker").args(args).stdin(Stdio::null()).output()
+    }
+
+    /// The tag of the test pages image: a short hash of the `tests/web` contents (the same pipeline as the shell
+    /// scripts: sha256 of the sorted `sha256sum` listing), so checkouts with different pages never share a tag.
+    fn image_tag(dir: &Path) -> Result<String, String> {
+        let out = Command::new("sh")
+            .args(["-c", "cd \"$1\" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12", "sh"])
+            .arg(dir)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("hash of the test pages: {}", String::from_utf8_lossy(&out.stderr)));
+        }
+        Ok(format!("partnerit-web-test:{}", String::from_utf8_lossy(&out.stdout).trim()))
+    }
+
+    /// Builds the image from `dir` only when its tag is missing; tags of other contents are left alone.
+    fn ensure_image(dir: &Path) -> Result<String, String> {
+        let tag = image_tag(dir)?;
+        let present = docker(&["image", "inspect", &tag]).map_err(|e| e.to_string())?;
+        if !present.status.success() {
+            let out = docker(&["build", "-q", "-t", &tag, dir.to_str().ok_or("path")?]).map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(format!("docker build: {}", String::from_utf8_lossy(&out.stderr)));
+            }
+        }
+        Ok(tag)
     }
 
     struct Container {
@@ -444,13 +470,10 @@ mod tests {
     impl Container {
         fn start() -> Result<Container, String> {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/web");
-            let out = docker(&["build", "-q", "-t", IMAGE, dir.to_str().ok_or("path")?]).map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                return Err(format!("docker build: {}", String::from_utf8_lossy(&out.stderr)));
-            }
+            let image = ensure_image(&dir)?;
             static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let name = format!("partnerit-web-window-test-{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
-            let out = docker(&["run", "-d", "--name", &name, "-p", "127.0.0.1::8701", "-p", "127.0.0.1::8702", IMAGE]).map_err(|e| e.to_string())?;
+            let out = docker(&["run", "-d", "--name", &name, "-p", "127.0.0.1::8701", "-p", "127.0.0.1::8702", &image]).map_err(|e| e.to_string())?;
             let mut c = Container { name, http: 0, https: 0 };
             if !out.status.success() {
                 return Err(format!("docker run: {}", String::from_utf8_lossy(&out.stderr)));

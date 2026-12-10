@@ -316,8 +316,10 @@ check_vnc_case() {
 # The test pages container of the web case (tests/web; removed when stopped): its HTTP port and its HTTPS port (a
 # self-signed test certificate, so the user's navigation to it brings the certificate question).
 start_web_pages() {
-  "${LIM[@]}" docker build -q -t partnerit-web-test:local "$APP/tests/web" >/dev/null || { echo "FAIL: docker build of the test pages"; return 1; }
-  docker run --rm -d --name "$WEBPAGES" -p 127.0.0.1::8701 -p 127.0.0.1::8702 partnerit-web-test:local >/dev/null || { echo "FAIL: docker run of the test pages"; return 1; }
+  # The tag carries a short hash of tests/web (the same pipeline as the Rust tests); built only when missing.
+  local image="partnerit-web-test:$(cd "$APP/tests/web" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)"
+  docker image inspect "$image" >/dev/null 2>&1 || "${LIM[@]}" docker build -q -t "$image" "$APP/tests/web" >/dev/null || { echo "FAIL: docker build of the test pages"; return 1; }
+  docker run --rm -d --name "$WEBPAGES" -p 127.0.0.1::8701 -p 127.0.0.1::8702 "$image" >/dev/null || { echo "FAIL: docker run of the test pages"; return 1; }
   WEBPAGES_PORT=$(docker port "$WEBPAGES" 8701/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
   WEBPAGES_TLS_PORT=$(docker port "$WEBPAGES" 8702/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
   wait_port "$WEBPAGES_PORT" && wait_port "$WEBPAGES_TLS_PORT" || { echo "FAIL: the test pages do not listen"; return 1; }
