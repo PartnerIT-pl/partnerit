@@ -1,7 +1,7 @@
 //! SSH tunnels for other layers of the application (added in work package 3.2, for the VNC tools: VNC is not encrypted,
 //! so a remote VNC server is reached through a local forward over SSH).
 //!
-//! A forward is an `ssh -N -L 127.0.0.1:<free port>:<remote host>:<remote port> <account>@<host>` started exactly as
+//! A forward is an `ssh -N -L <local end>:<remote host>:<remote port> <account>@<host>` started exactly as
 //! `tmux_ssh_connect` starts `ssh` ([`SshManager::launch_ssh`]): a visible terminal of the private core, the password,
 //! host-key and other questions through the application's password window (`AskpassService`), the same options and
 //! settings. It is not a session: it runs no shell and no command, no tool of this crate lists or uses it, and
@@ -11,13 +11,25 @@
 //! against the user's configuration): `-N` (no remote command), `ExitOnForwardFailure=yes` (a forward that cannot be set
 //! up ends `ssh`), `ForwardAgent=no`, `ForwardX11=no`, `ControlMaster=no` and `ControlPath=none` (the forward must not
 //! live in, or start, a multiplexing master that outlives this process), `PermitLocalCommand=no`, `Tunnel=no`,
-//! `GatewayPorts=no` and an explicit `127.0.0.1` bind address (loopback only). No remote forward is added; forwards
+//! `GatewayPorts=no`, and for the Unix socket `StreamLocalBindUnlink=yes` and `StreamLocalBindMask=0177`. No remote
+//! forward is added; forwards
 //! from the user's own configuration file cannot be removed without removing this one too (`ClearAllForwardings`
 //! also clears command-line forwards), which is a limit, not a setting.
 //!
+//! The local end (job-rrg.3). On Unix it is a Unix stream socket `tunnel-<pid>-<id>.sock` in the application's private
+//! directory of the password window (mode 0700, owned by the user; [`AskpassService::private_dir`]), and `ssh` creates
+//! it with mode 0600. Only this user can reach it, and no other user can take its name before `ssh` binds it. The TCP
+//! port on 127.0.0.1 used before could be reached by every local user of the workstation, and it was picked before
+//! `ssh` bound it, so another program could take it in between. On Windows the local end stays a port on 127.0.0.1:
+//! Win32-OpenSSH does not forward to Unix sockets (its `-L` takes only a TCP listener), and this crate does not build
+//! there yet.
+//!
 //! Readiness: `ssh` opens the local listener only after the login, and `-N` prints no prompt, so the forward is ready
-//! when its port is listening on 127.0.0.1. On Linux that is read from `/proc/net/tcp` without connecting (a probe
-//! connection would reach the remote service through the tunnel); elsewhere a TCP connection is tried.
+//! when its local end listens. For the Unix socket that is the socket file appearing in the private directory (on
+//! Linux, also listed as listening in `/proc/net/unix`). Nothing connects to it: a probe connection would reach the
+//! remote service through the tunnel. For the TCP port (Windows) a TCP connection is tried, as before.
+//!
+//! [`AskpassService::private_dir`]: crate::askpass::AskpassService::private_dir
 //!
 //! It ends with [`Forward::close`], at [`SshManager::end_all`], and on its own when `ssh` exits (the server or the
 //! network ended the connection, or the forward failed): the terminal is removed and `ssh_forward_closed` is written
@@ -30,12 +42,37 @@ use partnerit_identity::ConversationId;
 use partnerit_term_proto::{ModelStatus, TermSession};
 use regex::Regex;
 use serde_json::json;
+use std::fmt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
-/// The `-L` bind address: loopback only.
+/// The `-L` bind address of a TCP local end: loopback only.
 const BIND: &str = "127.0.0.1";
+
+/// The longest socket path accepted. `sun_path` holds 104 bytes on macOS and the BSDs and 108 on Linux, with the
+/// terminating zero, and `ssh` refuses a longer path ("path too long"); a few bytes are kept in reserve.
+const MAX_SOCKET_PATH: usize = 100;
+
+/// Where the tunnel's local end is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalEnd {
+    /// A Unix stream socket in the application's private directory (Unix).
+    Unix(PathBuf),
+    /// A TCP port on 127.0.0.1 (Windows, where `ssh` does not forward to Unix sockets).
+    Tcp(u16),
+}
+
+impl fmt::Display for LocalEnd {
+    /// The socket's path, or `127.0.0.1:<port>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LocalEnd::Unix(p) => write!(f, "{}", p.display()),
+            LocalEnd::Tcp(port) => write!(f, "{BIND}:{port}"),
+        }
+    }
+}
 
 /// One tunnel. Clones share it.
 #[derive(Clone)]
@@ -46,7 +83,7 @@ pub(crate) struct ForwardInner {
     target: Target,
     remote_host: String,
     remote_port: u16,
-    local_port: u16,
+    local: LocalEnd,
     term: TermSession,
     address: String,
     client: partnerit_core_client::Client,
@@ -65,7 +102,7 @@ pub struct ForwardInfo {
     pub id: u64,
     /// `account@host:port` of the SSH end.
     pub target: String,
-    /// `127.0.0.1:<port>` on this machine.
+    /// The local end on this machine: the socket's path, or `127.0.0.1:<port>` (Windows).
     pub local: String,
     /// `host:port` as seen from the SSH host.
     pub remote: String,
@@ -101,58 +138,94 @@ fn host_spec(h: &str) -> String {
     }
 }
 
-/// The inodes of the sockets that listen on `127.0.0.1:<port>` (Linux).
-#[cfg(target_os = "linux")]
-fn listener_inodes(port: u16) -> Vec<String> {
-    // `/proc/net/tcp`: `sl local_address rem_address st tx:rx tr:when retrnsmt uid timeout inode ...`, the address
-    // `0100007F:1F90`, the state 0A (LISTEN).
-    let want = format!("0100007F:{port:04X}");
-    let text = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
-    text.lines()
-        .skip(1)
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            (f.len() > 9 && f[1] == want && f[3] == "0A").then(|| f[9].to_string())
-        })
-        .collect()
-}
-
-/// Whether one of the listening sockets `inodes` is held by a process that was started with the argument `spec`
-/// (Linux; processes of other users cannot be read and never match).
-#[cfg(target_os = "linux")]
-fn held_by_process_with_argument(inodes: &[String], spec: &str) -> bool {
-    if inodes.is_empty() {
-        return false;
-    }
-    let Ok(procs) = std::fs::read_dir("/proc") else { return false };
-    procs.flatten().filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())).any(|e| {
-        let dir = e.path();
-        let has_argument = std::fs::read(dir.join("cmdline")).is_ok_and(|c| c.split(|b| *b == 0).any(|a| a == spec.as_bytes()));
-        has_argument
-            && std::fs::read_dir(dir.join("fd")).is_ok_and(|fds| {
-                fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|t| inodes.iter().any(|i| t.to_string_lossy() == format!("socket:[{i}]"))))
-            })
-    })
-}
-
-/// Whether the forward `spec` (the value given to `ssh -L`) listens on `127.0.0.1:<port>`.
-///
-/// On Linux the listening socket must belong to a process started with exactly that `-L` value. The port was free
-/// when it was picked, but `ssh` binds it only after the login, which can take as long as the user needs for the
-/// password window; another local program may take the port in between. Its listener must not count as the tunnel:
-/// the VNC client would then talk to that program. (`ssh` itself then ends, because of `ExitOnForwardFailure`.)
-/// Elsewhere only a connection is tried, so that case is not told apart there.
-async fn listening(port: u16, spec: &str) -> bool {
+/// Whether the Unix socket `path` is there, is a socket of this user, and (on Linux) listens. Nothing connects to it
+/// (see the module documentation).
+#[cfg(unix)]
+fn socket_listening(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    let own = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket() && m.uid() == unsafe { libc::geteuid() });
     #[cfg(target_os = "linux")]
     {
-        let spec = spec.to_string();
-        tokio::task::spawn_blocking(move || held_by_process_with_argument(&listener_inodes(port), &spec)).await.unwrap_or(false)
+        own && unix_listener_listed(path)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = spec;
-        matches!(tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect((BIND, port))).await, Ok(Ok(_)))
+        own
     }
+}
+
+/// Whether `/proc/net/unix` lists a listening socket bound to `path`: `Num RefCount Protocol Flags Type St Inode Path`,
+/// with the flag `00010000` (`__SO_ACCEPTCON`, set by `listen`). Between `bind` and `listen` the file exists, but a
+/// connection would be refused.
+#[cfg(target_os = "linux")]
+fn unix_listener_listed(path: &std::path::Path) -> bool {
+    let want = path.to_string_lossy();
+    std::fs::read_to_string("/proc/net/unix").unwrap_or_default().lines().skip(1).any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.len() == 8 && f[3] == "00010000" && f[7] == want
+    })
+}
+
+/// Whether the local end listens.
+async fn listening(local: &LocalEnd) -> bool {
+    match local {
+        #[cfg(unix)]
+        LocalEnd::Unix(p) => {
+            let p = p.clone();
+            tokio::task::spawn_blocking(move || socket_listening(&p)).await.unwrap_or(false)
+        }
+        #[cfg(not(unix))]
+        LocalEnd::Unix(_) => false,
+        // Windows, unchanged from before job-rrg.3: only a connection is tried, so a foreign listener on the port is
+        // not told apart there, and the probe reaches the remote service.
+        LocalEnd::Tcp(port) => matches!(tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect((BIND, *port))).await, Ok(Ok(_))),
+    }
+}
+
+/// Removes the socket file of a Unix local end (`ssh` leaves it behind when it is ended).
+fn remove_socket(local: &LocalEnd) {
+    if let LocalEnd::Unix(p) = local {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// A free TCP port on 127.0.0.1 for the local end (Windows): the system picks one, it is released, and `ssh` binds it
+/// (with `ExitOnForwardFailure` a port taken in between ends `ssh` with a clear message instead of a forward on another
+/// port). Kept for Windows, where `ssh` cannot forward to a Unix socket; not used on Unix since job-rrg.3.
+#[cfg_attr(unix, allow(dead_code))]
+fn tcp_local_end() -> Result<LocalEnd, Fail> {
+    std::net::TcpListener::bind((BIND, 0))
+        .and_then(|l| l.local_addr())
+        .map(|a| LocalEnd::Tcp(a.port()))
+        .map_err(|e| Fail::new(code::USAGE, "no_local_port", format!("no free local port for the tunnel: {e}")))
+}
+
+/// The Unix socket of tunnel `id` in the application's private directory. A stale file of the same name is removed
+/// (`ssh` would unlink it too, `StreamLocalBindUnlink=yes`).
+#[cfg(unix)]
+fn unix_local_end(askpass: &crate::askpass::AskpassService, id: u64) -> Result<LocalEnd, Fail> {
+    let fail = |m: String| Fail::new(code::USAGE, "no_local_socket", m);
+    let dir = askpass.private_dir().map_err(|e| fail(format!("no private directory for the tunnel's socket: {e}")))?;
+    let path = dir.join(format!("tunnel-{}-{id}.sock", std::process::id()));
+    let text = path.to_str().unwrap_or("");
+    // `ssh -L` splits its argument at ':', and a space would end up inside the option; the path must be plain.
+    if text.is_empty() || text.contains(':') || text.chars().any(char::is_whitespace) {
+        return Err(fail(format!("the tunnel's socket path {} cannot be given to ssh (it must be UTF-8 without ':' or spaces)", path.display())));
+    }
+    if text.len() > MAX_SOCKET_PATH {
+        return Err(fail(format!(
+            "the tunnel's socket path {} is {} bytes long; a Unix socket path may have at most {MAX_SOCKET_PATH} here (the application's runtime directory is too deep)",
+            path.display(),
+            text.len()
+        )));
+    }
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(fail(format!("a stale tunnel socket {} cannot be removed: {e}", path.display()))),
+    }
+    Ok(LocalEnd::Unix(path))
 }
 
 impl Forward {
@@ -160,13 +233,14 @@ impl Forward {
         self.0.ctx.name()
     }
 
-    pub fn local_port(&self) -> u16 {
-        self.0.local_port
+    /// The local end: a Unix socket in the application's private directory (Unix), or a port on 127.0.0.1 (Windows).
+    pub fn local_end(&self) -> &LocalEnd {
+        &self.0.local
     }
 
-    /// `127.0.0.1:<port>`.
+    /// The local end as text: the socket's path, or `127.0.0.1:<port>`.
     pub fn local_address(&self) -> String {
-        format!("{BIND}:{}", self.0.local_port)
+        self.0.local.to_string()
     }
 
     /// `host:port` as seen from the SSH host.
@@ -222,17 +296,19 @@ impl ForwardInner {
         self.launch.lock().unwrap_or_else(|p| p.into_inner()).take();
         let _ = self.client.kill(&self.address).await;
         let _ = self.client.rm(&self.address).await;
+        remove_socket(&self.local);
         record(
             &self.audit,
             &self.ctx,
             "ssh_forward_closed",
-            json!({"target": self.target.destination(), "port": self.target.port, "local": format!("{BIND}:{}", self.local_port), "remote": format!("{}:{}", host_spec(&self.remote_host), self.remote_port), "reason": reason}),
+            json!({"target": self.target.destination(), "port": self.target.port, "local": self.local.to_string(), "remote": format!("{}:{}", host_spec(&self.remote_host), self.remote_port), "reason": reason}),
         );
     }
 }
 
 impl SshManager {
-    /// Opens a local forward from a free port on 127.0.0.1 to `remote_host:remote_port` as seen from `target`, through
+    /// Opens a local forward from a Unix socket in the application's private directory (a free port on 127.0.0.1 on
+    /// Windows) to `remote_host:remote_port` as seen from `target`, through
     /// `ssh` started like `tmux_ssh_connect` (see the module documentation). Waits until the forward listens (the human
     /// may be answering the password window meanwhile, up to the settings' `connect_wait`), or fails with the reason
     /// `ssh` gave. `name` names it in the password window, the terminal's labels and the audit records; `who` is the
@@ -253,24 +329,40 @@ impl SshManager {
                 format!("The application's password helper is missing ({}), so SSH tunnels cannot be opened. Tell the user: the installation is incomplete.", helper.display()),
             ));
         }
-        // A free port: the system picks one, it is released, and `ssh` binds it (with `ExitOnForwardFailure` a port
-        // taken in between ends `ssh` with a clear message instead of a forward on another port).
-        let local_port = std::net::TcpListener::bind((BIND, 0)).and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| Fail::new(code::USAGE, "no_local_port", format!("no free local port for the tunnel: {e}")))?;
         let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(unix)]
+        let local = unix_local_end(&self.askpass, id)?;
+        #[cfg(not(unix))]
+        let local = tcp_local_end()?;
         let ctx = Arc::new(SessionCtx::new(id, name, self.settings.user_id.clone(), &target.host));
         ctx.set_actor(who);
         let remote = format!("{}:{remote_port}", host_spec(remote_host));
         let launch = self.askpass.register(name, &format!("ssh {} port {}, tunnel to {remote}", target.destination(), target.port));
         launch.set_conversation(who.as_str());
         let mut pre: Vec<String> = vec!["-N".into()];
-        for o in ["ExitOnForwardFailure=yes", "ForwardAgent=no", "ForwardX11=no", "ControlMaster=no", "ControlPath=none", "PermitLocalCommand=no", "Tunnel=no", "GatewayPorts=no"] {
+        // `StreamLocalBindUnlink` replaces a stale socket file; `StreamLocalBindMask=0177` (OpenSSH's default, given here
+        // so that a configuration file cannot widen it) makes the socket 0600. Both only concern a Unix local end.
+        for o in [
+            "ExitOnForwardFailure=yes",
+            "ForwardAgent=no",
+            "ForwardX11=no",
+            "ControlMaster=no",
+            "ControlPath=none",
+            "PermitLocalCommand=no",
+            "Tunnel=no",
+            "GatewayPorts=no",
+            "StreamLocalBindUnlink=yes",
+            "StreamLocalBindMask=0177",
+        ] {
             pre.push("-o".into());
             pre.push(o.into());
         }
-        let forward_spec = format!("{BIND}:{local_port}:{remote}");
         pre.push("-L".into());
-        pre.push(forward_spec.clone());
-        let (term, address, launch) = self.launch_ssh(&ctx, &target, name, id, "ssh-forward", &pre, launch, "ssh_forward_start", "ssh_forward_failed").await?;
+        pre.push(format!("{local}:{remote}"));
+        let (term, address, launch) = self
+            .launch_ssh(&ctx, &target, name, id, "ssh-forward", &pre, launch, "ssh_forward_start", "ssh_forward_failed")
+            .await
+            .inspect_err(|_| remove_socket(&local))?;
 
         enum Out {
             Ready,
@@ -285,7 +377,7 @@ impl SshManager {
             if closed(&term) {
                 break Out::Closed;
             }
-            if listening(local_port, &forward_spec).await {
+            if listening(&local).await {
                 break Out::Ready;
             }
             if start.elapsed() >= wait {
@@ -303,6 +395,7 @@ impl SshManager {
             let shown = shown_tail(&term, &ctx, &self.incidents, "last_lines", 6);
             drop(launch);
             let _ = self.client.rm(&address).await;
+            remove_socket(&local);
             let reason = match out {
                 Out::Cancelled => "cancelled_by_user",
                 Out::Timeout => "timed_out",
@@ -338,14 +431,14 @@ impl SshManager {
             &self.audit,
             &ctx,
             "ssh_forward_opened",
-            json!({"target": target.destination(), "port": target.port, "local": format!("{BIND}:{local_port}"), "remote": remote, "host_fingerprints": fingerprints}),
+            json!({"target": target.destination(), "port": target.port, "local": local.to_string(), "remote": remote, "host_fingerprints": fingerprints}),
         );
         let inner = Arc::new(ForwardInner {
             ctx,
             target,
             remote_host: remote_host.to_string(),
             remote_port,
-            local_port,
+            local,
             term,
             address,
             client: self.client.clone(),
@@ -393,7 +486,7 @@ impl SshManager {
                 name: f.ctx.name(),
                 id: f.ctx.id,
                 target: f.target.label(),
-                local: format!("{BIND}:{}", f.local_port),
+                local: f.local.to_string(),
                 remote: format!("{}:{}", host_spec(&f.remote_host), f.remote_port),
                 terminal: f.address.clone(),
                 created_ms: f.created_ms,
@@ -420,20 +513,26 @@ mod tests {
         assert_eq!(host_spec("::1"), "[::1]");
     }
 
-    /// A listener counts only when its process was started with the forward's own argument: another program on the
-    /// port is not the tunnel.
-    #[cfg(target_os = "linux")]
+    /// A Unix local end is ready only when its socket file is a socket that listens: no file, a plain file, or (on
+    /// Linux) a socket file whose listener is gone, is not.
+    #[cfg(unix)]
     #[tokio::test]
-    async fn only_a_listener_of_the_forwards_own_process_counts() {
-        let l = std::net::TcpListener::bind((BIND, 0)).unwrap();
-        let port = l.local_addr().unwrap().port();
-        assert_eq!(listener_inodes(port).len(), 1);
-        // This test process holds the socket; its first argument stands in for the `-L` value.
-        let own = std::env::args().next().unwrap();
-        assert!(listening(port, &own).await);
-        assert!(!listening(port, &format!("{BIND}:{port}:localhost:5901")).await, "a foreign listener is not the tunnel");
+    async fn a_unix_end_is_ready_only_while_its_socket_listens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tunnel-1-1.sock");
+        let end = LocalEnd::Unix(path.clone());
+        assert!(!listening(&end).await, "no file yet");
+        std::fs::write(&path, b"").unwrap();
+        assert!(!listening(&end).await, "a plain file is not a socket");
+        std::fs::remove_file(&path).unwrap();
+        let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(listening(&end).await);
         drop(l);
-        assert!(listener_inodes(port).is_empty());
-        assert!(!listening(port, &own).await);
+        #[cfg(target_os = "linux")]
+        assert!(!listening(&end).await, "the file stays, but nothing listens");
+        remove_socket(&end);
+        assert!(!path.exists());
+        assert_eq!(end.to_string(), path.display().to_string());
+        assert_eq!(LocalEnd::Tcp(5901).to_string(), "127.0.0.1:5901");
     }
 }

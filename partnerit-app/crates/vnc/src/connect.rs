@@ -1,12 +1,14 @@
-//! The connection sequence: TCP, the server's protocol version, the credentials when the server asks for them, the
-//! handshake and initialisation by `vnc-rs`, then the session task.
+//! The connection sequence: TCP (or a Unix stream, the local end of an SSH tunnel), the server's protocol version, the
+//! credentials when the server asks for them, the handshake and initialisation by `vnc-rs`, then the session task.
 
+#[cfg(unix)]
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use socket2::{SockRef, TcpKeepalive};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use vnc::{PixelFormat, VncConnector, VncEncoding, VncError, VncEvent};
@@ -17,7 +19,7 @@ use crate::manager::{NoObserver, SessionObserver};
 use crate::secret::Secret;
 use crate::session::{Session, StartParams, DEFAULT_CLIPBOARD_LIMIT};
 use crate::target::Target;
-use crate::wire::{parse_version, SecurityTranscript, Tap};
+use crate::wire::{parse_version, SecurityTranscript, Stream, Tap};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -99,11 +101,39 @@ pub async fn connect(
     options: &ConnectOptions,
     credentials: &dyn CredentialSource,
 ) -> Result<Session, ConnectError> {
-    connect_with(target, options, credentials, Arc::new(NoObserver)).await
+    connect_with(target, Endpoint::Tcp, options, credentials, Arc::new(NoObserver)).await
+}
+
+/// Connects over the Unix stream socket `socket` instead of TCP: the local end of an SSH tunnel (job-rrg.3). `target`
+/// only names the server (as the SSH host sees it) in the credential question and in [`ConnectInfo::target`]; nothing
+/// connects to it. The loopback check does not apply: the socket is on this machine and nothing crosses the network
+/// unencrypted on this side of the tunnel. See [`crate::Manager::connect_unix`] for a tracked session.
+#[cfg(unix)]
+pub async fn connect_unix(
+    socket: &Path,
+    target: &Target,
+    options: &ConnectOptions,
+    credentials: &dyn CredentialSource,
+) -> Result<Session, ConnectError> {
+    connect_with(target, Endpoint::Unix(socket), options, credentials, Arc::new(NoObserver)).await
+}
+
+/// How the stream to the server is opened.
+#[derive(Clone, Copy)]
+pub(crate) enum Endpoint<'a> {
+    /// TCP to the target's host and port.
+    Tcp,
+    /// The Unix stream socket at this path (the target only names the server).
+    #[cfg(unix)]
+    Unix(&'a Path),
+    #[cfg(not(unix))]
+    #[allow(dead_code)]
+    Never(std::marker::PhantomData<&'a ()>),
 }
 
 pub(crate) async fn connect_with(
     target: &Target,
+    endpoint: Endpoint<'_>,
     options: &ConnectOptions,
     credentials: &dyn CredentialSource,
     observer: Arc<dyn SessionObserver>,
@@ -114,12 +144,19 @@ pub(crate) async fn connect_with(
     if options.clipboard_limit == 0 || options.clipboard_limit > 1024 * 1024 {
         return Err(ConnectError::InvalidOptions("the clipboard limit must be 1 byte to 1 MiB".into()));
     }
-    // Before any network traffic (a name lookup is traffic too).
-    if !options.allow_unencrypted && !target.is_loopback() {
-        return Err(ConnectError::UnencryptedRefused { host: target.host.clone() });
-    }
-
-    let mut stream = tcp(target, options).await?;
+    let mut stream: Box<dyn Stream> = match endpoint {
+        Endpoint::Tcp => {
+            // Before any network traffic (a name lookup is traffic too).
+            if !options.allow_unencrypted && !target.is_loopback() {
+                return Err(ConnectError::UnencryptedRefused { host: target.host.clone() });
+            }
+            Box::new(tcp(target, options).await?)
+        }
+        #[cfg(unix)]
+        Endpoint::Unix(path) => Box::new(unix(path, options).await?),
+        #[cfg(not(unix))]
+        Endpoint::Never(_) => unreachable!(),
+    };
     let banner = read_banner(&mut stream, options).await?;
     let version = parse_version(&banner).ok_or(ConnectError::NotRfb)?;
     if version.0 != 3 {
@@ -269,7 +306,19 @@ async fn tcp(target: &Target, options: &ConnectOptions) -> Result<TcpStream, Con
     Ok(stream)
 }
 
-async fn read_banner(stream: &mut TcpStream, options: &ConnectOptions) -> Result<[u8; 12], ConnectError> {
+/// The Unix stream to a tunnel's local end. A missing socket or one nobody listens on is reported as refused, like a
+/// closed TCP port. (A dead SSH end is noticed by `ssh` itself, which then ends the tunnel and this stream.)
+#[cfg(unix)]
+async fn unix(path: &Path, options: &ConnectOptions) -> Result<tokio::net::UnixStream, ConnectError> {
+    match tokio::time::timeout(options.connect_timeout, tokio::net::UnixStream::connect(path)).await {
+        Err(_) => Err(ConnectError::TimedOut { stage: Stage::Tcp, after: options.connect_timeout }),
+        Ok(Err(e)) if matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound) => Err(ConnectError::Refused),
+        Ok(Err(e)) => Err(ConnectError::Unreachable(e.to_string())),
+        Ok(Ok(s)) => Ok(s),
+    }
+}
+
+async fn read_banner<S: AsyncRead + Unpin + ?Sized>(stream: &mut S, options: &ConnectOptions) -> Result<[u8; 12], ConnectError> {
     let mut banner = [0u8; 12];
     match tokio::time::timeout(options.banner_timeout, stream.read_exact(&mut banner)).await {
         Err(_) => Err(ConnectError::TimedOut { stage: Stage::Banner, after: options.banner_timeout }),

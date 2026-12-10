@@ -95,21 +95,55 @@ async fn wait_sockets(base: usize) -> usize {
     sockets()
 }
 
-/// The listening entries of a local TCP port: (`/proc/net/tcp` addresses, any `/proc/net/tcp6` entry).
-fn listeners(port: u16) -> (Vec<String>, bool) {
-    let hex = format!(":{port:04X}");
-    let listen = |file: &str| -> Vec<String> {
-        std::fs::read_to_string(file)
-            .unwrap_or_default()
-            .lines()
-            .skip(1)
-            .filter_map(|l| {
-                let f: Vec<&str> = l.split_whitespace().collect();
-                (f.len() > 3 && f[1].ends_with(&hex) && f[3] == "0A").then(|| f[1].to_string())
-            })
-            .collect()
-    };
-    (listen("/proc/net/tcp"), !listen("/proc/net/tcp6").is_empty())
+/// What the tunnel's local end `local` is (job-rrg.3): whether it is a Unix socket of this user with mode 0600 in a
+/// directory of this user with mode 0700, and the inodes of the listening TCP sockets held by the processes started
+/// with the tunnel's `-L` argument (`<local>:localhost:5901`), with the number of such processes.
+fn tunnel_end(local: &str) -> (bool, Value) {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let path = Path::new(local);
+    let me = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX);
+    let sock = std::fs::symlink_metadata(path).ok();
+    let dir = path.parent().and_then(|d| std::fs::metadata(d).ok());
+    let private_socket = path.is_absolute()
+        && sock.as_ref().is_some_and(|m| m.file_type().is_socket() && m.uid() == me && m.mode() & 0o777 == 0o600)
+        && dir.as_ref().is_some_and(|m| m.uid() == me && m.mode() & 0o777 == 0o700);
+    let (procs, tcp) = tcp_listeners_of_processes_with_argument(&format!("{local}:localhost:5901"));
+    (
+        private_socket && procs == 1 && tcp.is_empty(),
+        json!({"local": local, "socket_mode": sock.map(|m| format!("{:o}", m.mode() & 0o7777)), "dir_mode": dir.map(|m| format!("{:o}", m.mode() & 0o7777)), "ssh_processes": procs, "ssh_tcp_listeners": tcp}),
+    )
+}
+
+/// The processes started with the argument `arg` and the listening TCP sockets (`/proc/net/tcp`, `/proc/net/tcp6`,
+/// state 0A) they hold, by inode.
+fn tcp_listeners_of_processes_with_argument(arg: &str) -> (usize, Vec<String>) {
+    let listening: Vec<String> = ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .flat_map(|f| std::fs::read_to_string(f).unwrap_or_default().lines().skip(1).map(str::to_string).collect::<Vec<_>>())
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f.len() > 9 && f[3] == "0A").then(|| f[9].to_string())
+        })
+        .collect();
+    let mut procs = 0;
+    let mut held = Vec::new();
+    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let dir = e.path();
+        if !std::fs::read(dir.join("cmdline")).is_ok_and(|c| c.split(|b| *b == 0).any(|a| a == arg.as_bytes())) {
+            continue;
+        }
+        procs += 1;
+        for fd in std::fs::read_dir(dir.join("fd")).into_iter().flatten().flatten() {
+            if let Ok(t) = std::fs::read_link(fd.path()) {
+                if let Some(i) = t.to_string_lossy().strip_prefix("socket:[").and_then(|s| s.strip_suffix(']')) {
+                    if listening.iter().any(|l| l == i) {
+                        held.push(i.to_string());
+                    }
+                }
+            }
+        }
+    }
+    (procs, held)
 }
 
 /// One test container.
@@ -389,7 +423,6 @@ pub(crate) async fn cmd_vnc_cases(o: Opts) -> R<()> {
     let tname = v["session"].as_str().unwrap_or_default().to_string();
     let ssh_asked = ssh.asked();
     let local = v["tunnel"]["local"].as_str().unwrap_or_default().to_string();
-    let lport: u16 = local.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(0);
     k.check(
         "tunnel: the host key and the SSH password through the scripted window, then the VNC password; the route is the tunnel",
         !tname.is_empty() && ssh_asked.contains(&"host_key_unknown") && ssh_asked.contains(&"password") && vnc.asked().len() == vnc_asked + 1
@@ -397,8 +430,8 @@ pub(crate) async fn cmd_vnc_cases(o: Opts) -> R<()> {
             && v["tunnel"]["host_fingerprints"].as_array().is_some_and(|a| !a.is_empty()) && v["target"] == "localhost:5901",
         json!({"result": v, "ssh_asked": ssh_asked}),
     );
-    let (v4, v6) = listeners(lport);
-    k.check("tunnel: the local port is bound to 127.0.0.1 only", lport != 0 && v4 == vec![format!("0100007F:{lport:04X}")] && !v6, json!({"port": lport, "tcp": v4, "tcp6": v6}));
+    let (private_end, end_facts) = tunnel_end(&local);
+    k.check("tunnel: the local end is a 0600 Unix socket in the private 0700 directory, and ssh holds no TCP listener", private_end, end_facts);
     let fw = ssh.mgr.forwards();
     k.check(
         "tunnel: the forward is listed by forwards(), not as an SSH session",
@@ -412,20 +445,21 @@ pub(crate) async fn cmd_vnc_cases(o: Opts) -> R<()> {
     k.check("tunnel: typed text arrives on the remote desktop", got == tm, json!(got));
     let v = k.call("tunnel-disconnect", &c1, "tmux_vnc_disconnect", json!({})).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let (v4, v6) = listeners(lport);
+    let socket_left = Path::new(&local).exists();
+    let (procs, _) = tcp_listeners_of_processes_with_argument(&format!("{local}:localhost:5901"));
     let terms = ssh.terminals().await;
     let tasks = wait_no_tasks(Duration::from_secs(15)).await;
     k.check(
-        "tunnel: after disconnect the ssh process and the port are gone",
-        v["state"] == "DISCONNECTED" && v4.is_empty() && !v6 && terms == 0 && ssh.mgr.forwards().is_empty() && tasks == 0,
-        json!({"result": v["message"], "tcp": v4, "terminals": terms, "tasks": tasks}),
+        "tunnel: after disconnect the ssh process and the socket are gone",
+        v["state"] == "DISCONNECTED" && !local.is_empty() && !socket_left && procs == 0 && terms == 0 && ssh.mgr.forwards().is_empty() && tasks == 0,
+        json!({"result": v["message"], "socket_left": socket_left, "ssh_processes": procs, "terminals": terms, "tasks": tasks}),
     );
 
     // The SSH end ends: the sshd processes of the session are killed in the tunnel container (OpenSSH 9.8 and later name
     // them `sshd-session: tester`, earlier `sshd: tester`).
     let v = k.call("tunnel-connect-again", &c1, "tmux_vnc_connect", json!({"display": 1, "via": via})).await;
     let again = v["session"].as_str().unwrap_or_default().to_string();
-    let lport2: u16 = v["tunnel"]["local"].as_str().unwrap_or_default().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let local2 = v["tunnel"]["local"].as_str().unwrap_or_default().to_string();
     let killed = tunnel_c.root("for p in $(ps -eo pid,args | awk '$2 ~ /^sshd(-session)?:$/ && $3 ~ /^tester/ {print $1}'); do kill $p; done; echo done").await;
     let start = Instant::now();
     while !vnc.mgr.list().is_empty() && start.elapsed() < Duration::from_secs(20) {
@@ -433,12 +467,12 @@ pub(crate) async fn cmd_vnc_cases(o: Opts) -> R<()> {
     }
     let s = k.call("tunnel-status-after-kill", &c1, "tmux_vnc_status", json!({"session": again})).await;
     let terms = ssh.terminals().await;
-    let (v4, _) = listeners(lport2);
+    let socket_left = local2.is_empty() || Path::new(&local2).exists();
     let msg = s["message"].as_str().unwrap_or("");
     k.check(
         "tunnel: when the SSH end is killed the VNC session ends with a clear reason, and the tool says so",
-        !again.is_empty() && vnc.mgr.list().is_empty() && err_kind(&s) == "no_session" && msg.contains("has ended") && msg.contains("SSH tunnel ended") && terms == 0 && v4.is_empty() && ssh.mgr.forwards().is_empty(),
-        json!({"killed": killed.trim(), "status": s, "terminals": terms}),
+        !again.is_empty() && vnc.mgr.list().is_empty() && err_kind(&s) == "no_session" && msg.contains("has ended") && msg.contains("SSH tunnel ended") && terms == 0 && !socket_left && ssh.mgr.forwards().is_empty(),
+        json!({"killed": killed.trim(), "status": s, "terminals": terms, "socket_left": socket_left}),
     );
 
     // A wrong SSH password ends cleanly; the VNC password is not asked.

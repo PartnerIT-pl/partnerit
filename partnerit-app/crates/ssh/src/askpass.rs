@@ -420,6 +420,19 @@ impl AskpassService {
         &self.socket
     }
 
+    /// The service's private directory (mode 0700, owned by this user), which also holds the Unix sockets of the SSH
+    /// tunnels (job-rrg.3). Checked again on each call: an error means it is missing or no longer private.
+    pub fn private_dir(&self) -> std::io::Result<&Path> {
+        use std::os::unix::fs::MetadataExt;
+        private_dir(&self.cfg.dir)?;
+        let m = std::fs::metadata(&self.cfg.dir)?;
+        // SAFETY: `geteuid` has no preconditions and cannot fail.
+        if m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{} is not private to this user", self.cfg.dir.display())));
+        }
+        Ok(&self.cfg.dir)
+    }
+
     /// The `partnerit-askpass` executable `ssh` is given (added in work package 1.6c, for the check in `connect`).
     pub fn helper_path(&self) -> &Path {
         &self.cfg.helper

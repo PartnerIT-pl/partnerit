@@ -51,9 +51,10 @@
 //! - `tunnel` (the SSH tunnel of a tunnelled VNC session, from `SshManager::forwards()`): `name` is the VNC session's
 //!   name (the page shows the two together); `target` is `account@host:port` of the SSH end, `host` its host, `account`
 //!   its account; `phase` `ready` and `state` `OPEN` (a closed tunnel leaves the list); no holder, no commands: it ends
-//!   with its session, and a session ends when its tunnel does. `tunnel` has `local` (`127.0.0.1:<port>` on this
-//!   machine) and `remote` (`host:port` as the SSH host sees it). A tunnel row may appear before its VNC row (the tunnel
-//!   is up while the password question is open) and stays until the tunnel is closed.
+//!   with its session, and a session ends when its tunnel does. `tunnel` has `local` (on this machine: the path of
+//!   the Unix socket in the private runtime directory on Unix since job-rrg.3, `127.0.0.1:<port>` on Windows) and
+//!   `remote` (`host:port` as the SSH host sees it). A tunnel row may appear before its VNC row (the tunnel is up while
+//!   the password question is open) and stays until the tunnel is closed.
 //!
 //! The `sessions` event is sent when the list changes. The watcher looks at it every second and on every host event
 //! (a tool call), because a lease that runs out or a command that returns is not an event of its own.

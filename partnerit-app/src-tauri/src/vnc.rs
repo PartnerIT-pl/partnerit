@@ -692,7 +692,8 @@ mod tests {
         let t = &tunnels[0];
         assert_eq!((t.kind, t.name.as_str(), t.state, t.phase, t.target.as_str(), t.account.as_str(), t.host.as_str()), ("tunnel", name.as_str(), "OPEN", "ready", ssh_end.as_str(), "tester", "127.0.0.1"));
         let tv = t.tunnel.clone().unwrap();
-        assert!(tv.local.starts_with("127.0.0.1:") && tv.remote == "localhost:5901", "{tv:?}");
+        // job-rrg.3: the local end is a Unix socket in the private directory, not a port on 127.0.0.1.
+        assert!(tv.local.starts_with('/') && tv.local.contains("/ap/tunnel-") && tv.local.ends_with(".sock") && tv.remote == "localhost:5901", "{tv:?}");
         assert!(t.holder.is_none() && t.desktop.is_none() && t.vnc.is_none());
 
         // The view works through the tunnel.

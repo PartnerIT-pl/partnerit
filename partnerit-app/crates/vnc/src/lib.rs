@@ -20,8 +20,9 @@
 //! else; everything on the desktop (and every key typed, including passwords) crosses the network readable, and the
 //! scheme is weak by modern standards. It must not be described as secure. Therefore [`connect`] refuses any target
 //! that is not a literal loopback address ([`Target::is_loopback`]) with [`ConnectError::UnencryptedRefused`], before
-//! any network traffic, unless [`ConnectOptions::allow_unencrypted`] is set. The intended use is an SSH tunnel to a
-//! loopback port (a later package). A name never counts as loopback.
+//! any network traffic, unless [`ConnectOptions::allow_unencrypted`] is set. The intended use is an SSH tunnel; on
+//! Unix its local end is a Unix stream socket in the application's private directory, reached with [`connect_unix`]
+//! (job-rrg.3), and on Windows a loopback port. A name never counts as loopback.
 //!
 //! # What `vnc-rs` 0.6.1 does and does not do
 //!
@@ -76,6 +77,8 @@ mod session;
 mod target;
 mod wire;
 
+#[cfg(unix)]
+pub use connect::connect_unix;
 pub use connect::{connect, ConnectInfo, ConnectOptions, Security};
 pub use credentials::{CredentialAnswer, CredentialFuture, CredentialKind, CredentialRequest, CredentialSource, Credentials};
 pub use error::{security_type_name, ConnectError, EndReason, SessionError, Stage};

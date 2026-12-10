@@ -260,7 +260,10 @@ RDP tools through `partnerit-desktop-tools`: connect with the password asked of 
 click, move, scroll, type, keys, pause and resume, leases between conversations, destructive typed lines held for
 approval, secrets refused, audit records; no command channel, no files and no clipboard tools) work in the test driver
 against TigerVNC, directly on loopback and through an SSH tunnel that the application opens with `ssh` for a remote
-server (`via`; `partnerit-app/tests/e2e-vnc.sh`). Servers that need VeNCrypt or TLS are not supported.
+server (`via`; `partnerit-app/tests/e2e-vnc.sh`). The tunnel's local end is a Unix socket in the application's private
+runtime directory, so other accounts on the workstation cannot connect to it (tested on Linux). On Windows it would stay a
+port on 127.0.0.1, because Windows' OpenSSH does not forward to Unix sockets, but the SSH layer does not run on Windows
+yet. Servers that need VeNCrypt or TLS are not supported.
 
 In the window (work package 3.3, in progress): the tools are registered for the window's agents with the window's
 approvals and incident sink, and `via` opens its tunnel through the window's SSH layer (its host-key and password

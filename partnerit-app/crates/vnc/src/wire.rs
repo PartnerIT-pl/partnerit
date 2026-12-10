@@ -14,7 +14,11 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
+
+/// The byte stream to the server: a TCP connection, or a Unix stream (the local end of an SSH tunnel, job-rrg.3).
+pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static> Stream for T {}
 
 /// How much of the server's start is kept: the version, a security list of up to 255 types, a refusal reason.
 const READ_KEEP: usize = 12 + 1 + 255 + 4 + 200;
@@ -104,7 +108,7 @@ pub(crate) fn parse_version(b: &[u8]) -> Option<(u8, u8)> {
 }
 
 pub(crate) struct Tap {
-    inner: TcpStream,
+    inner: Box<dyn Stream>,
     prefix: Vec<u8>,
     pos: usize,
     wire: Arc<Wire>,
@@ -112,7 +116,7 @@ pub(crate) struct Tap {
 
 impl Tap {
     /// `prefix` is what the server already sent (read by the caller); `vnc-rs` reads it again first.
-    pub(crate) fn new(inner: TcpStream, prefix: Vec<u8>) -> (Tap, Arc<Wire>) {
+    pub(crate) fn new(inner: Box<dyn Stream>, prefix: Vec<u8>) -> (Tap, Arc<Wire>) {
         let wire = Arc::new(Wire::default());
         Wire::lock(&wire.read).extend_from_slice(&prefix);
         (Tap { inner, prefix, pos: 0, wire: Arc::clone(&wire) }, wire)

@@ -18,7 +18,7 @@
 //!   6 blocked, 10 held by another conversation.
 
 use crate::keys;
-use crate::tunnel::{Tunnel, Tunnels};
+use crate::tunnel::{Tunnel, TunnelEnd, Tunnels};
 use partnerit_approvals::Approvals;
 use partnerit_audit::{Event, Writer};
 use partnerit_desktop_tools::ctx::{event, record, record_with};
@@ -527,9 +527,12 @@ impl VncManager {
             },
             _ => None,
         };
-        let connect_to = match &tunnel {
-            Some(t) => Target::new("127.0.0.1", Some(t.local_port())).map_err(|e| Fail::usage(e.message()))?,
-            None => target.clone(),
+        // Through a tunnel the VNC client connects to its local end: a Unix socket in the application's private
+        // directory (Unix, job-rrg.3) or a port on 127.0.0.1 (Windows).
+        let tunnel_end = tunnel.as_ref().map(|t| t.local_end());
+        let connect_to = match &tunnel_end {
+            Some(TunnelEnd::Tcp(port)) => Target::new("127.0.0.1", Some(*port)).map_err(|e| Fail::usage(e.message()))?,
+            _ => target.clone(),
         };
         let mut options = self.settings.connect.clone();
         // Never from the settings either: a non-loopback address goes through a tunnel.
@@ -547,7 +550,14 @@ impl VncManager {
             account: account.map(str::to_string),
             via: tunnel.as_ref().map(|t| t.ssh_target()),
         };
-        let session = match self.vnc.connect(&connect_to, &options, &creds).await {
+        let connected = match &tunnel_end {
+            #[cfg(unix)]
+            Some(TunnelEnd::Unix(socket)) => self.vnc.connect_unix(socket, &connect_to, &options, &creds).await,
+            #[cfg(not(unix))]
+            Some(TunnelEnd::Unix(_)) => Err(ConnectError::Unreachable("a Unix socket tunnel on a system without Unix sockets".into())),
+            _ => self.vnc.connect(&connect_to, &options, &creds).await,
+        };
+        let session = match connected {
             Ok(s) => s,
             Err(e) => {
                 if let Some(t) = &tunnel {
@@ -1097,7 +1107,7 @@ fn connect_facts(v: &mut Value, info: &ConnectInfo, tunnel: Option<&dyn Tunnel>)
     match tunnel {
         None => facts.push("Direct connection on this machine's loopback; VNC itself is not encrypted.".to_string()),
         Some(t) => {
-            v["tunnel"] = json!({"ssh": t.ssh_target(), "remote": t.remote(), "local": format!("127.0.0.1:{}", t.local_port()), "host_fingerprints": t.host_fingerprints()});
+            v["tunnel"] = json!({"ssh": t.ssh_target(), "remote": t.remote(), "local": t.local_end().to_string(), "host_fingerprints": t.host_fingerprints()});
             facts.push(format!("The connection runs through an SSH tunnel to {} (encrypted between this machine and the SSH host; from there to {} it is plain VNC).", t.ssh_target(), t.remote()));
         }
     }

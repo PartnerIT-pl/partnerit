@@ -4,22 +4,43 @@
 
 use partnerit_desktop_tools::Fail;
 use partnerit_identity::ConversationId;
+use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Where a tunnel's local end is (job-rrg.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TunnelEnd {
+    /// A Unix stream socket in the application's private directory (Unix): only this user can reach it.
+    Unix(PathBuf),
+    /// A TCP port on 127.0.0.1 (Windows, whose `ssh` does not forward to Unix sockets).
+    Tcp(u16),
+}
+
+impl fmt::Display for TunnelEnd {
+    /// The socket's path, or `127.0.0.1:<port>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TunnelEnd::Unix(p) => write!(f, "{}", p.display()),
+            TunnelEnd::Tcp(port) => write!(f, "127.0.0.1:{port}"),
+        }
+    }
+}
+
 /// Opens tunnels.
 pub trait Tunnels: Send + Sync {
-    /// A local forward from 127.0.0.1 through `ssh_target` (`account@host`, port `ssh_port` or 22) to
-    /// `remote_host:remote_port` as seen from the SSH host. `name` names it (the VNC session's name).
+    /// A local forward through `ssh_target` (`account@host`, port `ssh_port` or 22) to `remote_host:remote_port` as
+    /// seen from the SSH host. `name` names it (the VNC session's name).
     fn open<'a>(&'a self, who: &'a ConversationId, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
 }
 
 /// One open tunnel.
 pub trait Tunnel: Send + Sync {
-    /// The local end's port on 127.0.0.1.
-    fn local_port(&self) -> u16;
+    /// The local end the VNC client connects to.
+    fn local_end(&self) -> TunnelEnd;
     /// `account@host:port` of the SSH end.
     fn ssh_target(&self) -> String;
     /// `host:port` as seen from the SSH host.
@@ -35,7 +56,7 @@ pub trait Tunnel: Send + Sync {
 #[cfg(unix)]
 mod ssh {
     use super::*;
-    use partnerit_ssh::{Forward, SshManager, Target};
+    use partnerit_ssh::{Forward, LocalEnd, SshManager, Target};
     use serde_json::Value;
 
     fn fail(f: partnerit_ssh::Fail) -> Fail {
@@ -53,8 +74,11 @@ mod ssh {
     }
 
     impl Tunnel for Forward {
-        fn local_port(&self) -> u16 {
-            Forward::local_port(self)
+        fn local_end(&self) -> TunnelEnd {
+            match Forward::local_end(self) {
+                LocalEnd::Unix(p) => TunnelEnd::Unix(p.clone()),
+                LocalEnd::Tcp(port) => TunnelEnd::Tcp(*port),
+            }
         }
         fn ssh_target(&self) -> String {
             self.target().label()

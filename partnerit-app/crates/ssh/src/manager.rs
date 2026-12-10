@@ -51,7 +51,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod forward;
-pub use forward::{Forward, ForwardInfo};
+pub use forward::{Forward, ForwardInfo, LocalEnd};
 
 /// Exit codes of the original (`tmux.sh:83-93`), as reported to agents.
 pub use partnerit_term_proto::exit_code as code;

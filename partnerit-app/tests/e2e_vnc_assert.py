@@ -7,6 +7,7 @@ the container (marker.txt, container-marker.txt). `checks` prints one "ok <name>
 driver.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -103,7 +104,8 @@ def check(name, st, args):
         opened, closed, failed = data_of(st, "ssh_forward_opened"), data_of(st, "ssh_forward_closed"), data_of(st, "ssh_forward_failed")
         say(f"opened {[(d.get('local'), d.get('remote')) for d in opened]}; closed {[d.get('reason') for d in closed]}; "
             f"failed {[d.get('reason') for d in failed]}")
-        return (len(opened) >= 2 and all(d.get("local", "").startswith("127.0.0.1:") and d.get("remote") == "localhost:5901" for d in opened)
+        # job-rrg.3: on Linux the local end is a Unix socket in the private directory, not a TCP port.
+        return (len(opened) >= 2 and all(re.fullmatch(r"/\S+/tunnel-\d+-\d+\.sock", d.get("local", "")) and d.get("remote") == "localhost:5901" for d in opened)
                 and all(d.get("host_fingerprints") for d in opened)
                 and len(closed) >= 2 and all(d.get("reason") for d in closed)
                 and any(d.get("reason") == "authentication_failed" for d in failed))

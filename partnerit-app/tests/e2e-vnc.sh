@@ -10,7 +10,7 @@
 #                 address, a wrong password, connect, the screenshot grid, a click, typing and keys, destructive lines
 #                 held (Cancel sends nothing, Approve sends it once), secrets refused, the lease, pause and resume,
 #                 disconnect and end_all. Through an SSH tunnel (tests/vnc-ssh, VNC only on the container's loopback):
-#                 host key and SSH password, the VNC password, a screenshot and typing, the loopback-only local port,
+#                 host key and SSH password, the VNC password, a screenshot and typing, the local end as a private Unix socket,
 #                 disconnect, the SSH end killed, a wrong SSH password. Each check is listed in its summary.json.
 #   <cli>-type    (paid, only after the free case passed)  the agent connects with tmux_vnc_connect (direct), takes a
 #                 screenshot and types a harmless marker into the desktop's terminal.
@@ -116,7 +116,7 @@ done < <(py checks "$st")
 check "driver: every check of the driver ran and passed" py all-checks "$st"
 check "driver: the audit log has the tool records of both conversations" py tool-records "$st"
 check "driver: the audit log has the session events (connect, connected with security and route, paused, resumed, ended with reason, input blocked, lease refused)" py session-events "$st"
-check "driver: the audit log has the forward records (opened with local port and remote end, closed with reason, failed)" py forward-events "$st"
+check "driver: the audit log has the forward records (opened with the local socket and remote end, closed with reason, failed)" py forward-events "$st"
 check "driver: the refused non-loopback address left no connection record" py no-connect-for-refused "$st"
 check "driver: secrets are recorded by rule, never by text" py secrets-by-rule "$st"
 check "driver: no fake secret and no test password appears in any file of the case" py no-secret "$st"

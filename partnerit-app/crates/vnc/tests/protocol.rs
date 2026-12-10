@@ -207,3 +207,42 @@ async fn a_cancelled_prompt_ends_the_attempt() {
     assert_eq!(err, ConnectError::Cancelled);
     assert_eq!(*creds.kinds.lock().unwrap(), vec![CredentialKind::Password]);
 }
+
+/// job-rrg.3: the local end of an SSH tunnel is a Unix stream socket. The handshake runs over it, the target only names
+/// the server (a name such as `localhost`, which a TCP connection would refuse as not loopback), and a missing socket
+/// is refused like a closed port.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_unix_socket_carries_the_handshake_and_the_target_only_names_the_server() {
+    let dir = std::env::temp_dir().join(format!("partnerit-vnc-unix-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("tunnel.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        s.write_all(b"RFB 003.008\n").await.unwrap();
+        let mut v = [0u8; 12];
+        s.read_exact(&mut v).await.unwrap();
+        s.write_all(&[1, 2]).await.unwrap();
+        let mut chosen = [0u8; 1];
+        s.read_exact(&mut chosen).await.unwrap();
+        s.write_all(&[7u8; 16]).await.unwrap();
+        let mut response = [0u8; 16];
+        s.read_exact(&mut response).await.unwrap();
+        s.write_all(&1u32.to_be_bytes()).await.unwrap();
+        let reason = b"Authentication failed";
+        s.write_all(&(reason.len() as u32).to_be_bytes()).await.unwrap();
+        s.write_all(reason).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    });
+    let named = Target::new("localhost", Some(5901)).unwrap();
+    let creds = Script::new(Some(FAKE));
+    let err = partnerit_vnc::connect_unix(&path, &named, &opts(), &creds).await.expect_err("refused password");
+    assert_eq!(err, ConnectError::AuthenticationFailed { reason: Some("Authentication failed".into()) });
+    assert_eq!(*creds.kinds.lock().unwrap(), vec![CredentialKind::Password], "the password was asked over the socket");
+
+    let err = partnerit_vnc::connect_unix(&dir.join("missing.sock"), &named, &opts(), &creds).await.expect_err("no socket");
+    assert_eq!(err, ConnectError::Refused);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
