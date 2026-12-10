@@ -405,7 +405,8 @@ export interface WebStatus {
 
 /** The tabs of a web session (`web_tabs`, work package job-z9y). */
 export interface WebTabs {
-  active: string
+  /** The tab the view shows; `null` when the session has no tab. */
+  active: string | null
   tabs: { tab: string; url: string; title: string }[]
 }
 

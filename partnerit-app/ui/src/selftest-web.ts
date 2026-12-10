@@ -1,7 +1,8 @@
 // The window self-test's web case (work package 8.4, the page), kept apart from selftest.ts, which only dispatches to
 // it. Started with the stored login, free (no agent), against the test pages container of tests/web that
-// tests/e2e-window.sh starts (`PARTNERIT_SELFTEST_WEB_URL`, read through `selftest_web_target`). The pages hold only
-// visibly fake values; the login page accepts the account `admin` with the password `FAKE-password-123`.
+// tests/e2e-window.sh starts (`PARTNERIT_SELFTEST_WEB_URL`, read through `selftest_web_target`: the container's HTTP
+// address, a space, and its HTTPS address, whose certificate is a self-signed test one). The pages hold only visibly
+// fake values; the login page accepts the account `admin` with the password `FAKE-password-123`.
 //
 // Through the test-only direct call an agent opens a web session on the test pages (`http://127.0.0.1:<port>`) and goes
 // to the login page under another origin (`http://localhost:<port>`): the window asks about the new site, the case
@@ -11,10 +12,14 @@
 // events and gives control back with Ctrl+Shift+D; the agent's status lists the field as edited by the user. The agent
 // then tries to type into the password field: the window asks the user, the case checks that the dialog says the value
 // goes to the page and not to the agent, types the password, and the field is cleared at once. The agent signs in and
-// the page answers "ok" (so the user's typed account and password reached the page). Disconnect, confirmed, ends the
-// session with its translated end, and the row leaves. The password is in neither the page nor its data.
+// the page answers "ok" (so the user's typed account and password reached the page). The user takes control again and
+// navigates with the window's own controls (the commands web_user_*): an address typed into the address bar, an address
+// on the HTTPS port (the certificate question is asked, checked and answered), Back, a new tab, the first tab selected
+// and the second closed; at each step the tab strip and the address agree with `web_tabs`, and with one tab left there
+// is no close button. Disconnect, confirmed, ends the session with its translated end, and the row leaves. The password
+// is in neither the page nor its data.
 import { invoke } from '@tauri-apps/api/core'
-import { api, asApiError } from './api'
+import { api, asApiError, type WebTabs } from './api'
 import { services } from './services'
 import { workspace } from './workspace'
 
@@ -66,7 +71,9 @@ function refOf(r: CallResult, name: string): string {
 export async function webCase(k: WebKit): Promise<void> {
   const { step, call, waitFor, tr } = k
   const target = await invoke<{ url: string }>('selftest_web_target')
-  const base = target.url.replace(/\/$/, '')
+  const [httpBase, httpsBase = ''] = target.url.split(' ')
+  const base = httpBase.replace(/\/$/, '')
+  const secure = httpsBase.replace(/\/$/, '')
   const port = new URL(base).port
   const other = `http://localhost:${port}`
   let name = ''
@@ -141,6 +148,8 @@ export async function webCase(k: WebKit): Promise<void> {
     if (c.getAttribute('role') !== 'img' || !c.getAttribute('aria-label')) throw new Error('the page is not a labelled image')
     const address = byId('web-address') as HTMLInputElement
     if (!address.readOnly) throw new Error('the address can be edited while the agents drive')
+    if (byId('web-back')?.getAttribute('aria-disabled') !== 'true') throw new Error('Back is not disabled while the agents drive')
+    if (byId('web-go')) throw new Error('the address has an Open button while the agents drive')
     await waitFor('the address to show the login page', () => address.value.includes('localhost') && address.value.includes('/login'), 10000)
     const colours = () => {
       const px = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data
@@ -243,6 +252,124 @@ export async function webCase(k: WebKit): Promise<void> {
     if (!text.includes('Signed in') || !/\bok\b/.test(text)) throw new Error(`the page did not sign in: ${text.slice(0, 500)}`)
     if (text.includes(PASSWORD)) throw new Error('the password is in the snapshot')
     return 'Signed in: ok'
+  })
+
+  // ---- the user's own navigation: the address bar, Back and the page's tabs
+
+  const address = () => byId('web-address') as HTMLInputElement
+  const strip = () =>
+    [...document.querySelectorAll<HTMLElement>('[data-testid=web-tab]')].map((e) => ({ tab: e.dataset.tab ?? '', current: e.dataset.current === 'true', el: e }))
+  /** Waits until `web_tabs` satisfies `check` and the tab strip and the address bar show the same tabs and address. */
+  async function agree(what: string, check: (t: WebTabs) => boolean): Promise<WebTabs> {
+    let last = ''
+    try {
+      return await k.waitForAsync(what, async () => {
+        const t = await api.webTabs(name)
+        const shown = strip()
+        const current = t.tabs.find((x) => x.tab === t.active)
+        last = `web_tabs ${JSON.stringify(t)}; strip ${JSON.stringify(shown.map(({ tab, current }) => ({ tab, current })))}; address "${address()?.value}"`
+        const same = shown.length === t.tabs.length && t.tabs.every((x, i) => shown[i].tab === x.tab && shown[i].current === (x.tab === t.active))
+        return same && current && address()?.value === current.url && check(t) ? t : null
+      }, 20000)
+    } catch (e) {
+      throw new Error(`${(e as Error).message}; last seen: ${last}`)
+    }
+  }
+  /** Types an address into the address bar and opens it with the Open button. */
+  function typeAddress(url: string): void {
+    const a = address()
+    a.focus()
+    a.value = url
+    a.dispatchEvent(new Event('input', { bubbles: true }))
+    byId('web-go')!.click()
+  }
+  const noProblem = () => {
+    const p = page()?.desktop.state.problem
+    if (p) throw new Error(`the page shows a problem: ${JSON.stringify(p)}`)
+  }
+  let firstTab = ''
+  let secondTab = ''
+
+  await step('the user takes control again: the address bar is editable, Back is enabled, the tab strip shows the one tab', async () => {
+    ;(byId('desktop-take') as HTMLButtonElement).click()
+    await waitFor('the bar to say the user has control', () => bar()?.dataset.control === 'user', 10000)
+    await waitFor('the address to be editable', () => !address().readOnly && byId('web-go'), 5000)
+    if (byId('web-back')?.getAttribute('aria-disabled') === 'true') throw new Error('Back is still disabled')
+    const t = await agree('one tab in web_tabs and in the strip', (x) => x.tabs.length === 1)
+    firstTab = t.active ?? ''
+    if (byId('web-tab-close')) throw new Error('the only tab has a close button')
+    return `tab ${firstTab}: ${address().value}`
+  })
+
+  await step('an address typed into the address bar opens in the current tab (same site: no question)', async () => {
+    typeAddress(`${other}/table`)
+    await agree('the table page in web_tabs, the strip and the address', (t) => t.tabs.find((x) => x.tab === t.active)?.url.startsWith(`${other}/table`) === true)
+    if (byId('web-prompt')) throw new Error(`a question was asked: ${byId('web-prompt')!.dataset.kind}`)
+    noProblem()
+    await waitFor('the row to show the table page', () => inRow('session-page-url')?.textContent?.includes('/table'), 10000)
+    return address().value
+  })
+
+  await step('an address on the HTTPS port: the certificate question is asked and answered, and the page opens', async () => {
+    if (!secure) throw new Error('the self-test has no HTTPS address of the test pages')
+    typeAddress(`${secure}/widgets`)
+    const d = await waitFor('the certificate question', () => byId('web-prompt'), 30000)
+    if (d.dataset.kind !== 'certificate' || d.dataset.variant !== 'certificate') throw new Error(`the question is ${d.dataset.kind}/${d.dataset.variant}`)
+    const site = byId('web-prompt-site')?.textContent?.trim()
+    if (site !== secure) throw new Error(`the site reads "${site}", expected ${secure}`)
+    const fingerprint = byId('web-prompt-fingerprint')?.textContent?.trim() ?? ''
+    if (!/[0-9A-Fa-f:]{20,}|SHA256/.test(fingerprint)) throw new Error(`the fingerprint reads "${fingerprint}"`)
+    await waitFor('Reject to have the keyboard', () => document.activeElement === byId('web-prompt-reject'), 3000)
+    byId('web-prompt-accept')!.click()
+    await waitFor('the question to close', () => !byId('web-prompt'), 10000)
+    await agree('the HTTPS page in web_tabs, the strip and the address', (t) => t.tabs.find((x) => x.tab === t.active)?.url.startsWith(`${secure}/widgets`) === true)
+    noProblem()
+    return `certificate accepted; ${address().value}`
+  })
+
+  await step('Back returns the tab to the page before', async () => {
+    byId('web-back')!.click()
+    await agree('the table page again', (t) => t.tabs.find((x) => x.tab === t.active)?.url.startsWith(`${other}/table`) === true)
+    noProblem()
+    return address().value
+  })
+
+  await step('New tab opens a second tab, which becomes the current one', async () => {
+    byId('web-tab-new')!.click()
+    const t = await agree('two tabs, the second current', (x) => x.tabs.length === 2 && x.active === x.tabs[1].tab && x.tabs[0].tab === firstTab)
+    secondTab = t.active ?? ''
+    noProblem()
+    if (document.querySelectorAll('[data-testid=web-tab-close]').length !== 2) throw new Error('not every tab has a close button')
+    return `tabs ${t.tabs.map((x) => x.tab).join(', ')}; current ${secondTab}`
+  })
+
+  await step('selecting the first tab makes it the current one', async () => {
+    const first = strip().find((x) => x.tab === firstTab)
+    if (!first) throw new Error(`the strip has no tab ${firstTab}`)
+    first.el.querySelector<HTMLButtonElement>('[data-testid=web-tab-select]')!.click()
+    await agree('the first tab current', (t) => t.active === firstTab)
+    noProblem()
+    if (strip().find((x) => x.tab === firstTab)?.el.querySelector('[aria-current=true]') === null) throw new Error('the current tab has no aria-current')
+    return address().value
+  })
+
+  await step('closing the second tab leaves one tab, and the one tab has no close button', async () => {
+    const second = strip().find((x) => x.tab === secondTab)
+    if (!second) throw new Error(`the strip has no tab ${secondTab}`)
+    second.el.querySelector<HTMLButtonElement>('[data-testid=web-tab-close]')!.click()
+    await agree('one tab left, the first', (t) => t.tabs.length === 1 && t.active === firstTab)
+    noProblem()
+    await waitFor('the close button to be gone', () => !byId('web-tab-close'), 5000)
+    await waitFor('the row to count one tab', () => inRow('session-tabs')?.dataset.count === '1', 10000)
+    return `tab ${firstTab}: ${address().value}`
+  })
+
+  await step('giving control back makes the address read-only and Back disabled again', async () => {
+    ;(byId('desktop-give-back') as HTMLButtonElement).click()
+    await waitFor('the bar to say the agents drive', () => bar()?.dataset.control === 'agent', 10000)
+    await waitFor('the address to be read-only', () => address().readOnly && !byId('web-go'), 5000)
+    if (byId('web-back')?.getAttribute('aria-disabled') !== 'true') throw new Error('Back is not disabled')
+    return address().value
   })
 
   await step('Disconnect, confirmed, ends the session: the page says why in words and the row leaves', async () => {

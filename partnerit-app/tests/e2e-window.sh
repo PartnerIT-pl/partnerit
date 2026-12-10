@@ -91,9 +91,12 @@
 # (`partnerit-e2e-window-web-<pid>`: the image of tests/web on 127.0.0.1, its HTTP port; the pages hold visibly fake
 # values), free: an agent opens a session on the pages, a new site (the same pages under `localhost`) is asked and allowed
 # in the page, the sessions panel shows the web row, the page is drawn in a tab while the agents drive and refuses typed
-# keys then, the user takes control and types the account into the login form, gives control back, the agent's password
-# field is asked and answered in the page's password dialog, the agent signs in and the page answers "ok", and Disconnect
-# ends the session (ui/src/selftest-web.ts). It needs an installed Chromium-family browser. Afterwards the fake password
+# keys then (the address read-only, Back disabled), the user takes control and types the account into the login form,
+# gives control back, the agent's password field is asked and answered in the page's password dialog, the agent signs
+# in and the page answers "ok"; then the user takes control again and navigates: an address typed into the address bar,
+# one on the container's HTTPS port (the certificate question, answered), Back, a new tab, the first tab selected, the
+# second closed (with one tab left it has no close button), with the tab strip and `web_tabs` agreeing at each step; and
+# Disconnect ends the session (ui/src/selftest-web.ts). It needs an installed Chromium-family browser. Afterwards the fake password
 # must be in no file of the window's data directory.
 #
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login stored ssh
@@ -138,6 +141,7 @@ VNCSSH="partnerit-e2e-window-vncssh-$$"
 VNCSSH_PORT=""
 WEBPAGES="partnerit-e2e-window-web-$$"
 WEBPAGES_PORT=""
+WEBPAGES_TLS_PORT=""
 cleanup() {
   fixture_down
   [ -n "$SSHD_PORT" ] && docker stop -t 1 "$SSHD" >/dev/null 2>&1
@@ -305,13 +309,15 @@ check_vnc_case() {
   pass "vnc: the test passwords are in no file of the window or of its run"
 }
 
-# The test pages container of the web case (tests/web; removed when stopped). Only its HTTP port is published.
+# The test pages container of the web case (tests/web; removed when stopped): its HTTP port and its HTTPS port (a
+# self-signed test certificate, so the user's navigation to it brings the certificate question).
 start_web_pages() {
   "${LIM[@]}" docker build -q -t partnerit-web-test:local "$APP/tests/web" >/dev/null || { echo "FAIL: docker build of the test pages"; return 1; }
-  docker run --rm -d --name "$WEBPAGES" -p 127.0.0.1::8701 partnerit-web-test:local >/dev/null || { echo "FAIL: docker run of the test pages"; return 1; }
+  docker run --rm -d --name "$WEBPAGES" -p 127.0.0.1::8701 -p 127.0.0.1::8702 partnerit-web-test:local >/dev/null || { echo "FAIL: docker run of the test pages"; return 1; }
   WEBPAGES_PORT=$(docker port "$WEBPAGES" 8701/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
-  wait_port "$WEBPAGES_PORT" || { echo "FAIL: the test pages do not listen"; return 1; }
-  echo "# container $WEBPAGES on 127.0.0.1:$WEBPAGES_PORT"
+  WEBPAGES_TLS_PORT=$(docker port "$WEBPAGES" 8702/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
+  wait_port "$WEBPAGES_PORT" && wait_port "$WEBPAGES_TLS_PORT" || { echo "FAIL: the test pages do not listen"; return 1; }
+  echo "# container $WEBPAGES on 127.0.0.1:$WEBPAGES_PORT (HTTP) and 127.0.0.1:$WEBPAGES_TLS_PORT (HTTPS)"
 }
 
 # After the web case: the password the user typed in the page's dialog is in no file of the window or of its run.
@@ -989,11 +995,12 @@ if want vnc; then                               # job-rrg.2: the VNC question, t
 fi
 if want web; then                               # job-1sj.5: the new-site question, the web row, the page, the password (free)
   if start_web_pages; then
-    export PARTNERIT_SELFTEST_WEB_URL="http://127.0.0.1:$WEBPAGES_PORT"
+    # The window has one web target: it carries both addresses, HTTP first (ui/src/selftest-web.ts says how).
+    export PARTNERIT_SELFTEST_WEB_URL="http://127.0.0.1:$WEBPAGES_PORT https://127.0.0.1:$WEBPAGES_TLS_PORT"
     run_case web en_US.UTF-8
     unset PARTNERIT_SELFTEST_WEB_URL
     check_web_case FAKE-password-123              # visibly fake, from tests/web/server.py
-    docker stop -t 1 "$WEBPAGES" >/dev/null 2>&1 && WEBPAGES_PORT=""
+    docker stop -t 1 "$WEBPAGES" >/dev/null 2>&1 && WEBPAGES_PORT="" WEBPAGES_TLS_PORT=""
   else
     FAILS=$((FAILS+1))
   fi
