@@ -13,6 +13,14 @@
 //! uploads that and commits the position it returns.
 //!
 //! The position is stored in `events-position.json` next to `.beads`, written atomically.
+//!
+//! # Retention and pruning
+//!
+//! `bd` prunes the journal by itself, by age and size (7 days or 100 000 records by default), whether the records
+//! were uploaded or not; a replica that stays offline longer loses records and gets a break. So the library sets both
+//! floors to 0 when it creates a database (and when [`Database::journal_prune`] meets an older one): `bd` then never
+//! deletes a record on its own, and the records are removed only by [`Database::journal_prune`], up to the position
+//! the server acknowledged. What is not acknowledged stays, however long the replica is offline.
 
 use std::fs;
 
@@ -26,6 +34,10 @@ use crate::{
 
 const POSITION_FILE: &str = "events-position.json";
 const TRUNCATED: &str = "events_journal_truncated";
+/// The retention floors of `bd` (days, rows); 0 and 0 switch its own pruning off.
+const RETENTION_KEYS: [&str; 2] = ["events-journal-retain-days", "events-journal-retain-rows"];
+/// Records read at once to find the head of the journal.
+const HEAD_PAGE: usize = 256;
 
 /// The last journal record that was handled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +81,15 @@ pub enum JournalRead {
     /// New records in order (maybe none). Store `next` with [`Database::journal_commit`] after they are handled.
     Events { events: Vec<JournalEvent>, next: Option<Position> },
     /// Continuity is lost: do a [`Database::full_export`].
+    Break(JournalBreak),
+}
+
+/// The result of [`Database::journal_prune`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum JournalPrune {
+    /// This many records below the acknowledged position were deleted (0 when there was nothing to delete).
+    Pruned(u64),
+    /// The position is not valid for this journal: nothing was deleted.
     Break(JournalBreak),
 }
 
@@ -175,16 +196,106 @@ impl Database {
         Ok(FullExport { lines, resume })
     }
 
-    fn journal_head(&self, project: Option<String>) -> Result<Option<Position>> {
-        let all = ["events".to_string(), "tail".into(), "--since=0".into()];
-        match self.tail(&all, true)? {
-            Ok(records) => Ok(records.last().map(|e| position_of(e, project))),
-            Err(JournalBreak::Truncated { head, .. }) if head > 0 => {
-                let one = ["events".to_string(), "tail".into(), format!("--since={}", head - 1), "--limit=1".into()];
-                Ok(self.tail(&one, true)?.ok().and_then(|r| r.into_iter().next()).map(|e| position_of(&e, project)))
-            }
-            Err(_) => Ok(None),
+    /// Deletes the journal records below `acked`, the position the server acknowledged. The record at `acked` itself
+    /// stays, because a read starts one record early to check it. Nothing at or above `acked` is touched, so what
+    /// was not uploaded yet is kept.
+    ///
+    /// The position is checked against the journal first (the record must exist and be the same one): a forged or
+    /// stale position would otherwise delete records that were never uploaded. A position of another database
+    /// (`project_id`) or of a pruned journal is reported as a [`JournalBreak`] and nothing is deleted.
+    pub fn journal_prune(&self, acked: &Position) -> Result<JournalPrune> {
+        use std::sync::PoisonError;
+        let _turn = self.state_lock().write().unwrap_or_else(PoisonError::into_inner);
+        self.check_location()?;
+        if !self.exists() {
+            return Ok(JournalPrune::Break(JournalBreak::DatabaseChanged));
         }
+        if let (Some(a), Some(p)) = (&acked.project_id, self.project_id()) {
+            if *a != p {
+                return Ok(JournalPrune::Break(JournalBreak::DatabaseChanged));
+            }
+        }
+        match self.record_at(acked.seq)? {
+            Err(b) => return Ok(JournalPrune::Break(b)),
+            Ok(Some(e)) if e.ts == acked.ts && e.issue_id == acked.issue_id => {}
+            Ok(other) => {
+                return Ok(JournalPrune::Break(JournalBreak::PositionMismatch {
+                    stored_seq: acked.seq,
+                    found: other.map(|e| e.seq),
+                }))
+            }
+        }
+        self.ensure_journal_retention()?;
+        let args = ["events".to_string(), "prune".into(), format!("--before={}", acked.seq), "--json".into()];
+        let raw = ok_or_failed("events prune", self.exec(&args, false)?)?;
+        let pruned = serde_json::from_str::<Value>(&raw.stdout)
+            .ok()
+            .and_then(|v| v.get("pruned").and_then(Value::as_u64))
+            .ok_or_else(|| Error::Parse { subcommand: "events prune".into(), detail: "no count of pruned records".into() })?;
+        Ok(JournalPrune::Pruned(pruned))
+    }
+
+    /// Makes sure that `bd` does not prune the journal by itself (both floors 0), see the module documentation.
+    /// The caller holds the write lock.
+    pub(crate) fn ensure_journal_retention(&self) -> Result<()> {
+        let saved = fs::read_to_string(self.dir.join(".beads").join("config.yaml")).unwrap_or_default();
+        for key in RETENTION_KEYS {
+            if !saved.lines().any(|l| l.trim() == format!("{key}: 0")) {
+                let set = ["config".to_string(), "set".into(), key.into(), "0".into()];
+                ok_or_failed("config set", self.exec(&set, false)?)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The last record of the journal, without reading the records before it when the journal is long. The caller
+    /// holds the write lock.
+    fn journal_head(&self, project: Option<String>) -> Result<Option<Position>> {
+        self.journal_head_paged(project, HEAD_PAGE)
+    }
+
+    fn journal_head_paged(&self, project: Option<String>, page_size: usize) -> Result<Option<Position>> {
+        let first = ["events".to_string(), "tail".into(), "--since=0".into(), format!("--limit={page_size}")];
+        let head = match self.tail(&first, true)? {
+            // Pruned from the start: `bd` names the head in its error.
+            Err(JournalBreak::Truncated { head, .. }) => head,
+            Err(_) => return Ok(None),
+            Ok(page) if page.len() < page_size => return Ok(page.last().map(|e| position_of(e, project))),
+            Ok(page) => {
+                // A long journal that starts at 1: look for the end by doubling and bisection, a few runs of `bd`
+                // that return one record each, instead of reading every record.
+                let mut known = page.last().map_or(0, |e| e.seq);
+                let mut step = i64::try_from(page_size).unwrap_or(256);
+                let mut missing = loop {
+                    let probe = known + step;
+                    if self.record_at(probe)?.ok().flatten().is_some() {
+                        known = probe;
+                        step *= 2;
+                    } else {
+                        break probe;
+                    }
+                };
+                while missing - known > 1 {
+                    let middle = known + (missing - known) / 2;
+                    if self.record_at(middle)?.ok().flatten().is_some() {
+                        known = middle;
+                    } else {
+                        missing = middle;
+                    }
+                }
+                known
+            }
+        };
+        if head <= 0 {
+            return Ok(None);
+        }
+        Ok(self.record_at(head)?.ok().flatten().map(|e| position_of(&e, project)))
+    }
+
+    /// The record with the number `seq`, if the journal has it. The caller holds the write lock.
+    fn record_at(&self, seq: i64) -> Result<std::result::Result<Option<JournalEvent>, JournalBreak>> {
+        let one = ["events".to_string(), "tail".into(), format!("--since={}", seq.saturating_sub(1).max(0)), "--limit=1".into()];
+        Ok(self.tail(&one, true)?.map(|r| r.into_iter().next().filter(|e| e.seq == seq)))
     }
 
     /// Runs `bd events tail`; the inner `Err` is a truncation reported by `bd`.
@@ -246,6 +357,39 @@ pub(crate) fn truncation(stdout: &str) -> Option<JournalBreak> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Beads, Config, NewIssue, Target, VerifiedBd};
+
+    /// With the real `bd`: the head of a journal longer than one page is found by doubling and bisection, for
+    /// lengths around the page boundary, and is the same as the head of the whole journal.
+    #[test]
+    fn the_head_of_a_long_journal_is_found_without_reading_it_all() {
+        let bd = match VerifiedBd::locate(None) {
+            Ok(bd) => bd,
+            Err(e) if std::env::var_os("PARTNERIT_BEADS_SKIP_WITHOUT_BD").is_some() => {
+                eprintln!("SKIPPED: the bundled bd is not available ({e})");
+                return;
+            }
+            Err(e) => panic!("the bundled bd is not available: {e}. Run partnerit-app/sidecars/fetch.sh"),
+        };
+        let root = tempfile::tempdir().unwrap();
+        let beads = Beads::new(Config::new(root.path().join("data"), "tester"), bd).unwrap();
+        let db = beads.database(Target::General, "hd").unwrap();
+        let mut created = 0;
+        for (page, count) in [(3usize, 3i64), (4, 4), (4, 5), (3, 10)] {
+            while created < count {
+                db.create(&NewIssue { title: format!("n{created}"), ..Default::default() }).unwrap();
+                created += 1;
+            }
+            let head = db.journal_head_paged(None, page).unwrap().expect("a head");
+            assert_eq!(head.seq, count, "page {page}, {count} records");
+        }
+        // A page larger than the journal reads it in one run.
+        assert_eq!(db.journal_head_paged(None, 100).unwrap().unwrap().seq, 10);
+        // An empty journal has no head.
+        let empty = beads.database(Target::area("empty").unwrap(), "em").unwrap();
+        empty.ensure_created().unwrap();
+        assert_eq!(empty.journal_head_paged(None, 3).unwrap(), None);
+    }
 
     #[test]
     fn the_truncation_error_of_bd_is_recognised() {

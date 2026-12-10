@@ -8,13 +8,14 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    process::Command,
     sync::{Mutex, MutexGuard, OnceLock},
     time::{Duration, SystemTime},
 };
 
 use partnerit_beads::{
-    guard, Beads, Config, Database, Error, Filter, IssueUpdate, JournalBreak, JournalRead, NewIssue, Position,
-    Target, VerifiedBd,
+    guard, Beads, Config, Database, Error, Filter, IssueUpdate, JournalBreak, JournalEvent, JournalPrune, JournalRead,
+    NewIssue, Position, Target, VerifiedBd,
 };
 
 const SYSTEM_A: &str = "0a1b2c3d-0000-4000-8000-000000000001";
@@ -22,6 +23,10 @@ const SYSTEM_B: &str = "0a1b2c3d-0000-4000-8000-000000000002";
 
 /// One `bd` at a time: each run of the embedded database needs a few hundred MiB, and other builds share the machine.
 static GATE: Mutex<()> = Mutex::new(());
+/// Empty databases made once per prefix and copied for the tests that need a database and nothing about its
+/// creation (`bd init` takes about four seconds; a copy takes milliseconds). The tests that check the creation, the
+/// concurrent first write, the replacement of a database or a target other than a system make their own.
+static TEMPLATES: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
 type Snapshot = BTreeMap<String, (bool, u64, Option<SystemTime>)>;
 static BASELINE: OnceLock<Snapshot> = OnceLock::new();
 
@@ -93,6 +98,77 @@ impl Fixture {
     fn db(&self, uuid: &str, prefix: &str) -> Database {
         self.beads.database(Target::system(uuid).unwrap(), prefix).unwrap()
     }
+
+    /// The database of a system, as the first write would have made it, copied from a template (see `TEMPLATES`).
+    fn db_from_template(&self, uuid: &str, prefix: &str) -> Database {
+        let template = template_dir(prefix);
+        let db = self.db(uuid, prefix);
+        copy_dir(&template, db.dir());
+        assert!(db.exists());
+        db
+    }
+
+    /// Runs the bundled `bd` directly (the library does not allow some subcommands) in the database's directory,
+    /// with the environment the library gives it.
+    fn raw_bd(&self, db: &Database, args: &[&str]) -> String {
+        let bd = VerifiedBd::locate(None).unwrap();
+        let out = Command::new(bd.path())
+            .args(["--sandbox"])
+            .args(args)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("BEADS_DIR", db.dir().join(".beads"))
+            .env("HOME", self.beads.root().join(".bd-home"))
+            .env("BD_NON_INTERACTIVE", "1")
+            .env("NO_COLOR", "1")
+            .current_dir(db.dir())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "bd {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+/// The directory of the empty database with `prefix`, made by the library on first use (the caller holds `GATE`).
+fn template_dir(prefix: &str) -> PathBuf {
+    let mut all = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(dir) = all.get(prefix) {
+        return dir.clone();
+    }
+    // Outside the repository, one directory per test process; the directories of processes that are gone are removed.
+    let base = std::env::temp_dir();
+    for e in fs::read_dir(&base).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Some(pid) = name.strip_prefix("partnerit-beads-template-").and_then(|r| r.split('-').next()) {
+            if !Path::new("/proc").join(pid).exists() {
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    let root = base.join(format!("partnerit-beads-template-{}-{prefix}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let maker = Beads::new(Config::new(&root, "tester"), VerifiedBd::locate(None).unwrap()).unwrap();
+    let db = maker.database(Target::system(SYSTEM_A).unwrap(), prefix).unwrap();
+    db.ensure_created().unwrap();
+    all.insert(prefix.to_string(), db.dir().to_path_buf());
+    db.dir().to_path_buf()
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &target);
+        } else {
+            fs::copy(e.path(), &target).unwrap();
+        }
+    }
+}
+
+/// The position of a record, as the caller of the library keeps it after it handled the record.
+fn position_of(e: &JournalEvent, project_id: &Option<String>) -> Position {
+    Position { seq: e.seq, ts: e.ts.clone(), issue_id: e.issue_id.clone(), project_id: project_id.clone() }
 }
 
 impl Drop for Fixture {
@@ -133,6 +209,8 @@ fn the_first_write_creates_the_database_outside_git_with_the_journal_and_without
     let config = fs::read_to_string(dir.join(".beads/config.yaml")).unwrap();
     assert!(config.contains("events-journal: true"), "{config}");
     assert!(config.contains("no-git-ops: true"), "{config}");
+    // `bd` must not delete records by itself: only the library does, up to what the server acknowledged.
+    assert!(config.contains("events-journal-retain-days: 0") && config.contains("events-journal-retain-rows: 0"), "{config}");
     // Nothing leaked outside the data root.
     let siblings: Vec<_> = fs::read_dir(fx.root.path()).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(siblings, ["data"]);
@@ -141,7 +219,7 @@ fn the_first_write_creates_the_database_outside_git_with_the_journal_and_without
 #[test]
 fn typed_commands_round_trip() {
     let Some(fx) = Fixture::new() else { return };
-    let db = fx.db(SYSTEM_A, "rt");
+    let db = fx.db_from_template(SYSTEM_A, "tp");
     let a = db
         .create(&NewIssue {
             title: "State of the backup".into(),
@@ -192,7 +270,7 @@ fn typed_commands_round_trip() {
     let out = db.run(&argv(&["create", "through run", "-p", "3"])).unwrap();
     assert_eq!(out.json.unwrap()["priority"], 3);
     // A failure keeps the text of bd's standard error out of the message.
-    let err = db.show("rt-nonexistent").unwrap_err();
+    let err = db.show("tp-nonexistent").unwrap_err();
     match &err {
         Error::Failed { stderr, .. } => {
             assert!(!stderr.expose().is_empty());
@@ -285,9 +363,9 @@ fn a_database_that_would_be_outside_the_data_root_is_refused() {
 
     // A database whose `.beads` becomes a link to another database (inside the root) or to the outside after it
     // was created: every run is refused.
-    let db = fx.db(SYSTEM_A, "es");
+    let db = fx.db_from_template(SYSTEM_A, "tp");
     db.create(&new_issue("kept")).unwrap();
-    let other = fx.db(SYSTEM_B, "eo");
+    let other = fx.db_from_template(SYSTEM_B, "tq");
     other.create(&new_issue("other")).unwrap();
     let moved = db.dir().join(".beads.real");
     fs::rename(db.dir().join(".beads"), &moved).unwrap();
@@ -307,7 +385,7 @@ fn a_database_that_would_be_outside_the_data_root_is_refused() {
 #[test]
 fn the_journal_returns_the_events_in_order_and_reports_a_break_when_it_is_replaced() {
     let Some(fx) = Fixture::new() else { return };
-    let db = fx.db(SYSTEM_A, "jr");
+    let db = fx.db_from_template(SYSTEM_A, "tp");
     assert!(matches!(db.journal_read(None).unwrap(), JournalRead::Events { events, next: None } if events.is_empty()));
 
     let a = db.create(&new_issue("one")).unwrap();
@@ -341,7 +419,7 @@ fn the_journal_returns_the_events_in_order_and_reports_a_break_when_it_is_replac
     db.journal_commit(&n2).unwrap();
 
     // A stored position that no record matches (a journal from another replica, or one that was emptied).
-    let forged = Position { seq: 99, ts: "2026-01-01T00:00:00Z".into(), issue_id: "jr-zzz".into(), project_id: next.project_id.clone() };
+    let forged = Position { seq: 99, ts: "2026-01-01T00:00:00Z".into(), issue_id: "tp-zzz".into(), project_id: next.project_id.clone() };
     db.journal_commit(&forged).unwrap();
     assert!(matches!(db.journal_read(None).unwrap(), JournalRead::Break(JournalBreak::PositionMismatch { stored_seq: 99, found: None })));
     let wrong_record = Position { seq: 2, ts: "2026-01-01T00:00:00Z".into(), ..next.clone() };
@@ -379,15 +457,15 @@ fn prefixes_are_validated_and_unique_across_the_root() {
             "{bad:?}"
         );
     }
-    let a = fx.db(SYSTEM_A, "pc");
+    let a = fx.db_from_template(SYSTEM_A, "tp");
     a.create(&new_issue("holds the prefix")).unwrap();
-    let e = fx.beads.database(Target::system(SYSTEM_B).unwrap(), "pc").err().expect("must refuse");
-    assert!(matches!(&e, Error::PrefixTaken { prefix, .. } if prefix == "pc"), "{e}");
-    assert!(matches!(fx.beads.database(Target::General, "pc"), Err(Error::PrefixTaken { .. })));
-    assert!(matches!(fx.beads.database(Target::area("net").unwrap(), "pc"), Err(Error::PrefixTaken { .. })));
+    let e = fx.beads.database(Target::system(SYSTEM_B).unwrap(), "tp").err().expect("must refuse");
+    assert!(matches!(&e, Error::PrefixTaken { prefix, .. } if prefix == "tp"), "{e}");
+    assert!(matches!(fx.beads.database(Target::General, "tp"), Err(Error::PrefixTaken { .. })));
+    assert!(matches!(fx.beads.database(Target::area("net").unwrap(), "tp"), Err(Error::PrefixTaken { .. })));
     // The same target with another prefix is a mismatch, with the same prefix it is the same database.
-    assert!(matches!(fx.beads.database(Target::system(SYSTEM_A).unwrap(), "pd"), Err(Error::PrefixMismatch { .. })));
-    assert!(fx.beads.database(Target::system(SYSTEM_A).unwrap(), "pc").is_ok());
+    assert!(matches!(fx.beads.database(Target::system(SYSTEM_A).unwrap(), "tq"), Err(Error::PrefixMismatch { .. })));
+    assert!(fx.beads.database(Target::system(SYSTEM_A).unwrap(), "tp").is_ok());
 
     // Two handles created before either database exists: the second creation is refused, not silently shared.
     let b1 = fx.beads.database(Target::General, "gg").unwrap();
@@ -404,7 +482,7 @@ fn prefixes_are_validated_and_unique_across_the_root() {
 #[test]
 fn a_run_that_takes_too_long_is_stopped_with_a_clear_error() {
     let Some(fx) = Fixture::new() else { return };
-    let db = fx.db(SYSTEM_A, "to");
+    let db = fx.db_from_template(SYSTEM_A, "tp");
     db.create(&new_issue("x")).unwrap();
     let bd = VerifiedBd::locate(None).unwrap();
     let mut config = Config::new(fx.beads.root(), "tester");
@@ -423,9 +501,103 @@ fn the_test_roots_are_outside_the_repository_and_the_project_beads_is_not_touche
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
     assert!(!fx.beads.root().starts_with(&repo));
     // A full cycle of work, then the comparison with the state before the first test (done again when `fx` drops).
-    let db = fx.db(SYSTEM_A, "pr");
+    let db = fx.db_from_template(SYSTEM_A, "tp");
     let issue = db.create(&new_issue("x")).unwrap();
     db.close(&issue.id, "done").unwrap();
     assert!(project_beads().is_dir(), "the project's .beads is expected next to the crates");
     assert_eq!(&project_state(), BASELINE.get().unwrap());
+}
+
+#[test]
+fn a_journal_cut_below_the_stored_position_is_detected_and_the_full_export_resumes_it() {
+    let Some(fx) = Fixture::new() else { return };
+    let db = fx.db_from_template(SYSTEM_A, "tp");
+    for i in 0..5 {
+        db.create(&new_issue(&format!("issue {i}"))).unwrap();
+    }
+    let JournalRead::Events { next: after_two, .. } = db.journal_read(Some(2)).unwrap() else { panic!("unexpected break") };
+    db.journal_commit(&after_two.unwrap()).unwrap();
+    assert!(matches!(db.journal_read(None).unwrap(), JournalRead::Events { events, .. } if events.len() == 3));
+
+    // The journal loses its start, as when the offline time outlasts the retention of `bd`: cut by `bd` itself.
+    fx.raw_bd(&db, &["events", "prune", "--before=4", "--json"]);
+    match db.journal_read(None).unwrap() {
+        JournalRead::Break(JournalBreak::Truncated { since: 1, floor: 4, head: 5 }) => {}
+        other => panic!("expected a truncated journal, got {other:?}"),
+    }
+    // The fallback: every issue, and the position of the head found from the error of `bd`.
+    let export = db.full_export().unwrap();
+    assert_eq!(export.lines.len(), 5);
+    let resume = export.resume.unwrap();
+    assert_eq!(resume.seq, 5);
+    db.journal_commit(&resume).unwrap();
+    assert!(matches!(db.journal_read(None).unwrap(), JournalRead::Events { events, .. } if events.is_empty()));
+    db.create(&new_issue("after the export")).unwrap();
+    assert!(matches!(db.journal_read(None).unwrap(), JournalRead::Events { events, .. } if events.len() == 1 && events[0].seq == 6));
+
+    // A journal that was never cut gives the same head without the error to read it from.
+    let whole = fx.db_from_template(SYSTEM_B, "tq");
+    whole.create(&new_issue("only")).unwrap();
+    whole.create(&new_issue("two")).unwrap();
+    assert_eq!(whole.full_export().unwrap().resume.unwrap().seq, 2);
+}
+
+#[test]
+fn two_instances_on_one_root_cannot_both_claim_the_same_prefix() {
+    // Two `Beads` on one data root have separate in-process locks, as two processes (a second window, the test
+    // driver) would: only the lock file in the root keeps both from passing the check of the prefix.
+    let Some(fx) = Fixture::new() else { return };
+    let other = Beads::new(Config::new(fx.beads.root(), "tester"), VerifiedBd::locate(None).unwrap()).unwrap();
+    let a = fx.beads.database(Target::General, "cc").unwrap();
+    let b = other.database(Target::area("net").unwrap(), "cc").unwrap();
+    let handles = [a, b].map(|db| std::thread::spawn(move || db.create(&new_issue("x")).map(|_| ())));
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{results:?}");
+    assert!(results.iter().any(|r| matches!(r, Err(Error::PrefixTaken { .. }))), "{results:?}");
+}
+
+#[test]
+fn the_journal_is_pruned_up_to_the_acknowledged_position_and_not_beyond() {
+    let Some(fx) = Fixture::new() else { return };
+    let db = fx.db_from_template(SYSTEM_A, "tp");
+    for i in 0..6 {
+        db.create(&new_issue(&format!("issue {i}"))).unwrap();
+    }
+    let JournalRead::Events { events, next } = db.journal_read(None).unwrap() else { panic!("unexpected break") };
+    let project = next.unwrap().project_id;
+    assert!(project.is_some());
+    let at = |seq: usize| position_of(&events[seq - 1], &project);
+
+    // A database made earlier keeps the default retention of `bd` (7 days: it would protect every record).
+    fx.raw_bd(&db, &["config", "set", "events-journal-retain-days", "7"]);
+    fx.raw_bd(&db, &["config", "set", "events-journal-retain-rows", "100000"]);
+    // Records 1 to 3 go, 4 (the acknowledged one) and the two after it stay.
+    assert_eq!(db.journal_prune(&at(4)).unwrap(), JournalPrune::Pruned(3));
+    assert_eq!(db.journal_prune(&at(4)).unwrap(), JournalPrune::Pruned(0), "nothing is left to prune");
+    let JournalRead::Events { events: rest, .. } = db.journal_read_from(Some(&at(4)), None).unwrap() else { panic!("a break after the prune") };
+    assert_eq!(rest.iter().map(|e| e.seq).collect::<Vec<_>>(), [5, 6], "what was not acknowledged is kept");
+    let JournalRead::Events { events: from_five, .. } = db.journal_read_from(Some(&at(5)), None).unwrap() else { panic!() };
+    assert_eq!(from_five.iter().map(|e| e.seq).collect::<Vec<_>>(), [6]);
+    assert!(matches!(db.journal_read_from(None, None).unwrap(), JournalRead::Break(JournalBreak::Truncated { floor: 4, head: 6, .. })));
+
+    // A position that is not in the journal, a stale one and one of another database delete nothing.
+    let forged = Position { seq: 99, ts: "2026-01-01T00:00:00Z".into(), issue_id: "tp-zzz".into(), project_id: project.clone() };
+    assert_eq!(db.journal_prune(&forged).unwrap(), JournalPrune::Break(JournalBreak::PositionMismatch { stored_seq: 99, found: None }));
+    let wrong_record = Position { ts: "2026-01-01T00:00:00Z".into(), ..at(5) };
+    assert_eq!(db.journal_prune(&wrong_record).unwrap(), JournalPrune::Break(JournalBreak::PositionMismatch { stored_seq: 5, found: Some(5) }));
+    assert!(matches!(db.journal_prune(&at(2)).unwrap(), JournalPrune::Break(JournalBreak::Truncated { floor: 4, .. })));
+    let other_db = Position { project_id: Some("00000000-0000-4000-8000-000000000000".into()), ..at(5) };
+    assert_eq!(db.journal_prune(&other_db).unwrap(), JournalPrune::Break(JournalBreak::DatabaseChanged));
+    let JournalRead::Events { events: still, .. } = db.journal_read_from(Some(&at(4)), None).unwrap() else { panic!() };
+    assert_eq!(still.len(), 2, "the refused prunes deleted nothing");
+
+    // Everything acknowledged: the last record stays, the journal goes on after it.
+    assert_eq!(db.journal_prune(&at(6)).unwrap(), JournalPrune::Pruned(2));
+    assert!(matches!(db.journal_read_from(Some(&at(6)), None).unwrap(), JournalRead::Events { events, .. } if events.is_empty()));
+    db.create(&new_issue("after the prune")).unwrap();
+    let JournalRead::Events { events: next_events, .. } = db.journal_read_from(Some(&at(6)), None).unwrap() else { panic!() };
+    assert_eq!(next_events.iter().map(|e| e.seq).collect::<Vec<_>>(), [7]);
+    // A database that does not exist has nothing to prune.
+    let missing = fx.db(SYSTEM_B, "tq");
+    assert_eq!(missing.journal_prune(&at(1)).unwrap(), JournalPrune::Break(JournalBreak::DatabaseChanged));
 }

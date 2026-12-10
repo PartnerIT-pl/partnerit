@@ -25,6 +25,8 @@ use crate::{
 /// root is checked without a central file.
 pub(crate) const META_FILE: &str = "partnerit-beads.json";
 const HOME_DIR: &str = ".bd-home";
+/// File in the data root that serialises the claim of a prefix between processes (see `ensure_initialized`).
+const PREFIX_LOCK: &str = ".prefix.lock";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -222,6 +224,12 @@ impl Database {
     /// Whether the database has been created.
     pub fn exists(&self) -> bool {
         self.dir.join(".beads").join("metadata.json").is_file()
+    }
+
+    /// Creates the empty database now (the first write does it otherwise). Does nothing when it exists.
+    pub fn ensure_created(&self) -> Result<()> {
+        let _turn = self.state.lock.write().expect("database lock");
+        self.ensure_initialized()
     }
 
     // ---- typed commands -------------------------------------------------------------------------------------
@@ -426,13 +434,26 @@ impl Database {
         }
         self.check_location()?;
         let _creating = self.inner.init_lock.lock().expect("init lock");
-        // Again under the lock: another target may have taken the prefix since `Beads::database`.
-        let beads = Beads { inner: self.inner.clone() };
-        beads.check_prefix_free(&self.prefix, &self.dir)?;
-        fs::create_dir_all(&self.dir).map_err(|e| io_err(format!("cannot create {}", self.dir.display()), e))?;
-        self.check_location()?;
-        let meta = Meta { format: 1, prefix: self.prefix.clone(), kind: self.target.kind().to_string() };
-        atomic_write(&self.dir.join(META_FILE), &serde_json::to_vec_pretty(&meta).expect("meta"))?;
+        {
+            // The mutex above serialises the threads of this process; the lock file serialises processes (a second
+            // window, the test driver, a tool run next to the application). It is held from the check of the prefix
+            // until the prefix is claimed by the file of the database, so two processes cannot both see it free.
+            // The operating system releases it when the process dies.
+            let lock = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(self.inner.root.join(PREFIX_LOCK))
+                .map_err(|e| io_err("cannot open the prefix lock file", e))?;
+            lock.lock().map_err(|e| io_err("cannot lock the prefix lock file", e))?;
+            // Again under the lock: another target may have taken the prefix since `Beads::database`.
+            let beads = Beads { inner: self.inner.clone() };
+            beads.check_prefix_free(&self.prefix, &self.dir)?;
+            fs::create_dir_all(&self.dir).map_err(|e| io_err(format!("cannot create {}", self.dir.display()), e))?;
+            self.check_location()?;
+            let meta = Meta { format: 1, prefix: self.prefix.clone(), kind: self.target.kind().to_string() };
+            atomic_write(&self.dir.join(META_FILE), &serde_json::to_vec_pretty(&meta).expect("meta"))?;
+        }
 
         let result = self.initialize();
         if result.is_err() {
@@ -457,6 +478,7 @@ impl Database {
             let set = ["config".to_string(), "set".into(), key.into(), value.into()];
             ok_or_failed("config set", self.exec(&set, false)?)?;
         }
+        self.ensure_journal_retention()?;
         // The setting must be in the file of the database: the environment variable would hide a failed `config set`.
         let saved = fs::read_to_string(self.dir.join(".beads").join("config.yaml")).unwrap_or_default();
         if !saved.lines().any(|l| l.trim() == "events-journal: true") {

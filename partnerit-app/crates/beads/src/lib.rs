@@ -44,6 +44,6 @@ pub use conventions::ISSUE_CONVENTIONS;
 pub use db::{Beads, Config, Database, RunOutput};
 pub use error::{Captured, Error, Result};
 pub use issue::{Filter, Issue, IssueUpdate, NewIssue};
-pub use journal::{FullExport, JournalBreak, JournalEvent, JournalRead, Position};
+pub use journal::{FullExport, JournalBreak, JournalEvent, JournalPrune, JournalRead, Position};
 pub use locate::{host_triple, VerifiedBd};
 pub use target::{validate_prefix, Target};
