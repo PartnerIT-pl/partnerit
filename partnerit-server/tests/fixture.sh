@@ -77,6 +77,11 @@ fixture_down() {
 }
 
 fixture_up() {
+  # A fresh checkout or git worktree has no dependencies; without them the build fails with an unrelated message.
+  if [ ! -d "$FIXTURE_SERVER_DIR/node_modules" ]; then
+    echo "fixture: $FIXTURE_SERVER_DIR/node_modules is missing: run 'npm ci' there (or, in a git worktree, link node_modules from the main checkout)" >&2
+    return 1
+  fi
   if command -v flock >/dev/null 2>&1; then
     # Checked first: a failed redirection of a bare `exec` would end a non-interactive shell.
     : >>"$FIXTURE_LOCK" 2>/dev/null || { echo "fixture: cannot write the lock $FIXTURE_LOCK" >&2; return 1; }

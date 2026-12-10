@@ -161,6 +161,7 @@ helper() { node "$PARTNERIT_E2E_HELPER" "$@"; }
 
 if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
   echo "# building the page"
+  [ -d "$APP/ui/node_modules" ] || { echo "FAIL: $APP/ui/node_modules is missing: run 'npm ci' there (or, in a git worktree, link node_modules from the main checkout)"; exit 1; }
   (cd "$APP/ui" && "${LIM[@]}" npm run build >"$WORK/ui-build.log" 2>&1) || { echo "FAIL: the page did not build"; tail -20 "$WORK/ui-build.log"; exit 1; }
   echo "# building the terminal core (sidecars/build-core.sh)"
   "${LIM[@]}" "$APP/sidecars/build-core.sh" >>"$WORK/cargo-build.log" 2>&1 || { echo "FAIL: the terminal core did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
