@@ -63,6 +63,7 @@ use crate::prompts::{self, Choice, PromptsView, Typed, WindowPrompts};
 use crate::sync::{SyncParts, SyncRun, SyncView};
 use partnerit_approvals::{Approvals, ApprovalId, Config as ApprovalsConfig, Panel, PanelDecision, Status};
 use crate::settings::WorkMode;
+use crate::tools_status::{self, StartFailure, ToolsStatus};
 use partnerit_audit::{Context, Event, SystemClock, Writer, WriterConfig};
 use partnerit_mcp::{Host, HostConfig, HostEvent, PeerCheck, ServerHandle};
 use partnerit_ssh::askpass::{AskpassConfig, AskpassService};
@@ -227,6 +228,12 @@ pub struct Services {
     last_registry: Mutex<Weak<Registry>>,
     /// The knowledge base of the last login, released like the registry.
     last_kb: Mutex<Weak<Kb>>,
+    /// Why the last start of the tools failed (`tools_status.rs`); cleared by a start that succeeds and when the login ends.
+    failure: Mutex<Option<StartFailure>>,
+    /// A start the page can see is in progress (the first one of a login, or a retry the user asked for).
+    starting: AtomicBool,
+    /// The state last sent to the page, so that the event goes out only when it changes.
+    last_status: Mutex<Option<ToolsStatus>>,
 }
 
 /// The runtime directory of this application: the password socket's directory and the core's socket (`core/`) go there.
@@ -254,6 +261,23 @@ struct FeedStores {
     beads: Option<partnerit_beads::Beads>,
     kb: Option<Arc<Kb>>,
     registry: Option<Arc<Registry>>,
+}
+
+/// Why a store of the window could not be opened: another process holds it (a failure of the start), or anything else
+/// (the store is then absent and the tools that need it are not offered).
+enum OpenError {
+    Locked(String),
+    Other(String),
+}
+
+/// Opens the audit log of `device` below `data_dir`. A log another process holds is `audit_locked`; every other
+/// failure is `audit_unwritable`.
+fn open_audit(data_dir: &Path, device: &str) -> Result<Writer, StartFailure> {
+    let dir = data_dir.join("audit");
+    create_private_dir(&dir).map_err(|e| StartFailure::new(tools_status::AUDIT_UNWRITABLE, format!("the audit directory {} could not be created: {e}", dir.display())))?;
+    let path = dir.join(format!("{}.jsonl", file_name_of(device)));
+    Writer::open(&path, WriterConfig { device_id: device.to_string() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock))
+        .map_err(|e| StartFailure::from_audit(&path, &e))
 }
 
 /// A safe file name for a device id.
@@ -310,6 +334,9 @@ impl Services {
             started_agents: Arc::new(Mutex::new(Vec::new())),
             last_registry: Mutex::new(Weak::new()),
             last_kb: Mutex::new(Weak::new()),
+            failure: Mutex::new(None),
+            starting: AtomicBool::new(false),
+            last_status: Mutex::new(None),
         })
     }
 
@@ -352,9 +379,9 @@ impl Services {
     }
 
     /// Opens the registry of hosts and systems, waiting (bounded) for the previous login's handle to be released.
-    async fn open_registry(&self) -> Result<Arc<Registry>, String> {
+    async fn open_registry(&self) -> Result<Arc<Registry>, OpenError> {
         let dir = self.data_dir.join("systems");
-        create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        create_private_dir(&dir).map_err(|e| OpenError::Other(format!("{}: {e}", dir.display())))?;
         let deadline = tokio::time::Instant::now() + REGISTRY_RELEASE;
         loop {
             match Registry::open(&dir) {
@@ -366,15 +393,16 @@ impl Services {
                 Err(partnerit_systems::Error::Locked { .. }) if tokio::time::Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                Err(e) => return Err(e.to_string()),
+                Err(e @ partnerit_systems::Error::Locked { .. }) => return Err(OpenError::Locked(e.to_string())),
+                Err(e) => return Err(OpenError::Other(e.to_string())),
             }
         }
     }
 
     /// Opens the knowledge base, waiting (bounded) for the previous login's handle to be released.
-    async fn open_kb(&self) -> Result<Arc<Kb>, String> {
+    async fn open_kb(&self) -> Result<Arc<Kb>, OpenError> {
         let dir = self.data_dir.join("kb");
-        create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        create_private_dir(&dir).map_err(|e| OpenError::Other(format!("{}: {e}", dir.display())))?;
         let deadline = tokio::time::Instant::now() + REGISTRY_RELEASE;
         loop {
             match Kb::open(&dir) {
@@ -386,7 +414,8 @@ impl Services {
                 Err(partnerit_feed::partnerit_kb::Error::Locked { .. }) if tokio::time::Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                Err(e) => return Err(e.to_string()),
+                Err(e @ partnerit_feed::partnerit_kb::Error::Locked { .. }) => return Err(OpenError::Locked(e.to_string())),
+                Err(e) => return Err(OpenError::Other(e.to_string())),
             }
         }
     }
@@ -489,7 +518,50 @@ impl Services {
 
     /// Like [`Services::running`], as the page's error.
     pub(crate) fn require(&self) -> Result<Arc<Running>, ApiError> {
-        self.running().ok_or_else(|| ApiError::new("services_stopped"))
+        self.running().ok_or_else(|| self.not_running())
+    }
+
+    /// The error of a command that needs the services while they do not run: `tools_failed` with the reason when the
+    /// start failed (so nothing runs unguarded and the page can say why), `services_stopped` otherwise.
+    pub(crate) fn not_running(&self) -> ApiError {
+        match lock(&self.failure).as_ref() {
+            Some(f) => tools_status::refusal(f),
+            None => ApiError::new("services_stopped"),
+        }
+    }
+
+    /// The state of the tools (`tools_status.rs`).
+    pub fn tools_status(&self) -> ToolsStatus {
+        tools_status::status_of(
+            self.running().is_some(),
+            self.starting.load(Ordering::SeqCst),
+            lock(&self.failure).as_ref(),
+            self.wanted.load(Ordering::SeqCst),
+        )
+    }
+
+    /// Sends the state of the tools to the page when it differs from the one sent last.
+    fn publish_tools_status(&self) {
+        let status = self.tools_status();
+        let mut last = lock(&self.last_status);
+        if last.as_ref() != Some(&status) {
+            *last = Some(status.clone());
+            drop(last);
+            crate::page::emit(&self.app, tools_status::EVENT, status);
+        }
+    }
+
+    /// The login gate's check, for the command `tools_retry`.
+    pub(crate) fn gate_may_start_work(&self) -> Result<(), ApiError> {
+        self.gate.may_start_work()?;
+        Ok(())
+    }
+
+    /// Starts the tools again at the user's request (the other process may have exited) and returns the new state.
+    /// When they run already, nothing changes.
+    pub async fn retry_tools(&self) -> ToolsStatus {
+        self.start_attempt(true).await;
+        self.tools_status()
     }
 
     /// Like [`Services::require`], after the login gate (the commands of the inbox and the synchronisation, like those
@@ -532,7 +604,7 @@ impl Services {
             None if self.gate.allows_all() => (None, self.local_device()),
             None => return Err("nobody is logged in, so the device of the audit log is not known".into()),
         };
-        let audit = self.audit_for(&device)?;
+        let audit = self.audit_for(&device).map_err(|f| f.detail)?;
         let ctx = Context { user_id: user, ..Context::default() };
         let data = json!({ "from": from.as_str(), "to": to.as_str() });
         audit.append(&ctx, Event::Unknown { kind: WORK_MODE_CHANGED.into(), data }).map(|_| ()).map_err(|e| e.to_string())
@@ -564,11 +636,18 @@ impl Services {
     /// The user may work: a start that follows will create the services.
     pub fn want(&self) {
         self.wanted.store(true, Ordering::SeqCst);
+        self.publish_tools_status();
     }
 
     /// Creates the services when they are wanted, the login gate lets work start and the core is ready. Harmless to
-    /// call again (a renewal calls it every few minutes).
+    /// call again (a renewal calls it every few minutes: after a failure it tries again, but says nothing new while
+    /// the reason stays the same).
     pub async fn start(&self) {
+        self.start_attempt(false).await;
+    }
+
+    /// One attempt to create the services. `explicit` is the user's retry: the page then sees `starting` meanwhile.
+    async fn start_attempt(&self, explicit: bool) {
         let _turn = self.lifecycle.lock().await;
         if self.closing.load(Ordering::SeqCst) || !self.wanted.load(Ordering::SeqCst) || self.running().is_some() || self.gate.may_start_work().is_err() {
             return;
@@ -580,9 +659,18 @@ impl Services {
                 return;
             }
         };
-        match self.create(core).await {
+        let failed_before = lock(&self.failure).is_some();
+        if explicit || !failed_before {
+            self.starting.store(true, Ordering::SeqCst);
+            self.publish_tools_status();
+        }
+        let result = self.create(core).await;
+        self.starting.store(false, Ordering::SeqCst);
+        match result {
             Ok(running) => {
+                *lock(&self.failure) = None;
                 *lock(&self.running) = Some(running.clone());
+                self.publish_tools_status();
                 self.record_login(&running);
                 emit_prompts(&self.app, running.prompts.view());
                 emit_approvals(&self.app, &running.panel, &running.ssh, &running.rdp.mgr, &running.vnc.mgr, &running.web.mgr);
@@ -593,32 +681,47 @@ impl Services {
                 crate::page::emit(&self.app, crate::sync::EVENT, running.sync_view());
                 crate::inbox::emit(&self.app, running.incident_store());
             }
-            Err(e) => eprintln!("[partnerit] the tools could not be started: {e}"),
+            Err(failure) => {
+                let previous = lock(&self.failure).replace(failure.clone());
+                if previous.as_ref() != Some(&failure) {
+                    eprintln!("[partnerit] the tools could not be started: {failure}");
+                    self.record_start_failure(&failure);
+                }
+                self.publish_tools_status();
+            }
         }
     }
 
-    fn audit_for(&self, device: &str) -> Result<Arc<Writer>, String> {
+    /// Records a failed start as the audit record `tools_start_failed` when the audit log is open (the failure came after
+    /// it was opened). When the audit log itself is the problem there is no audit: the log line printed by the caller
+    /// is the record.
+    fn record_start_failure(&self, failure: &StartFailure) {
+        let Some((_, writer)) = lock(&self.audit).clone() else { return };
+        let user = self.gate.account().map(|(user, _)| user);
+        let data = json!({ "code": failure.code, "detail": failure.detail });
+        let event = Event::Unknown { kind: tools_status::START_FAILED_KIND.into(), data };
+        if let Err(e) = writer.append(&Context { user_id: user, ..Context::default() }, event) {
+            eprintln!("[partnerit] the record of the failed start could not be written: {e}");
+        }
+    }
+
+    fn audit_for(&self, device: &str) -> Result<Arc<Writer>, StartFailure> {
         let mut slot = lock(&self.audit);
         if let Some((d, w)) = slot.as_ref() {
             if d == device {
                 return Ok(w.clone());
             }
         }
-        let dir = self.data_dir.join("audit");
-        create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let path = dir.join(format!("{}.jsonl", file_name_of(device)));
-        let writer = Writer::open(&path, WriterConfig { device_id: device.to_string() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock))
-            .map_err(|e| format!("the audit log {} could not be opened: {e}", path.display()))?;
-        let writer = Arc::new(writer);
+        let writer = Arc::new(open_audit(&self.data_dir, device)?);
         *slot = Some((device.to_string(), writer.clone()));
         Ok(writer)
     }
 
-    async fn create(&self, core: Arc<Core>) -> Result<Arc<Running>, String> {
+    async fn create(&self, core: Arc<Core>) -> Result<Arc<Running>, StartFailure> {
         let (user, device) = match self.gate.account() {
             Some((user, device)) => (Some(user), device),
             None if self.gate.allows_all() => (None, self.local_device()),
-            None => return Err("no login".into()),
+            None => return Err(StartFailure::from("no login".to_string())),
         };
         let audit = self.audit_for(&device)?;
         let incidents = self.incident_store_for(&device, &audit)?;
@@ -689,7 +792,8 @@ impl Services {
         // The registry of hosts and systems, and the `bd` tool on it. Either may be missing; the other tools still work.
         let systems = match self.open_registry().await {
             Ok(r) => Some(r),
-            Err(e) => {
+            Err(OpenError::Locked(e)) => return Err(StartFailure::store_locked("the registry of hosts and systems", e)),
+            Err(OpenError::Other(e)) => {
                 eprintln!("[partnerit] the registry of hosts and systems could not be opened: {e}");
                 None
             }
@@ -697,7 +801,8 @@ impl Services {
         let beads = self.register_beads(&host, systems.as_ref(), &audit, user.clone()).await;
         let kb = match self.open_kb().await {
             Ok(k) => Some(k),
-            Err(e) => {
+            Err(OpenError::Locked(e)) => return Err(StartFailure::store_locked("the knowledge base", e)),
+            Err(OpenError::Other(e)) => {
                 eprintln!("[partnerit] the knowledge base could not be opened: {e}");
                 None
             }
@@ -868,6 +973,7 @@ impl Services {
         self.wanted.store(false, Ordering::SeqCst);
         let stopped = tauri::async_runtime::block_on(async {
             let _turn = self.lifecycle.lock().await;
+            *lock(&self.failure) = None;
             let Some(r) = lock(&self.running).take() else { return false };
             r.prompts.cancel_all();
             r.rdp.prompts.cancel_all();
@@ -949,6 +1055,7 @@ impl Services {
             }
             true
         });
+        self.publish_tools_status();
         if stopped {
             emit_prompts(&self.app, PromptsView::default());
             crate::page::emit(&self.app, crate::rdp_prompts::EVENT, crate::rdp_prompts::RdpPromptsView::default());
@@ -1349,6 +1456,39 @@ mod tests {
         assert_eq!(json, json!({"kind": "web", "session": "ai-web-panel", "origin": "https://panel.example.test"}));
         let gone = hold_view(&status(Some("web-9")), None, &[], &[], &[], &[]);
         assert_eq!(gone.origin, OriginView::Web { session: "web-9".into(), origin: None });
+    }
+
+    #[test]
+    fn an_audit_log_held_by_another_writer_fails_the_start_and_a_retry_after_the_release_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let holder = open_audit(dir.path(), "dev-1").expect("the first open succeeds");
+
+        let failure = open_audit(dir.path(), "dev-1").err().expect("the second open is refused");
+        assert_eq!(failure.code, tools_status::AUDIT_LOCKED);
+        assert!(failure.detail.contains("dev-1.jsonl"), "{}", failure.detail);
+        let status = tools_status::status_of(false, false, Some(&failure), true);
+        assert_eq!(status.state, "failed");
+        assert_eq!(status.reason.unwrap().code, "audit_locked");
+        // While it is failed, a launch is refused with the reason instead of running without the tools.
+        let refusal = tools_status::refusal(&failure);
+        assert_eq!(refusal.code, "tools_failed");
+        assert_eq!(refusal.data["code"], "audit_locked");
+
+        drop(holder);
+        let writer = open_audit(dir.path(), "dev-1").expect("the retry after the release succeeds");
+        assert_eq!(tools_status::status_of(true, false, None, true).state, "ready");
+        drop(writer);
+    }
+
+    #[test]
+    fn an_audit_log_of_another_device_is_unwritable_not_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = open_audit(dir.path(), "dev-1").unwrap();
+        first.append(&Context::default(), Event::Unknown { kind: "x".into(), data: json!({}) }).unwrap();
+        drop(first);
+        std::fs::rename(dir.path().join("audit/dev-1.jsonl"), dir.path().join("audit/dev-2.jsonl")).unwrap();
+        let failure = open_audit(dir.path(), "dev-2").err().expect("the file belongs to dev-1");
+        assert_eq!(failure.code, tools_status::AUDIT_UNWRITABLE);
     }
 
     #[test]

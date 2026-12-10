@@ -714,7 +714,7 @@ pub async fn start_with(
 ) -> Result<AgentView, ApiError> {
     gate.may_start_work()?;
     let cli = parse_cli(&request.cli)?;
-    let running = services.running().ok_or_else(|| ApiError::new("services_stopped"))?;
+    let running = services.require()?;
     running.agents.start(manager, gate, cli, &request.directory, (request.cols, request.rows), extra).await
 }
 

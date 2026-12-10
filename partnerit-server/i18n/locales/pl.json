@@ -548,7 +548,8 @@
     "web_ended": "Sesja web zakończona",
     "incident_confirmed": "Incydent potwierdzony",
     "incident_dismissed": "Incydent odrzucony",
-    "work_mode_changed": "Zmiana trybu pracy"
+    "work_mode_changed": "Zmiana trybu pracy",
+    "tools_start_failed": "Narzędzia nie uruchomiły się"
   },
   "outcome": {
     "ok": "Udane",

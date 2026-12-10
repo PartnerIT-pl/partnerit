@@ -32,6 +32,7 @@ mod settings;
 mod sidecar;
 mod sync;
 mod terminals;
+mod tools_status;
 mod vnc;
 mod vnc_prompts;
 mod vnc_view;
@@ -96,6 +97,8 @@ macro_rules! commands {
             services::prompt_notice_dismiss,
             services::approvals_pending,
             services::approval_decide,
+            tools_status::tools_status,
+            tools_status::tools_retry,
             agents::agent_start,
             agents::agents_list,
             sessions::sessions_list,

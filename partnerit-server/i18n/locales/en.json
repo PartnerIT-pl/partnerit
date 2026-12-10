@@ -548,7 +548,8 @@
     "web_ended": "Web session ended",
     "incident_confirmed": "Incident confirmed",
     "incident_dismissed": "Incident dismissed",
-    "work_mode_changed": "Work mode changed"
+    "work_mode_changed": "Work mode changed",
+    "tools_start_failed": "The tools did not start"
   },
   "outcome": {
     "ok": "OK",

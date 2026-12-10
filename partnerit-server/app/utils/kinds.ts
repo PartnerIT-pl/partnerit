@@ -90,6 +90,7 @@ export const AUDIT_KINDS = [
   'incident_confirmed',
   'incident_dismissed',
   'work_mode_changed',
+  'tools_start_failed',
 ] as const
 
 export const AUDIT_OUTCOMES = ['ok', 'error', 'refused', 'approved', 'cancelled', 'timed_out'] as const
