@@ -8,7 +8,9 @@
 //!   session" hook) and when the window closes ([`Services::stop_blocking`]), in this order: open password questions
 //!   are answered with a cancel and pending holds are withdrawn as cancelled by the application; the MCP socket stops
 //!   (its open connections are cut, so no agent can start a new call); every agent launch ends (its program is killed,
-//!   its credentials stop working, its directory is removed); every VNC session ends (its open question cancelled, its
+//!   its credentials stop working, its directory is removed); every web session ends (`web.rs`: its open questions
+//!   cancelled, its views closed, its browser closed, its profile removed; the web depends on nothing of the SSH
+//!   layer); every VNC session ends (its open question cancelled, its
 //!   views closed, its tunnel closed: `vnc.rs`), before the SSH sessions, because the tunnels are `ssh` processes of the
 //!   SSH layer; every SSH session ends; every RDP session ends (its open questions cancelled, its views closed, its
 //!   drive directory removed: `rdp.rs`); the sockets' directories are removed and the host with its tools, the registry and the Beads handle are dropped;
@@ -47,6 +49,8 @@
 //! below `<data directory>/beads/`. The password socket is `<runtime directory>/askpass/askpass.sock`, the MCP socket
 //! of the agents `<runtime directory>/mcp/app.sock`, the launch directories `<runtime directory>/launches/`, the RDP
 //! drive directories `<runtime directory>/rdp/` and the known RDP certificates `<data directory>/rdp/known_certificates`,
+//! the web profiles and downloads `<runtime directory>/web/` and the known web certificates
+//! `<data directory>/web/known_certificates`,
 //! where the runtime directory is `$XDG_RUNTIME_DIR/partnerit` for the installed application and the private temporary
 //! directory of the bundled core otherwise.
 
@@ -106,6 +110,8 @@ pub struct Running {
     pub rdp: Arc<crate::rdp::RdpLayer>,
     /// The VNC layer (`vnc.rs`): the manager of the agents' VNC sessions, the window's question and the views.
     pub vnc: Arc<crate::vnc::VncLayer>,
+    /// The web layer (`web.rs`): the manager of the agents' web sessions, the window's questions and the views.
+    pub web: Arc<crate::web::WebLayer>,
     /// Read by the self-test (direct tool call, the tools offered); the agents and the socket hold their own handles.
     #[cfg_attr(not(feature = "ui-selftest"), allow(dead_code))]
     pub host: Arc<Host>,
@@ -579,9 +585,10 @@ impl Services {
                 *lock(&self.running) = Some(running.clone());
                 self.record_login(&running);
                 emit_prompts(&self.app, running.prompts.view());
-                emit_approvals(&self.app, &running.panel, &running.ssh, &running.rdp.mgr, &running.vnc.mgr);
+                emit_approvals(&self.app, &running.panel, &running.ssh, &running.rdp.mgr, &running.vnc.mgr, &running.web.mgr);
                 crate::page::emit(&self.app, crate::rdp_prompts::EVENT, running.rdp.prompts.view());
                 crate::page::emit(&self.app, crate::vnc_prompts::EVENT, running.vnc.prompts.view());
+                crate::page::emit(&self.app, crate::web_prompts::EVENT, running.web.prompts.view());
                 crate::sessions::emit(&self.app, crate::sessions::rows_of(&running));
                 crate::page::emit(&self.app, crate::sync::EVENT, running.sync_view());
                 crate::inbox::emit(&self.app, running.incident_store());
@@ -657,6 +664,16 @@ impl Services {
         rdp.mgr.set_approvals(approvals.clone());
         partnerit_rdp_tools::register_tools(host.registry(), &rdp.mgr).map_err(|e| format!("the RDP tools: {e:?}"))?;
 
+        // Web (work package 8.3, `web.rs`): the same approvals; the incident sink is set below with SSH's. The manager
+        // sweeps the profiles that earlier runs left (a killed window leaves them) when it is made.
+        let web = {
+            let app = self.app.clone();
+            let settings = crate::web::settings(&self.runtime_dir, &self.data_dir, user.clone());
+            Arc::new(crate::web::WebLayer::new(audit.clone(), settings, move |view| crate::page::emit(&app, crate::web_prompts::EVENT, view))?)
+        };
+        web.mgr.set_approvals(approvals.clone());
+        partnerit_web_tools::register_tools(host.registry(), &web.mgr).map_err(|e| format!("the web tools: {e:?}"))?;
+
         // VNC (work package 3.3, `vnc.rs`): the same approvals as SSH and RDP; a remote server is reached through a tunnel
         // the SSH layer opens (`via`); the incident sink is set below with SSH's.
         let vnc = {
@@ -708,6 +725,7 @@ impl Services {
         ssh.set_incident_sink(sink.clone());
         rdp.mgr.set_incident_sink(sink.clone());
         vnc.mgr.set_incident_sink(sink.clone());
+        web.mgr.set_incident_sink(sink.clone());
 
         // The knowledge tools of the agents (and the digest after a connect). They need the registry and the knowledge
         // base; the Beads handle is optional (the layer then says the issue databases are not available).
@@ -761,15 +779,16 @@ impl Services {
             let ssh = Arc::downgrade(&ssh);
             let rdp = Arc::downgrade(&rdp);
             let vnc = Arc::downgrade(&vnc);
+            let web = Arc::downgrade(&web);
             let mut changes = panel.subscribe();
             tauri::async_runtime::spawn(async move {
                 while changes.changed().await.is_ok() {
-                    let (Some(ssh), Some(rdp), Some(vnc)) = (ssh.upgrade(), rdp.upgrade(), vnc.upgrade()) else { return };
-                    emit_approvals(&app, &panel, &ssh, &rdp.mgr, &vnc.mgr);
+                    let (Some(ssh), Some(rdp), Some(vnc), Some(web)) = (ssh.upgrade(), rdp.upgrade(), vnc.upgrade(), web.upgrade()) else { return };
+                    emit_approvals(&app, &panel, &ssh, &rdp.mgr, &vnc.mgr, &web.mgr);
                 }
             })
         };
-        let sessions_watcher = crate::sessions::watch(self.app.clone(), &host, &ssh, &rdp, &vnc, &agents, systems.as_ref());
+        let sessions_watcher = crate::sessions::watch(self.app.clone(), &host, &ssh, &rdp, &vnc, &web, &agents, systems.as_ref());
         let sync_watcher = {
             let app = self.app.clone();
             let sync = sync.clone();
@@ -790,6 +809,7 @@ impl Services {
         Ok(Arc::new(Running {
             rdp,
             vnc,
+            web,
             host,
             ssh,
             agents,
@@ -852,12 +872,17 @@ impl Services {
             r.prompts.cancel_all();
             r.rdp.prompts.cancel_all();
             r.vnc.prompts.cancel_all();
+            r.web.prompts.cancel_all();
             let withdrawn = r.panel.cancel_all_pending();
             // The agents first, before the SSH sessions: the socket stops (its open connections are cut), then every
             // launch ends, so no agent can issue a new call while the sessions close.
             lock(&r.server).take();
             if tokio::time::timeout(AGENTS_END_LIMIT, r.agents.end_all()).await.is_err() {
                 eprintln!("[partnerit] ending the agent launches timed out");
+            }
+            // The web has no dependency on the other layers: its sessions are browsers of their own.
+            if tokio::time::timeout(END_LIMIT, r.web.end(reason)).await.is_err() {
+                eprintln!("[partnerit] ending the web sessions timed out");
             }
             // VNC before SSH: a tunnel is an `ssh` process of the SSH layer, and a session that ends first closes its own
             // tunnel and records the end of the login as the reason.
@@ -928,6 +953,7 @@ impl Services {
             emit_prompts(&self.app, PromptsView::default());
             crate::page::emit(&self.app, crate::rdp_prompts::EVENT, crate::rdp_prompts::RdpPromptsView::default());
             crate::page::emit(&self.app, crate::vnc_prompts::EVENT, crate::vnc_prompts::VncPromptsView::default());
+            crate::page::emit(&self.app, crate::web_prompts::EVENT, crate::web_prompts::WebPromptsView::default());
             crate::page::emit(&self.app, APPROVALS_EVENT, Vec::<HoldView>::new());
             crate::page::emit(&self.app, crate::agents::AGENTS_EVENT, Vec::<crate::agents::AgentView>::new());
             crate::page::emit(&self.app, crate::sessions::EVENT, Vec::<crate::sessions::SessionRow>::new());
@@ -1036,6 +1062,9 @@ pub enum OriginView {
     Rdp { session: String, target: Option<String> },
     /// A VNC session (`kind == "vnc"`): its name and target (`host:port`), when it still exists.
     Vnc { session: String, target: Option<String> },
+    /// A web session (`kind == "web"`): its name and the origin of its current page, when it still exists. The hold's
+    /// element has a picture: the command `approval_picture` (`web.rs`).
+    Web { session: String, origin: Option<String> },
     /// The agent's own shell, in its working directory.
     Local { directory: Option<String> },
     Other { origin: String },
@@ -1071,8 +1100,22 @@ pub struct HoldView {
     pub sections: Vec<SectionView>,
 }
 
-pub fn hold_view(s: &Status, origin: Option<partnerit_approvals::HoldOrigin>, sessions: &[partnerit_ssh::SessionInfo], rdp: &[partnerit_rdp_tools::SessionInfo], vnc: &[partnerit_vnc_tools::SessionInfo]) -> HoldView {
+pub fn hold_view(
+    s: &Status,
+    origin: Option<partnerit_approvals::HoldOrigin>,
+    sessions: &[partnerit_ssh::SessionInfo],
+    rdp: &[partnerit_rdp_tools::SessionInfo],
+    vnc: &[partnerit_vnc_tools::SessionInfo],
+    web: &[partnerit_web_tools::SessionInfo],
+) -> HoldView {
     let origin = match (&s.session, origin) {
+        (Some(key), _) if key.starts_with("web-") => {
+            let id = key.trim_start_matches("web-").parse::<u64>().ok();
+            match web.iter().find(|i| Some(i.id) == id) {
+                Some(i) => OriginView::Web { session: i.name.clone(), origin: Some(i.origin.clone()) },
+                None => OriginView::Web { session: key.clone(), origin: None },
+            }
+        }
         (Some(key), _) if key.starts_with("vnc-") => {
             let id = key.trim_start_matches("vnc-").parse::<u64>().ok();
             match vnc.iter().find(|i| Some(i.id) == id) {
@@ -1133,15 +1176,16 @@ pub fn hold_view(s: &Status, origin: Option<partnerit_approvals::HoldOrigin>, se
     }
 }
 
-fn holds(panel: &Panel, ssh: &SshManager, rdp: &partnerit_rdp_tools::RdpManager, vnc: &partnerit_vnc_tools::VncManager) -> Vec<HoldView> {
+fn holds(panel: &Panel, ssh: &SshManager, rdp: &partnerit_rdp_tools::RdpManager, vnc: &partnerit_vnc_tools::VncManager, web: &partnerit_web_tools::WebManager) -> Vec<HoldView> {
     let sessions = ssh.list();
     let rdp = rdp.list();
     let vnc = vnc.list();
-    panel.pending().iter().map(|s| hold_view(s, panel.origin(&s.id), &sessions, &rdp, &vnc)).collect()
+    let web = web.list();
+    panel.pending().iter().map(|s| hold_view(s, panel.origin(&s.id), &sessions, &rdp, &vnc, &web)).collect()
 }
 
-fn emit_approvals(app: &AppHandle, panel: &Panel, ssh: &SshManager, rdp: &partnerit_rdp_tools::RdpManager, vnc: &partnerit_vnc_tools::VncManager) {
-    crate::page::emit(app, APPROVALS_EVENT, holds(panel, ssh, rdp, vnc));
+fn emit_approvals(app: &AppHandle, panel: &Panel, ssh: &SshManager, rdp: &partnerit_rdp_tools::RdpManager, vnc: &partnerit_vnc_tools::VncManager, web: &partnerit_web_tools::WebManager) {
+    crate::page::emit(app, APPROVALS_EVENT, holds(panel, ssh, rdp, vnc, web));
 }
 
 // ---- commands of the page
@@ -1169,7 +1213,7 @@ pub fn prompt_notice_dismiss(services: State<'_, Arc<Services>>, id: u64) {
 /// The pending holds (the page reads them once, then follows `approvals`).
 #[tauri::command]
 pub fn approvals_pending(services: State<'_, Arc<Services>>) -> Vec<HoldView> {
-    services.running().map(|r| holds(&r.panel, &r.ssh, &r.rdp.mgr, &r.vnc.mgr)).unwrap_or_default()
+    services.running().map(|r| holds(&r.panel, &r.ssh, &r.rdp.mgr, &r.vnc.mgr, &r.web.mgr)).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -1242,7 +1286,7 @@ mod tests {
 
     #[test]
     fn a_hold_shows_its_origin_measurement_and_time_left() {
-        let v = hold_view(&status(Some("ssh-3")), None, &[session(3)], &[], &[]);
+        let v = hold_view(&status(Some("ssh-3")), None, &[session(3)], &[], &[], &[]);
         assert_eq!(v.origin, OriginView::Ssh { session: "ai-127-0-0-1".into(), target: Some("tester@127.0.0.1:2222".into()) });
         assert_eq!(v.remaining_ms, 90_000);
         let s = &v.sections[0];
@@ -1251,9 +1295,9 @@ mod tests {
         assert_eq!(s.notes[0]["kind"], "timed_out");
         assert!(s.notes[0]["text"].as_str().unwrap().contains("5 s"));
 
-        let gone = hold_view(&status(Some("ssh-9")), None, &[session(3)], &[], &[]);
+        let gone = hold_view(&status(Some("ssh-9")), None, &[session(3)], &[], &[], &[]);
         assert_eq!(gone.origin, OriginView::Ssh { session: "ssh-9".into(), target: None });
-        let local = hold_view(&status(None), Some(partnerit_approvals::HoldOrigin { origin: "local shell".into(), cwd: Some("/w".into()) }), &[], &[], &[]);
+        let local = hold_view(&status(None), Some(partnerit_approvals::HoldOrigin { origin: "local shell".into(), cwd: Some("/w".into()) }), &[], &[], &[], &[]);
         assert_eq!(local.origin, OriginView::Local { directory: Some("/w".into()) });
     }
 
@@ -1275,10 +1319,36 @@ mod tests {
             desktop: (1024, 768),
             via: None,
         };
-        let v = hold_view(&status(Some("vnc-4")), None, &[], &[], &[vnc]);
+        let v = hold_view(&status(Some("vnc-4")), None, &[], &[], &[vnc], &[]);
         assert_eq!(v.origin, OriginView::Vnc { session: "ai-127-0-0-1-vnc-5901".into(), target: Some("127.0.0.1:5901".into()) });
-        let gone = hold_view(&status(Some("vnc-9")), None, &[], &[], &[]);
+        let gone = hold_view(&status(Some("vnc-9")), None, &[], &[], &[], &[]);
         assert_eq!(gone.origin, OriginView::Vnc { session: "vnc-9".into(), target: None });
+    }
+
+    #[test]
+    fn a_web_hold_names_its_session_and_origin() {
+        let web = partnerit_web_tools::SessionInfo {
+            name: "ai-web-panel".into(),
+            id: 2,
+            purpose: "check the backups".into(),
+            origin: "https://panel.example.test".into(),
+            url: "https://panel.example.test/hosts".into(),
+            title: "Hosts".into(),
+            tabs: 1,
+            state: "READY",
+            holder: None,
+            idle_secs: 0,
+            created_ms: 0,
+            paused_by: None,
+            paused_since_ms: None,
+            view: (1280, 800),
+        };
+        let v = hold_view(&status(Some("web-2")), None, &[], &[], &[], &[web]);
+        assert_eq!(v.origin, OriginView::Web { session: "ai-web-panel".into(), origin: Some("https://panel.example.test".into()) });
+        let json = serde_json::to_value(&v.origin).unwrap();
+        assert_eq!(json, json!({"kind": "web", "session": "ai-web-panel", "origin": "https://panel.example.test"}));
+        let gone = hold_view(&status(Some("web-9")), None, &[], &[], &[], &[]);
+        assert_eq!(gone.origin, OriginView::Web { session: "web-9".into(), origin: None });
     }
 
     #[test]

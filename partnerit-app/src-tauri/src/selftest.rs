@@ -37,6 +37,10 @@ const LIMIT_AGENT_PAID: Duration = Duration::from_secs(420);
 #[cfg(feature = "ui-selftest")]
 const LIMIT_RDP: Duration = Duration::from_secs(300);
 
+/// The web case starts a browser per session and answers several questions.
+#[cfg(feature = "ui-selftest")]
+const LIMIT_WEB: Duration = Duration::from_secs(240);
+
 /// The incident cases connect once and decide; the synchronisation cases wait out two outages of the server.
 #[cfg(feature = "ui-selftest")]
 const LIMIT_INCIDENTS: Duration = Duration::from_secs(180);
@@ -133,6 +137,7 @@ pub fn setup(app: &tauri::App) {
     let limit = match std::env::var("PARTNERIT_SELFTEST_CASE").as_deref() {
         Ok("ssh") => LIMIT_SSH,
         Ok("rdp") => LIMIT_RDP,
+        Ok("web") => LIMIT_WEB,
         Ok("agent") => LIMIT_AGENT,
         Ok("agent-paid") => LIMIT_AGENT_PAID,
         Ok("incidents" | "incidents-after") => LIMIT_INCIDENTS,

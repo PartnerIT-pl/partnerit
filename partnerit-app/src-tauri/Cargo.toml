@@ -48,6 +48,8 @@ partnerit-lease = { path = "../crates/lease" }
 partnerit-rdp-tools = { path = "../crates/rdp-tools" }
 partnerit-vnc = { path = "../crates/vnc" }
 partnerit-vnc-tools = { path = "../crates/vnc-tools" }
+partnerit-web = { path = "../crates/web" }
+partnerit-web-tools = { path = "../crates/web-tools" }
 # JPEG frames of the RDP view (spike 0.7, docs/spikes/render.md). Pure Rust, no dependencies; licence MIT OR
 # Apache-2.0, and IJG for the parts derived from libjpeg.
 jpeg-encoder = "0.7"

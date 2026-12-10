@@ -53,8 +53,13 @@ function setSessions(rows: SessionRow[]): void {
   services.sessions = rows
 }
 
-/** The remote sessions, without the SSH tunnels of VNC sessions (a tunnel is part of its session, not one of its own). */
-export const remoteSessions = (): SessionRow[] => services.sessions.filter((s) => s.kind !== 'tunnel')
+/**
+ * The remote sessions, without the SSH tunnels of VNC sessions (a tunnel is part of its session, not one of its own),
+ * and without the web sessions (`kind` `web`, work package 8.3) until their page exists: work package 8.4 adds `web` to
+ * the row type and removes it from the list below.
+ */
+const HIDDEN_KINDS: readonly string[] = ['tunnel', 'web']
+export const remoteSessions = (): SessionRow[] => services.sessions.filter((s) => !HIDDEN_KINDS.includes(s.kind))
 
 /** The kinds of session whose desktop the window shows: the user takes control of them, the agents are paused. */
 export type DesktopKind = 'rdp' | 'vnc'

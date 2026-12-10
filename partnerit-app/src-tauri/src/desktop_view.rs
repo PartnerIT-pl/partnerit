@@ -8,8 +8,14 @@
 //! session's damage into messages. What a protocol adds is a [`Source`]: how to read its session's size, damage,
 //! pointer and end.
 //!
-//! What is not here: the user's input (the events differ: RDP sends scan codes, VNC sends keysyms) and the commands of
-//! the page, which are per protocol (`rdp_view_*`, `vnc_view_*`).
+//! What is not here: the user's input (the events differ: RDP sends scan codes, VNC sends keysyms, the browser's
+//! events go to the DevTools protocol) and the commands of the page, which are per protocol (`rdp_view_*`,
+//! `vnc_view_*`, `web_view_*`).
+//!
+//! The web view (`web_view.rs`, work package 8.3) uses the same messages. Its source gives whole JPEG pictures that
+//! the browser already encoded: a rectangle with `jpeg` set goes to the page as it is, in one message
+//! ([`FORMAT_JPEG`], the rectangle covering the picture), and the source is told when the page has drawn a message
+//! ([`Source::ack_hook`]), so the browser sends the next picture only then.
 //!
 //! The pointer message is `{"type":"pointer","x":X,"y":Y,"visible":B}`. RDP reports whether the server hides its
 //! pointer; VNC reports `visible` when the server has sent a cursor shape (VNC servers stop drawing the pointer into the
@@ -21,13 +27,14 @@
 //!
 //! | code | meaning | produced by |
 //! |---|---|---|
-//! | `client_disconnected` | this application ended the session (the user's Disconnect or an agent's disconnect: the client libraries do not tell them apart) | RDP and VNC `ClientDisconnect` |
+//! | `client_disconnected` | this application ended the session (the user's Disconnect or an agent's disconnect: the client libraries do not tell them apart) | RDP and VNC `ClientDisconnect`, web `Closed` |
 //! | `login_ended` | the login ended (logout, revocation, offline grace, expiry) | `EndAll` with any text but the window's |
 //! | `window_closed` | the application window was closed | `EndAll("the application window was closed")` |
 //! | `server_ended` | the server ended the session (no reason, an administrator, a logoff, a time limit, a shutdown, any reason text) | RDP `ServerDisconnect`, `AdminDisconnect`, `AdminLogoff`, `UserLogoff`, `IdleTimeout`, `SessionTimeLimit`, `ServerShutdown`, `ServerReboot`, `ServerReason` |
 //! | `taken_over` | another connection took the session over | RDP `OtherConnection` |
 //! | `network_lost` | the connection broke or the server stopped answering | RDP `ConnectionLost`, `NotAnswering` |
 //! | `connection_closed` | the connection closed and the library cannot say whether the server or the network did; this includes a dying SSH tunnel (there is no separate `tunnel_closed`: the VNC library sees only a closed stream) | VNC `ConnectionClosed` |
+//! | `browser_ended` | the browser of a web session ended by itself (it crashed, was killed, or its pipe broke) | web `BrowserExited` |
 //! | `failed` | a protocol error or an engine failure | `Protocol`, VNC `Failed` |
 //! | `ended` | the session ended and no reason was recorded | none |
 
@@ -68,13 +75,16 @@ fn json_message(c: &Control) -> InvokeResponseBody {
     InvokeResponseBody::Json(serde_json::to_string(c).expect("control messages serialize"))
 }
 
-/// A changed rectangle of the desktop, RGBA with alpha 255.
+/// A changed rectangle of the desktop, RGBA with alpha 255, or a JPEG picture the source already has.
 pub struct Rect {
     pub x: u16,
     pub y: u16,
     pub width: u16,
     pub height: u16,
+    /// The pixels; empty when `jpeg` is set.
     pub rgba: Vec<u8>,
+    /// The rectangle as a baseline JPEG, sent to the page as it is (the web view: the browser's screencast).
+    pub jpeg: Option<Vec<u8>>,
 }
 
 /// What a source's damage stream yields: the rectangles that changed, for a desktop of this size.
@@ -99,7 +109,15 @@ pub trait Source: Send + Sync + 'static {
     fn end_message(&self) -> Option<String>;
     /// The stable code of the end (see the table at the top), once it has ended.
     fn end_code(&self) -> Option<&'static str>;
+    /// Called with the number of binary messages the page has drawn (never more than are unacknowledged), so a source
+    /// with a flow control of its own (the browser's screencast) can go on. RDP and VNC need nothing.
+    fn ack_hook(&self) -> Option<AckHook> {
+        None
+    }
 }
+
+/// What a source does when the page has drawn `count` messages.
+pub type AckHook = Box<dyn Fn(usize) + Send + Sync>;
 
 /// The text `Services::close_blocking` gives when the window closes: the one `EndAll` text that is not a login's end.
 const WINDOW_CLOSED_TEXT: &str = "the application window was closed";
@@ -154,7 +172,7 @@ impl Source for Arc<partnerit_rdp::Session> {
             fn next(&mut self) -> Pin<Box<dyn Future<Output = Option<Update>> + Send + '_>> {
                 Box::pin(async move {
                     let u = self.0.next().await?;
-                    let rects = u.regions.into_iter().map(|r| Rect { x: r.x, y: r.y, width: r.width, height: r.height, rgba: r.rgba }).collect();
+                    let rects = u.regions.into_iter().map(|r| Rect { x: r.x, y: r.y, width: r.width, height: r.height, rgba: r.rgba, jpeg: None }).collect();
                     Some(Update { width: u.width, height: u.height, rects })
                 })
             }
@@ -183,7 +201,7 @@ impl Source for Arc<partnerit_vnc::Session> {
             fn next(&mut self) -> Pin<Box<dyn Future<Output = Option<Update>> + Send + '_>> {
                 Box::pin(async move {
                     let u = self.0.next().await?;
-                    let rects = u.regions.into_iter().map(|r| Rect { x: r.x, y: r.y, width: r.width, height: r.height, rgba: r.rgba }).collect();
+                    let rects = u.regions.into_iter().map(|r| Rect { x: r.x, y: r.y, width: r.width, height: r.height, rgba: r.rgba, jpeg: None }).collect();
                     Some(Update { width: u.width, height: u.height, rects })
                 })
             }
@@ -200,6 +218,19 @@ impl Source for Arc<partnerit_vnc::Session> {
     fn end_code(&self) -> Option<&'static str> {
         partnerit_vnc::Session::end_reason(self).map(|r| vnc_end_code(&r))
     }
+}
+
+/// One rectangle that is already a JPEG as a binary message.
+pub fn encode_jpeg_rect(x: u16, y: u16, width: u16, height: u16, jpeg: &[u8], desktop: (u16, u16), last: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER + jpeg.len());
+    out.extend_from_slice(&[0u8; HEADER]);
+    out.extend_from_slice(jpeg);
+    out[0] = FORMAT_JPEG;
+    out[1] = if last { FLAG_LAST } else { 0 };
+    for (i, v) in [x, y, width, height, desktop.0, desktop.1, 0].into_iter().enumerate() {
+        out[2 + i * 2..4 + i * 2].copy_from_slice(&v.to_le_bytes());
+    }
+    out
 }
 
 /// One rectangle as a binary message: the header, then the pixels raw or as a JPEG.
@@ -232,6 +263,7 @@ pub fn encode_rect(x: u16, y: u16, width: u16, height: u16, rgba: &[u8], desktop
 /// The page's open view.
 struct PageView {
     window: Arc<Semaphore>,
+    on_ack: Option<AckHook>,
     /// Dropping it ends the forwarder.
     _cancel: watch::Sender<()>,
 }
@@ -264,8 +296,9 @@ impl Views {
         let window = Arc::new(Semaphore::new(WINDOW));
         let (cancel, cancelled) = watch::channel(());
         let (width, height) = session.size();
+        let on_ack = session.ack_hook();
         tauri::async_runtime::spawn(forward(session, channel, window.clone(), cancelled));
-        self.lock().insert(view, PageView { window, _cancel: cancel });
+        self.lock().insert(view, PageView { window, on_ack, _cancel: cancel });
         ViewOpened { view, width, height, control: if paused { "user" } else { "agent" } }
     }
 
@@ -273,7 +306,11 @@ impl Views {
     pub fn ack(&self, view: u64, count: u32) {
         if let Some(v) = self.lock().get(&view) {
             let room = WINDOW.saturating_sub(v.window.available_permits());
-            v.window.add_permits((count as usize).min(room));
+            let n = (count as usize).min(room);
+            v.window.add_permits(n);
+            if let (Some(hook), true) = (&v.on_ack, n > 0) {
+                hook(n);
+            }
         }
     }
 
@@ -342,7 +379,12 @@ async fn forward<S: Source>(session: S, ch: Channel<InvokeResponseBody>, window:
                 },
             }
             let last = i + 1 == n;
-            let msg = match tokio::task::spawn_blocking(move || encode_rect(rect.x, rect.y, rect.width, rect.height, &rect.rgba, size, last)).await {
+            let msg = match tokio::task::spawn_blocking(move || match &rect.jpeg {
+                Some(jpeg) => encode_jpeg_rect(rect.x, rect.y, rect.width, rect.height, jpeg, size, last),
+                None => encode_rect(rect.x, rect.y, rect.width, rect.height, &rect.rgba, size, last),
+            })
+            .await
+            {
                 Ok(m) => m,
                 Err(_) => return,
             };

@@ -35,6 +35,9 @@ mod terminals;
 mod vnc;
 mod vnc_prompts;
 mod vnc_view;
+mod web;
+mod web_prompts;
+mod web_view;
 
 use bundled_core::Manager;
 use gate::Gate;
@@ -120,6 +123,22 @@ macro_rules! commands {
             vnc_view::vnc_view_ack,
             vnc_view::vnc_view_close,
             vnc_view::vnc_view_input,
+            web::web_prompts_pending,
+            web::web_prompt_answer,
+            web::web_session_pause,
+            web::web_session_resume,
+            web::web_session_takeover,
+            web::web_session_disconnect,
+            web::web_status,
+            web::approval_picture,
+            web_view::web_view_open,
+            web_view::web_view_ack,
+            web_view::web_view_close,
+            web_view::web_view_input,
+            web_view::web_view_resize,
+            web_view::web_select_options,
+            web_view::web_select_choose,
+            web_view::web_dialog_answer,
             audit_view::audit_page,
             audit_view::audit_facets,
             audit_view::audit_verify,
@@ -176,7 +195,7 @@ fn main() {
     // The test-only commands of the self-test; the list is kept on one line because the release check looks for the
     // cfg line just before every line that names the module.
     #[cfg(feature = "ui-selftest")]
-    let builder = builder.invoke_handler(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_ssh_state, selftest_tools::selftest_agent_start, selftest_tools::selftest_agent_state));
+    let builder = builder.invoke_handler(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_ssh_state, selftest_tools::selftest_agent_start, selftest_tools::selftest_agent_state));
     #[cfg(not(feature = "ui-selftest"))]
     let builder = builder.invoke_handler(commands!());
     let app = builder

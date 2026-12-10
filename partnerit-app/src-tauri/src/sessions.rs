@@ -1,5 +1,5 @@
 //! The sessions panel's data and commands (work package 1.9, the counterpart of the owner's `ai-sesje` mod): every SSH,
-//! RDP and VNC session of the window (and the SSH tunnels of the VNC sessions) with who holds it and what it is doing, the user's pause ("take the keyboard") and
+//! RDP, VNC and web session of the window (and the SSH tunnels of the VNC sessions) with who holds it and what it is doing, the user's pause ("take the keyboard") and
 //! the view of a session's terminal in a tab.
 //!
 //! The data comes from the application's own state (`partnerit-ssh`'s and `partnerit-rdp-tools`' session lists, the
@@ -35,6 +35,19 @@
 //!   is encrypted; VNC itself never is), `via` (`account@host:port` of the SSH end) and `security` (what the server
 //!   asked for: `None`, `VNC authentication` or `Apple Remote Desktop`; the page should warn about `None` and about a
 //!   direct, unencrypted connection to loopback).
+//! - `web` (web sessions of the agents, work package 8.3): commands `web_session_pause`, `web_session_resume`,
+//!   `web_session_takeover`, `web_session_disconnect` (`web.rs`), the page's view `web_view_open` / `web_view_ack` /
+//!   `web_view_input` / `web_view_resize` / `web_view_close` and the window's own drop-down list and dialog answers
+//!   (`web_view.rs`). `name` is `ai-web-<host>[-<port>]` (or the agent's own `ai-...` name). `target` is the origin of
+//!   the current tab's page (`https://host:port`), `host` its host (and port); `systems` is empty; `account` is
+//!   empty; `phase` is `ready` (`closed` only in the moment it ends), `state` `READY`, `PAUSED` (the user has control;
+//!   `paused` says who and since when) or `ENDED`; `holder` and `lease_left_secs` as for SSH; `jobs` is empty and
+//!   `last_command` absent; `desktop` is the size of the picture of the page's view (the viewport the settings give; the
+//!   view follows the panel after `web_view_resize`). `web` is the page: `origin`, `url` (origin and path, never a
+//!   query or a fragment), `title`, `purpose` (what the agent opened the session for), `tabs` (every tab with `tab` (an
+//!   identifier), `url`, `title` and `current`, which tab the agents act on and the view shows) and `dialog` (`{kind,
+//!   message, default_prompt}` while a script dialog waits for an answer, else null). Titles, URLs, purposes and
+//!   dialog texts are the page's own and are redacted for secrets like every other text of a row.
 //! - `tunnel` (the SSH tunnel of a tunnelled VNC session, from `SshManager::forwards()`): `name` is the VNC session's
 //!   name (the page shows the two together); `target` is `account@host:port` of the SSH end, `host` its host, `account`
 //!   its account; `phase` `ready` and `state` `OPEN` (a closed tunnel leaves the list); no holder, no commands: it ends
@@ -57,6 +70,8 @@ use partnerit_rdp_tools::{RdpManager, SessionInfo as RdpSessionInfo};
 use partnerit_ssh::{Fail, ForwardInfo, SessionInfo, SshManager};
 use partnerit_systems::Registry;
 use partnerit_vnc_tools::{SessionInfo as VncSessionInfo, VncManager};
+use partnerit_web_tools::{SessionInfo as WebSessionInfo, WebManager};
+use crate::web::WebLayer;
 use serde::Serialize;
 use serde_json::json;
 use std::sync::{Arc, Weak};
@@ -125,6 +140,37 @@ pub struct VncView {
     pub security: &'static str,
 }
 
+/// A tab of a web session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebTabView {
+    pub tab: String,
+    /// Origin and path.
+    pub url: String,
+    pub title: String,
+    /// The tab the agents act on and the view shows.
+    pub current: bool,
+}
+
+/// A script dialog waiting for an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebDialogView {
+    /// `alert`, `confirm`, `prompt` or `beforeunload`.
+    pub kind: String,
+    pub message: String,
+    pub default_prompt: String,
+}
+
+/// The page of a web session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebPageView {
+    pub origin: String,
+    pub url: String,
+    pub title: String,
+    pub purpose: String,
+    pub tabs: Vec<WebTabView>,
+    pub dialog: Option<WebDialogView>,
+}
+
 /// An SSH tunnel of a VNC session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TunnelView {
@@ -137,7 +183,7 @@ pub struct TunnelView {
 /// One session as the panel shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionRow {
-    /// `ssh`, `rdp`, `vnc` or `tunnel`.
+    /// `ssh`, `rdp`, `vnc`, `web` or `tunnel`.
     pub kind: &'static str,
     pub name: String,
     /// `user@host:port` as typed.
@@ -153,7 +199,7 @@ pub struct SessionRow {
     pub account: String,
     /// `connecting`, `ready` or `closed`.
     pub phase: &'static str,
-    /// The library's state. SSH: `READY`, `BUSY`, `BLOCKED`, `CONNECTING`, `CLOSED`; RDP and VNC: `READY`, `PAUSED`,
+    /// The library's state. SSH: `READY`, `BUSY`, `BLOCKED`, `CONNECTING`, `CLOSED`; RDP, VNC and web: `READY`, `PAUSED`,
     /// `ENDED`; a tunnel: `OPEN`.
     pub state: &'static str,
     pub holder: Option<HolderView>,
@@ -162,10 +208,12 @@ pub struct SessionRow {
     pub paused: Option<PausedView>,
     pub jobs: Vec<JobView>,
     pub last_command: Option<LastView>,
-    /// RDP and VNC: the desktop size.
+    /// RDP, VNC and web: the desktop size.
     pub desktop: Option<DesktopView>,
     /// VNC only: how the session is protected.
     pub vnc: Option<VncView>,
+    /// Web only: the page.
+    pub web: Option<WebPageView>,
     /// Tunnel rows only: the two ends.
     pub tunnel: Option<TunnelView>,
 }
@@ -271,6 +319,7 @@ pub fn rows(ssh: &SshManager, agents: &Agents, systems: Option<&Registry>) -> Ve
                 last_command: i.last_command.as_ref().map(|l| last_view(l, busy)),
                 desktop: None,
                 vnc: None,
+                web: None,
                 tunnel: None,
                 name: i.name,
                 target: i.target,
@@ -310,6 +359,7 @@ fn rdp_row(i: RdpSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         last_command: None,
         desktop: Some(DesktopView { width: i.desktop.0, height: i.desktop.1 }),
         vnc: None,
+        web: None,
         tunnel: None,
         name: i.name,
         target: i.target,
@@ -344,9 +394,69 @@ fn vnc_row(i: VncSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         last_command: None,
         desktop: Some(DesktopView { width: i.desktop.0, height: i.desktop.1 }),
         vnc: Some(VncView { tunnelled: i.via.is_some(), via: i.via, security: i.security }),
+        web: None,
         tunnel: None,
         name: i.name,
         target: i.target,
+    }
+}
+
+/// The rows of the web sessions.
+pub fn web_rows(web: &WebManager, agents: &Agents) -> Vec<SessionRow> {
+    web_rows_with(web, |c| holder_view(agents, c))
+}
+
+/// [`web_rows`] with the holder's view from `holder`.
+pub(crate) fn web_rows_with(web: &WebManager, holder: impl Fn(&ConversationId) -> HolderView) -> Vec<SessionRow> {
+    let ttl = web.settings().lease_ttl.as_secs();
+    web.list().into_iter().map(|i| web_row(web, i, ttl, &holder)).collect()
+}
+
+fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> HolderView) -> SessionRow {
+    let session = web.session(&i.name);
+    let (tabs, dialog) = match &session {
+        Some(s) => {
+            let current = s.current_tab();
+            let tabs = s
+                .web()
+                .tabs()
+                .into_iter()
+                .map(|t| WebTabView {
+                    current: t.tab == current,
+                    tab: t.tab,
+                    url: partnerit_secrets::redact(&partnerit_web::origin_and_path(&t.url)).text,
+                    title: partnerit_secrets::redact(&t.title).text,
+                })
+                .collect();
+            let dialog = crate::web_view::open_dialog(s).map(|(_, d)| WebDialogView {
+                kind: d.kind,
+                message: partnerit_secrets::redact(&d.message).text,
+                default_prompt: partnerit_secrets::redact(&d.default_prompt).text,
+            });
+            (tabs, dialog)
+        }
+        None => (Vec::new(), None),
+    };
+    let host = i.origin.split_once("://").map(|(_, h)| h).unwrap_or(&i.origin).to_string();
+    SessionRow {
+        kind: "web",
+        host,
+        systems: Vec::new(),
+        system_assigned: false,
+        account: String::new(),
+        phase: if i.state == "ENDED" { "closed" } else { "ready" },
+        state: i.state,
+        holder: i.holder.as_ref().map(holder),
+        lease_left_secs: i.holder.as_ref().map(|_| ttl.saturating_sub(i.idle_secs)),
+        paused: i.paused_by.clone().zip(i.paused_since_ms).map(|(by, since_ms)| PausedView { by, since_ms }),
+        jobs: Vec::new(),
+        last_command: None,
+        desktop: Some(DesktopView { width: i.view.0.min(u32::from(u16::MAX)) as u16, height: i.view.1.min(u32::from(u16::MAX)) as u16 }),
+        vnc: None,
+        web: Some(WebPageView { origin: i.origin.clone(), url: i.url, title: i.title, purpose: i.purpose, tabs, dialog }),
+        tunnel: None,
+        name: i.name,
+        target: i.origin,
     }
 }
 
@@ -373,17 +483,19 @@ fn tunnel_row(f: ForwardInfo) -> SessionRow {
         last_command: None,
         desktop: None,
         vnc: None,
+        web: None,
         tunnel: Some(TunnelView { local: f.local, remote: f.remote }),
         name: f.name,
         target: f.target,
     }
 }
 
-/// Every row of every kind: SSH, RDP, VNC, then the tunnels.
+/// Every row of every kind: SSH, RDP, VNC, web, then the tunnels.
 pub fn rows_of(r: &Running) -> Vec<SessionRow> {
     let mut rows = rows(&r.ssh, &r.agents, r.systems.as_deref());
     rows.extend(rdp_rows(&r.rdp.mgr, &r.agents));
     rows.extend(vnc_rows(&r.vnc.mgr, &r.agents));
+    rows.extend(web_rows(&r.web.mgr, &r.agents));
     rows.extend(tunnel_rows(&r.ssh));
     rows
 }
@@ -394,12 +506,13 @@ pub fn emit(app: &AppHandle, rows: Vec<SessionRow>) {
 
 /// Sends the `sessions` event whenever the list changes (the countdown of a lease is not a change). Holds weak
 /// handles, so it never keeps the services alive.
-pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, rdp: &Arc<RdpLayer>, vnc: &Arc<VncLayer>, agents: &Arc<Agents>, systems: Option<&Arc<Registry>>) -> tauri::async_runtime::JoinHandle<()> {
+pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, rdp: &Arc<RdpLayer>, vnc: &Arc<VncLayer>, web: &Arc<WebLayer>, agents: &Arc<Agents>, systems: Option<&Arc<Registry>>) -> tauri::async_runtime::JoinHandle<()> {
     let mut events = host.subscribe();
     let (ssh, agents, systems): (Weak<SshManager>, Weak<Agents>, Option<Weak<Registry>>) =
         (Arc::downgrade(ssh), Arc::downgrade(agents), systems.map(Arc::downgrade));
     let rdp: Weak<RdpLayer> = Arc::downgrade(rdp);
     let vnc: Weak<VncLayer> = Arc::downgrade(vnc);
+    let web: Weak<WebLayer> = Arc::downgrade(web);
     tauri::async_runtime::spawn(async move {
         let mut last: Option<Vec<SessionRow>> = None;
         let mut tick = tokio::time::interval(TICK);
@@ -412,11 +525,12 @@ pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, 
                     }
                 }
             }
-            let (Some(ssh), Some(rdp), Some(vnc), Some(agents)) = (ssh.upgrade(), rdp.upgrade(), vnc.upgrade(), agents.upgrade()) else { return };
+            let (Some(ssh), Some(rdp), Some(vnc), Some(web), Some(agents)) = (ssh.upgrade(), rdp.upgrade(), vnc.upgrade(), web.upgrade(), agents.upgrade()) else { return };
             let systems = systems.as_ref().and_then(Weak::upgrade);
             let mut now = rows(&ssh, &agents, systems.as_deref());
             now.extend(rdp_rows(&rdp.mgr, &agents));
             now.extend(vnc_rows(&vnc.mgr, &agents));
+            now.extend(web_rows(&web.mgr, &agents));
             now.extend(tunnel_rows(&ssh));
             let mut compare = now.clone();
             for r in &mut compare {
@@ -594,6 +708,7 @@ mod tests {
             last_command: Some(last_view(&last("run", Some(0)), false)),
             desktop: None,
             vnc: None,
+            web: None,
             tunnel: None,
         };
         let v = serde_json::to_value(&row).unwrap();

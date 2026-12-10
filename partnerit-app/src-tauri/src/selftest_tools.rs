@@ -9,6 +9,7 @@
 //! * `selftest_ssh_target` gives the page the test container's address and its visibly fake password from the test's
 //!   environment (`PARTNERIT_SELFTEST_SSH_TARGET`, `PARTNERIT_SELFTEST_SSH_PORT`, `PARTNERIT_SELFTEST_SSH_PASSWORD`); the page types the
 //!   password into the password window like a user. It is never in a file of the repository.
+//! * `selftest_web_target` gives the web case the test pages' address (`PARTNERIT_SELFTEST_WEB_URL`).
 //! * `selftest_ssh_state` reports what is left of the SSH layer: sessions, `ssh` processes of the application (found by
 //!   their password socket in the environment) and the socket file.
 //! * [`adjust_ssh`] isolates `ssh` of the self-test from the owner's SSH configuration (no `~/.ssh/config`, a private
@@ -77,6 +78,21 @@ pub fn selftest_rdp_target() -> Result<SshTarget, ApiError> {
         port: get("PARTNERIT_SELFTEST_RDP_PORT")?.parse().map_err(|_| ApiError::new("not_available"))?,
         password: get("PARTNERIT_SELFTEST_RDP_PASSWORD")?,
     })
+}
+
+#[derive(Serialize)]
+pub struct WebTarget {
+    /// The address of the test pages (`http://127.0.0.1:<port>`), as the page opens it through `tmux_web_open`.
+    pub url: String,
+}
+
+/// The web case's own target (`PARTNERIT_SELFTEST_WEB_URL`: the base address of the test pages container,
+/// `tests/web/`). The pages hold visibly fake passwords; nothing secret is passed.
+#[tauri::command]
+pub fn selftest_web_target() -> Result<WebTarget, ApiError> {
+    enabled()?;
+    let url = std::env::var("PARTNERIT_SELFTEST_WEB_URL").map_err(|_| ApiError::with("not_available", json!({ "detail": "PARTNERIT_SELFTEST_WEB_URL" })))?;
+    Ok(WebTarget { url })
 }
 
 #[derive(Serialize)]

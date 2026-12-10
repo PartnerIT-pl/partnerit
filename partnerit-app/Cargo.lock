@@ -3806,6 +3806,8 @@ dependencies = [
  "partnerit-systems",
  "partnerit-vnc",
  "partnerit-vnc-tools",
+ "partnerit-web",
+ "partnerit-web-tools",
  "serde",
  "serde_json",
  "tauri",

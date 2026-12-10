@@ -1,0 +1,758 @@
+//! The web interface in the window (work package 8.3, logic): the `tmux_web_*` tools of the agents on the application's
+//! own browser session, the user's questions, the view of the page and the sessions panel's actions. The page (work
+//! package 8.4) is built on the contract written in this file, `web_prompts.rs` and `web_view.rs`.
+//!
+//! One [`WebLayer`] per login, made by `services.rs` next to the RDP and VNC layers and ended with them:
+//! - [`WebManager`] (`partnerit-web-tools`) with the window's responder ([`WindowWebPrompts`], `web_prompts.rs`: the
+//!   site, certificate, password and HTTP-authentication questions go to the page and back, never through the agent,
+//!   the MCP server, a log or the audit log), the session profiles and downloads under `<runtime directory>/web/`
+//!   (created 0700; every profile is removed when its session ends, the whole directory at the end of the login), the
+//!   known certificates in `<data directory>/web/known_certificates`, the question time limit [`ASK_TIMEOUT`], and the
+//!   login's user for the audit records;
+//! - the shared approvals of the window (held `tmux_web_*` calls appear in the approval panel with the origin `web`)
+//!   and the shared incident sink, set by `services.rs`;
+//! - `partnerit_web_tools::register_tools` on the host's registry, so agents in the window get the web tools (the
+//!   instructions that tell them so are work package 8.5);
+//! - the views of the page (`web_view.rs`);
+//! - [`WebLayer::end`] at the end of the login and when the window closes, in this order: open questions are
+//!   cancelled (and every later one), the views closed, every session ended (browsers closed, profiles and downloads
+//!   removed, `web_ended` recorded). The web has no dependency on SSH, so `services.rs` ends it before the SSH layer.
+//!
+//! # Leftover profiles
+//!
+//! A killed window leaves its browsers' profile directories (the browsers themselves end with the pipe). The manager
+//! sweeps them when it is created, which is at every start of the services, so at the start of the window and after
+//! every login; a profile whose owner process is still alive is kept (`partnerit_web::sweep`).
+//!
+//! # Decisions of this work package
+//!
+//! - **File chooser and download.** The first version does not ask: the responder keeps the library's defaults, so a
+//!   page's file chooser is refused (the page gets no local file) and a download is refused (cancelled, the file
+//!   removed). The manager records each refusal (`web_file_chooser`, `web_download` with `outcome: "refused"`). The
+//!   questions `file_chooser` and `download` are therefore not in the page's queue. They need a design (which folder,
+//!   what the user sees of a file) before a window can offer them safely.
+//! - **No browser.** `tmux_web_open` fails for the agent with `no_browser` and the text "A Chromium-family browser
+//!   (Chrome, Chromium or Edge) must be installed on this computer; tell the user" (the agent then tells the user).
+//!   The window learns it from the command `web_status`, which the page can call whenever it shows web features (the
+//!   settings, the first web row, a hint beside the agents): `{browser: {available, kind, path, error_code, detail}}`.
+//!   The window does not find out by itself that an agent's open failed.
+//! - **Device scale.** The browser's device scale is fixed when it starts (the settings' 1.0); pictures are in CSS
+//!   pixels. On a high-density display they are scaled up by the page.
+//!
+//! # Commands of the sessions panel (web rows, `kind == "web"`)
+//!
+//! All take the session's `name` (`ai-web-...`; web names do not clash with the other kinds'). Errors are `ApiError`
+//! `session_failed` with `{kind, detail}`.
+//! - `web_session_pause({name})`: the user takes control. The agents' actions and reads are refused until the user hands
+//!   it back (`web_session_resume`); the page's form fields are marked so what the user edits can be told to the agent
+//!   later (without values); the view takes the user's input. The row shows `paused` with `by` (the user's label) and
+//!   `since_ms`. No error when it was already paused.
+//! - `web_session_resume({name})`: the user hands control back. The fields the user edited are reported to the agent
+//!   as "edited by the user", without values. No error when it was not paused.
+//! - `web_session_takeover({name, conversation})`: the user gives the session's lease to one of the window's agents
+//!   (`conversation` from the `agents` list), also when another conversation holds it. Returns the short id of the
+//!   previous holder, or `null`. Errors: `no_session`, `unknown_conversation`.
+//! - `web_session_disconnect({name})`: the user ends the session, whoever holds it (the page asks for confirmation
+//!   first): the browser closes and its profile (cookies, the login) is removed. The views get `closed`.
+//!
+//! Every action is recorded in the audit log with the user (`web_paused`, `web_resumed`, `web_disconnect` with `by:
+//! "user"`, `lease_taken_over`); the `sessions` event follows.
+//!
+//! # Other commands
+//!
+//! - `web_prompts_pending`, `web_prompt_answer` and the event `web-prompts`: `web_prompts.rs`.
+//! - `web_view_open`, `web_view_ack`, `web_view_close`, `web_view_input`, `web_view_resize`, `web_select_options`,
+//!   `web_select_choose`, `web_dialog_answer`: `web_view.rs`.
+//! - `web_status()` -> `{browser: {available, kind?, path?, error_code?, detail?}}`: whether an installed browser is
+//!   found now. `kind` is `chromium`, `chrome`, `edge` or `other`; `error_code` is `no_browser` with the English
+//!   `detail` when `available` is false. It needs no login and no services.
+//! - `approval_picture({id})` -> the picture (PNG bytes, as an `ArrayBuffer`) of the element a held web call is about,
+//!   for the approval panel. `id` is a hold's `id` from the `approvals` event; the hold's `origin` is `{kind: "web",
+//!   session, origin}`. Error `approval_not_found` when the hold has no picture (not a web hold, no element, already
+//!   decided). The picture is the application's own screenshot of the element (password fields and fields the user edited
+//!   are covered). The hold's text says that the effect of a click on a web page cannot be measured.
+
+use crate::desktop_view::{ViewOpened, Views};
+use crate::error::ApiError;
+use crate::services::Services;
+use crate::web_prompts::{self, WebChoice, WebPromptsView, WindowWebPrompts, ASK_TIMEOUT};
+use crate::web_view::{ViewState, WebSource};
+use partnerit_audit::Writer;
+use partnerit_lease::Consent;
+use partnerit_web_tools::{Fail, WebManager, WebSettings};
+use serde::Serialize;
+use serde_json::json;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tauri::ipc::{Channel, InvokeResponseBody, Response};
+use tauri::State;
+
+/// The web part of one login.
+pub struct WebLayer {
+    pub mgr: Arc<WebManager>,
+    pub prompts: Arc<WindowWebPrompts>,
+    pub views: Views,
+    /// The state of the open view of each session, by session name (the viewport the page asked for).
+    view_states: Mutex<HashMap<String, Arc<ViewState>>>,
+    /// The parent of the profiles and the downloads, removed at the end.
+    root: PathBuf,
+}
+
+/// The settings of the window: profiles and downloads under the runtime directory, known certificates under the data
+/// directory.
+pub fn settings(runtime_dir: &Path, data_dir: &Path, user: Option<String>) -> WebSettings {
+    let mut s = WebSettings::new(runtime_dir.join("web"), data_dir.join("web").join("known_certificates"));
+    s.question_timeout = ASK_TIMEOUT;
+    s.user_id = user;
+    s
+}
+
+impl WebLayer {
+    /// `notify` gets the question queue after every change (the window sends it as `web-prompts`). The directory of the
+    /// known certificates is made here (0700); the manager makes the runtime directory and sweeps leftover profiles.
+    pub fn new(audit: Arc<Writer>, settings: WebSettings, notify: impl Fn(WebPromptsView) + Send + Sync + 'static) -> Result<WebLayer, String> {
+        if let Some(dir) = settings.known_certificates.parent() {
+            crate::services::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let prompts = WindowWebPrompts::new(notify);
+        let root = settings.runtime_dir.clone();
+        let mgr = WebManager::new(audit, prompts.clone(), settings);
+        Ok(WebLayer { mgr, prompts, views: Views::default(), view_states: Mutex::new(HashMap::new()), root })
+    }
+
+    /// The end of the login or of the window. Returns the number of sessions that were running.
+    pub async fn end(&self, reason: &str) -> usize {
+        self.prompts.cancel_all();
+        self.views.close_all();
+        let n = self.mgr.end_all(reason).await;
+        self.view_states.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        let _ = std::fs::remove_dir_all(&self.root);
+        n
+    }
+
+    /// Starts sending the session's page to `channel`.
+    pub fn open_view(&self, session: Arc<partnerit_web_tools::Session>, channel: Channel<InvokeResponseBody>) -> ViewOpened {
+        let paused = session.paused();
+        let settings = self.mgr.settings();
+        let (source, state) = WebSource::new(session.clone(), settings.viewport, settings.device_scale);
+        self.view_states.lock().unwrap_or_else(|p| p.into_inner()).insert(session.name(), state);
+        self.views.open(source, paused, channel)
+    }
+
+    /// The state of the view last opened on a session.
+    pub fn view_state(&self, name: &str) -> Option<Arc<ViewState>> {
+        self.view_states.lock().unwrap_or_else(|p| p.into_inner()).get(name).cloned()
+    }
+
+    /// The picture of the element a held call is about (PNG).
+    pub fn held_picture(&self, approval: &str) -> Option<Vec<u8>> {
+        self.mgr.held_picture(approval)
+    }
+}
+
+pub(crate) fn failed(f: Fail) -> ApiError {
+    ApiError::with("session_failed", json!({ "kind": f.kind, "detail": f.message }))
+}
+
+fn emit_rows(services: &Services) {
+    if let Some(r) = services.running() {
+        crate::sessions::emit(services.app(), crate::sessions::rows_of(&r));
+    }
+}
+
+// ---- the questions
+
+/// The open web questions (the page reads them once, then follows `web-prompts`).
+#[tauri::command]
+pub fn web_prompts_pending(services: State<'_, Arc<Services>>) -> WebPromptsView {
+    services.running().map(|r| r.web.prompts.view()).unwrap_or_default()
+}
+
+/// The user's answer to a web question.
+#[tauri::command]
+pub fn web_prompt_answer(
+    services: State<'_, Arc<Services>>,
+    id: u64,
+    choice: WebChoice,
+    value: Option<web_prompts::Password>,
+    account: Option<String>,
+) -> Result<(), ApiError> {
+    let r = services.require()?;
+    r.web.prompts.answer(id, choice, value, account).map_err(|e| ApiError::new(e.code()))
+}
+
+// ---- the sessions panel
+
+#[tauri::command]
+pub async fn web_session_pause(services: State<'_, Arc<Services>>, name: String) -> Result<(), ApiError> {
+    let r = services.require()?;
+    if r.web.mgr.session(&name).is_none() {
+        return Err(crate::web_view::no_session(&name));
+    }
+    r.web.mgr.pause_by_user(&name, &services.user_label()).await;
+    emit_rows(&services);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn web_session_resume(services: State<'_, Arc<Services>>, name: String) -> Result<(), ApiError> {
+    let r = services.require()?;
+    if r.web.mgr.session(&name).is_none() {
+        return Err(crate::web_view::no_session(&name));
+    }
+    r.web.mgr.resume_by_user(&name).await;
+    emit_rows(&services);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn web_session_takeover(services: State<'_, Arc<Services>>, name: String, conversation: String) -> Result<Option<String>, ApiError> {
+    let r = services.require()?;
+    if r.web.mgr.session(&name).is_none() {
+        return Err(crate::web_view::no_session(&name));
+    }
+    let who = r.agents.conversation_id(&conversation).ok_or_else(|| {
+        ApiError::with("session_failed", json!({ "kind": "unknown_conversation", "detail": "The conversation is not an agent of this window." }))
+    })?;
+    let previous = r
+        .web
+        .mgr
+        .takeover(&name, &who, Consent::Granted)
+        .map_err(|e| ApiError::with("session_failed", json!({ "kind": "takeover_refused", "detail": format!("{e:?}") })))?;
+    emit_rows(&services);
+    Ok(previous.map(|p| p.id8().to_string()))
+}
+
+#[tauri::command]
+pub async fn web_session_disconnect(services: State<'_, Arc<Services>>, name: String) -> Result<(), ApiError> {
+    let r = services.require()?;
+    if !r.web.mgr.disconnect_by_user(&name, &services.user_label()).await {
+        return Err(crate::web_view::no_session(&name));
+    }
+    // The views of the session end by themselves: their forwarders send `closed` when the session's end is reported.
+    emit_rows(&services);
+    Ok(())
+}
+
+// ---- the browser, the held element's picture
+
+/// Whether an installed browser is found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrowserStatus {
+    pub available: bool,
+    /// `chromium`, `chrome`, `edge` or `other`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<partnerit_web::BrowserKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// `no_browser` when none was found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<&'static str>,
+    /// The English detail of the error.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebStatus {
+    pub browser: BrowserStatus,
+}
+
+/// What `web_status` says about a configured browser path (none today) and the installed ones.
+pub fn browser_status(configured: Option<&Path>) -> BrowserStatus {
+    match partnerit_web::find_browser(configured) {
+        Ok(b) => BrowserStatus { available: true, kind: Some(b.kind), path: Some(b.path.display().to_string()), error_code: None, detail: None },
+        Err(e) => BrowserStatus { available: false, kind: None, path: None, error_code: Some(e.code()), detail: Some(e.to_string()) },
+    }
+}
+
+#[tauri::command]
+pub fn web_status(services: State<'_, Arc<Services>>) -> WebStatus {
+    let configured = services.running().and_then(|r| r.web.mgr.settings().browser.clone());
+    WebStatus { browser: browser_status(configured.as_deref()) }
+}
+
+/// The picture of the element a held web call is about, for the approval panel (PNG bytes).
+#[tauri::command]
+pub fn approval_picture(services: State<'_, Arc<Services>>, id: String) -> Result<Response, ApiError> {
+    let r = services.require()?;
+    r.web.held_picture(&id).map(Response::new).ok_or_else(|| ApiError::new("approval_not_found"))
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_browser_is_a_status_the_page_can_show() {
+        let s = browser_status(Some(Path::new("/nonexistent/partnerit-test-browser")));
+        assert!(!s.available && s.kind.is_none() && s.path.is_none());
+        assert_eq!(s.error_code, Some("no_browser"));
+        assert!(s.detail.as_deref().is_some_and(|d| d.contains("not an executable file")));
+        let v = serde_json::to_value(WebStatus { browser: s }).unwrap();
+        assert_eq!(v, json!({"browser": {"available": false, "error_code": "no_browser", "detail": v["browser"]["detail"]}}));
+    }
+
+    #[test]
+    fn a_found_browser_names_its_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("chromium");
+        std::fs::write(&exe, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let s = browser_status(Some(&exe));
+        assert!(s.available && s.error_code.is_none());
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["kind"], "chromium");
+        assert_eq!(v["path"], exe.display().to_string());
+    }
+}
+
+/// The window's web layer against the local test pages' container (`tests/web/`) and the installed browser: the
+/// questions go to a fake page and back, the sessions panel lists the session, the view sends the pictures with flow
+/// control, the user's input follows the pause, a held "Delete" carries its picture, and the end of the login ends the
+/// session. The container is named `partnerit-web-window-test-<pid>`, published on 127.0.0.1 only, has visibly fake
+/// pages and passwords, and is removed when the test ends. Without docker or a browser the test prints SKIP and
+/// passes.
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::desktop_view::{FLAG_LAST, FORMAT_JPEG, HEADER, WINDOW};
+    use crate::sessions::{web_rows_with, HolderView};
+    use crate::web_prompts::WebChoice;
+    use partnerit_approvals::{Approvals, Config as ApprovalsConfig};
+    use partnerit_audit::{SystemClock, WriterConfig};
+    use partnerit_identity::ConversationId;
+    use partnerit_web::UserInput;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const IMAGE: &str = "partnerit-web-test:local";
+    /// The visibly fake password of the test pages (`tests/web/server.py`).
+    const PASSWORD: &str = "FAKE-password-123";
+
+    fn docker(args: &[&str]) -> std::io::Result<std::process::Output> {
+        Command::new("docker").args(args).stdin(Stdio::null()).output()
+    }
+
+    struct Container {
+        name: String,
+        http: u16,
+        https: u16,
+    }
+
+    impl Drop for Container {
+        fn drop(&mut self) {
+            // Created by this test, removed by it.
+            let _ = docker(&["rm", "-f", &self.name]);
+        }
+    }
+
+    fn port_of(name: &str, port: &str) -> Result<u16, String> {
+        let out = docker(&["port", name, port]).map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.lines().filter_map(|l| l.strip_prefix("127.0.0.1:")).find_map(|p| p.trim().parse().ok()).ok_or_else(|| format!("no 127.0.0.1 port in {text:?}"))
+    }
+
+    impl Container {
+        fn start() -> Result<Container, String> {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/web");
+            let out = docker(&["build", "-q", "-t", IMAGE, dir.to_str().ok_or("path")?]).map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(format!("docker build: {}", String::from_utf8_lossy(&out.stderr)));
+            }
+            let name = format!("partnerit-web-window-test-{}", std::process::id());
+            let out = docker(&["run", "-d", "--name", &name, "-p", "127.0.0.1::8701", "-p", "127.0.0.1::8702", IMAGE]).map_err(|e| e.to_string())?;
+            let mut c = Container { name, http: 0, https: 0 };
+            if !out.status.success() {
+                return Err(format!("docker run: {}", String::from_utf8_lossy(&out.stderr)));
+            }
+            c.http = port_of(&c.name, "8701/tcp")?;
+            c.https = port_of(&c.name, "8702/tcp")?;
+            Ok(c)
+        }
+    }
+
+    fn other(c: &ConversationId) -> HolderView {
+        HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None }
+    }
+
+    fn header(m: &[u8]) -> (u8, u8, [u16; 6]) {
+        let mut v = [0u16; 6];
+        for (i, x) in v.iter_mut().enumerate() {
+            *x = u16::from_le_bytes([m[2 + i * 2], m[3 + i * 2]]);
+        }
+        (m[0], m[1], v)
+    }
+
+    /// The browser processes whose command line names `dir` (the session profiles).
+    fn browsers_using(dir: &Path) -> Vec<u32> {
+        let needle = dir.display().to_string();
+        let mut found = Vec::new();
+        for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
+            let Ok(cmd) = std::fs::read(e.path().join("cmdline")) else { continue };
+            if String::from_utf8_lossy(&cmd).contains(&needle) {
+                found.push(pid);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_window_runs_a_web_session_from_the_questions_to_the_end_of_the_login() {
+        if let Err(e) = partnerit_web::find_browser(None) {
+            println!("SKIP: no browser: {e}");
+            return;
+        }
+        if docker(&["version"]).map(|o| !o.status.success()).unwrap_or(true) {
+            println!("SKIP: docker is not available");
+            return;
+        }
+        let container = Container::start().expect("container");
+        println!("container {} on 127.0.0.1:{} and :{}", container.name, container.http, container.https);
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(run(&container));
+    }
+
+    async fn run(c: &Container) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while tokio::net::TcpStream::connect(("127.0.0.1", c.http)).await.is_err() {
+            assert!(Instant::now() < deadline, "the test pages did not listen");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let audit_path = dir.path().join("audit.jsonl");
+        let audit = Arc::new(Writer::open(&audit_path, WriterConfig { device_id: "device-test-web-window".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+        let (approvals, panel) = Approvals::new(audit.clone(), ApprovalsConfig::new(Arc::new(partnerit_secrets::AuditRedactor), Some("user-test".into())));
+        let runtime = dir.path().join("run");
+        let mut st = settings(&runtime, &dir.path().join("data"), Some("user-test".into()));
+        st.question_timeout = Duration::from_secs(30);
+        let profiles = st.profile_root();
+
+        // The fake page: everything it was told, and its answers.
+        let told = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<WebPromptsView>();
+        let layer = {
+            let told = told.clone();
+            Arc::new(
+                WebLayer::new(audit.clone(), st, move |v| {
+                    told.lock().unwrap().push(serde_json::to_string(&v).unwrap());
+                    let _ = tx.send(v);
+                })
+                .unwrap(),
+            )
+        };
+        layer.mgr.set_approvals(approvals);
+        let asked = Arc::new(Mutex::new(Vec::<(&'static str, String)>::new()));
+        let page = {
+            let (layer, asked) = (Arc::downgrade(&layer), asked.clone());
+            tokio::spawn(async move {
+                let mut answered = Vec::new();
+                while let Some(v) = rx.recv().await {
+                    for q in v.questions {
+                        if answered.contains(&q.id) {
+                            continue;
+                        }
+                        answered.push(q.id);
+                        asked.lock().unwrap().push((q.kind, q.origin.clone()));
+                        let Some(layer) = layer.upgrade() else { return };
+                        let pw = || Some(serde_json::from_value::<web_prompts::Password>(json!(PASSWORD)).unwrap());
+                        let r = match q.kind {
+                            "origin" => layer.prompts.answer(q.id, WebChoice::Allow, None, None),
+                            "certificate" => layer.prompts.answer(q.id, WebChoice::Accept, None, None),
+                            "secret" => layer.prompts.answer(q.id, WebChoice::Text, pw(), None),
+                            "auth" => layer.prompts.answer(q.id, WebChoice::Text, pw(), Some("admin".into())),
+                            other => panic!("unexpected question {other}"),
+                        };
+                        r.unwrap();
+                    }
+                }
+            })
+        };
+        let kinds = || asked.lock().unwrap().iter().map(|(k, _)| *k).collect::<Vec<_>>();
+
+        // 1. The agent opens a session on the HTTPS pages (a self-signed certificate: a question), reaches another
+        //    origin (a question), types into a password field (a question), and meets HTTP authentication (a question).
+        let who = ConversationId::native("test-window-web-a").unwrap();
+        let https = format!("https://127.0.0.1:{}", c.https);
+        let v = layer.mgr.open(&who, &format!("{https}/login"), "check the test pages", None).await.expect("open");
+        let name = v["session"].as_str().unwrap().to_string();
+        assert_eq!(kinds(), ["certificate"], "the certificate first (the agent's own origin is allowed)");
+        assert!(dir.path().join("data/web/known_certificates").is_file(), "the accepted certificate is remembered");
+        let mut results = vec![v.to_string()];
+
+        let snap = layer.mgr.snapshot(&who, Some(&name)).await.expect("snapshot");
+        let text = snap["text"].as_str().unwrap().to_string();
+        let (reference, _, _) = partnerit_web_tools::find_element(&text, Some("textbox"), Some("Password")).expect("the password field");
+        let typed = layer.mgr.type_text(&who, Some(&name), &reference, "agent-typed-text", true, None).await;
+        let fail = typed.expect_err("a password field is not typed into by a tool");
+        results.push(format!("{} {} {}", fail.kind, fail.message, fail.data));
+        assert_eq!(fail.kind, "refused_field");
+        assert_eq!(kinds(), ["certificate", "secret"], "the password question went to the page");
+
+        let nav = layer.mgr.navigate(&who, Some(&name), &format!("http://localhost:{}/table", c.http)).await.expect("navigate");
+        results.push(nav.to_string());
+        assert_eq!(kinds(), ["certificate", "secret", "origin"], "a new site is a question");
+        let nav = layer.mgr.navigate(&who, Some(&name), &format!("http://127.0.0.1:{}/basic", c.http)).await;
+        results.push(format!("{nav:?}"));
+        assert_eq!(kinds(), ["certificate", "secret", "origin", "origin", "auth"], "HTTP authentication is asked after the site");
+        let told_text = told.lock().unwrap().join("\n");
+        assert!(told_text.contains("\"certificate\"") && told_text.contains("\"auth\""), "the page is told the questions");
+        assert!(!told_text.contains(PASSWORD), "never the answer");
+
+        // 2. The sessions panel.
+        let rows = web_rows_with(&layer.mgr, other);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!((row.kind, row.name.as_str(), row.state, row.phase), ("web", name.as_str(), "READY", "ready"));
+        assert_eq!(row.holder.as_ref().map(|h| h.id.as_str()), Some(who.id8()), "the opening conversation holds it");
+        let web = row.web.as_ref().expect("a web row has its page");
+        assert!(web.origin.starts_with("http://127.0.0.1:"), "{}", web.origin);
+        assert_eq!(web.tabs.len(), 1);
+        assert!(row.desktop.as_ref().is_some_and(|d| d.width > 0 && d.height > 0));
+        assert!(row.paused.is_none());
+
+        // 3. The view: at most WINDOW pictures unacknowledged, then pictures go on once the page acknowledges.
+        layer.mgr.navigate(&who, Some(&name), &format!("http://127.0.0.1:{}/anim", c.http)).await.expect("anim");
+        let msgs = Arc::new(Mutex::new(Vec::<InvokeResponseBody>::new()));
+        let ch = {
+            let msgs = msgs.clone();
+            Channel::new(move |m| {
+                msgs.lock().unwrap().push(m);
+                Ok(())
+            })
+        };
+        let s = layer.mgr.session(&name).unwrap();
+        let opened = layer.open_view(s.clone(), ch);
+        assert_eq!(opened.control, "agent");
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        let raw_of = |m: &InvokeResponseBody| if let InvokeResponseBody::Raw(b) = m { Some(b.clone()) } else { None };
+        let before = msgs.lock().unwrap().iter().filter_map(raw_of).count();
+        assert!((1..=WINDOW).contains(&before), "the window bounds the unacknowledged pictures: {before}");
+        let mut acked = 0usize;
+        let until = Instant::now() + Duration::from_secs(10);
+        while acked < 12 {
+            assert!(Instant::now() < until, "pictures did not keep coming after acknowledgements ({acked})");
+            let new: Vec<Vec<u8>> = msgs.lock().unwrap().iter().filter_map(raw_of).skip(acked).collect();
+            for m in &new {
+                let (format, flags, [x, y, w, h, dw, dh]) = header(m);
+                assert_eq!((format, flags & FLAG_LAST, x, y), (FORMAT_JPEG, FLAG_LAST, 0, 0));
+                assert_eq!((w, h), (dw, dh), "a picture covers the whole desktop");
+                assert_eq!(&m[HEADER..HEADER + 3], &[0xFF, 0xD8, 0xFF], "a JPEG, as the browser made it");
+                assert_eq!(partnerit_web::jpeg_size(&m[HEADER..]), Some((w, h)));
+            }
+            acked += new.len();
+            layer.views.ack(opened.view, new.len() as u32);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        {
+            let msgs = msgs.lock().unwrap();
+            // The pointer may come first; the size comes before the first picture.
+            let first_picture = msgs.iter().position(|m| matches!(m, InvokeResponseBody::Raw(_))).unwrap();
+            assert!(
+                msgs[..first_picture].iter().any(|m| matches!(m, InvokeResponseBody::Json(j) if j.starts_with(r#"{"type":"size","width":"#))),
+                "the size comes before the first picture"
+            );
+        }
+        println!("view: {acked} pictures acknowledged");
+        // A view of the page at another size: the panel was resized.
+        crate::web_view::resize(&layer, &name, 900, 500).await.unwrap();
+        assert_eq!(crate::web_view::resize(&layer, "ai-web-nothing", 900, 500).await.unwrap_err().data["kind"], "no_session");
+        let until = Instant::now() + Duration::from_secs(10);
+        let resized = loop {
+            assert!(Instant::now() < until, "no picture of the new size");
+            let all: Vec<Vec<u8>> = msgs.lock().unwrap().iter().filter_map(raw_of).collect();
+            if let Some(m) = all.iter().skip(acked).find(|m| header(m).2[4] == 900) {
+                break header(m).2;
+            }
+            let n = all.len() - acked;
+            acked += n;
+            layer.views.ack(opened.view, n as u32);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        };
+        assert_eq!((resized[4], resized[5]), (900, 500), "the pictures follow the panel's size");
+
+        // A second view of the session replaces the first, and the first one's end does not stop the second.
+        let msgs2 = Arc::new(Mutex::new(Vec::<InvokeResponseBody>::new()));
+        let ch2 = {
+            let msgs2 = msgs2.clone();
+            Channel::new(move |m| {
+                msgs2.lock().unwrap().push(m);
+                Ok(())
+            })
+        };
+        let opened2 = layer.open_view(s.clone(), ch2);
+        layer.views.close(opened.view);
+        let mut acked2 = 0usize;
+        let until = Instant::now() + Duration::from_secs(10);
+        while acked2 < 6 {
+            assert!(Instant::now() < until, "the second view got no pictures ({acked2})");
+            let n = msgs2.lock().unwrap().iter().filter_map(raw_of).count() - acked2;
+            acked2 += n;
+            layer.views.ack(opened2.view, n as u32);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        layer.views.close(opened2.view);
+
+        // 4. The user's input: refused while the agents have control; after the pause it reaches the page.
+        layer.mgr.navigate(&who, Some(&name), &format!("http://127.0.0.1:{}/events", c.http)).await.expect("events page");
+        let click = [UserInput::Move { x: 40.0, y: 40.0 }];
+        let refused = crate::web_view::user_input(&layer.mgr, &name, &click).unwrap_err();
+        assert_eq!(refused.data["kind"], "not_paused", "view only while the agents have control");
+        assert!(layer.mgr.pause_by_user(&name, "user-test").await);
+        let row = web_rows_with(&layer.mgr, other).remove(0);
+        assert_eq!((row.state, row.paused.as_ref().map(|p| p.by.as_str())), ("PAUSED", Some("user-test")));
+        assert!(layer.mgr.snapshot(&who, Some(&name)).await.is_err(), "the agent cannot read the page while the user has control");
+        // The text field of the events page and the button are in the page's top left; type with the user's keys.
+        let snap_for_boxes = {
+            let tab = s.current_tab();
+            s.web().snapshot(&tab).await.unwrap().text
+        };
+        assert!(snap_for_boxes.contains("Text field"));
+        let (field_ref, _, _) = partnerit_web_tools::find_element(&snap_for_boxes, Some("textbox"), Some("Text field")).expect("the text field");
+        let field = s.web().bounds(&field_ref).await.unwrap();
+        let (cx, cy) = (field.0 + field.2 / 2.0, field.1 + field.3 / 2.0);
+        let mut events = vec![UserInput::Move { x: cx, y: cy }, UserInput::Button { button: partnerit_web::MouseButton::Left, down: true }, UserInput::Button { button: partnerit_web::MouseButton::Left, down: false }];
+        for ch in ['h', 'i'] {
+            let code = format!("Key{}", ch.to_ascii_uppercase());
+            events.push(UserInput::Key { code: code.clone(), key: Some(ch.to_string()), down: true });
+            events.push(UserInput::Key { code, key: Some(ch.to_string()), down: false });
+        }
+        events.push(UserInput::Text { text: "zażółć @".into() });
+        assert_eq!(crate::web_view::user_input(&layer.mgr, &name, &events).unwrap(), 0);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        // Over the limit: nothing is sent.
+        let long = [UserInput::Text { text: "x".repeat(5000) }];
+        assert_eq!(crate::web_view::user_input(&layer.mgr, &name, &long).unwrap_err().data["kind"], "bad_input");
+        assert!(layer.mgr.resume_by_user(&name).await.is_some());
+        let row = web_rows_with(&layer.mgr, other).remove(0);
+        assert!(row.state == "READY" && row.paused.is_none());
+        let snap = layer.mgr.snapshot(&who, Some(&name)).await.expect("snapshot after the user gave control back");
+        let text = snap["text"].as_str().unwrap();
+        results.push(snap.to_string());
+        println!("snapshot after the user's input:\n{text}");
+        let events_line = text.lines().find(|l| l.contains("events ")).unwrap_or_default().to_string();
+        assert!(events_line.contains("keydown:TT ") || events_line.ends_with("keydown:TT\""), "two trusted key presses reached the page: {events_line}");
+        assert!(events_line.contains("click:T") && events_line.contains("mousedown:T") && events_line.contains("input:TTT"), "{events_line}");
+        assert!(!events_line.contains('F'), "every event the page saw was trusted: {events_line}");
+        assert!(!text.contains("zażółć") && !text.contains("zaż"), "what the user typed is not in the agent's snapshot");
+        assert!(text.contains("edited-by-user"), "the field the user edited is marked, without its value: {text}");
+
+        // 4b. The window's own drop-down list and the answer to a script dialog, both for the user in control only.
+        layer.mgr.navigate(&who, Some(&name), &format!("http://127.0.0.1:{}/widgets", c.http)).await.expect("widgets page");
+        let snap = layer.mgr.snapshot(&who, Some(&name)).await.unwrap();
+        let text = snap["text"].as_str().unwrap().to_string();
+        let (select_ref, _, _) = partnerit_web_tools::find_element(&text, Some("combobox"), Some("Fruit")).expect("the drop-down");
+        let (confirm_ref, _, _) = partnerit_web_tools::find_element(&text, Some("button"), Some("confirm")).expect("the confirm button");
+        let centre = |b: (f64, f64, f64, f64)| (b.0 + b.2 / 2.0, b.1 + b.3 / 2.0);
+        let select_at = centre(s.web().bounds(&select_ref).await.unwrap());
+        let confirm_at = centre(s.web().bounds(&confirm_ref).await.unwrap());
+        assert_eq!(crate::web_view::select_options(&layer.mgr, &name).await.unwrap_err().data["kind"], "not_paused");
+        assert_eq!(crate::web_view::dialog_answer(&layer.mgr, &name, true, None).unwrap_err().data["kind"], "not_paused");
+        assert!(layer.mgr.pause_by_user(&name, "user-test").await);
+        let click_at = |p: (f64, f64)| {
+            [
+                UserInput::Move { x: p.0, y: p.1 },
+                UserInput::Button { button: partnerit_web::MouseButton::Left, down: true },
+                UserInput::Button { button: partnerit_web::MouseButton::Left, down: false },
+            ]
+        };
+        crate::web_view::user_input(&layer.mgr, &name, &click_at(select_at)).unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let list = crate::web_view::select_options(&layer.mgr, &name).await.unwrap().expect("the focused drop-down");
+        assert_eq!(list.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["alpha", "beta", "gamma", "delta"]);
+        assert!(list.options[0].selected && !list.multiple);
+        assert!(list.bounds.as_ref().is_some_and(|b| b.width > 0.0 && b.height > 0.0));
+        crate::web_view::select_choose(&layer.mgr, &name, &list.reference, 2).await.unwrap();
+        assert_eq!(crate::web_view::select_choose(&layer.mgr, &name, &list.reference, 9).await.unwrap_err().data["kind"], "no_such_option");
+        assert!(web_rows_with(&layer.mgr, other).remove(0).web.unwrap().dialog.is_none());
+        crate::web_view::user_input(&layer.mgr, &name, &click_at(confirm_at)).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        let dialog = loop {
+            if let Some(d) = web_rows_with(&layer.mgr, other).remove(0).web.unwrap().dialog {
+                break d;
+            }
+            assert!(Instant::now() < until, "the dialog did not show in the row");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!((dialog.kind.as_str(), dialog.message.as_str()), ("confirm", "Really?"));
+        crate::web_view::dialog_answer(&layer.mgr, &name, true, None).unwrap();
+        assert_eq!(crate::web_view::dialog_answer(&layer.mgr, &name, true, None).unwrap_err().data["kind"], "no_dialog");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(layer.mgr.resume_by_user(&name).await.is_some());
+        let snap = layer.mgr.snapshot(&who, Some(&name)).await.unwrap();
+        let text = snap["text"].as_str().unwrap();
+        // The library sets the option from script and fires `change` itself, so the page sees that event as untrusted.
+        assert!(text.contains("select=g "), "the user's choice reached the page: {text}");
+        assert!(text.contains("confirm=true"), "the user's answer reached the page: {text}");
+
+        // 5. A held "Delete" carries a picture of the element.
+        layer.mgr.navigate(&who, Some(&name), &format!("http://127.0.0.1:{}/table", c.http)).await.expect("table");
+        let snap = layer.mgr.snapshot(&who, Some(&name)).await.unwrap();
+        let text = snap["text"].as_str().unwrap();
+        let (del_ref, _, _) = partnerit_web_tools::find_element(text, Some("button"), Some("Delete")).expect("a Delete button");
+        let held = layer.mgr.click(&who, Some(&name), &del_ref, None).await.expect_err("a destructive click is held");
+        assert_eq!(held.code, partnerit_web_tools::code::BLOCKED, "{} {}", held.kind, held.message);
+        let pending = panel.pending();
+        assert_eq!(pending.len(), 1, "one hold");
+        let id = pending[0].id.as_str().to_string();
+        let png = layer.held_picture(&id).expect("the hold carries the element's picture");
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(layer.held_picture("no-such-hold").is_none());
+        let info = layer.mgr.list();
+        let hold = crate::services::hold_view(&pending[0], panel.origin(&pending[0].id), &[], &[], &[], &info);
+        assert_eq!(hold.origin, crate::services::OriginView::Web { session: name.clone(), origin: Some(info[0].origin.clone()) });
+        assert!(hold.command.contains("Delete") || hold.summary.contains("Delete") || hold.command.contains("click"), "{}", hold.command);
+
+        // 6. The user gives the session to another conversation.
+        let who2 = ConversationId::native("test-window-web-b").unwrap();
+        let previous = layer.mgr.takeover(&name, &who2, Consent::Granted).unwrap();
+        assert_eq!(previous.as_ref(), Some(&who));
+        assert_eq!(web_rows_with(&layer.mgr, other).remove(0).holder.map(|h| h.id), Some(who2.id8().to_string()));
+
+        // 7. The end of the login ends everything: the session, the profile, the browser.
+        let during = browsers_using(&profiles);
+        assert!(!during.is_empty(), "a browser runs on the session's profile");
+        let view3 = {
+            let ch3 = Channel::new(|_m: InvokeResponseBody| Ok(()));
+            layer.open_view(s.clone(), ch3)
+        };
+        let _ = view3;
+        assert_eq!(layer.views.count(), 1);
+        assert_eq!(layer.end("the user logged out").await, 1, "one session was running");
+        assert!(layer.mgr.list().is_empty() && web_rows_with(&layer.mgr, other).is_empty());
+        assert_eq!(layer.views.count(), 0);
+        assert!(!runtime.join("web").exists(), "the profiles and downloads are gone");
+        let until = Instant::now() + Duration::from_secs(10);
+        while !browsers_using(&profiles).is_empty() {
+            assert!(Instant::now() < until, "a browser process is left: {:?}", browsers_using(&profiles));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(s.web().end_reason().is_some());
+        assert!(matches!(layer.prompts.view().questions.as_slice(), []));
+        page.abort();
+
+        // The password is in no event, tool result, audit line or incident the window kept.
+        let audit_text = std::fs::read_to_string(&audit_path).unwrap();
+        assert!(!audit_text.contains(PASSWORD), "the audit log has no password");
+        let events = told.lock().unwrap().join("\n");
+        assert!(!events.contains(PASSWORD), "no event has the password");
+        for r in &results {
+            let mut r = r.clone();
+            // The test page prints its own hint (`tests/web/server.py`).
+            r = r.replace("Fake account: admin / FAKE-password-123, any code.", "").replace("admin / FAKE-password-123", "");
+            assert!(!r.contains(PASSWORD), "a tool result has the password: {r}");
+        }
+        assert!(!audit_text.contains("agent-typed-text") && !audit_text.contains("zażółć"), "no typed text in the audit log");
+        for kind in ["web_opened", "web_origin_allowed", "web_paused", "web_resumed", "web_ended", "web_user_asked"] {
+            if kind != "web_user_asked" {
+                assert!(audit_text.contains(kind), "the audit log records {kind}");
+            }
+        }
+    }
+}

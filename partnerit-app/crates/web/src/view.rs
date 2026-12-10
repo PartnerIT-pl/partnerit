@@ -13,6 +13,7 @@ use crate::session::{Inner, WebSession};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Weak;
 use tokio::sync::mpsc;
 
@@ -34,7 +35,12 @@ pub struct Frame {
     pub seq: u64,
 }
 
+/// Numbers the views, so that a stream that was replaced does not stop its successor when it is dropped.
+static NEXT_VIEW: AtomicU64 = AtomicU64::new(1);
+
 pub(crate) struct View {
+    /// Which [`FrameStream`] this view belongs to.
+    generation: u64,
     tx: mpsc::Sender<Frame>,
     max: usize,
     /// The browser's ids of frames handed out and not yet acknowledged by the view.
@@ -126,6 +132,7 @@ pub(crate) fn on_frame(ws: &WebSession, session: &str, p: &Value) {
 pub struct FrameStream {
     rx: mpsc::Receiver<Frame>,
     tab: String,
+    generation: u64,
     inner: Weak<Inner>,
 }
 
@@ -149,8 +156,10 @@ impl FrameStream {
 
 impl Drop for FrameStream {
     fn drop(&mut self) {
+        // Only its own view: a view opened on the tab after this one replaced it keeps running (work package 8.3: the
+        // window reopens a view when the page switches tabs or is shown again, and the old stream is dropped late).
         if let Some(i) = self.inner.upgrade() {
-            WebSession { inner: i }.stop_view(&self.tab);
+            WebSession { inner: i }.stop_view_of(&self.tab, self.generation);
         }
     }
 }
@@ -162,14 +171,15 @@ impl WebSession {
     pub async fn view(&self, tab: &str, css: (u32, u32), max_unacked: usize) -> Result<FrameStream> {
         let max = max_unacked.max(1);
         let (tx, rx) = mpsc::channel(max);
+        let generation = NEXT_VIEW.fetch_add(1, Ordering::Relaxed);
         self.stop_view(tab);
         {
             let mut st = self.inner.st();
             let t = st.tabs.get_mut(tab).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))?;
-            t.view = Some(View { tx, max, unacked: VecDeque::new(), held: VecDeque::new(), seq: 0, css });
+            t.view = Some(View { generation, tx, max, unacked: VecDeque::new(), held: VecDeque::new(), seq: 0, css });
         }
         self.resize_view(tab, css).await?;
-        Ok(FrameStream { rx, tab: tab.to_owned(), inner: std::sync::Arc::downgrade(&self.inner) })
+        Ok(FrameStream { rx, tab: tab.to_owned(), generation, inner: std::sync::Arc::downgrade(&self.inner) })
     }
 
     /// Changes the view's CSS size (the window was resized). The device scale stays the launch's.
@@ -224,9 +234,21 @@ impl WebSession {
         self.inner.st().tabs.get(tab).and_then(|t| t.view.as_ref()).map(|v| v.unacked.len()).unwrap_or(0)
     }
 
+    /// Stops the tab's view when it is still the one of `generation`.
+    pub(crate) fn stop_view_of(&self, tab: &str, generation: u64) {
+        self.stop_view_if(tab, Some(generation));
+    }
+
     pub(crate) fn stop_view(&self, tab: &str) {
+        self.stop_view_if(tab, None);
+    }
+
+    fn stop_view_if(&self, tab: &str, generation: Option<u64>) {
         let mut st = self.inner.st();
         let Some(t) = st.tabs.get_mut(tab) else { return };
+        if generation.is_some_and(|g| t.view.as_ref().map(|v| v.generation) != Some(g)) {
+            return;
+        }
         let Some(v) = t.view.take() else { return };
         let s = t.session.clone();
         self.inner.conn.post("Page.stopScreencast", json!({}), Some(&s));
