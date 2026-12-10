@@ -1,0 +1,62 @@
+//! The change list for the later synchronisation (`<root>/changes.jsonl`, append-only).
+//!
+//! Every change satisfies the server's `kb` stream (`indexOf` in `partnerit-server/server/lib/sync.ts`): it
+//! has `kind`, `system_id` (a UUID), and `fact_id` or `document_id` (a UUID or `system:`/`host:`/`area:` with an
+//! identifier; all at most 200 characters). What belongs to no one system uses [`UNASSIGNED_SYSTEM_ID`]: a fact (facts
+//! belong to the host, which may be in several systems), a host's document, an unplaced note and everything of an
+//! area. A note of a system or of a placement carries that system.
+//!
+//! A fact change carries the whole fact (redacted value, command, date). `document_regenerated` carries only the
+//! SHA-256 and the length of the new `ARCHITECTURE.md`: the document is generated from the facts and the notes, which
+//! the other changes already carry, so its text is not sent a second time. The value limits keep every change far
+//! below the server's limit of 256 KiB per item (the largest is a fact with a 1 KiB value and its command).
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{Fact, Note};
+
+/// The `system_id` of changes that belong to no one system (see the module): the nil UUID.
+pub const UNASSIGNED_SYSTEM_ID: &str = "00000000-0000-0000-0000-000000000000";
+
+/// One change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    /// 1, 2, 3, … without gaps.
+    pub seq: u64,
+    pub at: String,
+    /// The system the change belongs to, or [`UNASSIGNED_SYSTEM_ID`].
+    pub system_id: String,
+    #[serde(flatten)]
+    pub event: ChangeEvent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChangeEvent {
+    /// A key seen for the first time (or again after it was gone).
+    FactAdded { fact_id: String, host_id: String, fact: Fact },
+    /// A new value of a key; `supersedes` is the previous fact.
+    FactSuperseded { fact_id: String, host_id: String, supersedes: String, fact: Fact },
+    /// A complete run of the key's collector no longer reported it; `fact_id` is the fact that is gone.
+    FactGone { fact_id: String, host_id: String, key: String, collector: String, gone_at: String },
+    NoteAdded { document_id: String, note_id: String, note: Note },
+    /// The document's text changed; see the module for why the text is not included.
+    DocumentRegenerated { document_id: String, sha256: String, bytes: usize },
+    /// The host's unplaced notes moved into the system the change carries, when the host got its first system
+    /// ([`crate::Kb::assign_host`]); `document_id` is `host:<uuid>`. `from_system_id` is always the nil UUID (earlier
+    /// builds moved a host's whole directory between systems and wrote the system it left).
+    HostPlaced { document_id: String, host_id: String, from_system_id: String },
+}
+
+impl Change {
+    pub fn kind(&self) -> &'static str {
+        match self.event {
+            ChangeEvent::FactAdded { .. } => "fact_added",
+            ChangeEvent::FactSuperseded { .. } => "fact_superseded",
+            ChangeEvent::FactGone { .. } => "fact_gone",
+            ChangeEvent::NoteAdded { .. } => "note_added",
+            ChangeEvent::DocumentRegenerated { .. } => "document_regenerated",
+            ChangeEvent::HostPlaced { .. } => "host_placed",
+        }
+    }
+}

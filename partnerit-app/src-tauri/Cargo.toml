@@ -1,0 +1,57 @@
+[package]
+name = "partnerit-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "partnerit — desktop application"
+
+[features]
+# Development builds: bypasses the login. Absent from release builds:
+# scripts/check-release-has-no-test-driver.sh fails when a default-feature build has it enabled.
+dev-no-login = []
+# Without it a cargo build loads `devUrl` (the dev server) instead of the built page, even in release; the Tauri CLI
+# turns it on for `tauri build`.
+custom-protocol = ["tauri/custom-protocol"]
+# Scripted check of the window, run by the page when PARTNERIT_UI_SELFTEST=1. It goes through the real login: this feature
+# adds the test-only browser opener and token store (src/selftest_login.rs) and the test tuning of the renewal timers.
+# It implies the embedded page, so a plain `cargo build --release --features ui-selftest` is self-contained. It does
+# not imply dev-no-login.
+# It also turns on `partnerit-mcp/test-driver` for the test-only direct tool call of `src/selftest_tools.rs`; a default-feature
+# build has neither (checked by scripts/check-release-has-no-test-driver.sh).
+ui-selftest = ["custom-protocol", "partnerit-mcp/test-driver"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+partnerit-i18n = { path = "../crates/i18n" }
+partnerit-core-client = { path = "../crates/core-client" }
+partnerit-sidecar = { path = "../crates/sidecar" }
+partnerit-auth = { path = "../crates/auth" }
+partnerit-audit = { path = "../crates/audit" }
+partnerit-mcp = { path = "../crates/mcp" }
+partnerit-approvals = { path = "../crates/approvals" }
+partnerit-gate = { path = "../crates/gate" }
+partnerit-ssh = { path = "../crates/ssh" }
+partnerit-secrets = { path = "../crates/secrets" }
+partnerit-identity = { path = "../crates/identity" }
+partnerit-agents = { path = "../crates/agents" }
+partnerit-beads = { path = "../crates/beads" }
+partnerit-systems = { path = "../crates/systems" }
+partnerit-sync = { path = "../crates/sync" }
+partnerit-feed = { path = "../crates/feed" }
+partnerit-kb-tools = { path = "../crates/kb-tools" }
+# The time of a decision on an incident (the version partnerit-secrets uses).
+time = { version = "=0.3.55", default-features = false, features = ["std"] }
+# The conversation identity of an agent launch (the same version as partnerit-mcp and partnerit-systems use).
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
+# Validation of the server address (the same version that partnerit-auth uses).
+url = "=2.5.9"
+
+[dev-dependencies]
+tempfile = "=3.27.0"

@@ -1,0 +1,22 @@
+== ip-addr
+1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
+1: lo    inet6 ::1/128 scope host noprefixroute \       valid_lft forever preferred_lft forever
+2: ens3    inet 192.0.2.10/24 brd 192.0.2.255 scope global ens3\       valid_lft forever preferred_lft forever
+2: ens3    inet6 2001:db8:10::10/64 scope global \       valid_lft forever preferred_lft forever
+2: ens3    inet6 fe80::5054:ff:fe00:10/64 scope link \       valid_lft forever preferred_lft forever
+3: ens4    inet 198.51.100.10/24 brd 198.51.100.255 scope global ens4\       valid_lft forever preferred_lft forever
+== interfaces
+ens3
+ens4
+lo
+== fib
+== inet6
+00000000000000000000000000000001 01 80 10 80       lo
+20010db8001000000000000000000010 02 40 00 80     ens3
+== route
+ens3	00000000	010200C0	0003	0	0	0	00000000	0	0	0
+== resolv
+nameserver 192.0.2.53
+nameserver 2001:db8::53
+search example.net
+== end

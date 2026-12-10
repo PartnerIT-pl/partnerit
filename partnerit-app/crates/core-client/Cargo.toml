@@ -1,0 +1,18 @@
+[package]
+name = "partnerit-core-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "process", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tempfile = "3"
+# Screens rebuilt from a paint and the bytes after it are compared in `tests/viewers.rs`.
+vt100 = "0.18"

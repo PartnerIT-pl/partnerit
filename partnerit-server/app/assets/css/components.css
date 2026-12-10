@@ -1,0 +1,1477 @@
+/* Components of the server's pages. Colours and sizes come from tokens.css; nothing here names a raw colour. */
+
+@layer components {
+  /* ---- icons ---- */
+  .icon {
+    flex: none;
+    inline-size: 1em;
+    block-size: 1em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .icon .solid {
+    fill: currentColor;
+    stroke: none;
+  }
+
+  /* ---- buttons ---- */
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    min-block-size: var(--target);
+    padding: var(--space-1) var(--space-3);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-1);
+    background: var(--surface);
+    color: var(--text);
+    font-size: var(--text-md);
+    line-height: var(--leading-tight);
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .button:hover {
+    background: var(--surface-2);
+  }
+
+  .button:active {
+    background: var(--surface-3);
+  }
+
+  .button-primary {
+    border-color: transparent;
+    background: var(--accent-fill);
+    color: var(--on-accent);
+    font-weight: 600;
+  }
+
+  .button-danger {
+    border-color: transparent;
+    background: var(--danger-fill);
+    color: var(--on-danger);
+    font-weight: 600;
+  }
+
+  /* A filled button darkens under the pointer; mixed in oklab, so the hue does not drift. */
+  :is(.button-primary, .button-danger):hover {
+    background: color-mix(in oklab, var(--accent-fill) 86%, var(--text));
+  }
+
+  .button-danger:hover {
+    background: color-mix(in oklab, var(--danger-fill) 86%, var(--text));
+  }
+
+  /* Without the fills (forced colours) a filled button is told from the page by its frame. */
+  @media (forced-colors: active) {
+    .button-primary,
+    .button-danger {
+      border-color: ButtonText;
+    }
+  }
+
+  .button-quiet {
+    border-color: transparent;
+    background: none;
+  }
+
+  .button-icon {
+    min-inline-size: var(--target);
+    padding-inline: var(--space-1);
+  }
+
+  .button[aria-disabled='true'],
+  .button:disabled {
+    border-style: dashed;
+    color: var(--text-muted);
+    background: none;
+    cursor: not-allowed;
+  }
+
+  .link-button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    text-decoration: underline;
+    text-decoration-thickness: 0.0625em;
+    text-underline-offset: 0.18em;
+    cursor: pointer;
+  }
+
+  .button-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+  }
+
+  /* ---- fields ---- */
+  .field {
+    display: grid;
+    align-content: start;
+    gap: var(--space-1);
+    min-inline-size: 0;
+  }
+
+  .field > label,
+  .field-label {
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .field-hint {
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+  }
+
+  .input {
+    inline-size: 100%;
+    min-block-size: var(--target);
+    padding: var(--space-1) var(--space-2);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-1);
+    background: var(--surface);
+    color: var(--text);
+    font-size: var(--text-md);
+    line-height: var(--leading-tight);
+  }
+
+  /* A finger keyboard zooms the page when a field's text is smaller than 16 px. */
+  @media (pointer: coarse) {
+    .input,
+    .button {
+      font-size: max(1rem, 1em);
+    }
+  }
+
+  .input::placeholder {
+    color: var(--text-muted);
+    opacity: 1;
+  }
+
+  /* A field is marked wrong only after the reader has used it (the class is the fallback of :user-invalid). */
+  .input:is(:user-invalid, .user-invalid, [aria-invalid='true']) {
+    border-color: var(--danger);
+    border-width: 0.125rem;
+  }
+
+  .field-error {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-1);
+    color: var(--danger);
+    font-size: var(--text-sm);
+  }
+
+  .field-error .icon {
+    align-self: center;
+  }
+
+  .input-row {
+    display: flex;
+    gap: var(--space-2);
+  }
+
+  .input-row > .input {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-block-size: var(--target);
+  }
+
+  .check input {
+    inline-size: 1rem;
+    block-size: 1rem;
+    flex: none;
+  }
+
+  .checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-4);
+  }
+
+  .form {
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  /* The sign-in and setup forms: one column, fields at reading size, large targets. */
+  .form-large {
+    gap: var(--space-4);
+  }
+
+  .form-large .input,
+  .form-large .button {
+    min-block-size: 2.75rem;
+    font-size: var(--text-lg);
+  }
+
+  .form-large .field > label {
+    font-size: var(--text-md);
+  }
+
+  /* The button next to a password field is as wide as the field is tall. */
+  .form-large .button-icon {
+    min-inline-size: 2.75rem;
+  }
+
+  .code-input {
+    font-family: var(--font-mono);
+    letter-spacing: 0.25em;
+  }
+
+  /* Which step of a flow this is: plain words above the form. */
+  .step {
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+
+  /* The place of a form's message. It is always in the page (a live region), and takes no room while it is empty. */
+  .form-alert:empty {
+    display: none;
+  }
+
+  /* The key of the authenticator application, written in groups so that it can be typed from the screen. */
+  .totp-key {
+    font-size: var(--text-lg);
+    word-spacing: 0.25em;
+  }
+
+  /* ---- filters ---- */
+  .filters {
+    container: filters / inline-size;
+    padding: var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-2);
+    background: var(--surface);
+  }
+
+  .filter-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(9.75rem, 100%), 1fr));
+    gap: var(--space-2) var(--space-3);
+  }
+
+  /*
+   * A field whose values or hint are long takes two or three columns, once the form has that many (two columns need
+   * 2 x 9.75rem and a gap, three need 3 x 9.75rem and two gaps).
+   */
+  @container filters (inline-size >= 20.5rem) {
+    .filter-grid > .span-2,
+    .filter-grid > .span-3 {
+      grid-column: span 2;
+    }
+  }
+
+  @container filters (inline-size >= 31rem) {
+    .filter-grid > .span-3 {
+      grid-column: span 3;
+    }
+  }
+
+  /* A filter that is on or off sits on the line of the fields next to it, not on the line of their labels. */
+  .filter-grid > .field-check:not(:first-child) {
+    padding-block-start: calc(var(--text-sm) * var(--leading) + var(--space-1));
+  }
+
+  .filter-more > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-block-size: var(--target);
+    color: var(--accent);
+    cursor: pointer;
+  }
+
+  .filter-more[open] > summary {
+    margin-block-end: var(--space-2);
+  }
+
+  .filter-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .filter-actions .status {
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+  }
+
+  /* ---- tables ---- */
+  /*
+   * A table lays itself out by the width of its own container, not of the window: wide enough, it is a table with a
+   * header that stays in view while the page scrolls; too narrow, each row becomes a block that lists "label: value".
+   */
+  .table-wrap {
+    container: table / inline-size;
+    min-inline-size: 0;
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .data-table {
+    inline-size: 100%;
+    font-size: var(--text-sm);
+  }
+
+  .data-table caption {
+    padding: var(--space-2) var(--space-3);
+    border-block-end: 1px solid var(--border);
+    color: var(--text-muted);
+    text-align: start;
+  }
+
+  .data-table :is(th, td) {
+    padding: 0.4rem var(--space-3);
+    border-block-end: 1px solid var(--border);
+    text-align: start;
+    vertical-align: top;
+    /* A word stays whole while it fits on a line of its own, so a column is never squeezed to a few letters. */
+    overflow-wrap: break-word;
+    text-wrap: pretty;
+  }
+
+  .data-table thead th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    background: var(--surface-2);
+    /* The line under the header is a shadow: a border of a sticky cell scrolls away with the collapsed table. */
+    box-shadow: inset 0 -1px 0 var(--border-strong);
+    font-weight: 600;
+    /* Middle, not bottom: a sortable name sits centred in its taller link box, and a plain name must line up with it. */
+    vertical-align: middle;
+    overflow-wrap: normal;
+    white-space: nowrap;
+  }
+
+  .data-table tbody th {
+    font-weight: 400;
+  }
+
+  .data-table tbody tr:last-child > * {
+    border-block-end: 0;
+  }
+
+  .data-table tbody tr:hover {
+    background: var(--surface-2);
+  }
+
+  .data-table .num {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .data-table .nowrap {
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+
+  /* The name of a device or of a user is read as one word: it stays on one line while the table is a table. */
+  @container table (inline-size >= 46rem) {
+    .data-table:not(.wide) .ref-name {
+      white-space: nowrap;
+    }
+  }
+
+  @container table (inline-size >= 62rem) {
+    .data-table.wide .ref-name {
+      white-space: nowrap;
+    }
+  }
+
+  /*
+   * Free text of unknown length (a title, an address): its column gives way first and the text may break inside a
+   * word, so the columns of single words keep theirs whole and the table stays inside its frame. The frame does not
+   * scroll sideways: a scrolling frame would take the header out of view when the page scrolls.
+   */
+  .data-table .cell-text {
+    overflow-wrap: anywhere;
+  }
+
+  .data-table .actions {
+    text-align: end;
+    white-space: nowrap;
+  }
+
+  .data-table[aria-busy='true'] tbody {
+    opacity: 0.55;
+  }
+
+  .sort-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-block-size: 1.5rem;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .sort-link:hover {
+    text-decoration: underline;
+  }
+
+  .sort-link .icon {
+    color: var(--text-muted);
+  }
+
+  th[aria-sort] .sort-link .icon {
+    color: var(--accent);
+  }
+
+  .cell-sub {
+    display: block;
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+  }
+
+  .cell-stack {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-1) var(--space-2);
+  }
+
+  /* A part of a cell is never wider than the cell: a one-line value in it is cut with an ellipsis instead. */
+  .cell-stack > *,
+  .fingerprint > *,
+  .hosts-list > li > *,
+  .collision > * {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  /* A dotted technical name (a rule): it breaks after a dot, never inside a word, and keeps its column wide enough. */
+  .dotted {
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+
+  /* The parts of one cell, one under the other (a name over its identifier). */
+  .cell-lines {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 0.125rem;
+  }
+
+  .cell-lines > * {
+    max-inline-size: 100%;
+  }
+
+  /* The widest column of a table of values: it is given its share, so the other columns cannot squeeze it. */
+  .data-table .col-main {
+    inline-size: 22%;
+  }
+
+  /* A list inside a cell or a panel: one item per line, no markers. */
+  .plain-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+
+  /* The parts of one item stand next to each other with a space, and go to the next line when there is no room. */
+  .plain-list > li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--space-2);
+  }
+
+  .plain-list > li > * {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .hosts-list {
+    gap: var(--space-2);
+  }
+
+  .hosts-list > li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.125rem;
+    justify-items: start;
+  }
+
+  /* The other systems a host is in ("also in"): plain information under the host, small and without a badge, so it is
+     not read as a warning. */
+  .also-in {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--space-2);
+    margin: 0;
+    font-size: var(--text-xs);
+  }
+
+  .also-in-item {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--space-1);
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .also-in-item + .also-in-item::before {
+    content: '·';
+    content: '·' / '';
+    color: var(--text-muted);
+  }
+
+  .fingerprint {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--space-2);
+    font-size: var(--text-xs);
+  }
+
+  /* Both sides of a collision, written out under its label. */
+  .collision {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+    justify-items: start;
+  }
+
+  /* The value of a fact and its source command are shown as written, with their line breaks. */
+  .fact-value {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .command {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* A part of a row that opens in place (the record of a change). */
+  .disclosure > summary {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: var(--target);
+    color: var(--accent);
+    cursor: pointer;
+  }
+
+  .disclosure[open] > summary {
+    margin-block-end: var(--space-1);
+  }
+
+  /* The server's own words about a request it did not accept. */
+  .server-answer {
+    padding-inline-start: var(--space-3);
+    border-inline-start: 0.1875rem solid var(--border-strong);
+  }
+
+  /* The narrow form. The header row leaves the layout; every cell says its own column name. */
+  @container table (inline-size < 46rem) {
+    .data-table:not(.keep) :is(thead, tbody, tr, th, td) {
+      display: block;
+    }
+
+    .data-table:not(.keep) thead {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .data-table:not(.keep) tbody tr {
+      padding: var(--space-2) var(--space-3);
+      border-block-end: 1px solid var(--border-strong);
+    }
+
+    .data-table:not(.keep) tbody tr:last-child {
+      border-block-end: 0;
+    }
+
+    .data-table:not(.keep) tbody :is(th, td) {
+      display: grid;
+      /* The value's column may be narrower than its content: a long value wraps or is cut with an ellipsis. */
+      grid-template-columns: minmax(6.5rem, 34%) minmax(0, 1fr);
+      gap: 0.125rem var(--space-2);
+      padding: 0.1875rem 0;
+      border: 0;
+      text-align: start;
+    }
+
+    /* Everything a cell holds stays in the value's column, one part under the other; the name stands beside it. */
+    .data-table:not(.keep) tbody :is(th, td) > * {
+      grid-column: 2;
+      min-inline-size: 0;
+    }
+
+    .data-table:not(.keep) tbody :is(th, td)::before {
+      content: attr(data-label);
+      color: var(--text-muted);
+      font-weight: 400;
+    }
+
+    .data-table:not(.keep) tbody :is(th, td):not([data-label])::before,
+    .data-table:not(.keep) tbody :is(th, td)[data-label='']::before {
+      content: none;
+    }
+
+    .data-table:not(.keep) tbody :is(th, td):not([data-label]),
+    .data-table:not(.keep) tbody :is(th, td)[data-label=''] {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .data-table:not(.keep) tbody :is(th, td):not([data-label]) > *,
+    .data-table:not(.keep) tbody :is(th, td)[data-label=''] > * {
+      grid-column: 1;
+    }
+
+    .data-table:not(.keep) tbody th {
+      font-weight: 600;
+    }
+
+    .data-table:not(.keep) .num,
+    .data-table:not(.keep) .actions {
+      text-align: start;
+      white-space: normal;
+    }
+  }
+
+  /* A table of many columns changes form earlier. */
+  @container table (inline-size < 62rem) {
+    .data-table.wide :is(thead, tbody, tr, th, td) {
+      display: block;
+    }
+
+    .data-table.wide thead {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .data-table.wide tbody tr {
+      padding: var(--space-2) var(--space-3);
+      border-block-end: 1px solid var(--border-strong);
+    }
+
+    .data-table.wide tbody tr:last-child {
+      border-block-end: 0;
+    }
+
+    .data-table.wide tbody :is(th, td) {
+      display: grid;
+      grid-template-columns: minmax(6.5rem, 34%) minmax(0, 1fr);
+      gap: 0.125rem var(--space-2);
+      padding: 0.1875rem 0;
+      border: 0;
+      text-align: start;
+    }
+
+    .data-table.wide tbody :is(th, td) > * {
+      grid-column: 2;
+      min-inline-size: 0;
+    }
+
+    .data-table.wide tbody :is(th, td)::before {
+      content: attr(data-label);
+      color: var(--text-muted);
+      font-weight: 400;
+    }
+
+    .data-table.wide tbody th {
+      font-weight: 600;
+    }
+
+    .data-table.wide .num,
+    .data-table.wide .actions {
+      text-align: start;
+      white-space: normal;
+    }
+  }
+
+  /* ---- paging ---- */
+  .pagination {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    font-size: var(--text-sm);
+  }
+
+  .pagination ul {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .pagination .summary {
+    color: var(--text-muted);
+  }
+
+  .pagination .sizes {
+    margin-inline-start: auto;
+  }
+
+  .page-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-1);
+    min-inline-size: var(--target);
+    min-block-size: var(--target);
+    padding-inline: var(--space-2);
+    border: 1px solid transparent;
+    border-radius: var(--radius-1);
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  a.page-link {
+    border-color: var(--border-strong);
+    background: var(--surface);
+  }
+
+  a.page-link:hover {
+    background: var(--surface-2);
+  }
+
+  /* The chosen page size: a heavier frame and weight, not only a colour. */
+  a.page-link[aria-current] {
+    border-color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--text);
+    font-weight: 600;
+  }
+
+  /* Where the list is ("Page 2 of 3") is plain text; a neighbour that does not exist is muted text. */
+  span.page-link[aria-disabled] {
+    color: var(--text-muted);
+  }
+
+  /* ---- states ---- */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 0.0625rem 0.375rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-1);
+    background: var(--surface-3);
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  /* Without the tints (forced colours) a label keeps its shape by its frame. */
+  @media (forced-colors: active) {
+    .badge,
+    .tag {
+      border-color: CanvasText;
+    }
+  }
+
+  .badge-info {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .badge-danger {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .badge-warning {
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+
+  .badge-success {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+
+  /* A state said in the running text of a cell: icon and words, no box. */
+  .state-text {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .state-text .icon {
+    color: var(--text-muted);
+  }
+
+  .tone-danger .icon {
+    color: var(--danger);
+  }
+
+  .tone-warning .icon {
+    color: var(--warning);
+  }
+
+  .tone-success .icon {
+    color: var(--success);
+  }
+
+  .muted {
+    color: var(--text-muted);
+  }
+
+  /* ---- notices ---- */
+  .notice {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--space-1) var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-2);
+    background: var(--surface);
+  }
+
+  .notice > .icon {
+    margin-block-start: 0.2em;
+    font-size: var(--text-lg);
+  }
+
+  .notice > :not(.icon) {
+    grid-column: 2;
+    min-inline-size: 0;
+  }
+
+  .notice-info {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .notice-info > .icon {
+    color: var(--accent);
+  }
+
+  .notice-danger {
+    border-color: var(--danger);
+    background: var(--danger-soft);
+  }
+
+  .notice-danger > .icon {
+    color: var(--danger);
+  }
+
+  .notice-warning {
+    border-color: var(--warning);
+    background: var(--warning-soft);
+  }
+
+  .notice-warning > .icon {
+    color: var(--warning);
+  }
+
+  .notice-success {
+    border-color: var(--success);
+    background: var(--success-soft);
+  }
+
+  .notice-success > .icon {
+    color: var(--success);
+  }
+
+  .notice-title {
+    font-weight: 600;
+  }
+
+  /* A view that has nothing to show yet, or may not show it: centred in the place of the content. */
+  .view-state {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-2);
+    padding: var(--space-5) var(--space-4);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-2);
+    background: var(--surface);
+  }
+
+  .view-state h2 {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-lg);
+  }
+
+  .view-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+  }
+
+  .loading {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--text-muted);
+  }
+
+  /* An indeterminate <progress> drawn as a ring; without the animation it is still a visible partial ring. */
+  .spinner {
+    appearance: none;
+    inline-size: 1rem;
+    block-size: 1rem;
+    border: 0.125rem solid var(--border);
+    border-block-start-color: var(--accent);
+    border-radius: 50%;
+    background: none;
+    overflow: hidden;
+  }
+
+  .spinner::-webkit-progress-bar {
+    background: none;
+  }
+
+  .spinner::-webkit-progress-value {
+    background: none;
+  }
+
+  .spinner::-moz-progress-bar {
+    background: none;
+  }
+
+  @keyframes spin {
+    to {
+      rotate: 1turn;
+    }
+  }
+
+  .spinner {
+    animation: spin 6s linear infinite;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .spinner {
+      animation-duration: 0.9s;
+    }
+  }
+
+  /* ---- panels and detail lists ---- */
+  .panel {
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-2);
+    background: var(--surface);
+    min-inline-size: 0;
+  }
+
+  .panel > :where(h2, h3) {
+    margin-block-end: var(--space-2);
+  }
+
+  .facts {
+    container: facts / inline-size;
+  }
+
+  .facts dl {
+    display: grid;
+    grid-template-columns: minmax(9rem, max-content) minmax(0, 1fr);
+    gap: var(--space-1) var(--space-4);
+  }
+
+  .facts dt {
+    color: var(--text-muted);
+  }
+
+  .facts dd {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  @container facts (inline-size < 30rem) {
+    .facts dl {
+      grid-template-columns: 1fr;
+      gap: 0;
+    }
+
+    .facts dd {
+      margin-block-end: var(--space-2);
+    }
+  }
+
+  .columns {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr));
+    gap: var(--space-4);
+    align-items: start;
+  }
+
+  /* ---- identifiers and hashes ---- */
+  .mono {
+    font-family: var(--font-mono);
+    font-size: 0.93em;
+  }
+
+  .copy {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    max-inline-size: 100%;
+    min-inline-size: 0;
+    vertical-align: middle;
+  }
+
+  .copy-value {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* One line with an ellipsis where the full value is one step away (the copy button, the detail view). */
+  .copy-short .copy-value {
+    max-inline-size: var(--copy-width, 14ch);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .copy-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-1);
+    background: none;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .copy-button:hover {
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+
+  .copy-status {
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+  }
+
+  .code-block {
+    padding: var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-1);
+    background: var(--surface-2);
+    font-size: var(--text-sm);
+    max-block-size: 28rem;
+  }
+
+  /* ---- breadcrumbs and section links ---- */
+  .breadcrumbs ol {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--text-sm);
+  }
+
+  .breadcrumbs li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .breadcrumbs li + li::before {
+    content: '/' / '';
+    color: var(--text-muted);
+  }
+
+  .breadcrumbs a {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 1.5rem;
+    overflow-wrap: anywhere;
+  }
+
+  .breadcrumbs [aria-current] {
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  .section-nav ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-1);
+    border-block-end: 1px solid var(--border);
+  }
+
+  .section-nav a {
+    display: flex;
+    align-items: center;
+    min-block-size: 2rem;
+    margin-block-end: -1px;
+    padding-inline: var(--space-3);
+    border-block-end: 0.125rem solid transparent;
+    color: var(--text-muted);
+    text-decoration: none;
+  }
+
+  .section-nav a:hover {
+    color: var(--text);
+    background: var(--surface-2);
+  }
+
+  .section-nav a[aria-current] {
+    border-block-end-color: var(--accent);
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  /*
+   * Forced colours paint every border, also a transparent one: the bar of the other views is given the colour of
+   * the page, and the bar of the current view the colour of a selection.
+   */
+  @media (forced-colors: active) {
+    .section-nav a {
+      border-block-end-color: Canvas;
+    }
+
+    .section-nav a[aria-current] {
+      border-block-end-color: Highlight;
+    }
+  }
+
+  /* ---- dialogs ---- */
+  .dialog {
+    inline-size: min(32rem, calc(100vi - 2 * var(--space-4)));
+    max-block-size: calc(100dvh - 2 * var(--space-4));
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-2);
+    background: var(--surface);
+    color: var(--text);
+    overscroll-behavior: contain;
+  }
+
+  .dialog::backdrop {
+    background: var(--backdrop);
+  }
+
+  .dialog-body {
+    display: grid;
+    gap: var(--space-3);
+    padding: var(--space-4);
+  }
+
+  .dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-2);
+  }
+
+  /* ---- the incidents report ---- */
+  .report-totals {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-5);
+  }
+
+  /* The tables of the report fill two columns of even height, read down the first and then down the second. */
+  .report-grid {
+    columns: 26rem 2;
+    column-gap: var(--space-4);
+  }
+
+  .report-grid > .section {
+    break-inside: avoid;
+    margin-block-end: var(--space-4);
+  }
+
+  .bar-cell {
+    inline-size: 38%;
+    min-inline-size: 5rem;
+    vertical-align: middle;
+  }
+
+  /* In a narrow frame the names need the room more than the bar does. */
+  @container table (inline-size < 30rem) {
+    .bar-cell {
+      inline-size: 20%;
+      min-inline-size: 3rem;
+    }
+  }
+
+  /* A share as a plain bar. The number stands next to it, so the bar never carries the value alone. */
+  .bar {
+    display: block;
+    block-size: 0.625rem;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-3);
+  }
+
+  .bar > span {
+    display: block;
+    block-size: 100%;
+    inline-size: var(--share, 0%);
+    background: var(--accent);
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  @media (forced-colors: active) {
+    .bar > span {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+  }
+
+  /* ---- labels of an issue ---- */
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+
+  .tag {
+    padding: 0 0.375rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-1);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+  }
+
+  .timeline {
+    display: grid;
+    gap: 0;
+  }
+
+  .timeline > li {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--space-1) var(--space-3);
+    padding-block: var(--space-2);
+    border-block-end: 1px solid var(--border);
+  }
+
+  .timeline > li:last-child {
+    border-block-end: 0;
+  }
+
+  .timeline .when {
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* ---- notes of a document ---- */
+  .notes {
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .notes > li {
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .note-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+  }
+
+  .note-facts {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: var(--space-1) var(--space-3);
+    font-size: var(--text-sm);
+  }
+
+  .note-facts dt {
+    color: var(--text-muted);
+  }
+
+  /* ---- two hashes of a flag, each under its name ---- */
+  .hash-pairs {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: 0 var(--space-2);
+    font-size: var(--text-sm);
+  }
+
+  .hash-pairs dt {
+    color: var(--text-muted);
+  }
+
+  /* In a narrow frame a hash stands under its name, so that more than a few of its characters are in view. */
+  @container table (inline-size < 30rem) {
+    .hash-pairs {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* ---- forms of the administration ---- */
+  .form-narrow {
+    max-inline-size: 30rem;
+  }
+
+  /* A field that cannot be changed here keeps its text readable and loses its frame's weight. */
+  .input:disabled,
+  .input[readonly] {
+    border-style: dashed;
+    background: var(--surface-2);
+    color: var(--text-muted);
+    cursor: not-allowed;
+  }
+
+  .fieldset {
+    display: grid;
+    gap: var(--space-2);
+    min-inline-size: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .fieldset > legend {
+    padding: 0;
+    margin-block-end: var(--space-1);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  /* One choice with the sentence that explains it, the sentence under the words of the choice. */
+  .choice .check {
+    min-block-size: 1.75rem;
+    font-weight: 600;
+  }
+
+  .choice .field-hint {
+    padding-inline-start: calc(1rem + var(--space-2));
+  }
+
+  .check input:disabled + span {
+    color: var(--text-muted);
+  }
+
+  /* Actions on one record: what each does, and its button at the end of the line. */
+  .action-list {
+    display: grid;
+  }
+
+  .action-list > li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-4);
+    padding-block: var(--space-3);
+    border-block-start: 1px solid var(--border);
+  }
+
+  .action-list > li:first-child {
+    padding-block-start: 0;
+    border-block-start: 0;
+  }
+
+  .action-list > li > p {
+    flex: 1 1 18rem;
+  }
+
+  .action-list > li > .button {
+    flex: none;
+  }
+
+  /* A length of time: the number and its unit side by side. */
+  .duration {
+    display: grid;
+    grid-template-columns: minmax(0, 8rem) minmax(0, 12rem);
+    gap: var(--space-3);
+  }
+
+  /* A panel whose parts are spaced by the stack keeps one space under its heading, not two. */
+  .panel.stack > :where(h2, h3) {
+    margin-block-end: 0;
+  }
+
+  /* The invitation link: all of it in view, broken where it must be, and selected whole by one click. */
+  .invitation-link {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+
+  /* The heading of a notice that takes the focus when the notice appears. */
+  h2.notice-title {
+    font-size: var(--text-md);
+  }
+}
+
+@layer utilities {
+  /* Hidden from the eye, read by a screen reader. Focusable content inside becomes visible while it has the focus. */
+  .visually-hidden:where(:not(:focus-within, :active)) {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .skip-link {
+    position: absolute;
+    inset-block-start: var(--space-2);
+    inset-inline-start: var(--space-2);
+    z-index: 10;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-1);
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  .skip-link:where(:not(:focus, :active)) {
+    inline-size: 1px;
+    block-size: 1px;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .stack {
+    display: grid;
+    gap: var(--space-3);
+    min-inline-size: 0;
+  }
+
+  .nowrap {
+    white-space: nowrap;
+  }
+}

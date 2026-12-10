@@ -1,0 +1,6 @@
+== pkg
+pkg	nginx	1.26.2_6,3
+pkg	openssh-portable	9.8.p1_1,1
+pkg	postgresql16-server	16.6
+count	142
+== end

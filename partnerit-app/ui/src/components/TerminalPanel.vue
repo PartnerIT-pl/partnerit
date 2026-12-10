@@ -1,0 +1,159 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch, watchEffect } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { api, asApiError } from '../api'
+import { agentOf, endedOf, sessionOf } from '../services'
+import { agentEndText, closeText, errorText } from '../text'
+import { withKeys } from '../keyboard'
+import { closeTab, type Tab } from '../workspace'
+import Icon from './ui/Icon.vue'
+import LoadingState from './ui/LoadingState.vue'
+import PathText from './ui/PathText.vue'
+
+const props = defineProps<{ tab: Tab; active: boolean }>()
+const { t, te } = useI18n()
+const host = ref<HTMLElement | null>(null)
+const session = props.tab.session
+
+// The launch of an agent tab; read again when the session's state changes (its terminal id is set before it runs).
+const agent = computed(() => (props.tab.agent && session.state.status !== 'starting' ? agentOf(session.id) : undefined))
+const missing = computed(() => {
+  const a = agent.value
+  if (!a) return ''
+  const why = []
+  if (!a.hooks) why.push(t('agent.guard.noHooks'))
+  if (!a.tools) why.push(t('agent.guard.noTools'))
+  return why.join(' ')
+})
+// The directory the agent works in now (job-gpf); where it started is said only once it has moved, in the tooltip.
+const directoryTip = computed(() => {
+  const a = agent.value
+  if (!a) return ''
+  return a.current_directory === a.directory ? a.current_directory : `${a.current_directory}\n${t('agent.startedIn', { directory: a.directory })}`
+})
+// The agent's program ended by itself and not cleanly (a clean end closes the tab, TerminalWorkspace.vue): the bar
+// says how, in the place of the guard state, and the last screen stays until the user closes the tab. It is said
+// once through the page's live region (TerminalWorkspace.vue), so the bar itself is not a live region.
+const ended = computed(() => (props.tab.agent && session.state.status !== 'starting' ? endedOf(session.id) : undefined))
+const endedText = computed(() => (ended.value ? agentEndText(t, t(`agent.cli.${ended.value.cli}`), ended.value) : ''))
+
+// The view of an SSH session (the sessions panel's "Watch"): read-only while agents may use the session, writable only
+// while the user has paused it. The keys are refused in Rust as well (`terminal_input`).
+const viewed = computed(() => (props.tab.view ? sessionOf(props.tab.view) : undefined))
+const paused = computed(() => Boolean(viewed.value?.paused))
+const problem = ref<string | null>(null)
+watchEffect(() => {
+  if (props.tab.view) session.term.options.disableStdin = !paused.value
+})
+
+async function act(fn: () => Promise<void>): Promise<void> {
+  if (!props.tab.view) return
+  problem.value = null
+  try {
+    await fn()
+  } catch (e) {
+    problem.value = errorText(t, te, asApiError(e))
+  }
+}
+
+const handBack = () => act(() => api.sessionResume(props.tab.view!))
+// The same action as the sessions panel's "Pause agents", offered where the user is looking.
+const pause = () => act(() => api.sessionPause(props.tab.view!))
+
+onMounted(() => {
+  if (host.value) void session.start(host.value)
+})
+
+// A tab that becomes visible has a size again: fit it and give it the keyboard, unless the keyboard is choosing tabs
+// in the tab strip or a dialog or the approval panel has it.
+watch(
+  () => props.active,
+  (active) => {
+    if (!active) return
+    requestAnimationFrame(() => {
+      session.fitNow()
+      if (!document.activeElement?.closest('[role=tablist], dialog, [data-testid=approvals-panel]')) session.focus()
+    })
+  },
+)
+</script>
+
+<template>
+  <section
+    v-show="active"
+    class="term-panel"
+    role="tabpanel"
+    :aria-labelledby="`tabbtn-${tab.key}`"
+    :data-testid="`panel-${tab.key}`"
+    @mousedown="session.focus()"
+  >
+    <div v-if="ended" class="term-bar" data-tone="warning" data-testid="agent-ended" :data-reason="ended.reason" :data-exit-code="ended.exit_code ?? undefined">
+      <Icon name="alert" />
+      <span class="term-bar-text"><span data-testid="agent-ended-text">{{ endedText }}</span> {{ t('agent.ended.kept') }}</span>
+      <button v-tip="withKeys(t('terminal.close'), 'closeTab')" type="button" class="btn btn-sm term-bar-end" data-testid="agent-ended-close" @click="closeTab(tab.key)">
+        <Icon name="x" />{{ t('agent.ended.close') }}
+      </button>
+    </div>
+    <p
+      v-else-if="agent"
+      class="term-bar"
+      :data-tone="agent.guard === 'guarded' ? 'success' : agent.guard === 'checking' ? 'neutral' : 'danger'"
+      data-testid="agent-guard"
+      :data-guard="agent.guard"
+      :data-ended="agent.ended"
+    >
+      <Icon :name="agent.guard === 'guarded' ? 'shieldCheck' : agent.guard === 'checking' ? 'clock' : 'shieldOff'" />
+      <span v-if="agent.guard === 'guarded'">{{ t('agent.guard.guarded') }}</span>
+      <span v-else-if="agent.guard === 'checking'">{{ t('agent.guard.checking') }}</span>
+      <span v-else><strong class="term-bar-strong">{{ t('agent.guard.notGuarded') }}</strong> {{ missing }}</span>
+      <span
+        class="term-bar-end muted"
+        :title="directoryTip"
+        data-testid="agent-directory-shown"
+        :data-directory="agent.current_directory"
+        :data-moved="agent.current_directory !== agent.directory"
+      >
+        <Icon name="folder" /><span class="term-bar-label">{{ t('agent.directoryLabel') }}</span>
+        <PathText :path="agent.current_directory" />
+      </span>
+    </p>
+    <div
+      v-if="tab.view"
+      class="term-bar"
+      :data-tone="paused ? 'warning' : 'neutral'"
+      data-testid="view-bar"
+      :data-writable="paused"
+    >
+      <template v-if="!viewed">
+        <Icon name="power" />
+        <span data-testid="view-gone">{{ t('sessions.view.gone', { name: tab.view }) }}</span>
+      </template>
+      <template v-else-if="paused">
+        <Icon name="keyboard" />
+        <span class="term-bar-text" data-testid="view-writable">{{ t('sessions.view.writable', { name: tab.view }) }}</span>
+        <button type="button" class="btn btn-sm btn-primary term-bar-end" data-testid="view-hand-back" @click="handBack()">
+          <Icon name="play" />{{ t('sessions.handBack') }}
+        </button>
+      </template>
+      <template v-else>
+        <Icon name="lock" />
+        <span class="term-bar-text" data-testid="view-readonly">{{ t('sessions.view.readonly', { name: tab.view }) }}</span>
+        <button type="button" class="btn btn-sm term-bar-end" data-testid="view-pause" @click="pause()">
+          <Icon name="pause" />{{ t('sessions.pause') }}
+        </button>
+      </template>
+    </div>
+    <p v-if="problem" class="term-status" data-tone="danger" role="alert" data-testid="view-problem"><Icon name="alert" />{{ problem }}</p>
+    <div ref="host" class="term-host" :class="{ fixed: tab.view }" data-testid="term-host"></div>
+    <div v-if="session.state.status === 'starting'" class="term-status">
+      <LoadingState :label="tab.agent ? t('agent.starting') : t('terminal.starting')" :text="tab.agent ? t('agent.starting') : t('terminal.starting')" />
+    </div>
+    <p v-else-if="session.state.status === 'error' && session.state.error" class="term-status" data-tone="danger" role="alert">
+      <Icon name="alert" /><span data-testid="terminal-error">{{ errorText(t, te, session.state.error) }}</span>
+    </p>
+    <!-- An agent's tab says how it ended in the bar above; while its launch is still listed, its end is being settled. -->
+    <p v-else-if="session.state.close && !ended && !agent" class="term-status" data-tone="neutral" role="status">
+      <Icon name="power" /><span data-testid="close-reason">{{ closeText(t, session.state.close) }}</span>
+    </p>
+  </section>
+</template>

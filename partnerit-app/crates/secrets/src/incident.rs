@@ -1,0 +1,230 @@
+//! The incident record: one detected secret, to be confirmed or dismissed by a person. It never contains the secret,
+//! a part of it, its length or an unkeyed hash of it.
+//!
+//! Fields (the plan's list): who (user, conversation), where (system, host, session), when, path ([`Route`]), rule
+//! and type, location (tool call or stream, line and byte offset of the marker in the *redacted* text, never an
+//! excerpt of the original), reach (model, host, disk; [`Reach::Unknown`] is a value), state (open, then confirmed or
+//! dismissed with who and when), and the correlation key ([`CorrelationKey`]: the context's keyed hash, which groups
+//! the same secret within one redaction context and cannot be reversed or compared across contexts or devices).
+
+use partnerit_audit::{ConversationId, Reach, Reached, SecretRoute};
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+use crate::command::CommandSecret;
+use crate::context::{CorrelationKey, RedactedHit};
+
+/// The five paths of the plan's table "Secret leak control".
+///
+/// Converts to the audit type with [`From`]; since work package 6.2 the audit type names the CLI too
+/// (`claude_code_tool`, `copilot_tool`; `agent_tool` stays readable for older records).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Route {
+    /// Result of an SSH/RDP/VNC tool of the application.
+    ToolResult,
+    /// A command sent through a tool (refused).
+    Command,
+    /// A tool of Claude Code itself (read refused, or result replaced through the post-tool hook).
+    ClaudeCodeTool,
+    /// A tool of Copilot CLI itself (refused before, detected after).
+    CopilotTool,
+    /// The user's prompt.
+    UserPrompt,
+}
+
+impl From<Route> for SecretRoute {
+    fn from(r: Route) -> SecretRoute {
+        match r {
+            Route::ToolResult => SecretRoute::ToolResult,
+            Route::Command => SecretRoute::Command,
+            Route::ClaudeCodeTool => SecretRoute::ClaudeCodeTool,
+            Route::CopilotTool => SecretRoute::CopilotTool,
+            Route::UserPrompt => SecretRoute::UserPrompt,
+        }
+    }
+}
+
+/// Who: the logged-in user and the agent conversation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Who {
+    pub user: Option<String>,
+    pub conversation: Option<ConversationId>,
+}
+
+/// Where: the system (or the host label while the host has no system), the host and the terminal session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Where {
+    pub system: Option<String>,
+    pub host: Option<String>,
+    pub session: Option<String>,
+}
+
+/// What carried the secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Origin {
+    /// One tool call (an MCP tool of the application or an agent's own tool).
+    ToolCall { tool: String, call_id: String },
+    /// A terminal stream (the session's output in the panel).
+    Stream { stream: String },
+    /// A hook event of an agent CLI (`PostToolUse`, `UserPromptSubmit`, …).
+    Hook { cli: String, event: String },
+}
+
+/// Where in the carrier: the marker's place in the redacted text (or nothing, for a refused command whose rule
+/// gives no range).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Location {
+    pub origin: Origin,
+    /// Name of the field of the tool result or hook payload, when known.
+    pub field: Option<String>,
+    /// Line of the marker in the redacted text, from 1.
+    pub line: Option<u64>,
+    /// Byte offset of the marker in the redacted text.
+    pub offset: Option<u64>,
+}
+
+/// Review state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum State {
+    Open,
+    /// A real secret leaked; the owner should rotate it.
+    Confirmed { by: String, at: String },
+    /// Not a secret (a false positive) or not a leak.
+    Dismissed { by: String, at: String },
+}
+
+/// A state change that is not allowed (only an open incident can be confirmed or dismissed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateError;
+
+impl std::fmt::Display for StateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("only an open incident can be confirmed or dismissed")
+    }
+}
+
+impl std::error::Error for StateError {}
+
+/// One incident.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Incident {
+    /// Identifier, chosen by the caller (unique per device).
+    pub id: String,
+    pub who: Who,
+    #[serde(rename = "where")]
+    pub where_: Where,
+    /// UTC, RFC 3339 with milliseconds.
+    pub detected_at: String,
+    pub route: Route,
+    /// Rule identifier (`text.secret.*`, `posix.secret.*`, `ps.secret.*`).
+    pub rule: String,
+    /// The type shown in the marker.
+    pub secret_type: String,
+    /// The marker that replaced the secret, when it was redacted (`[REDACTED:<type>:<n>]`).
+    pub marker: Option<String>,
+    pub location: Location,
+    pub reached: Reached,
+    pub state: State,
+    /// Keyed hash of the value within its redaction context; `None` when the value's range is not known.
+    pub correlation: Option<CorrelationKey>,
+    /// How often the same secret (same rule, same correlation key) occurred in the one carrier the incident is about
+    /// (one tool result, one hook payload); the location is the first occurrence. Added in work package 6.2 so that a
+    /// secret printed a hundred times is one incident, not a hundred; records without it read as 1.
+    #[serde(default = "one")]
+    pub occurrences: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// The facts the caller knows about the occurrence.
+#[derive(Debug, Clone)]
+pub struct Occurrence {
+    pub id: String,
+    pub who: Who,
+    pub where_: Where,
+    pub at: OffsetDateTime,
+    pub route: Route,
+    pub origin: Origin,
+    pub field: Option<String>,
+    pub reached: Reached,
+}
+
+/// Nothing known about where the secret went.
+pub const REACH_UNKNOWN: Reached = Reached { model: Reach::Unknown, host: Reach::Unknown, disk: Reach::Unknown };
+
+impl Incident {
+    /// From a redacted hit (tool results, hook results, streams).
+    pub fn from_hit(hit: &RedactedHit, o: Occurrence) -> Incident {
+        Incident {
+            id: o.id,
+            who: o.who,
+            where_: o.where_,
+            detected_at: partnerit_audit::format_rfc3339_millis(o.at),
+            route: o.route,
+            rule: hit.rule.id().to_string(),
+            secret_type: hit.rule.kind().to_string(),
+            marker: Some(hit.marker()),
+            location: Location { origin: o.origin, field: o.field, line: Some(hit.line), offset: Some(hit.redacted.start as u64) },
+            reached: o.reached,
+            state: State::Open,
+            correlation: Some(hit.correlation.clone()),
+            occurrences: 1,
+        }
+    }
+
+    /// From a refused command. The command was not sent, so it has no marker and no position in a redacted text;
+    /// pass the correlation key when the rule gave a range (`RedactionContext::correlation_of`).
+    pub fn from_command(secret: &CommandSecret, correlation: Option<CorrelationKey>, o: Occurrence) -> Incident {
+        Incident {
+            id: o.id,
+            who: o.who,
+            where_: o.where_,
+            detected_at: partnerit_audit::format_rfc3339_millis(o.at),
+            route: o.route,
+            rule: secret.rule.clone(),
+            secret_type: secret.kind.clone(),
+            marker: None,
+            location: Location { origin: o.origin, field: o.field, line: None, offset: None },
+            reached: o.reached,
+            state: State::Open,
+            correlation,
+            occurrences: 1,
+        }
+    }
+
+    /// The person confirms the leak.
+    pub fn confirm(&mut self, by: &str, at: OffsetDateTime) -> Result<(), StateError> {
+        self.decide(State::Confirmed { by: by.to_string(), at: partnerit_audit::format_rfc3339_millis(at) })
+    }
+
+    /// The person dismisses the incident.
+    pub fn dismiss(&mut self, by: &str, at: OffsetDateTime) -> Result<(), StateError> {
+        self.decide(State::Dismissed { by: by.to_string(), at: partnerit_audit::format_rfc3339_millis(at) })
+    }
+
+    fn decide(&mut self, s: State) -> Result<(), StateError> {
+        if self.state != State::Open {
+            return Err(StateError);
+        }
+        self.state = s;
+        Ok(())
+    }
+
+    /// The audit event for this incident. `position` and `length` of `SecretDetected` describe the original text;
+    /// the incident knows only the marker's offset, so it records that offset and a length of 0.
+    pub fn audit_event(&self) -> partnerit_audit::Event {
+        partnerit_audit::Event::SecretDetected {
+            rule: self.rule.clone(),
+            route: self.route.into(),
+            field: self.location.field.clone(),
+            position: self.location.offset.unwrap_or(0),
+            length: 0,
+            reached: self.reached,
+        }
+    }
+}

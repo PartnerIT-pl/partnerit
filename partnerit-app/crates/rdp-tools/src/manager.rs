@@ -1,0 +1,1536 @@
+//! RDP sessions of agents: port of `rdp.sh` (`cmd_connect`, `cmd_status`, `cmd_sessions`, `cmd_release`,
+//! `cmd_takeover`, `cmd_screenshot`, `cmd_move`, `cmd_scroll`, `cmd_click`, `cmd_type`, `cmd_key`, `cmd_exec`,
+//! `cmd_agent`, `cmd_read`, `cmd_put`, `cmd_log`, `cmd_pause`, `cmd_resume`, `display_teardown`, the lease functions)
+//! on the application's own RDP client (`partnerit-rdp`).
+//!
+//! Deliberate differences from the original, each also noted where it happens:
+//! - No Xvnc screen, no `xfreerdp`, no `xdotool`: the client is in the application, the screen is its frame buffer,
+//!   and input goes as RDP input events. There is no screen-guard process: the session's end is reported by `partnerit-rdp`
+//!   and handled at once (directory removed, lease forgotten).
+//! - The human answers the certificate question and the password in the application's window ([`RdpResponder`]);
+//!   the password goes from there to the RDP client only. `connect` has no password parameter.
+//! - The drive is a private directory per session (mode 0700) that the application creates at connect and removes
+//!   with everything in it when the session ends, the PowerShell log included (the original kept the share's
+//!   directory and the log).
+//! - A takeover of another conversation's active lease is the user's action in the application
+//!   ([`RdpManager::takeover`]); no tool does it, as in the SSH tools. Likewise only the user lifts a pause
+//!   ([`RdpManager::resume_by_user`]; the original's `resume --czlowiek`).
+//! - No `--force`: the user's approval through the approval gate replaces it (`approval`), as in the SSH tools.
+//! - `exec --okno` (typing a launcher into the active console) is not ported: the worker is the only way; `view`,
+//!   `display`, `targets`, `defaults` and `stop` belong to the window.
+//! - The session name is `ai-<first label of the host>` (plus `-<port>` when it is not 3389) or the caller's name; the
+//!   original renamed the screen to the computer name after login. The computer name is in the result instead.
+//! - Concurrent calls of one conversation keep the longest lease reservation (as the SSH tools); one action at a time
+//!   per session (the original's `flock` on `.lock-rdp-N`, [`LOCK_WAIT`]).
+//! - Exit codes are the original's: 2 no session or no worker, 3 usage, 4 busy or paused, 5 time limit, 6 blocked,
+//!   10 held by another conversation ([`code`]).
+
+use crate::audit::{event, record, record_with, AuditObserver, RdpCtx};
+use crate::grid::{self, Region};
+use crate::guard::{self, Block};
+use crate::keys;
+use crate::worker::{self, Share, StartStep, WorkerStart, WorkerState};
+use partnerit_approvals::Approvals;
+use partnerit_audit::{Event, Writer};
+use partnerit_desktop_tools::gate::{Gate, GateCall};
+use partnerit_desktop_tools::lease::{LeaseBook, Ticket};
+use partnerit_desktop_tools::shield::{cut_redacted, Shield, SinkSlot};
+use partnerit_desktop_tools::{shown, valid_session_name, Transport};
+use partnerit_gate::exec::BoxFuture;
+use partnerit_gate::{DesktopState, ExecError, ExecOutput, Executors, HoldItem, PosixExecutor, PowerShellExecutor};
+use partnerit_identity::ConversationId;
+use partnerit_lease::{Consent, LeaseError, LeaseState, ReleaseOutcome};
+use partnerit_rdp::{
+    ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions,
+    DriveStatus, Fingerprint, KnownHostsFile, MouseButton, Secret, Session, SessionError, Target, TextMode, TrustDecision, TrustFuture,
+    TrustQuestion,
+};
+use partnerit_secrets::IncidentSink;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+/// The exit codes and the error of the tools, in `partnerit-desktop-tools` since work package 3.2 (shared with the VNC tools).
+pub use partnerit_desktop_tools::{code, Fail};
+
+/// Longest wait for another action on the same session (`AI_RDP_LOCK_WAIT`, 180 s).
+pub const LOCK_WAIT: Duration = Duration::from_secs(180);
+/// Longest output of `exec` and `read` returned to the agent.
+pub const MAX_OUTPUT_BYTES: usize = 200_000;
+/// Largest file `put` writes and `read` reads.
+pub const MAX_FILE_BYTES: usize = 1024 * 1024;
+/// Longest `exec` time limit, seconds.
+pub const MAX_EXEC_SECS: u64 = 3600;
+/// Default RDP port.
+pub const RDP_PORT: u16 = partnerit_rdp::DEFAULT_PORT;
+
+fn valid_account(a: &str) -> bool {
+    !a.is_empty() && a.len() <= 104 && a.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_') && a.bytes().all(|b| b.is_ascii_alphanumeric() || b"._@-".contains(&b))
+}
+
+fn valid_domain(d: &str) -> bool {
+    !d.is_empty() && d.len() <= 255 && d.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && d.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+}
+
+/// The session name from the target (`ai-<first label>` or the address with dashes, plus the port when not 3389).
+pub fn default_name(target: &Target) -> String {
+    let h = &target.host;
+    let base = if h.contains(':') || h.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        h.replace(['.', ':', '[', ']'], "-")
+    } else {
+        h.split('.').next().unwrap_or(h).to_string()
+    };
+    let base: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    if target.port == RDP_PORT {
+        format!("ai-{base}")
+    } else {
+        format!("ai-{base}-{}", target.port)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The human's answers
+
+/// The certificate question for the window.
+#[derive(Debug, Clone)]
+pub struct CertificateRequest {
+    pub session: String,
+    /// What the connection is for, for example `RDP tester@127.0.0.1:3389`.
+    pub purpose: String,
+    pub question: TrustQuestion,
+}
+
+/// The password question for the window. The account is the one the agent named; the window may show it but the
+/// answer is only the password.
+#[derive(Debug, Clone)]
+pub struct PasswordRequest {
+    pub session: String,
+    pub purpose: String,
+    pub account: String,
+    pub domain: Option<String>,
+    /// The certificate of the server the password will go to.
+    pub fingerprint: Fingerprint,
+    pub server_name: Option<String>,
+}
+
+/// The human's answer to the password question (`partnerit_desktop_tools::PasswordAnswer`, shared with the VNC tools).
+pub type PasswordAnswer = partnerit_desktop_tools::PasswordAnswer<Secret>;
+
+pub type PasswordFuture = partnerit_desktop_tools::PasswordFuture<Secret>;
+
+/// Whoever answers the connection's questions: the application's window, or the test driver's script. Shaped like
+/// `partnerit-ssh`'s `PromptResponder`.
+pub trait RdpResponder: Send + Sync {
+    /// An unknown or changed certificate. Dropped when the connection attempt ends first.
+    fn certificate(&self, req: CertificateRequest) -> TrustFuture;
+    /// The account's password.
+    fn password(&self, req: PasswordRequest) -> PasswordFuture;
+}
+
+/// Settings of the RDP layer. Set by the application (and by tests); never from tool parameters.
+#[derive(Clone)]
+pub struct RdpSettings {
+    /// Idle time after which another conversation may take a session (`SESJA_WYGASA_PO`, 120 s).
+    pub lease_ttl: Duration,
+    /// Connection options; the drive is set per session.
+    pub connect: ConnectOptions,
+    /// The parent of the per-session drive directories (created with mode 0700).
+    pub drive_root: PathBuf,
+    /// The known certificates (host:port and fingerprint).
+    pub known_hosts: PathBuf,
+    /// How the worker is started after a connect and by `tmux_rdp_worker start`.
+    pub worker: WorkerStart,
+    /// After the desktop is ready, before the worker's start keys (the original's `sleep 6`: a new session ignores
+    /// typing for a few seconds, spike pitfall 5).
+    pub worker_settle: Duration,
+    /// Longest wait for the first heartbeat after the start keys (`worker_start 20`; `agent start` waits 25).
+    pub worker_wait: Duration,
+    /// Longest wait for a usable session after the connect (logged on, drive answered).
+    pub ready_wait: Duration,
+    /// Default `exec` time limit (`AI_RDP_TIMEOUT`, 60 s).
+    pub exec_timeout: Duration,
+    /// The logged-in user, for the audit records.
+    pub user_id: Option<String>,
+}
+
+impl RdpSettings {
+    pub fn new(drive_root: impl Into<PathBuf>, known_hosts: impl Into<PathBuf>) -> RdpSettings {
+        RdpSettings {
+            lease_ttl: partnerit_lease::DEFAULT_TTL,
+            connect: ConnectOptions::default(),
+            drive_root: drive_root.into(),
+            known_hosts: known_hosts.into(),
+            worker: WorkerStart::WindowsRun,
+            worker_settle: Duration::from_secs(6),
+            worker_wait: Duration::from_secs(20),
+            ready_wait: Duration::from_secs(30),
+            exec_timeout: Duration::from_secs(60),
+            user_id: None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Sessions
+
+/// One RDP session of the agents.
+pub struct RdpSession {
+    pub(crate) ctx: Arc<RdpCtx>,
+    pub target: Target,
+    pub account: String,
+    pub domain: Option<String>,
+    pub(crate) rdp: Arc<Session>,
+    pub(crate) share: Share,
+    paused: AtomicBool,
+    action: tokio::sync::Mutex<()>,
+    created_ms: u64,
+    ps_log: String,
+    last_screenshot: Mutex<Option<Instant>>,
+}
+
+impl RdpSession {
+    pub fn name(&self) -> String {
+        self.ctx.name()
+    }
+
+    pub fn id(&self) -> u64 {
+        self.ctx.id
+    }
+
+    /// The `partnerit-rdp` session (for the window's view, a later package).
+    pub fn rdp(&self) -> &Arc<Session> {
+        &self.rdp
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    /// The per-session drive directory.
+    pub fn drive_dir(&self) -> &std::path::Path {
+        &self.share.dir
+    }
+
+    pub fn ps_log_name(&self) -> &str {
+        &self.ps_log
+    }
+
+    fn server(&self) -> String {
+        let info = self.rdp.info();
+        format!("{} ({})", info.server_name.unwrap_or_else(|| self.target.host.clone()), self.name())
+    }
+
+    fn ended(&self) -> bool {
+        self.rdp.end_reason().is_some()
+    }
+}
+
+/// A session as listed for an agent or the sessions panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub name: String,
+    pub id: u64,
+    pub target: String,
+    pub account: String,
+    /// `READY`, `PAUSED`, `ENDED`.
+    pub state: &'static str,
+    pub holder: Option<ConversationId>,
+    pub idle_secs: u64,
+    pub server_name: Option<String>,
+    pub created_ms: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn now_text() -> String {
+    time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+}
+
+/// A lease held for one operation (see `partnerit-ssh`'s `LeaseTicket`; `partnerit_desktop_tools::lease::Ticket`).
+pub(crate) type LeaseTicket<'a> = Ticket<'a>;
+
+/// All RDP sessions of the agents.
+pub struct RdpManager {
+    me: Weak<RdpManager>,
+    rdp: partnerit_rdp::Manager,
+    observer: Arc<AuditObserver>,
+    audit: Arc<Writer>,
+    responder: Arc<dyn RdpResponder>,
+    settings: RdpSettings,
+    /// The leases and the operations in flight (`partnerit_desktop_tools::lease`).
+    book: LeaseBook,
+    sessions: Mutex<Vec<Arc<RdpSession>>>,
+    ended: Mutex<HashMap<String, String>>,
+    next_id: AtomicU64,
+    connect_lock: tokio::sync::Mutex<()>,
+    /// The approval gate and the session's input count of each hold (`partnerit_desktop_tools::gate`).
+    gate: Gate,
+    incidents: Arc<SinkSlot>,
+    /// Watchers of session ends, so `end_all` can wait for them.
+    watchers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+/// How long the measurement of a held `exec` may keep the session (the gate's PowerShell limit plus the ledger).
+const MEASURE_RESERVATION: Duration = Duration::from_secs(partnerit_gate::limits::POWERSHELL_TIMEOUT.as_secs() + 30);
+
+impl RdpManager {
+    pub fn new(audit: Arc<Writer>, responder: Arc<dyn RdpResponder>, settings: RdpSettings) -> Arc<RdpManager> {
+        let observer = AuditObserver::new(audit.clone());
+        let incidents = SinkSlot::new(Arc::new(partnerit_secrets::AuditSink::new(audit.clone())));
+        Arc::new_cyclic(|me| RdpManager {
+            me: me.clone(),
+            rdp: partnerit_rdp::Manager::new(observer.clone()),
+            observer,
+            audit,
+            responder,
+            book: LeaseBook::new(settings.lease_ttl),
+            settings,
+            sessions: Mutex::new(Vec::new()),
+            ended: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            connect_lock: tokio::sync::Mutex::new(()),
+            gate: Gate::new(),
+            incidents,
+            watchers: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Connects the approval gate (see `partnerit-ssh`'s `set_approvals`). Without it a call that needs the user's approval
+    /// is refused, fail closed.
+    pub fn set_approvals(&self, approvals: Arc<Approvals>) -> bool {
+        self.gate.set(approvals)
+    }
+
+    /// Replaces where the incidents of the RDP routes go (default: the audit log).
+    pub fn set_incident_sink(&self, sink: Arc<dyn IncidentSink>) {
+        self.incidents.set(sink);
+    }
+
+    pub fn settings(&self) -> &RdpSettings {
+        &self.settings
+    }
+
+    fn all(&self) -> Vec<Arc<RdpSession>> {
+        self.sessions.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn by_name(&self, name: &str) -> Option<Arc<RdpSession>> {
+        self.all().into_iter().find(|s| s.name() == name)
+    }
+
+    /// The named session, for the window.
+    pub fn session(&self, name: &str) -> Option<Arc<RdpSession>> {
+        self.by_name(name)
+    }
+
+    fn shield(&self, s: &RdpSession, who: &ConversationId, tool: &'static str) -> Shield {
+        let (w, wh) = s.ctx.incident_parties(Some(who));
+        Shield::new(Some(s.ctx.clone()), w, wh, tool)
+    }
+
+    fn done(&self, mut sh: Shield, r: Result<Value, Fail>) -> Result<Value, Fail> {
+        let r = sh.result(r);
+        sh.finish(&self.incidents);
+        r
+    }
+
+    // ---- leases
+
+    /// Port of `lease_acquire` (with the SSH layer's handling of concurrent calls of one conversation).
+    pub(crate) fn lease(&self, s: &RdpSession, who: &ConversationId, reservation: Duration) -> Result<LeaseTicket<'_>, Fail> {
+        let ttl = self.settings.lease_ttl.as_secs();
+        self.book
+            .acquire(&self.audit, &s.ctx, who, reservation, |prev| {
+                format!(
+                    "NOTE: took over RDP session '{}' from another conversation ({}): it released the session or was idle for more than {} s. The screen (open windows, the PowerShell worker) may show ITS results; do not take them for yours. Start with a screenshot and find out the state.",
+                    s.name(), prev.id8(), ttl
+                )
+            })
+            .map_err(|e| self.busy(s, who, e))
+    }
+
+    /// Port of `lease_busy_exit`: held by another conversation, nothing was sent. RDP has no twin session.
+    fn busy(&self, s: &RdpSession, who: &ConversationId, e: LeaseError) -> Fail {
+        let LeaseError::HeldByOther { holder, idle_secs, requester_lost_it } = e;
+        record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_lease_refused", json!({"holder": holder, "idle_secs": idle_secs}));
+        let ttl = self.settings.lease_ttl.as_secs();
+        let first = if requester_lost_it {
+            format!(
+                "This conversation LOST RDP session '{}' to another agent conversation ({holder}), after {ttl} s of idle time of this conversation or by the user's takeover. NOTHING was sent.",
+                s.name()
+            )
+        } else {
+            format!("RDP session '{}' is held by another agent conversation ({holder}). NOTHING was sent to the screen.", s.name())
+        };
+        Fail::new(
+            code::NOT_OWNER,
+            "held_by_other_conversation",
+            format!(
+                "session={} state=HELD_BY_AGENT owner={holder} idle={idle_secs}s\n{first}\nDo not fight for the session; ask the user what to do next:\n  - wait: the session becomes free after {ttl} s of idle time of the other conversation (or when it releases it)\n  - take over: only the user can do that, in the application's sessions panel (the other conversation then loses the session)\nThere is no twin session in RDP: a second connection with the same account would take over the other conversation's Windows session.",
+                s.name()
+            ),
+        )
+        .with("session", json!(s.name()))
+        .with("state", json!("HELD_BY_AGENT"))
+        .with("holder", json!(holder))
+        .with("idle_secs", json!(idle_secs))
+    }
+
+    /// The user's takeover from the sessions panel (`cmd_takeover`, with the human's consent). Not a tool. Returns
+    /// the previous holder.
+    pub fn takeover(&self, name: &str, who: &ConversationId, consent: Consent) -> Result<Option<ConversationId>, LeaseError> {
+        let Some(s) = self.by_name(name) else { return Ok(None) };
+        let acq = self.book.leases().takeover(&s.id(), who, consent, 0)?;
+        s.ctx.set_actor(who);
+        if acq.forced || acq.previous_holder.is_some() {
+            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.as_ref().map(|p| partnerit_audit::ConversationId::new(p.as_str())) });
+        }
+        Ok(acq.previous_holder)
+    }
+
+    // ---- choosing a session
+
+    fn setup_instructions() -> &'static str {
+        "Ask the user for the target: the host (DNS name or IP), the RDP port (3389 by default), the account name and, for a domain account, the domain. NEVER ask for the password. Then call tmux_rdp_connect. The user answers the certificate question and types the password in the application's window; you do not see them."
+    }
+
+    /// Port of `pick_existing`: the named session; without a name, the one this conversation holds, or the only one.
+    pub(crate) fn resolve(&self, who: &ConversationId, name: Option<&str>) -> Result<Arc<RdpSession>, Fail> {
+        let all = self.all();
+        if let Some(n) = name {
+            if let Some(s) = all.iter().find(|s| s.name() == n) {
+                return Ok(s.clone());
+            }
+            let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).cloned();
+            let msg = match ended {
+                Some(why) => format!("RDP session '{}' has ended: {why}. {}", shown(n), Self::setup_instructions()),
+                None => format!(
+                    "There is no RDP session '{}'. Sessions: {}. {}",
+                    shown(n),
+                    if all.is_empty() { "none".into() } else { all.iter().map(|s| s.name()).collect::<Vec<_>>().join(", ") },
+                    Self::setup_instructions()
+                ),
+            };
+            return Err(Fail::new(code::NOT_AVAILABLE, "no_session", msg));
+        }
+        let mine: Vec<_> = all.iter().filter(|s| self.book.leases().describe(&s.id(), who) == LeaseState::ThisConversation).cloned().collect();
+        if mine.len() == 1 {
+            return Ok(mine[0].clone());
+        }
+        match all.len() {
+            0 => Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no RDP session. {}", Self::setup_instructions()))),
+            1 => Ok(all[0].clone()),
+            _ => Err(Fail::new(
+                code::BUSY,
+                "several_sessions",
+                format!(
+                    "Several RDP sessions are running; name one in the `session` parameter (do not take one held by another conversation): {}",
+                    all.iter().map(|s| format!("{} [{}]", s.name(), self.book.leases().describe(&s.id(), who))).collect::<Vec<_>>().join(", ")
+                ),
+            )),
+        }
+    }
+
+    /// `require_connected`.
+    fn connected(&self, s: &RdpSession) -> Result<(), Fail> {
+        match s.rdp.end_reason() {
+            None => Ok(()),
+            Some(r) => Err(Fail::new(
+                code::NOT_AVAILABLE,
+                "session_ended",
+                format!("RDP session '{}' has ended ({}). Nothing was sent. {}", s.name(), r.message(), Self::setup_instructions()),
+            )),
+        }
+    }
+
+    /// `require_not_human` (also `require_not_paused`: there is no "uncertain screen" mark without `exec --okno`).
+    fn not_paused(&self, s: &RdpSession) -> Result<(), Fail> {
+        if s.paused() {
+            return Err(Fail::new(
+                code::BUSY,
+                "paused",
+                "The agent is paused: the user has control of the desktop. Nothing was sent. Wait; the user hands control back in the application.",
+            )
+            .with("session", json!(s.name())));
+        }
+        Ok(())
+    }
+
+    /// One action at a time per session (the original's `flock` with `LOCK_WAIT`).
+    async fn action<'a>(&self, s: &'a RdpSession) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
+        match tokio::time::timeout(LOCK_WAIT, s.action.lock()).await {
+            Ok(g) => Ok(g),
+            Err(_) => Err(Fail::new(code::BUSY, "locked", format!("Another action on session '{}' has taken more than {} s; try later.", s.name(), LOCK_WAIT.as_secs()))),
+        }
+    }
+
+    fn input_fail(&self, s: &RdpSession, e: SessionError) -> Fail {
+        match e {
+            SessionError::InputPaused => Fail::new(code::BUSY, "paused", "The user took control (pause) while the input was being sent; the rest was not sent. Wait for the user."),
+            SessionError::Ended(r) => Fail::new(code::NOT_AVAILABLE, "session_ended", format!("RDP session '{}' has ended ({}).", s.name(), r.message())),
+            other => Fail::new(code::BUSY, "input_failed", format!("The input could not be sent: {}", other.message())),
+        }
+    }
+
+    // ---- connect
+
+    /// Port of `cmd_connect`: connects with the application's RDP client. The human answers the certificate question
+    /// and the password in the window; the agent never sees them. Then waits for a usable session and starts the
+    /// PowerShell worker (the original: `sleep 6`, `worker_start 20`, once more after 6 s).
+    pub async fn connect(&self, who: &ConversationId, host: &str, port: Option<i64>, account: &str, domain: Option<&str>, name: Option<&str>) -> Result<Value, Fail> {
+        let r = self.connect_raw(who, host, port, account, domain, name).await;
+        let named = match &r {
+            Ok(v) => v["session"].as_str().map(str::to_string),
+            Err(f) => f.data["session"].as_str().map(str::to_string),
+        };
+        let sh = match named.and_then(|n| self.by_name(&n)) {
+            Some(s) => self.shield(&s, who, "tmux_rdp_connect"),
+            None => Shield::new(
+                None,
+                partnerit_secrets::Who { user: self.settings.user_id.clone(), conversation: Some(partnerit_audit::ConversationId::new(who.as_str())) },
+                partnerit_secrets::Where { system: Some(host.to_string()), host: Some(host.to_string()), session: None },
+                "tmux_rdp_connect",
+            ),
+        };
+        self.done(sh, r)
+    }
+
+    async fn connect_raw(&self, who: &ConversationId, host: &str, port: Option<i64>, account: &str, domain: Option<&str>, name: Option<&str>) -> Result<Value, Fail> {
+        let port = match port {
+            None => RDP_PORT,
+            Some(p) if (1..=65535).contains(&p) => p as u16,
+            Some(p) => return Err(Fail::usage(format!("port out of range 1-65535: {p}"))),
+        };
+        let target = Target::new(host, Some(port)).map_err(|e| Fail::usage(format!("{}. Ask the user for the host (a DNS name or an IP address).", e.message())))?;
+        if !valid_account(account) {
+            return Err(Fail::usage(format!("bad account name: '{}'. Ask the user for the account name (for a domain account give the domain separately); never for the password.", shown(account))));
+        }
+        if let Some(d) = domain {
+            if !valid_domain(d) {
+                return Err(Fail::usage(format!("bad domain: '{}'", shown(d))));
+            }
+        }
+        let name = match name {
+            Some(n) if valid_session_name(n) => n.to_string(),
+            Some(n) => return Err(Fail::usage(format!("bad session name '{}': it must be ai-<letters, digits, - or _>", shown(n)))),
+            None => default_name(&target),
+        };
+        let _one = self.connect_lock.lock().await;
+        if let Some(s) = self.by_name(&name) {
+            if !s.ended() {
+                return Err(Fail::new(
+                    code::BUSY,
+                    "already_connected",
+                    format!(
+                        "RDP session '{name}' to {} is already connected; use it (tmux_rdp_status). There is no twin session in RDP: a second connection with the same account would take over the first one's Windows session. To connect to the same server with another account, give another `name`.",
+                        s.target.label()
+                    ),
+                )
+                .with("session", json!(name)));
+            }
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let ctx = Arc::new(RdpCtx::new(Transport::Rdp, id, &name, self.settings.user_id.clone(), &target.host));
+        ctx.set_actor(who);
+        record(&self.audit, &ctx, "rdp_connect", json!({"target": target.label(), "account": account, "domain": domain}));
+        let dir = self.make_drive_dir(id).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The drive directory could not be created: {e}")))?;
+        let mut options = self.settings.connect.clone();
+        options.drive = Some(DriveOptions::new(dir.clone()));
+        let purpose = format!("RDP {}{}@{}", domain.map(|d| format!("{d}\\")).unwrap_or_default(), account, target.label());
+        let creds = Creds {
+            responder: self.responder.clone(),
+            audit: self.audit.clone(),
+            ctx: ctx.clone(),
+            purpose: purpose.clone(),
+            account: account.to_string(),
+            domain: domain.map(str::to_string),
+        };
+        let trust = Trust { store: KnownHostsFile::new(&self.settings.known_hosts), responder: self.responder.clone(), audit: self.audit.clone(), ctx: ctx.clone(), purpose };
+        let session = match self.rdp.connect(&target, &options, &creds, &trust).await {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                record(&self.audit, &ctx, "rdp_connect_failed", json!({"target": target.label(), "reason": e.message()}));
+                let (c, kind) = match &e {
+                    ConnectError::Cancelled => (code::BUSY, "cancelled"),
+                    ConnectError::TimedOut { .. } => (code::TIMEOUT, "connect_timed_out"),
+                    ConnectError::InvalidTarget(_) | ConnectError::InvalidOptions(_) => (code::USAGE, "usage"),
+                    _ => (code::BUSY, "connect_failed"),
+                };
+                let advice = match &e {
+                    ConnectError::Cancelled => "The user cancelled the window; do not connect again unless they ask.",
+                    ConnectError::AuthenticationFailed { .. } => "Ask the user to check the account name and try again; never ask for the password.",
+                    ConnectError::CertificateChanged { .. } => "The server's certificate changed. Tell the user; only they can accept the change.",
+                    _ => "Tell the user what failed.",
+                };
+                return Err(Fail::new(c, kind, format!("RDP connection to {} failed: {}. {advice}", target.label(), e.message())).with("target", json!(target.label())));
+            }
+        };
+        self.observer.bind(session.id(), ctx.clone());
+        let created = time::OffsetDateTime::now_utc();
+        let s = Arc::new(RdpSession {
+            ctx: ctx.clone(),
+            target: target.clone(),
+            account: account.to_string(),
+            domain: domain.map(str::to_string),
+            rdp: session.clone(),
+            share: Share::new(dir),
+            paused: AtomicBool::new(false),
+            action: tokio::sync::Mutex::new(()),
+            created_ms: now_ms(),
+            ps_log: worker::ps_log_name(created),
+            last_screenshot: Mutex::new(None),
+        });
+        self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
+        self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(&name);
+        self.watch_end(&s);
+        let t = self.lease(&s, who, Duration::from_secs(60))?;
+        let mut notes = t.notes.clone();
+        let ready = session.wait_ready(self.settings.ready_wait).await;
+        let drive = match &ready {
+            Ok(r) => r.drive.clone(),
+            Err(e) => {
+                notes.push(format!("NOTE: the session did not report ready within {} s ({}); take a screenshot.", self.settings.ready_wait.as_secs(), e.message()));
+                session.drive_status()
+            }
+        };
+        let worker_state = if matches!(drive, DriveStatus::Accepted) && self.settings.worker != WorkerStart::Disabled {
+            // The worker right after login (the desktop needs a moment before Win+R works).
+            tokio::time::sleep(self.settings.worker_settle).await;
+            let mut st = self.start_worker(&s, self.settings.worker_wait).await;
+            if !st.running() && !s.ended() {
+                tokio::time::sleep(self.settings.worker_settle).await;
+                st = self.start_worker(&s, self.settings.worker_wait).await;
+            }
+            if !st.running() {
+                notes.push("The PowerShell worker did not start. When the desktop is ready: tmux_rdp_worker with action start (take a screenshot first).".into());
+            }
+            st
+        } else {
+            if !matches!(drive, DriveStatus::Accepted) {
+                notes.push(format!("The server did not accept the drive ({drive:?}): tmux_rdp_exec, tmux_rdp_put and tmux_rdp_read are not available in this session."));
+            }
+            s.share.alive().await
+        };
+        drop(t);
+        let info = session.info();
+        let (w, h) = session.size();
+        let mut v = json!({
+            "session": s.name(), "state": "READY", "target": target.label(), "account": account, "domain": domain,
+            "server_name": info.server_name, "desktop": format!("{w}x{h}"), "certificate_fingerprint": info.fingerprint.hex(),
+            "nla": info.nla, "drive": format!("{drive:?}"), "share": worker::SHARE,
+            "worker": worker_state.running(), "worker_state": worker_state.describe(),
+        });
+        if !notes.is_empty() {
+            v["notes"] = json!(notes);
+        }
+        Ok(v)
+    }
+
+    fn make_drive_dir(&self, id: u64) -> std::io::Result<PathBuf> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let root = &self.settings.drive_root;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root)?;
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+        let mut b = [0u8; 6];
+        getrandom::fill(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let suffix: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        let dir = root.join(format!("rdp-{id}-{suffix}"));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        Ok(dir)
+    }
+
+    /// When the session ends (server, network, disconnect, end of all), its directory and lease go.
+    fn watch_end(&self, s: &Arc<RdpSession>) {
+        let weak = self.me.clone();
+        let s2 = s.clone();
+        let h = tokio::spawn(async move {
+            let reason = s2.rdp.wait_ended().await;
+            if let Some(m) = weak.upgrade() {
+                m.cleanup(&s2, &reason.message());
+            }
+        });
+        let mut w = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
+        w.retain(|h| !h.is_finished());
+        w.push(h);
+    }
+
+    /// `display_teardown`: the session leaves the list, its directory is removed with everything in it, the lease is
+    /// forgotten.
+    fn cleanup(&self, s: &Arc<RdpSession>, reason: &str) {
+        let removed = {
+            let mut all = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let before = all.len();
+            all.retain(|x| !Arc::ptr_eq(x, s));
+            before != all.len()
+        };
+        if removed {
+            self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), reason.to_string());
+        }
+        let _ = std::fs::remove_dir_all(&s.share.dir);
+        self.book.leases().forget(&s.id());
+        self.observer.unbind(s.rdp.id());
+    }
+
+    // ---- the worker
+
+    /// `worker_start`: the script on the share, a new generation, the start steps under the action lock, then up to
+    /// `wait` for the first heartbeat.
+    async fn start_worker(&self, s: &RdpSession, wait: Duration) -> WorkerState {
+        let Some((script_name, script)) = self.settings.worker.script() else { return WorkerState::NotStarted };
+        let gen = match s.share.prepare_start(script_name, script) {
+            Ok(g) => g,
+            Err(e) => {
+                record(&self.audit, &s.ctx, "rdp_worker", json!({"what": "start failed", "reason": e.to_string()}));
+                return WorkerState::NotStarted;
+            }
+        };
+        record(&self.audit, &s.ctx, "rdp_worker", json!({"what": "start", "generation": gen, "how": self.settings.worker.label()}));
+        {
+            let Ok(_g) = self.action(s).await else { return WorkerState::NotRunning };
+            if s.paused() {
+                return WorkerState::NotRunning;
+            }
+            for step in self.settings.worker.steps() {
+                let r = match step {
+                    StartStep::Keys(k) => match keys::parse(&k) {
+                        Ok(c) => s.rdp.key_combo(&c).await,
+                        Err(_) => Ok(()),
+                    },
+                    StartStep::Text(t) => s.rdp.type_text(&t, TextMode::Unicode).await,
+                    StartStep::Click(x, y) => s.rdp.click(MouseButton::Left, x, y).await,
+                    StartStep::Wait(d) => {
+                        tokio::time::sleep(d).await;
+                        Ok(())
+                    }
+                };
+                if r.is_err() {
+                    return WorkerState::NotRunning;
+                }
+            }
+        }
+        let start = Instant::now();
+        loop {
+            let st = s.share.alive().await;
+            if st.running() {
+                record(&self.audit, &s.ctx, "rdp_worker", json!({"what": "running", "generation": gen}));
+                return st;
+            }
+            if start.elapsed() >= wait || s.ended() {
+                record(&self.audit, &s.ctx, "rdp_worker", json!({"what": "no heartbeat", "generation": gen, "after_s": wait.as_secs()}));
+                return st;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// `cmd_agent start|status|stop`.
+    pub async fn worker(&self, who: &ConversationId, name: Option<&str>, action: &str) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_rdp_worker");
+        let r = self.worker_on(&s, who, action).await;
+        self.done(sh, r)
+    }
+
+    async fn worker_on(&self, s: &Arc<RdpSession>, who: &ConversationId, action: &str) -> Result<Value, Fail> {
+        match action {
+            "start" => {
+                let t = self.lease(s, who, Duration::from_secs(60))?;
+                self.connected(s)?;
+                self.not_paused(s)?;
+                if self.settings.worker == WorkerStart::Disabled {
+                    return Err(Fail::new(code::NOT_AVAILABLE, "no_worker", "The PowerShell worker is disabled in this application."));
+                }
+                let st = self.start_worker(s, self.settings.worker_wait.max(Duration::from_secs(25))).await;
+                if st.running() {
+                    let mut v = json!({"session": s.name(), "worker": st.describe(), "message": "The PowerShell worker is running: tmux_rdp_exec is ready, without a console window."});
+                    if !t.notes.is_empty() {
+                        v["notes"] = json!(t.notes);
+                    }
+                    Ok(v)
+                } else {
+                    Err(Fail::new(
+                        code::NOT_AVAILABLE,
+                        "worker_not_started",
+                        "The PowerShell worker did not report within 25 s. Take a screenshot: Win+R may not have opened (locked screen, sign-in window), or a policy blocks 'powershell -File' from \\\\tsclient.",
+                    )
+                    .with("worker", json!(st.describe())))
+                }
+            }
+            "status" => {
+                if let Err(e) = self.book.leases().check(&s.id(), who) {
+                    return Err(self.busy(s, who, e));
+                }
+                let st = s.share.alive().await;
+                let queued = std::fs::read_dir(s.share.queue()).map(|d| d.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == worker::JOB_EXT)).count()).unwrap_or(0);
+                Ok(json!({"session": s.name(), "worker": st.describe(), "running": st.running(), "queued": queued}))
+            }
+            "stop" => {
+                let _t = self.lease(s, who, Duration::from_secs(30))?;
+                let stopped = s.share.stop().map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", e.to_string()))?;
+                if !stopped {
+                    return Ok(json!({"session": s.name(), "message": "The worker was not started."}));
+                }
+                record(&self.audit, &s.ctx, "rdp_worker", json!({"what": "stop"}));
+                Ok(json!({"session": s.name(), "message": "The worker ends after its current job (its window closes by itself). Start again: tmux_rdp_worker with action start."}))
+            }
+            other => Err(Fail::usage(format!("action must be start, status or stop (got '{}')", shown(other)))),
+        }
+    }
+
+    // ---- the approval gate
+
+    /// The guard and the approval gate for one call, after the lease and before anything is sent (see `partnerit-ssh`'s
+    /// `approval_gate`). A secret is refused whatever the approval says. With `approval`, it is redeemed for exactly
+    /// this tool, text, conversation and session, and only while nothing else was sent to the session and it was not
+    /// paused since the hold (the original blocked the session until the decision; here it stays free meanwhile, and
+    /// typed text would land wherever the focus moved). Without it, a call that needs approval is held, measured
+    /// (`exec` read-only through the worker; GUI input is not measurable) and returned as `held_for_approval`.
+    #[allow(clippy::too_many_arguments)]
+    async fn gate(&self, s: &Arc<RdpSession>, who: &ConversationId, tool: &'static str, field: &str, text: &str, block: Option<Block>, approval: Option<&str>, sh: &mut Shield) -> Result<(), Fail> {
+        // The parts are `partnerit_desktop_tools::gate` since work package 3.2; the order and the texts are unchanged. RDP
+        // keeps its own measurement (the worker for `exec`), so it does not use the shared `Gate::gui`.
+        let what = if tool == "exec" { "sent" } else { "typed or clicked" };
+        let call = GateCall { transport: Transport::Rdp, ctx: &s.ctx, who, tool, field, text, approval, what };
+        if let Some(Block::Secret(rule)) = &block {
+            return Err(self.gate.refuse_secret(&self.audit, &self.incidents, &call, rule, partnerit_desktop_tools::guard::POWERSHELL));
+        }
+        if let Some(id) = approval {
+            return self.gate.redeem(&call, id, || s.paused()).await;
+        }
+        let Some(Block::NeedsApproval { rule, risks }) = block else { return Ok(()) };
+        let Some(a) = self.gate.get() else {
+            return Err(self.gate.refuse_without_gate(&self.audit, &call, rule, risks));
+        };
+        if let Some(f) = self.gate.existing(&call) {
+            return Err(f);
+        }
+        let display = a.redact(text);
+        let server = Some(s.server());
+        let (item, forced) = match tool {
+            "exec" => {
+                let (forced, ps_risks) = guard::powershell_risks(text);
+                (HoldItem::RemotePowerShell { session: s.name(), origin: call.origin(), command: text.to_string(), forced, risks: ps_risks }, forced || rule.is_some())
+            }
+            _ => {
+                let age = s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs());
+                (Gate::gui_item(&call, &display, server.clone(), risks.clone(), age), rule.is_some())
+            }
+        };
+        let sends = s.ctx.sends();
+        let report = {
+            let _t = self.lease(s, who, MEASURE_RESERVATION)?;
+            let exec = WorkerExecutor { mgr: self, s: s.clone(), who: who.clone() };
+            partnerit_gate::measure_all(std::slice::from_ref(&item), &RdpExecutors(&exec), a.limits()).await
+        };
+        let mut risk_kinds = risks;
+        if risk_kinds.is_empty() {
+            if let HoldItem::RemotePowerShell { risks, .. } = &item {
+                risk_kinds = risks.iter().map(|r| r.kind()).collect();
+            }
+        }
+        Err(self.gate.finish_hold(a, &call, sh, report, display, forced, rule, risk_kinds, sends))
+    }
+
+    // ---- status, sessions, release, disconnect
+
+    /// Port of `cmd_status`: never takes the lease; refuses (code 10) when another conversation holds it.
+    pub async fn status(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_rdp_status");
+        let r = self.status_on(&s, who).await;
+        self.done(sh, r)
+    }
+
+    async fn status_on(&self, s: &Arc<RdpSession>, who: &ConversationId) -> Result<Value, Fail> {
+        if let Err(e) = self.book.leases().check(&s.id(), who) {
+            return Err(self.busy(s, who, e));
+        }
+        let info = s.rdp.info();
+        let (w, h) = s.rdp.size();
+        let paused = s.paused();
+        Ok(json!({
+            "session": s.name(), "state": if s.ended() { "ENDED" } else if paused { "PAUSED" } else { "READY" },
+            "target": s.target.label(), "account": s.account, "domain": s.domain, "server_name": info.server_name,
+            "desktop": format!("{w}x{h}"), "certificate_fingerprint": info.fingerprint.hex(),
+            "worker": s.share.alive().await.describe(), "paused": paused, "control": if paused { "user" } else { "agent" },
+            "drive": format!("{:?}", s.rdp.drive_status()), "share": worker::SHARE, "ps_log": s.ps_log,
+            "lease": self.book.leases().describe(&s.id(), who).to_string(),
+        }))
+    }
+
+    /// Port of `cmd_sessions`.
+    pub fn sessions(&self, who: &ConversationId) -> Value {
+        let list: Vec<Value> = self
+            .list()
+            .into_iter()
+            .map(|i| {
+                let lease = match &i.holder {
+                    None => "free".to_string(),
+                    Some(h) if h == who => "this conversation".to_string(),
+                    Some(h) => format!("HELD: other conversation {}, idle {}s", h.id8(), i.idle_secs),
+                };
+                json!({"session": i.name, "state": i.state, "target": i.target, "account": i.account, "server_name": i.server_name, "lease": lease})
+            })
+            .collect();
+        json!({
+            "sessions": list,
+            "note": "Name the session in the `session` parameter when there are several. Do not use a session held by another conversation: ask the user (wait, or a takeover by the user).",
+        })
+    }
+
+    /// Every session with owner and state, for the sessions panel.
+    pub fn list(&self) -> Vec<SessionInfo> {
+        self.all()
+            .into_iter()
+            .map(|s| {
+                let holder = self.book.leases().holder(&s.id());
+                SessionInfo {
+                    name: s.name(),
+                    id: s.id(),
+                    target: s.target.label(),
+                    account: s.account.clone(),
+                    state: if s.ended() { "ENDED" } else if s.paused() { "PAUSED" } else { "READY" },
+                    idle_secs: holder.as_ref().map(|h| h.idle_secs).unwrap_or(0),
+                    holder: holder.map(|h| h.holder),
+                    server_name: s.rdp.info().server_name,
+                    created_ms: s.created_ms,
+                }
+            })
+            .collect()
+    }
+
+    /// Port of `cmd_release`.
+    pub fn release(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        match self.book.leases().release(&s.id(), who) {
+            ReleaseOutcome::Released => {
+                s.ctx.set_actor(who);
+                event(&self.audit, &s.ctx, Event::LeaseReleased {});
+                Ok(json!({"session": s.name(), "lease": "released"}))
+            }
+            ReleaseOutcome::NotHolder { state } => Ok(json!({"session": s.name(), "lease": format!("not held by this conversation ({state})")})),
+        }
+    }
+
+    /// Ends the session (keys released, the connection closed, the directory removed). Refused while another
+    /// conversation holds it.
+    pub async fn disconnect(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        {
+            let _t = self.lease(&s, who, Duration::ZERO)?;
+        }
+        let n = s.name();
+        record(&self.audit, &s.ctx, "rdp_disconnect", json!({"by": "agent"}));
+        let reason = s.rdp.disconnect().await;
+        self.cleanup(&s, &reason.message());
+        Ok(json!({"session": n, "state": "DISCONNECTED", "message": "The RDP connection is closed and the session's share directory removed. The Windows session itself stays signed in on the server."}))
+    }
+
+    /// Ends every session (logout, window close): keys released, connections closed, directories removed. Returns how
+    /// many were running.
+    pub async fn end_all(&self, reason: &str) -> usize {
+        let all = self.all();
+        let n = self.rdp.end_all(reason).await;
+        for s in &all {
+            self.cleanup(s, reason);
+        }
+        let watchers: Vec<_> = std::mem::take(&mut *self.watchers.lock().unwrap_or_else(|p| p.into_inner()));
+        for h in watchers {
+            let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
+        }
+        n
+    }
+
+    // ---- screen
+
+    /// Port of `cmd_screenshot`: the desktop with the coordinate grid as a PNG (returned beside the text, never
+    /// written to disk), optionally cut to `region` at full resolution.
+    pub async fn screenshot(&self, who: &ConversationId, name: Option<&str>, region: Option<Region>, grid: bool) -> Result<(Value, Vec<u8>), Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_rdp_screenshot");
+        let mut png = Vec::new();
+        let r = async {
+            let t = self.lease(&s, who, Duration::from_secs(30))?;
+            self.connected(&s)?;
+            let _g = self.action(&s).await?;
+            let f = s.rdp.frame();
+            let (w, h) = (u32::from(f.width), u32::from(f.height));
+            let (bytes, r) = grid::screenshot_png(w, h, f.rgba, region, grid).map_err(Fail::usage)?;
+            png = bytes;
+            *s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+            let mut v = json!({
+                "session": s.name(), "desktop": format!("{w}x{h}"), "image": format!("{}x{} PNG", r.width, r.height),
+                "region": if region.is_some() { json!(r.to_string()) } else { Value::Null },
+                "grid_step": if grid { json!(grid::GRID_STEP) } else { Value::Null },
+                "control": if s.paused() { "user (paused)" } else { "agent" },
+                "how_to_read": if grid { "Red lines every 100 px, labelled with their desktop coordinate (x at the top, y at the left; in a cut region they keep the desktop's coordinates). Click coordinates are desktop pixels." } else { "No grid." },
+            });
+            if !t.notes.is_empty() {
+                v["notes"] = json!(t.notes);
+            }
+            Ok(v)
+        }
+        .await;
+        let r = self.done(sh, r)?;
+        Ok((r, png))
+    }
+
+    fn check_xy(s: &RdpSession, x: i64, y: i64) -> Result<(u16, u16), Fail> {
+        let (w, h) = s.rdp.size();
+        // Deliberate difference: the original allowed x == width (xdotool clamps); a pixel coordinate is below it.
+        if x < 0 || y < 0 || x >= i64::from(w) || y >= i64::from(h) {
+            return Err(Fail::usage(format!("coordinates outside the {w}x{h} desktop: {x} {y}")));
+        }
+        Ok((x as u16, y as u16))
+    }
+
+    /// The common path of every input tool: lease, connected, not paused, the guard and the approval gate, one action
+    /// at a time, then the input. Counts the input for the approvals' marker.
+    #[allow(clippy::too_many_arguments)]
+    async fn input<F, Fut>(&self, who: &ConversationId, name: Option<&str>, tool: &'static str, field: &str, text: &str, block: Option<Block>, approval: Option<&str>, send: F) -> Result<Value, Fail>
+    where
+        F: FnOnce(Arc<RdpSession>) -> Fut,
+        Fut: Future<Output = Result<Value, SessionError>>,
+    {
+        let s = self.resolve(who, name)?;
+        let mut sh = self.shield(&s, who, match tool {
+            "move" => "tmux_rdp_move",
+            "click" => "tmux_rdp_click",
+            "scroll" => "tmux_rdp_scroll",
+            "type" => "tmux_rdp_type",
+            _ => "tmux_rdp_key",
+        });
+        let r = async {
+            let t = self.lease(&s, who, Duration::from_secs(30))?;
+            self.connected(&s)?;
+            self.not_paused(&s)?;
+            self.gate(&s, who, tool, field, text, block, approval, &mut sh).await?;
+            let _g = self.action(&s).await?;
+            // The human may have taken control while this call waited.
+            self.not_paused(&s)?;
+            s.ctx.note_send();
+            let mut v = send(s.clone()).await.map_err(|e| self.input_fail(&s, e))?;
+            v["session"] = json!(s.name());
+            if let Some(id) = approval {
+                v["approval"] = json!(id);
+            }
+            if !t.notes.is_empty() {
+                v["notes"] = json!(t.notes);
+            }
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    /// `cmd_move`.
+    pub async fn move_to(&self, who: &ConversationId, name: Option<&str>, x: i64, y: i64) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let (x, y) = Self::check_xy(&s, x, y)?;
+        self.input(who, Some(&s.name()), "move", "coordinates", "", None, None, move |s| async move {
+            s.rdp.mouse_move(x, y).await?;
+            Ok(json!({"moved_to": [x, y]}))
+        })
+        .await
+    }
+
+    /// `cmd_click`: move, 150 ms, click (left, right, middle or double). A `label` is checked by the guard.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn click(&self, who: &ConversationId, name: Option<&str>, x: i64, y: i64, button: &str, label: Option<&str>, approval: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let (x, y) = Self::check_xy(&s, x, y)?;
+        let (btn, double) = match button {
+            "l" | "left" | "" => (MouseButton::Left, false),
+            "r" | "right" => (MouseButton::Right, false),
+            "m" | "middle" => (MouseButton::Middle, false),
+            "double" => (MouseButton::Left, true),
+            other => return Err(Fail::usage(format!("button must be left, right, middle or double (got '{}')", shown(other)))),
+        };
+        let label = label.unwrap_or_default().to_string();
+        let block = guard::decide_label(&label);
+        let text = format!("{x} {y} {button} {label}");
+        self.input(who, Some(&s.name()), "click", "label", &text, block, approval, move |s| async move {
+            s.rdp.mouse_move(x, y).await?;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            s.rdp.click(btn, x, y).await?;
+            if double {
+                s.rdp.click(btn, x, y).await?;
+            }
+            Ok(json!({"clicked": [x, y], "button": if double { "double" } else { button }}))
+        })
+        .await
+    }
+
+    /// `cmd_scroll`: move, jiggle by one pixel (a browser in the session loses the wheel when the pointer has just
+    /// arrived), then `clicks` wheel notches 60 ms apart.
+    pub async fn scroll(&self, who: &ConversationId, name: Option<&str>, x: i64, y: i64, up: bool, clicks: i64) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let (x, y) = Self::check_xy(&s, x, y)?;
+        if !(1..=99).contains(&clicks) {
+            return Err(Fail::usage("clicks (wheel notches) must be 1-99"));
+        }
+        let (w, h) = s.rdp.size();
+        self.input(who, Some(&s.name()), "scroll", "coordinates", "", None, None, move |s| async move {
+            s.rdp.mouse_move(x, y).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            s.rdp.mouse_move((x + 1).min(w - 1), (y + 1).min(h - 1)).await?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            s.rdp.mouse_move(x, y).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            for i in 0..clicks {
+                if i > 0 {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+                s.rdp.wheel(if up { 120 } else { -120 }).await?;
+            }
+            Ok(json!({"scrolled": if up { "up" } else { "down" }, "at": [x, y], "clicks": clicks}))
+        })
+        .await
+    }
+
+    /// `cmd_type`: the PowerShell guard (as the original), then the text as Unicode key events (independent of the
+    /// session's keyboard layout; spike pitfall 18). Only its length is recorded.
+    pub async fn type_text(&self, who: &ConversationId, name: Option<&str>, text: &str, approval: Option<&str>) -> Result<Value, Fail> {
+        if text.is_empty() {
+            return Err(Fail::usage("parameter `text` is required"));
+        }
+        let block = guard::decide_powershell(text);
+        let owned = text.to_string();
+        let n = text.chars().count();
+        self.input(who, name, "type", "text", text, block, approval, move |s| async move {
+            s.rdp.type_text(&owned, TextMode::Unicode).await?;
+            Ok(json!({"typed_characters": n}))
+        })
+        .await
+    }
+
+    /// `cmd_key`: key names from the closed list, pressed in order; `alt+F4`, `ctrl+alt+Delete` and `super+l` need
+    /// the user's approval.
+    pub async fn key(&self, who: &ConversationId, name: Option<&str>, names: &[String], approval: Option<&str>) -> Result<Value, Fail> {
+        if names.is_empty() {
+            return Err(Fail::usage(format!("parameter `keys` is required: {}", keys::accepted())));
+        }
+        let combos = names.iter().map(|k| keys::parse(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?;
+        let block = guard::decide_keys(names);
+        let joined = names.join(" ");
+        let list = names.to_vec();
+        self.input(who, name, "key", "keys", &joined, block, approval, move |s| async move {
+            for c in &combos {
+                s.rdp.key_combo(c).await?;
+            }
+            Ok(json!({"keys": list}))
+        })
+        .await
+    }
+
+    // ---- pause
+
+    /// Port of `cmd_pause`: the user takes over. Every key is released, input tools and `exec` refuse until the user
+    /// resumes. Needs no lease (as the original): handing the desktop to the human is always allowed.
+    pub async fn pause(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        s.paused.store(true, Ordering::SeqCst);
+        let released = s.rdp.pause_input().await;
+        record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_paused", json!({"by": "agent"}));
+        let mut v = json!({
+            "session": s.name(), "state": "PAUSED", "control": "user",
+            "message": "The agent is paused: the user controls the desktop in the application's view. Input tools and tmux_rdp_exec refuse until the user hands control back; only the user can resume.",
+        });
+        if let Err(e) = released {
+            v["note"] = json!(format!("Releasing the keys failed: {}", e.message()));
+        }
+        Ok(v)
+    }
+
+    /// Port of `cmd_resume` without `--czlowiek`: the agent cannot take control back from the user.
+    pub fn resume(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        if s.paused() {
+            return Err(Fail::new(
+                code::BUSY,
+                "paused_by_user",
+                "The user has control (the agent was paused): nothing changed. Wait until the user hands control back in the application; do not resume for them.",
+            )
+            .with("session", json!(s.name())));
+        }
+        Ok(json!({"session": s.name(), "state": "READY", "control": "agent", "message": "The session is not paused; nothing to resume."}))
+    }
+
+    /// `resume --czlowiek`: the user hands control back (the window's button; the test driver plays the user).
+    pub fn resume_by_user(&self, name: &str) -> bool {
+        let Some(s) = self.by_name(name) else { return false };
+        if !s.paused.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        s.rdp.resume_input();
+        record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "rdp_resumed", json!({"by": "user"}));
+        true
+    }
+
+    // ---- exec
+
+    /// Port of `cmd_exec` (worker mode): the guard and the approval gate, then the job through the worker; the output
+    /// is redacted, cut and appended to the session's PowerShell log.
+    pub async fn exec(&self, who: &ConversationId, name: Option<&str>, command: &str, timeout: Option<Duration>, approval: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let mut sh = self.shield(&s, who, "tmux_rdp_exec");
+        let r = self.exec_on(&s, who, command, timeout, approval, &mut sh).await;
+        self.done(sh, r)
+    }
+
+    async fn exec_on(&self, s: &Arc<RdpSession>, who: &ConversationId, command: &str, timeout: Option<Duration>, approval: Option<&str>, sh: &mut Shield) -> Result<Value, Fail> {
+        if command.trim().is_empty() {
+            return Err(Fail::usage("parameter `command` is required"));
+        }
+        let tmo = timeout.unwrap_or(self.settings.exec_timeout);
+        let t = self.lease(s, who, tmo + Duration::from_secs(30))?;
+        self.connected(s)?;
+        self.not_paused(s)?;
+        self.gate(s, who, "exec", "command", command, guard::decide_powershell(command), approval, sh).await?;
+        let st = s.share.alive().await;
+        let WorkerState::Running(beat) = st else {
+            return Err(Fail::new(
+                code::NOT_AVAILABLE,
+                "no_worker",
+                format!("The PowerShell worker is not running ({}): nothing was sent. Start it: tmux_rdp_worker with action start.", st.describe()),
+            )
+            .with("session", json!(s.name())));
+        };
+        let _g = self.action(s).await?;
+        self.not_paused(s)?;
+        let mut notes = t.notes.clone();
+        if let Some(b) = beat.busy_with() {
+            notes.push(format!("The worker is busy with job {b}: this job waits in the queue and runs after it (the time limit of {} s counts from now).", tmo.as_secs()));
+        }
+        s.ctx.note_send();
+        let id = worker::new_job_id();
+        let run = match self.run_job(s, who, &id, command, tmo, false).await {
+            Ok(r) => r,
+            Err(f) if !notes.is_empty() => return Err(f.with("notes", json!(notes))),
+            Err(f) => return Err(f),
+        };
+        let out = match run.output {
+            Some(o) => o,
+            None => {
+                notes.push("WARNING: no output file: the result is uncertain.".into());
+                String::new()
+            }
+        };
+        let red = sh.text("output", &out);
+        let entry = worker::ps_log_entry(&now_text(), who.id8(), &id, &run.exit_code.to_string(), command, &red);
+        self.append_ps_log(s, &entry);
+        let (output, cut) = cut_redacted(red, MAX_OUTPUT_BYTES);
+        if cut {
+            notes.push(format!("NOTE: the output was cut to {MAX_OUTPUT_BYTES} bytes. Write it to a file on the server and read it in parts."));
+        }
+        let mut v = json!({"session": s.name(), "job": id, "exit_code": run.exit_code, "output": output});
+        if let Some(a) = approval {
+            v["approval"] = json!(a);
+        }
+        if !notes.is_empty() {
+            v["notes"] = json!(notes);
+        }
+        Ok(v)
+    }
+
+    fn append_ps_log(&self, s: &RdpSession, entry: &str) {
+        use std::io::Write as _;
+        let p = s.share.path(&s.ps_log);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let _ = f.write_all(entry.as_bytes());
+        }
+    }
+
+    /// Submits a job and waits for its end (the polling of `cmd_exec`). `internal`: the gate's measurement.
+    async fn run_job(&self, s: &RdpSession, who: &ConversationId, id: &str, command: &str, tmo: Duration, internal: bool) -> Result<JobResult, Fail> {
+        s.share.submit(id, who.as_str(), command).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The job could not be written to the share: {e}. Nothing was sent.")))?;
+        let shown_cmd = if internal { "(impact measurement of the approval gate, read-only)" } else { command };
+        record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_sent", json!({"job": id, "command": shown_cmd, "internal": internal}));
+        let start = Instant::now();
+        loop {
+            if s.share.done_exists(id) {
+                // On Windows the file exists before its content (spike pitfall 14).
+                let seen = Instant::now();
+                let mut text = s.share.done(id).unwrap_or_default();
+                while worker::strip_bom(&text).trim().is_empty() && seen.elapsed() < worker::DONE_CONTENT_WAIT {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    text = s.share.done(id).unwrap_or_default();
+                }
+                s.share.finish(id);
+                let exit_code = worker::parse_done(&text);
+                let output = s.share.output(id);
+                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_result", json!({"job": id, "exit_code": exit_code, "output_bytes": output.as_ref().map(String::len), "internal": internal}));
+                return Ok(JobResult { exit_code, output });
+            }
+            if start.elapsed() >= tmo {
+                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_timeout", json!({"job": id, "after_s": tmo.as_secs(), "internal": internal}));
+                let msg = if s.share.withdraw(id) {
+                    // A job not taken disappears from the queue: it will not run later, unexpectedly.
+                    format!("TIME LIMIT ({} s): no end file. The worker did not take the job (busy with an earlier command, or gone: tmux_rdp_worker with action status). The job was removed from the queue; it will not run.", tmo.as_secs())
+                } else {
+                    format!("TIME LIMIT ({} s): no end file. The command is still running in the worker. Wait, then read {id}.out with tmux_rdp_read; if it hangs, start a new worker (tmux_rdp_worker with action start: the old one finishes its command and exits).", tmo.as_secs())
+                };
+                return Err(Fail::new(code::TIMEOUT, "timeout", msg).with("session", json!(s.name())).with("job", json!(id)));
+            }
+            if s.ended() {
+                return Err(self.connected(s).err().unwrap_or_else(|| Fail::new(code::NOT_AVAILABLE, "session_ended", "The session ended.")));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// `cmd_log` on the PowerShell log: this conversation's entries only, the last `lines` lines.
+    pub async fn log(&self, who: &ConversationId, name: Option<&str>, lines: usize) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let mut sh = self.shield(&s, who, "tmux_rdp_log");
+        let r = async {
+            let _t = self.lease(&s, who, Duration::from_secs(30))?;
+            let raw = std::fs::read(s.share.path(&s.ps_log)).unwrap_or_default();
+            let raw = String::from_utf8_lossy(&raw[raw.len().saturating_sub(4 * MAX_FILE_BYTES)..]).into_owned();
+            let mine = worker::ps_log_of(&raw, who.id8());
+            if mine.is_empty() {
+                return Ok(json!({"session": s.name(), "log": s.ps_log, "entries": "", "note": "No entries of this conversation in the PowerShell log."}));
+            }
+            let red = sh.text("log", &mine);
+            let (text, _) = cut_redacted(worker::last_lines(&red, lines), MAX_OUTPUT_BYTES);
+            Ok(json!({"session": s.name(), "log": s.ps_log, "entries": text}))
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    // ---- files
+
+    fn share_name(name: &str) -> Result<(), Fail> {
+        if name.is_empty() || name.len() > 128 || name.contains(['/', '\\']) || name.starts_with('.') || name.chars().any(char::is_control) {
+            return Err(Fail::usage(format!("give a plain file name of the share, without a path: '{}'", shown(name))));
+        }
+        Ok(())
+    }
+
+    /// Port of `cmd_put`, with the content as text instead of a workstation path (see the tool): writes `name` to
+    /// the share, where the session reads it as `\\tsclient\ai\<name>`.
+    pub async fn put(&self, who: &ConversationId, name: Option<&str>, file: &str, content: &str) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_rdp_put");
+        let r = async {
+            Self::share_name(file)?;
+            if file == worker::AGENT_FILE || file == worker::GEN_FILE || file == worker::ALIVE_FILE || file == worker::LEDGER_FILE || file == worker::QUEUE_DIR || file == s.ps_log || worker::job_of_file(file).is_some() || self.settings.worker.script().is_some_and(|(n, _)| n == file) {
+                return Err(Fail::usage(format!("'{}' is a file of the worker's protocol; choose another name", shown(file))));
+            }
+            if content.len() > MAX_FILE_BYTES {
+                return Err(Fail::usage(format!("the content is larger than {MAX_FILE_BYTES} bytes")));
+            }
+            let _t = self.lease(&s, who, Duration::from_secs(30))?;
+            self.connected(&s)?;
+            if let Some(rule) = guard::content_secret(content) {
+                self.incidents.record(guard::command_incident(&s.ctx, &rule, content, "content", "tmux_rdp_put"));
+                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_input_blocked", json!({"tool": "put", "category": "secret", "rule": rule}));
+                return Err(Fail::new(code::BLOCKED, "blocked_secret", format!("BLOCKED (secret in the content, rule {rule}): nothing was written. Credentials go to the server only through the user.")));
+            }
+            let p = s.share.path(file);
+            if p.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+                return Err(Fail::usage(format!("'{}' exists on the share and is not a file", shown(file))));
+            }
+            std::fs::write(&p, content).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", e.to_string()))?;
+            if !worker::inside(&s.share.dir, &p) {
+                let _ = std::fs::remove_file(&p);
+                return Err(Fail::usage("the file name leads outside the share"));
+            }
+            s.ctx.note_send();
+            record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_put", json!({"file": file, "bytes": content.len()}));
+            Ok(json!({"session": s.name(), "file": file, "bytes": content.len(), "in_session": format!("{}\\{file}", worker::SHARE)}))
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    /// Port of `cmd_read`: a file of the share. Another conversation's job files are refused (code 10); the
+    /// PowerShell log shows this conversation's entries; the text is redacted before it is returned.
+    pub async fn read(&self, who: &ConversationId, name: Option<&str>, file: &str) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let mut sh = self.shield(&s, who, "tmux_rdp_read");
+        let r = async {
+            Self::share_name(file)?;
+            let _t = self.lease(&s, who, Duration::from_secs(30))?;
+            let p = s.share.path(file);
+            if !p.is_file() {
+                return Err(Fail::new(code::NOT_AVAILABLE, "no_file", format!("No file '{}' on the share.", shown(file))));
+            }
+            if !worker::inside(&s.share.dir, &p) {
+                return Err(Fail::usage("the file name leads outside the share"));
+            }
+            if let Some(job) = worker::job_of_file(file) {
+                if s.share.owner_of(job).as_deref() != Some(who.as_str()) {
+                    return Err(Fail::new(code::NOT_OWNER, "not_owner", format!("File {} belongs to a command of another conversation (or its owner is unknown): refused.", shown(file))));
+                }
+            }
+            let size = std::fs::metadata(&p).map(|m| m.len() as usize).unwrap_or(0);
+            let bytes = {
+                use std::io::Read as _;
+                let mut f = std::fs::File::open(&p).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", e.to_string()))?;
+                let mut b = Vec::new();
+                f.by_ref().take(MAX_FILE_BYTES as u64).read_to_end(&mut b).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", e.to_string()))?;
+                b
+            };
+            let text = String::from_utf8_lossy(&bytes);
+            let text = if file == s.ps_log { worker::ps_log_of(&text, who.id8()) } else { worker::strip_bom(&text).to_string() };
+            let red = sh.text("content", &text);
+            let (content, cut) = cut_redacted(red, MAX_OUTPUT_BYTES);
+            let mut v = json!({"session": s.name(), "file": file, "bytes": size, "content": content});
+            if cut || size > MAX_FILE_BYTES {
+                v["note"] = json!(format!("Only the first {} bytes are shown.", MAX_OUTPUT_BYTES.min(MAX_FILE_BYTES)));
+            }
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+}
+
+struct JobResult {
+    exit_code: i32,
+    output: Option<String>,
+}
+
+/// The gate's PowerShell measurement through the session's worker (the original ran it as `rdp.sh exec -t 25`). The
+/// script is the gate's own read-only one; it goes as an internal job (recorded, not in the PowerShell log, not
+/// counted as input).
+struct WorkerExecutor<'a> {
+    mgr: &'a RdpManager,
+    s: Arc<RdpSession>,
+    who: ConversationId,
+}
+
+impl PowerShellExecutor for WorkerExecutor<'_> {
+    fn state(&self) -> BoxFuture<'_, Result<DesktopState, partnerit_gate::report::Unavailable>> {
+        Box::pin(async move {
+            if self.s.ended() {
+                return Err(partnerit_gate::report::Unavailable::NoSession);
+            }
+            Ok(DesktopState { server: Some(self.s.server()), paused: self.s.paused(), worker: self.s.share.alive().await.running() })
+        })
+    }
+
+    fn run<'a>(&'a self, script: &'a str, timeout: Duration) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
+        Box::pin(async move {
+            let id = worker::new_job_id();
+            match self.mgr.run_job(&self.s, &self.who, &id, script, timeout, true).await {
+                Ok(r) => Ok(ExecOutput { exit_code: r.exit_code, stdout: r.output.unwrap_or_default(), server: Some(self.s.server()), ..ExecOutput::default() }),
+                Err(f) if f.code == code::TIMEOUT => Ok(ExecOutput { exit_code: 124, server: Some(self.s.server()), timed_out_after_secs: Some(timeout.as_secs()), ..ExecOutput::default() }),
+                Err(f) => Err(ExecError::Failed(f.message)),
+            }
+        })
+    }
+}
+
+struct RdpExecutors<'a, 'b>(&'a WorkerExecutor<'b>);
+
+impl Executors for RdpExecutors<'_, '_> {
+    fn local(&self) -> Option<&dyn PosixExecutor> {
+        None
+    }
+    fn remote_posix(&self, _session: &str) -> Option<&dyn PosixExecutor> {
+        None
+    }
+    fn remote_powershell(&self, _session: &str) -> Option<&dyn PowerShellExecutor> {
+        Some(self.0)
+    }
+}
+
+/// The credential source of one connect: the password from the responder, the account the agent named.
+struct Creds {
+    responder: Arc<dyn RdpResponder>,
+    audit: Arc<Writer>,
+    ctx: Arc<RdpCtx>,
+    purpose: String,
+    account: String,
+    domain: Option<String>,
+}
+
+impl CredentialSource for Creds {
+    fn credentials(&self, request: CredentialRequest) -> CredentialFuture {
+        let fut = self.responder.password(PasswordRequest {
+            session: self.ctx.name(),
+            purpose: self.purpose.clone(),
+            account: self.account.clone(),
+            domain: self.domain.clone(),
+            fingerprint: request.fingerprint,
+            server_name: request.server_name.clone(),
+        });
+        let audit = self.audit.clone();
+        let ctx = self.ctx.clone();
+        let username = self.account.clone();
+        let domain = self.domain.clone();
+        Box::pin(async move {
+            match fut.await {
+                PasswordAnswer::Password(password) => {
+                    record(&audit, &ctx, "rdp_password_prompt", json!({"fingerprint": request.fingerprint.hex(), "outcome": "provided"}));
+                    CredentialAnswer::Provided(Credentials { username, domain, password })
+                }
+                PasswordAnswer::Cancel => {
+                    record(&audit, &ctx, "rdp_password_prompt", json!({"fingerprint": request.fingerprint.hex(), "outcome": "cancelled"}));
+                    CredentialAnswer::Cancel
+                }
+            }
+        })
+    }
+}
+
+/// The trust decision of one connect: the known-certificates file, and the responder for a new or changed one.
+struct Trust {
+    store: KnownHostsFile,
+    responder: Arc<dyn RdpResponder>,
+    audit: Arc<Writer>,
+    ctx: Arc<RdpCtx>,
+    purpose: String,
+}
+
+impl TrustDecision for Trust {
+    fn known(&self, target: &Target) -> Option<Fingerprint> {
+        self.store.get(target)
+    }
+
+    fn ask(&self, question: TrustQuestion) -> TrustFuture {
+        let presented = question.presented.hex();
+        let changed = question.known.is_some();
+        let fut = self.responder.certificate(CertificateRequest { session: self.ctx.name(), purpose: self.purpose.clone(), question });
+        let audit = self.audit.clone();
+        let ctx = self.ctx.clone();
+        Box::pin(async move {
+            let a = fut.await;
+            record(&audit, &ctx, "rdp_certificate_prompt", json!({"fingerprint": presented, "changed": changed, "outcome": format!("{a:?}")}));
+            a
+        })
+    }
+
+    fn remember(&self, target: &Target, fingerprint: &Fingerprint) {
+        let _ = self.store.set(target, fingerprint);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_accounts() {
+        assert_eq!(default_name(&Target::new("win01.example.com", None).unwrap()), "ai-win01");
+        assert_eq!(default_name(&Target::new("127.0.0.1", Some(33890)).unwrap()), "ai-127-0-0-1-33890");
+        assert!(valid_account("Administrator"));
+        assert!(valid_account("svc.backup@corp.example"));
+        assert!(!valid_account("-oProxy"));
+        assert!(!valid_account("a b"));
+        assert!(valid_domain("CORP"));
+        assert!(!valid_domain("CORP\\x"));
+        assert!(valid_session_name("ai-win01"));
+        assert!(!valid_session_name("default"));
+    }
+}

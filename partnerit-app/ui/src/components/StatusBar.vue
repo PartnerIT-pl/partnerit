@@ -1,0 +1,76 @@
+<script setup lang="ts">
+// The status bar at the bottom of the workspace: a failed login renewal on the start; at the end the synchronisation
+// indicator (its state in words and the number of items waiting; it opens its panel) and the list of keyboard
+// shortcuts. Each state is told by an icon and words; colour only repeats it. The standalone work mode has no
+// synchronisation, so the indicator is not there at all.
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { withKeys } from '../keyboard'
+import { toggleSide, ui } from '../panels'
+import { services, syncShown } from '../services'
+import { app } from '../state'
+import Icon, { type IconName } from './ui/Icon.vue'
+
+const { t } = useI18n()
+const state = computed(() => app.state!)
+
+const status = computed(() => {
+  if (state.value.work_paused) return t('login.status.paused')
+  return state.value.status ? t(`login.status.${state.value.status}`) : null
+})
+
+const syncState = computed(() => services.sync?.state ?? 'stopped')
+const syncWords = computed(() => t(`sync.state.${syncState.value}`))
+const SYNC_ICON: Record<string, IconName> = {
+  up_to_date: 'cloudCheck',
+  sending: 'cloudUp',
+  offline: 'cloudOff',
+  halted: 'ban',
+  problem: 'alert',
+  stopped: 'cloud',
+}
+const SYNC_TONE: Record<string, string> = { up_to_date: 'success', offline: 'warning', halted: 'danger', problem: 'danger' }
+</script>
+
+<template>
+  <footer class="statusbar" data-region="status">
+    <div class="statusbar-start">
+      <p v-if="status" class="status-text" data-tone="warning" role="status">
+        <Icon name="alert" /><span class="truncate" data-testid="status">{{ status }}</span>
+      </p>
+    </div>
+    <div class="statusbar-end">
+      <button
+        v-if="syncShown()"
+        v-tip="withKeys(t('sync.title'), 'sync')"
+        type="button"
+        class="btn status-item"
+        :data-tone="SYNC_TONE[syncState]"
+        :aria-expanded="services.syncOpen"
+        aria-controls="sync-panel"
+        aria-keyshortcuts="Control+Shift+Y"
+        :data-state="services.sync?.state ?? 'stopped'"
+        :data-pending="services.sync?.pending ?? 0"
+        data-testid="sync-entry"
+        @click="toggleSide('sync')"
+      >
+        <Icon :name="SYNC_ICON[syncState]" />
+        <span class="status-label">{{ t('sync.entry') }}:</span>
+        <span data-testid="sync-state">{{ syncWords }}</span>
+        <span class="muted" data-testid="sync-waiting"> · {{ t('sync.waiting', { n: services.sync?.pending ?? 0 }) }}</span>
+      </button>
+      <button
+        v-tip="withKeys(t('keys.title'), 'shortcuts')"
+        type="button"
+        class="btn status-item"
+        data-testid="shortcuts-entry"
+        aria-haspopup="dialog"
+        aria-keyshortcuts="Control+Shift+?"
+        @click="ui.shortcutsOpen = true"
+      >
+        <Icon name="keyboard" />
+        <span class="status-label">{{ t('keys.entry') }}</span>
+      </button>
+    </div>
+  </footer>
+</template>

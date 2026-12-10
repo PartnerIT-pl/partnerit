@@ -1,0 +1,12 @@
+== running
+cron.service                loaded active running Regular background program processing daemon
+nginx.service               loaded active running A high performance web server and a reverse proxy server
+postgresql@15-main.service  loaded active running PostgreSQL Cluster 15-main
+ssh.service                 loaded active running OpenBSD Secure Shell server
+user@1000.service           loaded active running User Manager for UID 1000
+== enabled
+cron.service                 enabled enabled
+nginx.service                enabled enabled
+ssh.service                  enabled enabled
+unattended-upgrades.service  enabled enabled
+== end

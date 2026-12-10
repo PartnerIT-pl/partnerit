@@ -1,0 +1,356 @@
+//! The register of agent launches: the credentials of each launch and its guard state.
+//!
+//! Each launch has two credentials, both random 256-bit values written as hex:
+//! - the **MCP token**, presented by `partnerit-mcp-bridge` when the CLI starts its MCP server. It works for one
+//!   connection: the first connection that presents it consumes it, every later one is refused. Each CLI starts its
+//!   MCP server once per launch (seen in every run of the hooks spike);
+//! - the **hook key**, presented by `partnerit-hook-bridge` on every hook event of the launch. Hooks run as a new process
+//!   per event, so this key is valid for the whole launch and stops working when the launch ends.
+//!
+//! Only SHA-256 digests of the credentials are kept here. The values themselves are handed once to the caller of
+//! [`LaunchTable::register`], which writes them into the launch directory (mode 0600 in a 0700 directory); they are
+//! never written to the audit log or printed.
+
+use partnerit_identity::ConversationId;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Mutex;
+
+/// Which agent CLI a launch runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CliKind {
+    /// Claude Code (`claude`).
+    Claude,
+    /// GitHub Copilot CLI (`copilot`).
+    Copilot,
+}
+
+impl CliKind {
+    /// `claude` or `copilot`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CliKind::Claude => "claude",
+            CliKind::Copilot => "copilot",
+        }
+    }
+
+    /// Parses `claude` or `copilot`.
+    pub fn parse(s: &str) -> Option<CliKind> {
+        match s {
+            "claude" => Some(CliKind::Claude),
+            "copilot" => Some(CliKind::Copilot),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for CliKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The credentials of one launch. `Debug` does not show them.
+pub struct LaunchSecrets {
+    mcp_token: String,
+    hook_key: String,
+}
+
+impl LaunchSecrets {
+    /// The one-time MCP token (hex). Write it only into the launch directory.
+    pub fn mcp_token(&self) -> &str {
+        &self.mcp_token
+    }
+
+    /// The hook key (hex). Write it only into the launch directory.
+    pub fn hook_key(&self) -> &str {
+        &self.hook_key
+    }
+}
+
+impl fmt::Debug for LaunchSecrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LaunchSecrets { .. }")
+    }
+}
+
+/// Whether a launch is guarded: the session-start hook reported in with this launch's hook key, and the MCP
+/// `initialize` arrived on a connection that presented this launch's token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GuardState {
+    /// The session-start hook of this launch reached the application.
+    pub session_start: bool,
+    /// An MCP `initialize` arrived on the connection bound to this launch.
+    pub mcp_initialized: bool,
+}
+
+impl GuardState {
+    /// Both checks passed.
+    pub fn guarded(&self) -> bool {
+        self.session_start && self.mcp_initialized
+    }
+
+    /// Why the launch is not guarded (empty when it is), in English.
+    pub fn missing(&self) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if !self.session_start {
+            v.push("the session-start hook did not report to the application");
+        }
+        if !self.mcp_initialized {
+            v.push("the MCP server of the application was not initialised with this launch's token");
+        }
+        v
+    }
+}
+
+/// Why a presented credential was refused. The presented value is never part of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// No active launch has this credential.
+    Unknown,
+    /// The MCP token was already used by an earlier connection.
+    AlreadyUsed,
+}
+
+impl Refusal {
+    /// Message for the peer and the audit log (English).
+    pub fn message(self) -> &'static str {
+        match self {
+            Refusal::Unknown => "unknown launch token",
+            Refusal::AlreadyUsed => "the launch token was already used",
+        }
+    }
+}
+
+/// Why a launch could not be registered.
+#[derive(Debug)]
+pub enum RegisterError {
+    /// This conversation already has an active launch.
+    AlreadyActive,
+    /// The operating system's random source failed.
+    Random(getrandom::Error),
+}
+
+impl fmt::Display for RegisterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RegisterError::AlreadyActive => f.write_str("this conversation already has an active launch"),
+            RegisterError::Random(e) => write!(f, "random source failed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for RegisterError {}
+
+type Digest32 = [u8; 32];
+
+struct Launch {
+    cli: CliKind,
+    token: Digest32,
+    key: Digest32,
+    token_used: bool,
+    guard: GuardState,
+    /// `AgentLaunched` was written.
+    launched_recorded: bool,
+    /// The CLI's working directory as last known: the start directory the window gave
+    /// ([`LaunchTable::set_directory`]), then the `cwd` of the latest hook event (job-gpf: a CLI may change it, for
+    /// example Copilot CLI's `/cd`).
+    directory: Option<String>,
+}
+
+/// Active launches, by conversation.
+#[derive(Default)]
+pub struct LaunchTable {
+    inner: Mutex<HashMap<ConversationId, Launch>>,
+}
+
+fn digest(s: &str) -> Digest32 {
+    Sha256::digest(s.as_bytes()).into()
+}
+
+/// Comparison whose time does not depend on where the inputs differ.
+fn same(a: &Digest32, b: &Digest32) -> bool {
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn random_hex() -> Result<String, getrandom::Error> {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// What a state change did to the guard state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Transition {
+    pub cli: CliKind,
+    pub state: GuardState,
+    /// The launch became guarded with this change, and `AgentLaunched` has not been written yet.
+    pub became_guarded: bool,
+}
+
+impl LaunchTable {
+    /// Registers a launch and returns its credentials.
+    pub fn register(&self, conversation: &ConversationId, cli: CliKind) -> Result<LaunchSecrets, RegisterError> {
+        let mut map = self.lock();
+        if map.contains_key(conversation) {
+            return Err(RegisterError::AlreadyActive);
+        }
+        let secrets =
+            LaunchSecrets { mcp_token: random_hex().map_err(RegisterError::Random)?, hook_key: random_hex().map_err(RegisterError::Random)? };
+        map.insert(
+            conversation.clone(),
+            Launch {
+                cli,
+                token: digest(&secrets.mcp_token),
+                key: digest(&secrets.hook_key),
+                token_used: false,
+                guard: GuardState::default(),
+                launched_recorded: false,
+                directory: None,
+            },
+        );
+        Ok(secrets)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ConversationId, Launch>> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The guard state of an active launch.
+    pub fn guard_state(&self, conversation: &ConversationId) -> Option<GuardState> {
+        self.lock().get(conversation).map(|l| l.guard)
+    }
+
+    /// The CLI of an active launch.
+    pub fn cli(&self, conversation: &ConversationId) -> Option<CliKind> {
+        self.lock().get(conversation).map(|l| l.cli)
+    }
+
+    /// The working directory of an active launch as last known (`None`: no launch, or none known yet).
+    pub fn directory(&self, conversation: &ConversationId) -> Option<String> {
+        self.lock().get(conversation).and_then(|l| l.directory.clone())
+    }
+
+    /// Sets the working directory of an active launch. Returns the previous value when it changed (`Some(None)` for
+    /// the first value), `None` when it is the same or there is no such launch.
+    pub(crate) fn set_directory(&self, conversation: &ConversationId, directory: &str) -> Option<Option<String>> {
+        let mut map = self.lock();
+        let l = map.get_mut(conversation)?;
+        if l.directory.as_deref() == Some(directory) {
+            return None;
+        }
+        Some(l.directory.replace(directory.to_string()))
+    }
+
+    /// Consumes an MCP token.
+    pub(crate) fn claim_token(&self, token: &str) -> Result<(ConversationId, CliKind), Refusal> {
+        let d = digest(token);
+        let mut map = self.lock();
+        for (conv, l) in map.iter_mut() {
+            if same(&l.token, &d) {
+                if l.token_used {
+                    return Err(Refusal::AlreadyUsed);
+                }
+                l.token_used = true;
+                return Ok((conv.clone(), l.cli));
+            }
+        }
+        Err(Refusal::Unknown)
+    }
+
+    /// Finds the launch of a hook key.
+    pub(crate) fn by_hook_key(&self, key: &str) -> Option<(ConversationId, CliKind)> {
+        let d = digest(key);
+        self.lock().iter().find(|(_, l)| same(&l.key, &d)).map(|(c, l)| (c.clone(), l.cli))
+    }
+
+    fn update(&self, conversation: &ConversationId, f: impl FnOnce(&mut GuardState)) -> Option<Transition> {
+        let mut map = self.lock();
+        let l = map.get_mut(conversation)?;
+        f(&mut l.guard);
+        let became = l.guard.guarded() && !l.launched_recorded;
+        if became {
+            l.launched_recorded = true;
+        }
+        Some(Transition { cli: l.cli, state: l.guard, became_guarded: became })
+    }
+
+    pub(crate) fn mark_session_start(&self, conversation: &ConversationId) -> Option<Transition> {
+        self.update(conversation, |g| g.session_start = true)
+    }
+
+    pub(crate) fn mark_initialized(&self, conversation: &ConversationId) -> Option<Transition> {
+        self.update(conversation, |g| g.mcp_initialized = true)
+    }
+
+    /// Marks that `AgentLaunched` is written now as not guarded. `None` when it was already written (or no launch).
+    pub(crate) fn record_unguarded(&self, conversation: &ConversationId) -> Option<(CliKind, GuardState)> {
+        let mut map = self.lock();
+        let l = map.get_mut(conversation)?;
+        if l.launched_recorded {
+            return None;
+        }
+        l.launched_recorded = true;
+        Some((l.cli, l.guard))
+    }
+
+    /// Removes a launch; its credentials stop working. Returns the CLI, the final state and whether `AgentLaunched`
+    /// was already written.
+    pub(crate) fn remove(&self, conversation: &ConversationId) -> Option<(CliKind, GuardState, bool)> {
+        self.lock().remove(conversation).map(|l| (l.cli, l.guard, l.launched_recorded))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_is_one_time_and_key_is_reusable() {
+        let t = LaunchTable::default();
+        let c = ConversationId::native("conv-test-1").unwrap();
+        let s = t.register(&c, CliKind::Claude).unwrap();
+        assert_eq!(s.mcp_token().len(), 64);
+        assert_ne!(s.mcp_token(), s.hook_key());
+        assert!(format!("{s:?}").find(s.mcp_token()).is_none());
+        assert_eq!(t.claim_token("0".repeat(64).as_str()), Err(Refusal::Unknown));
+        assert_eq!(t.claim_token(s.mcp_token()), Ok((c.clone(), CliKind::Claude)));
+        assert_eq!(t.claim_token(s.mcp_token()), Err(Refusal::AlreadyUsed));
+        assert_eq!(t.by_hook_key(s.hook_key()), Some((c.clone(), CliKind::Claude)));
+        assert_eq!(t.by_hook_key(s.hook_key()), Some((c.clone(), CliKind::Claude)));
+        assert!(t.by_hook_key(s.mcp_token()).is_none());
+        assert!(matches!(t.register(&c, CliKind::Claude), Err(RegisterError::AlreadyActive)));
+        t.remove(&c);
+        assert!(t.by_hook_key(s.hook_key()).is_none());
+    }
+
+    #[test]
+    fn guarded_needs_both_signals_and_is_reported_once() {
+        let t = LaunchTable::default();
+        let c = ConversationId::native("conv-test-2").unwrap();
+        t.register(&c, CliKind::Copilot).unwrap();
+        let a = t.mark_session_start(&c).unwrap();
+        assert!(!a.state.guarded() && !a.became_guarded);
+        assert_eq!(a.state.missing().len(), 1);
+        let b = t.mark_initialized(&c).unwrap();
+        assert!(b.state.guarded() && b.became_guarded);
+        assert!(!t.mark_initialized(&c).unwrap().became_guarded);
+        assert!(t.record_unguarded(&c).is_none());
+    }
+
+    #[test]
+    fn the_directory_is_reported_only_when_it_changes() {
+        let t = LaunchTable::default();
+        let c = ConversationId::native("conv-test-dir").unwrap();
+        assert_eq!(t.set_directory(&c, "/w"), None, "no launch");
+        t.register(&c, CliKind::Copilot).unwrap();
+        assert_eq!(t.directory(&c), None);
+        assert_eq!(t.set_directory(&c, "/w"), Some(None));
+        assert_eq!(t.set_directory(&c, "/w"), None, "the same directory is no change");
+        assert_eq!(t.set_directory(&c, "/w/other"), Some(Some("/w".to_string())));
+        assert_eq!(t.directory(&c).as_deref(), Some("/w/other"));
+        t.remove(&c);
+        assert_eq!(t.directory(&c), None);
+    }
+}

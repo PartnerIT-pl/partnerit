@@ -1,0 +1,245 @@
+//! The data of the registry: fingerprints, hosts, systems, evidence and the change list. All of it is public
+//! information (a host-key fingerprint is public); nothing here holds a secret.
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{invalid, Result};
+
+/// Where a fingerprint comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FingerprintKind {
+    /// The host key `ssh` accepted.
+    SshHostKey,
+    /// The certificate an RDP server presented.
+    RdpCertificate,
+}
+
+/// A SHA-256 fingerprint in the usual printed form (`SHA256:<base64>` for SSH, as `ssh-keygen -l` prints it).
+/// Two fingerprints are the same when kind and value are equal; the algorithm label (`ED25519`, `RSA`, ...) is for
+/// people.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Fingerprint {
+    pub kind: FingerprintKind,
+    pub algorithm: String,
+    pub value: String,
+}
+
+impl Fingerprint {
+    pub fn new(kind: FingerprintKind, algorithm: &str, value: &str) -> Result<Self> {
+        let token = |s: &str| !s.is_empty() && s.len() <= 200 && s.bytes().all(|b| b.is_ascii_graphic());
+        if !token(algorithm) {
+            return Err(invalid("fingerprint algorithm", algorithm, "must be a short printable token"));
+        }
+        if !token(value) || !value.starts_with("SHA256:") || value.len() == "SHA256:".len() {
+            return Err(invalid("fingerprint", value, "must be SHA256:<printed digest>"));
+        }
+        Ok(Self { kind, algorithm: algorithm.to_string(), value: value.to_string() })
+    }
+
+    pub(crate) fn same(&self, other: &Fingerprint) -> bool {
+        self.kind == other.kind && self.value == other.value
+    }
+}
+
+impl std::fmt::Display for Fingerprint {
+    /// `SHA256:<digest> (ED25519)`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.value, self.algorithm)
+    }
+}
+
+/// `host:port`, host in lower case, an IPv6 literal in brackets (`[::1]:22`).
+pub fn format_address(host: &str, port: u16) -> String {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// One address a host was reached at, with the times (UTC, RFC 3339).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressRecord {
+    pub address: String,
+    pub first_seen: String,
+    pub last_seen: String,
+}
+
+/// A machine as the registry knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    /// UUID, permanent.
+    pub id: String,
+    pub fingerprints: Vec<Fingerprint>,
+    /// The machine's own name as it reports it (`uname -n`, the shell prompt, the RDP computer name).
+    pub machine_name: Option<String>,
+    pub addresses: Vec<AddressRecord>,
+    /// The systems the host is placed in (its *placements*), in the order they were added; empty for a host in no
+    /// system. A host may belong to several systems at once (owner's decision, 2026-12-10).
+    pub systems: Vec<String>,
+}
+
+impl Host {
+    /// The stable short form of the identifier: the first 8 hex digits of the UUID. It is what the issue label
+    /// `host:<short>` carries.
+    pub fn short_id(&self) -> String {
+        short_id(&self.id)
+    }
+}
+
+pub(crate) fn short_id(uuid: &str) -> String {
+    uuid.chars().filter(|c| *c != '-').take(8).collect()
+}
+
+/// A named group of hosts with its own issue database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct System {
+    /// UUID, permanent; the name and the prefix can be chosen freely, the identifier never changes.
+    pub id: String,
+    pub name: String,
+    /// Prefix of the system's issue identifiers (the `partnerit-beads` rule).
+    pub prefix: String,
+    pub area: Option<String>,
+    pub created_at: String,
+    pub created_by: String,
+}
+
+/// What a connect learned about the machine at the other end.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Evidence {
+    /// The address reached, `host:port` (see [`format_address`]).
+    pub address: String,
+    /// The machine name as the machine reports it, when known.
+    pub machine_name: Option<String>,
+    /// Empty when no fingerprint could be read.
+    pub fingerprints: Vec<Fingerprint>,
+}
+
+impl Evidence {
+    pub fn new(host: &str, port: u16, machine_name: Option<&str>, fingerprints: Vec<Fingerprint>) -> Self {
+        let machine_name = machine_name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+        Self { address: format_address(host, port), machine_name, fingerprints }
+    }
+}
+
+/// The stored machine name and the one the machine reports now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameChange {
+    pub stored: String,
+    pub reported: String,
+}
+
+/// What [`crate::Registry::observe`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Observation {
+    /// A known fingerprint: this host. A new address and new fingerprints of the same host were added. A different
+    /// machine name is reported in `name_changed` and the stored name is left as it was.
+    Known { host: Host, name_changed: Option<NameChange>, address_added: bool, fingerprints_added: usize },
+    /// No known fingerprint, but an address and a machine name that belong to `host`, whose fingerprints all
+    /// differ. Never merged automatically: the human decides between a reinstalled server (add the fingerprints
+    /// with [`crate::Registry::add_fingerprints`]) and a different machine (create a host with
+    /// [`crate::Registry::create_host`]).
+    KeyChanged { host: Host },
+    /// Nothing known: a host record was created.
+    New { host: Host },
+    /// The evidence has no fingerprint: matched by nothing, nothing recorded.
+    Unidentified,
+}
+
+/// A change of the registry for the later synchronisation. One JSON object per change, public data only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    /// 1, 2, 3, ... without gaps.
+    pub seq: u64,
+    pub at: String,
+    #[serde(flatten)]
+    pub kind: ChangeKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChangeKind {
+    HostCreated { host: String, machine_name: Option<String>, address: String, fingerprints: Vec<Fingerprint> },
+    HostAddressAdded { host: String, address: String },
+    HostFingerprintsAdded { host: String, fingerprints: Vec<Fingerprint> },
+    HostNameSet { host: String, machine_name: String },
+    /// `adopted`: the system was not made here but taken from the server's registry with its identifier, name, prefix
+    /// and area ([`crate::Registry::adopt_system`]); `created_by` is then the local user who attached it. Absent in
+    /// the file (and false) for a system made here, so older builds read the file unchanged.
+    SystemCreated {
+        system: String,
+        name: String,
+        prefix: String,
+        area: Option<String>,
+        created_by: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        adopted: bool,
+    },
+    SystemRenamed { system: String, name: String },
+    HostAssigned { host: String, system: String },
+    HostUnassigned { host: String, system: String },
+}
+
+/// What [`crate::Registry::adopt_system`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Adoption {
+    /// The system was added with the server's identifier, name, prefix and area.
+    Created(System),
+    /// A local system with that identifier exists already; it is kept as it is. `differs` lists the fields
+    /// (`name`, `prefix`, `area`) whose local value is not the offered one: nothing is renamed silently.
+    Existing { system: System, differs: Vec<&'static str> },
+}
+
+/// Where the issues of a host go ([`crate::Registry::issue_homes`]: one per system of the host, or the general
+/// database while it has none). `partnerit-systems` does not depend on `partnerit-beads`: the caller maps this to
+/// `partnerit_beads::Target` (`System(uuid)` to `Target::system(&uuid)`, `General` to `Target::General`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueHome {
+    /// The database of the host's system.
+    System(String),
+    /// The general database of the workstation; the issue gets `label` (`host:<short id>`). Issues created there
+    /// stay there when the host is placed in a system later.
+    General { label: String },
+}
+
+/// The prefix rule of `partnerit-beads` (`validate_prefix`): 2 to 12 characters, lower-case letters and digits, starting
+/// with a letter.
+pub fn validate_prefix(prefix: &str) -> Result<()> {
+    let bad = |reason| Err(invalid("prefix", prefix, reason));
+    if prefix.len() < 2 || prefix.len() > 12 {
+        return bad("must be 2 to 12 characters long");
+    }
+    if !prefix.as_bytes()[0].is_ascii_lowercase() {
+        return bad("must start with a lower-case letter");
+    }
+    if !prefix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
+        return bad("may contain only lower-case letters a-z and digits");
+    }
+    Ok(())
+}
+
+/// The area rule of `partnerit-beads` (`Target::area`): 1 to 63 characters of a-z, 0-9, `-` and `_`, starting with a
+/// letter or a digit.
+pub fn validate_area(id: &str) -> Result<()> {
+    let ok = !id.is_empty()
+        && id.len() <= 63
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    if ok {
+        Ok(())
+    } else {
+        Err(invalid("area identifier", id, "must be 1-63 characters of a-z, 0-9, '-' and '_', starting with a letter or a digit"))
+    }
+}
+
+/// The rule for names (system name, machine name, user identifier): 1 to 100 characters without control characters,
+/// after trimming; returns the trimmed text.
+pub fn validate_text(what: &'static str, s: &str) -> Result<String> {
+    let t = s.trim();
+    if t.is_empty() || t.chars().count() > 100 || t.chars().any(char::is_control) {
+        return Err(invalid(what, s, "must be 1 to 100 characters without control characters"));
+    }
+    Ok(t.to_string())
+}

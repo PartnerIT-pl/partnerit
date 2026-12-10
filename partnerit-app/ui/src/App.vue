@@ -1,0 +1,83 @@
+<script setup lang="ts">
+import { onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { asApiError } from './api'
+import { resetAudit } from './audit'
+import { services, initServices, resetInbox } from './services'
+import { resetInboxView } from './inbox'
+import { clearToasts, live } from './notify'
+import { ui } from './panels'
+import { app, initAppState } from './state'
+import { errorText } from './text'
+import { resetWorkspace } from './workspace'
+import LoginScreen from './components/LoginScreen.vue'
+import ModeChoice from './components/ModeChoice.vue'
+import PasswordDialog from './components/PasswordDialog.vue'
+import SettingsDialog from './components/SettingsDialog.vue'
+import TerminalWorkspace from './components/TerminalWorkspace.vue'
+import LoadingState from './components/ui/LoadingState.vue'
+import Icon from './components/ui/Icon.vue'
+import { initKb, resetKb } from './kb'
+import { initRegistry, resetRegistry } from './registry'
+
+const { t, te } = useI18n()
+const failure = ref<string | null>(null)
+
+onMounted(async () => {
+  try {
+    await initAppState()
+    await initServices()
+    await initRegistry()
+    await initKb()
+  } catch (e) {
+    failure.value = errorText(t, te, asApiError(e))
+  }
+})
+
+// The login ended (logout, revocation, the offline time ran out): the terminals are gone in Rust.
+watch(
+  () => app.state?.screen,
+  (screen) => {
+    if (screen !== 'workspace') {
+      services.panelOpen = false
+      services.sessionsOpen = false
+      ui.agentStartOpen = false
+      ui.shortcutsOpen = false
+      // The settings were opened on the screen that has just gone.
+      ui.settingsOpen = false
+      clearToasts()
+      resetAudit()
+      resetInbox()
+      resetInboxView()
+      resetKb()
+      resetRegistry()
+      void resetWorkspace()
+    }
+  },
+)
+</script>
+
+<template>
+  <main v-if="failure" class="center-screen">
+    <div class="center-column">
+      <h1>{{ t('app.title') }}</h1>
+      <p class="message" data-tone="danger" data-testid="app-error"><Icon name="alert" /><span>{{ failure }}</span></p>
+    </div>
+  </main>
+  <main v-else-if="!app.state || app.state.screen === 'starting'" class="center-screen" data-testid="starting">
+    <div class="center-column center-column-brief">
+      <h1>{{ t('app.title') }}</h1>
+      <LoadingState :label="t('login.starting')" :text="t('login.starting')" />
+    </div>
+  </main>
+  <!-- The work mode is not chosen yet: nothing else is offered, and no work has started. -->
+  <ModeChoice v-else-if="app.state.screen === 'mode_choice'" />
+  <LoginScreen v-else-if="app.state.screen === 'login'" />
+  <TerminalWorkspace v-else-if="app.state.screen === 'workspace'" />
+  <PasswordDialog v-if="app.state?.screen === 'workspace'" />
+  <!-- The settings open from the workspace (the account menu) and from the login screen. -->
+  <SettingsDialog v-if="ui.settingsOpen && app.state" @close="ui.settingsOpen = false" />
+  <!-- The two live regions exist from the start, so what is put in them later is announced (notify.ts). -->
+  <div class="visually-hidden" aria-live="polite" data-testid="live-polite">{{ live.polite }}</div>
+  <div class="visually-hidden" aria-live="assertive" data-testid="live-assertive">{{ live.assertive }}</div>
+</template>

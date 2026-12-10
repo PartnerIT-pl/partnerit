@@ -1,0 +1,1 @@
+{"services":[{"name":"W3SVC","status":"Running","start":"Automatic"},{"name":"MSSQLSERVER","status":"Running","start":"Automatic"},{"name":"CDPUserSvc_4f3a1","status":"Running","start":"Automatic"},{"name":"wuauserv","status":"Stopped","start":"Automatic"}]}

@@ -1,0 +1,375 @@
+//! Guard decisions for text about to be sent to a remote session, built on `partnerit-patterns`.
+//!
+//! Port of the drivers' guards (`guard` in `tmux.sh`, `guard_ps`, `guard_label` and the key check
+//! of `cmd_key` in `rdp.sh`) and of blast-radius' mirror of them (`tmuxDriverBlocks`,
+//! `rdpDriverBlocks`, `rdpDestructive`, `blast-radius.mjs:491-523`), plus the approval part of
+//! `assessTmux`/`assessRdp` (`586-712`) for text that arrives as a tool argument.
+//!
+//! What `force` changes, as in the drivers: it lifts the destructive checks only. A secret and,
+//! for an interactive command, an `exit`/`logout` of the login shell are refused even with force.
+
+use partnerit_patterns::{gui, posix, powershell, RuleId};
+
+use crate::posix::{classify_line, PosixRisk};
+use crate::powershell::{ps_classify, PsRisk};
+use crate::shell::{segments, shell_scan};
+
+/// Where a POSIX command runs: `tmux.sh run` (the interactive login shell of the SSH session) or
+/// `tmux.sh start` (a background job in its own shell).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Context {
+    Interactive,
+    Job,
+}
+
+/// Why a guard refuses text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Would end the login shell and so the SSH session (interactive commands only).
+    LoginShellExit(RuleId),
+    /// Looks like a credential on the command line.
+    Secret(RuleId),
+    /// Irreversible; allowed with `force`.
+    Destructive(RuleId),
+    /// A GUI element whose label looks irreversible; allowed with `force`.
+    DestructiveLabel(RuleId),
+    /// `alt+F4`, `ctrl+alt+Delete`, `super+l`; allowed with `force`.
+    DangerousKeys(RuleId),
+}
+
+impl Refusal {
+    /// Whether repeating with `force` would pass this guard.
+    pub fn force_overrides(self) -> bool {
+        matches!(self, Refusal::Destructive(_) | Refusal::DestructiveLabel(_) | Refusal::DangerousKeys(_))
+    }
+
+    pub fn rule(self) -> RuleId {
+        match self {
+            Refusal::LoginShellExit(r) | Refusal::Secret(r) | Refusal::Destructive(r) | Refusal::DestructiveLabel(r) | Refusal::DangerousKeys(r) => r,
+        }
+    }
+}
+
+/// `guard` of `tmux.sh` for `run` (`Context::Interactive`) and `start` (`Context::Job`).
+///
+/// Deliberate difference: the destructive check also knows the commands of the driver's list in
+/// the spellings its expressions miss: options in any order, grouping or long form
+/// (`rm -r -f /x`, `rm /x -rf`, `rm --force /x`, `iptables -t nat -F`), quoted operands and other
+/// names of the same program (`partnerit_patterns::posix::destructive_rule`).
+pub fn posix_guard(command: &str, context: Context, force: bool) -> Result<(), Refusal> {
+    if context == Context::Interactive && posix::is_login_shell_exit(command) {
+        return Err(Refusal::LoginShellExit(partnerit_patterns::rules(partnerit_patterns::upstream::PatternSet::TmuxLoginShell)[0]));
+    }
+    if let Some(rule) = posix::secret_hit(command) {
+        return Err(Refusal::Secret(rule));
+    }
+    if force {
+        return Ok(());
+    }
+    match posix::destructive_rule(command) {
+        Some(rule) => Err(Refusal::Destructive(rule)),
+        None => Ok(()),
+    }
+}
+
+/// `tmuxDriverBlocks(sub, inner, force)`: whether `tmux.sh <sub>` would refuse (`run` is the
+/// interactive context, anything else a job).
+pub fn tmux_driver_blocks(sub: &str, inner: &str, force: bool) -> bool {
+    let context = if sub == "run" { Context::Interactive } else { Context::Job };
+    posix_guard(inner, context, force).is_err()
+}
+
+/// `guard_ps` of `rdp.sh` (for `exec` and `type`).
+///
+/// Deliberate difference: every command is also checked on its own, and the allow list
+/// (`shutdown /a`, `-WhatIf`) releases only the command whose own words carry it, not the whole
+/// text, another pipeline stage, or a command after a single `&`
+/// (`partnerit_patterns::powershell::destructive_hit`).
+pub fn powershell_guard(text: &str, force: bool) -> Result<(), Refusal> {
+    if let Some(rule) = powershell::secret_hit(text) {
+        return Err(Refusal::Secret(rule));
+    }
+    if force {
+        return Ok(());
+    }
+    match powershell::destructive_hit(text) {
+        Some(rule) => Err(Refusal::Destructive(rule)),
+        None => Ok(()),
+    }
+}
+
+/// `rdpDriverBlocks(text, force)`.
+pub fn rdp_driver_blocks(text: &str, force: bool) -> bool {
+    powershell_guard(text, force).is_err()
+}
+
+/// `rdpDestructive(text)`: the "irreversible without --force" part of `guard_ps`.
+pub fn rdp_destructive(text: &str) -> bool {
+    powershell::is_destructive(text)
+}
+
+/// `guard_label` of `rdp.sh`: an empty label always passes.
+pub fn label_guard(label: &str, force: bool) -> Result<(), Refusal> {
+    if force || label.is_empty() || !gui::label_is_destructive(label) {
+        return Ok(());
+    }
+    Err(Refusal::DestructiveLabel(partnerit_patterns::rules(partnerit_patterns::upstream::PatternSet::RdpLabel)[0]))
+}
+
+/// The key check of `cmd_key`: the keys are joined with single spaces, as the driver does.
+pub fn keys_guard(keys: &[&str], force: bool) -> Result<(), Refusal> {
+    if force || !gui::keys_are_dangerous(&keys.join(" ")) {
+        return Ok(());
+    }
+    Err(Refusal::DangerousKeys(partnerit_patterns::rules(partnerit_patterns::upstream::PatternSet::RdpKeys)[0]))
+}
+
+/// What to do with a command sent through a remote tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Assessment<R> {
+    /// The guard refuses it (the agent may repeat with force when `force_overrides()`).
+    Refused(Refusal),
+    /// It needs a person's decision: because it was forced, or because it contains risks the
+    /// classifier recognises (which the gate measures read-only).
+    Hold { forced: bool, risks: Vec<R> },
+    /// Nothing to hold.
+    Pass,
+}
+
+/// `assessTmux` for `run`/`start` with the inner command as an argument.
+///
+/// Deliberate difference: with force, the original still holds a command that contains a secret
+/// (with the text hidden) and lets the driver refuse it afterwards; here the tool is the driver,
+/// so the secret is refused at once and nothing is shown for approval.
+pub fn assess_posix(command: &str, context: Context, force: bool) -> Assessment<PosixRisk> {
+    if let Err(refusal) = posix_guard(command, context, force) {
+        return Assessment::Refused(refusal);
+    }
+    // The inner text of a driver call is classified with heredocs kept (`shellScan(inner, false)`).
+    let risks = crate::posix::classify_segments(&segments(&shell_scan(command, false)));
+    if force || !risks.is_empty() {
+        Assessment::Hold { forced: force, risks }
+    } else {
+        Assessment::Pass
+    }
+}
+
+/// `assessRdp` for `exec`/`type` with the PowerShell text as an argument (same difference as
+/// [`assess_posix`] for secrets with force).
+pub fn assess_powershell(text: &str, force: bool) -> Assessment<PsRisk> {
+    if text.is_empty() {
+        return Assessment::Pass;
+    }
+    if let Err(refusal) = powershell_guard(text, force) {
+        return Assessment::Refused(refusal);
+    }
+    let risks = ps_classify(text);
+    if force || !risks.is_empty() {
+        Assessment::Hold { forced: force, risks }
+    } else {
+        Assessment::Pass
+    }
+}
+
+/// Text typed into a terminal as it is (`tmux.sh send-raw`, the text of `keys`): the driver has
+/// no guard there, so the original holds it for a decision instead of refusing (`assessTmux`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedText {
+    pub secret: Option<RuleId>,
+    pub destructive: Option<RuleId>,
+    pub risks: Vec<PosixRisk>,
+}
+
+impl TypedText {
+    pub fn needs_decision(&self) -> bool {
+        self.secret.is_some() || self.destructive.is_some() || !self.risks.is_empty()
+    }
+}
+
+pub fn assess_typed_text(text: &str) -> TypedText {
+    TypedText { secret: posix::secret_hit(text), destructive: posix::destructive_rule(text), risks: classify_line_code(text) }
+}
+
+fn classify_line_code(text: &str) -> Vec<PosixRisk> {
+    crate::posix::classify_segments(&segments(&shell_scan(text, false)))
+}
+
+/// Risks of a local command line (the agent's own shell), for the local hook.
+pub fn assess_local(command: &str) -> Vec<PosixRisk> {
+    classify_line(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Ported from blast-radius.test.ts, "tmux: blokady drivera przechodzą, --force zawsze czeka,
+    // sekret ukryty" — the inner commands, without the `tmux.sh` invocation around them.
+    #[test]
+    fn tmux_guard_and_hold() {
+        assert!(matches!(assess_posix("rm -rf /var/x", Context::Interactive, false), Assessment::Refused(Refusal::Destructive(_))));
+        assert!(matches!(assess_posix("systemctl stop nginx", Context::Interactive, false), Assessment::Refused(Refusal::Destructive(_))));
+        assert!(matches!(assess_posix("exit", Context::Interactive, false), Assessment::Refused(Refusal::LoginShellExit(_))));
+        assert!(matches!(assess_posix("exit", Context::Job, false), Assessment::Pass));
+        assert_eq!(assess_posix("ls -la; df -h", Context::Interactive, false), Assessment::Pass);
+        assert_eq!(assess_posix("systemctl restart nginx", Context::Interactive, true), Assessment::Hold { forced: true, risks: vec![] });
+        match assess_posix("rm -rf /var/x", Context::Interactive, true) {
+            Assessment::Hold { forced: true, risks } => assert!(matches!(&risks[0], PosixRisk::Remove { targets, .. } if targets == &["/var/x"])),
+            other => panic!("{other:?}"),
+        }
+        let secret = assess_posix("PASSWORD=tajne1 ./deploy", Context::Interactive, true);
+        assert!(matches!(secret, Assessment::Refused(Refusal::Secret(r)) if r.as_str() == "posix.secret.credential-assignment"));
+        assert!(!format!("{secret:?}").contains("tajne1"));
+        assert!(matches!(assess_posix("rm -rf build", Context::Interactive, false), Assessment::Hold { forced: false, .. }));
+    }
+
+    // Ported from "tmux: send-raw i keys wpisują tekst bez strażnika — ryzykowny tekst czeka".
+    #[test]
+    fn typed_text() {
+        assert!(!assess_typed_text("yes").needs_decision());
+        assert!(assess_typed_text("rm -rf dane").needs_decision());
+        assert!(assess_typed_text("rm -rf /").destructive.is_some());
+        assert_eq!(assess_typed_text("git reset --hard").risks[0].kind(), "git-reset");
+        assert!(assess_typed_text("TOKEN=abc123").secret.is_some());
+    }
+
+    // Ported from "rdp: exec/type zbieżne z guard_ps" and "rdp: click, key i inne --force".
+    #[test]
+    fn rdp_guard_and_hold() {
+        assert!(matches!(assess_powershell("Remove-Item C:\\temp\\x -Recurse -Force", false), Assessment::Refused(Refusal::Destructive(r)) if r == partnerit_patterns::PS_REMOVE_RULE));
+        assert!(matches!(assess_powershell("Stop-Service W3SVC", false), Assessment::Refused(_)));
+        assert_eq!(assess_powershell("Get-Service W3SVC | Format-Table", false), Assessment::Pass);
+        assert!(matches!(assess_powershell("Remove-Item .\\stare -Recurse -WhatIf:$false", false), Assessment::Hold { .. }));
+        assert_eq!(assess_powershell("Remove-Item .\\stare -Recurse -WhatIf:$true", false), Assessment::Pass);
+        assert_eq!(assess_powershell("Remove-Item C:\\x -Recurse -WhatIf", false), Assessment::Pass);
+        // Deliberate difference: the original holds this for a decision (the driver's allow list
+        // releases the whole text, the classifier finds the removal); here the guard applies the
+        // allow list per statement too, so the removal is refused (see `destructive_hit`).
+        assert!(matches!(
+            assess_powershell("Get-ChildItem C:\\x -WhatIf; Remove-Item C:\\y -Recurse -Force", false),
+            Assessment::Refused(Refusal::Destructive(r)) if r == partnerit_patterns::PS_REMOVE_RULE
+        ));
+        match assess_powershell("Get-ChildItem C:\\x -WhatIf; Remove-Item C:\\y -Recurse -Force", true) {
+            Assessment::Hold { forced: true, risks } => assert_eq!(risks.iter().map(PsRisk::kind).collect::<Vec<_>>(), ["ps-remove"]),
+            other => panic!("{other:?}"),
+        }
+        match assess_powershell("Stop-Service W3SVC -Force", true) {
+            Assessment::Hold { forced: true, risks } => assert_eq!(risks[0].kind(), "ps-service"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(assess_powershell("Get-Date", true), Assessment::Hold { forced: true, risks: vec![] });
+        let secret = assess_powershell("net user bob Tajne123", true);
+        assert!(matches!(secret, Assessment::Refused(Refusal::Secret(_))));
+        assert!(!format!("{secret:?}").contains("Tajne123"));
+        assert!(label_guard("Usuń", false).is_err());
+        assert!(label_guard("Usuń", true).is_ok());
+        assert!(label_guard("OK", false).is_ok());
+        assert!(label_guard("", false).is_ok());
+        assert!(keys_guard(&["alt+F4"], false).unwrap_err().force_overrides());
+        assert!(keys_guard(&["Return"], false).is_ok());
+        assert!(keys_guard(&["ctrl+alt+Delete"], true).is_ok());
+        assert!(!Refusal::Secret(partnerit_patterns::PS_REMOVE_RULE).force_overrides());
+    }
+
+    fn refused_destructive<R>(a: &Assessment<R>) -> bool {
+        matches!(a, Assessment::Refused(Refusal::Destructive(_)))
+    }
+
+    // Deliberate differences from the drivers (gaps of the original patterns, closed in partnerit-patterns).
+    #[test]
+    fn posix_long_options_are_refused_like_short_ones() {
+        for text in ["rm --recursive /x", "rm --recursive --force /x", "rm -rf --no-preserve-root /", "chmod --recursive 777 /", "iptables --flush"] {
+            assert!(refused_destructive(&assess_posix(text, Context::Interactive, false)), "{text}");
+            assert!(refused_destructive(&assess_posix(text, Context::Job, false)), "{text}");
+            assert!(matches!(assess_posix(text, Context::Interactive, true), Assessment::Hold { forced: true, .. }), "{text}");
+            assert!(assess_typed_text(text).destructive.is_some(), "{text}");
+        }
+        // A relative target: the guard passes it, like `rm -r -f x`, and the classifier holds it
+        // for a decision, as it holds `rm -rf build`.
+        for (long, short) in [("rm -r --force x", "rm -r -f x"), ("rm --force --recursive x", "rm -f -r x")] {
+            assert!(posix_guard(short, Context::Interactive, false).is_ok(), "{short}");
+            assert!(posix_guard(long, Context::Interactive, false).is_ok(), "{long}");
+            match assess_posix(long, Context::Interactive, false) {
+                Assessment::Hold { forced: false, risks } => assert!(matches!(&risks[0], PosixRisk::Remove { targets, .. } if targets == &["x"]), "{long}"),
+                other => panic!("{long}: {other:?}"),
+            }
+        }
+        // Harmless: not refused, nothing to hold, as for `rm -h` and `rm -i file`.
+        for (long, short) in [("rm --help", "rm -h"), ("rm --interactive file", "rm -i file")] {
+            assert_eq!(assess_posix(short, Context::Interactive, false), Assessment::Pass, "{short}");
+            assert_eq!(assess_posix(long, Context::Interactive, false), Assessment::Pass, "{long}");
+        }
+    }
+
+    #[test]
+    fn powershell_allow_list_per_statement() {
+        let refused = |t: &str| refused_destructive(&assess_powershell(t, false));
+        assert!(refused("shutdown /r; shutdown /a"));
+        // `shutdown /a` alone passes the guard, and the classifier no longer holds it either
+        // (deliberate difference: the original's abort expression `^\s*shutdown(\.exe)?\s.*\s\/a`
+        // needs a word between `shutdown` and `/a`, so the two layers disagreed).
+        assert!(powershell_guard("shutdown /a", false).is_ok());
+        assert_eq!(assess_powershell("shutdown /a", false), Assessment::Pass);
+        assert_eq!(assess_powershell("shutdown /r /t 60 /a", false), Assessment::Pass);
+        assert!(refused("Remove-Item C:\\x -Recurse; Get-Item y -WhatIf"));
+        assert_eq!(assess_powershell("Remove-Item C:\\x -Recurse -WhatIf", false), Assessment::Pass);
+        assert!(refused("Remove-Item C:\\x -Recurse -WhatIf:$false"));
+        assert!(refused("Stop-Service x -WhatIf:$false"));
+        // A newline separates statements like `;`.
+        assert!(refused("Remove-Item C:\\x -Recurse\nGet-Item y -WhatIf"));
+        assert!(refused("shutdown /r /t 0\nshutdown /a"));
+        // A `-WhatIf` releases only the pipeline stage it is a parameter of (deliberate
+        // difference: in the driver and the original classifier it released the whole pipeline).
+        assert_eq!(assess_powershell("Get-ChildItem C:\\x | Remove-Item -WhatIf", false), Assessment::Pass);
+        assert!(refused("Get-ChildItem C:\\x -WhatIf | Remove-Item"));
+        // The same through the driver-shaped functions.
+        assert!(rdp_driver_blocks("shutdown /r; shutdown /a", false));
+        assert!(!rdp_driver_blocks("shutdown /r; shutdown /a", true));
+        assert!(rdp_destructive("Remove-Item C:\\x -Recurse; Get-Item y -WhatIf"));
+        assert!(!rdp_destructive("shutdown /a"));
+    }
+
+    // The gaps of job-8vg.30 and job-8vg.31: refused without force; with force held, and the
+    // classifier shows what would happen.
+    #[test]
+    fn closed_gaps_are_refused_and_forced_holds_show_the_risk() {
+        for (text, kind) in [
+            ("rm -r -f /x", "rm"),
+            ("rm -v -f /x", "rm"),
+            ("rm /x -rf", "rm"),
+            ("rm -rf \"/x\"", "rm"),
+        ] {
+            assert!(refused_destructive(&assess_posix(text, Context::Interactive, false)), "{text}");
+            match assess_posix(text, Context::Interactive, true) {
+                Assessment::Hold { forced: true, risks } => assert_eq!(risks.iter().map(PosixRisk::kind).collect::<Vec<_>>(), [kind], "{text}"),
+                other => panic!("{text}: {other:?}"),
+            }
+        }
+        // Not in the classifier's list: held because forced, with no measured risk.
+        for text in ["iptables -t nat -F", "chmod 777 -R /", "systemctl --now disable nginx"] {
+            assert!(refused_destructive(&assess_posix(text, Context::Job, false)), "{text}");
+            assert!(matches!(assess_posix(text, Context::Job, true), Assessment::Hold { forced: true, .. }), "{text}");
+        }
+        for (text, kind) in [
+            ("Remove-Item C:\\x -Recurse -Force | Out-Null -WhatIf", "ps-remove"),
+            ("Remove-Item C:\\x -Recurse -Force \"-WhatIf\"", "ps-remove"),
+            ("shutdown /r & shutdown /a", "ps-computer"),
+            ("Remove-Item C:\\x -Recurse; Get-Item y", "ps-remove"),
+            ("Stop-Service W3SVC <# -WhatIf #>", "ps-service"),
+        ] {
+            assert!(refused_destructive(&assess_powershell(text, false)), "{text}");
+            match assess_powershell(text, true) {
+                Assessment::Hold { forced: true, risks } => assert!(risks.iter().any(|r| r.kind() == kind), "{text}: {risks:?}"),
+                other => panic!("{text}: {other:?}"),
+            }
+        }
+        // Harmless look-alikes are not refused (the classifier still holds a removal such as
+        // `rm -f file` for a decision, as the original does).
+        for text in ["rm file.txt", "rm -f file", "grep -r -f patterns dir", "iptables -L | grep -F x", "rm a; ls -R /", "chmod 644 f && chmod -R 777 ./x"] {
+            assert!(posix_guard(text, Context::Interactive, false).is_ok(), "{text}");
+        }
+        for text in ["Get-ChildItem -Recurse", "Get-ChildItem C:\\x -Recurse | Measure-Object", "shutdown /a", "Set-Service W3SVC -StartupType Manual"] {
+            assert_eq!(assess_powershell(text, false), Assessment::Pass, "{text}");
+        }
+    }
+}

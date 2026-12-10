@@ -1,0 +1,7 @@
+== enabled
+/etc/rc.d/hostid
+/etc/rc.d/pf
+/etc/rc.d/sshd
+/usr/local/etc/rc.d/nginx
+/usr/local/etc/rc.d/postgresql
+== end

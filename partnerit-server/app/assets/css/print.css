@@ -1,0 +1,97 @@
+/*
+ * Paper. A printed page is the content alone, dark on white whatever the theme on the screen: the bar, the filters,
+ * the paging and every button stay off the sheet. Written for the incidents report; every other view prints by the
+ * same rules.
+ */
+@media print {
+  :root {
+    color-scheme: light;
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #ffffff;
+    --surface-3: #e6e6e6;
+    --text: #000000;
+    --text-muted: #333333;
+    --border: #999999;
+    --border-strong: #333333;
+    --accent: #000000;
+    --accent-soft: #ffffff;
+    --danger: #000000;
+    --danger-soft: #ffffff;
+    --warning: #000000;
+    --warning-soft: #ffffff;
+    --success: #000000;
+    --success-soft: #ffffff;
+  }
+
+  @page {
+    margin: 14mm;
+  }
+
+  body {
+    font-size: 10pt;
+  }
+
+  .app {
+    display: block;
+    min-block-size: 0;
+  }
+
+  .app-header,
+  .skip-link,
+  .filters,
+  .pagination,
+  .section-nav,
+  .breadcrumbs,
+  .page-actions,
+  .copy-button,
+  .button,
+  .no-print {
+    display: none !important;
+  }
+
+  .app-main {
+    padding: 0;
+  }
+
+  .only-print {
+    display: block !important;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .table-wrap,
+  .panel,
+  .notice {
+    break-inside: avoid;
+  }
+
+  .data-table thead {
+    display: table-header-group;
+  }
+
+  .data-table thead th {
+    position: static;
+  }
+
+  .data-table tr {
+    break-inside: avoid;
+  }
+
+  .badge {
+    border-color: currentColor;
+  }
+
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+}
+
+.only-print {
+  display: none;
+}

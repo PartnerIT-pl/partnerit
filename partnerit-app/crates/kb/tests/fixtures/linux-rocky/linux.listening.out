@@ -1,0 +1,8 @@
+== tcp
+== udp
+== sockets
+== comm
+/proc/1/comm:sleep
+/proc/65/comm:timeout
+/proc/71/comm:sh
+== end

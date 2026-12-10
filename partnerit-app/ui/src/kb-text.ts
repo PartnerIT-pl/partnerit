@@ -1,0 +1,58 @@
+// Translated texts of the registry of systems and of the knowledge base for things the application sends as codes,
+// identifiers or times. The error texts of these two areas live in their own groups of the catalogues
+// (`registry.errors`, `kb.errors`); every other code falls back to the shared `errors` group.
+import type { ApiError } from './api'
+import type { CollectorInfo } from './kb-api'
+import { errorText } from './text'
+
+type T = (key: string, named?: Record<string, unknown>) => string
+type Te = (key: string) => boolean
+
+/** The sentence for an error of the registry or of the knowledge base. `detail` (English) is never shown: the
+ *  catalogue says the same in the user's language. */
+export function kbErrorText(t: T, te: Te, e: ApiError): string {
+  const data = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>
+  for (const group of ['registry.errors', 'kb.errors']) {
+    const key = `${group}.${e.code}`
+    if (te(key)) return t(key, { prefix: '', system: '', ...data, detail: '' })
+  }
+  return errorText(t, te, e)
+}
+
+/** A time of a record (`YYYY-MM-DDTHH:MM:SS.mmmZ`) in the user's own format; what is not a time stays as it is. */
+export function when(ts: string | null | undefined): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  return Number.isNaN(d.getTime()) ? ts : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+/** The start of a UUID, as the application's own short identifiers. */
+export const shortId = (id: string) => id.slice(0, 8)
+
+/** A catalogue key cannot hold the dot or the hyphen of a collector's identifier. */
+const keyOf = (id: string) => id.replace(/[^a-z0-9]+/gi, '_')
+
+/** What a collector reads, in the user's language where the page knows the collector; else the application's English. */
+export function collectorPurpose(t: T, te: Te, c: CollectorInfo): string {
+  const key = `kb.purpose.${keyOf(c.id)}`
+  return te(key) ? t(key) : c.purpose
+}
+
+/** The short name of a collector: its topic (`linux.listening` is "Listening ports"); an unknown topic shows the id. */
+export function collectorName(t: T, te: Te, c: CollectorInfo): string {
+  const topic = c.id.includes('.') ? c.id.slice(c.id.indexOf('.') + 1) : c.id
+  const key = `kb.topic.${keyOf(topic)}`
+  return te(key) ? t(key) : c.id
+}
+
+export function platformName(t: T, te: Te, platform: string): string {
+  const key = `kb.platform.${keyOf(platform)}`
+  return te(key) ? t(key) : platform
+}
+
+/** Who wrote a note: a user, or an agent as `<cli>:<conversation>`. */
+export function authorText(t: T, te: Te, author: string): string {
+  const m = /^([a-z][a-z0-9_-]*):(.+)$/i.exec(author)
+  if (!m || !te(`agent.cli.${m[1]}`)) return author
+  return t('kb.notes.agent', { cli: t(`agent.cli.${m[1]}`), id: shortId(m[2]) })
+}

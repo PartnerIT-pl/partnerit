@@ -1,0 +1,45 @@
+[package]
+name = "partnerit-rdp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The RDP client compiled into the application (IronRDP): connection, image, input, clipboard, drive"
+
+# Versions follow the RDP spike (`docs/spikes/rdp.md`, "Versions"): the IronRDP sub-crates are pinned exactly, the
+# `ironrdp` meta crate is not used (it lags the sub-crates). `ironrdp-tls` is not used either: its "dangerously
+# accept" verifier skips the handshake signature checks and it installs a TLS key log (pitfalls 16 and 17), so the TLS
+# upgrade is the crate's own (`src/tls.rs`) on `tokio-rustls`.
+
+[dependencies]
+ironrdp-connector = "=0.12.0"
+ironrdp-session = "=0.13.0"
+ironrdp-graphics = "=0.11.0"
+ironrdp-input = "=0.9.0"
+ironrdp-pdu = "=0.11.0"
+ironrdp-svc = "=0.10.0"
+ironrdp-core = "=0.3.1"
+ironrdp-dvc = "=0.10.0"
+ironrdp-displaycontrol = "=0.10.0"
+ironrdp-egfx = "=0.5.0"
+ironrdp-cliprdr = "=0.9.0"
+ironrdp-rdpdr = "=0.9.0"
+ironrdp-rdpdr-native = "=0.9.0"
+ironrdp-rdpsnd = "=0.11.0"
+ironrdp-tokio = { version = "=0.12.0", default-features = false }
+# rustls with the aws-lc-rs provider, as the spike settled (the provider is built explicitly, never installed as the
+# process default). `tls12`: some RDP servers still speak only TLS 1.2.
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+# Chain validation against the operating system's roots, for servers with a certificate from a trusted CA.
+rustls-platform-verifier = "=0.7.1"
+x509-cert = { version = "=0.3.1", default-features = false, features = ["std"] }
+sha2 = "=0.10.9"
+socket2 = { version = "=0.6.5", features = ["all"] }
+tokio = { version = "=1.54.1", features = ["rt", "sync", "time", "net", "macros", "io-util"] }
+tracing = "=0.1.44"
+
+[dev-dependencies]
+tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "sync", "time", "net", "macros", "io-util", "process"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "aws_lc_rs"] }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std"] }
+tempfile = "=3.27.0"

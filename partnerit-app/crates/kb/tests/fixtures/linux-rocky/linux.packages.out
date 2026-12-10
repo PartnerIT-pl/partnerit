@@ -1,0 +1,9 @@
+== dpkg
+== rpm
+pkg	bash	5.1.8-9.el9
+pkg	glibc	2.34-290.el9_9
+pkg	openssl	3.5.9-1.el9_9
+count	120
+== apk
+== pacman
+== end

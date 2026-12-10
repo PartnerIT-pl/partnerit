@@ -1,0 +1,266 @@
+//! Generated launch directories: modes, contents, command lines, and removal at the end.
+
+use partnerit_agents::{prepare, Helpers, LaunchRequest, Mode, CLAUDE_EVENTS, COPILOT_EVENTS, INSTRUCTIONS};
+use partnerit_identity::ConversationId;
+use partnerit_mcp::{CliKind, LaunchTable};
+use serde_json::Value;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+fn mode(p: &Path) -> u32 {
+    std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+fn listing(root: &Path) -> Vec<(PathBuf, u64)> {
+    let mut v = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            let m = e.metadata().unwrap();
+            if m.is_dir() {
+                stack.push(p.clone());
+            }
+            v.push((p, m.len()));
+        }
+    }
+    v.sort();
+    v
+}
+
+struct Fx {
+    base: tempfile::TempDir,
+    home: PathBuf,
+    table: LaunchTable,
+    /// Stand-ins for the helpers: `partnerit-hook-bridge --version` reports the application's hook protocol.
+    helpers: PathBuf,
+}
+
+/// Writes an executable stand-in that prints `version_line` (whatever its arguments).
+fn stand_in(path: &Path, version_line: &str) {
+    std::fs::write(path, format!("#!/bin/sh\necho '{version_line}'\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+impl Fx {
+    fn new() -> Fx {
+        let base = tempfile::Builder::new().prefix("partnerit-a-").tempdir().unwrap();
+        let home = base.path().join("home");
+        std::fs::create_dir_all(home.join(".copilot")).unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(home.join(".copilot/config.json"), "{\"loggedInUsers\":[{\"host\":\"https://github.com\",\"login\":\"fake-user\"}]}").unwrap();
+        let helpers = base.path().join("opt-partnerit");
+        std::fs::create_dir_all(&helpers).unwrap();
+        stand_in(&helpers.join("partnerit-hook-bridge"), &format!("partnerit-hook-bridge 0.0.0-fake protocol {}", partnerit_mcp::HOOK_PROTOCOL));
+        stand_in(&helpers.join("partnerit-mcp-bridge"), "partnerit-mcp-bridge 0.0.0-fake");
+        Fx { base, home, table: LaunchTable::default(), helpers }
+    }
+
+    fn request(&self, cli: CliKind, mode: Mode, conv: &str) -> LaunchRequest {
+        LaunchRequest {
+            cli,
+            program: PathBuf::from(cli.as_str()),
+            workdir: self.base.path().join("work dir"),
+            conversation: ConversationId::native(conv).unwrap(),
+            mode,
+            model: Some("haiku".into()),
+            runtime_dir: self.base.path().join("run/partnerit"),
+            helpers: Helpers {
+                mcp_bridge: self.helpers.join("partnerit-mcp-bridge"),
+                hook_bridge: self.helpers.join("partnerit-hook-bridge"),
+                socket: self.base.path().join("run/sock/app.sock"),
+            },
+            home: self.home.clone(),
+            copilot_config: None,
+            extra_args: vec!["--output-format".into(), "stream-json".into()],
+        }
+    }
+}
+
+fn read_json(p: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+}
+
+fn has_pair(args: &[String], a: &str, b: &str) -> bool {
+    args.windows(2).any(|w| w[0] == a && w[1] == b)
+}
+
+#[test]
+fn claude_launch_directory() {
+    let fx = Fx::new();
+    let before = listing(&fx.home);
+    let req = fx.request(CliKind::Claude, Mode::Print { prompt: "say hi".into() }, "conv-fake-claude-1");
+    let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    let d = l.dir().to_path_buf();
+    assert!(d.starts_with(&req.runtime_dir));
+    assert_eq!(mode(&req.runtime_dir), 0o700);
+    assert_eq!(mode(&d), 0o700);
+    let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["hook.key", "instructions.md", "mcp.json", "mcp.token", "settings.json"]);
+    for n in &names {
+        assert_eq!(mode(&d.join(n)), 0o600, "{n}");
+    }
+    assert_eq!(std::fs::read_to_string(d.join("mcp.token")).unwrap(), secrets.mcp_token());
+    assert_eq!(std::fs::read_to_string(d.join("hook.key")).unwrap(), secrets.hook_key());
+    assert_eq!(std::fs::read_to_string(d.join("instructions.md")).unwrap(), *INSTRUCTIONS);
+
+    let mcp = read_json(&d.join("mcp.json"));
+    assert_eq!(mcp["mcpServers"]["partnerit"]["command"], fx.helpers.join("partnerit-mcp-bridge").to_string_lossy().as_ref());
+    assert_eq!(mcp["mcpServers"]["partnerit"]["args"][3], d.join("mcp.token").to_string_lossy().as_ref());
+
+    let s = read_json(&d.join("settings.json"));
+    assert_eq!(s["claudeMdExcludes"][0], fx.home.join(".claude/CLAUDE.md").to_string_lossy().as_ref());
+    for ev in CLAUDE_EVENTS {
+        let e = &s["hooks"][ev][0]["hooks"][0];
+        let cmd = e["command"].as_str().unwrap();
+        assert!(cmd.starts_with(&format!("{} --cli claude --event ", fx.helpers.join("partnerit-hook-bridge").display())) && cmd.contains(ev), "{cmd}");
+        assert!(cmd.contains("--key-file") && !cmd.contains(secrets.hook_key()), "the key itself is not on the command line");
+        assert_eq!(e["timeout"], 30);
+        assert_eq!(e["onFailure"].as_str(), if *ev == "Stop" { None } else { Some("block") }, "{ev}");
+    }
+    assert_eq!(s["hooks"]["PreToolUse"][0]["matcher"], "*");
+
+    let a = l.args();
+    assert!(has_pair(a, "-p", "say hi") && a[0] == "-p");
+    assert!(has_pair(a, "--setting-sources", "project"));
+    assert!(a.contains(&"--strict-mcp-config".into()) && a.contains(&"--disable-slash-commands".into()));
+    assert!(has_pair(a, "--mcp-config", &d.join("mcp.json").to_string_lossy()));
+    assert!(has_pair(a, "--settings", &d.join("settings.json").to_string_lossy()));
+    assert!(has_pair(a, "--append-system-prompt-file", &d.join("instructions.md").to_string_lossy()));
+    assert!(has_pair(a, "--allowedTools", "mcp__partnerit") && a.contains(&"Bash".into()));
+    assert!(a.contains(&"Bash(ssh *)".into()) && a.contains(&"Bash(*tmux.sh*)".into()));
+    assert!(a.contains(&"--no-session-persistence".into()));
+    assert!(has_pair(a, "--model", "haiku"));
+    assert_eq!(&a[a.len() - 2..], ["--output-format", "stream-json"]);
+    assert_eq!(l.env().get("CLAUDE_CODE_DISABLE_AUTO_MEMORY").map(String::as_str), Some("1"));
+    assert!(!l.describe().contains(secrets.mcp_token()));
+
+    drop(l);
+    assert!(!d.exists(), "the directory is removed at the end");
+    assert_eq!(listing(&fx.home), before, "nothing was written into the home directory");
+}
+
+#[test]
+fn claude_interactive_has_no_blanket_permissions() {
+    let fx = Fx::new();
+    let req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-2");
+    let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    let a = l.args();
+    assert!(!a.contains(&"-p".into()) && !a.contains(&"Bash".into()) && !a.contains(&"--no-session-persistence".into()));
+    assert!(has_pair(a, "--allowedTools", "mcp__partnerit"));
+}
+
+#[test]
+fn copilot_launch_directory() {
+    let fx = Fx::new();
+    let before = listing(&fx.home);
+    let req = fx.request(CliKind::Copilot, Mode::Print { prompt: "say hi".into() }, "conv-fake-copilot-1");
+    let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    assert!(l.warnings().is_empty(), "{:?}", l.warnings());
+    let d = l.dir().to_path_buf();
+    let h = d.join("copilot-home");
+    for p in [&d, &h, &h.join("hooks")] {
+        assert_eq!(mode(p), 0o700, "{}", p.display());
+    }
+    for p in [d.join("mcp.json"), d.join("mcp.token"), d.join("hook.key"), h.join("config.json"), h.join("hooks/partnerit.json"), h.join("copilot-instructions.md")] {
+        assert_eq!(mode(&p), 0o600, "{}", p.display());
+    }
+    assert_eq!(std::fs::read(h.join("config.json")).unwrap(), std::fs::read(fx.home.join(".copilot/config.json")).unwrap());
+    assert_eq!(std::fs::read_to_string(h.join("copilot-instructions.md")).unwrap(), *INSTRUCTIONS);
+    let hooks = read_json(&h.join("hooks/partnerit.json"));
+    assert_eq!(hooks["version"], 1);
+    for ev in COPILOT_EVENTS {
+        let e = &hooks["hooks"][ev][0];
+        assert!(e["bash"].as_str().unwrap().contains(&format!("--cli copilot --event {ev} ")), "{ev}");
+        assert_eq!(e["timeoutSec"], 30);
+    }
+    let mcp = read_json(&d.join("mcp.json"));
+    assert_eq!(mcp["mcpServers"]["partnerit"]["type"], "local");
+    assert_eq!(mcp["mcpServers"]["partnerit"]["tools"][0], "*");
+
+    let a = l.args();
+    assert!(has_pair(a, "-p", "say hi") && a.contains(&"--no-ask-user".into()));
+    assert!(has_pair(a, "--additional-mcp-config", &format!("@{}", d.join("mcp.json").display())));
+    for f in ["--disable-builtin-mcps", "--no-auto-update", "--allow-tool=partnerit", "--allow-tool=shell", "--deny-tool=shell(ssh:*)", "--deny-tool=shell(bd:*)"] {
+        assert!(a.contains(&f.to_string()), "{f}");
+    }
+    assert_eq!(l.env().get("COPILOT_HOME").map(PathBuf::from), Some(h.clone()));
+    assert_eq!(l.env().get("COPILOT_PLUGIN_DIR_ONLY").map(String::as_str), Some("true"));
+    assert_eq!(l.env().get("COPILOT_AUTO_UPDATE").map(String::as_str), Some("false"));
+
+    drop(l);
+    assert!(!d.exists());
+    assert_eq!(listing(&fx.home), before, "nothing was written into the home directory");
+}
+
+#[test]
+fn a_relative_runtime_directory_gives_absolute_paths() {
+    let fx = Fx::new();
+    let mut req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-3");
+    let cwd = std::env::current_dir().unwrap();
+    let rel = fx.base.path().join("rel").strip_prefix("/").unwrap().to_path_buf();
+    // A path relative to the current directory that points into the temporary directory.
+    req.runtime_dir = std::iter::repeat_n("..", cwd.components().count() - 1).collect::<PathBuf>().join(rel);
+    let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    assert!(l.dir().is_absolute());
+    let settings = l.args().windows(2).find(|w| w[0] == "--settings").map(|w| w[1].clone()).unwrap();
+    assert!(Path::new(&settings).is_absolute() && Path::new(&settings).is_file(), "{settings}");
+    let s = read_json(Path::new(&settings));
+    assert!(s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().contains(&format!("--key-file {}", l.dir().join("hook.key").display())));
+}
+
+/// job-5d5.6: a hook helper of another build is refused at launch with an error that names both versions and says
+/// how to fix it, and nothing is created.
+#[test]
+fn a_hook_helper_of_another_build_is_refused_before_anything_is_created() {
+    let fx = Fx::new();
+    let req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-4");
+    let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
+    let bridge = fx.helpers.join("partnerit-hook-bridge");
+    let ours = partnerit_mcp::HOOK_PROTOCOL;
+    let cases = [
+        // A bridge of the previous build: the line `--version` printed before the protocol was reported.
+        ("partnerit-hook-bridge 0.1.0".to_string(), "reports no hook protocol"),
+        (format!("partnerit-hook-bridge 0.1.0 protocol {}", ours - 1), "speaks hook protocol"),
+        (format!("partnerit-hook-bridge 9.9.9 protocol {}", ours + 1), "speaks hook protocol"),
+    ];
+    for (line, what) in cases {
+        stand_in(&bridge, &line);
+        let e = prepare(&req, &secrets).expect_err(&line);
+        let m = e.to_string();
+        assert!(m.contains(what) && m.contains(&line), "{m}");
+        assert!(m.contains(&format!("speaks hook protocol {ours} (application version {})", env!("CARGO_PKG_VERSION"))), "{m}");
+        assert!(m.contains("reinstall the application, or rebuild it"), "{m}");
+        assert!(!req.runtime_dir.exists() || std::fs::read_dir(&req.runtime_dir).unwrap().next().is_none(), "no launch directory for {line}");
+    }
+    // A helper that cannot be run is refused the same way.
+    std::fs::remove_file(&bridge).unwrap();
+    let m = prepare(&req, &secrets).expect_err("missing helper").to_string();
+    assert!(m.contains("could not report its version") && m.contains("reinstall the application"), "{m}");
+    // The matching protocol launches.
+    stand_in(&bridge, &format!("partnerit-hook-bridge 0.1.0 protocol {ours}"));
+    assert!(prepare(&req, &secrets).is_ok());
+}
+
+#[test]
+fn missing_copilot_config_is_a_warning_and_env_of_enclosing_sessions_is_removed() {
+    let fx = Fx::new();
+    let mut req = fx.request(CliKind::Copilot, Mode::Interactive, "conv-fake-copilot-2");
+    req.copilot_config = Some(fx.base.path().join("nope.json"));
+    let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    assert_eq!(l.warnings().len(), 1);
+    assert!(!l.dir().join("copilot-home/config.json").exists());
+    assert!(!l.args().contains(&"--allow-tool=shell".into()));
+    // Whatever CLAUDE_CODE_* variables this test process has are removed from the launch.
+    for (k, _) in std::env::vars() {
+        if k.starts_with("CLAUDE_CODE_") && k != "CLAUDE_CODE_OAUTH_TOKEN" {
+            assert!(l.env_remove().contains(&k), "{k}");
+        }
+    }
+}

@@ -1,0 +1,401 @@
+{
+ "note": "Inputs of the partnerit-gate differential test (scripts/differential.mjs, tests/differential.rs). Test data is visibly fake.",
+ "strings": [
+  "",
+  "a",
+  "it's",
+  "'",
+  "''",
+  "a b",
+  "$HOME",
+  "zażółć gęślą jaźń",
+  "😀 emoji",
+  "tab\there",
+  "new\nline",
+  "back\\slash",
+  "ż'x",
+  " ",
+  "f",
+  "fo",
+  "foo",
+  "rm -rf build",
+  "a'b'c\"d"
+ ],
+ "remote": [
+  [
+   "",
+   "true"
+  ],
+  [
+   "~/app",
+   "git",
+   "status",
+   "--porcelain"
+  ],
+  [
+   "/srv/it's here",
+   "git",
+   "log",
+   "--oneline",
+   "--no-decorate",
+   "HEAD..origin/main"
+  ],
+  [
+   "sub dir",
+   "bash",
+   "-c",
+   "echo \"$1\"",
+   "partnerit-gate",
+   "*.log",
+   "~/x",
+   "$(id)"
+  ],
+  [
+   "~",
+   "python3",
+   "manage.py",
+   "showmigrations",
+   "--plan"
+  ]
+ ],
+ "ps_values": [
+  [
+   "a'b",
+   "'"
+  ],
+  [
+   "$(Remove-Item x)",
+   "\""
+  ],
+  [
+   "$x.Delete()",
+   ""
+  ],
+  [
+   "$env:TEMP",
+   ""
+  ],
+  [
+   "$x",
+   ""
+  ],
+  [
+   "$env:",
+   ""
+  ],
+  [
+   "a\"b",
+   "\""
+  ],
+  [
+   "$ENV:x",
+   ""
+  ],
+  [
+   "C:\\temp\\x",
+   ""
+  ],
+  [
+   "$env:TEMP\\x",
+   ""
+  ],
+  [
+   "${x}",
+   "\""
+  ],
+  [
+   "@(1)",
+   ""
+  ],
+  [
+   "a;b",
+   ""
+  ],
+  [
+   "a|b",
+   "\""
+  ],
+  [
+   "`n",
+   "\""
+  ],
+  [
+   "$1",
+   ""
+  ],
+  [
+   "$_",
+   ""
+  ],
+  [
+   "x$",
+   ""
+  ],
+  [
+   "$a$b",
+   ""
+  ],
+  [
+   "$_x",
+   "\""
+  ],
+  [
+   "{x}",
+   "'"
+  ],
+  [
+   "",
+   ""
+  ]
+ ],
+ "ps_measure": [
+  "Remove-Item C:\\temp\\x -Recurse -Force",
+  "Remove-Item .\\stare -Recurse",
+  "Get-ChildItem C:\\x -Filter *.log | Remove-Item",
+  "Stop-Service -Name W3SVC,WAS -Force",
+  "Get-Service X | Restart-Service",
+  "Restart-Computer -Force",
+  "reg delete HKLM\\Software\\Foo /f",
+  "reg delete HKLM\\Software\\Foo /v Bar /f",
+  "Remove-ItemProperty -Path HKLM:\\Software\\X -Name Y",
+  "Remove-ADUser -Identity jk",
+  "Remove-ADGroup -Identity g1",
+  "Remove-ADOrganizationalUnit -Identity 'OU=x,DC=a'",
+  "Remove-LocalUser -Name x",
+  "Format-Volume -DriveLetter D",
+  "Clear-Disk -Number 1",
+  "Remove-Item $env:TEMP\\x -Recurse; Remove-Item (Get-Foo) -Recurse; Stop-Service -Name W3SVC,WAS",
+  "gci C:\\logs -Recurse -Force:$true , x | ri",
+  "Get-Item 'C:\\a b' | Remove-Item -Force",
+  "Get-Content list.txt | Remove-Item",
+  "Get-ChildItem (Get-Location) | Remove-Item",
+  "$x | Remove-Item",
+  "Remove-Item -LiteralPath 'C:\\it''s' -Recurse",
+  "Remove-Item C:\\x\\* -Include *.tmp -Exclude a.tmp -Recurse",
+  "rm -Path .\\a,.\\b -Force",
+  "Remove-Item -Path $(Get-X) -Recurse",
+  "Stop-Service -DisplayName 'World Wide Web' -Force",
+  "Restart-Service WinRM -Force",
+  "Set-Service X -StartupType Disabled",
+  "Set-Service X -Status Stopped",
+  "Stop-Service -Name (Get-X)",
+  "Restart-Computer -ComputerName srv1,srv2 -Force",
+  "Stop-Computer",
+  "shutdown /r /t 0",
+  "reg delete HKCU\\Software\\It's /f",
+  "reg delete HKLM\\Software\\$x /f",
+  "reg delete HKXX\\Software /f",
+  "reg delete HKLM\\Software\\Foo /v 'My Value' /f",
+  "reg delete HKLM\\Software\\Foo /v (x) /f",
+  "reg delete hklm /f",
+  "Remove-ItemProperty HKLM:\\Software\\X Y,Z",
+  "Remove-ItemProperty -Path HKLM:\\X -Name $(x)",
+  "Remove-ADUser (Get-X)",
+  "Remove-ADComputer -Identity pc1",
+  "Remove-ADGroupMember -Identity g1 -Members u1",
+  "Disable-ADAccount jk",
+  "Set-ADAccountPassword jk -Reset",
+  "Remove-ADObject -Identity 'CN=x,DC=a'",
+  "Clear-Disk",
+  "Initialize-Disk -Number 2",
+  "Format-Volume -DriveLetter D,E",
+  "Remove-VM test",
+  "Clear-EventLog System",
+  "Remove-Item .\\a -Recurse; Stop-Service W3SVC",
+  "Get-Service | Stop-Service",
+  "Remove-Item x -Recurse -WhatIf; Remove-Item y -Recurse",
+  "& Remove-Item .\\z -Recurse"
+ ],
+ "ps_read": [
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ 1 3 3072 1 0\n__BR0L__ C:\\old\\a\n__BR0L__ C:\\old\\b\n"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ 1 0 0 4 0"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ 1 0 0 1 0"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ 1 20001 5000 3 1\n__BR0L__ x"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ 0 0 0 0 0"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   ""
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "noise\n__BR1__ 1 1 1 1 0"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ blad ItemNotFoundException\n__BR0L__ partial"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ blad"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ 1 1 1280 1 0"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ 1 2 10752 2 0"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ 1 5 1048576 5 0"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ 1 12 1073741824 12 0"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ 1 22 3328599654 22 0"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ 1 112 1023 112 0"
+  ],
+  [
+   "Remove-Item .\\old -Recurse",
+   0,
+   "__BR0__ 1 3 3072 1 0\r\n__BR0L__ C:\\old\\a\r\n"
+  ],
+  [
+   "Stop-Service W3SVC -Force",
+   0,
+   "__BR0S__ W3SVC|World Wide Web Publishing Service|Running|Automatic|\n__BR0__ 1\n"
+  ],
+  [
+   "Stop-Service -Name W3SVC,WAS -Force",
+   0,
+   "__BR0S__ W3SVC|WWW|Running|Automatic|IISADMIN,X\n__BR0S__ WAS|Windows Process Activation|Running|Manual|\n__BR0__ 2"
+  ],
+  [
+   "Stop-Service W3SVC -Force",
+   0,
+   "__BR0__ 0"
+  ],
+  [
+   "Restart-Computer -Force",
+   0,
+   "__BR0H__ DC01|12/01/2026 08:00:00\n__BR0L__ administrator console 1 Active\n__BR0__ 1"
+  ],
+  [
+   "Restart-Computer -Force",
+   0,
+   "__BR0H__ DC01|\n__BR0__ 1"
+  ],
+  [
+   "Restart-Computer -Force",
+   0,
+   "__BR0__ 1"
+  ],
+  [
+   "Restart-Computer -Force",
+   0,
+   "__BR0H__ DC01|x\n__BR0L__ user0\n__BR0L__ user1\n__BR0L__ user2\n__BR0L__ user3\n__BR0L__ user4\n__BR0L__ user5\n__BR0L__ user6\n__BR0L__ user7\n__BR0L__ user8\n__BR0L__ user9\n__BR0L__ user10\n__BR0L__ user11\n__BR0L__ user12\n__BR0L__ user13\n__BR0L__ user14\n__BR0__ 1"
+  ],
+  [
+   "reg delete HKLM\\Software\\Foo /v Bar /f",
+   0,
+   "__BR0V__ 1\n__BR0__ 1"
+  ],
+  [
+   "reg delete HKLM\\Software\\Foo /v Bar /f",
+   0,
+   "__BR0V__ 0\n__BR0__ 1"
+  ],
+  [
+   "reg delete HKLM\\Software\\Foo /f",
+   0,
+   "__BR0__ 1 0 0 3 0"
+  ],
+  [
+   "reg delete HKLM\\Software\\Foo /f",
+   0,
+   "__BR0__ 0 0 0 0 0"
+  ],
+  [
+   "Remove-ItemProperty -Path HKLM:\\Software\\X -Name Y,Z",
+   0,
+   "__BR0V__ 2\n__BR0__ 1"
+  ],
+  [
+   "Remove-ItemProperty -Path HKLM:\\Software\\X -Name Y,Z",
+   0,
+   "__BR0V__ 5\n__BR0__ 1"
+  ],
+  [
+   "Remove-ADUser -Identity jk",
+   0,
+   "__BR0L__ CN=jk,DC=example,DC=test\n__BR0L__   włączone: True, ostatnie logowanie: 12/01/2026\n__BR0L__   członek grup: 3\n__BR0__ 1"
+  ],
+  [
+   "Remove-ADUser -Identity jk",
+   0,
+   "__BR0__ brak-modulu"
+  ],
+  [
+   "Remove-ADUser -Identity jk",
+   0,
+   "__BR0L__ jk: nie znaleziono\n__BR0__ 1"
+  ],
+  [
+   "Remove-ADGroup -Identity g1",
+   0,
+   "__BR0L__ CN=g1,DC=example,DC=test\n__BR0L__   członków: 12\n__BR0__ 1"
+  ],
+  [
+   "Remove-LocalUser -Name x",
+   0,
+   "__BR0L__ x (włączone: True, ostatnie logowanie: )\n__BR0__ 1"
+  ],
+  [
+   "Format-Volume -DriveLetter D",
+   0,
+   "__BR0L__ D: Data NTFS, 100 GB, wolne 50 GB\n__BR0__ 1"
+  ],
+  [
+   "Clear-Disk -Number 1",
+   0,
+   "__BR0L__ dysk 1: Fake Disk, 200 GB, partycji: 2, systemowy: False\n__BR0__ 1"
+  ],
+  [
+   "Remove-Item .\\a -Recurse; Stop-Service W3SVC",
+   1,
+   "__BR0__ 1 1 10 0 0\n__BR0L__ C:\\a\\x\n__BR1S__ W3SVC|WWW|Stopped|Manual|\n__BR1__ 1"
+  ],
+  [
+   "Remove-Item .\\a -Recurse; Stop-Service W3SVC",
+   0,
+   "__BR0__ 1 1 10 0 0\n__BR0L__ C:\\a\\x\n__BR1S__ W3SVC|WWW|Stopped|Manual|\n__BR1__ 1"
+  ]
+ ]
+}

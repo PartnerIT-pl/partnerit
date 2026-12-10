@@ -1,0 +1,388 @@
+//! Audit records of the SSH sessions: the counterpart of `log_event` of `tmux.sh` in the application's chained log
+//! (`partnerit-audit`).
+//!
+//! `partnerit-audit` has typed events for leases and session start and end; everything else is written as a custom kind
+//! (`Event::Unknown`, every string in it goes through the writer's redactor), as `partnerit-mcp` does for hook events:
+//!
+//! | kind | the original's label | data |
+//! |---|---|---|
+//! | `ssh_connect` | `POŁĄCZENIE` | session, target, port |
+//! | `ssh_connected` | `WYNIK połączono`, `CEL` | session, target, port, identity |
+//! | `ssh_connect_failed` | `WYNIK połączenie nieudane` | session, target, port, reason, last line |
+//! | `session_opened` / `session_closed` | `SESJA-START` / `SESJA-KONIEC` | transport, reason |
+//! | `ssh_command_sent` | `RUN`, `KLAWISZE`, `SUROWE`, `START-ZADANIA` | session, send kind, text (redacted), internal |
+//! | `ssh_command_result` | `WYNIK rc=… linii=…` | session, exit code, lines |
+//! | (both, added in 4.2) | — | plus `tool` and `label` for a command another layer sent for an agent (`kb_collect`, the collector id) |
+//! | `ssh_command_blocked` | `BLOKADA` | session, send kind, category, rule; the command only when it is not a secret |
+//! | `ssh_refused` | `ODMOWA` | session, reason |
+//! | `ssh_terminal_dirty` / `ssh_terminal_clean` | `PANEL-BRUDNY` / `PANEL-CZYSTY` | session, reason |
+//! | `ssh_shell` | `POWŁOKA` | session, message |
+//! | `ssh_su` | `SU`, `WYNIK su` | session, account, outcome (never the password) |
+//! | `askpass_prompt` | — | session, prompt kind, outcome, fingerprint (never the answer) |
+//! | `lease_acquired` / `lease_released` / `lease_taken_over` | `PRZEJĘCIE`, `ZWOLNIENIE` | (typed events) |
+//! | `ssh_lease_refused` | `ODMOWA sesja zajęta` | session, holder (8 characters) |
+//! | `ssh_session_paused` / `ssh_session_resumed` | `✋ wstrzymaj` / `🤖 wznów` of `ai-sesje` | session, by (the user; no conversation) |
+//! | `ssh_paused_refused` | — | session, tool (the agent's call that was refused because the user paused the session) |
+//!
+//! Every record carries the acting conversation and the session key `ssh-<id>` (fixed for the session's life; its
+//! name can change once, after login).
+
+use crate::askpass::{AskpassEvent, AskpassObserver};
+use crate::guard::GUARD_PREFIX;
+use partnerit_audit::{Context, Event, Writer};
+use partnerit_identity::ConversationId;
+use partnerit_term_proto::{Observer, SendKind, SessionEvent};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// The last command typed into a session by an agent, for the sessions panel: the redacted text (the same text the audit
+/// record holds, cut to [`LAST_COMMAND_CHARS`]), who sent it, when, and the exit code once it returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastCommand {
+    /// The send kind (`run`, `start`, `keys`, `raw`, ...), as the audit record names it.
+    pub kind: String,
+    pub text: String,
+    pub conversation: Option<ConversationId>,
+    pub at_ms: u64,
+    /// `None` while it runs, or for a send that has no result (`keys`, `send_raw`).
+    pub exit_code: Option<i32>,
+}
+
+/// Longest summary of a command in [`LastCommand`] and the job bar.
+pub const LAST_COMMAND_CHARS: usize = 200;
+
+pub(crate) fn summary(text: &str) -> String {
+    let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() > LAST_COMMAND_CHARS {
+        let mut cut: String = one.chars().take(LAST_COMMAND_CHARS).collect();
+        cut.push_str("...");
+        cut
+    } else {
+        one
+    }
+}
+
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// What audit records of one session need: its fixed id, its current name, the conversation acting on it.
+pub struct SessionCtx {
+    pub id: u64,
+    name: Mutex<String>,
+    actor: Mutex<Option<ConversationId>>,
+    /// The application's own probes (identity after login, `su` checks): recorded as internal.
+    internal: AtomicBool,
+    user_id: Option<String>,
+    /// A one-shot permit for exactly one text of one send kind, left by the manager after the approval gate redeemed
+    /// the user's approval for it; the guard consumes it ([`crate::guard::SshGuard`]).
+    permit: Mutex<Option<(SendKind, String)>>,
+    /// Counts what was typed into the session that is not the application's own internal line: every `run`,
+    /// `start`, `stop`, `keys`, `send_raw` and `su`, by any conversation. A held command's approval is valid only while
+    /// this is unchanged (the manager's `approval_gate`); what the user types in the visible terminal is not seen
+    /// here, and is caught by reading the working directory again.
+    sends: AtomicU64,
+    /// The host the session is connected to (the target's host name or address), for incidents.
+    host: String,
+    /// Numbers the secrets redacted from this session's tool results (work package 6.2): one context for the
+    /// session's life, so the same secret keeps its number ([`crate::shield`]).
+    redaction: Mutex<partnerit_secrets::RedactionContext>,
+    /// The last non-internal send, for the sessions panel.
+    last: Mutex<Option<LastCommand>>,
+    /// Added in work package 4.2: a command another layer of the application sends on an agent's behalf
+    /// ([`crate::SshManager::run_labelled`]) carries the calling tool and a label (the collector id) into its
+    /// `ssh_command_sent` and `ssh_command_result` records. Set for exactly one text; taken by the `Sent` event of
+    /// that text, and the next `Result` belongs to it (one exchange at a time per terminal). Records of every other
+    /// command are unchanged.
+    label: Mutex<Option<(String, CommandLabel)>>,
+    pending_result_label: Mutex<Option<CommandLabel>>,
+    /// Added in job-5d5.6: reads the terminal's text a cut is taken from (the screen and the history above it), for the
+    /// records the terminal protocol writes through the observer (the refusal on a busy terminal quotes its last
+    /// line). Set once the session exists; unset for the tunnels of other layers.
+    screen: OnceLock<ScreenSource>,
+    /// The secrets (rule, correlation key) for which a cut of this session's terminal already recorded an incident:
+    /// a secret on the screen is one incident however many cuts quote it (see [`crate::shield::cut_tail`]).
+    cut_reported: Mutex<Vec<(String, partnerit_secrets::CorrelationKey)>>,
+}
+
+/// Where the observer reads the terminal's text from, and where a cut's incident goes.
+pub(crate) struct ScreenSource {
+    pub(crate) read: Box<dyn Fn() -> Option<Vec<String>> + Send + Sync>,
+    pub(crate) sink: Arc<crate::shield::SinkSlot>,
+}
+
+/// The tool and label of a command sent on an agent's behalf by another layer (work package 4.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandLabel {
+    /// The tool the agent called (`kb_collect`).
+    pub tool: String,
+    /// What the command is for (`linux.identity`).
+    pub label: String,
+}
+
+impl SessionCtx {
+    pub(crate) fn new(id: u64, name: &str, user_id: Option<String>, host: &str) -> SessionCtx {
+        SessionCtx {
+            id,
+            name: Mutex::new(name.to_string()),
+            actor: Mutex::new(None),
+            internal: AtomicBool::new(false),
+            user_id,
+            permit: Mutex::new(None),
+            sends: AtomicU64::new(0),
+            host: host.to_string(),
+            redaction: Mutex::new(partnerit_secrets::RedactionContext::new()),
+            last: Mutex::new(None),
+            label: Mutex::new(None),
+            pending_result_label: Mutex::new(None),
+            screen: OnceLock::new(),
+            cut_reported: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Sets where the observer reads the terminal's text (once; see the field).
+    pub(crate) fn set_screen(&self, source: ScreenSource) {
+        let _ = self.screen.set(source);
+    }
+
+    /// The last `n` non-blank lines of the terminal, cut from its redacted text ([`crate::shield::cut_tail`]); `None`
+    /// when no screen source is set.
+    pub(crate) fn shown_tail(&self, field: &str, n: usize) -> Option<Vec<String>> {
+        let source = self.screen.get()?;
+        let lines = (source.read)()?;
+        Some(crate::shield::cut_tail(self, &source.sink, field, &lines, n))
+    }
+
+    /// `true` the first time a cut of this session reports this secret; `false` after.
+    pub(crate) fn first_cut_report(&self, rule: &str, key: &partnerit_secrets::CorrelationKey) -> bool {
+        let mut seen = self.cut_reported.lock().unwrap_or_else(|p| p.into_inner());
+        if seen.iter().any(|(r, k)| r == rule && k == key) {
+            return false;
+        }
+        seen.push((rule.to_string(), key.clone()));
+        true
+    }
+
+    /// Labels the next `Sent` event of exactly `text` (see the field); `None` clears it.
+    pub(crate) fn set_label(&self, label: Option<(String, CommandLabel)>) {
+        let clear = label.is_none();
+        *self.label.lock().unwrap_or_else(|p| p.into_inner()) = label;
+        if clear {
+            *self.pending_result_label.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+    }
+
+    fn take_label_for(&self, text: &str) -> Option<CommandLabel> {
+        let mut l = self.label.lock().unwrap_or_else(|p| p.into_inner());
+        if l.as_ref().is_some_and(|(t, _)| t == text) {
+            let (_, label) = l.take()?;
+            *self.pending_result_label.lock().unwrap_or_else(|p| p.into_inner()) = Some(label.clone());
+            return Some(label);
+        }
+        None
+    }
+
+    fn take_result_label(&self) -> Option<CommandLabel> {
+        self.pending_result_label.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    /// The last command an agent typed into the session (not the application's own lines).
+    pub fn last_command(&self) -> Option<LastCommand> {
+        self.last.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn note_last(&self, kind: &str, text: &str) {
+        let actor = self.actor.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let text = summary(&self.redact(text).text);
+        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(LastCommand { kind: kind.to_string(), text, conversation: actor, at_ms: now_ms(), exit_code: None });
+    }
+
+    fn note_last_result(&self, exit_code: i32) {
+        if let Some(l) = self.last.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            l.exit_code = Some(exit_code);
+        }
+    }
+
+    /// Redacts `text` with the session's numbering.
+    pub(crate) fn redact(&self, text: &str) -> partnerit_secrets::Redaction {
+        self.redaction.lock().unwrap_or_else(|p| p.into_inner()).redact(text)
+    }
+
+    /// The correlation key of a part of a refused text, in the session's context (not numbered).
+    pub(crate) fn correlation_of(&self, text: &str, range: std::ops::Range<usize>) -> Option<partnerit_secrets::CorrelationKey> {
+        self.redaction.lock().unwrap_or_else(|p| p.into_inner()).correlation_of(text, range)
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// Who and where, for an incident of this session.
+    pub(crate) fn incident_parties(&self, who: Option<&ConversationId>) -> (partnerit_secrets::Who, partnerit_secrets::Where) {
+        let conversation = match who {
+            Some(c) => Some(partnerit_audit::ConversationId::new(c.as_str())),
+            None => self.audit_context().conversation,
+        };
+        (
+            partnerit_secrets::Who { user: self.user_id.clone(), conversation },
+            // The system registry is not consulted here: the host label stands for the system (incident.rs).
+            partnerit_secrets::Where { system: Some(self.host.clone()), host: Some(self.host.clone()), session: Some(self.session_key()) },
+        )
+    }
+
+    pub fn name(&self) -> String {
+        self.name.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub(crate) fn rename(&self, name: &str) {
+        *self.name.lock().unwrap_or_else(|p| p.into_inner()) = name.to_string();
+    }
+
+    pub(crate) fn set_actor(&self, who: &ConversationId) {
+        *self.actor.lock().unwrap_or_else(|p| p.into_inner()) = Some(who.clone());
+    }
+
+    pub(crate) fn set_internal(&self, on: bool) {
+        self.internal.store(on, Ordering::SeqCst);
+    }
+
+    /// Counts one non-internal send (see the field).
+    pub(crate) fn note_send(&self) {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn sends(&self) -> u64 {
+        self.sends.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_permit(&self, permit: Option<(SendKind, String)>) {
+        *self.permit.lock().unwrap_or_else(|p| p.into_inner()) = permit;
+    }
+
+    /// Takes the permit when it is for exactly this kind and text.
+    pub(crate) fn take_permit(&self, kind: SendKind, text: &str) -> bool {
+        let mut p = self.permit.lock().unwrap_or_else(|p| p.into_inner());
+        if p.as_ref().is_some_and(|(k, t)| *k == kind && t == text) {
+            *p = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn session_key(&self) -> String {
+        format!("ssh-{}", self.id)
+    }
+
+    pub fn audit_context(&self) -> Context {
+        Context {
+            user_id: self.user_id.clone(),
+            conversation: self.actor.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|c| partnerit_audit::ConversationId::new(c.as_str())),
+            session_key: Some(self.session_key()),
+            ..Context::default()
+        }
+    }
+}
+
+/// Writes one custom record for a session; `data` gets the session's name.
+pub(crate) fn record(audit: &Writer, ctx: &SessionCtx, kind: &str, mut data: Value) {
+    if let Value::Object(m) = &mut data {
+        m.insert("session".into(), json!(ctx.name()));
+    }
+    let _ = audit.append(&ctx.audit_context(), Event::Unknown { kind: kind.into(), data });
+}
+
+/// Writes a custom record for a session as the user did it: no conversation, only the user.
+pub(crate) fn record_by_user(audit: &Writer, ctx: &SessionCtx, kind: &str, mut data: Value) {
+    if let Value::Object(m) = &mut data {
+        m.insert("session".into(), json!(ctx.name()));
+    }
+    let mut c = ctx.audit_context();
+    c.conversation = None;
+    let _ = audit.append(&c, Event::Unknown { kind: kind.into(), data });
+}
+
+/// Writes a typed event for a session.
+pub(crate) fn event(audit: &Writer, ctx: &SessionCtx, e: Event) {
+    let _ = audit.append(&ctx.audit_context(), e);
+}
+
+/// How `partnerit-term-proto` words the refusal on a busy terminal, before the quoted last line.
+const BUSY_PREFIX: &str = "terminal busy with a prompt: ";
+
+/// The [`Observer`] of one session.
+pub struct AuditObserver {
+    pub(crate) audit: Arc<Writer>,
+    pub(crate) ctx: Arc<SessionCtx>,
+}
+
+impl Observer for AuditObserver {
+    fn event(&self, ev: &SessionEvent<'_>) {
+        let internal = self.ctx.internal.load(Ordering::SeqCst);
+        match ev {
+            SessionEvent::Sent { kind, text } => {
+                if !internal {
+                    self.ctx.note_send();
+                    self.ctx.note_last(crate::guard::kind_name(*kind), text);
+                }
+                // Free text: the writer redacts it. The guard has already refused text with a secret rule.
+                let mut data = json!({"send": crate::guard::kind_name(*kind), "text": text, "internal": internal});
+                if let Some(l) = self.ctx.take_label_for(text) {
+                    data["tool"] = json!(l.tool);
+                    data["label"] = json!(l.label);
+                }
+                record(&self.audit, &self.ctx, "ssh_command_sent", data)
+            }
+            SessionEvent::Result { exit_code, lines } => {
+                if !internal {
+                    self.ctx.note_last_result(*exit_code);
+                }
+                let mut data = json!({"exit_code": exit_code, "lines": lines, "internal": internal});
+                if let Some(l) = self.ctx.take_result_label() {
+                    data["tool"] = json!(l.tool);
+                    data["label"] = json!(l.label);
+                }
+                record(&self.audit, &self.ctx, "ssh_command_result", data)
+            }
+            // A guard refusal was recorded by the guard, with its rule.
+            SessionEvent::Refused { reason } if reason.starts_with(GUARD_PREFIX) => {}
+            // The refusal on a busy terminal quotes the terminal's last line (`partnerit-term-proto`): a line cut out of a
+            // larger text, so it is taken from the redacted screen instead (job-5d5.6). The protocol calls the observer
+            // without holding the screen model's lock, so reading the screen here cannot deadlock.
+            SessionEvent::Refused { reason } => {
+                let quoted = reason.strip_prefix(BUSY_PREFIX).filter(|l| !l.trim().is_empty());
+                let reason = match quoted.and_then(|_| self.ctx.shown_tail("reason", 1)) {
+                    Some(mut last) => format!("{BUSY_PREFIX}{}", last.pop().unwrap_or_default()),
+                    None => reason.to_string(),
+                };
+                record(&self.audit, &self.ctx, "ssh_refused", json!({"reason": reason}))
+            }
+            SessionEvent::Dirty { reason } => record(&self.audit, &self.ctx, "ssh_terminal_dirty", json!({"reason": reason})),
+            SessionEvent::Clean => record(&self.audit, &self.ctx, "ssh_terminal_clean", json!({})),
+            SessionEvent::Shell { message } => record(&self.audit, &self.ctx, "ssh_shell", json!({"message": message})),
+        }
+    }
+}
+
+/// Records askpass events (never an answer).
+pub struct AskpassAudit {
+    pub(crate) audit: Arc<Writer>,
+    pub(crate) user_id: Option<String>,
+}
+
+impl AskpassAudit {
+    pub fn new(audit: Arc<Writer>, user_id: Option<String>) -> AskpassAudit {
+        AskpassAudit { audit, user_id }
+    }
+}
+
+impl AskpassObserver for AskpassAudit {
+    fn event(&self, ev: &AskpassEvent) {
+        let ctx = Context { user_id: self.user_id.clone(), conversation: ev.conversation.as_deref().map(partnerit_audit::ConversationId::new), ..Context::default() };
+        let data = json!({
+            "session": ev.session, "launch": ev.launch, "kind": ev.kind.map(|k| k.as_str()), "outcome": ev.outcome,
+            "fingerprint": ev.fingerprint,
+        });
+        let _ = self.audit.append(&ctx, Event::Unknown { kind: "askpass_prompt".into(), data });
+    }
+}

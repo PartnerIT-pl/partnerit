@@ -1,0 +1,498 @@
+//! Identity of hosts and systems.
+//!
+//! A *host* is a machine, recognised by the fingerprint of its SSH host key or of its RDP certificate together
+//! with the machine's own name. A *system* is a named group of hosts with a permanent identifier (UUID), a short
+//! prefix for its issues and an optional area; the structure is area, system, host. The [`Registry`] keeps both in
+//! one JSON file (`systems.json`) in a directory the caller gives.
+//!
+//! Matching ([`Registry::observe`]), in this order:
+//! 1. a known fingerprint is the known host, also at a new address (the address is added) and with new
+//!    fingerprints (added). A different machine name is reported, never written silently, and while it is
+//!    unanswered nothing else of the observation is recorded either (see [`Registry::set_machine_name`]);
+//! 2. no known fingerprint, but an address and a machine name that match a host: [`Observation::KeyChanged`]. Never
+//!    merged automatically; the caller asks the human;
+//! 3. otherwise a new host record;
+//! 4. evidence without any fingerprint is [`Observation::Unidentified`] and creates nothing.
+//!
+//! Cloned machines (two hosts sharing a fingerprint, made with [`Registry::create_host`] after the human said "a
+//! different machine") are told apart by the machine name. When a fingerprint matches several hosts: the hosts whose
+//! name equals the reported one are kept (when any); of those, the ones already reached at the reported address
+//! (when any); of those the oldest record wins. That is deterministic, and a reported name that matches no clone is
+//! returned with `name_changed` so the caller can ask.
+//!
+//! A host has zero or more *placements*: the systems it belongs to, in the order they were added
+//! ([`Registry::assign`], [`Registry::unassign`]). A host may belong to several systems at once (part of a machine's
+//! services serve one system, part another). Each placement is one `host_assigned` / `host_unassigned` change.
+//!
+//! Issues of a host without a system go to the general database with the label `host:<short id>` (the first 8 hex
+//! digits of the host UUID, see [`Host::short_id`]); they are never moved, so issue identifiers do not change.
+//! `partnerit-systems` does not depend on `partnerit-beads`: [`IssueHome`] is mapped by the caller.
+//!
+//! The file is written atomically (temporary file in the same directory, flush, rename; mode 0600 on Unix). A lock
+//! file (`systems.lock`, an operating-system file lock held while the [`Registry`] exists) refuses a second process
+//! with [`Error::Locked`]. A corrupt file or one with a newer format version gives an error naming the file, and is
+//! never overwritten.
+//!
+//! The prefix and area rules are copies of `partnerit-beads`' (that crate pulls in the bundled-`bd` machinery); a test
+//! compares them with `partnerit-beads` so they cannot drift.
+
+mod error;
+mod model;
+mod store;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use time::{OffsetDateTime, UtcOffset};
+
+pub use error::{Error, Result};
+pub use model::{
+    format_address, validate_area, validate_prefix, validate_text, Adoption, AddressRecord, Change, ChangeKind, Evidence, Fingerprint, FingerprintKind,
+    Host, IssueHome, NameChange, Observation, System,
+};
+pub use store::{FILE_NAME, FORMAT_VERSION};
+
+use error::invalid;
+use model::short_id;
+use store::{State, Store};
+
+type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
+
+/// The registry of hosts and systems. Safe to share between threads; one instance per directory per machine.
+pub struct Registry {
+    inner: Mutex<Inner>,
+    clock: Clock,
+}
+
+struct Inner {
+    store: Store,
+    state: State,
+}
+
+fn rfc3339(t: OffsetDateTime) -> String {
+    let t = t.to_offset(UtcOffset::UTC);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second(),
+        t.millisecond()
+    )
+}
+
+fn new_uuid() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("the system random generator");
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
+/// A UUID in the 8-4-4-4-12 form, in lower case.
+fn check_uuid(id: &str) -> Result<String> {
+    let id = id.trim().to_ascii_lowercase();
+    let groups: Vec<&str> = id.split('-').collect();
+    let ok = groups.len() == 5 && groups.iter().zip([8usize, 4, 4, 4, 12]).all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()));
+    if ok {
+        Ok(id)
+    } else {
+        Err(invalid("system identifier", &id, "must be a UUID (8-4-4-4-12 hexadecimal digits)"))
+    }
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+fn push_change(st: &mut State, at: &str, kind: ChangeKind) {
+    let seq = st.changes.last().map_or(1, |c| c.seq + 1);
+    st.changes.push(Change { seq, at: at.to_string(), kind });
+}
+
+fn host_index(st: &State, id: &str) -> Result<usize> {
+    st.hosts.iter().position(|h| h.id == id).ok_or_else(|| Error::UnknownHost(id.to_string()))
+}
+
+fn system_index(st: &State, id: &str) -> Result<usize> {
+    st.systems.iter().position(|s| s.id == id).ok_or_else(|| Error::UnknownSystem(id.to_string()))
+}
+
+fn unique_fingerprints(list: &[Fingerprint]) -> Vec<Fingerprint> {
+    let mut out: Vec<Fingerprint> = Vec::new();
+    for f in list {
+        if !out.iter().any(|o| o.same(f)) {
+            out.push(f.clone());
+        }
+    }
+    out
+}
+
+fn check_address(address: &str) -> Result<()> {
+    if address.is_empty() || address.len() > 300 || address.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(invalid("address", address, "must be host:port without spaces"));
+    }
+    Ok(())
+}
+
+/// Appends `fingerprints` the host does not have yet; returns them.
+fn merge_fingerprints(host: &mut Host, fingerprints: &[Fingerprint]) -> Vec<Fingerprint> {
+    let mut added = Vec::new();
+    for f in unique_fingerprints(fingerprints) {
+        if !host.fingerprints.iter().any(|o| o.same(&f)) {
+            host.fingerprints.push(f.clone());
+            added.push(f);
+        }
+    }
+    added
+}
+
+/// Marks `address` seen now; true when it is new for the host.
+fn touch_address(host: &mut Host, address: &str, now: &str) -> bool {
+    match host.addresses.iter_mut().find(|a| a.address == address) {
+        Some(a) => {
+            a.last_seen = now.to_string();
+            false
+        }
+        None => {
+            host.addresses.push(AddressRecord { address: address.to_string(), first_seen: now.to_string(), last_seen: now.to_string() });
+            true
+        }
+    }
+}
+
+fn create_host_in(st: &mut State, ev: &Evidence, now: &str) -> Host {
+    let host = Host {
+        id: new_uuid(),
+        fingerprints: unique_fingerprints(&ev.fingerprints),
+        machine_name: ev.machine_name.clone(),
+        addresses: vec![AddressRecord { address: ev.address.clone(), first_seen: now.to_string(), last_seen: now.to_string() }],
+        systems: Vec::new(),
+    };
+    push_change(
+        st,
+        now,
+        ChangeKind::HostCreated { host: host.id.clone(), machine_name: host.machine_name.clone(), address: ev.address.clone(), fingerprints: host.fingerprints.clone() },
+    );
+    st.hosts.push(host.clone());
+    host
+}
+
+impl Registry {
+    /// Opens (creating the directory when needed) the registry in `dir`, taking the process lock.
+    pub fn open(dir: &Path) -> Result<Registry> {
+        Self::open_with_clock(dir, Arc::new(OffsetDateTime::now_utc))
+    }
+
+    /// As [`Registry::open`] with an injected clock (tests).
+    pub fn open_with_clock(dir: &Path, clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>) -> Result<Registry> {
+        let (store, state) = Store::open(dir)?;
+        Ok(Registry { inner: Mutex::new(Inner { store, state }), clock })
+    }
+
+    /// Runs `f` on a copy of the state; when it succeeds and changed something, the copy is written and replaces the
+    /// state. A failed write leaves the state as it was.
+    fn mutate<R>(&self, f: impl FnOnce(&mut State, &str) -> Result<R>) -> Result<R> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = rfc3339((self.clock)());
+        let mut next = inner.state.clone();
+        let r = f(&mut next, &now)?;
+        if next != inner.state {
+            inner.store.save(&next)?;
+            inner.state = next;
+        }
+        Ok(r)
+    }
+
+    fn read<R>(&self, f: impl FnOnce(&State) -> R) -> R {
+        f(&self.inner.lock().unwrap_or_else(PoisonError::into_inner).state)
+    }
+
+    // ---- matching
+
+    /// Matches what a connect learned against the registry; see the crate documentation for the rules.
+    pub fn observe(&self, evidence: &Evidence) -> Result<Observation> {
+        check_address(&evidence.address)?;
+        if evidence.fingerprints.is_empty() {
+            return Ok(Observation::Unidentified);
+        }
+        self.mutate(|st, now| {
+            let mut cands: Vec<usize> =
+                st.hosts.iter().enumerate().filter(|(_, h)| evidence.fingerprints.iter().any(|f| h.fingerprints.iter().any(|o| o.same(f)))).map(|(i, _)| i).collect();
+            if !cands.is_empty() {
+                if cands.len() > 1 {
+                    if let Some(n) = &evidence.machine_name {
+                        let by_name: Vec<usize> = cands.iter().copied().filter(|&i| st.hosts[i].machine_name.as_deref().is_some_and(|m| same_name(m, n))).collect();
+                        if !by_name.is_empty() {
+                            cands = by_name;
+                        }
+                    }
+                }
+                if cands.len() > 1 {
+                    let by_address: Vec<usize> = cands.iter().copied().filter(|&i| st.hosts[i].addresses.iter().any(|a| a.address == evidence.address)).collect();
+                    if !by_address.is_empty() {
+                        cands = by_address;
+                    }
+                }
+                let i = cands[0];
+                let id = st.hosts[i].id.clone();
+                // A name that differs from the stored one is a question for the caller: until it is answered
+                // nothing about this observation is recorded (not the address, not the fingerprints), so a clone
+                // that reports another name does not leave its address on the original's record.
+                if let (Some(reported), Some(stored)) = (&evidence.machine_name, &st.hosts[i].machine_name) {
+                    if !same_name(stored, reported) {
+                        let name_changed = Some(NameChange { stored: stored.clone(), reported: reported.clone() });
+                        return Ok(Observation::Known { host: st.hosts[i].clone(), name_changed, address_added: false, fingerprints_added: 0 });
+                    }
+                }
+                let address_added = touch_address(&mut st.hosts[i], &evidence.address, now);
+                if address_added {
+                    push_change(st, now, ChangeKind::HostAddressAdded { host: id.clone(), address: evidence.address.clone() });
+                }
+                let added = merge_fingerprints(&mut st.hosts[i], &evidence.fingerprints);
+                let fingerprints_added = added.len();
+                if !added.is_empty() {
+                    push_change(st, now, ChangeKind::HostFingerprintsAdded { host: id.clone(), fingerprints: added });
+                }
+                if let (Some(reported), None) = (&evidence.machine_name, &st.hosts[i].machine_name) {
+                    st.hosts[i].machine_name = Some(reported.clone());
+                    push_change(st, now, ChangeKind::HostNameSet { host: id, machine_name: reported.clone() });
+                }
+                return Ok(Observation::Known { host: st.hosts[i].clone(), name_changed: None, address_added, fingerprints_added });
+            }
+            if let Some(n) = &evidence.machine_name {
+                let moved = st
+                    .hosts
+                    .iter()
+                    .filter(|h| h.machine_name.as_deref().is_some_and(|m| same_name(m, n)))
+                    .filter_map(|h| h.addresses.iter().find(|a| a.address == evidence.address).map(|a| (a.last_seen.clone(), h)))
+                    .max_by(|a, b| a.0.cmp(&b.0));
+                if let Some((_, h)) = moved {
+                    return Ok(Observation::KeyChanged { host: h.clone() });
+                }
+            }
+            Ok(Observation::New { host: create_host_in(st, evidence, now) })
+        })
+    }
+
+    /// Creates a host record from `evidence` without matching: the human said it is a different machine (after
+    /// [`Observation::KeyChanged`], or after a name change of a cloned machine). Requires an address; fingerprints
+    /// may be shared with other hosts.
+    pub fn create_host(&self, evidence: &Evidence) -> Result<Host> {
+        check_address(&evidence.address)?;
+        self.mutate(|st, now| Ok(create_host_in(st, evidence, now)))
+    }
+
+    /// The human said the machine was reinstalled: its new fingerprints belong to `host`. Returns how many were new.
+    pub fn add_fingerprints(&self, host: &str, fingerprints: &[Fingerprint]) -> Result<usize> {
+        self.mutate(|st, now| {
+            let i = host_index(st, host)?;
+            let added = merge_fingerprints(&mut st.hosts[i], fingerprints);
+            let n = added.len();
+            if n > 0 {
+                push_change(st, now, ChangeKind::HostFingerprintsAdded { host: host.to_string(), fingerprints: added });
+            }
+            Ok(n)
+        })
+    }
+
+    /// The human accepted the machine's new name (after `name_changed`).
+    pub fn set_machine_name(&self, host: &str, name: &str) -> Result<()> {
+        let name = validate_text("machine name", name)?;
+        self.mutate(|st, now| {
+            let i = host_index(st, host)?;
+            if st.hosts[i].machine_name.as_deref() != Some(name.as_str()) {
+                st.hosts[i].machine_name = Some(name.clone());
+                push_change(st, now, ChangeKind::HostNameSet { host: host.to_string(), machine_name: name });
+            }
+            Ok(())
+        })
+    }
+
+    // ---- systems
+
+    /// Creates a system with a new UUID. The prefix must follow the `partnerit-beads` rule and be unused by every other
+    /// system; `area` follows the area rule; `by` is the user identifier given by the caller.
+    pub fn create_system(&self, name: &str, prefix: &str, area: Option<&str>, by: &str) -> Result<System> {
+        let name = validate_text("system name", name)?;
+        validate_prefix(prefix)?;
+        if let Some(a) = area {
+            validate_area(a)?;
+        }
+        let by = validate_text("user identifier", by)?;
+        self.mutate(|st, now| {
+            if st.systems.iter().any(|s| s.prefix == prefix) {
+                return Err(Error::DuplicatePrefix(prefix.to_string()));
+            }
+            let s = System { id: new_uuid(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by };
+            push_change(
+                st,
+                now,
+                ChangeKind::SystemCreated {
+                    system: s.id.clone(),
+                    name: s.name.clone(),
+                    prefix: s.prefix.clone(),
+                    area: s.area.clone(),
+                    created_by: s.created_by.clone(),
+                    adopted: false,
+                },
+            );
+            st.systems.push(s.clone());
+            Ok(s)
+        })
+    }
+
+    /// Adds a system another station made, with the identifier, name, prefix and area the server's registry gives
+    /// (attaching a host to an existing system of the organisation). Outcomes:
+    /// - a local system with this identifier exists: it is kept unchanged and returned as [`Adoption::Existing`],
+    ///   with the fields that differ (so adopting twice changes nothing);
+    /// - another local system uses the prefix: [`Error::DuplicatePrefix`], nothing is added (issue identifiers of two
+    ///   systems must not collide on this workstation; the caller tells the user);
+    /// - otherwise the system is added ([`Adoption::Created`]) and recorded as `system_created` with `adopted`.
+    ///
+    /// Every value passes the same checks as [`Registry::create_system`]; the identifier must be a UUID.
+    pub fn adopt_system(&self, id: &str, name: &str, prefix: &str, area: Option<&str>, by: &str) -> Result<Adoption> {
+        let id = check_uuid(id)?;
+        let name = validate_text("system name", name)?;
+        validate_prefix(prefix)?;
+        if let Some(a) = area {
+            validate_area(a)?;
+        }
+        let by = validate_text("user identifier", by)?;
+        self.mutate(|st, now| {
+            if let Some(s) = st.systems.iter().find(|s| s.id == id) {
+                let mut differs = Vec::new();
+                if s.name != name {
+                    differs.push("name");
+                }
+                if s.prefix != prefix {
+                    differs.push("prefix");
+                }
+                if s.area.as_deref() != area {
+                    differs.push("area");
+                }
+                return Ok(Adoption::Existing { system: s.clone(), differs });
+            }
+            if st.systems.iter().any(|s| s.prefix == prefix) {
+                return Err(Error::DuplicatePrefix(prefix.to_string()));
+            }
+            let s = System { id: id.clone(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by };
+            push_change(
+                st,
+                now,
+                ChangeKind::SystemCreated {
+                    system: s.id.clone(),
+                    name: s.name.clone(),
+                    prefix: s.prefix.clone(),
+                    area: s.area.clone(),
+                    created_by: s.created_by.clone(),
+                    adopted: true,
+                },
+            );
+            st.systems.push(s.clone());
+            Ok(Adoption::Created(s))
+        })
+    }
+
+    pub fn rename_system(&self, system: &str, name: &str) -> Result<()> {
+        let name = validate_text("system name", name)?;
+        self.mutate(|st, now| {
+            let i = system_index(st, system)?;
+            if st.systems[i].name != name {
+                st.systems[i].name = name.clone();
+                push_change(st, now, ChangeKind::SystemRenamed { system: system.to_string(), name });
+            }
+            Ok(())
+        })
+    }
+
+    /// Places a host in a system (adds the pair to its placements). A host may be in several systems: a placement it
+    /// already has changes nothing, and nothing is refused because of another placement. Issues are not moved.
+    pub fn assign(&self, host: &str, system: &str) -> Result<()> {
+        self.mutate(|st, now| {
+            let h = host_index(st, host)?;
+            system_index(st, system)?;
+            if st.hosts[h].systems.iter().any(|s| s == system) {
+                return Ok(());
+            }
+            st.hosts[h].systems.push(system.to_string());
+            push_change(st, now, ChangeKind::HostAssigned { host: host.to_string(), system: system.to_string() });
+            Ok(())
+        })
+    }
+
+    /// Takes a host out of one system (removes that pair only). A pair the host does not have changes nothing; the
+    /// system need not exist any more.
+    pub fn unassign(&self, host: &str, system: &str) -> Result<()> {
+        self.mutate(|st, now| {
+            let h = host_index(st, host)?;
+            if let Some(i) = st.hosts[h].systems.iter().position(|s| s == system) {
+                let s = st.hosts[h].systems.remove(i);
+                push_change(st, now, ChangeKind::HostUnassigned { host: host.to_string(), system: s });
+            }
+            Ok(())
+        })
+    }
+
+    // ---- reading
+
+    pub fn systems(&self) -> Vec<System> {
+        self.read(|st| st.systems.clone())
+    }
+
+    pub fn hosts(&self) -> Vec<Host> {
+        self.read(|st| st.hosts.clone())
+    }
+
+    pub fn host(&self, id: &str) -> Option<Host> {
+        self.read(|st| st.hosts.iter().find(|h| h.id == id).cloned())
+    }
+
+    pub fn system(&self, id: &str) -> Option<System> {
+        self.read(|st| st.systems.iter().find(|s| s.id == id).cloned())
+    }
+
+    /// The systems a host is placed in, in placement order. `Err` for an unknown host, empty for a host in no system.
+    pub fn systems_of(&self, host: &str) -> Result<Vec<System>> {
+        self.read(|st| {
+            let h = host_index(st, host)?;
+            Ok(st.hosts[h].systems.iter().filter_map(|s| st.systems.iter().find(|x| &x.id == s).cloned()).collect())
+        })
+    }
+
+    /// The hosts placed in `system`.
+    pub fn hosts_of(&self, system: &str) -> Result<Vec<Host>> {
+        self.read(|st| {
+            system_index(st, system)?;
+            Ok(st.hosts.iter().filter(|h| h.systems.iter().any(|s| s == system)).cloned().collect())
+        })
+    }
+
+    /// Where the issues of `host` go: one home per system it is placed in (in placement order), or, for a host in no
+    /// system, the general database with the label `host:<short id>`.
+    pub fn issue_homes(&self, host: &str) -> Result<Vec<IssueHome>> {
+        self.read(|st| {
+            let h = &st.hosts[host_index(st, host)?];
+            Ok(if h.systems.is_empty() {
+                vec![IssueHome::General { label: format!("host:{}", short_id(&h.id)) }]
+            } else {
+                h.systems.iter().map(|s| IssueHome::System(s.clone())).collect()
+            })
+        })
+    }
+
+    // ---- changes
+
+    /// Changes with a sequence number above `seq` (0 gives all), oldest first.
+    pub fn changes_since(&self, seq: u64) -> Vec<Change> {
+        self.read(|st| st.changes.iter().filter(|c| c.seq > seq).cloned().collect())
+    }
+
+    /// The number of the last change, 0 when there is none.
+    pub fn last_change(&self) -> u64 {
+        self.read(|st| st.changes.last().map_or(0, |c| c.seq))
+    }
+}

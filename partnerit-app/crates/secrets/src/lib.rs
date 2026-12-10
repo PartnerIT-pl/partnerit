@@ -1,0 +1,105 @@
+//! Detection of secrets in text, redaction with numbered markers, and the incident record.
+//!
+//! The library behind the plan's "Secret leak control": [`scan`] finds secrets in free text and command output,
+//! [`redact`] / [`RedactionContext::redact`] replace them with `[REDACTED:<type>:<n>]`, [`StreamRedactor`] does the
+//! same for terminal output arriving in chunks, and [`Incident`] is the record a person confirms or dismisses.
+//! [`command_secret`] checks a command before it is sent, reusing the ported driver rules of `partnerit-patterns`.
+//! [`AuditRedactor`] is the `partnerit_audit::Redactor` for the audit writer. [`IncidentSink`] receives the incidents of
+//! every route ([`AuditSink`] by default; [`IncidentStore`] keeps them with their state for the window's inbox), and [`credential_file`] names the files the agents' own tools must not read.
+//! Wired to the routes in work package 6.2 (`partnerit-ssh` tool results and commands, `partnerit-mcp` hooks).
+//!
+//! A hit carries a rule and a byte range, never the matched text; the text is read only inside this crate, to
+//! compute the keyed hash that numbers secrets ([`context`](crate::RedactionContext)).
+//!
+//! # Marker
+//!
+//! `[REDACTED:<type>:<n>]` ([`MARKER_WORD`]): `<type>` is the rule's [`Rule::kind`], `<n>` numbers the distinct
+//! secrets of one [`RedactionContext`] from 1, so the same value gets the same number and two values can be told
+//! apart. The marker reveals nothing about the value: no length, prefix or hash. A marker is itself a placeholder,
+//! so redacting a redacted text changes nothing.
+//!
+//! # Placeholders
+//!
+//! Values that are not secrets are listed in `placeholder.rs` (module documentation there): values starting with
+//! `[ ( ) < *` or `.*`-style patterns (the `sed`/`grep` masking exception of `tmux.sh`), variable references
+//! (`${VAR}`, `$(cmd)`, `$VAR`, `%s`, `%VAR%`, `{{ x }}`), masks (`xxxxx`, `****`), words such as `null`, `true`,
+//! `redacted`, `<password>`-style values, and code (`getenv(`). Default and weak passwords (`changeme`, `password`)
+//! are reported.
+//!
+//! # Rules
+//!
+//! Chosen from what an administrator's sessions show: files read with `cat`/`less` (configuration, keys, `.env`,
+//! `wp-config.php`, `.pgpass`, `.netrc`, `/etc/shadow`, unattend files), command output (`kubectl get secret -o
+//! yaml`, `aws sts assume-role`, `ps` with arguments, shell history, crontabs, scripts), logs with tokens, and
+//! connection strings. Order = priority on overlap (specific first). Entropy is used only right after a keyword.
+//!
+//! | Identifier (`text.secret.…`) | Type | Catches | Main false-positive risk |
+//! |---|---|---|---|
+//! | `private-key.pem` | private-key | PEM private key blocks of every kind (`RSA`, `EC`, `DSA`, PKCS#8, `ENCRYPTED`, `OPENSSH`, `PGP … BLOCK`), complete or truncated, also with `\n` escapes in JSON (GCP key files) | none known: certificates and public keys have different headers |
+//! | `private-key.putty` | private-key | the `Private-Lines:` of a `.ppk` file | none known |
+//! | `kubernetes.secret-data` | kubernetes-secret | values under `data`/`stringData` of `kind: Secret` (YAML, pretty or compact JSON) | a ConfigMap-like object declared `kind: Secret` by mistake |
+//! | `aws.key-pair` | aws-secret-key | a 40-character secret on the line of an `AKIA…`/`ASIA…` key id (credentials CSV) | a 40-character mixed-case run near a key id |
+//! | `aws.secret-access-key` | aws-secret-key | `aws_secret_access_key = …`, `"SecretAccessKey": "…"` | none known |
+//! | `gcp.private-key-id` | gcp-key-id | `"private_key_id"` of a service-account key | none known |
+//! | `gcp.api-key` | api-key | `AIza…` Google API keys | none known (browser keys are semi-public but still keys) |
+//! | `azure.storage-key` | azure-key | `AccountKey=` / `SharedAccessKey=` of connection strings | none known |
+//! | `azure.sas-signature` | azure-sas | `sig=` of SAS URLs | another service's 40+ character `sig=` parameter (also a credential) |
+//! | `github.token`, `github.fine-grained-token` | github-token | `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_` | none known |
+//! | `gitlab.token` | gitlab-token | `glpat-` and the other GitLab prefixes | none known |
+//! | `slack.token`, `slack.webhook` | slack-token, slack-webhook | `xox?-` tokens, `hooks.slack.com/services/…` | none known |
+//! | `stripe.key` | stripe-key | `sk_live_`, `rk_test_`, `whsec_` … | none known |
+//! | `npm.token` | npm-token | `npm_` + 36 characters | none known |
+//! | `anthropic.api-key` | api-key | `sk-ant-api03-…`-style keys | none known |
+//! | `openai.api-key` | api-key | `sk-…`, `sk-proj-…` with upper case, lower case and digits | an `sk-` identifier with mixed case and digits |
+//! | `jwt.token` | jwt | `eyJ….….…` whose first part decodes to a JSON header | none known (the header is decoded) |
+//! | `http.basic` | basic-auth | `Authorization: Basic …` | none known |
+//! | `http.bearer` | bearer-token | `Bearer …` with letters and digits | prose "bearer" followed by a long word with a digit |
+//! | `url.password` | password | `scheme://user:password@host` | documentation examples (`user:password@`) are reported |
+//! | `connection-string.password` | password | `Password=`/`Pwd=` in ADO.NET/ODBC/JDBC strings (with `;`) | none known |
+//! | `url.query-password`, `url.query-token` | password, token | `?password=`, `&token=`, `?api_key=`, `?key=` (8+ characters) | a long harmless `key=` query parameter |
+//! | `config.docker-auth` | basic-auth | `"auth": "…"` of Docker `config.json` | another JSON `"auth"` field with base64 |
+//! | `config.wp-config` | secret | `DB_PASSWORD` and the keys and salts of `wp-config.php` | none known (the sample's default phrase is a placeholder) |
+//! | `config.netrc` | password | `machine … login … password …` (one or several lines) | prose "machine … password …" |
+//! | `config.pgpass` | password | `host:port:db:user:password` lines | a five-field line whose second field is a number |
+//! | `shadow.hash` | password-hash | `$1$`, `$5$`, `$6$`, `$y$`, `$2b$`, `$apr1$`… hashes in shadow/htpasswd lines | none known (locked `!`/`*` entries have no hash) |
+//! | `windows.unattend` | password | `<Password><Value>…` / `<AdministratorPassword>` of unattend.xml | none known |
+//! | `windows.net-use`, `windows.net-user` | password | `net use … /user:x pass`, `net user name pass` | none known (`*` and `/options` are not values) |
+//! | `cmdline.sshpass`, `cmdline.mysql`, `cmdline.curl-user` | password | `sshpass -p`, `mysql -p…`, `curl -u user:pass` seen in `ps`, history, scripts | `mysql … -p<db-name>`-like misuse |
+//! | `cmdline.password-option`, `cmdline.token-option` | password, token | `--password x`, `-Password x`, `-pw x`, `-passin pass:x`, `--token x`, `--api-key=x` | an option named like a credential that takes a non-secret value |
+//! | `config.password` | password | `password=…`, `DB_PASS: …`, `"password": "…"`, `$db_password = '…'` | a variable assigned a literal that is not a password (`passwd: files` is excluded) |
+//! | `config.secret` | secret | `secret_key=…`, `client_secret: …`, `private_key=…`, `client-key-data: …`, `credentials=…` | a key that names a secret object (`existingSecret` and paths are excluded) |
+//! | `config.token` | token | `TOKEN=…`, `api_key: …`, `_authToken=…`, `X-Auth-Token: …` | a key ending in `token` with a non-secret value |
+//! | `keyword.high-entropy` | token | a 20+ character string with ≥ 3.5 bits/character, letters and digits, right after a credential keyword (`--token abc…`, `secret: …`) | an identifier or digest printed right after such a keyword |
+//!
+//! # Speed and linear time
+//!
+//! One Aho-Corasick pass (ASCII case-insensitive) finds every rule trigger; a line rule runs only on the lines with
+//! one of its triggers, a block rule only anchored at its trigger. All expressions are finite automata (`regex`), so
+//! no input makes a search super-linear; the block rules bound their own extent. The Kubernetes rule processes each
+//! object once, however often a mapping repeats `kind: Secret`. The test `pathological` times every adversarial input
+//! at two sizes and fails on growth faster than linear. The benchmark test prints the throughput on generated
+//! administrator output (2026-12-08, release build: 116 MB/s for whole texts, 100 MB/s for a stream in 4 KiB chunks,
+//! peak memory 142 MiB with a 67 MB input held in memory).
+
+mod command;
+mod context;
+mod detect;
+mod files;
+mod incident;
+mod k8s;
+mod placeholder;
+mod rules;
+mod sink;
+mod store;
+mod stream;
+mod validate;
+
+pub use command::{command_secret, CommandSecret, CommandShell};
+pub use context::{marker, redact, AuditRedactor, CorrelationKey, RedactedHit, Redaction, RedactionContext, MARKER_WORD};
+pub use detect::{scan, scan_bytes, scan_without_prefilter, Hit};
+pub use files::{credential_file, credential_file_in_command, CredentialFile};
+pub use incident::{Incident, Location, Occurrence, Origin, Route, State, StateError, Where, Who, REACH_UNKNOWN};
+pub use rules::Rule;
+pub use sink::{incident_id, AuditSink, HitGroups, IncidentSink};
+pub use store::{DecideError, Decision, IncidentStore, StateKind, StoreError};
+pub use stream::{StreamOutput, StreamRedactor, FORCED_TAIL, MAX_HOLD};

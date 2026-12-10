@@ -1,0 +1,18 @@
+[package]
+name = "partnerit-gate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+partnerit-classify = { path = "../classify" }
+partnerit-patterns = { path = "../patterns" }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt", "process", "io-util", "sync", "time", "macros"] }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "process", "io-util", "sync", "time", "macros", "test-util"] }

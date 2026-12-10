@@ -1,0 +1,617 @@
+//! The application side of the password window: the socket `partnerit-askpass` talks to, the classification of `ssh`'s
+//! questions, the memory of a cancel per `ssh` launch, and the interface to whoever answers ([`PromptResponder`]: the
+//! window later, a scripted answer in the test driver now).
+//!
+//! Port of the findings of the password-window spike (`docs/spikes/askpass.md`) and of job-8vg.12:
+//! - questions are classified by their text: the host-key question arrives with an empty `SSH_ASKPASS_PROMPT`, like a
+//!   password ([`classify_prompt`]);
+//! - a cancel does not stop `ssh` (it asks again up to `NumberOfPasswordPrompts` times), so a cancel is remembered per
+//!   `ssh` launch: later questions of that launch are cancelled at once without asking the human, and the owner of the
+//!   launch is told ([`AskpassLaunch::cancelled`]) so it can end `ssh`;
+//! - the host key is answered with exactly `yes` or `no` (a wrong answer makes `ssh` ask forever);
+//! - a question still waiting for the human is dropped when its `ssh` launch ends or the helper goes away
+//!   ([`PromptResponder::dismissed`]).
+//!
+//! Transport (Linux and macOS): a Unix socket in a directory the application creates with mode 0700, the socket 0600;
+//! a peer must have the same user id (`SO_PEERCRED`) and present the token of a registered launch. Windows needs a
+//! named pipe instead (job-hfs.12); the protocol stays the same. None of this protects against a hostile program of
+//! the same user (plan, "Protection limits").
+//!
+//! The answer exists only in memory ([`Secret`]), on the socket and in the helper. It is never logged, never in an
+//! event, never in a tool result.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::future::Future;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::watch;
+
+/// A credential typed by the human. Not `Display`, its `Debug` hides the content, and the memory is overwritten when it
+/// is dropped (best effort: copies made by the socket layer are not).
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(s: impl Into<String>) -> Secret {
+        Secret(s.into())
+    }
+
+    /// The content, for the one place that hands it to `ssh` or the terminal.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        // SAFETY: zero bytes are valid UTF-8.
+        unsafe { self.0.as_mut_vec() }.fill(0);
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(hidden)")
+    }
+}
+
+/// What `ssh` (or `su`) asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PromptKind {
+    /// "The authenticity of host … can't be established … continue connecting (yes/no/[fingerprint])?"
+    HostKeyUnknown,
+    /// "Please type 'yes', 'no' or the fingerprint:" (after an invalid answer).
+    HostKeyRetry,
+    /// "user@host's password:"
+    Password,
+    /// "Enter passphrase for key '…':"
+    Passphrase,
+    /// Keyboard-interactive, text set by the server: "(user@host) Password:", "(user@host) Verification code:".
+    /// Not for a password manager: it may be a one-time code.
+    KeyboardInteractive,
+    /// `SSH_ASKPASS_PROMPT=confirm` (an `ssh-agent` key-use confirmation): yes or no.
+    Confirm,
+    /// `SSH_ASKPASS_PROMPT=none`: information only, for example "Confirm user presence for key …" (a FIDO touch).
+    Notice,
+    /// The password of `su - <account>` in a remote shell (asked by the application itself, not by `ssh`).
+    SuPassword,
+    /// A secret question of another form.
+    Other,
+}
+
+impl PromptKind {
+    /// Stable name for the audit log and the window.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PromptKind::HostKeyUnknown => "host_key_unknown",
+            PromptKind::HostKeyRetry => "host_key_retry",
+            PromptKind::Password => "password",
+            PromptKind::Passphrase => "passphrase",
+            PromptKind::KeyboardInteractive => "keyboard_interactive",
+            PromptKind::Confirm => "confirm",
+            PromptKind::Notice => "notice",
+            PromptKind::SuPassword => "su_password",
+            PromptKind::Other => "other",
+        }
+    }
+
+    /// The window offers exactly Yes and No.
+    pub fn is_yes_no(self) -> bool {
+        matches!(self, PromptKind::HostKeyUnknown | PromptKind::HostKeyRetry | PromptKind::Confirm)
+    }
+
+    /// The host-key question.
+    pub fn is_host_key(self) -> bool {
+        matches!(self, PromptKind::HostKeyUnknown | PromptKind::HostKeyRetry)
+    }
+}
+
+/// Classifies a question by its text, with the helper's hint (`secret`, `confirm`, `none`) as the second source. The
+/// texts are OpenSSH's English ones (not localised in the tested builds); a question that matches nothing is
+/// [`PromptKind::Other`], which the window treats as a secret.
+pub fn classify_prompt(hint: &str, text: &str) -> PromptKind {
+    match hint {
+        "confirm" => return PromptKind::Confirm,
+        "none" => return PromptKind::Notice,
+        _ => {}
+    }
+    let t = text.to_ascii_lowercase();
+    if t.contains("can't be established") || t.contains("continue connecting") {
+        PromptKind::HostKeyUnknown
+    } else if t.contains("please type 'yes', 'no' or the fingerprint") {
+        PromptKind::HostKeyRetry
+    } else if t.contains("enter passphrase for") {
+        PromptKind::Passphrase
+    } else if text.starts_with('(') && text.contains(") ") && text[..text.find(") ").unwrap_or(0)].contains('@') {
+        PromptKind::KeyboardInteractive
+    } else if t.contains("'s password:") {
+        PromptKind::Password
+    } else {
+        PromptKind::Other
+    }
+}
+
+/// The SHA-256 fingerprint quoted in a host-key question, if any (public data, shown in the window).
+pub fn fingerprint(text: &str) -> Option<String> {
+    let i = text.find("SHA256:")?;
+    let fp: String = text[i..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '+' | '/' | '=')).collect();
+    (fp.len() > "SHA256:".len()).then_some(fp)
+}
+
+/// One question for the human.
+#[derive(Debug, Clone)]
+pub struct PromptRequest {
+    /// Identifier of this question (for [`PromptResponder::dismissed`]).
+    pub id: u64,
+    /// The `ssh` launch it belongs to.
+    pub launch: u64,
+    /// Name of the session, for the window's title.
+    pub session: String,
+    /// What the launch is for (for example `ssh tester@127.0.0.1 port 22`), for the window.
+    pub purpose: String,
+    pub kind: PromptKind,
+    /// The question as `ssh` (or the application) put it. Public text: no answer is ever in it.
+    pub text: String,
+    /// The host key's fingerprint, for host-key questions.
+    pub fingerprint: Option<String>,
+}
+
+/// The human's answer.
+#[derive(Debug)]
+pub enum PromptAnswer {
+    /// Typed text (password, passphrase, code).
+    Text(Secret),
+    /// Yes (host key, confirmation).
+    Yes,
+    /// No (host key, confirmation).
+    No,
+    /// The window was closed or cancelled.
+    Cancel,
+}
+
+pub type PromptFuture = Pin<Box<dyn Future<Output = PromptAnswer> + Send>>;
+
+/// Whoever answers questions: the application's window, or the test driver's script.
+pub trait PromptResponder: Send + Sync {
+    /// Asks the human. The future is dropped when the question goes away first (then [`PromptResponder::dismissed`]
+    /// is called).
+    fn ask(&self, req: PromptRequest) -> PromptFuture;
+    /// The question `id` went away before it was answered (its `ssh` ended, the helper gave up): close the window.
+    fn dismissed(&self, _id: u64) {}
+    /// Information only (`SSH_ASKPASS_PROMPT=none`, for example "touch your security key"): show it without blocking.
+    fn notice(&self, _req: &PromptRequest) {}
+}
+
+/// Answers every question with a cancel (no window available).
+pub struct CancelAll;
+
+impl PromptResponder for CancelAll {
+    fn ask(&self, _req: PromptRequest) -> PromptFuture {
+        Box::pin(async { PromptAnswer::Cancel })
+    }
+}
+
+/// What happened to a question, for the audit log. Never carries an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskpassEvent {
+    pub launch: u64,
+    pub session: String,
+    pub kind: Option<PromptKind>,
+    /// The conversation whose call led to the question, when the caller named it (job-8vg.35: the password endpoint
+    /// knows only the launch, so the records of questions named a session but nobody who acted).
+    pub conversation: Option<String>,
+    /// `answered`, `yes`, `no`, `cancelled`, `cancelled_remembered` (a cancel earlier in the same launch),
+    /// `dismissed` (the question went away), `timed_out`, `notice`, `rejected` (unknown token, other user, bad message).
+    pub outcome: &'static str,
+    /// Host key fingerprint, for host-key questions.
+    pub fingerprint: Option<String>,
+}
+
+/// Receives [`AskpassEvent`]s.
+pub trait AskpassObserver: Send + Sync {
+    fn event(&self, ev: &AskpassEvent);
+}
+
+/// Ignores events.
+pub struct NoAskpassObserver;
+
+impl AskpassObserver for NoAskpassObserver {
+    fn event(&self, _ev: &AskpassEvent) {}
+}
+
+/// Settings of the service.
+#[derive(Clone)]
+pub struct AskpassConfig {
+    /// Directory for the socket; created with mode 0700 if missing. Keep the path short (Unix socket paths are limited
+    /// to about 100 bytes).
+    pub dir: PathBuf,
+    /// The `partnerit-askpass` executable.
+    pub helper: PathBuf,
+    /// Longest wait for the human on one question.
+    pub ask_timeout: Duration,
+}
+
+struct LaunchState {
+    id: u64,
+    session: String,
+    purpose: String,
+    /// The human cancelled a question of this launch.
+    cancelled: watch::Sender<bool>,
+    /// The launch ended: pending questions are dropped.
+    closed: watch::Sender<bool>,
+    /// Questions of `ssh` shown to the human (added for job-8vg.36: a failed login tells how many were asked).
+    asked: Arc<AtomicU64>,
+    /// The conversation whose call made `ssh` or `su` ask ([`AskpassLaunch::set_conversation`]).
+    conversation: Mutex<Option<String>>,
+}
+
+impl LaunchState {
+    fn conversation(&self) -> Option<String> {
+        self.conversation.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+struct Inner {
+    by_token: HashMap<String, Arc<LaunchState>>,
+}
+
+/// The application's askpass endpoint. Create one per application (per logged-in user) with [`AskpassService::start`].
+pub struct AskpassService {
+    cfg: AskpassConfig,
+    socket: PathBuf,
+    inner: Mutex<Inner>,
+    responder: Arc<dyn PromptResponder>,
+    observer: Arc<dyn AskpassObserver>,
+    next: AtomicU64,
+    accept: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl Drop for AskpassService {
+    fn drop(&mut self) {
+        if let Some(h) = self.accept.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            h.abort();
+        }
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+/// Registration of one `ssh` launch. Dropping it ends the launch: its token stops working and its pending questions are
+/// dismissed.
+pub struct AskpassLaunch {
+    service: Weak<AskpassService>,
+    token: String,
+    state: Arc<LaunchState>,
+}
+
+impl fmt::Debug for AskpassLaunch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AskpassLaunch").field("id", &self.state.id).field("session", &self.state.session).finish()
+    }
+}
+
+impl Drop for AskpassLaunch {
+    fn drop(&mut self) {
+        self.state.closed.send_replace(true);
+        if let Some(s) = self.service.upgrade() {
+            s.inner.lock().unwrap_or_else(|p| p.into_inner()).by_token.remove(&self.token);
+        }
+    }
+}
+
+impl AskpassLaunch {
+    pub fn id(&self) -> u64 {
+        self.state.id
+    }
+
+    /// The variables `ssh` needs, passed explicitly in its `RunSpec` (programs inherit the core's environment, not the
+    /// application's).
+    pub fn env(&self) -> BTreeMap<String, String> {
+        let Some(s) = self.service.upgrade() else { return BTreeMap::new() };
+        let mut e = BTreeMap::new();
+        e.insert("SSH_ASKPASS".into(), s.cfg.helper.to_string_lossy().into_owned());
+        e.insert("SSH_ASKPASS_REQUIRE".into(), "force".into());
+        e.insert("PARTNERIT_ASKPASS_SOCK".into(), s.socket.to_string_lossy().into_owned());
+        e.insert("PARTNERIT_ASKPASS_TOKEN".into(), self.token.clone());
+        // The helper waits a little longer than the application, so the application's own limit decides.
+        e.insert("PARTNERIT_ASKPASS_TIMEOUT".into(), (s.cfg.ask_timeout.as_secs() + 15).to_string());
+        e
+    }
+
+    /// The human cancelled a question of this launch.
+    pub fn cancelled(&self) -> bool {
+        *self.state.cancelled.borrow()
+    }
+
+    /// The number of `ssh`'s questions shown to the human so far; the handle stays valid after the launch ends.
+    pub fn questions(&self) -> Arc<AtomicU64> {
+        self.state.asked.clone()
+    }
+
+    /// Changes to `true` when the human cancels a question of this launch.
+    pub fn watch_cancelled(&self) -> watch::Receiver<bool> {
+        self.state.cancelled.subscribe()
+    }
+
+    /// Asks a question that belongs to this launch but does not come from `ssh` (the `su` password). Dropped like the
+    /// others when the launch ends. A cancel here is not remembered for `ssh`'s own questions.
+    /// Names the conversation whose call makes this launch ask: the one that connects, and later the one that calls
+    /// `su` (it may be another conversation, after a takeover). The audit records of the questions carry it.
+    pub fn set_conversation(&self, conversation: &str) {
+        *self.state.conversation.lock().unwrap_or_else(|p| p.into_inner()) = Some(conversation.to_string());
+    }
+
+    pub async fn ask(&self, kind: PromptKind, text: &str) -> PromptAnswer {
+        self.ask_detached(kind, text).await
+    }
+
+    /// [`AskpassLaunch::ask`] as a future that does not borrow the launch (the launch may sit behind a lock).
+    pub fn ask_detached(&self, kind: PromptKind, text: &str) -> impl Future<Output = PromptAnswer> + Send + 'static {
+        let service = self.service.clone();
+        let state = self.state.clone();
+        let text = text.to_string();
+        async move {
+            let Some(s) = service.upgrade() else { return PromptAnswer::Cancel };
+            let req = s.request(&state, kind, &text);
+            let (answer, outcome) = s.ask_bounded(&state, req, None::<std::future::Pending<()>>).await;
+            s.observer.event(&AskpassEvent { launch: state.id, session: state.session.clone(), conversation: state.conversation(), kind: Some(kind), outcome, fingerprint: None });
+            answer
+        }
+    }
+}
+
+fn new_token() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("system random source");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let m = std::fs::symlink_metadata(dir)?;
+    if !m.is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a directory", dir.display())));
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Longest request line accepted from the helper.
+const MAX_REQUEST: u64 = 64 * 1024;
+
+impl AskpassService {
+    /// Binds the socket and starts accepting. Needs a Tokio runtime.
+    pub fn start(cfg: AskpassConfig, responder: Arc<dyn PromptResponder>, observer: Arc<dyn AskpassObserver>) -> std::io::Result<Arc<AskpassService>> {
+        private_dir(&cfg.dir)?;
+        let socket = cfg.dir.join("askpass.sock");
+        match std::fs::remove_file(&socket) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let listener = UnixListener::bind(&socket)?;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        let svc = Arc::new(AskpassService {
+            cfg,
+            socket,
+            inner: Mutex::new(Inner { by_token: HashMap::new() }),
+            responder,
+            observer,
+            next: AtomicU64::new(1),
+            accept: Mutex::new(None),
+        });
+        let weak = Arc::downgrade(&svc);
+        let h = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { continue };
+                let Some(svc) = weak.upgrade() else { return };
+                tokio::spawn(async move { svc.serve(stream).await });
+            }
+        });
+        *svc.accept.lock().unwrap() = Some(h);
+        Ok(svc)
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket
+    }
+
+    /// The `partnerit-askpass` executable `ssh` is given (added in work package 1.6c, for the check in `connect`).
+    pub fn helper_path(&self) -> &Path {
+        &self.cfg.helper
+    }
+
+    /// Registers one `ssh` launch; pass [`AskpassLaunch::env`] to it.
+    pub fn register(self: &Arc<Self>, session: &str, purpose: &str) -> AskpassLaunch {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let token = new_token();
+        let state = Arc::new(LaunchState {
+            id,
+            session: session.to_string(),
+            purpose: purpose.to_string(),
+            cancelled: watch::channel(false).0,
+            closed: watch::channel(false).0,
+            asked: Arc::new(AtomicU64::new(0)),
+            conversation: Mutex::new(None),
+        });
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).by_token.insert(token.clone(), state.clone());
+        AskpassLaunch { service: Arc::downgrade(self), token, state }
+    }
+
+    /// Number of registered launches (for tests and the clean-up check).
+    pub fn launches(&self) -> usize {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).by_token.len()
+    }
+
+    fn request(&self, st: &LaunchState, kind: PromptKind, text: &str) -> PromptRequest {
+        PromptRequest {
+            id: self.next.fetch_add(1, Ordering::Relaxed),
+            launch: st.id,
+            session: st.session.clone(),
+            purpose: st.purpose.clone(),
+            kind,
+            text: text.to_string(),
+            fingerprint: if kind.is_host_key() { fingerprint(text) } else { None },
+        }
+    }
+
+    /// Asks the responder, bounded by the timeout, the end of the launch and `gone` (the helper went away).
+    async fn ask_bounded<G: Future<Output = ()>>(&self, st: &LaunchState, req: PromptRequest, gone: Option<G>) -> (PromptAnswer, &'static str) {
+        let id = req.id;
+        let mut closed = st.closed.subscribe();
+        let ended = async move {
+            while !*closed.borrow_and_update() {
+                if closed.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        let gone = async move {
+            match gone {
+                Some(g) => g.await,
+                None => std::future::pending().await,
+            }
+        };
+        let ask = self.responder.ask(req);
+        tokio::select! {
+            a = ask => {
+                let outcome = match &a {
+                    PromptAnswer::Text(_) => "answered",
+                    PromptAnswer::Yes => "yes",
+                    PromptAnswer::No => "no",
+                    PromptAnswer::Cancel => "cancelled",
+                };
+                (a, outcome)
+            }
+            _ = tokio::time::sleep(self.cfg.ask_timeout) => { self.responder.dismissed(id); (PromptAnswer::Cancel, "timed_out") }
+            _ = ended => { self.responder.dismissed(id); (PromptAnswer::Cancel, "dismissed") }
+            _ = gone => { self.responder.dismissed(id); (PromptAnswer::Cancel, "dismissed") }
+        }
+    }
+
+    /// A connection closed without an answer: another user, no or a malformed request, an unknown token. The helper
+    /// then exits with code 1 and `ssh` treats it as a cancel.
+    fn reject(&self) {
+        self.observer.event(&AskpassEvent { launch: 0, session: String::new(), conversation: None, kind: None, outcome: "rejected", fingerprint: None });
+    }
+
+    async fn serve(self: Arc<Self>, stream: UnixStream) {
+        // Same user only.
+        let uid = unsafe { libc::getuid() };
+        match stream.peer_cred() {
+            Ok(c) if c.uid() == uid => {}
+            _ => return self.reject(),
+        }
+        let (rd, mut wr) = stream.into_split();
+        let mut rd = BufReader::new(rd.take(MAX_REQUEST));
+        let mut line = String::new();
+        match tokio::time::timeout(Duration::from_secs(5), rd.read_line(&mut line)).await {
+            Ok(Ok(n)) if n > 0 => {}
+            _ => return self.reject(),
+        }
+        let req: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap_or(serde_json::Value::Null);
+        if req["v"] != 1 {
+            return self.reject();
+        }
+        let token = req["token"].as_str().unwrap_or("");
+        let state = self.inner.lock().unwrap_or_else(|p| p.into_inner()).by_token.get(token).cloned();
+        let Some(st) = state else { return self.reject() };
+        let kind = classify_prompt(req["kind"].as_str().unwrap_or(""), req["prompt"].as_str().unwrap_or(""));
+        let text = req["prompt"].as_str().unwrap_or("").to_string();
+        let request = self.request(&st, kind, &text);
+        let fp = request.fingerprint.clone();
+        let event = |outcome: &'static str| AskpassEvent { launch: st.id, session: st.session.clone(), conversation: st.conversation(), kind: Some(kind), outcome, fingerprint: fp.clone() };
+
+        let reply = |ok: bool, answer: Option<&str>| {
+            let mut v = serde_json::json!({"v": 1, "ok": ok});
+            if let Some(a) = answer {
+                v["answer"] = serde_json::Value::String(a.to_string());
+            }
+            let mut s = v.to_string();
+            s.push('\n');
+            s
+        };
+
+        if kind == PromptKind::Notice {
+            self.responder.notice(&request);
+            self.observer.event(&event("notice"));
+            let _ = wr.write_all(reply(true, None).as_bytes()).await;
+            return;
+        }
+        if *st.cancelled.borrow() || *st.closed.borrow() {
+            // job-8vg.12: a cancel earlier in this launch answers every later question of it without a window.
+            self.observer.event(&event("cancelled_remembered"));
+            let _ = wr.write_all(reply(false, None).as_bytes()).await;
+            return;
+        }
+        // The helper closing its end (its ssh was killed) drops the question.
+        let gone = async move {
+            let mut b = [0u8; 1];
+            loop {
+                match rd.read(&mut b).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+            }
+        };
+        st.asked.fetch_add(1, Ordering::Relaxed);
+        let (answer, outcome) = self.ask_bounded(&st, request, Some(gone)).await;
+        self.observer.event(&event(outcome));
+        let mut text_reply = match (kind, answer) {
+            // The host key: exactly yes or no. Typed text is not a valid host-key answer: refuse.
+            (k, PromptAnswer::Yes) if k.is_host_key() => reply(true, Some("yes")),
+            (k, PromptAnswer::No | PromptAnswer::Text(_)) if k.is_host_key() => reply(true, Some("no")),
+            (PromptKind::Confirm, PromptAnswer::Yes) => reply(true, Some("yes")),
+            (PromptKind::Confirm, _) => reply(false, None),
+            (_, PromptAnswer::Text(s)) => reply(true, Some(s.expose())),
+            (_, PromptAnswer::Cancel) => {
+                // A cancel, or no answer in time, ends the launch's questions; a question dismissed because the
+                // launch or the helper went away does not need remembering.
+                if matches!(outcome, "cancelled" | "timed_out") {
+                    st.cancelled.send_replace(true);
+                }
+                reply(false, None)
+            }
+            (_, PromptAnswer::Yes | PromptAnswer::No) => reply(false, None),
+        };
+        let _ = wr.write_all(text_reply.as_bytes()).await;
+        let _ = wr.flush().await;
+        // SAFETY: zero bytes are valid UTF-8.
+        unsafe { text_reply.as_mut_vec() }.fill(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompts_are_classified_by_text() {
+        let hk = "The authenticity of host '[127.0.0.1]:22731 ([127.0.0.1]:22731)' can't be established.\nED25519 key fingerprint is: SHA256:AbC+/12=\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ";
+        assert_eq!(classify_prompt("secret", hk), PromptKind::HostKeyUnknown);
+        assert_eq!(fingerprint(hk).as_deref(), Some("SHA256:AbC+/12="));
+        assert_eq!(classify_prompt("", "Please type 'yes', 'no' or the fingerprint: "), PromptKind::HostKeyRetry);
+        assert_eq!(classify_prompt("secret", "tester@127.0.0.1's password: "), PromptKind::Password);
+        assert_eq!(classify_prompt("secret", "Enter passphrase for key '/x/key': "), PromptKind::Passphrase);
+        assert_eq!(classify_prompt("secret", "(tester@127.0.0.1) Password: "), PromptKind::KeyboardInteractive);
+        assert_eq!(classify_prompt("secret", "(tester@127.0.0.1) Verification code: "), PromptKind::KeyboardInteractive);
+        assert_eq!(classify_prompt("confirm", "Allow use of key x?\nKey fingerprint SHA256:abc"), PromptKind::Confirm);
+        assert_eq!(classify_prompt("none", "Confirm user presence for key ED25519-SK SHA256:abc"), PromptKind::Notice);
+        assert_eq!(classify_prompt("secret", "Something else: "), PromptKind::Other);
+        assert!(PromptKind::HostKeyUnknown.is_yes_no() && !PromptKind::Password.is_yes_no());
+        assert_eq!(fingerprint("no key here"), None);
+    }
+
+    #[test]
+    fn secret_debug_hides_content() {
+        let s = Secret::new("fake-password-0001");
+        assert_eq!(format!("{s:?}"), "Secret(hidden)");
+        assert_eq!(s.expose(), "fake-password-0001");
+        let a = PromptAnswer::Text(Secret::new("fake-password-0001"));
+        assert!(!format!("{a:?}").contains("fake-password"));
+    }
+}

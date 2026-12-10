@@ -1,0 +1,78 @@
+// How a state is drawn: a tone and an icon. The words come from the catalogues (`<group>.<value>`); a state is always
+// its words with the icon, and the tone only supports them. A value the pages do not know is drawn neutral, as itself.
+import type { IconName } from './icons'
+
+export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
+
+export interface Look {
+  tone: Tone
+  icon: IconName
+}
+
+const look = (tone: Tone, icon: IconName): Look => ({ tone, icon })
+
+const LOOKS: Record<string, Record<string, Look>> = {
+  // An incident: open waits for a decision; confirmed is a real leak; dismissed is not one; rejected was refused by the intake.
+  incidentState: {
+    open: look('warning', 'circle-dot'),
+    confirmed: look('danger', 'alert'),
+    dismissed: look('neutral', 'minus-circle'),
+    rejected: look('neutral', 'ban'),
+  },
+  // Did the secret reach the model, the host, the disk.
+  reach: {
+    yes: look('danger', 'alert'),
+    no: look('neutral', 'x-circle'),
+    unknown: look('warning', 'question'),
+  },
+  outcome: {
+    ok: look('success', 'check-circle'),
+    error: look('danger', 'x-circle'),
+    refused: look('warning', 'ban'),
+    approved: look('success', 'check-circle'),
+    cancelled: look('neutral', 'minus-circle'),
+    timed_out: look('warning', 'clock'),
+  },
+  flagKind: {
+    conflict: look('warning', 'conflict'),
+    chain_break: look('danger', 'link-break'),
+    secret_suspected: look('danger', 'shield'),
+  },
+  issueStatus: {
+    open: look('info', 'circle'),
+    in_progress: look('warning', 'circle-dot'),
+    blocked: look('danger', 'ban'),
+    deferred: look('neutral', 'clock'),
+    closed: look('success', 'check-circle'),
+  },
+  userState: {
+    active: look('success', 'check-circle'),
+    pending: look('warning', 'clock'),
+    banned: look('danger', 'ban'),
+  },
+  deviceState: {
+    active: look('success', 'check-circle'),
+    revoked: look('neutral', 'ban'),
+  },
+  chain: {
+    intact: look('success', 'link'),
+    broken: look('danger', 'link-break'),
+  },
+  confidence: {
+    read: look('neutral', 'check'),
+    to_confirm: look('warning', 'question'),
+  },
+}
+
+const UNKNOWN = look('neutral', 'circle')
+
+export function lookOf(group: string, value: string | null | undefined): Look {
+  return (value && LOOKS[group]?.[value]) || UNKNOWN
+}
+
+/** The rule of an incident that is not a detection: the output was too large for the application to check. */
+export const UNCHECKED_RULE = 'hook.unchecked.too-large'
+export const isUnchecked = (row: { rule?: string | null; secret_type?: string | null }): boolean => row.rule === UNCHECKED_RULE || row.secret_type === 'unchecked'
+
+/** The identifier under which the applications keep hosts that are not placed in a system yet. */
+export const UNASSIGNED_SYSTEM = '00000000-0000-0000-0000-000000000000'

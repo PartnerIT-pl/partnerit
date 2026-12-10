@@ -1,0 +1,36 @@
+# Test target of the shell matrix (`crates/term-proto/tests/shells.rs`): sshd and one account per login shell.
+# Run it only on 127.0.0.1, named `partnerit-...`, and remove it after the test. The passwords are visibly fake test values,
+# the same as in `tests/sshd`. Everything comes from Debian's own packages.
+FROM debian:stable-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        openssh-server bash zsh dash mksh ksh fish tcsh less procps \
+    && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
+# One account per login shell. `tother` is the target of `su`.
+RUN set -e; \
+    for a in tbash:/bin/bash tzsh:/bin/zsh tzshtheme:/bin/zsh tzshrp:/bin/zsh tdash:/bin/dash tmksh:/bin/mksh \
+             tksh:/bin/ksh93 tfish:/usr/bin/fish ttcsh:/bin/tcsh tother:/bin/bash; do \
+        u="${a%%:*}"; s="${a#*:}"; \
+        grep -qx "$s" /etc/shells || echo "$s" >> /etc/shells; \
+        useradd -m -s "$s" "$u"; echo "$u:fake-ssh-password-0001" | chpasswd; \
+    done; \
+    echo 'root:fake-root-password-0002' | chpasswd
+# zsh without a ~/.zshrc starts the interactive new-user wizard; every account has one, with history saved.
+RUN printf '%s\n' 'HISTFILE=~/.zsh_history' 'HISTSIZE=1000' 'SAVEHIST=1000' > /home/tzsh/.zshrc
+# A themed zsh as plugin frameworks set it up: a two-line prompt with colours and a symbol, history appended as each
+# command is entered (oh-my-zsh sets `inc_append_history`/`share_history`).
+RUN printf '%s\n' \
+        'HISTFILE=~/.zsh_history' 'HISTSIZE=1000' 'SAVEHIST=1000' 'setopt inc_append_history prompt_subst' \
+        "PROMPT=\$'%F{blue}\\u256d\\u2500 %n@%m%f %F{cyan}%~%f %F{yellow}(main)%f\\n%F{blue}\\u2570\\u2500%F{green}\\u276f%f '" \
+        > /home/tzshtheme/.zshrc
+# A right-hand prompt (a clock), as powerlevel10k and many themes draw one.
+RUN printf '%s\n' 'HISTFILE=~/.zsh_history' 'HISTSIZE=1000' 'SAVEHIST=1000' \
+        "PROMPT='%n@%m %1~ %# '" "RPROMPT='[%*]'" > /home/tzshrp/.zshrc
+RUN printf '%s\n' 'HISTFILE=$HOME/.mksh_history' 'HISTSIZE=1000' > /home/tmksh/.mkshrc
+RUN printf '%s\n' 'HISTFILE=$HOME/.sh_history' 'PS1="$(id -un)@$(uname -n):\$PWD\$ "' > /home/tksh/.kshrc \
+    && printf '%s\n' 'ENV=$HOME/.kshrc; export ENV' > /home/tksh/.profile
+RUN printf '%s\n' 'PS1="$(id -un)@$(uname -n):\$ "; export PS1' > /home/tdash/.profile
+RUN printf '%s\n' 'set prompt = "%n@%m:%~%# "' 'set history = 1000' 'set savehist = 1000' > /home/ttcsh/.tcshrc
+RUN for u in tzsh tzshtheme tzshrp tmksh tksh tdash ttcsh; do chown -R "$u:$u" "/home/$u"; done
+COPY sshd_config /etc/ssh/sshd_config.d/partnerit-test.conf
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e"]

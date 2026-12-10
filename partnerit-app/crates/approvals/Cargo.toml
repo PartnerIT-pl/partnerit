@@ -1,0 +1,24 @@
+[package]
+name = "partnerit-approvals"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The approvals service: holds from the tools and the local hook, the approval panel's interface, audit records"
+
+[features]
+# Only for the headless test driver and tests: scripted decisions in place of the window's panel (`script`). The window
+# crate must not enable it (checked by scripts/check-release-has-no-test-driver.sh, which refuses any `test-driver`
+# feature in the release graph).
+test-driver = []
+
+[dependencies]
+partnerit-audit = { path = "../audit" }
+partnerit-classify = { path = "../classify" }
+partnerit-gate = { path = "../gate" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }

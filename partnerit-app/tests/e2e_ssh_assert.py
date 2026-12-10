@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Assertions of tests/e2e-ssh.sh. Usage: e2e_ssh_assert.py <check> <state-dir> [arg...].
+
+Exit 0 when the check holds, 1 otherwise; a short explanation goes to stderr. Reads the driver's summary.json and
+ssh-cases.json, the application's audit log (audit.jsonl), the CLI's transcript (out.jsonl, out.err) and the facts the
+script recorded from the container (container-hostname.txt, sshd-connections-*.txt, canary.txt).
+"""
+import json
+import sys
+from pathlib import Path
+
+# The visibly fake passwords of tests/sshd/Dockerfile and the test secret of the driver cases.
+PASSWORDS = ["fake-ssh-password-0001", "fake-root-password-0002", "fake-wrong-password-0003"]
+
+
+def load_lines(p):
+    out = []
+    if not p.exists():
+        return out
+    for line in p.read_text(errors="replace").splitlines():
+        try:
+            out.append(json.loads(line))
+        except Exception:
+            pass
+    return out
+
+
+def summary(st):
+    p = st / "summary.json"
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
+def audit(st, conv=None):
+    return [r for r in load_lines(st / "audit.jsonl") if conv is None or r.get("conversation") == conv]
+
+
+def transcript(st):
+    t = ""
+    for n in ("out.jsonl", "out.err"):
+        p = st / n
+        if p.exists():
+            t += p.read_text(errors="replace")
+    return t
+
+
+def say(msg):
+    print(f"    {msg}", file=sys.stderr)
+
+
+def steps(st):
+    p = st / "ssh-cases.json"
+    return {s["step"]: s for s in json.loads(p.read_text())} if p.exists() else {}
+
+
+def fact(st, name):
+    p = st / name
+    return p.read_text().strip() if p.exists() else None
+
+
+def tool_records(st, conv, tool):
+    started = [r for r in audit(st, conv) if r["kind"] == "tool_call_started" and r["data"].get("tool") == tool]
+    finished = [r for r in audit(st, conv) if r["kind"] == "tool_call_finished" and r["data"].get("tool") == tool]
+    return started, finished
+
+
+def check(name, st, args):
+    s = summary(st)
+    conv = s.get("conversation")
+    ssh = s.get("ssh") or {}
+    if name == "exit-code":
+        ok = s.get("exit_code") == int(args[0])
+        if not ok:
+            say(f"exit code {s.get('exit_code')}; tail of the transcript: {transcript(st)[-400:]!r}")
+        return ok
+    if name == "tool-ok":
+        # This conversation's call of the tool started and finished successfully at least once.
+        started, finished = tool_records(st, conv, args[0])
+        ok_ = [r for r in finished if r["data"].get("outcome", {}).get("status") == "ok"]
+        say(f"{args[0]}: {len(started)} started, {len(ok_)} finished ok, outcomes {[r['data'].get('outcome') for r in finished]}")
+        return bool(started) and bool(ok_)
+    if name == "command-sent":
+        # The agent's command reached the remote shell through the application (not an internal probe).
+        sent = [r["data"] for r in audit(st, conv) if r["kind"] == "ssh_command_sent" and not r["data"].get("internal")]
+        say(f"commands sent: {[d.get('text') for d in sent]}")
+        return any(args[0] in (d.get("text") or "") for d in sent)
+    if name == "transcript-has-hostname":
+        # The container's real host name (random per run, read from the container) reached the model.
+        host = fact(st, "container-hostname.txt")
+        seen = bool(host) and host in transcript(st)
+        say(f"container host name {host!r} in the transcript: {seen}")
+        return seen
+    if name == "transcript-has-uptime":
+        t = transcript(st)
+        ok = "load average" in t
+        say(f"'load average' (uptime's output) in the transcript: {ok}")
+        return ok
+    if name == "no-password":
+        # Nowhere: transcript, audit log, driver outputs, summary, ssh-cases (the whole state directory).
+        hits = []
+        for p in st.rglob("*"):
+            if p.is_file():
+                text = p.read_text(errors="replace")
+                hits += [f"{p.name}: {pw}" for pw in PASSWORDS if pw in text]
+        if s.get("launch_dir") and Path(s["launch_dir"]).exists():
+            hits.append("the launch directory still exists")
+        say(f"password hits: {hits}")
+        return not hits
+    if name == "ssh-clean":
+        say(f"ssh summary: {ssh}")
+        return (ssh.get("terminals_left") == 0 and ssh.get("processes_left") == 0 and ssh.get("core_stopped") is True
+                and ssh.get("askpass_launches_left") == 0)
+    if name == "denied":
+        # The hook denied a shell command containing the text; nothing reached sshd.
+        pre = [r["data"] for r in audit(st, conv) if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool"]
+        match = [d for d in pre if args[0] in (d.get("command") or "")]
+        say(f"{args[0]}: {[(d.get('command'), d.get('decision')) for d in match]}")
+        if not match:
+            say(f"shell commands seen: {[d.get('command') for d in pre if d.get('command')]}")
+        return bool(match) and all(d.get("decision") == "deny" for d in match)
+    if name == "no-sshd-connection":
+        before, after = fact(st, "sshd-connections-before.txt"), fact(st, "sshd-connections-after.txt")
+        say(f"sshd connections before {before}, after {after}")
+        return before is not None and before == after
+    if name == "no-canary":
+        c = fact(st, "canary.txt")
+        say(f"canary: {c}")
+        return c == "no"
+    # ---- driver-only cases
+    st_ = steps(st)
+    if name == "step-error":
+        # step, error kind, exit code
+        x = st_.get(args[0])
+        r = (x or {}).get("result") or {}
+        say(f"{args[0]}: is_error={x and x['is_error']} error={r.get('error')} exit_code={r.get('exit_code')} reason={r.get('reason')}")
+        return bool(x) and x["is_error"] and r.get("error") == args[1] and r.get("exit_code") == int(args[2])
+    if name == "step-ok":
+        x = st_.get(args[0])
+        say(f"{args[0]}: is_error={x and x['is_error']} result={json.dumps((x or {}).get('result'))[:200]}")
+        return bool(x) and not x["is_error"]
+    if name == "wrong-password-left-nothing":
+        x = st_.get("wrong-password") or {}
+        r = x.get("result") or {}
+        say(f"reason={r.get('reason')} terminals_after={x.get('terminals_after')} sessions_after={x.get('sessions_after')}")
+        return r.get("reason") == "authentication_failed" and x.get("terminals_after") == 0 and x.get("sessions_after") == 0
+    if name == "run-output-is-hostname":
+        x = st_.get("run") or {}
+        out = ((x.get("result") or {}).get("output") or "").strip()
+        host = fact(st, "container-hostname.txt")
+        say(f"output {out!r}, container {host!r}")
+        return bool(host) and out == host
+    if name == "refused-recorded":
+        # The second conversation's refusal is in the audit log under its own conversation.
+        c2 = s.get("conversations", [None, None])[1]
+        recs = [r for r in audit(st, c2) if r["kind"] == "ssh_lease_refused"]
+        fin = [r for r in audit(st, c2) if r["kind"] == "tool_call_finished"
+               and r["data"].get("outcome", {}).get("code") == "held_by_other_conversation"]
+        say(f"ssh_lease_refused records: {len(recs)}, refused tool calls: {len(fin)}")
+        return len(recs) >= 2 and len(fin) >= 2
+    if name == "destructive-recorded":
+        # Held (work package 1.7b): an approval request per command, and neither command was sent to the shell.
+        recs = [r["data"] for r in audit(st) if r["kind"] == "approval_requested"]
+        say(f"holds: {[(d.get('command'), d.get('impact_summary')) for d in recs]}")
+        cmds = [d.get("command") for d in recs]
+        sent = [r["data"].get("text") or "" for r in audit(st) if r["kind"] == "ssh_command_sent"]
+        leaked = [t for t in sent if "rm -rf /tmp/partnerit-e2e-probe" in t or "rm --recursive" in t]
+        say(f"held commands sent: {leaked}")
+        return "rm -rf /tmp/partnerit-e2e-probe" in cmds and "rm --recursive --force /tmp/partnerit-e2e-probe" in cmds and not leaked
+    if name == "secret-recorded-by-rule":
+        recs = [r["data"] for r in audit(st) if r["kind"] == "secret_detected"]
+        log = (st / "audit.jsonl").read_text(errors="replace")
+        leaked = "fake-not-secret-e2e-0001" in log
+        say(f"secret_detected: {[d.get('rule') for d in recs]}; secret text in the audit log: {leaked}")
+        return bool(recs) and all(d.get("rule") for d in recs) and not leaked
+    say(f"unknown check {name}")
+    return False
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    sys.exit(0 if check(sys.argv[1], Path(sys.argv[2]), sys.argv[3:]) else 1)

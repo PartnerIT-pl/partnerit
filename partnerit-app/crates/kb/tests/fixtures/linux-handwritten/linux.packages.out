@@ -1,0 +1,11 @@
+== dpkg
+pkg	bash	5.2.15-2+b7
+pkg	libc6	2.36-9+deb12u9
+pkg	nginx	1.22.1-9+deb12u1
+pkg	openssh-server	1:9.2p1-2+deb12u4
+pkg	postgresql-15	15.10-0+deb12u1
+count	612
+== rpm
+== apk
+== pacman
+== end

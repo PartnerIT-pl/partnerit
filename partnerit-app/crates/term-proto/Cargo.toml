@@ -1,0 +1,20 @@
+[package]
+name = "partnerit-term-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+partnerit-core-client = { path = "../core-client" }
+partnerit-identity = { path = "../identity" }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+# The screen model. Chosen over alacritty_terminal and termwiz, see `src/screen.rs`.
+vt100 = "0.18"
+regex = "1"
+getrandom = "0.3"
+thiserror = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
+tempfile = "3"

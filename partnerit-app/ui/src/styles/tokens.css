@@ -1,0 +1,323 @@
+/*
+ * Design tokens: defined once, used everywhere (the components never write a colour, size or duration of their own).
+ *
+ * Colour roles. Every role `--x` has exactly one raw light value `--x-l` and one raw dark value `--x-d`; the role
+ * follows the operating system's scheme. Three blocks map the roles, mechanically, and must list the same roles
+ * (scripts/check-contrast.mjs checks that and measures the pairs used for text and boundaries in both schemes):
+ *   1. the fallback default (light),
+ *   2. the fallback dark values under `prefers-color-scheme: dark` (WebViews without `light-dark()`),
+ *   3. `light-dark()` where it is supported (it follows `color-scheme`, which also themes scrollbars and controls).
+ * Do not set a font size on the root: the operating system's text scale must reach the page (respect-os-text-scale).
+ */
+:root {
+  color-scheme: light dark;
+
+  /* ---- raw palette: light */
+  --bg-l: #eef0f3;
+  --surface-l: #ffffff;
+  --surface-2-l: #f3f4f6;
+  --surface-3-l: #e2e5ea;
+  --text-l: #1b1d21;
+  --text-muted-l: #50565f;
+  --border-l: #d7dae0;
+  --border-strong-l: #7c828c;
+  --accent-l: #1d5bbf;
+  --accent-fill-l: #1d5bbf;
+  --on-accent-l: #ffffff;
+  --focus-l: #1d5bbf;
+  --danger-l: #b3261e;
+  --warning-l: #7a4d00;
+  --success-l: #18723a;
+  --danger-soft-l: #fbeceb;
+  --warning-soft-l: #fff1c2;
+  --success-soft-l: #e8f4ec;
+  --accent-soft-l: #e8eff9;
+  --backdrop-l: rgb(20 22 26 / 0.42);
+  --shadow-l: rgb(20 22 26 / 0.16);
+
+  /* ---- raw palette: dark */
+  --bg-d: #1a1c20;
+  --surface-d: #202328;
+  --surface-2-d: #282b31;
+  --surface-3-d: #33373e;
+  --text-d: #e3e5e9;
+  --text-muted-d: #a5abb5;
+  --border-d: #363a41;
+  --border-strong-d: #7d848f;
+  --accent-d: #82b1ff;
+  --accent-fill-d: #2f6fd6;
+  --on-accent-d: #ffffff;
+  --focus-d: #82b1ff;
+  --danger-d: #ff8f86;
+  --warning-d: #f0bd5d;
+  --success-d: #74d08f;
+  --danger-soft-d: #3a2524;
+  --warning-soft-d: #3a3020;
+  --success-soft-d: #203327;
+  --accent-soft-d: #1f2d44;
+  --backdrop-d: rgb(0 0 0 / 0.58);
+  --shadow-d: rgb(0 0 0 / 0.45);
+
+  /* ---- terminal palette (xterm.js reads the roles below through terminal-session.ts) */
+  --term-bg-l: #ffffff;
+  --term-fg-l: #1b1d21;
+  --term-cursor-l: #1b1d21;
+  --term-selection-l: #c4d6f3;
+  --term-0-l: #24292f;
+  --term-1-l: #b3261e;
+  --term-2-l: #18723a;
+  --term-3-l: #7a5200;
+  --term-4-l: #1d5bbf;
+  --term-5-l: #9a2f86;
+  --term-6-l: #0d6b78;
+  --term-7-l: #5c626b;
+  --term-8-l: #5c626b;
+  --term-9-l: #9b1c16;
+  --term-10-l: #10612f;
+  --term-11-l: #664400;
+  --term-12-l: #164ea8;
+  --term-13-l: #842776;
+  --term-14-l: #0a5a65;
+  --term-15-l: #868c95;
+
+  --term-bg-d: #131518;
+  --term-fg-d: #dfe2e7;
+  --term-cursor-d: #dfe2e7;
+  --term-selection-d: #2f4467;
+  --term-0-d: #3c4048;
+  --term-1-d: #ff7b72;
+  --term-2-d: #6fd08c;
+  --term-3-d: #e3b341;
+  --term-4-d: #79b0ff;
+  --term-5-d: #e08bd4;
+  --term-6-d: #56cdd6;
+  --term-7-d: #c4cad2;
+  --term-8-d: #7d848f;
+  --term-9-d: #ffa198;
+  --term-10-d: #9be3ae;
+  --term-11-d: #f2cc60;
+  --term-12-d: #a8ceff;
+  --term-13-d: #f0b2e7;
+  --term-14-d: #8de4ea;
+  --term-15-d: #f3f5f8;
+
+  /* ---- type: system interface fonts; a monospace stack only for code and terminal output */
+  --font-ui: system-ui, -apple-system, 'Segoe UI', Cantarell, 'Noto Sans', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Mono', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.875rem;
+  --text-lg: 1rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.5rem;
+  --leading: 1.45;
+  --leading-tight: 1.2;
+  --weight-strong: 600;
+  /* The terminal's font size relative to the root size (terminal-session.ts). */
+  --term-font-scale: 0.875;
+
+  /* ---- spacing scale */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+
+  /* ---- shape */
+  --radius-sm: 0.1875rem;
+  --radius-md: 0.3125rem;
+  --border-width: 1px;
+  --focus-width: 2px;
+  --focus-offset: 2px;
+  --mark-width: 0.1875rem;
+  --target-size: 1.75rem;
+
+  /* ---- sizes of the shell */
+  --side-panel-size: 25rem;
+  /* One width, in em of the default text size, below which the window is "compact": tool labels give way to their
+     icons and the side panel lies over the work area instead of narrowing it. views.css repeats the number in its
+     media queries (custom properties cannot be used there). */
+  --measure: 65ch;
+
+  /* ---- motion: opacity and transform only; zero movement under reduced motion (base.css) */
+  --duration-fast: 120ms;
+  --duration-medium: 180ms;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --rise: 0.375rem;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --target-size: 2.75rem;
+  }
+}
+
+/* 1. Fallback default: light. */
+:root {
+  --bg: var(--bg-l);
+  --surface: var(--surface-l);
+  --surface-2: var(--surface-2-l);
+  --surface-3: var(--surface-3-l);
+  --text: var(--text-l);
+  --text-muted: var(--text-muted-l);
+  --border: var(--border-l);
+  --border-strong: var(--border-strong-l);
+  --accent: var(--accent-l);
+  --accent-fill: var(--accent-fill-l);
+  --on-accent: var(--on-accent-l);
+  --focus: var(--focus-l);
+  --danger: var(--danger-l);
+  --warning: var(--warning-l);
+  --success: var(--success-l);
+  --danger-soft: var(--danger-soft-l);
+  --warning-soft: var(--warning-soft-l);
+  --success-soft: var(--success-soft-l);
+  --accent-soft: var(--accent-soft-l);
+  --backdrop: var(--backdrop-l);
+  --shadow: var(--shadow-l);
+  --term-bg: var(--term-bg-l);
+  --term-fg: var(--term-fg-l);
+  --term-cursor: var(--term-cursor-l);
+  --term-selection: var(--term-selection-l);
+  --term-0: var(--term-0-l);
+  --term-1: var(--term-1-l);
+  --term-2: var(--term-2-l);
+  --term-3: var(--term-3-l);
+  --term-4: var(--term-4-l);
+  --term-5: var(--term-5-l);
+  --term-6: var(--term-6-l);
+  --term-7: var(--term-7-l);
+  --term-8: var(--term-8-l);
+  --term-9: var(--term-9-l);
+  --term-10: var(--term-10-l);
+  --term-11: var(--term-11-l);
+  --term-12: var(--term-12-l);
+  --term-13: var(--term-13-l);
+  --term-14: var(--term-14-l);
+  --term-15: var(--term-15-l);
+}
+
+/* 2. Fallback dark. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: var(--bg-d);
+    --surface: var(--surface-d);
+    --surface-2: var(--surface-2-d);
+    --surface-3: var(--surface-3-d);
+    --text: var(--text-d);
+    --text-muted: var(--text-muted-d);
+    --border: var(--border-d);
+    --border-strong: var(--border-strong-d);
+    --accent: var(--accent-d);
+    --accent-fill: var(--accent-fill-d);
+    --on-accent: var(--on-accent-d);
+    --focus: var(--focus-d);
+    --danger: var(--danger-d);
+    --warning: var(--warning-d);
+    --success: var(--success-d);
+    --danger-soft: var(--danger-soft-d);
+    --warning-soft: var(--warning-soft-d);
+    --success-soft: var(--success-soft-d);
+    --accent-soft: var(--accent-soft-d);
+    --backdrop: var(--backdrop-d);
+    --shadow: var(--shadow-d);
+    --term-bg: var(--term-bg-d);
+    --term-fg: var(--term-fg-d);
+    --term-cursor: var(--term-cursor-d);
+    --term-selection: var(--term-selection-d);
+    --term-0: var(--term-0-d);
+    --term-1: var(--term-1-d);
+    --term-2: var(--term-2-d);
+    --term-3: var(--term-3-d);
+    --term-4: var(--term-4-d);
+    --term-5: var(--term-5-d);
+    --term-6: var(--term-6-d);
+    --term-7: var(--term-7-d);
+    --term-8: var(--term-8-d);
+    --term-9: var(--term-9-d);
+    --term-10: var(--term-10-d);
+    --term-11: var(--term-11-d);
+    --term-12: var(--term-12-d);
+    --term-13: var(--term-13-d);
+    --term-14: var(--term-14-d);
+    --term-15: var(--term-15-d);
+  }
+}
+
+/* 3. light-dark(): the same pairs, resolved by the used colour scheme. */
+@supports (color: light-dark(#000, #fff)) {
+  :root:not(.no-enhance) {
+    --bg: light-dark(var(--bg-l), var(--bg-d));
+    --surface: light-dark(var(--surface-l), var(--surface-d));
+    --surface-2: light-dark(var(--surface-2-l), var(--surface-2-d));
+    --surface-3: light-dark(var(--surface-3-l), var(--surface-3-d));
+    --text: light-dark(var(--text-l), var(--text-d));
+    --text-muted: light-dark(var(--text-muted-l), var(--text-muted-d));
+    --border: light-dark(var(--border-l), var(--border-d));
+    --border-strong: light-dark(var(--border-strong-l), var(--border-strong-d));
+    --accent: light-dark(var(--accent-l), var(--accent-d));
+    --accent-fill: light-dark(var(--accent-fill-l), var(--accent-fill-d));
+    --on-accent: light-dark(var(--on-accent-l), var(--on-accent-d));
+    --focus: light-dark(var(--focus-l), var(--focus-d));
+    --danger: light-dark(var(--danger-l), var(--danger-d));
+    --warning: light-dark(var(--warning-l), var(--warning-d));
+    --success: light-dark(var(--success-l), var(--success-d));
+    --danger-soft: light-dark(var(--danger-soft-l), var(--danger-soft-d));
+    --warning-soft: light-dark(var(--warning-soft-l), var(--warning-soft-d));
+    --success-soft: light-dark(var(--success-soft-l), var(--success-soft-d));
+    --accent-soft: light-dark(var(--accent-soft-l), var(--accent-soft-d));
+    --backdrop: light-dark(var(--backdrop-l), var(--backdrop-d));
+    --shadow: light-dark(var(--shadow-l), var(--shadow-d));
+    --term-bg: light-dark(var(--term-bg-l), var(--term-bg-d));
+    --term-fg: light-dark(var(--term-fg-l), var(--term-fg-d));
+    --term-cursor: light-dark(var(--term-cursor-l), var(--term-cursor-d));
+    --term-selection: light-dark(var(--term-selection-l), var(--term-selection-d));
+    --term-0: light-dark(var(--term-0-l), var(--term-0-d));
+    --term-1: light-dark(var(--term-1-l), var(--term-1-d));
+    --term-2: light-dark(var(--term-2-l), var(--term-2-d));
+    --term-3: light-dark(var(--term-3-l), var(--term-3-d));
+    --term-4: light-dark(var(--term-4-l), var(--term-4-d));
+    --term-5: light-dark(var(--term-5-l), var(--term-5-d));
+    --term-6: light-dark(var(--term-6-l), var(--term-6-d));
+    --term-7: light-dark(var(--term-7-l), var(--term-7-d));
+    --term-8: light-dark(var(--term-8-l), var(--term-8-d));
+    --term-9: light-dark(var(--term-9-l), var(--term-9-d));
+    --term-10: light-dark(var(--term-10-l), var(--term-10-d));
+    --term-11: light-dark(var(--term-11-l), var(--term-11-d));
+    --term-12: light-dark(var(--term-12-l), var(--term-12-d));
+    --term-13: light-dark(var(--term-13-l), var(--term-13-d));
+    --term-14: light-dark(var(--term-14-l), var(--term-14-d));
+    --term-15: light-dark(var(--term-15-l), var(--term-15-d));
+  }
+}
+
+/* Forced colours (Windows high contrast and similar): system colours carry every role. The second selector matches
+   the specificity of block 3, so this block wins over it by coming later. */
+@media (forced-colors: active) {
+  :root,
+  :root:not(.no-enhance) {
+    --bg: Canvas;
+    --surface: Canvas;
+    --surface-2: Canvas;
+    --surface-3: Canvas;
+    --text: CanvasText;
+    --text-muted: CanvasText;
+    --border: CanvasText;
+    --border-strong: CanvasText;
+    --accent: LinkText;
+    --accent-fill: Highlight;
+    --on-accent: HighlightText;
+    --focus: Highlight;
+    --danger: CanvasText;
+    --warning: CanvasText;
+    --success: CanvasText;
+    --danger-soft: Canvas;
+    --warning-soft: Canvas;
+    --success-soft: Canvas;
+    --accent-soft: Canvas;
+    --backdrop: rgb(0 0 0 / 0.5);
+    --shadow: transparent;
+  }
+}

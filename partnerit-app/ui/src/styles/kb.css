@@ -1,0 +1,844 @@
+/* The Systems view (KbView.vue and its panels) and the question "which system is this host?" (HostSystemDialog.vue).
+ * Built on tokens.css and components.css; the layout follows the window's one width rule (70em, views.css): wider, the
+ * list and the detail stand side by side; narrower, one pane at a time.
+ */
+
+/* ---- the view: the list and the detail */
+
+.kb-view {
+  padding-block-end: var(--space-3);
+}
+
+.kb-loading {
+  padding-block: var(--space-4);
+}
+
+.kb-layout {
+  display: grid;
+  grid-template-columns: minmax(15rem, 20rem) minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-block-size: 12rem;
+  margin-inline: calc(-1 * var(--space-4));
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+.kb-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-block-size: 0;
+  padding: var(--space-3) var(--space-2) var(--space-4) var(--space-4);
+  border-inline-end: var(--border-width) solid var(--border);
+  background: var(--surface);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.kb-group-title {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  margin: 0 0 var(--space-1);
+  padding-inline: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+
+.kb-group-empty {
+  margin: 0;
+  padding-inline: var(--space-2);
+}
+
+.kb-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kb-subitems {
+  margin-inline-start: var(--space-4);
+  padding-inline-start: var(--space-1);
+  border-inline-start: var(--border-width) solid var(--border);
+}
+
+/* An item of the list: a full-width button. The shown one has a mark at its start and a raised fill, so the state is
+   not told by colour alone. */
+.kb-item {
+  position: relative;
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  inline-size: 100%;
+  min-block-size: var(--target-size);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.kb-item > .icon {
+  flex: none;
+  margin-block-start: 0.2em;
+  color: var(--text-muted);
+}
+
+@media (hover: hover) {
+  .kb-item:hover {
+    background: var(--surface-2);
+  }
+}
+
+.kb-item[aria-current='true'] {
+  background: var(--surface-3);
+}
+
+.kb-item[aria-current='true']::before {
+  content: '';
+  position: absolute;
+  inset-block: var(--space-1);
+  inset-inline-start: 0;
+  border-inline-start: var(--mark-width) solid var(--accent);
+  border-radius: var(--radius-sm);
+}
+
+.kb-item-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.kb-item-name {
+  overflow-wrap: anywhere;
+}
+
+.kb-item[aria-current='true'] .kb-item-name {
+  font-weight: var(--weight-strong);
+}
+
+.kb-item-line {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.kb-item-tag {
+  flex: none;
+  margin-block-start: 0.1em;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.kb-item .badge {
+  flex: none;
+}
+
+/* The detail: it scrolls by itself, so the list stays where it was. */
+.kb-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-block-size: 0;
+  min-inline-size: 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The detail scrolls as a whole: none of its parts shrinks (the tab row, which scrolls sideways, would shrink to
+   nothing). */
+.kb-detail > * {
+  flex-shrink: 0;
+}
+
+.kb-detail-none {
+  justify-content: center;
+}
+
+.kb-back {
+  display: none;
+  align-self: flex-start;
+}
+
+.kb-detail-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2) var(--space-4);
+  align-items: start;
+}
+
+.kb-detail-head h3 {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  grid-column: 1;
+  margin: 0;
+  font-size: var(--text-lg, 1.125rem);
+  overflow-wrap: anywhere;
+}
+
+.kb-detail-head h3 > .icon {
+  color: var(--text-muted);
+}
+
+.kb-detail-head .kb-ident {
+  grid-column: 1;
+}
+
+.kb-detail-head > .actions {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  justify-content: flex-end;
+}
+
+.kb-detail > .message {
+  max-inline-size: var(--measure);
+}
+
+/* The systems of a host: one row per placement, the way to the system at the start and its "take out of" at the end.
+   A plain list between two rules, like the rows of the list pane; no card. */
+.kb-placements {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-inline-size: var(--measure);
+}
+
+.kb-placements-title,
+.kb-note-group-title,
+.kb-section-title {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+
+.kb-placement-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block: var(--border-width) solid var(--border);
+}
+
+.kb-placement {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  min-block-size: var(--target-size);
+  padding-block: var(--space-1);
+}
+
+.kb-placement + .kb-placement {
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+.kb-placement-name {
+  display: inline-flex;
+  flex: 1 1 12rem;
+  gap: var(--space-2);
+  align-items: center;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.kb-placement-name > .icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.kb-placements > .field-hint {
+  margin: 0;
+}
+
+/* A name that leads to its system: a link-like button (it shows another item of this view). */
+.btn-link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 1.5rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+}
+
+/* The three tabs of the description (ui-components/tabs): the selected one is marked by an underline and weight. */
+.kb-tabs {
+  display: flex;
+  gap: var(--space-1);
+  border-block-end: var(--border-width) solid var(--border);
+  overflow-x: auto;
+}
+
+.kb-tab {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+  min-block-size: var(--target-size);
+  margin-block-end: calc(-1 * var(--border-width));
+  padding: var(--space-1) var(--space-3);
+  border: 0;
+  border-block-end: 2px solid transparent;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.kb-tab[aria-selected='true'] {
+  border-block-end-color: var(--accent);
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+
+@media (hover: hover) {
+  .kb-tab:hover {
+    color: var(--text);
+  }
+}
+
+.kb-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+/* ---- the document */
+
+.kb-doc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  align-items: center;
+  font-size: var(--text-sm);
+}
+
+.kb-doc-meta > p {
+  margin: 0;
+}
+
+.kb-doc-path {
+  flex: 1 1 20rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.kb-doc-path-inline {
+  overflow-wrap: anywhere;
+}
+
+.kb-doc {
+  max-inline-size: 60rem;
+  line-height: var(--leading, 1.5);
+}
+
+.kb-doc h4,
+.kb-doc h5,
+.kb-doc h6 {
+  margin: var(--space-4) 0 var(--space-2);
+}
+
+.kb-doc .kb-doc-h1 {
+  margin-block-start: 0;
+  font-size: var(--text-lg, 1.125rem);
+}
+
+.kb-doc .kb-doc-h2 {
+  padding-block-end: var(--space-1);
+  border-block-end: var(--border-width) solid var(--border);
+  font-size: 1rem;
+}
+
+.kb-doc .kb-doc-h3 {
+  font-size: var(--text-sm);
+}
+
+.kb-doc p,
+.kb-doc ul {
+  margin: 0 0 var(--space-2);
+}
+
+.kb-doc ul {
+  padding-inline-start: var(--space-5);
+}
+
+.kb-doc hr {
+  margin: var(--space-4) 0;
+  border: 0;
+  border-block-start: var(--border-width) solid var(--border-strong);
+}
+
+.kb-doc code,
+.kb-table code {
+  overflow-wrap: anywhere;
+}
+
+/* A marker of a detected secret is set apart, so it is not read as a value. */
+.redacted {
+  padding: 0 var(--space-1);
+  border: var(--border-width) dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  white-space: nowrap;
+}
+
+/* A table of the document or of the attach report: it scrolls sideways by itself (ui-atoms/responsive-table). */
+.kb-table-wrap {
+  margin: 0 0 var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+}
+
+.kb-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.kb-table th,
+.kb-table td {
+  padding: var(--space-1) var(--space-2);
+  border-block-end: var(--border-width) solid var(--border);
+  text-align: start;
+  vertical-align: top;
+}
+
+.kb-table thead th {
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-weight: var(--weight-strong);
+}
+
+.kb-table tbody tr:last-child > * {
+  border-block-end: 0;
+}
+
+.kb-source {
+  margin: 0;
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---- the notes: one entry per note, the kind first; a host's notes grouped by system when that tells something */
+
+.kb-note-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.kb-note-group + .kb-note-group {
+  margin-block-start: var(--space-2);
+}
+
+.kb-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-inline-size: var(--measure);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kb-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-block-end: var(--space-3);
+  border-block-end: var(--border-width) solid var(--border);
+}
+
+.kb-note > p {
+  margin: 0;
+}
+
+.kb-note-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+  font-size: var(--text-sm);
+}
+
+.kb-note-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.kb-note-basis,
+.kb-note-refs {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.kb-note-refs code + code {
+  margin-inline-start: var(--space-2);
+}
+
+.kb-note-origin {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  font-size: var(--text-sm);
+}
+
+/* ---- the settings of the collection */
+
+/* What is in effect on a host in systems: read-only, set apart by a rule at its start, not by a fill. */
+.kb-effective {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--mark-width) solid var(--border-strong);
+}
+
+.kb-effective > p {
+  margin: 0;
+}
+
+.kb-effective-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kb-effective-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: baseline;
+}
+
+.kb-effective-name {
+  font-weight: var(--weight-strong);
+}
+
+.kb-effective-by {
+  overflow-wrap: anywhere;
+}
+
+.kb-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-inline-size: 48rem;
+}
+
+.kb-settings fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.kb-settings-set > .field-hint,
+.kb-settings-set > .message {
+  margin-block-start: var(--space-1);
+}
+
+.kb-master {
+  font-weight: var(--weight-strong);
+}
+
+.kb-collectors {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.kb-collectors > legend {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  margin-block-end: var(--space-2);
+  padding: 0 0 var(--space-1);
+  inline-size: 100%;
+  border-block-end: var(--border-width) solid var(--border);
+  font-weight: var(--weight-strong);
+}
+
+.kb-collectors > legend .muted {
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.kb-collector {
+  display: grid;
+  grid-template-columns: minmax(0, auto) auto 1fr;
+  gap: 0 var(--space-2);
+  align-items: center;
+}
+
+.kb-collector-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  justify-self: start;
+}
+
+.kb-collector-purpose {
+  grid-column: 1 / -1;
+  margin: 0 0 0 calc(1em + var(--space-2));
+  overflow-wrap: anywhere;
+}
+
+.kb-collector-purpose code {
+  color: var(--text-muted);
+}
+
+/* Read-only switches: the boxes say so, the text stays readable. */
+.kb-settings fieldset:disabled .choice {
+  color: var(--text);
+}
+
+.kb-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+  position: sticky;
+  inset-block-end: calc(-1 * var(--space-4));
+  padding-block: var(--space-2);
+  border-block-start: var(--border-width) solid var(--border);
+  background: var(--bg);
+}
+
+.kb-settings-actions > .message {
+  flex: 1 0 100%;
+  margin: 0;
+}
+
+.kb-settings-state {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+/* ---- compact window: one pane at a time */
+
+@media (max-width: 70em) {
+  .kb-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kb-list {
+    padding-inline-end: var(--space-4);
+    border-inline-end: 0;
+  }
+
+  .kb-view[data-pane='list'] .kb-detail,
+  .kb-view[data-pane='detail'] .kb-list {
+    display: none;
+  }
+
+  .kb-back {
+    display: inline-flex;
+  }
+
+  .kb-detail-head {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kb-detail-head > .actions {
+    grid-column: 1;
+    grid-row: auto;
+    justify-content: flex-start;
+  }
+}
+
+/* ---- the question "which system is this host?" */
+
+.host-choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.host-choices > legend {
+  margin-block-end: var(--space-2);
+  padding: 0;
+  font-weight: 500;
+}
+
+/* One option: its radio button with its label, and what makes the choice possible below it. The chosen option has a
+   mark at its start; the radio button is the cue that does not depend on colour. */
+.host-choice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-inline-start: var(--mark-width) solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.host-choice[data-checked='true'] {
+  border-inline-start-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.host-choice[data-single='true'] {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.host-choice > .choice {
+  font-weight: 500;
+}
+
+.host-choice-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-inline-start: calc(1em + var(--space-2));
+}
+
+.host-choice[data-single='true'] > .host-choice-body {
+  margin-inline-start: 0;
+}
+
+.host-choice-body > p {
+  margin: 0;
+}
+
+.host-new-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.host-new-row > .field {
+  flex: 1 1 12rem;
+}
+
+.host-candidate-hosts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.host-candidate-hosts > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: baseline;
+}
+
+.host-differs {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  color: var(--warning);
+}
+
+.host-lookup {
+  justify-content: flex-start;
+}
+
+.report-counts {
+  max-inline-size: 30rem;
+}
+
+.report-counts dd {
+  font-variant-numeric: tabular-nums;
+}
+
+.report-secrets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-inline-start: var(--mark-width) solid var(--warning);
+  border-radius: var(--radius-sm);
+}
+
+.report-secrets > h3 {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin: 0;
+  font-size: 1rem;
+}
+
+.report-secrets > h3 > .icon {
+  color: var(--warning);
+}
+
+.report-secrets > p {
+  margin: 0;
+}
+
+.report-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.report-details > summary {
+  min-block-size: var(--target-size);
+  cursor: pointer;
+}
+
+.wrap-anywhere {
+  overflow-wrap: anywhere;
+}
+
+@media (forced-colors: active) {
+  .kb-item[aria-current='true']::before,
+  .host-choice[data-checked='true'] {
+    border-color: Highlight;
+  }
+
+  .kb-tab[aria-selected='true'] {
+    border-block-end-color: Highlight;
+  }
+
+  .redacted {
+    border-color: CanvasText;
+  }
+}

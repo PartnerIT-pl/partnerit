@@ -1,0 +1,17 @@
+== ifconfig
+vtnet0: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metric 0 mtu 1500
+	options=4c079b<RXCSUM,TXCSUM,VLAN_MTU>
+	ether 02:00:00:00:00:01
+	inet 192.0.2.20 netmask 0xffffff00 broadcast 192.0.2.255
+	inet6 fe80::1%vtnet0 prefixlen 64 scopeid 0x1
+	inet6 2001:db8:20::20 prefixlen 64
+	media: Ethernet autoselect (10Gbase-T <full-duplex>)
+	status: active
+lo0: flags=1008049<UP,LOOPBACK,RUNNING,MULTICAST,LOWER_UP> metric 0 mtu 16384
+	inet 127.0.0.1 netmask 0xff000000
+== route
+default            192.0.2.1          UGS          vtnet0
+== resolv
+nameserver 192.0.2.53
+search example.org
+== end

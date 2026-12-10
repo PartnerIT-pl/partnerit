@@ -1,0 +1,277 @@
+//! The download side of the registry: a device asks the server which systems of the organisation hold a host with
+//! given fingerprints, and downloads the description of one system. Version 1 of the wire, both requests
+//! authenticated like the intake (`Authorization: Bearer <access token>` of a registered device).
+//!
+//! ```text
+//! POST /api/sync/registry/lookup
+//! {"v":1,"fingerprints":[{"kind":"ssh-host-key","value":"SHA256:..."}],"machine_name":"web01"}
+//! 200 {"v":1,"systems":[{"system_id","name","prefix","area","collision",
+//!       "hosts":[{"host_id","machine_name","same_machine_name","matched":[{"kind","value"}],"last_seen_at",
+//!                 "last_seen_by":{"user":{"id","name"},"device":{"id","name"}}}]}]}
+//!
+//! GET /api/sync/registry/systems/<system id>?page=1&limit=500
+//! 200 {"v":1,"system":{"system_id","name","prefix","area","collision","first_seen_at","last_seen_at"},
+//!      "hosts":[{"host_id","machine_name","addresses":["host:port"],"fingerprints":[{"kind","algorithm","value"}],"last_seen_at"}],
+//!      "facts":{"items":[{"fact_id","host_id","key","value","collector","command","collected_at","confidence",
+//!                         "supersedes","device":{"id","name"}}],"page","limit","total"},
+//!      "notes":[{"note_id","document_id","kind","text","basis","author","created_at","refs"}],"notes_total"}
+//! 404 {"error":"not_found"}     the server knows no such system
+//! ```
+//!
+//! Everything in an answer is data other stations uploaded: the caller validates it (and checks it for secrets) like
+//! local input before it stores anything; this module only parses the shapes.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::transport::TransportError;
+
+/// The most fingerprints one lookup sends (the server refuses more).
+pub const LOOKUP_MAX_FINGERPRINTS: usize = 20;
+/// The largest page of facts the server gives.
+pub const FACTS_MAX_PAGE: u32 = 500;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireFingerprint {
+    /// `ssh-host-key` or `rdp-certificate`.
+    pub kind: String,
+    pub value: String,
+    /// Present in a description, absent in a lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LookupRequest {
+    pub v: u32,
+    pub fingerprints: Vec<WireFingerprint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub struct Named {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub struct SeenBy {
+    #[serde(default)]
+    pub user: Option<Named>,
+    #[serde(default)]
+    pub device: Option<Named>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MatchedHost {
+    pub host_id: String,
+    #[serde(default)]
+    pub machine_name: Option<String>,
+    /// Whether the server's machine name equals the one asked about; `None` when either is unknown.
+    #[serde(default)]
+    pub same_machine_name: Option<bool>,
+    #[serde(default)]
+    pub matched: Vec<WireFingerprint>,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+    #[serde(default)]
+    pub last_seen_by: SeenBy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RemoteSystem {
+    pub system_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub area: Option<String>,
+    /// Another system of the organisation holds the same host or uses the same prefix (see the server's registry).
+    #[serde(default)]
+    pub collision: bool,
+    #[serde(default)]
+    pub hosts: Vec<MatchedHost>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LookupAnswer {
+    pub v: u32,
+    #[serde(default)]
+    pub systems: Vec<RemoteSystem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SystemHeader {
+    pub system_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub area: Option<String>,
+    #[serde(default)]
+    pub collision: bool,
+    #[serde(default)]
+    pub first_seen_at: Option<String>,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RemoteHost {
+    pub host_id: String,
+    #[serde(default)]
+    pub machine_name: Option<String>,
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    #[serde(default)]
+    pub fingerprints: Vec<WireFingerprint>,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+}
+
+/// A fact as the server gives it. `value` stays a JSON value: the caller checks its shape.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RemoteFact {
+    pub fact_id: String,
+    pub host_id: String,
+    pub key: String,
+    #[serde(default)]
+    pub value: Value,
+    #[serde(default)]
+    pub collector: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub collected_at: Option<String>,
+    #[serde(default)]
+    pub confidence: Option<String>,
+    #[serde(default)]
+    pub supersedes: Option<String>,
+    #[serde(default)]
+    pub device: Option<Named>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FactPage {
+    #[serde(default)]
+    pub items: Vec<RemoteFact>,
+    pub page: u32,
+    pub limit: u32,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RemoteNote {
+    pub note_id: String,
+    pub document_id: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub basis: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub refs: Vec<String>,
+}
+
+/// One page of a system's description (the hosts and the notes come with every page; the facts are paged).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SystemDescription {
+    pub v: u32,
+    pub system: SystemHeader,
+    #[serde(default)]
+    pub hosts: Vec<RemoteHost>,
+    pub facts: FactPage,
+    #[serde(default)]
+    pub notes: Vec<RemoteNote>,
+    #[serde(default)]
+    pub notes_total: u64,
+}
+
+/// Blocking HTTP client of the two registry requests.
+pub struct RegistryClient {
+    client: reqwest::blocking::Client,
+    base: String,
+}
+
+fn network(e: reqwest::Error) -> TransportError {
+    TransportError::Network(e.without_url().to_string())
+}
+
+#[derive(Deserialize, Default)]
+struct ErrorBody {
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    message: String,
+}
+
+fn answer(resp: reqwest::blocking::Response) -> Result<String, TransportError> {
+    let status = resp.status().as_u16();
+    let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
+    let text = resp.text().map_err(network)?;
+    if status == 200 {
+        return Ok(text);
+    }
+    let body: ErrorBody = serde_json::from_str(&text).unwrap_or_default();
+    Err(match status {
+        401 => TransportError::Unauthorized { code: if body.error.is_empty() { "invalid_token".into() } else { body.error } },
+        429 => TransportError::RateLimited { retry_after },
+        500..=599 => TransportError::Server { status },
+        _ => TransportError::Refused { status, code: body.error, message: body.message },
+    })
+}
+
+/// A server answer this client cannot use (a different version, or not the shape above).
+fn parse<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, TransportError> {
+    let v: Value = serde_json::from_str(text).map_err(|e| TransportError::Malformed(e.to_string()))?;
+    if v.get("v").and_then(Value::as_u64) != Some(1) {
+        return Err(TransportError::Malformed("the answer is not of version 1".into()));
+    }
+    serde_json::from_value(v).map_err(|e| TransportError::Malformed(e.to_string()))
+}
+
+impl RegistryClient {
+    /// `base` is the server's address without a path.
+    pub fn new(base: &str, timeout: Duration) -> Result<RegistryClient, TransportError> {
+        crate::transport::install_tls_provider();
+        let client = reqwest::blocking::Client::builder()
+            .timeout(timeout)
+            .connect_timeout(timeout.min(Duration::from_secs(5)))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("partnerit-registry")
+            .build()
+            .map_err(|_| TransportError::Network("the HTTP client could not be created".into()))?;
+        Ok(RegistryClient { client, base: base.trim_end_matches('/').to_string() })
+    }
+
+    /// `POST /api/sync/registry/lookup`.
+    pub fn lookup(&self, token: &str, request: &LookupRequest) -> Result<LookupAnswer, TransportError> {
+        let resp = self.client.post(format!("{}/api/sync/registry/lookup", self.base)).bearer_auth(token).json(request).send().map_err(network)?;
+        parse(&answer(resp)?)
+    }
+
+    /// `GET /api/sync/registry/systems/<id>?page=<page>&limit=<limit>`. `Refused { status: 404, .. }` when the server
+    /// knows no such system.
+    pub fn system(&self, token: &str, system_id: &str, page: u32, limit: u32) -> Result<SystemDescription, TransportError> {
+        // The identifier is checked by the caller (a UUID); it is still encoded so nothing else reaches the path.
+        let id: String = system_id.chars().filter(|c| c.is_ascii_hexdigit() || *c == '-').collect();
+        let resp = self
+            .client
+            .get(format!("{}/api/sync/registry/systems/{id}?page={}&limit={}", self.base, page.max(1), limit.clamp(1, FACTS_MAX_PAGE)))
+            .bearer_auth(token)
+            .send()
+            .map_err(network)?;
+        parse(&answer(resp)?)
+    }
+}

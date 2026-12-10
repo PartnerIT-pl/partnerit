@@ -1,0 +1,510 @@
+//! One terminal: its program, its screen model, its attached clients and who decides its size.
+//!
+//! Ordering: everything that changes what clients see happens under the terminal's lock (`state`): a read of the
+//! program's output is given to the model and queued for every attached channel in one step, and an attach takes its
+//! paint and joins the channels in one step. So a paint reflects exactly the bytes queued before it, and the bytes
+//! queued after it are exactly those that follow it: no gap and no duplicate.
+//!
+//! Size: every attach that is not `observe` claims a size: the size it attached with, or the size it last sent in
+//! RESIZE. The terminal has the size of the claim that was active last (attached, typed, or resized); when that
+//! claim goes, the next most recently active one applies, and with none left the terminal returns to
+//! 200x120. This is the previous core's behaviour, observed on 2026-12-09. An `observe` attach never changes the
+//! size and its input is dropped.
+//!
+//! Lock order: the core's terminal map, then a terminal's `state`, then a channel's flow, then the event hub.
+
+use crate::events::EventHub;
+use crate::flow::{Flow, Outbox};
+use crate::frame;
+use crate::pty::{self, Master, Stop};
+use crate::rpc::RpcError;
+use crate::screen::{self, Model};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+
+/// Bytes an attach may have waiting for credit before its backlog is replaced by a repaint (the previous core's
+/// threshold).
+const ATTACH_LIMIT: usize = 4 * 1024 * 1024;
+
+/// Why a program ended, when the core ended it.
+pub const RUNNING: u8 = 0;
+pub const ENDED_BY_KILL: u8 = 1;
+pub const ENDED_BY_STOP: u8 = 2;
+
+/// The waits between the signals of `terminal.kill`: hangup, then terminate, then kill.
+const KILL_STEPS: [(Stop, Duration); 3] =
+    [(Stop::Hangup, Duration::from_secs(1)), (Stop::Terminate, Duration::from_secs(1)), (Stop::Kill, Duration::from_secs(5))];
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+struct Finish {
+    exit_code: Option<i32>,
+    signal: Option<i32>,
+    reason: &'static str,
+    finished_ms: u64,
+}
+
+impl Finish {
+    fn json(&self) -> Value {
+        json!({"exit_code": self.exit_code, "finished_ms": self.finished_ms, "reason": self.reason, "signal": self.signal})
+    }
+}
+
+/// One attach channel of one connection.
+pub struct AttachSink {
+    pub key: u64,
+    pub channel: u32,
+    pub observe: bool,
+    out: Arc<Outbox>,
+    flow: Mutex<Flow>,
+}
+
+impl AttachSink {
+    pub fn new(key: u64, channel: u32, observe: bool, out: Arc<Outbox>) -> AttachSink {
+        AttachSink { key, channel, observe, out, flow: Mutex::new(Flow::default()) }
+    }
+}
+
+struct Claim {
+    key: u64,
+    size: (u16, u16),
+    active: u64,
+}
+
+struct State {
+    model: Model,
+    labels: BTreeMap<String, String>,
+    name: Option<String>,
+    attaches: Vec<Arc<AttachSink>>,
+    claims: Vec<Claim>,
+    tick: u64,
+    finish: Option<Finish>,
+    master: Option<Arc<Master>>,
+    input: Option<mpsc::UnboundedSender<Vec<u8>>>,
+}
+
+pub struct Term {
+    pub address: String,
+    pub argv: Vec<String>,
+    pub cwd: String,
+    pub created_ms: u64,
+    pub pid: u32,
+    state: Mutex<State>,
+    ended_by: AtomicU8,
+    /// Processes known to be in the program's session, for [`Term::sweep_session`]: the leader, from its start, and
+    /// the members of its session when it ended (noted before the core reaps it).
+    anchors: Mutex<Vec<pty::Ident>>,
+    done: watch::Sender<bool>,
+    events: Arc<Mutex<EventHub>>,
+}
+
+pub struct Spec {
+    pub address: String,
+    pub argv: Vec<String>,
+    pub cwd: std::path::PathBuf,
+    pub env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    pub size: (u16, u16),
+    pub labels: BTreeMap<String, String>,
+    pub name: Option<String>,
+}
+
+impl Term {
+    /// Starts the program and the tasks that serve its terminal.
+    pub fn start(spec: Spec, events: Arc<Mutex<EventHub>>) -> std::io::Result<Arc<Term>> {
+        let (cols, rows) = screen::clamp_size(spec.size.0, spec.size.1);
+        let spawned = pty::spawn(&spec.argv, &spec.cwd, &spec.env, cols, rows)?;
+        let master = Arc::new(spawned.master);
+        let (input, input_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let term = Arc::new(Term {
+            address: spec.address,
+            argv: spec.argv,
+            cwd: spec.cwd.to_string_lossy().into_owned(),
+            created_ms: now_ms(),
+            pid: spawned.pid,
+            state: Mutex::new(State {
+                model: Model::new(cols, rows),
+                labels: spec.labels,
+                name: spec.name,
+                attaches: Vec::new(),
+                claims: Vec::new(),
+                tick: 0,
+                finish: None,
+                master: Some(master.clone()),
+                input: Some(input),
+            }),
+            ended_by: AtomicU8::new(RUNNING),
+            // The leader is this process's unreaped child here, so the process with its number is the leader.
+            anchors: Mutex::new(pty::Ident::of(spawned.pid as i32).into_iter().collect()),
+            done: watch::Sender::new(false),
+            events,
+        });
+        tokio::spawn(write_input(master.clone(), input_rx));
+        tokio::spawn(pump(term.clone(), master, spawned.child));
+        Ok(term)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.lock().finish.is_none()
+    }
+
+    pub fn name(&self) -> Option<String> {
+        self.lock().name.clone()
+    }
+
+    pub fn labels(&self) -> BTreeMap<String, String> {
+        self.lock().labels.clone()
+    }
+
+    pub fn has_labels(&self, want: &BTreeMap<String, String>) -> bool {
+        let st = self.lock();
+        want.iter().all(|(k, v)| st.labels.get(k) == Some(v))
+    }
+
+    /// The terminal's record (see `PROTOCOL.md`), with the foreground process when `foreground` is set.
+    pub fn record(&self, foreground: bool) -> Value {
+        let st = self.lock();
+        self.record_locked(&st, foreground)
+    }
+
+    fn record_locked(&self, st: &State, foreground: bool) -> Value {
+        let (cols, rows) = st.model.size();
+        let f = st.finish.as_ref();
+        let mut v = json!({
+            "address": self.address,
+            "argv": self.argv,
+            "cols": cols,
+            "rows": rows,
+            "created_ms": self.created_ms,
+            "cwd": self.cwd,
+            "exit_code": f.and_then(|f| f.exit_code),
+            "finished_ms": f.map(|f| f.finished_ms),
+            "keep": false,
+            "labels": st.labels,
+            "name": st.name,
+            "pid": self.pid,
+            "reason": f.map(|f| f.reason),
+            "screen": "exact",
+            "signal": f.and_then(|f| f.signal),
+            "state": if f.is_some() { "finished" } else { "live" },
+            "status": null,
+            "status_ms": null,
+            "title": st.model.title(),
+            "turn": 0,
+        });
+        if foreground && f.is_none() {
+            if let Some(fg) = st.master.as_ref().and_then(|m| m.foreground_group()).and_then(pty::foreground_info) {
+                v["foreground"] = json!(fg);
+            }
+        }
+        v
+    }
+
+    fn emit(&self, st: &State, kind: &str, data: Value) {
+        self.events.lock().unwrap_or_else(|e| e.into_inner()).emit(&self.address, kind, &[&st.labels], data);
+    }
+
+    /// `terminal.label`: sets labels, removes those given an empty value.
+    pub fn set_labels(&self, change: &BTreeMap<String, String>) -> Value {
+        let mut st = self.lock();
+        let before = st.labels.clone();
+        for (k, v) in change {
+            if v.is_empty() {
+                st.labels.remove(k);
+            } else {
+                st.labels.insert(k.clone(), v.clone());
+            }
+        }
+        if st.labels != before {
+            self.events.lock().unwrap_or_else(|e| e.into_inner()).emit(
+                &self.address,
+                "labels",
+                &[&before, &st.labels],
+                json!({"labels": st.labels}),
+            );
+        }
+        self.record_locked(&st, true)
+    }
+
+    /// `terminal.read`.
+    pub fn read(&self, lines: u32) -> Value {
+        let st = self.lock();
+        let r = st.model.read(lines);
+        let mut v = json!({"text": r.text, "complete": r.complete, "how": r.how});
+        if let Some(why) = r.why {
+            v["why"] = json!(why);
+        }
+        v
+    }
+
+    /// The size the claims ask for, applied to the terminal and the model.
+    fn apply_size(&self, st: &mut State) {
+        let want = st
+            .claims
+            .iter()
+            .max_by_key(|c| c.active)
+            .map(|c| c.size)
+            .unwrap_or((screen::DEFAULT_COLS, screen::DEFAULT_ROWS));
+        if want == st.model.size() || st.finish.is_some() {
+            return;
+        }
+        if let Some(m) = &st.master {
+            let _ = m.resize(want.0, want.1);
+        }
+        st.model.resize(want.0, want.1);
+        self.emit(st, "size", json!({"cols": want.0, "rows": want.1}));
+    }
+
+    fn touch(&self, st: &mut State, key: u64, size: Option<(u16, u16)>) {
+        st.tick += 1;
+        let tick = st.tick;
+        if let Some(c) = st.claims.iter_mut().find(|c| c.key == key) {
+            c.active = tick;
+            if let Some(s) = size {
+                c.size = screen::clamp_size(s.0, s.1);
+            }
+        }
+        self.apply_size(st);
+    }
+
+    /// `terminal.attach`: claims the size (unless `observe`), queues `reply` (the call's reply, made from the
+    /// attach result) and the paint, and joins the channels, all in one step.
+    pub fn attach(&self, sink: &Arc<AttachSink>, cols: u16, rows: u16, history: u32, reply: impl FnOnce(Value) -> Vec<u8>) -> Result<(), RpcError> {
+        let mut st = self.lock();
+        if st.finish.is_some() {
+            return Err(RpcError::finished(&self.address));
+        }
+        if !sink.observe {
+            st.tick += 1;
+            let active = st.tick;
+            st.claims.push(Claim { key: sink.key, size: screen::clamp_size(cols, rows), active });
+            self.apply_size(&mut st);
+        }
+        let result = json!({
+            "channel": sink.channel,
+            "terminal": self.record_locked(&st, true),
+            "automatic_input": true,
+            "resize_notifications": false,
+        });
+        sink.out.send(frame::encode(0, frame::DATA, &reply(result)));
+        let paint = st.model.paint(history);
+        sink.flow.lock().unwrap().send_unmetered(&sink.out, sink.channel, &paint);
+        st.attaches.push(sink.clone());
+        Ok(())
+    }
+
+    /// The channel is gone (CLOSE from the client, or its connection ended).
+    pub fn detach(&self, sink: &AttachSink) {
+        let mut st = self.lock();
+        sink.flow.lock().unwrap().closed = true;
+        st.attaches.retain(|a| a.key != sink.key);
+        let before = st.claims.len();
+        st.claims.retain(|c| c.key != sink.key);
+        if st.claims.len() != before {
+            self.apply_size(&mut st);
+        }
+    }
+
+    /// Input from a client. DATA claims the size; AUTOMATIC_INPUT (input a program sends on the user's behalf)
+    /// reaches the program the same way but does not.
+    pub fn input(&self, sink: &AttachSink, bytes: Vec<u8>, claims: bool) {
+        if sink.observe || bytes.is_empty() {
+            return;
+        }
+        let mut st = self.lock();
+        if st.finish.is_some() {
+            return;
+        }
+        if claims {
+            self.touch(&mut st, sink.key, None);
+        }
+        if let Some(tx) = &st.input {
+            let _ = tx.send(bytes);
+        }
+    }
+
+    pub fn resize(&self, sink: &AttachSink, cols: u16, rows: u16) {
+        if sink.observe {
+            return;
+        }
+        let mut st = self.lock();
+        if st.finish.is_none() {
+            self.touch(&mut st, sink.key, Some((cols, rows)));
+        }
+    }
+
+    /// FOCUS from a client: a focus report to the program, if it asked for them (`CSI ? 1004 h`).
+    pub fn focus(&self, sink: &AttachSink, focused: bool) {
+        if sink.observe {
+            return;
+        }
+        let st = self.lock();
+        if st.model.focus_reporting() {
+            if let Some(tx) = &st.input {
+                let _ = tx.send(if focused { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
+            }
+        }
+    }
+
+    /// CREDIT from a client. A channel whose backlog was dropped gets a fresh paint once it has credit again.
+    pub fn credit(&self, sink: &AttachSink, n: u32) {
+        let repaint = {
+            let mut f = sink.flow.lock().unwrap();
+            f.add_credit(&sink.out, sink.channel, n);
+            f.overflowed && f.is_drained() && f.credit > 0
+        };
+        if repaint {
+            // The terminal's lock first (lock order); output that arrived meanwhile was dropped for this channel and
+            // is in the paint.
+            let st = self.lock();
+            let mut f = sink.flow.lock().unwrap();
+            if f.overflowed && !f.closed {
+                f.overflowed = false;
+                let paint = st.model.paint(0);
+                f.send_unmetered(&sink.out, sink.channel, &paint);
+            }
+        }
+    }
+
+    fn on_output(&self, bytes: &[u8]) {
+        let mut st = self.lock();
+        let p = st.model.process(bytes);
+        if !p.replies.is_empty() {
+            if let Some(tx) = &st.input {
+                let _ = tx.send(p.replies);
+            }
+        }
+        broadcast(&st, &p.out);
+    }
+
+    fn finish(&self, status: Option<std::process::ExitStatus>) {
+        let mut st = self.lock();
+        let tail = st.model.flush_pending();
+        broadcast(&st, &tail);
+        let (exit_code, signal) = status.as_ref().map(pty::exit_parts).unwrap_or((None, None));
+        let reason = match self.ended_by.load(Ordering::SeqCst) {
+            ENDED_BY_KILL => "killed",
+            ENDED_BY_STOP => "server_stop",
+            _ => "exited",
+        };
+        let f = Finish { exit_code, signal, reason, finished_ms: now_ms() };
+        let payload = serde_json::to_vec(&f.json()).expect("a close reason serialises");
+        let attaches = std::mem::take(&mut st.attaches);
+        for a in &attaches {
+            let mut fl = a.flow.lock().unwrap();
+            if fl.overflowed {
+                fl.overflowed = false;
+                let paint = st.model.paint(0);
+                fl.send_unmetered(&a.out, a.channel, &paint);
+            }
+            fl.close(&a.out, a.channel, &payload);
+        }
+        st.claims.clear();
+        st.input = None;
+        st.master = None;
+        let data = f.json();
+        st.finish = Some(f);
+        self.emit(&st, "finished", data);
+        drop(st);
+        self.done.send_replace(true);
+    }
+
+    fn signal(&self, stop: Stop) {
+        let fg = self.lock().master.as_ref().and_then(|m| m.foreground_group());
+        let leader = self.pid as i32;
+        pty::signal_group(leader, stop);
+        if let Some(g) = fg.filter(|g| *g != leader) {
+            pty::signal_group(g, stop);
+        }
+        if stop == Stop::Kill {
+            self.sweep_session();
+        }
+    }
+
+    /// Kills what is left in the program's session, as far as it is provably the program's (see
+    /// [`pty::kill_session`]). The only way the core sweeps a session.
+    pub fn sweep_session(&self) {
+        let anchors = self.anchors.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        pty::kill_session(self.pid as i32, &anchors);
+    }
+
+    /// Ends the program: hangup, then terminate, then kill, each after a wait, until it has ended. `why` is
+    /// [`ENDED_BY_KILL`] or [`ENDED_BY_STOP`]. Returns the finished record (at once for a finished terminal, as the
+    /// previous core did).
+    pub async fn kill(&self, why: u8) -> Value {
+        let mut done = self.done.subscribe();
+        if !*done.borrow() {
+            let _ = self.ended_by.compare_exchange(RUNNING, why, Ordering::SeqCst, Ordering::SeqCst);
+            for (stop, wait) in KILL_STEPS {
+                self.signal(stop);
+                if tokio::time::timeout(wait, done.wait_for(|d| *d)).await.is_ok() {
+                    break;
+                }
+            }
+        }
+        self.record(false)
+    }
+}
+
+fn broadcast(st: &State, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    for a in &st.attaches {
+        a.flow.lock().unwrap().push(&a.out, a.channel, bytes, ATTACH_LIMIT);
+    }
+}
+
+async fn write_input(master: Arc<Master>, mut rx: mpsc::UnboundedReceiver<Vec<u8>>) {
+    while let Some(bytes) = rx.recv().await {
+        if master.write_all(&bytes).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Reads the program's output until it ends, then finishes the terminal.
+async fn pump(term: Arc<Term>, master: Arc<Master>, mut child: tokio::process::Child) {
+    let mut buf = vec![0u8; 64 * 1024];
+    // The program's exit is awaited without reaping it (`child.wait` would reap), so the members of its session can
+    // be noted while its number is still in use; see `Term::sweep_session`.
+    let exited = pty::exited(term.pid);
+    tokio::pin!(exited);
+    let drain = loop {
+        tokio::select! {
+            r = master.read(&mut buf) => match r {
+                Ok(n) if n > 0 => term.on_output(&buf[..n]),
+                // Nothing holds the terminal any more; the program has ended or is about to.
+                _ => {
+                    (&mut exited).await;
+                    break false;
+                }
+            },
+            _ = &mut exited => break true,
+        }
+    };
+    let members = pty::session_members(term.pid as i32);
+    term.anchors.lock().unwrap_or_else(|e| e.into_inner()).extend(members);
+    let status = child.wait().await.ok();
+    if drain {
+        // The program has ended: take what it wrote before that. A process it left behind may still hold the
+        // terminal, so this stops after a short quiet time.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(30), master.read(&mut buf)).await {
+                Ok(Ok(n)) if n > 0 => term.on_output(&buf[..n]),
+                _ => break,
+            }
+        }
+    }
+    term.finish(status);
+}

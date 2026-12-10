@@ -1,0 +1,363 @@
+//! Import of facts and notes another station collected (downloaded from the server's registry) into this knowledge
+//! base, marked with their [`Origin`].
+//!
+//! What arrives is data from other stations, so it passes the same checks as local input before anything is written:
+//! identifiers must be UUIDs (they become directory and file references), keys are cleaned and bounded, values are
+//! redacted (a secret becomes its marker and is reported by rule and key) and bounded, a fact needs a collector this
+//! build knows, a non-empty command and a valid time, a note follows the rules of [`Kb::add_note`] (a note with a
+//! secret is refused, not redacted). What fails is skipped and reported with the reason; the rest is imported.
+//!
+//! Rules that make an import repeatable:
+//! - a fact or note whose id the host or document already has is skipped (importing twice changes nothing);
+//! - a remote fact replaces the local current value of its key only when it was collected later; the local value
+//!   wins otherwise (it is reported as `facts_older`), so a station's own reading is never overwritten by an older
+//!   one;
+//! - nothing is added to the change list: the facts and notes are on the server already (an echo would upload them a
+//!   second time under this station), and a later local reading of the same key supersedes the imported fact in the
+//!   usual way. Moving a host's unplaced notes into the system is the caller's separate step ([`Kb::assign_host`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use partnerit_secrets::RedactionContext;
+use serde::{Deserialize, Serialize};
+
+use crate::collect::{collector, SecretHit};
+use crate::error::Result;
+use crate::kb::{clean_key, host_dir, line, placement_dir, Kb};
+use crate::model::{check_uuid, cut, Confidence, Fact, Note, NoteKind, Origin, Record, Target, Value, MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS};
+use crate::store::{self, FACTS, NOTES};
+
+/// Longest command of an imported fact, in bytes.
+pub const MAX_IMPORTED_COMMAND_BYTES: usize = 4000;
+/// Most facts and most notes one import takes.
+pub const MAX_IMPORT_ITEMS: usize = 20_000;
+
+/// A fact of another station, as the caller parsed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedFact {
+    pub id: String,
+    pub key: String,
+    pub value: Value,
+    pub collector: String,
+    pub command: String,
+    pub collected_at: String,
+    pub confidence: Confidence,
+    /// The station that uploaded it.
+    pub device: Option<String>,
+    /// The other station's identifier of the host.
+    pub remote_host: Option<String>,
+}
+
+/// Which document an imported note belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteDocument {
+    /// The system's document.
+    System,
+    /// The document of the local host the import is for.
+    Host,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedNote {
+    pub id: String,
+    pub document: NoteDocument,
+    pub kind: NoteKind,
+    pub text: String,
+    pub basis: String,
+    pub author: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub refs: Vec<String>,
+    pub device: Option<String>,
+}
+
+/// What to import, and from where (`from` is the [`Origin::from`] of every item, such as `server`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportSet {
+    pub from: String,
+    pub facts: Vec<ImportedFact>,
+    pub notes: Vec<ImportedNote>,
+}
+
+/// An item that was not imported, and why (English, never the item's text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rejected {
+    pub id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportReport {
+    pub facts_added: usize,
+    /// The host has a fact with that id already.
+    pub facts_known: usize,
+    /// The local value of the key was collected at the same time or later; it stays.
+    pub facts_older: usize,
+    pub facts_rejected: Vec<Rejected>,
+    pub notes_added: usize,
+    pub notes_known: usize,
+    pub notes_rejected: Vec<Rejected>,
+    /// Secrets found in keys, values or commands: stored as their markers, reported by rule and key.
+    pub secrets: Vec<SecretHit>,
+    /// Values cut to the size limits.
+    pub truncated_values: usize,
+}
+
+impl ImportReport {
+    /// True when the import wrote nothing.
+    pub fn is_empty(&self) -> bool {
+        self.facts_added == 0 && self.notes_added == 0
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS[.fff…]Z` (also with `+00:00`) to the form this knowledge base writes (`.mmmZ`), or `None`.
+pub(crate) fn normalize_time(s: &str) -> Option<String> {
+    let s = s.trim();
+    let b = s.as_bytes();
+    if b.len() < 20 || b.len() > 40 || b[4] != b'-' || b[7] != b'-' || (b[10] != b'T' && b[10] != b't') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| s.get(r).filter(|x| x.bytes().all(|c| c.is_ascii_digit())).and_then(|x| x.parse::<u32>().ok());
+    let (year, month, day, hour, minute, second) = (num(0..4)?, num(5..7)?, num(8..10)?, num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let mut rest = &s[19..];
+    let mut millis = 0u32;
+    if let Some(frac) = rest.strip_prefix('.') {
+        let digits: String = frac.chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty() {
+            return None;
+        }
+        millis = format!("{digits:0<3}")[..3].parse().ok()?;
+        rest = &frac[digits.len()..];
+    }
+    if rest != "Z" && rest != "z" && rest != "+00:00" {
+        return None;
+    }
+    Some(format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z"))
+}
+
+/// Short public text (a device id, an origin label): 1 to 200 characters, no control characters, no secret.
+fn label(s: &str) -> Option<String> {
+    let t = s.trim();
+    (!t.is_empty() && t.chars().count() <= 200 && !t.chars().any(char::is_control) && partnerit_secrets::scan(t).is_empty()).then(|| t.to_string())
+}
+
+fn command_ok(c: &str) -> bool {
+    !c.trim().is_empty() && c.len() <= MAX_IMPORTED_COMMAND_BYTES && !c.chars().any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+}
+
+fn reject(list: &mut Vec<Rejected>, id: &str, reason: &str) {
+    list.push(Rejected { id: id.chars().take(80).filter(|c| !c.is_control()).collect(), reason: reason.to_string() });
+}
+
+impl Kb {
+    /// Imports the facts and notes of `set` for the local `host`, which belongs to `system` (both UUIDs): the facts go
+    /// into the host's own `facts.jsonl`, the system's notes into the system's `notes.jsonl` and the host's notes into
+    /// the placement's (host, `system`), each marked with its [`Origin`]. See the module documentation for the checks
+    /// and the rules.
+    pub fn import(&self, host: &str, system: &str, set: &ImportSet) -> Result<ImportReport> {
+        let host = check_uuid("host identifier", host)?;
+        let system = check_uuid("system identifier", system)?;
+        let from = label(&set.from).ok_or_else(|| crate::error::invalid("origin", "", "must be 1 to 200 characters of public text"))?;
+        if set.facts.len() > MAX_IMPORT_ITEMS || set.notes.len() > MAX_IMPORT_ITEMS {
+            return Err(crate::error::invalid("import", "", "too many facts or notes in one import"));
+        }
+        let mut report = ImportReport::default();
+        let mut inner = self.lock();
+        let now = self.now();
+        let origin = |device: &Option<String>, remote_host: Option<String>| Origin {
+            from: from.clone(),
+            device: device.as_deref().and_then(label),
+            remote_host,
+            imported_at: now.clone(),
+        };
+
+        // ---- facts
+        let dir = host_dir(self.root(), &host);
+        let known: BTreeSet<String> = store::read_lines::<Record>(&dir.join(FACTS))?
+            .into_iter()
+            .filter_map(|r| match r {
+                Record::Fact(f) => Some(f.id),
+                _ => None,
+            })
+            .collect();
+        let mut current: BTreeMap<String, Fact> = inner.hosts.get(&host).map(|h| h.current.clone()).unwrap_or_default();
+        let mut ctx = RedactionContext::new();
+        let mut accepted: Vec<Fact> = Vec::new();
+        let mut seen_ids = BTreeSet::new();
+        let mut facts: Vec<&ImportedFact> = set.facts.iter().collect();
+        // Oldest first, so that of two versions of one key the later one ends current.
+        facts.sort_by(|a, b| a.collected_at.cmp(&b.collected_at).then(a.id.cmp(&b.id)));
+        for f in facts {
+            let Ok(id) = check_uuid("fact identifier", &f.id) else {
+                reject(&mut report.facts_rejected, &f.id, "the fact identifier is not a UUID");
+                continue;
+            };
+            if known.contains(&id) || !seen_ids.insert(id.clone()) {
+                report.facts_known += 1;
+                continue;
+            }
+            let Some(def) = collector(&f.collector) else {
+                reject(&mut report.facts_rejected, &id, "the collector is not known to this build");
+                continue;
+            };
+            let Some(collected_at) = normalize_time(&f.collected_at) else {
+                reject(&mut report.facts_rejected, &id, "the collection time is not a valid UTC time");
+                continue;
+            };
+            if !command_ok(&f.command) {
+                reject(&mut report.facts_rejected, &id, "the command is empty, too long or holds control characters");
+                continue;
+            }
+            let mut key = clean_key(&f.key);
+            let r = ctx.redact(&key);
+            if !r.hits.is_empty() {
+                key = r.text;
+                cut(&mut key, MAX_KEY_BYTES);
+                report.secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()) }));
+            }
+            if key.is_empty() {
+                reject(&mut report.facts_rejected, &id, "the key is empty");
+                continue;
+            }
+            let mut value = f.value.clone();
+            for s in value.strings_mut() {
+                let r = ctx.redact(s);
+                if !r.hits.is_empty() {
+                    *s = r.text;
+                    report.secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()) }));
+                }
+            }
+            if value.bound() {
+                report.truncated_values += 1;
+            }
+            let mut command = f.command.trim().to_string();
+            let r = ctx.redact(&command);
+            if !r.hits.is_empty() {
+                command = r.text;
+                report.secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()) }));
+            }
+            let remote_host = f.remote_host.as_deref().and_then(|h| check_uuid("host identifier", h).ok());
+            let supersedes = match current.get(&key) {
+                Some(cur) if cur.collected_at >= collected_at => {
+                    report.facts_older += 1;
+                    continue;
+                }
+                Some(cur) => Some(cur.id.clone()),
+                None if current.len() >= MAX_CURRENT_FACTS_PER_HOST => {
+                    reject(&mut report.facts_rejected, &id, "the host has the most current facts it may keep");
+                    continue;
+                }
+                None => None,
+            };
+            let fact = Fact {
+                id,
+                host_id: host.clone(),
+                key: key.clone(),
+                value,
+                collector: def.id.to_string(),
+                command,
+                collected_at,
+                confidence: f.confidence,
+                supersedes,
+                origin: Some(origin(&f.device, remote_host)),
+            };
+            current.insert(key, fact.clone());
+            accepted.push(fact);
+        }
+        let mut uniq = BTreeSet::new();
+        report.secrets.retain(|s| uniq.insert((s.rule.clone(), s.key.clone())));
+        if !accepted.is_empty() {
+            let lines: Vec<String> = accepted.iter().cloned().map(Record::Fact).map(|r| line(&r)).collect();
+            store::append_lines(&dir.join(FACTS), &lines)?;
+            let state = inner.hosts.entry(host.clone()).or_default();
+            for f in &accepted {
+                state.current.insert(f.key.clone(), f.clone());
+            }
+            report.facts_added = accepted.len();
+        }
+
+        // ---- notes
+        let mut by_doc: BTreeMap<String, Vec<Note>> = BTreeMap::new();
+        for n in &set.notes {
+            let Ok(id) = check_uuid("note identifier", &n.id) else {
+                reject(&mut report.notes_rejected, &n.id, "the note identifier is not a UUID");
+                continue;
+            };
+            let target = match n.document {
+                NoteDocument::System => Target::System(system.clone()),
+                NoteDocument::Host => Target::Host(host.clone()),
+            };
+            let document_id = target.document_id();
+            // Known in any system of the document (an id is a UUID, unique across them).
+            let have = inner.notes.iter().any(|((d, _), v)| *d == document_id && v.iter().any(|x| x.id == id))
+                || by_doc.get(&document_id).is_some_and(|v| v.iter().any(|x| x.id == id));
+            if have {
+                report.notes_known += 1;
+                continue;
+            }
+            let (text, basis, author) = (n.text.trim(), n.basis.trim(), n.author.trim());
+            if text.is_empty() || text.len() > MAX_NOTE_BYTES || basis.is_empty() || basis.len() > MAX_NOTE_BYTES {
+                reject(&mut report.notes_rejected, &id, "the text or the basis is empty or longer than 4000 bytes");
+                continue;
+            }
+            if author.is_empty() || author.chars().count() > 100 || author.chars().any(char::is_control) {
+                reject(&mut report.notes_rejected, &id, "the author is not 1 to 100 characters without control characters");
+                continue;
+            }
+            if n.refs.len() > MAX_NOTE_REFS {
+                reject(&mut report.notes_rejected, &id, "more than 20 references");
+                continue;
+            }
+            let Some(created_at) = normalize_time(&n.created_at) else {
+                reject(&mut report.notes_rejected, &id, "the creation time is not a valid UTC time");
+                continue;
+            };
+            let refs: Vec<String> = n.refs.iter().map(|r| clean_key(r)).filter(|r| !r.is_empty()).collect();
+            if let Some(rule) = [text, basis, author].into_iter().chain(refs.iter().map(String::as_str)).find_map(|p| partnerit_secrets::scan(p).first().map(|h| h.rule().id())) {
+                // As a local note: a note with a secret is refused, never stored redacted.
+                reject(&mut report.notes_rejected, &id, &format!("it holds what looks like a secret (rule {rule})"));
+                continue;
+            }
+            by_doc.entry(document_id.clone()).or_default().push(Note {
+                id,
+                document_id,
+                kind: n.kind,
+                text: text.to_string(),
+                basis: basis.to_string(),
+                author: author.to_string(),
+                created_at,
+                refs,
+                origin: Some(origin(&n.device, None)),
+                system_id: Some(system.clone()),
+            });
+        }
+        for (document_id, notes) in by_doc {
+            let ndir = if document_id.starts_with("system:") { self.root().join("systems").join(&system) } else { placement_dir(self.root(), &host, &system) };
+            let lines: Vec<String> = notes.iter().map(line).collect();
+            store::append_lines(&ndir.join(NOTES), &lines)?;
+            report.notes_added += notes.len();
+            // In file order, as a reopen reads them, so the document renders the same before and after a restart.
+            inner.notes.entry((document_id, Some(system.clone()))).or_default().extend(notes);
+        }
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_time;
+
+    #[test]
+    fn times_are_normalised_or_refused() {
+        assert_eq!(normalize_time("2026-12-01T12:02:00Z").as_deref(), Some("2026-12-01T12:02:00.000Z"));
+        assert_eq!(normalize_time("2026-12-01T12:02:00.5Z").as_deref(), Some("2026-12-01T12:02:00.500Z"));
+        assert_eq!(normalize_time("2026-12-01T12:02:00.123456+00:00").as_deref(), Some("2026-12-01T12:02:00.123Z"));
+        for bad in ["", "yesterday", "2026-13-01T00:00:00Z", "2026-12-01T12:02:00+02:00", "2026-12-01 12:02:00Z", "2026-12-01T12:02:00.Z", "2026-12-01T1a:02:00Z"] {
+            assert!(normalize_time(bad).is_none(), "{bad}");
+        }
+    }
+}

@@ -1,0 +1,97 @@
+<script setup lang="ts">
+// The devices of the administration as a table, with the one action a device has: revoking it. Revoking is for good
+// (the application has to register again and comes back as a new device), so the page asks first, in a dialog that
+// opens on "Cancel". After the server's answer the focus stays in the row, whose button is gone.
+import type { AdminDevice } from '~/utils/api-types'
+import type { ConfirmAsker } from '~/utils/confirm'
+import type { ListQuery } from '~/composables/useListQuery'
+
+const props = defineProps<{
+  devices: readonly AdminDevice[]
+  caption: string
+  /** The list this table belongs to: its columns then sort. */
+  list?: ListQuery
+  /** Show whose device it is (the list of all devices). */
+  users?: boolean
+}>()
+const emit = defineEmits<{ changed: [] }>()
+
+const { t } = useI18n()
+const session = useSession()
+const { busy, failure, send } = useAction()
+const dialog = ref<ConfirmAsker | null>(null)
+const table = ref<HTMLElement | null>(null)
+/** Only an administrator can open the page of a user; for anybody else the name is text. */
+const linked = computed(() => session.hasRole('admin'))
+
+async function revoke(device: AdminDevice) {
+  const confirmed = await dialog.value?.ask({
+    title: t('devices.confirmTitle', { name: device.name }),
+    text: t('devices.confirmRevoke'),
+    confirm: t('devices.revokeConfirm'),
+    danger: true,
+  })
+  if (!confirmed) return
+  const answer = await send('POST', `/api/admin/devices/${segment(device.id)}/revoke`, {}, t('devices.revokedDone', { name: device.name }))
+  if (!answer) return
+  emit('changed')
+  await nextTick()
+  table.value?.querySelector<HTMLElement>(`[data-device="${CSS.escape(device.id)}"] th`)?.focus()
+}
+</script>
+
+<template>
+  <ActionFailure :failure="failure" />
+  <div ref="table" class="table-wrap">
+    <table class="data-table" :class="{ wide: users }" :aria-busy="busy">
+      <caption>{{ caption }}</caption>
+      <thead>
+        <tr>
+          <SortHeader v-if="list" :list="list" column="name" :label="t('devices.name')" />
+          <th v-else scope="col">{{ t('devices.name') }}</th>
+          <template v-if="users">
+            <SortHeader v-if="list" :list="list" column="user" :label="t('devices.user')" />
+            <th v-else scope="col">{{ t('devices.user') }}</th>
+          </template>
+          <SortHeader v-if="list" :list="list" column="first_seen" :label="t('devices.firstSeen')" />
+          <th v-else scope="col">{{ t('devices.firstSeen') }}</th>
+          <SortHeader v-if="list" :list="list" column="last_seen" :label="t('devices.lastSeen')" />
+          <th v-else scope="col">{{ t('devices.lastSeen') }}</th>
+          <th scope="col">{{ t('devices.state') }}</th>
+          <th scope="col" class="actions">{{ t('common.actions') }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="device in props.devices" :key="device.id" :data-device="device.id">
+          <th scope="row" tabindex="-1" :data-label="t('devices.name')">
+            {{ device.name }}
+            <span class="cell-sub"><CopyValue :value="device.id" :what="t('common.deviceId')" short width="14rem" /></span>
+          </th>
+          <td v-if="users" :data-label="t('devices.user')">
+            <!-- The user was deleted: the device keeps the stored identifier, and there is no page to link to. -->
+            <template v-if="device.userId && device.userName === null">
+              <span data-user="deleted">{{ t('devices.deletedUser') }}</span>
+              <span class="cell-sub"><CopyValue :value="device.userId" :what="t('common.userId')" short width="10rem" /></span>
+            </template>
+            <template v-else>
+              <NuxtLink v-if="linked && device.userId" :to="`/admin/users/${segment(device.userId)}`">{{ device.userName }}</NuxtLink>
+              <template v-else>{{ device.userName }}</template>
+              <span class="cell-sub">{{ device.userEmail }}</span>
+            </template>
+          </td>
+          <td :data-label="t('devices.firstSeen')"><TimeUtc :value="device.firstSeenAt" minutes /></td>
+          <td :data-label="t('devices.lastSeen')"><TimeUtc :value="device.lastSeenAt" minutes /></td>
+          <td :data-label="t('devices.state')">
+            <StateBadge group="deviceState" :value="deviceStateOf(device)" />
+            <span v-if="device.revokedAt" class="cell-sub"><TimeUtc :value="device.revokedAt" minutes /></span>
+          </td>
+          <td class="actions" :data-label="t('common.actions')">
+            <button v-if="!device.revokedAt" type="button" class="button" data-action="revoke-device" :aria-label="t('devices.revokeNamed', { name: device.name })" @click="revoke(device)">{{ t('devices.revoke') }}</button>
+            <NoValue v-else :text="t('devices.noAction')" />
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <ConfirmDialog ref="dialog" />
+</template>

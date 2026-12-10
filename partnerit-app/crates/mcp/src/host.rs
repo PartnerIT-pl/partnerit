@@ -1,0 +1,817 @@
+//! The application side of agent launches: the tool registry, the launch register, the hook policy and the audit
+//! records. [`crate::server`] puts it on a Unix socket.
+
+use crate::hooks::{
+    tool_output, tool_use, Basis, Decision, HookEventKind, OutputFilter, PassOutputs, PassPrompts, PreToolPolicy,
+    PromptFilter, ShellProgramPolicy,
+};
+use crate::launch::{CliKind, GuardState, LaunchSecrets, LaunchTable, RegisterError};
+use crate::registry::{CallContext, Registry, ToolOutput, ToolSpec};
+use crate::secret_hooks::{audit_fields, SecretHooks};
+use partnerit_audit::{Context, Event, Outcome, Writer};
+use partnerit_secrets::{Incident, IncidentSink};
+use partnerit_identity::ConversationId;
+use serde_json::{json, Map, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use tokio::sync::broadcast;
+
+/// Kind of the audit record of a hook event. `partnerit-audit` has no event for it yet, so it is written as a custom kind
+/// (every string in it goes through the redactor). See the work package report.
+pub const AUDIT_KIND_HOOK: &str = "agent_hook";
+/// Kind of the audit record that gives the reasons of a launch that was not guarded (`AgentLaunched` has no field
+/// for them).
+pub const AUDIT_KIND_NOT_GUARDED: &str = "agent_launch_not_guarded";
+/// Kind of the audit record of a refused connection to the application socket.
+pub const AUDIT_KIND_REFUSED: &str = "app_connection_refused";
+/// Kind of the audit record that says how a launch ended, written right after its `agent_stopped` (job-4ga).
+/// `AgentStopped` in `partnerit-audit` has no field for it (only `cli` and `guarded`), so it is a record of its own, like
+/// [`AUDIT_KIND_NOT_GUARDED`] next to `agent_launched`.
+pub const AUDIT_KIND_STOP_REASON: &str = "agent_stop_reason";
+/// Kind of the audit record of a launch whose CLI reported another working directory than the one known (job-gpf).
+pub const AUDIT_KIND_DIRECTORY: &str = "agent_directory_changed";
+
+/// Who or what ended a launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndedBy {
+    /// The CLI's program ended by itself (the user typed `/exit`, the CLI crashed, ...).
+    ProgramEnded,
+    /// The user closed the launch's tab.
+    TabClosed,
+    /// The login ended or the window closed.
+    SessionEnded,
+    /// The start failed after the launch was registered.
+    StartFailed,
+}
+
+impl EndedBy {
+    /// Stable name for the audit log and the page.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EndedBy::ProgramEnded => "program_ended",
+            EndedBy::TabClosed => "tab_closed",
+            EndedBy::SessionEnded => "session_ended",
+            EndedBy::StartFailed => "start_failed",
+        }
+    }
+}
+
+/// How a launch ended ([`Host::end_launch_as`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchEnd {
+    pub by: EndedBy,
+    /// The terminal core's word for how the program ended (`exited`, `killed`, `connection_lost`, ...), when known.
+    pub reason: Option<String>,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+impl LaunchEnd {
+    /// An end with nothing known about the program.
+    pub fn by(by: EndedBy) -> LaunchEnd {
+        LaunchEnd { by, reason: None, exit_code: None, signal: None }
+    }
+}
+
+/// Settings of a [`Host`].
+#[derive(Debug, Clone)]
+pub struct HostConfig {
+    /// Version of the application, reported by `partnerit_status`.
+    pub app_version: String,
+    /// The logged-in user, for the audit records.
+    pub user_id: Option<String>,
+}
+
+/// Something that happened, for the user interface and the test driver. Carries no event content.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostEvent {
+    /// A hook event of a launch was decided.
+    Hook {
+        /// The launch.
+        conversation: ConversationId,
+        /// The event.
+        kind: HookEventKind,
+        /// `allow`, `deny` or `block`.
+        decision: &'static str,
+    },
+    /// A launch became guarded.
+    Guarded {
+        /// The launch.
+        conversation: ConversationId,
+    },
+    /// A tool was called.
+    ToolCall {
+        /// The launch.
+        conversation: ConversationId,
+        /// The registered tool name, or `None` for an unknown name.
+        tool: Option<String>,
+    },
+    /// A tool call finished (added in 1.3b: the window records the hosts of successful SSH connects and shows the
+    /// tools a launch used).
+    ToolFinished {
+        /// The launch.
+        conversation: ConversationId,
+        /// The registered tool name, or `None` for an unknown name.
+        tool: Option<String>,
+        /// The call succeeded.
+        ok: bool,
+    },
+    /// A hook event of a launch reported another working directory than the one known (job-gpf). Not sent for the
+    /// start directory the window sets ([`Host::set_launch_directory`]).
+    Directory {
+        /// The launch.
+        conversation: ConversationId,
+        /// The directory the CLI reported (absolute).
+        directory: String,
+    },
+}
+
+/// The application's agent-facing core. Share it with `Arc`.
+pub struct Host {
+    config: HostConfig,
+    registry: Registry,
+    launches: LaunchTable,
+    audit: Arc<Writer>,
+    pre_tool: Box<dyn PreToolPolicy>,
+    prompts: Box<dyn PromptFilter>,
+    outputs: Box<dyn OutputFilter>,
+    events: broadcast::Sender<HostEvent>,
+    calls: AtomicU64,
+    /// The approval gate, once enabled: `approval_wait` and the hold of risky shell commands in the pre-tool hook.
+    approvals: std::sync::OnceLock<Arc<partnerit_approvals::Approvals>>,
+    /// Asked before every tool call, once set (added for the window's login gate, work package 1.6c).
+    call_check: std::sync::OnceLock<CallCheck>,
+    /// The secret checks of the hook events (work package 6.2).
+    secrets: SecretHooks,
+    /// Where the incidents of the hook routes go (default: the audit log).
+    incidents: RwLock<Arc<dyn IncidentSink>>,
+}
+
+/// The tool every application offers: who the application thinks the caller is.
+pub const STATUS_TOOL: &str = "partnerit_status";
+
+/// A check run before every tool call ([`Host::set_call_check`]): `Ok` when work may start now, else the English text
+/// for the agent. The window passes its login gate here, so a call without a valid ticket is refused.
+pub type CallCheck = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// The error code of a tool call refused by the [`CallCheck`] (in the audit record and the tool error).
+pub const CALL_REFUSED: &str = "work_refused";
+
+impl Host {
+    /// A host with the first hook policy, the pass-through prompt and output filters, and the `partnerit_status` tool.
+    pub fn new(config: HostConfig, audit: Arc<Writer>) -> Arc<Host> {
+        Self::with_policy(config, audit, Box::new(ShellProgramPolicy), Box::new(PassPrompts), Box::new(PassOutputs))
+    }
+
+    /// A host with the given policy and filters.
+    pub fn with_policy(
+        config: HostConfig,
+        audit: Arc<Writer>,
+        pre_tool: Box<dyn PreToolPolicy>,
+        prompts: Box<dyn PromptFilter>,
+        outputs: Box<dyn OutputFilter>,
+    ) -> Arc<Host> {
+        let (events, _) = broadcast::channel(256);
+        let sink: Arc<dyn IncidentSink> = Arc::new(partnerit_secrets::AuditSink::new(audit.clone()));
+        let host = Arc::new(Host {
+            config,
+            registry: Registry::default(),
+            launches: LaunchTable::default(),
+            audit,
+            pre_tool,
+            prompts,
+            outputs,
+            events,
+            calls: AtomicU64::new(0),
+            approvals: std::sync::OnceLock::new(),
+            call_check: std::sync::OnceLock::new(),
+            secrets: SecretHooks::default(),
+            incidents: RwLock::new(sink),
+        });
+        let version = host.config.app_version.clone();
+        host.registry
+            .register(
+                ToolSpec {
+                    name: STATUS_TOOL.into(),
+                    description: "Reports what the partnerit application knows about this agent session: the \
+                                  conversation identity the application assigned to it, the application version and \
+                                  whether the launch is guarded (the application's hooks and tools are active). Takes \
+                                  no parameters."
+                        .into(),
+                    input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+                },
+                Arc::new(move |ctx: CallContext, _args| {
+                    let version = version.clone();
+                    Box::pin(async move { Ok(status_output(&ctx, &version)) })
+                }),
+            )
+            .expect("partnerit_status registers on an empty registry");
+        host
+    }
+
+    /// Version of the application.
+    pub fn app_version(&self) -> &str {
+        &self.config.app_version
+    }
+
+    /// The tool registry; other crates register their tools here.
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// Enables the approval gate: registers `approval_wait` and makes the pre-tool hook hold risky shell commands of
+    /// the agent (see [`crate::approvals`]). Without it, risky local commands are not held (the state before work
+    /// package 1.7b). The host gets the agent-side handle only; deciding is the panel's.
+    pub fn enable_approvals(&self, approvals: Arc<partnerit_approvals::Approvals>) -> Result<(), crate::registry::RegistryError> {
+        if self.approvals.get().is_some() {
+            return Err(crate::registry::RegistryError::Duplicate(crate::approvals::APPROVAL_WAIT_TOOL.into()));
+        }
+        crate::approvals::register(&self.registry, approvals.clone())?;
+        let _ = self.approvals.set(approvals);
+        Ok(())
+    }
+
+    /// Sets the check every tool call must pass before its handler runs (the window's login gate). A refused call is
+    /// recorded like any other (started, then finished with the error [`CALL_REFUSED`]) and returns the check's text.
+    /// Returns `false` when a check was already set (it is not replaced).
+    pub fn set_call_check(&self, check: CallCheck) -> bool {
+        self.call_check.set(check).is_ok()
+    }
+
+    /// Replaces where the incidents of the hook routes go (default: their `secret_detected` record in the audit log,
+    /// [`partnerit_secrets::AuditSink`]). Added in work package 6.2 for the incident panel and the synchronisation queue.
+    pub fn set_incident_sink(&self, sink: Arc<dyn IncidentSink>) {
+        *self.incidents.write().unwrap_or_else(|p| p.into_inner()) = sink;
+    }
+
+    fn record_incidents(&self, incidents: Vec<Incident>) {
+        if incidents.is_empty() {
+            return;
+        }
+        let sink = self.incidents.read().unwrap_or_else(|p| p.into_inner()).clone();
+        for i in incidents {
+            sink.record(i);
+        }
+    }
+
+    fn who(&self, conversation: &ConversationId) -> partnerit_secrets::Who {
+        partnerit_secrets::Who { user: self.config.user_id.clone(), conversation: Some(partnerit_audit::ConversationId::new(conversation.as_str())) }
+    }
+
+    /// The launch register.
+    pub fn launches(&self) -> &LaunchTable {
+        &self.launches
+    }
+
+    /// The audit log.
+    pub fn audit(&self) -> &Arc<Writer> {
+        &self.audit
+    }
+
+    /// Events for the user interface and the test driver.
+    pub fn subscribe(&self) -> broadcast::Receiver<HostEvent> {
+        self.events.subscribe()
+    }
+
+    /// Registers a launch and returns its credentials for the launch directory.
+    pub fn register_launch(&self, conversation: &ConversationId, cli: CliKind) -> Result<LaunchSecrets, RegisterError> {
+        self.launches.register(conversation, cli)
+    }
+
+    /// The guard state of an active launch.
+    pub fn guard_state(&self, conversation: &ConversationId) -> Option<GuardState> {
+        self.launches.guard_state(conversation)
+    }
+
+    /// Waits until the launch is guarded or `timeout` passes. When it is still not guarded, writes `AgentLaunched`
+    /// with `guarded: false` and a record with the reasons (once per launch).
+    pub async fn wait_guarded(&self, conversation: &ConversationId, timeout: Duration) -> Option<GuardState> {
+        let mut rx = self.subscribe();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let state = self.guard_state(conversation)?;
+            if state.guarded() {
+                return Some(state);
+            }
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        self.record_not_guarded(conversation);
+        self.guard_state(conversation)
+    }
+
+    fn record_not_guarded(&self, conversation: &ConversationId) {
+        if let Some((cli, state)) = self.launches.record_unguarded(conversation) {
+            let ctx = self.ctx(Some(conversation));
+            let _ = self.audit.append(&ctx, Event::AgentLaunched { cli: cli.as_str().into(), guarded: false });
+            let _ = self.audit.append(
+                &ctx,
+                custom(AUDIT_KIND_NOT_GUARDED, json!({"cli": cli.as_str(), "missing": state.missing()})),
+            );
+        }
+    }
+
+    /// Ends a launch: its credentials stop working, `AgentLaunched` is written if it was not yet, and
+    /// `AgentStopped` records whether it ran guarded. Says nothing about how it ended (the test driver's use); the
+    /// window uses [`Host::end_launch_as`].
+    pub fn end_launch(&self, conversation: &ConversationId) -> Option<GuardState> {
+        self.end_launch_with(conversation, None)
+    }
+
+    /// [`Host::end_launch`] followed by a record of how the launch ended ([`AUDIT_KIND_STOP_REASON`]).
+    pub fn end_launch_as(&self, conversation: &ConversationId, end: &LaunchEnd) -> Option<GuardState> {
+        self.end_launch_with(conversation, Some(end))
+    }
+
+    fn end_launch_with(&self, conversation: &ConversationId, end: Option<&LaunchEnd>) -> Option<GuardState> {
+        self.record_not_guarded(conversation);
+        self.secrets.forget(conversation);
+        let (cli, state, _) = self.launches.remove(conversation)?;
+        let ctx = self.ctx(Some(conversation));
+        let _ = self.audit.append(&ctx, Event::AgentStopped { cli: cli.as_str().into(), guarded: state.guarded() });
+        if let Some(end) = end {
+            let mut data = Map::new();
+            data.insert("cli".into(), json!(cli.as_str()));
+            data.insert("ended_by".into(), json!(end.by.as_str()));
+            data.insert("reason".into(), json!(end.reason));
+            data.insert("exit_code".into(), json!(end.exit_code));
+            data.insert("signal".into(), json!(end.signal));
+            let _ = self.audit.append(&ctx, custom(AUDIT_KIND_STOP_REASON, Value::Object(data)));
+        }
+        Some(state)
+    }
+
+    /// The working directory of an active launch as last known: the start directory, or the latest one a hook
+    /// event of its CLI reported.
+    pub fn launch_directory(&self, conversation: &ConversationId) -> Option<String> {
+        self.launches.directory(conversation)
+    }
+
+    /// Sets the start directory of an active launch (the window, right after [`Host::register_launch`]). No event
+    /// and no record: the window knows it already.
+    pub fn set_launch_directory(&self, conversation: &ConversationId, directory: &str) {
+        self.launches.set_directory(conversation, directory);
+    }
+
+    /// The `cwd` of a hook event (both CLIs send one with every event, `docs/spikes/hooks.md`). Another absolute
+    /// directory than the one known replaces it; a change from a known directory is recorded and announced.
+    fn note_directory(&self, conversation: &ConversationId, cli: CliKind, payload: &Value) {
+        let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else { return };
+        // A relative or empty `cwd` says nothing usable about where the CLI is.
+        if !std::path::Path::new(cwd).is_absolute() {
+            return;
+        }
+        let Some(previous) = self.launches.set_directory(conversation, cwd) else { return };
+        if let Some(previous) = previous {
+            // Paths are free text: the audit writer redacts them like every other string.
+            let _ = self.audit.append(
+                &self.ctx(Some(conversation)),
+                custom(AUDIT_KIND_DIRECTORY, json!({"cli": cli.as_str(), "directory": cwd, "previous": previous})),
+            );
+        }
+        self.emit(HostEvent::Directory { conversation: conversation.clone(), directory: cwd.to_string() });
+    }
+
+    pub(crate) fn ctx(&self, conversation: Option<&ConversationId>) -> Context {
+        Context {
+            user_id: self.config.user_id.clone(),
+            conversation: conversation.map(|c| partnerit_audit::ConversationId::new(c.as_str())),
+            ..Context::default()
+        }
+    }
+
+    fn emit(&self, e: HostEvent) {
+        let _ = self.events.send(e);
+    }
+
+    fn after_transition(&self, conversation: &ConversationId, t: Option<crate::launch::Transition>) {
+        if let Some(t) = t {
+            if t.became_guarded {
+                let _ = self
+                    .audit
+                    .append(&self.ctx(Some(conversation)), Event::AgentLaunched { cli: t.cli.as_str().into(), guarded: true });
+                self.emit(HostEvent::Guarded { conversation: conversation.clone() });
+            }
+        }
+    }
+
+    /// The MCP `initialize` arrived on the connection bound to `conversation`.
+    pub(crate) fn on_initialized(&self, conversation: &ConversationId) {
+        let t = self.launches.mark_initialized(conversation);
+        self.after_transition(conversation, t);
+    }
+
+    pub(crate) fn record_refused(&self, role: &str, reason: &str) {
+        let _ = self.audit.append(&self.ctx(None), custom(AUDIT_KIND_REFUSED, json!({"role": role, "reason": reason})));
+    }
+
+    pub(crate) fn next_call_id(&self) -> String {
+        format!("mcp-{}", self.calls.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// Runs one MCP tool call for a bound connection. Returns the text for the model and whether it is an error.
+    pub(crate) async fn call_tool(
+        &self,
+        conversation: &ConversationId,
+        cli: CliKind,
+        name: &str,
+        args: Option<Map<String, Value>>,
+    ) -> (String, bool) {
+        let call_id = self.next_call_id();
+        let ctx = self.ctx(Some(conversation));
+        let started = std::time::Instant::now();
+        let resolved = self.registry.resolve(name, args);
+        // Only a registered name goes into the unredacted `tool` field; an unknown name the agent sent goes into the
+        // redacted summary.
+        let (tool_field, summary) = match &resolved {
+            Ok(r) => (name.to_string(), r.summary.as_ref().map(|f| f(&r.args)).unwrap_or_else(|| summarise(&r.args))),
+            Err(crate::registry::Rejection::UnknownTool { .. }) => ("(unknown)".to_string(), format!("requested tool name: {name}")),
+            Err(crate::registry::Rejection::BadArguments { tool, .. }) => (tool.clone(), "arguments rejected".to_string()),
+        };
+        if self
+            .audit
+            .append(&ctx, Event::ToolCallStarted { tool: tool_field.clone(), call_id: call_id.clone(), arguments_summary: summary })
+            .is_err()
+        {
+            return ("The application could not write its audit log, so the tool did not run.".into(), true);
+        }
+        self.emit(HostEvent::ToolCall {
+            conversation: conversation.clone(),
+            tool: resolved.as_ref().ok().map(|_| name.to_string()),
+        });
+        let (text, outcome) = match resolved {
+            Err(crate::registry::Rejection::UnknownTool { message }) => {
+                (message, Outcome::Error { code: "unknown_tool".into() })
+            }
+            Err(crate::registry::Rejection::BadArguments { message, .. }) => {
+                (message, Outcome::Error { code: "invalid_arguments".into() })
+            }
+            Ok(_) if self.call_check.get().is_some_and(|c| c().is_err()) => {
+                let text = self.call_check.get().and_then(|c| c().err()).unwrap_or_default();
+                (text, Outcome::Error { code: CALL_REFUSED.into() })
+            }
+            Ok(crate::registry::Resolved { handler, args, .. }) => {
+                let guard = self.guard_state(conversation).unwrap_or_default();
+                let cctx = CallContext { conversation: conversation.clone(), cli, guard, call_id: call_id.clone() };
+                match handler(cctx, args).await {
+                    Ok(ToolOutput { text }) => (text, Outcome::Ok),
+                    Err(e) => (e.message, Outcome::Error { code: e.code }),
+                }
+            }
+        };
+        let is_error = !matches!(outcome, Outcome::Ok);
+        let known = !matches!(outcome, Outcome::Error { ref code } if code == "unknown_tool");
+        let finished = HostEvent::ToolFinished { conversation: conversation.clone(), tool: known.then(|| tool_field.clone()), ok: !is_error };
+        let _ = self.audit.append(
+            &ctx,
+            Event::ToolCallFinished {
+                tool: tool_field,
+                call_id,
+                outcome,
+                duration_ms: started.elapsed().as_millis() as u64,
+                output_bytes: text.len() as u64,
+            },
+        );
+        self.emit(finished);
+        (text, is_error)
+    }
+
+    /// Test driver only: runs a tool call as if it came over the MCP connection of `conversation` (same checks, same
+    /// audit records), for driver cases that need no agent CLI. Returns the text for the model and whether it is an
+    /// error. Absent from release builds (`scripts/check-release-has-no-test-driver.sh`).
+    #[cfg(feature = "test-driver")]
+    pub async fn call_tool_direct(
+        &self,
+        conversation: &ConversationId,
+        cli: CliKind,
+        name: &str,
+        args: Option<Map<String, Value>>,
+    ) -> (String, bool) {
+        self.call_tool(conversation, cli, name, args).await
+    }
+
+    /// Decides one hook event. `key` is the hook key the bridge presented; `payload` is the event as the CLI sent it.
+    pub fn handle_hook(&self, key: &str, cli: CliKind, event_name: &str, payload: &[u8]) -> Decision {
+        let kind = HookEventKind::from_name(event_name);
+        let mut data = Map::new();
+        data.insert("cli".into(), json!(cli.as_str()));
+        data.insert("event".into(), json!(kind.as_str()));
+        data.insert("event_name".into(), json!(event_name));
+
+        let Some((conversation, launch_cli)) = self.launches.by_hook_key(key) else {
+            let d = if kind.fails_closed() {
+                Decision::refuse(kind, "Denied by the partnerit application: this agent launch is not known to the application.")
+            } else {
+                Decision::Allow
+            };
+            data.insert("basis".into(), json!("unknown_launch"));
+            data.insert("decision".into(), json!(d.as_str()));
+            let _ = self.audit.append(&self.ctx(None), custom(AUDIT_KIND_HOOK, Value::Object(data)));
+            return d;
+        };
+        let ctx = self.ctx(Some(&conversation));
+        if launch_cli != cli {
+            data.insert("launch_cli".into(), json!(launch_cli.as_str()));
+        }
+
+        let parsed: Option<Value> = serde_json::from_slice(payload).ok().filter(Value::is_object);
+        // First, so that what this event decides already sees where the CLI is now.
+        if let Some(p) = &parsed {
+            self.note_directory(&conversation, cli, p);
+        }
+        let decision = match (&parsed, kind) {
+            (None, k) => {
+                data.insert("basis".into(), json!("unreadable"));
+                if k.fails_closed() {
+                    Decision::refuse(k, "Denied by the partnerit application: the hook event could not be read.")
+                } else {
+                    Decision::Allow
+                }
+            }
+            (Some(p), HookEventKind::PreTool) => {
+                let tool = tool_use(p);
+                let pd = self.pre_tool.decide(cli, &tool);
+                data.insert("tool".into(), json!(tool.tool));
+                if let Some(id) = &tool.call_id {
+                    data.insert("call_id".into(), json!(id));
+                }
+                if let Some(cmd) = &tool.command {
+                    // Free text: the audit writer redacts it before it is hashed and written.
+                    data.insert("command".into(), json!(cmd));
+                }
+                data.insert("basis".into(), json!(pd.basis.as_str()));
+                match &pd.basis {
+                    Basis::Runs(p) => {
+                        data.insert("programs".into(), json!(p));
+                    }
+                    Basis::CannotTell(r) => {
+                        data.insert("unseen".into(), json!(r));
+                    }
+                    _ => {}
+                }
+                // The guarded programs are denied first, unconditionally; then a read of a credential file (work
+                // package 6.2); the approval gate looks only at what both let through.
+                let who = self.who(&conversation);
+                let secret = if pd.decision == Decision::Allow { self.secrets.pre_tool(&who, cli, &tool, p) } else { Default::default() };
+                audit_fields(&secret, &mut data);
+                let denied = secret.decision.clone();
+                self.record_incidents(secret.incidents);
+                match (denied, &pd.decision, &tool.command, self.approvals.get()) {
+                    (Some(d), _, _, _) => {
+                        data.insert("secret_check".into(), json!("credential_file"));
+                        d
+                    }
+                    (None, Decision::Allow, Some(cmd), Some(approvals)) => {
+                        // The command runs where the CLI is: the event's own `cwd`. A payload without one (none of
+                        // the captured payloads lacks it) falls back to the launch's last known directory instead of
+                        // leaving the hold unmeasured.
+                        let cwd = tool.cwd.clone().or_else(|| self.launches.directory(&conversation));
+                        self.local_gate(approvals, &conversation, cli, cmd, cwd.as_deref(), &mut data).unwrap_or(pd.decision)
+                    }
+                    _ => pd.decision,
+                }
+            }
+            (Some(p), HookEventKind::PostTool | HookEventKind::PostToolFailure) => {
+                let tool = tool_use(p);
+                data.insert("tool".into(), json!(tool.tool));
+                if let Some(id) = &tool.call_id {
+                    data.insert("call_id".into(), json!(id));
+                }
+                if let Some(out) = tool_output(p) {
+                    data.insert("output_bytes".into(), json!(out.to_string().len()));
+                }
+                // The secret check (work package 6.2) first; the extension point's replacement only when it found
+                // nothing.
+                let secret = self.secrets.post_tool(&conversation, &self.who(&conversation), cli, &tool, p, kind == HookEventKind::PostToolFailure);
+                audit_fields(&secret, &mut data);
+                let replaced = secret.decision.clone();
+                self.record_incidents(secret.incidents);
+                let decision = match (replaced, kind, tool_output(p)) {
+                    (Some(d), _, _) => Some(d),
+                    (None, HookEventKind::PostTool, Some(out)) => self.outputs.filter(cli, &tool, out).map(|output| Decision::Replace { output }),
+                    _ => None,
+                };
+                if decision.is_some() {
+                    data.insert("output_replaced".into(), json!(true));
+                }
+                decision.unwrap_or(Decision::Allow)
+            }
+            (Some(p), HookEventKind::Prompt) => {
+                // The prompt text is the user's: only its size is recorded.
+                let prompt = p.get("prompt").and_then(Value::as_str).unwrap_or("");
+                data.insert("prompt_bytes".into(), json!(prompt.len()));
+                let secret = self.secrets.prompt(&conversation, &self.who(&conversation), cli, prompt);
+                audit_fields(&secret, &mut data);
+                let blocked = secret.decision.clone();
+                self.record_incidents(secret.incidents);
+                blocked.unwrap_or_else(|| self.prompts.check(cli, prompt))
+            }
+            (Some(p), HookEventKind::SessionStart) => {
+                if let Some(src) = p.get("source").and_then(Value::as_str) {
+                    data.insert("source".into(), json!(src));
+                }
+                Decision::Allow
+            }
+            (Some(_), _) => Decision::Allow,
+        };
+        data.insert("decision".into(), json!(decision.as_str()));
+        let recorded = self.audit.append(&ctx, custom(AUDIT_KIND_HOOK, Value::Object(data)));
+        // Every decision is an audit record: when the record cannot be written, events that fail closed are refused.
+        let decision = if recorded.is_err() && kind.fails_closed() {
+            Decision::refuse(kind, "Denied by the partnerit application: its audit log could not be written.")
+        } else {
+            decision
+        };
+        self.emit(HostEvent::Hook { conversation: conversation.clone(), kind, decision: decision.as_str() });
+        if kind == HookEventKind::SessionStart && parsed.is_some() {
+            let t = self.launches.mark_session_start(&conversation);
+            self.after_transition(&conversation, t);
+        }
+        decision
+    }
+
+    /// The bridge's notice about a post-tool (or post-tool failure) event too large to forward (hook protocol 3,
+    /// job-5d5.6). The bridge has already withheld the output where the CLI allows it; the application records the
+    /// event (`agent_hook`, basis `oversized`, with the sizes) and one incident "unchecked: too large"
+    /// ([`SecretHooks::unchecked`]), and answers `allow` (the bridge prints its withholding replacement whatever the
+    /// answer). The notice carries no content of the event.
+    pub fn handle_oversized(&self, key: &str, cli: CliKind, event_name: &str, notice: &[u8]) -> Decision {
+        let kind = HookEventKind::from_name(event_name);
+        let mut data = Map::new();
+        data.insert("cli".into(), json!(cli.as_str()));
+        data.insert("event".into(), json!(kind.as_str()));
+        data.insert("event_name".into(), json!(event_name));
+        let Some((conversation, launch_cli)) = self.launches.by_hook_key(key) else {
+            data.insert("basis".into(), json!("unknown_launch"));
+            data.insert("oversized".into(), json!(true));
+            data.insert("decision".into(), json!("allow"));
+            let _ = self.audit.append(&self.ctx(None), custom(AUDIT_KIND_HOOK, Value::Object(data)));
+            return Decision::Allow;
+        };
+        if launch_cli != cli {
+            data.insert("launch_cli".into(), json!(launch_cli.as_str()));
+        }
+        // A notice that does not parse still announces an unchecked output: the incident is recorded with what is
+        // known (the event name), and its reach for the model is unknown.
+        let parsed = serde_json::from_slice::<crate::secret_hooks::OversizedNotice>(notice).ok();
+        let n = parsed.clone().unwrap_or_else(|| crate::secret_hooks::OversizedNotice {
+            withheld: kind == HookEventKind::PostTool,
+            replacement: "unknown".into(),
+            ..Default::default()
+        });
+        data.insert("basis".into(), json!(if parsed.is_some() { "oversized" } else { "oversized_unreadable_notice" }));
+        data.insert("tool".into(), json!(n.tool));
+        if let Some(id) = &n.call_id {
+            data.insert("call_id".into(), json!(id));
+        }
+        data.insert("event_bytes".into(), json!(n.event_bytes));
+        data.insert("event_bytes_exact".into(), json!(n.event_bytes_exact));
+        if let Some(b) = n.output_bytes {
+            data.insert("output_bytes".into(), json!(b));
+        }
+        data.insert("limit".into(), json!(n.limit));
+        data.insert("output_withheld".into(), json!(n.withheld));
+        data.insert("replacement".into(), json!(n.replacement));
+        let incident = self.secrets.unchecked(&self.who(&conversation), cli, kind.as_str(), &n);
+        data.insert("secrets".into(), json!(1));
+        data.insert("secret_rules".into(), json!([incident.rule.clone()]));
+        self.record_incidents(vec![incident]);
+        data.insert("decision".into(), json!("allow"));
+        let _ = self.audit.append(&self.ctx(Some(&conversation)), custom(AUDIT_KIND_HOOK, Value::Object(data)));
+        self.emit(HostEvent::Hook { conversation, kind, decision: "allow" });
+        Decision::Allow
+    }
+}
+
+impl Host {
+    /// The approval gate's part of a pre-tool decision; `None` leaves the program rule's decision.
+    fn local_gate(
+        &self,
+        approvals: &Arc<partnerit_approvals::Approvals>,
+        conversation: &ConversationId,
+        cli: CliKind,
+        command: &str,
+        cwd: Option<&str>,
+        data: &mut Map<String, Value>,
+    ) -> Option<Decision> {
+        use crate::approvals::{local_gate, secret_message, LocalGate};
+        match local_gate(approvals, conversation.as_str(), command, cwd) {
+            LocalGate::Pass => None,
+            LocalGate::Approved { approval } => {
+                data.insert("gate".into(), json!("approved"));
+                data.insert("approval".into(), json!(approval));
+                None
+            }
+            LocalGate::Held { approval, risks, message } => {
+                data.insert("gate".into(), json!("held"));
+                data.insert("approval".into(), json!(approval));
+                data.insert("risks".into(), json!(risks));
+                Some(Decision::Deny { reason: message })
+            }
+            LocalGate::Secret { rule } => {
+                data.insert("gate".into(), json!("refused_secret"));
+                data.insert("rule".into(), json!(rule));
+                self.record_incidents(vec![self.secrets.command_refused(&self.who(conversation), cli, &rule)]);
+                Some(Decision::Deny { reason: secret_message(&rule) })
+            }
+            LocalGate::Failed { message } => {
+                data.insert("gate".into(), json!("error"));
+                Some(Decision::Deny { reason: message })
+            }
+        }
+    }
+}
+
+/// A record of a kind `partnerit-audit` does not model yet. Every string in `data` is redacted by the writer.
+fn custom(kind: &str, data: Value) -> Event {
+    Event::Unknown { kind: kind.into(), data }
+}
+
+/// Short summary of tool arguments for the audit log (the writer redacts it).
+fn summarise(args: &Map<String, Value>) -> String {
+    let mut s = Value::Object(args.clone()).to_string();
+    if s.len() > 512 {
+        let mut cut = 509;
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s.truncate(cut);
+        s.push_str("...");
+    }
+    s
+}
+
+fn status_output(ctx: &CallContext, version: &str) -> ToolOutput {
+    let v = json!({
+        "conversation": ctx.conversation.as_str(),
+        "cli": ctx.cli.as_str(),
+        "application": "partnerit",
+        "application_version": version,
+        "guarded": ctx.guard.guarded(),
+        "not_guarded_because": ctx.guard.missing(),
+    });
+    ToolOutput::text(serde_json::to_string_pretty(&v).unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn host(dir: &std::path::Path) -> Arc<Host> {
+        let audit = Arc::new(
+            Writer::open(
+                dir.join("audit.jsonl"),
+                partnerit_audit::WriterConfig { device_id: "device-fake-call-check".into() },
+                Arc::new(crate::PassThroughRedactor),
+                Arc::new(partnerit_audit::SystemClock),
+            )
+            .unwrap(),
+        );
+        Host::new(HostConfig { app_version: "0".into(), user_id: None }, audit)
+    }
+
+    #[tokio::test]
+    async fn a_finished_call_is_announced_with_its_tool_and_outcome() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let conv = ConversationId::native("conv-finished-event").unwrap();
+        let mut rx = host.subscribe();
+        host.call_tool(&conv, CliKind::Copilot, STATUS_TOOL, None).await;
+        host.call_tool(&conv, CliKind::Copilot, "no_such_tool", None).await;
+        let mut finished = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            if let HostEvent::ToolFinished { conversation, tool, ok } = e {
+                assert_eq!(conversation, conv);
+                finished.push((tool, ok));
+            }
+        }
+        assert_eq!(finished, vec![(Some(STATUS_TOOL.to_string()), true), (None, false)]);
+    }
+
+    #[tokio::test]
+    async fn the_call_check_refuses_tool_calls_and_the_refusal_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let conv = ConversationId::native("conv-call-check").unwrap();
+        let (text, is_error) = host.call_tool(&conv, CliKind::Claude, STATUS_TOOL, None).await;
+        assert!(!is_error, "no check set: the call runs ({text})");
+
+        let open = Arc::new(AtomicBool::new(false));
+        let o = open.clone();
+        assert!(host.set_call_check(Arc::new(move || if o.load(Ordering::SeqCst) { Ok(()) } else { Err("not logged in".into()) })));
+        assert!(!host.set_call_check(Arc::new(|| Ok(()))), "a second check does not replace the first");
+        let (text, is_error) = host.call_tool(&conv, CliKind::Claude, STATUS_TOOL, None).await;
+        assert!(is_error);
+        assert_eq!(text, "not logged in");
+        let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+        assert!(log.contains(CALL_REFUSED), "the refusal is in the audit log");
+
+        open.store(true, Ordering::SeqCst);
+        let (_, is_error) = host.call_tool(&conv, CliKind::Claude, STATUS_TOOL, None).await;
+        assert!(!is_error, "the check lets the call through again");
+    }
+}

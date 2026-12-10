@@ -1,0 +1,392 @@
+// Preview data of the server's pages (`npm run preview:pages`, scripts/preview-pages.sh). It fills a throwaway database
+// through the real endpoints only: accounts of every role and state, devices, and uploads of all four streams in the
+// shapes of tests/e2e-manager.mjs, with enough rows to see paging, every state and every flag kind. Nothing is written
+// to the database directly. Every name, host and value is visibly fake; the secret-shaped strings are assembled at run
+// time and appear only in uploads that the intake must refuse.
+//
+//   node tests/preview-data.mjs load            fill the database behind PREVIEW_BASE_URL, write PREVIEW_STATE_FILE
+//   node tests/preview-data.mjs code <account>  print the address, the fake password and the current code of an account
+import { createHash } from 'node:crypto'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD } from './lib/fake.mjs'
+import { Jar, makeClient } from './lib/client.mjs'
+import { totp } from './lib/totp.mjs'
+
+const STATE_FILE = process.env.PREVIEW_STATE_FILE
+const [mode = 'load', which] = process.argv.slice(2)
+
+if (mode === 'code') {
+  const state = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
+  const account = state.accounts[which]
+  if (!account) {
+    console.error(`unknown account; one of: ${Object.keys(state.accounts).join(', ')}`)
+    process.exit(2)
+  }
+  console.log(`${account.email}  password: ${account.password}  code: ${account.secret ? totp(account.secret) : '(second factor not set up)'}`)
+  process.exit(0)
+}
+
+const B = process.env.PREVIEW_BASE_URL
+const ADMIN_SECRET = readFileSync(process.env.PREVIEW_ADMIN_TOTP_FILE, 'utf8').trim()
+const sha = (value) => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex')
+const { http, signIn, registerDevice, login, freshIp } = makeClient(B)
+const must = (res, what) => {
+  if (res.status !== 200) throw new Error(`${what}: ${res.status} ${res.text.slice(0, 200)}`)
+  return res
+}
+
+// A deterministic sequence, so that two runs give the same preview.
+let seed = 20261208
+const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648)
+const pick = (list) => list[next() % list.length]
+const pad = (n, width = 2) => String(n).padStart(width, '0')
+
+// Secret-shaped text, assembled here and never written in full in a file: the intake must refuse every upload that holds it.
+const BEARER = `Bearer ${'Pv1x'.repeat(7)}`
+const TOKEN_VALUE = `${'pv'.repeat(8)}-fake-value`
+
+// ---- accounts ----
+const admin = await signIn(ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_SECRET)
+
+/** Creates a user as the administrator; with `setUp` the user also chooses the fake password and enrols the second factor. */
+async function account(email, name, roles, { setUp = true } = {}) {
+  const created = must(await http('POST', '/api/admin/users', { jar: admin, ip: '10.0.0.1', json: { email, name, roles } }), `create ${email}`)
+  const out = { id: created.data.user.id, email, name, roles, password: USER_PASSWORD, secret: null, invitation: created.data.invitation.url }
+  if (!setUp) return out
+  const token = new URL(out.invitation).searchParams.get('token')
+  const jar = new Jar()
+  const ip = freshIp()
+  must(await http('POST', '/api/auth/reset-password', { jar, ip, json: { token, newPassword: USER_PASSWORD } }), `password of ${email}`)
+  must(await http('POST', '/api/auth/sign-in/email', { jar, ip, json: { email, password: USER_PASSWORD } }), `sign-in of ${email}`)
+  const enable = must(await http('POST', '/api/auth/two-factor/enable', { jar, ip, json: { password: USER_PASSWORD } }), `enrolment of ${email}`)
+  out.secret = new URL(enable.data.totpURI).searchParams.get('secret')
+  must(await http('POST', '/api/auth/two-factor/verify-totp', { jar, ip, json: { code: totp(out.secret) } }), `first code of ${email}`)
+  await http('POST', '/api/auth/sign-out', { jar, ip, json: {} })
+  out.invitation = null
+  return out
+}
+
+const accounts = {
+  admin: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD, secret: ADMIN_SECRET, roles: ['admin'] },
+  manager: await account('manager@example.invalid', 'Preview Manager', ['manager']),
+  operatorA: await account('operator-a@example.invalid', 'Preview Operator A', ['operator']),
+  operatorB: await account('operator-b@example.invalid', 'Preview Operator B', ['operator']),
+  lead: await account('team-lead@example.invalid', 'Preview Team Lead', ['manager', 'operator']),
+  banned: await account('banned@example.invalid', 'Preview Banned Operator', ['operator']),
+  // An operator whose application has uploaded nothing yet: every list is empty for this account.
+  newcomer: await account('new-operator@example.invalid', 'Preview New Operator', ['operator']),
+  // Invited, never set up: the list shows "setup pending", and the invitation opens the first step of /setup.
+  invited: await account('invited@example.invalid', 'Preview Invited Operator', ['operator'], { setUp: false }),
+  // Signed in with a password only: every signed-in page sends this account to /setup.
+  noSecondFactor: await account('no-second-factor@example.invalid', 'Preview Without Second Factor', ['manager'], { setUp: false }),
+}
+{
+  const a = accounts.noSecondFactor
+  const jar = new Jar()
+  const ip = freshIp()
+  must(await http('POST', '/api/auth/reset-password', { jar, ip, json: { token: new URL(a.invitation).searchParams.get('token'), newPassword: USER_PASSWORD } }), 'password of the account without a second factor')
+  a.invitation = null
+}
+
+// ---- devices ----
+const enrol = async (name, user) => {
+  const deviceId = await registerDevice(name)
+  return { deviceId, name, token: (await login({ deviceId, email: user.email, secret: user.secret })).access_token, next: { audit: 1, beads: 1, incidents: 1, kb: 1, registry: 1 } }
+}
+const devA = await enrol('preview-laptop-a', accounts.operatorA)
+const devA2 = await enrol('preview-workstation-a', accounts.operatorA)
+const devB = await enrol('preview-laptop-b', accounts.operatorB)
+const devOld = await enrol('preview-retired-laptop-b', accounts.operatorB)
+const devBanned = await enrol('preview-laptop-of-banned', accounts.banned)
+// A user who is deleted further down: the two devices stay in the list, revoked, with only the stored user identifier.
+// The account is not in `accounts`, because nobody can sign in with it afterwards.
+const departed = await account('departed@example.invalid', 'Preview Departed Operator', ['operator'])
+const devDeparted = await enrol('preview-laptop-of-departed', departed)
+const devDeparted2 = await enrol('preview-desktop-of-departed', departed)
+
+/** Uploads payloads as consecutive items of a stream, in batches the intake accepts. */
+async function send(dev, stream, payloads) {
+  for (let at = 0; at < payloads.length; at += 200) {
+    const part = payloads.slice(at, at + 200)
+    const items = part.map((payload, i) => ({ number: dev.next[stream] + i, sha256: sha(payload), payload }))
+    must(await http('POST', '/api/sync/batch', { headers: { authorization: `Bearer ${dev.token}` }, json: { v: 1, stream, items } }), `upload of ${stream} from ${dev.name}`)
+    dev.next[stream] += part.length
+  }
+}
+
+// ---- identifiers of the knowledge base ----
+const S1 = '11111111-1111-4111-8111-111111111111'
+const S2 = '22222222-2222-4222-8222-222222222222'
+const S3 = '33333333-3333-4333-8333-333333333333'
+const NIL = '00000000-0000-0000-0000-000000000000'
+const H = (n) => `aaaaaaaa-0000-4000-8000-0000000000${pad(n)}`
+const F = (n) => `ffffffff-0000-4000-8000-000000000${pad(n, 3)}`
+const SYSTEMS = [S1, S1, S1, S2, S2, S3]
+const hostOf = { [S1]: [H(1), H(2)], [S2]: [H(3)], [S3]: [H(4), H(5)] }
+
+// ---- incidents (crates/feed/src/incidents.rs, crates/mcp/src/secret_hooks.rs) ----
+const RULES = [
+  ['text.secret.password', 'password'], ['text.secret.password', 'password'], ['text.secret.token', 'token'], ['posix.secret.token', 'token'],
+  ['text.secret.private-key', 'private_key'], ['text.secret.other', 'other'],
+]
+const ROUTES = [
+  ['tool_result', { kind: 'tool_call', tool: 'tmux_ssh_run' }], ['tool_result', { kind: 'tool_call', tool: 'rdp_run' }], ['command', { kind: 'tool_call', tool: 'tmux_ssh_run' }],
+  ['claude_code_tool', { kind: 'agent_hook', tool: 'Bash' }], ['copilot_tool', { kind: 'agent_hook', tool: 'shell' }], ['user_prompt', { kind: 'prompt', tool: null }],
+]
+const REACH = ['yes', 'no', 'no', 'unknown']
+function incident(id, o) {
+  return {
+    v: 1, kind: 'incident', incident_id: id, id, who: { user: o.user, conversation: o.conversation }, where: { system: o.system, host: o.host, session: o.session },
+    detected_at: o.at, route: o.route, rule: o.rule, secret_type: o.type, marker: `[REDACTED:${o.type}:1]`,
+    location: { origin: { ...o.origin, call_id: `call-${id}` }, field: 'output', line: 1, offset: 4 },
+    reached: { model: o.model, host: o.reachedHost, disk: o.disk }, state: { state: 'open' }, correlation: 'fake-correlation-key', occurrences: o.occurrences,
+  }
+}
+const decision = (id, state, by, at) => ({ v: 1, kind: 'incident_state', incident_id: id, state: { state, by, at } })
+
+/** `count` incidents of one device over the four weeks before 2026-12-08, most of them decided. */
+function incidentsOf(prefix, user, count, { undecided = 3 } = {}) {
+  const out = []
+  for (let i = 1; i <= count; i++) {
+    const id = `${prefix}-${pad(i, 3)}`
+    const day = 10 + Math.floor(((i - 1) * 28) / count)
+    const at = new Date(Date.UTC(2026, 10, day, 7 + (next() % 10), next() % 60, next() % 60))
+    const [rule, type] = pick(RULES)
+    const [route, origin] = pick(ROUTES)
+    const system = pick(SYSTEMS)
+    out.push(incident(id, {
+      user, conversation: `conv-${prefix}-${pad(1 + (i % 7))}`, system, host: pick(hostOf[system]), session: `sess-${prefix}-${pad(1 + (i % 5))}`, at: at.toISOString(),
+      route, origin, rule, type, model: pick(REACH), reachedHost: route === 'command' ? 'no' : pick(REACH), disk: pick(['unknown', 'unknown', 'no', 'yes']), occurrences: 1 + (next() % 9 === 0 ? next() % 6 : 0),
+    }))
+    if (i <= count - undecided) out.push(decision(id, next() % 3 === 0 ? 'dismissed' : 'confirmed', user, new Date(at.getTime() + (5 + (next() % 240)) * 60000).toISOString()))
+  }
+  return out
+}
+// An output too large to check: not a detection. The rule names the reason and the secret type is `unchecked`.
+const unchecked = (id, user, at, model) => incident(id, {
+  user, conversation: 'conv-a-03', system: S1, host: H(1), session: 'sess-a-02', at, route: 'claude_code_tool', origin: { kind: 'agent_hook', tool: 'Bash' },
+  rule: 'hook.unchecked.too-large', type: 'unchecked', model, reachedHost: 'no', disk: 'unknown', occurrences: 1,
+})
+const incidentsA = [
+  ...incidentsOf('inc-a', 'operator-a', 34),
+  unchecked('inc-a-unchecked-1', 'operator-a', '2026-12-05T10:12:00.000Z', 'no'),
+  unchecked('inc-a-unchecked-2', 'operator-a', '2026-12-07T15:40:00.000Z', 'unknown'),
+  decision('inc-a-unchecked-1', 'confirmed', 'operator-a', '2026-12-05T10:30:00.000Z'),
+  { v: 1, kind: 'incident', incident_id: 'inc-a-refused', id: 'inc-a-refused', access_token: TOKEN_VALUE },
+]
+const incidentsA2 = incidentsOf('inc-w', 'operator-a', 12, { undecided: 1 })
+const incidentsB = incidentsOf('inc-b', 'operator-b', 21, { undecided: 4 })
+
+// ---- audit (crates/audit): a hash chain per device ----
+const genesis = (device) => sha(`partnerit-audit-genesis-v1:${device}`)
+function auditChain(dev, specs, { breakAt = null } = {}) {
+  let prev = genesis(dev.deviceId)
+  return specs.map((spec, i) => {
+    const seq = i + 1
+    const hash = sha(`record-${dev.deviceId}-${seq}`)
+    const record = {
+      v: 1, seq, prev: seq === breakAt ? sha('some other record') : prev, ts: spec.ts, device: dev.deviceId, user: spec.user, conversation: spec.conversation ?? null,
+      system: spec.system ?? null, host: spec.host ?? null, session: spec.session ?? null, kind: spec.kind, data: spec.data ?? {}, hash,
+    }
+    prev = hash
+    return record
+  })
+}
+const COMMANDS = ['df -h', 'systemctl status nginx', 'journalctl -u backup --since today', 'uptime', 'ls -la /var/backups', 'Get-Service Spooler', 'ip -br addr', 'tail -n 50 /var/log/syslog']
+/** A working day of one device: a login, tool calls with their results, approvals, a logout. */
+function workingDays(user, prefix, days, callsPerDay) {
+  const specs = []
+  for (let d = 0; d < days; d++) {
+    const at = (minute) => new Date(Date.UTC(2026, 10, 24 + d, 8, minute, (d * 7) % 60)).toISOString()
+    let minute = 0
+    specs.push({ ts: at(minute++), user, kind: 'login' })
+    for (let c = 1; c <= callsPerDay; c++) {
+      const system = pick(SYSTEMS)
+      const where = { user, conversation: `conv-${prefix}-${pad(1 + (c % 4))}`, system, host: pick(hostOf[system]), session: `sess-${prefix}-${pad(1 + (c % 3))}` }
+      const tool = pick(['tmux_ssh_run', 'tmux_ssh_run', 'tmux_ssh_run', 'rdp_run', 'vnc_screenshot', 'tmux_ssh_connect'])
+      const callId = `call-${prefix}-${d}-${c}`
+      if (c % 5 === 0) {
+        const approval = `ap-${prefix}-${d}-${c}`
+        specs.push({ ts: at(minute++), ...where, kind: 'approval_requested', data: { approval_id: approval, command: 'systemctl restart nginx', impact_summary: 'restarts one service on one host' } })
+        specs.push({ ts: at(minute++), ...where, kind: pick(['approval_approved', 'approval_approved', 'approval_cancelled', 'approval_timed_out']), data: { approval_id: approval, impact_summary: 'restarts one service on one host' } })
+      }
+      specs.push({ ts: at(minute++), ...where, kind: 'tool_call_started', data: { tool, call_id: callId, arguments_summary: pick(COMMANDS) } })
+      specs.push({ ts: at(minute++), ...where, kind: 'tool_call_finished', data: { tool, call_id: callId, outcome: { status: pick(['ok', 'ok', 'ok', 'ok', 'error', 'refused']) }, duration_ms: 40 + (next() % 4000), output_bytes: next() % 20000 } })
+    }
+    specs.push({ ts: at(minute++), user, kind: 'logout' })
+  }
+  return specs
+}
+// Device A: one record whose `prev` is wrong (number 4) and one record the intake refuses (the last one).
+const auditA = auditChain(devA, [
+  ...workingDays('operator-a', 'a', 1, 6),
+  { ts: '2026-11-25T08:30:00.000Z', user: 'operator-a', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-01', kind: 'tool_call_started', data: { tool: 'tmux_ssh_run', call_id: 'call-a-x', arguments_summary: `curl -H "Authorization: ${BEARER}" https://svc.example.test` } },
+], { breakAt: 4 })
+// A record the application withheld itself (crates/feed/src/audit.rs): a stub with the reason and no data.
+const auditA2 = auditChain(devA2, workingDays('operator-a', 'w', 6, 10)).map((record, i) => (i === 20 ? { ...record, data: {}, withheld: { reason: 'oversized', bytes: 912344 } } : record))
+const auditB = auditChain(devB, workingDays('operator-b', 'b', 2, 5))
+const auditOld = auditChain(devOld, workingDays('operator-b', 'r', 1, 2))
+
+// ---- beads (crates/feed/src/beads.rs) ----
+const header = (database, prefix, kind, seq, extra = {}) => ({ v: 1, kind, database_id: database, scope: database.startsWith('system:') ? 'system' : database === 'general' ? 'general' : 'area', scope_id: database === 'general' ? null : database.split(':')[1], prefix, project_id: `proj-${database}`, seq, ...extra })
+const issueLine = (id, o) => ({ id, title: o.title, status: o.status ?? 'open', priority: o.priority ?? 2, issue_type: o.type ?? 'task', assignee: o.assignee ?? null, labels: o.labels ?? [], created_by: o.by ?? 'operator-a', created_at: o.created ?? '2026-11-20T10:00:00Z', updated_at: o.updated ?? o.created ?? '2026-11-20T10:00:00Z', closed_at: o.closed ?? null })
+/** The journal of one Beads database: every issue is created, some are updated and closed, one is deleted. */
+function journal(database, prefix, actor, titles) {
+  const out = []
+  let seq = 0
+  const event = (op, id, issue, minute) => out.push({ ...header(database, prefix, 'event', ++seq), ts: `2026-11-${pad(20 + (seq % 9))}T10:${pad(minute % 60)}:00Z`, op, issue_id: id, actor, record: { seq, op, issue_id: id, issue } })
+  titles.forEach(([title, o = {}], i) => {
+    const id = `${prefix}-${i + 1}`
+    const base = { title, priority: o.priority ?? 1 + (i % 4), type: o.type ?? pick(['task', 'task', 'bug', 'chore']), labels: o.labels ?? [], by: actor, created: `2026-11-${pad(20 + (i % 9))}T09:${pad(i)}:00Z` }
+    event('create', id, issueLine(id, base), i)
+    if (o.progress) event('update', id, issueLine(id, { ...base, status: 'in_progress', assignee: o.assignee ?? actor, updated: `2026-12-0${1 + (i % 7)}T11:${pad(i)}:00Z` }), i + 20)
+    if (o.closed) event('close', id, issueLine(id, { ...base, status: 'closed', assignee: o.assignee ?? actor, updated: `2026-12-0${1 + (i % 7)}T14:${pad(i)}:00Z`, closed: `2026-12-0${1 + (i % 7)}T14:${pad(i)}:00Z` }), i + 40)
+    if (o.deleted) event('delete', id, undefined, i + 50)
+  })
+  return out
+}
+const DB1 = `system:${S1}`
+const beadsA = [
+  // The first upload of a database is a full export. One of its issues was withheld by the application (too large):
+  // the server knows that it exists and nothing else about it.
+  { ...header(DB1, 'bil', 'snapshot', 0, { export_id: 'exp-1', part: 1, issues: [{ id: 'bil-9', withheld: { reason: 'oversized', bytes: 999999 } }] }) },
+  { ...header(DB1, 'bil', 'snapshot_end', 0, { export_id: 'exp-1', parts: 1, issue_count: 1, resume: { seq: 0, ts: '2026-11-20T08:00:00Z', issue_id: 'bil-9', project_id: `proj-${DB1}` } }) },
+  ...journal(DB1, 'bil', 'operator-a', [
+    ['Fix the nightly backup job', { priority: 0, type: 'bug', labels: ['backup', 'ops'], progress: true, assignee: 'operator-a' }],
+    ['Rotate the web server certificates', { priority: 1, labels: ['certificates'], closed: true }],
+    ['Renew the VPN licence', { priority: 3, labels: ['vpn'], progress: true, assignee: 'operator-b' }],
+    ['Prune old snapshots', { priority: 4, type: 'chore', deleted: true }],
+    ['Move the log archive to the second volume', { priority: 2, labels: ['storage'] }],
+    ['Document the restore procedure', { priority: 2, type: 'task', labels: ['backup', 'docs'], closed: true }],
+    ['Check why the monitoring agent restarts every night on the application host and collect its logs before the next window', { priority: 1, type: 'bug', labels: ['monitoring'] }],
+    ['Update the firewall rules after the network change', { priority: 1, progress: true }],
+  ]),
+  ...journal('general', 'gn', 'operator-a', [['Plan the maintenance window', { priority: 2, progress: true }], ['Order replacement disks', { priority: 3, closed: true }], ['Review the on-call schedule', { priority: 3 }]]),
+  ...journal('area:ops', 'ar', 'operator-a', [['Tidy the runbooks', { priority: 3 }], ['Agree the naming of test hosts', { priority: 4, type: 'chore', closed: true }]]),
+]
+const beadsRefused = [{ ...header(DB1, 'bil', 'event', 90), ts: '2026-12-08T10:05:00Z', op: 'update', issue_id: 'bil-3', actor: 'operator-a', record: { seq: 90, op: 'update', issue_id: 'bil-3', issue: issueLine('bil-3', { title: `Leaked ${BEARER}` }) } }]
+const beadsB = journal(`system:${S2}`, 'ml', 'operator-b', [
+  ['Upgrade the mail relay', { priority: 1, progress: true }], ['Add the second MX record', { priority: 2, closed: true }], ['Investigate the delayed queue', { priority: 0, type: 'bug', labels: ['mail'] }],
+  ['Archive mailboxes of former staff', { priority: 3, type: 'chore' }],
+])
+
+// ---- knowledge base (crates/kb/src/changes.rs) ----
+const fact = (id, host, key, value, at, extra = {}) => ({ id, host_id: host, key, value, collector: extra.collector ?? 'linux.identity', command: extra.command ?? `read ${key}`, collected_at: at, confidence: extra.confidence ?? 'read', ...(extra.supersedes ? { supersedes: extra.supersedes } : {}) })
+function knowledge(pairs) {
+  let seq = 0
+  return pairs.map(([system, kind, body, at]) => ({ seq: ++seq, at, system_id: system, kind, ...body }))
+}
+const added = (system, n, host, key, value, at, extra) => [system, 'fact_added', { fact_id: F(n), host_id: host, fact: fact(F(n), host, key, value, at, extra) }, at]
+const kbA = knowledge([
+  added(NIL, 90, H(9), 'net.hostname', 'unplaced.example.test', '2026-11-20T12:00:00Z'),
+  added(S1, 1, H(1), 'os.release.id', 'debian', '2026-11-20T12:01:00Z', { command: 'cat /etc/os-release' }),
+  added(S1, 2, H(1), 'os.release.version_id', '12', '2026-11-20T12:01:00Z', { command: 'cat /etc/os-release' }),
+  added(S1, 3, H(1), 'net.hostname', 'web1.example.test', '2026-11-20T12:02:00Z', { command: 'hostname -f' }),
+  added(S1, 4, H(1), 'net.addresses', ['192.0.2.10', '2001:db8::10'], '2026-11-20T12:02:00Z', { command: 'ip -br addr', collector: 'linux.network' }),
+  added(S1, 5, H(1), 'hw.cpu.count', 8, '2026-11-20T12:03:00Z', { command: 'nproc', collector: 'linux.hardware' }),
+  added(S1, 6, H(1), 'hw.memory.total_mb', 32100, '2026-11-20T12:03:00Z', { command: 'free -m', collector: 'linux.hardware' }),
+  added(S1, 7, H(1), 'svc.nginx.enabled', true, '2026-11-20T12:04:00Z', { command: 'systemctl is-enabled nginx', collector: 'linux.services' }),
+  added(S1, 8, H(1), 'svc.backup.schedule', '02:30 daily', '2026-11-20T12:04:00Z', { command: 'systemctl list-timers backup.timer', collector: 'linux.services', confidence: 'to_confirm' }),
+  [S1, 'fact_superseded', { fact_id: F(9), host_id: H(1), supersedes: F(2), fact: fact(F(9), H(1), 'os.release.version_id', '13', '2026-12-02T09:00:00Z', { command: 'cat /etc/os-release', supersedes: F(2) }) }, '2026-12-02T09:00:00Z'],
+  added(S1, 10, H(1), 'svc.legacy-ftp.enabled', true, '2026-11-20T12:05:00Z', { command: 'systemctl is-enabled vsftpd', collector: 'linux.services' }),
+  [S1, 'fact_gone', { fact_id: F(10), host_id: H(1), key: 'svc.legacy-ftp.enabled', collector: 'linux.services', gone_at: '2026-12-03T09:00:00Z' }, '2026-12-03T09:00:00Z'],
+  added(S1, 11, H(2), 'os.release.id', 'debian', '2026-11-21T12:01:00Z', { command: 'cat /etc/os-release' }),
+  added(S1, 12, H(2), 'os.release.version_id', '12', '2026-11-21T12:01:00Z', { command: 'cat /etc/os-release' }),
+  added(S1, 13, H(2), 'net.hostname', 'db1.example.test', '2026-11-21T12:02:00Z', { command: 'hostname -f' }),
+  added(S1, 14, H(2), 'svc.postgresql.version', '17.2', '2026-11-21T12:03:00Z', { command: 'psql --version', collector: 'linux.services' }),
+  [S1, 'host_placed', { document_id: `host:${H(9)}`, host_id: H(9), from_system_id: NIL }, '2026-11-22T08:00:00Z'],
+  [S1, 'note_added', { document_id: `system:${S1}`, note_id: 'note-1', note: { id: 'note-1', document_id: `system:${S1}`, kind: 'observation', text: 'Backups run at night and take about forty minutes.', basis: 'systemctl list-timers backup.timer', author: 'operator-a', created_at: '2026-11-22T09:00:00Z', refs: ['svc.backup.schedule'] } }, '2026-11-22T09:00:00Z'],
+  [S1, 'note_added', { document_id: `system:${S1}`, note_id: 'note-2', note: { id: 'note-2', document_id: `system:${S1}`, kind: 'conclusion', text: 'The web host can be restarted during the day; the database host only in the maintenance window.', basis: 'agreed with the owner of the system', author: 'operator-a', created_at: '2026-11-23T09:00:00Z', refs: [] } }, '2026-11-23T09:00:00Z'],
+  [S1, 'document_regenerated', { document_id: `system:${S1}`, sha256: sha('preview document version 1'), bytes: 1840 }, '2026-11-23T09:05:00Z'],
+  [S1, 'document_regenerated', { document_id: `system:${S1}`, sha256: sha('preview document version 2'), bytes: 2312 }, '2026-12-02T09:05:00Z'],
+  [S1, 'document_regenerated', { document_id: `system:${S1}`, sha256: sha('preview document version 2'), bytes: 2312 }, '2026-12-03T09:05:00Z'],
+  [S1, 'document_regenerated', { document_id: `host:${H(1)}`, sha256: sha('preview host document'), bytes: 960 }, '2026-12-03T09:06:00Z'],
+])
+const kbRefused = [{ seq: kbA.length + 1, at: '2026-12-04T09:00:00Z', system_id: S1, kind: 'note_added', document_id: `system:${S1}`, note_id: 'note-3', note: { id: 'note-3', document_id: `system:${S1}`, kind: 'conclusion', text: `Token is ${BEARER}`, basis: 'x', author: 'operator-a', created_at: '2026-12-04T09:00:00Z' } }]
+const kbB = knowledge([
+  added(S2, 20, H(3), 'net.hostname', 'mail1.example.test', '2026-11-24T12:01:00Z', { command: 'hostname -f' }),
+  added(S2, 21, H(3), 'os.release.id', 'rocky', '2026-11-24T12:01:00Z', { command: 'cat /etc/os-release' }),
+  added(S2, 22, H(3), 'os.release.version_id', '9.5', '2026-11-24T12:01:00Z', { command: 'cat /etc/os-release' }),
+  added(S3, 30, H(4), 'net.hostname', 'files1.example.test', '2026-11-26T12:01:00Z', { command: 'hostname', collector: 'windows.identity' }),
+  added(S3, 31, H(4), 'os.caption', 'Windows Server 2025 Standard', '2026-11-26T12:01:00Z', { command: 'Get-CimInstance Win32_OperatingSystem', collector: 'windows.identity' }),
+  added(S3, 32, H(5), 'net.hostname', 'files2.example.test', '2026-11-26T12:05:00Z', { command: 'hostname', collector: 'windows.identity' }),
+  [S2, 'document_regenerated', { document_id: `system:${S2}`, sha256: sha('preview mail document'), bytes: 1210 }, '2026-11-24T12:10:00Z'],
+])
+
+// ---- registry of systems and hosts (crates/feed/src/registry.rs) ----
+// System 1 and 2 are named by the stations that made them; system 3 has knowledge and no registry entry (an older
+// application), so the pages show its identifier. Station B then attaches to system 1 and places its mail host in it
+// too (one host record in two systems), makes a second system with the same prefix (a prefix collision), and records
+// the mail host a second time in it (another record of the same machine: "also in", information).
+const S5 = '55555555-5555-4555-8555-555555555555'
+const fingerprint = (label) => ({ kind: 'ssh-host-key', algorithm: 'ED25519', value: `SHA256:${Buffer.from(`preview-fake-fingerprint-${label}`).toString('base64').replace(/=+$/, '')}` })
+function registry(entries) {
+  let seq = 0
+  return entries.map(([kind, body, at]) => ({ seq: ++seq, at, kind, ...body }))
+}
+const registryA = registry([
+  ['system_created', { system_id: S1, name: 'Billing', prefix: 'bil', area: 'finance', created_by: 'operator-a' }, '2026-11-20T11:00:00.000Z'],
+  ['host_created', { host_id: H(1), machine_name: 'web1', address: 'web1.example.test:22', fingerprints: [fingerprint('web1')] }, '2026-11-20T11:01:00.000Z'],
+  ['host_assigned', { host_id: H(1), system_id: S1 }, '2026-11-20T11:02:00.000Z'],
+  ['host_address_added', { host_id: H(1), address: '192.0.2.10:22' }, '2026-11-20T11:03:00.000Z'],
+  ['host_created', { host_id: H(2), machine_name: 'db1', address: 'db1.example.test:22', fingerprints: [fingerprint('db1'), { kind: 'rdp-certificate', algorithm: null, value: `SHA256:${Buffer.from('preview-fake-certificate-db1').toString('base64').replace(/=+$/, '')}` }] }, '2026-11-21T11:01:00.000Z'],
+  ['host_assigned', { host_id: H(2), system_id: S1 }, '2026-11-21T11:02:00.000Z'],
+])
+const registryRefused = [{ seq: registryA.length + 1, at: '2026-12-04T10:00:00.000Z', kind: 'system_renamed', system_id: S1, name: `Billing ${BEARER}` }]
+const registryB = registry([
+  ['system_created', { system_id: S2, name: 'Mail relay', prefix: 'ml', area: 'infrastructure', created_by: 'operator-b' }, '2026-11-24T11:00:00.000Z'],
+  ['host_created', { host_id: H(3), machine_name: 'mail1', address: 'mail1.example.test:22', fingerprints: [fingerprint('mail1')] }, '2026-11-24T11:01:00.000Z'],
+  ['host_assigned', { host_id: H(3), system_id: S2 }, '2026-11-24T11:02:00.000Z'],
+  ['system_adopted', { system_id: S1, name: 'Billing', prefix: 'bil', area: 'finance', created_by: 'operator-b' }, '2026-12-01T09:01:00.000Z'],
+  ['host_assigned', { host_id: H(3), system_id: S1 }, '2026-12-01T09:02:00.000Z'],
+  ['system_created', { system_id: S5, name: 'Billing (second station)', prefix: 'bil', area: null, created_by: 'operator-b' }, '2026-12-02T09:00:00.000Z'],
+  ['host_created', { host_id: H(13), machine_name: 'MAIL1', address: 'mail1.example.test:22', fingerprints: [fingerprint('mail1')] }, '2026-12-02T09:01:00.000Z'],
+  ['host_assigned', { host_id: H(13), system_id: S5 }, '2026-12-02T09:02:00.000Z'],
+])
+
+// ---- upload ----
+await send(devA, 'registry', registryA)
+await send(devA, 'registry', registryRefused)
+await send(devB, 'registry', registryB)
+// A device downloads the description of a system another station made (the attach of the application): the server
+// records who downloaded which system, from which device and when.
+for (const [dev, system] of [[devB, S1], [devA2, S2]]) {
+  must(await http('GET', `/api/sync/registry/systems/${system}`, { headers: { authorization: `Bearer ${dev.token}` } }), `download of ${system}`)
+}
+await send(devA, 'incidents', incidentsA)
+await send(devA2, 'incidents', incidentsA2)
+await send(devB, 'incidents', incidentsB)
+await send(devA, 'audit', auditA)
+await send(devA2, 'audit', auditA2)
+await send(devB, 'audit', auditB)
+await send(devOld, 'audit', auditOld)
+await send(devA, 'beads', beadsA)
+await send(devA, 'beads', beadsRefused)
+await send(devB, 'beads', beadsB)
+await send(devA, 'kb', kbA)
+await send(devA, 'kb', kbRefused)
+await send(devB, 'kb', kbB)
+// A repeat of a stored number with different content: the intake keeps the first one and raises a conflict flag.
+{
+  const payload = { ...incidentsB[0], occurrences: 99 }
+  must(await http('POST', '/api/sync/batch', { headers: { authorization: `Bearer ${devB.token}` }, json: { v: 1, stream: 'incidents', items: [{ number: 1, sha256: sha(payload), payload }] } }), 'the conflicting repeat')
+}
+
+// ---- states of accounts and devices ----
+must(await http('POST', `/api/admin/users/${accounts.banned.id}/ban`, { jar: admin, ip: '10.0.0.1', json: { reason: 'preview: left the team' } }), 'ban')
+must(await http('POST', `/api/admin/devices/${devOld.deviceId}/revoke`, { jar: admin, ip: '10.0.0.1', json: {} }), 'revoke')
+must(await http('DELETE', `/api/admin/users/${departed.id}`, { jar: admin, ip: '10.0.0.1' }), 'delete the departed user')
+
+const state = {
+  base: B,
+  accounts,
+  devices: { a: devA.deviceId, a2: devA2.deviceId, b: devB.deviceId, old: devOld.deviceId, banned: devBanned.deviceId, departed: devDeparted.deviceId, departed2: devDeparted2.deviceId },
+  systems: { s1: S1, s2: S2, s3: S3, s5: S5, unassigned: NIL },
+  hosts: { h1: H(1), h2: H(2), h3: H(3) },
+  database: DB1,
+  brokenRecord: 4,
+  refusedRecord: auditA.length,
+  withheldRecord: 21,
+}
+writeFileSync(STATE_FILE, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
+console.log(`preview data loaded: ${Object.keys(accounts).length} accounts, 7 devices (2 of a deleted user), ${incidentsA.length + incidentsA2.length + incidentsB.length} incident items, ${auditA.length + auditA2.length + auditB.length + auditOld.length} audit records`)

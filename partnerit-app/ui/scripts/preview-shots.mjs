@@ -1,0 +1,1027 @@
+// Screenshots and keyboard checks of the development preview (preview.html) in headless Chromium, driven over the
+// DevTools protocol with Node's own WebSocket. For development only: it starts its own Vite server on 127.0.0.1:5174
+// and a Chromium with a fresh profile in a temporary directory, which resolves no host but 127.0.0.1.
+//
+// Usage (from partnerit-app/ui, under the memory cap):
+//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs [--only <substring>] [--keys <substring>] [--no-shots] [--no-keys]
+//   (--only keeps the screenshots whose name contains the text, --keys the groups of keyboard checks whose title does)
+//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced]
+// Writes PNG files to partnerit-app/tmp/ui-preview/ (git-ignored).
+//
+// Every screenshot is followed by a layout check of the same page (`LINT` lines): a control outside the window or
+// covered by something else, a control smaller than 24 px, a button without a name, text clipped without an ellipsis,
+// a page that scrolls sideways. The keyboard checks (`PASS`/`FAIL` lines) run in the normal mode and with every newer
+// platform feature switched off. The script exits 1 when a keyboard check fails or the layout check finds something.
+import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const ui = new URL('..', import.meta.url).pathname
+const out = join(ui, '..', 'tmp', 'ui-preview')
+const args = process.argv.slice(2)
+const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null
+const onlyKeys = args.includes('--keys') ? args[args.indexOf('--keys') + 1] : null
+const PORT = 5174
+const BASE = `http://127.0.0.1:${PORT}/preview.html`
+const CHROMIUM = process.env.PARTNERIT_CHROMIUM ?? '/usr/sbin/chromium'
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+mkdirSync(out, { recursive: true })
+const children = []
+const profile = mkdtempSync(join(tmpdir(), 'partnerit-ui-preview-'))
+
+function cleanup() {
+  for (const c of children) if (c.exitCode === null) c.kill('SIGTERM')
+  try {
+    rmSync(profile, { recursive: true, force: true })
+  } catch {}
+}
+process.on('exit', cleanup)
+process.on('SIGINT', () => process.exit(130))
+
+// ---- the Vite server
+const vite = spawn(join(ui, 'node_modules/.bin/vite'), ['--host', '127.0.0.1', '--port', String(PORT), '--strictPort'], { cwd: ui, stdio: ['ignore', 'pipe', 'pipe'] })
+children.push(vite)
+let viteLog = ''
+vite.stdout.on('data', (d) => (viteLog += d))
+vite.stderr.on('data', (d) => (viteLog += d))
+for (let i = 0; ; i++) {
+  try {
+    if ((await fetch(BASE)).ok) break
+  } catch {}
+  if (i > 100 || vite.exitCode !== null) throw new Error(`vite did not start:\n${viteLog}`)
+  await sleep(100)
+}
+
+// ---- Chromium
+const chrome = spawn(
+  CHROMIUM,
+  [
+    '--headless=new',
+    `--user-data-dir=${profile}`,
+    '--remote-debugging-port=0',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-extensions',
+    '--disable-sync',
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--disable-default-apps',
+    '--disable-gpu',
+    '--hide-scrollbars',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    '--proxy-server=127.0.0.1:9',
+    '--proxy-bypass-list=127.0.0.1',
+    'about:blank',
+  ],
+  { stdio: ['ignore', 'ignore', 'pipe'] },
+)
+children.push(chrome)
+let wsUrl = null
+for (let i = 0; i < 200 && !wsUrl; i++) {
+  const f = join(profile, 'DevToolsActivePort')
+  if (existsSync(f)) {
+    const [port, path] = readFileSync(f, 'utf8').trim().split('\n')
+    if (port && path) wsUrl = `ws://127.0.0.1:${port}${path}`
+  }
+  await sleep(50)
+}
+if (!wsUrl) throw new Error('Chromium did not open its DevTools port')
+
+// ---- a minimal DevTools client
+const ws = new WebSocket(wsUrl)
+await new Promise((r, j) => {
+  ws.onopen = r
+  ws.onerror = j
+})
+let nextId = 1
+const pending = new Map()
+ws.onmessage = (m) => {
+  const msg = JSON.parse(m.data)
+  if (msg.id && pending.has(msg.id)) {
+    const { resolve, reject } = pending.get(msg.id)
+    pending.delete(msg.id)
+    if (msg.error) reject(new Error(`${msg.error.message}`))
+    else resolve(msg.result)
+  }
+}
+const send = (method, params = {}, sessionId) =>
+  new Promise((resolve, reject) => {
+    const id = nextId++
+    pending.set(id, { resolve, reject })
+    ws.send(JSON.stringify({ id, method, params, sessionId }))
+  })
+
+const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
+const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
+const page = (method, params) => send(method, params, sessionId)
+await page('Page.enable')
+await page('Runtime.enable')
+
+const evaluate = async (expression) => {
+  const r = await page('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+  if (r.exceptionDetails) throw new Error(`${expression.slice(0, 200)}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`)
+  return r.result.value
+}
+const waitFor = async (expression, ms = 8000) => {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (await evaluate(`Boolean(${expression})`)) return true
+    await sleep(50)
+  }
+  throw new Error(`timed out waiting for ${expression}`)
+}
+
+async function setup({ width = 1280, height = 800, dark = false, forced = false, scale = 1 }) {
+  await page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+  await page('Emulation.setEmulatedMedia', {
+    features: [
+      { name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' },
+      { name: 'forced-colors', value: forced ? 'active' : 'none' },
+      { name: 'prefers-reduced-motion', value: 'reduce' },
+    ],
+  })
+  // 200 % text: the browser's default font sizes, which the page's rem units follow (the OS text scale's route).
+  await page('Page.setFontSizes', { fontSizes: { standard: 16 * scale, fixed: 13 * scale } })
+}
+
+async function open(query) {
+  await page('Page.navigate', { url: `${BASE}?${query}` })
+  await waitFor(`document.querySelector('#app')?.children.length`)
+  await waitFor('window.__preview?.ready')
+  await sleep(500)
+}
+
+const files = []
+async function shot(name) {
+  const { data } = await page('Page.captureScreenshot', { format: 'png' })
+  writeFileSync(join(out, `${name}.png`), Buffer.from(data, 'base64'))
+  files.push(`${name}.png`)
+}
+
+const num = (flag, fallback) => (args.includes(flag) ? Number(args[args.indexOf(flag) + 1]) : fallback)
+
+// ---- a probe for development: --eval '<query>' '<expression>' prints the expression's value on that page
+if (args.includes('--eval')) {
+  const i = args.indexOf('--eval')
+  await setup({ width: num('--width', 1280), height: num('--height', 800), scale: num('--scale', 1), dark: args.includes('--dark'), forced: args.includes('--forced') })
+  await open(args[i + 1])
+  console.log(JSON.stringify(await evaluate(args[i + 2]), null, 1))
+  ws.close()
+  cleanup()
+  process.exit(0)
+}
+
+// ---- the layout check, run in the page after each screenshot
+const LINT = `(() => {
+  const out = []
+  const vw = innerWidth, vh = innerHeight
+  if (document.documentElement.scrollWidth > vw + 1) out.push('the page scrolls sideways (' + document.documentElement.scrollWidth + ' > ' + vw + ')')
+  const modal = [...document.querySelectorAll('dialog[open]')].filter((d) => d.matches(':modal')).pop()
+  const scope = modal ?? document
+  const name = (e) => e.dataset?.testid || e.id || (e.getAttribute?.('aria-label') ?? '') || (e.textContent || '').trim().slice(0, 28) || e.tagName
+  const visible = (e) => {
+    const r = e.getBoundingClientRect()
+    return r.width > 1.5 && r.height > 1.5 && getComputedStyle(e).visibility !== 'hidden'
+  }
+  const scrollParent = (e) => {
+    for (let p = e.parentElement; p; p = p.parentElement) {
+      const s = getComputedStyle(p)
+      if (/(auto|scroll)/.test(s.overflowX + s.overflowY) && (p.scrollWidth > p.clientWidth + 1 || p.scrollHeight > p.clientHeight + 1)) return p
+    }
+    return null
+  }
+  // What lies over the page by design: an open panel, view, menu or popover covers what is under it.
+  const OVERLAY = '.side-panel, .main-view, .popover-panel, .menu, dialog'
+  const controls = [...scope.querySelectorAll('button, input, select, textarea, a[href], [role=tab], [tabindex="0"]')].filter((e) => visible(e) && !e.closest('.xterm'))
+  for (const e of controls) {
+    const r = e.getBoundingClientRect()
+    if (!scrollParent(e)) {
+      if (r.left < -1 || r.top < -1 || r.right > vw + 1 || r.bottom > vh + 1) out.push(name(e) + ' is outside the window')
+      else {
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+        if (hit && hit !== e && !e.contains(hit) && !hit.contains(e)) {
+          const over = hit.closest(OVERLAY)
+          if (!over || over.contains(e)) out.push(name(e) + ' is covered by ' + name(hit.closest('button, [data-testid], [id]') ?? hit))
+        }
+      }
+    }
+    const boxed = e.matches('input[type=checkbox], input[type=radio]') ? e.closest('label') ?? e : e
+    const b = boxed.getBoundingClientRect()
+    if (e.matches('button, [role=tab], input, select') && (b.width < 23.5 || b.height < 23.5)) out.push(name(e) + ' is smaller than 24 px (' + Math.round(b.width) + 'x' + Math.round(b.height) + ')')
+    if (e.matches('button, [role=tab]') && !(e.getAttribute('aria-label') || e.getAttribute('aria-labelledby') || (e.textContent || '').trim())) out.push('a button has no name: ' + e.outerHTML.slice(0, 80))
+  }
+  for (const e of scope.querySelectorAll('h1, h2, h3, p, span, label, button, th, td, dt, dd, kbd, legend, code')) {
+    if (!visible(e) || e.closest('.xterm') || e.closest('.visually-hidden')) continue
+    const s = getComputedStyle(e)
+    if (s.display === 'inline') continue
+    if (e.scrollWidth > e.clientWidth + 1 && s.overflowX !== 'visible' && s.textOverflow !== 'ellipsis' && !/(auto|scroll)/.test(s.overflowX)) out.push(name(e) + ' clips its text')
+  }
+  // The selected tab is whole in the strip, with its close button.
+  const strip = document.querySelector('.tabstrip')
+  const selected = strip?.querySelector('[data-selected=true]')
+  if (strip && selected && scope === document) {
+    const s = strip.getBoundingClientRect(), t = selected.getBoundingClientRect()
+    if (t.left < s.left - 1 || t.right > s.right + 1) out.push('the selected tab is cut by the end of the tab strip')
+  }
+  // A tab that gave up width still shows the start of its title with an ellipsis, not a sliver of a letter.
+  if (strip && scope === document) {
+    for (const title of strip.querySelectorAll('.tab-title')) {
+      const w = title.getBoundingClientRect().width
+      if (w < parseFloat(getComputedStyle(title).fontSize) * 1.4) out.push('a tab title is squeezed to ' + Math.round(w) + ' px: "' + (title.textContent || '').trim() + '"')
+    }
+  }
+  // The first column of a table starts in one line under its heading, also in a row that carries a mark at its start.
+  for (const table of scope.querySelectorAll('.data-table')) {
+    if (!visible(table)) continue
+    const starts = [...table.querySelectorAll('thead > tr > th:first-child, tbody > tr > td:first-child')].filter(visible).map((td) => {
+      const s = getComputedStyle(td)
+      return Math.round((td.getBoundingClientRect().left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft)) * 2) / 2
+    })
+    if (starts.length && Math.max(...starts) - Math.min(...starts) > 0.5) out.push('the first column of a table starts at ' + [...new Set(starts)].join(' and ') + ' px')
+  }
+  // A table shown as cards reads from the start of each line: a value set to its column's end would stand apart.
+  for (const td of scope.querySelectorAll('.data-table tbody td')) {
+    const s = getComputedStyle(td)
+    if (!visible(td) || s.display !== 'block' || s.textAlign === 'start' || s.textAlign === 'left') continue
+    out.push('a line of a card is set to the ' + s.textAlign + ': "' + (td.dataset.label || '') + '"')
+    break
+  }
+  // A select takes the look of the other fields. With the engine's own appearance WebKitGTK keeps its own font, fill
+  // and arrow, whatever the stylesheet says.
+  for (const select of scope.querySelectorAll('select')) {
+    if (visible(select) && getComputedStyle(select).appearance !== 'none') out.push('a select keeps the appearance of the engine: #' + select.id)
+  }
+  // The list of a full view keeps a readable height, whatever the head and the open filters above it take.
+  for (const region of scope.querySelectorAll('.main-view .table-region')) {
+    const r = region.getBoundingClientRect()
+    if (r.width <= 1.5 || getComputedStyle(region).visibility === 'hidden') continue
+    if (r.height < 6 * parseFloat(getComputedStyle(region).fontSize)) out.push('the list of a view is squeezed to ' + Math.round(r.height) + ' px')
+    // A list that starts or ends below the view's edge can be reached: the view scrolls.
+    const view = region.closest('.main-view')
+    if (view && r.bottom > view.getBoundingClientRect().bottom + 1 && view.scrollHeight <= view.clientHeight + 1) out.push('the list of a view ends ' + Math.round(r.bottom - view.getBoundingClientRect().bottom) + ' px below the view, which does not scroll')
+  }
+  // A side panel that is open must be seen.
+  for (const p of document.querySelectorAll('.side-panel')) {
+    if (getComputedStyle(p).display === 'none') continue
+    const r = p.getBoundingClientRect()
+    if (r.width < 200 || r.right > vw + 1 || r.left < -1) out.push(name(p) + ' is open but not in view (' + Math.round(r.width) + ' px wide at ' + Math.round(r.left) + ')')
+  }
+  // An open menu or popover hangs at its button, not somewhere else.
+  for (const m of document.querySelectorAll('.menu, .popover-panel')) {
+    if (!visible(m)) continue
+    const t = document.querySelector('[aria-controls="' + m.id + '"]')?.getBoundingClientRect()
+    const r = m.getBoundingClientRect()
+    if (t && (Math.abs(r.top - t.bottom) > 16 && Math.abs(r.bottom - t.top) > 16 || r.right < t.left || r.left > t.right)) out.push(name(m) + ' is not at its button')
+    if (r.left < -1 || r.top < -1 || r.right > vw + 1 || r.bottom > vh + 1) out.push(name(m) + ' is outside the window')
+  }
+  return out
+})()`
+// The contrast of the text that is really on the page: every visible text node's colour against the background that
+// is painted under it (the nearest opaque background of an ancestor, with translucent ones blended on the way and
+// the element's own opacity applied). WCAG 2.2 limits: 4.5:1, and 3:1 for large text. This measures the pairs the
+// rendered views use; scripts/check-contrast.mjs measures the token pairs without a browser.
+const CONTRAST = `(() => {
+  const parse = (c) => {
+    let m = c.match(/^rgba?\\(([^)]+)\\)/)
+    if (m) {
+      const p = m[1].split(/[ ,/]+/).filter(Boolean).map(Number)
+      return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }
+    }
+    m = c.match(/^color\\(srgb ([^)]+)\\)/)
+    if (m) {
+      const p = m[1].split(/[ /]+/).filter(Boolean).map(Number)
+      return { r: p[0] * 255, g: p[1] * 255, b: p[2] * 255, a: p.length > 3 ? p[3] : 1 }
+    }
+    return null
+  }
+  const over = (top, under) => ({ r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a), b: top.b * top.a + under.b * (1 - top.a), a: 1 })
+  const lum = (c) => {
+    const f = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }
+    return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+  }
+  const hex = (c) => '#' + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')
+  const background = (el) => {
+    const stack = []
+    for (let e = el; e; e = e.parentElement) {
+      const c = parse(getComputedStyle(e).backgroundColor)
+      if (c && c.a > 0) {
+        stack.push(c)
+        if (c.a >= 1) break
+      }
+    }
+    let base = { r: 255, g: 255, b: 255, a: 1 }
+    for (const c of stack.reverse()) base = over(c, base)
+    return base
+  }
+  const modal = [...document.querySelectorAll('dialog[open]')].filter((d) => d.matches(':modal')).pop()
+  const walker = document.createTreeWalker(modal ?? document.body, NodeFilter.SHOW_TEXT)
+  const found = new Map()
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (!n.textContent.trim()) continue
+    const el = n.parentElement
+    if (!el || el.closest('.xterm, .visually-hidden, option, [aria-disabled=true], :disabled, script, style')) continue
+    const s = getComputedStyle(el)
+    if (!el.getClientRects().length || s.visibility === 'hidden') continue
+    const r = el.getBoundingClientRect()
+    if (r.width < 2 || r.height < 2) continue
+    let opacity = 1
+    for (let e = el; e; e = e.parentElement) opacity *= Number(getComputedStyle(e).opacity)
+    const bg = background(el)
+    const raw = parse(s.color)
+    if (!raw) continue
+    const fg = over({ ...raw, a: raw.a * opacity }, bg)
+    const [hi, lo] = [lum(fg), lum(bg)].sort((x, y) => y - x)
+    const ratio = (hi + 0.05) / (lo + 0.05)
+    const px = parseFloat(s.fontSize)
+    const large = px >= 24 || (px >= 18.66 && Number(s.fontWeight) >= 700)
+    if (ratio < (large ? 3 : 4.5)) {
+      const where = el.dataset.testid || el.className || el.tagName.toLowerCase()
+      found.set(hex(fg) + ' on ' + hex(bg) + ' = ' + ratio.toFixed(2) + ':1 (' + where + ')', true)
+    }
+  }
+  return [...found.keys()]
+})()`
+
+// Findings that are the design, each with its reason.
+const ALLOWED = [
+  // The terminal view of an SSH session has the session's size (220x50) and scrolls inside its panel.
+  [/^term-host/, 'the fixed-size view scrolls'],
+]
+let lintFindings = 0
+const lintSeen = new Map()
+async function lint(name) {
+  if (args.includes('--no-lint')) return
+  const found = (await evaluate(LINT)).filter((f) => !ALLOWED.some(([re]) => re.test(f)))
+  // Forced colours are applied when the page is painted, after the values a script can read: not measured there.
+  if (!name.endsWith('--forced')) for (const c of await evaluate(CONTRAST)) found.push(`low contrast: ${c}`)
+  // One line per kind of finding and page: sizes and repeats of the same control are folded together.
+  for (const f of new Set(found.map((x) => x.replace(/ \(\d+x\d+\)$/, '')))) {
+    lintFindings++
+    lintSeen.set(f, [...(lintSeen.get(f) ?? []), name])
+  }
+}
+
+// ---- screenshots
+const VIEWS = [
+  ['starting', 'screen=starting'],
+  ['mode-choice', 'screen=mode-choice'],
+  ['mode-choice-chosen', 'screen=mode-choice&choice=standalone'],
+  ['mode-choice-missing', 'screen=mode-choice&choice=none&modeerror=1'],
+  ['mode-choice-missing-end', 'screen=mode-choice&choice=none&modeerror=1&scroll=end'],
+  ['mode-choice-restarting', 'screen=mode-choice&choice=server&submit=1'],
+  ['login-settings', 'screen=login&dialog=settings'],
+  ['settings', 'dialog=settings'],
+  ['settings-pinned', 'mode=standalone&pinned=1&dialog=settings'],
+  ['mode-confirm', 'dialog=mode-confirm'],
+  ['mode-confirm-standalone', 'mode=standalone&dialog=mode-confirm'],
+  ['mode-confirm-refused', 'dialog=mode-restarting&modefail=1'],
+  ['mode-restarting', 'mode=standalone&dialog=mode-restarting'],
+  ['standalone', 'mode=standalone&tab=1'],
+  ['standalone-menu', 'mode=standalone&menu=account'],
+  ['standalone-shortcuts', 'mode=standalone&dialog=shortcuts'],
+  ['login', 'screen=login'],
+  ['login-error', 'screen=login-error&notice=revoked'],
+  ['login-waiting', 'screen=login-waiting'],
+  ['terminal', 'tab=1&status=network'],
+  ['terminal-many-tabs', 'tab=7&tabs=many'],
+  ['terminal-empty', 'tab=1&empty=1'],
+  ['agent-guarded', 'tab=2'],
+  ['agent-unguarded', 'tab=3'],
+  ['agent-start-error', 'tab=3&agenterror=1'],
+  ['agent-moved', 'tab=2&cd=1'],
+  ['agent-ended-failed', 'tab=2&agentend=failed'],
+  ['agent-ended-signal', 'tab=2&agentend=signal'],
+  ['agent-ended-elsewhere', 'tab=1&agentend=failed'],
+  ['agent-ended-clean', 'tab=2&agentend=clean'],
+  ['agent-ended-clean-elsewhere', 'tab=1&agentend=clean'],
+  ['sessions-moved', 'panel=sessions&cd=1&scroll=agents'],
+  ['session-view', 'tab=4'],
+  ['approvals', 'panel=approvals'],
+  ['approvals-two', 'panel=approvals&holds=2'],
+  ['approvals-none', 'panel=approvals&holds=0'],
+  ['sessions', 'panel=sessions'],
+  ['sessions-none', 'panel=sessions&empty=1'],
+  ['sync', 'panel=sync&sync=offline'],
+  ['sync-problem', 'panel=sync&sync=problem'],
+  ['audit', 'view=audit&filters=open'],
+  ['audit-failed', 'view=audit&filters=open&outcome=failed'],
+  ['audit-folded', 'view=audit&filters=closed'],
+  ['audit-none', 'view=audit&empty=1'],
+  ['incidents', 'view=incidents'],
+  ['incidents-none', 'view=incidents&empty=1'],
+  ['prompt-password', 'dialog=password'],
+  ['prompt-again', 'dialog=again'],
+  ['prompt-passphrase', 'dialog=passphrase'],
+  ['prompt-code', 'dialog=code'],
+  ['prompt-su', 'dialog=su'],
+  ['prompt-hostkey', 'dialog=hostkey'],
+  ['agent-start', 'dialog=agent'],
+  ['shortcuts', 'dialog=shortcuts'],
+  ['disconnect', 'dialog=disconnect'],
+  ['account-menu', 'menu=account'],
+  ['toast-hold', 'toast=hold'],
+  ['toast-incident', 'toast=incident'],
+  ['toast-sync', 'toast=sync'],
+  ['toast-notice', 'toast=notice'],
+  // The Systems view and the question "which system is this host?" (src/preview/kb-mock.ts); all named kb-…
+  ['kb-system', 'view=kb&kbsel=shop'],
+  ['kb-list', 'view=kb'],
+  ['kb-plain', 'view=kb&kbsel=shop&kbplain=1'],
+  ['kb-notes', 'view=kb&kbsel=web01&kbtab=notes'],
+  ['kb-collection', 'view=kb&kbsel=shop&kbtab=collection&kbchange=1'],
+  // A host in two systems (job-1tm.5): its placements, its notes by system, its switches in effect, adding it to one
+  // more system, and the state after it was taken out of one.
+  ['kb-multi-host', 'view=kb&kbsel=web01'],
+  ['kb-multi-notes', 'view=kb&kbsel=web01&kbtab=notes'],
+  ['kb-multi-effective', 'view=kb&kbsel=web01&kbtab=collection'],
+  ['kb-multi-add', 'view=kb&kbsel=web01&kbadd=1'],
+  ['kb-multi-out', 'view=kb&kbsel=web01&kbout=1'],
+  ['kb-unassigned', 'view=kb&kbsel=bare'],
+  ['kb-empty', 'view=kb&kb=empty'],
+  ['kb-no-description', 'view=kb&kb=error&kbsel=db01'],
+  ['kb-fail', 'view=kb&kb=fail'],
+  ['kb-save-error', 'view=kb&kbsel=shop&kbtab=collection&kbsave=error'],
+  ['kb-host-toast', 'host=unknown'],
+  ['kb-host-known', 'host=known&hostdialog=1&hostpick=attach1'],
+  ['kb-host-unknown', 'host=unknown&hostdialog=1&hostpick=new'],
+  ['kb-host-offline', 'host=offline&hostdialog=1&hostpick=existing'],
+  ['kb-host-standalone', 'mode=standalone&host=offline&hostdialog=1'],
+  ['kb-host-prefix', 'host=unknown&hostdialog=1&hostpick=new&hosterr=prefix&hostsubmit=1'],
+  ['kb-host-attach-offline', 'host=known&hostdialog=1&hostpick=attach0&hosterr=offline&hostsubmit=1'],
+  ['kb-host-report', 'host=known&report=plain'],
+  ['kb-host-report-secrets', 'host=known&report=secrets'],
+]
+const VARIANTS = [
+  ['light', { dark: false }, ''],
+  ['dark', { dark: true }, ''],
+  ['narrow-light', { width: 800, height: 600 }, ''],
+  ['narrow-dark', { width: 800, height: 600, dark: true }, ''],
+  ['wide', { width: 2560, height: 1080 }, ''],
+  ['text200', { scale: 2 }, ''],
+  ['fallback-light', {}, '&fallback=1'],
+  ['fallback-dark', { dark: true }, '&fallback=1'],
+  ['fallback-narrow', { width: 800, height: 600 }, '&fallback=1'],
+  ['forced', { forced: true, dark: true }, ''],
+  ['pl', {}, '&lang=pl'],
+  ['pl-narrow', { width: 800, height: 600 }, '&lang=pl'],
+]
+// The very wide window is shown for the views whose layout depends on the width.
+const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'shortcuts', 'login'])
+
+if (!args.includes('--no-shots')) {
+  for (const [variant, opts, extra] of VARIANTS) {
+    await setup(opts)
+    for (const [view, query] of VIEWS) {
+      if (variant === 'wide' && !WIDE.has(view)) continue
+      const name = `${view}--${variant}`
+      if (only && !name.includes(only)) continue
+      await open(query + extra)
+      // Only the view named 'audit' unfolds a record; 'audit-failed' shows the filtered list whole.
+      if (view === 'audit') {
+        await evaluate(`document.querySelectorAll('[data-testid=audit-toggle]')[6]?.click()`)
+        await sleep(200)
+      }
+      await shot(name)
+      await lint(name)
+    }
+  }
+  console.log(`screenshots: ${files.length} file(s) in ${out}`)
+  for (const [finding, where] of lintSeen) console.log(`LINT: ${finding} [${where.length}: ${where.slice(0, 6).join(', ')}${where.length > 6 ? ', …' : ''}]`)
+  console.log(lintFindings ? `layout: ${lintSeen.size} kind(s) of finding in ${lintFindings} place(s)` : `layout: nothing found in ${files.length} page(s)`)
+}
+
+// ---- keyboard checks
+const KEYS = {
+  ArrowRight: [39, 'ArrowRight'],
+  ArrowLeft: [37, 'ArrowLeft'],
+  ArrowDown: [40, 'ArrowDown'],
+  ArrowUp: [38, 'ArrowUp'],
+  Space: [32, 'Space', ' '],
+  Escape: [27, 'Escape'],
+  Enter: [13, 'Enter', '\r'],
+  Tab: [9, 'Tab'],
+  Delete: [46, 'Delete'],
+  Home: [36, 'Home'],
+  End: [35, 'End'],
+  F6: [117, 'F6'],
+  A: [65, 'KeyA', 'A'],
+  L: [76, 'KeyL', 'L'],
+  S: [83, 'KeyS', 'S'],
+  W: [87, 'KeyW', 'W'],
+  X: [88, 'KeyX', 'X'],
+  Y: [89, 'KeyY', 'Y'],
+  K: [75, 'KeyK', 'K'],
+}
+const key = async (k, mods = 0) => {
+  const [code, codeName, text] = KEYS[k]
+  const keyName = k === 'Space' ? ' ' : k.length === 1 ? (mods & 8 ? k : k.toLowerCase()) : k
+  const base = { modifiers: mods, windowsVirtualKeyCode: code, key: keyName, code: codeName }
+  await page('Input.dispatchKeyEvent', { type: text && !mods ? 'keyDown' : 'rawKeyDown', ...base, text: mods ? undefined : text === 'A' || text === 'S' || text === 'L' || text === 'X' ? text.toLowerCase() : text })
+  await page('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+  await sleep(150)
+}
+const CTRL = 2
+const SHIFT = 8
+const active = () => evaluate(`(() => { const a = document.activeElement; return a ? (a.dataset.testid || a.id || a.getAttribute('role') || a.className || a.tagName) : null })()`)
+const shown = (testid) => evaluate(`Boolean(document.querySelector('[data-testid=${testid}]')?.getClientRects().length)`)
+const count = (cmd) => evaluate(`window.__preview.calls.filter((c) => c.cmd === '${cmd}').length`)
+let keyFailures = 0
+const check = (ok, what, detail) => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}: keys: ${what}${ok ? '' : ` (${detail})`}`)
+  if (!ok) keyFailures++
+}
+/** One group of checks: a step that throws (a wait that timed out) is a failure of that group, and the rest goes on. */
+async function group(mode, title, fn) {
+  if (onlyKeys && !title.includes(onlyKeys)) return
+  try {
+    await fn((ok, what, detail) => check(ok, `${mode}: ${what}`, detail))
+  } catch (e) {
+    check(false, `${mode}: ${title}`, String(e.message ?? e).slice(0, 200))
+  }
+}
+
+async function keyChecks(mode, extra) {
+  await setup({})
+
+  await group(mode, 'the toolbar', async (ok) => {
+    await open(`tab=1${extra}`)
+    await evaluate(`document.querySelector('[data-testid=new-terminal]').focus()`)
+    await key('ArrowRight')
+    ok((await active()) === 'start-agent', 'ArrowRight in the toolbar moves to the next tool', await active())
+    await key('ArrowRight')
+    ok((await active()) === 'approvals-entry', 'ArrowRight crosses from one group of the toolbar to the next', await active())
+    await key('ArrowLeft')
+    ok((await active()) === 'start-agent', 'ArrowLeft moves back', await active())
+    await key('End')
+    ok((await active()) === 'kb-entry', 'End moves to the last tool', await active())
+    await key('ArrowRight')
+    ok((await active()) === 'new-terminal', 'ArrowRight on the last tool wraps to the first', await active())
+    const tabStops = await evaluate(`[...document.querySelectorAll('[role=toolbar] button')].filter((b) => b.tabIndex === 0).length`)
+    ok(tabStops === 1 || (await evaluate(`document.querySelector('[role=toolbar]').hasAttribute('focusgroup')`)), 'the toolbar is one tab stop', `${tabStops} tab stops`)
+  })
+
+  await group(mode, 'the tab strip', async (ok) => {
+    await evaluate(`document.querySelector('[role=tab][aria-selected=true]').focus()`)
+    await key('ArrowRight')
+    const sel = await evaluate(`document.activeElement.getAttribute('role') + ':' + document.activeElement.getAttribute('aria-selected') + ':' + document.activeElement.dataset.key`)
+    ok(sel === 'tab:true:2', 'ArrowRight in the tab strip selects and focuses the next tab', sel)
+    const before = await evaluate(`document.querySelectorAll('[role=tab]').length`)
+    await key('Delete')
+    await sleep(300)
+    const after = await evaluate(`document.querySelectorAll('[role=tab]').length`)
+    ok(after === before - 1, 'Delete closes the focused tab', `${before} -> ${after} tabs`)
+    ok(await evaluate(`document.activeElement?.getAttribute('role') === 'tab' && document.activeElement.getAttribute('aria-selected') === 'true'`), 'after closing, the keyboard is on the tab that is now selected', await active())
+  })
+
+  await group(mode, 'the terminal keeps its keys', async (ok) => {
+    await open(`tab=1${extra}`)
+    await evaluate(`document.querySelector('.xterm-helper-textarea').focus()`)
+    const start = await count('terminal_input')
+    await key('A')
+    await sleep(200)
+    const typed = await count('terminal_input')
+    ok(typed > start, 'a plain key typed in the terminal is sent to it', `${start} -> ${typed} writes`)
+    await key('S', CTRL | SHIFT)
+    await sleep(300)
+    ok(await shown('sessions-panel'), 'Ctrl+Shift+S opens the sessions panel from inside the terminal', 'not opened')
+    ok((await count('terminal_input')) === typed, 'the window shortcut is not also typed into the terminal', `${typed} -> ${await count('terminal_input')} writes`)
+    await key('Escape')
+    await sleep(300)
+    ok(!(await shown('sessions-panel')), 'Escape closes the panel', 'still open')
+    ok(await evaluate(`Boolean(document.activeElement?.closest('.xterm'))`), 'and the keyboard is back in the terminal', await active())
+    ok((await count('terminal_input')) === typed, 'that Escape was not sent to the terminal', `${typed} -> ${await count('terminal_input')}`)
+    await key('F6', CTRL)
+    ok(!(await evaluate(`Boolean(document.activeElement?.closest('.xterm'))`)), 'Ctrl+F6 moves the keyboard out of the terminal to the next part of the window', await active())
+  })
+
+  await group(mode, 'the Start agent dialog', async (ok) => {
+    await open(`tab=1${extra}`)
+    await evaluate(`document.querySelector('[data-testid=start-agent]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=agent-start]')`)
+    ok((await active()) === 'agent-directory', 'the dialog opens with the directory field focused', await active())
+    await key('Escape')
+    await sleep(200)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=agent-start]'))`)), 'Escape closes the dialog', 'still open')
+    ok((await active()) === 'start-agent', 'focus returns to the button that opened the dialog', await active())
+  })
+
+  // job-4ga: an agent's program that ends by itself. A clean end closes the tab; any other end keeps it.
+  await group(mode, 'an agent that ends by itself', async (ok) => {
+    const tabs = () => evaluate(`document.querySelectorAll('[role=tab]').length`)
+    const said = () => evaluate(`document.querySelector('[data-testid=live-polite]').textContent`)
+    await open(`tab=2${extra}`)
+    const before = await tabs()
+    await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"]) .xterm-helper-textarea').focus()`)
+    await evaluate(`window.__preview.endAgent('clean')`)
+    await sleep(500)
+    ok((await tabs()) === before - 1, 'a clean end closes the agent tab by itself', `${await tabs()} tabs, ${before} before`)
+    ok(await evaluate(`Boolean(document.activeElement?.closest('[role=tabpanel]:not([style*="display: none"]) .xterm'))`), 'and the keyboard is in the terminal that is shown next', await active())
+    ok((await said()).includes('Claude Code'), 'and it is announced politely', await said())
+    ok((await evaluate(`document.querySelectorAll('.toast').length`)) === 0, 'without a notification, because the tab was on screen', 'a toast is shown')
+
+    await open(`view=audit&tab=2${extra}`)
+    await evaluate(`document.querySelector('[data-testid=audit-view] h2').focus()`)
+    const held = await active()
+    await evaluate(`window.__preview.endAgent('clean')`)
+    await sleep(500)
+    ok((await active()) === held, 'a clean end behind the audit view leaves the keyboard in the view', await active())
+    ok(await shown('toast-agent-ended'), 'and a notification says the tab was closed', 'no toast')
+
+    await open(`tab=2${extra}`)
+    await evaluate(`window.__preview.endAgent('failed')`)
+    await sleep(500)
+    ok((await tabs()) === before && (await shown('agent-ended')), 'an end with an error keeps the tab and says how it ended', `${await tabs()} tabs`)
+    ok(await evaluate(`Boolean(document.activeElement?.closest('.xterm'))`), 'and the keyboard stays in its terminal', await active())
+    await key('W', CTRL | SHIFT)
+    await sleep(300)
+    ok((await tabs()) === before - 1, 'Ctrl+Shift+W closes it', `${await tabs()} tabs`)
+
+    await open(`tab=1${extra}`)
+    await evaluate(`window.__preview.endAgent('failed')`)
+    await sleep(500)
+    ok(await shown('toast-agent-failed'), 'an end with an error in another tab is said in a notification', 'no toast')
+    await evaluate(`document.querySelector('[data-testid=toast-agent-show]').click()`)
+    await sleep(400)
+    ok(await shown('agent-ended'), '"Show the tab" shows that tab', 'the bar is not shown')
+    ok(!(await shown('toast-agent-failed')), 'and the notification goes', 'still shown')
+  })
+
+  await group(mode, 'a side panel', async (ok) => {
+    await evaluate(`document.querySelector('[data-testid=sessions-entry]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=sessions-panel]').getClientRects().length`)
+    ok((await active()) === 'sessions-panel-title', 'the panel opens with the keyboard on its heading', await active())
+    await key('Escape')
+    await sleep(200)
+    ok(!(await shown('sessions-panel')), 'Escape closes the sessions panel', 'still open')
+    ok((await active()) === 'sessions-entry', 'focus returns to the Sessions button', await active())
+  })
+
+  await group(mode, 'the audit view', async (ok) => {
+    await evaluate(`document.querySelector('[data-testid=audit-entry]').focus()`)
+    await key('Enter')
+    await waitFor(`document.activeElement?.id === 'audit-title'`)
+    ok(true, 'the audit view opens with its heading focused')
+    // The filters hold a draft: choosing an option does not read the list again; Apply does.
+    await waitFor(`document.querySelectorAll('[data-testid=audit-row]').length > 0`)
+    const pages = await count('audit_page')
+    await evaluate(`(() => { const s = document.querySelector('[data-testid=audit-filter-session]'); s.value = 'ssh-2'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await sleep(500)
+    ok((await count('audit_page')) === pages, 'choosing a filter option does not reload the list', `${pages} -> ${await count('audit_page')} reads`)
+    ok((await evaluate(`document.querySelector('[data-testid=audit-filter-state]').dataset.dirty`)) === 'true', 'the bar says the filter is changed and not applied', 'not shown as changed')
+    // Enter in a text field of the form submits it (a select keeps Enter for its own list).
+    await evaluate(`document.querySelector('[data-testid=audit-filter-text]').focus()`)
+    await key('Enter')
+    await sleep(500)
+    ok((await count('audit_page')) > pages, 'Enter in a filter field applies the filters', 'no read')
+    ok(await evaluate(`[...document.querySelectorAll('[data-testid=audit-session]')].every((c) => c.textContent.trim() === 'ssh-2')`), 'the list shows the chosen session only', 'other sessions shown')
+    await key('Escape')
+    await sleep(300)
+    ok((await active()) === 'audit-entry', 'Escape closes the audit view and focus returns', await active())
+  })
+
+  await group(mode, 'the account menu', async (ok) => {
+    await evaluate(`document.getElementById('account-trigger').focus()`)
+    await key('ArrowDown')
+    await sleep(300)
+    ok(await evaluate(`document.activeElement?.hasAttribute('data-menu-item')`), 'ArrowDown on the account button opens the menu on its first item', await active())
+    const placed = await evaluate(`(() => { const t = document.getElementById('account-trigger').getBoundingClientRect(); const m = document.getElementById('account-menu').getBoundingClientRect(); return m.width > 0 && Math.abs(m.top - t.bottom) < 16 && m.right <= innerWidth + 1 && m.right > t.left })()`)
+    ok(placed, 'the menu hangs under its button', 'placed elsewhere')
+    await key('ArrowDown')
+    ok((await active()) === 'settings-entry', 'ArrowDown moves to the next item', await active())
+    await key('ArrowDown')
+    ok((await active()) === 'logout-button', 'and again to the last one', await active())
+    await key('Escape')
+    await sleep(200)
+    ok((await active()) === 'account-trigger', 'Escape closes the menu and focus returns to the button', await active())
+    ok(!(await evaluate(`window.__preview.calls.some((c) => c.cmd === 'logout')`)), 'nothing was activated on the way', 'logout was called')
+  })
+
+  // A new hold: Enter never approves. First with the keyboard in the page (the hold only announces itself), then in
+  // the panel (Ctrl+Shift+A), where Cancel has the keyboard; with two holds, cancelling the first leaves the keyboard
+  // on the second one's Cancel.
+  await group(mode, 'the approval panel', async (ok) => {
+    await open(`tab=1${extra}`)
+    await evaluate(`window.__preview.hold(2)`)
+    await waitFor(`document.querySelector('[data-testid=toast-hold]')`)
+    ok(!(await shown('approvals-panel')), 'a new hold does not open the panel by itself', 'opened')
+    await waitFor(`document.querySelector('[data-testid=live-assertive]').textContent.trim().length > 0`, 2000).catch(() => {})
+    ok((await evaluate(`document.querySelector('[data-testid=live-assertive]').textContent.trim().length`)) > 0, 'the hold is announced in the assertive live region', 'the region is empty')
+    ok(await evaluate(`Boolean(document.activeElement?.closest('.xterm'))`), 'and the keyboard stays in the terminal', await active())
+    await key('Enter')
+    await key('A', CTRL | SHIFT)
+    await waitFor(`document.activeElement?.dataset.testid === 'hold-cancel'`, 4000).catch(() => {})
+    ok((await active()) === 'hold-cancel', 'Ctrl+Shift+A opens the panel with Cancel focused', await active())
+    await key('Enter')
+    await sleep(400)
+    ok((await evaluate(`document.querySelectorAll('[data-testid=hold]').length`)) === 1, 'Enter on Cancel cancels the first of two holds', 'not one hold left')
+    ok((await active()) === 'hold-cancel', 'the keyboard is then on Cancel of the next hold, not on Approve', await active())
+    await key('Enter')
+    await sleep(400)
+    const decisions = await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'approval_decide').map((c) => c.args.decision))`)
+    ok(decisions === '["cancel","cancel"]', 'Enter pressed again never approves: both holds were cancelled', decisions)
+    ok((await active()) === 'approvals-panel-title', 'with no hold left the keyboard is on the heading of the panel, not lost', await active())
+    // A hold that arrives while the panel is open and the user types in a terminal does not take the keyboard.
+    await evaluate(`document.querySelector('.xterm-helper-textarea').focus()`)
+    await evaluate(`window.__preview.hold()`)
+    await waitFor(`document.querySelector('[data-testid=hold]')`)
+    await sleep(300)
+    ok(await evaluate(`Boolean(document.activeElement?.closest('.xterm'))`), 'a hold that arrives while the panel is open does not take the keyboard from the terminal', await active())
+    await key('Enter')
+    await sleep(200)
+    ok((await evaluate(`window.__preview.calls.filter((c) => c.cmd === 'approval_decide').length`)) === 2, 'and Enter typed in the terminal decides nothing', 'a decision was sent')
+  })
+
+  await group(mode, 'the host-key question', async (ok) => {
+    await evaluate(`window.__preview.ask('hostkey')`)
+    await waitFor(`document.querySelector('[data-testid=prompt-dialog]')`)
+    await sleep(100)
+    ok((await active()) === 'prompt-refuse', 'the host-key question opens with Refuse focused', await active())
+    const buttons = await evaluate(`document.querySelectorAll('[data-testid=prompt-dialog] button').length`)
+    const fields = await evaluate(`document.querySelectorAll('[data-testid=prompt-dialog] input, [data-testid=prompt-dialog] textarea').length`)
+    ok(buttons === 2 && fields === 0, 'the host-key question has exactly two buttons and no text field', `${buttons} buttons, ${fields} fields`)
+    ok(await evaluate(`document.querySelector('[data-testid=prompt-fingerprint]')?.textContent.includes('SHA256:')`), 'it shows the fingerprint', 'no fingerprint')
+    await key('Escape')
+    await sleep(200)
+    const answers = await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'prompt_answer').map((c) => c.args.choice))`)
+    ok(answers === '["cancel"]', 'Escape answers the question with Cancel', answers)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=prompt-dialog]'))`)), 'the dialog closes', 'still open')
+    ok(!(await evaluate(`document.activeElement === document.body || document.activeElement === null`)), 'focus is not lost after the dialog closes', await active())
+  })
+
+  await group(mode, 'the password questions', async (ok) => {
+    // The kinds are told apart by heading and field label.
+    const seen = []
+    for (const kind of ['password', 'passphrase', 'code', 'su']) {
+      await evaluate(`window.__preview.ask('${kind}')`)
+      await waitFor(`document.querySelector('[data-testid=prompt-field]') === document.activeElement`)
+      seen.push(await evaluate(`document.querySelector('[data-testid=prompt-title]').textContent.trim() + ' | ' + document.querySelector('[data-testid=prompt-label]').textContent.trim()`))
+      ok((await evaluate(`document.querySelector('[data-testid=prompt-field]').type`)) === 'password', `the ${kind} field is masked`, 'not masked')
+      await evaluate(`window.__preview.withdraw()`)
+      await waitFor(`!document.querySelector('[data-testid=prompt-dialog]')`)
+    }
+    await sleep(200)
+    ok(new Set(seen.map((s) => s.split(' | ')[0])).size === 4 && new Set(seen.map((s) => s.split(' | ')[1])).size === 4, 'the four kinds have four different headings and four different field labels', seen.join(' ; '))
+    ok(!(await evaluate(`document.activeElement === document.body || document.activeElement === null`)), 'a question the application withdraws closes without losing focus', await active())
+
+    // Shortcuts do nothing while a modal dialog is open, and a hold that arrives is kept back until it closes.
+    await evaluate(`window.__preview.ask('password', 1)`)
+    await waitFor(`document.querySelector('[data-testid=prompt-field]') === document.activeElement`)
+    await key('L', CTRL | SHIFT)
+    ok(!(await shown('audit-view')), 'shortcuts are off while a dialog is open', 'the audit view opened')
+    // Count what is written to the assertive live region from here on (the words may be the same as before).
+    await evaluate(`(() => { window.__said = 0; new MutationObserver(() => { if (document.querySelector('[data-testid=live-assertive]').textContent.trim()) window.__said++ }).observe(document.querySelector('[data-testid=live-assertive]'), { childList: true, characterData: true, subtree: true }) })()`)
+    await evaluate(`window.__preview.hold()`)
+    await sleep(400)
+    const over = await evaluate(`(() => { const t = document.querySelector('[data-testid=toast-hold]'); if (!t) return 'none'; const r = t.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return t.contains(hit) ? 'over' : 'under' })()`)
+    ok(over !== 'over', 'a notification that arrives while a dialog is open is not painted over the dialog', over)
+    ok((await evaluate(`window.__said`)) === 0, 'its announcement waits for the dialog to close', 'announced at once')
+    ok((await active()) === 'prompt-field', 'and the keyboard stays in the field', await active())
+
+    // A wrong password: the server asks again at once, and the second question is shown as a new one.
+    const first = await evaluate(`document.querySelector('[data-testid=prompt-dialog]').closest('dialog').dataset.q = 'first'`)
+    await evaluate(`(() => { document.querySelector('[data-testid=prompt-field]').value = 'fake-wrong-password'; document.querySelector('[data-testid=prompt-submit]').click() })()`)
+    ok((await evaluate(`document.querySelector('[data-testid=prompt-field]')?.value ?? ''`)) === '', 'the field is cleared the moment the answer is sent', 'not cleared')
+    await waitFor(`document.querySelector('[data-testid=prompt-again]')`)
+    ok(Boolean(first) && (await evaluate(`document.querySelector('[data-testid=prompt-dialog]').closest('dialog').dataset.q`)) !== 'first', 'the question asked again is a new dialog', 'the same dialog element')
+    await waitFor(`document.querySelector('[data-testid=prompt-field]') === document.activeElement`)
+    ok((await evaluate(`document.querySelector('[data-testid=prompt-field]').value`)) === '', 'its field is empty and has the keyboard', 'not empty')
+    ok(!(await evaluate(`JSON.stringify(window.__preview.calls).includes('fake-wrong-password') || document.documentElement.outerHTML.includes('fake-wrong-password')`)), 'the typed value is nowhere in the page or in what the page recorded', 'found')
+    ok((await evaluate(`window.__said`)) === 0, 'the announcement still waits while the question asked again is open', 'announced')
+    await key('Escape')
+    await waitFor(`!document.querySelector('[data-testid=prompt-dialog]')`)
+    await waitFor(`window.__said > 0`, 3000)
+    ok(true, 'the hold is announced once the dialog is closed')
+  })
+
+  // The first start: the two tiles are one radio group; nothing is chosen in advance, a tile is only marked by the
+  // arrow keys or Space, and the form is sent by Enter.
+  await group(mode, 'the first-start choice', async (ok) => {
+    const sets = () => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'work_mode_set').map((c) => c.args.mode))`)
+    const checked = () => evaluate(`[...document.querySelectorAll('[data-testid=mode-form] input[type=radio]')].filter((r) => r.checked).map((r) => r.value).join(',')`)
+    await open(`screen=mode-choice${extra}`)
+    ok((await active()) === 'mode-title', 'the first-start screen opens with the keyboard on its heading', await active())
+    ok((await checked()) === '', 'no mode is chosen in advance', await checked())
+    await key('Tab')
+    ok((await active()) === 'mode-radio-standalone', 'Tab moves to the first tile', await active())
+    ok((await checked()) === '', 'which does not choose it', await checked())
+    await key('Enter')
+    await sleep(200)
+    ok(await shown('mode-missing'), 'Enter with nothing chosen asks for a choice', 'no message')
+    ok((await sets()) === '[]' && !(await shown('restarting')), 'and changes nothing', await sets())
+    ok((await active()) === 'mode-radio-standalone', 'with the keyboard on the first tile', await active())
+    await key('Space')
+    ok((await checked()) === 'standalone', 'Space chooses the focused tile', await checked())
+    ok(!(await shown('mode-missing')), 'and the request to choose goes away', 'still shown')
+    await key('ArrowDown')
+    ok((await checked()) === 'server' && (await active()) === 'mode-radio-server', 'ArrowDown moves the choice to the other tile', `${await checked()} / ${await active()}`)
+    ok((await sets()) === '[]', 'choosing a tile sends nothing', await sets())
+    await key('ArrowUp')
+    ok((await checked()) === 'standalone', 'ArrowUp moves it back', await checked())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=restarting]')`)
+    ok((await sets()) === '["standalone"]', 'Enter sends the chosen mode, once', await sets())
+    ok((await evaluate(`document.activeElement?.id`)) === 'mode-restarting-title', 'the restarting state has the keyboard on its heading', await active())
+    ok((await evaluate(`document.querySelectorAll('[data-testid=mode-choice] button, [data-testid=mode-choice] input').length`)) === 0, 'and nothing to press', 'a control is left')
+    // A refused change comes back to the form with the reason and the choice kept.
+    await open(`screen=mode-choice&choice=server&modefail=1${extra}`)
+    await evaluate(`document.querySelector('[data-testid=mode-continue]').click()`)
+    await waitFor(`document.querySelector('[data-testid=mode-problem]')`)
+    ok((await checked()) === 'server' && (await active()) === 'mode-radio-server', 'a refused choice returns to the form with the choice kept and focused', `${await checked()} / ${await active()}`)
+  })
+
+  // The settings: the work mode changes only after the confirmation, whose Cancel has the keyboard.
+  await group(mode, 'the settings and the change of the work mode', async (ok) => {
+    const sets = () => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'work_mode_set').map((c) => c.args.mode))`)
+    const painted = (testid) => evaluate(`(() => { const e = document.querySelector('[data-testid=${testid}]'); return Boolean(e) && getComputedStyle(e).visibility === 'visible' && e.getClientRects().length > 0 })()`)
+    await open(`tab=1${extra}`)
+    await evaluate(`document.getElementById('account-trigger').focus()`)
+    await key('ArrowDown')
+    await sleep(300)
+    await key('ArrowDown')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=settings-dialog]')`)
+    await sleep(200)
+    ok((await active()) === 'work-mode-server', 'the settings open from the account menu with the keyboard on the mode in use', await active())
+    ok((await evaluate(`document.querySelector('[data-testid=work-mode-change]').getAttribute('aria-disabled')`)) === 'true', 'with nothing changed the change button says it is unavailable', 'available')
+    await key('Enter')
+    await sleep(200)
+    ok(!(await shown('mode-confirm')), 'and Enter then asks nothing', 'the confirmation opened')
+    await key('ArrowUp')
+    ok(await evaluate(`document.querySelector('[data-testid=work-mode-standalone]').checked`), 'ArrowUp chooses the other mode', 'not chosen')
+    ok((await sets()) === '[]' && !(await shown('mode-confirm')), 'which changes nothing yet', await sets())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=mode-confirm]')`)
+    await sleep(200)
+    ok((await active()) === 'mode-confirm-cancel', 'Enter asks for confirmation, with Cancel focused', await active())
+    ok(!(await painted('settings-dialog')) && (await painted('mode-confirm')), 'only the confirmation is painted, not the settings under it', 'both painted')
+    await key('S', CTRL | SHIFT)
+    ok(!(await shown('sessions-panel')), 'shortcuts are off while the confirmation is open', 'a panel opened')
+    await key('Enter')
+    await sleep(300)
+    ok(!(await shown('mode-confirm')) && (await painted('settings-dialog')), 'Enter on Cancel closes the confirmation and the settings are back', 'not back')
+    ok((await sets()) === '[]', 'nothing was changed', await sets())
+    ok((await active()) === 'work-mode-server' && (await evaluate(`document.querySelector('[data-testid=work-mode-server]').checked`)), 'the settings show the mode in use again, with the keyboard on it', await active())
+    await key('ArrowUp')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=mode-confirm]')`)
+    await key('Escape')
+    await sleep(300)
+    ok(!(await shown('mode-confirm')) && (await sets()) === '[]', 'Escape cancels the confirmation too', await sets())
+    await key('ArrowUp')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=mode-confirm]')`)
+    await sleep(200)
+    await key('Tab')
+    ok((await active()) === 'mode-confirm-ok', 'Tab moves from Cancel to the confirming button', await active())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=mode-confirm] [data-testid=restarting]')`)
+    ok((await sets()) === '["standalone"]', 'confirming sends the new mode, once', await sets())
+    ok((await evaluate(`document.querySelectorAll('[data-testid=mode-confirm] button').length`)) === 0, 'the restarting state has nothing to press', 'a button is left')
+    await key('Escape')
+    await sleep(300)
+    ok(await shown('restarting'), 'and Escape does not close it', 'closed')
+    // Closing the settings returns the keyboard to the button of the menu they were opened from.
+    await open(`tab=1${extra}`)
+    await evaluate(`document.getElementById('account-trigger').focus()`)
+    await key('ArrowDown')
+    await sleep(300)
+    await key('ArrowDown')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=settings-dialog]')`)
+    await key('Escape')
+    await sleep(300)
+    ok(!(await shown('settings-dialog')) && (await active()) === 'account-trigger', 'Escape closes the settings and focus returns to the account button', await active())
+    // On the login screen the settings open from their button and return to it.
+    await open(`screen=login${extra}`)
+    await evaluate(`document.querySelector('[data-testid=settings-entry]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=settings-dialog]')`)
+    await key('Escape')
+    await sleep(300)
+    ok(!(await shown('settings-dialog')) && (await active()) === 'settings-entry', 'on the login screen the settings open and close from their button', await active())
+    // A mode set by the environment: nothing to change.
+    await open(`mode=standalone&pinned=1&dialog=settings${extra}`)
+    ok(await evaluate(`[...document.querySelectorAll('[data-testid=work-mode-setting] input')].every((r) => r.matches(':disabled'))`), 'a mode set by the environment is shown read-only', 'a radio button is enabled')
+    ok((await active()) === 'settings-close' && !(await shown('work-mode-change')), 'with the keyboard on Close and no change button', await active())
+  })
+
+  // The standalone mode: nothing of the synchronisation is shown or reachable.
+  await group(mode, 'the standalone workspace', async (ok) => {
+    const toasts = () => evaluate(`document.querySelectorAll('.toast').length`)
+    // The control: in the server mode the same state brings a notification.
+    await open(`tab=1${extra}`)
+    await evaluate(`window.__preview.sync('offline')`)
+    await sleep(400)
+    ok((await toasts()) === 1 && (await shown('sync-entry')), 'in the server mode an offline synchronisation is shown and notified', `${await toasts()} notification(s)`)
+    await open(`mode=standalone&tab=1${extra}`)
+    ok(!(await shown('sync-entry')), 'the status bar has no synchronisation indicator', 'shown')
+    await evaluate(`document.querySelector('.xterm-helper-textarea').focus()`)
+    await key('Y', CTRL | SHIFT)
+    await sleep(300)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=sync-panel]'))`)), 'Ctrl+Shift+Y opens nothing', 'the panel opened')
+    ok(await evaluate(`Boolean(document.activeElement?.closest('.xterm'))`), 'and the keyboard stays in the terminal', await active())
+    await key('S', CTRL | SHIFT)
+    await sleep(300)
+    ok(await shown('sessions-panel'), 'the other shortcuts work', 'the sessions panel did not open')
+    await key('Escape')
+    await evaluate(`window.__preview.sync('offline')`)
+    await sleep(400)
+    ok((await toasts()) === 0 && !(await shown('sync-entry')), 'in the standalone mode the same state shows nothing', `${await toasts()} notification(s)`)
+    await evaluate(`document.getElementById('account-trigger').focus()`)
+    await key('ArrowDown')
+    await sleep(300)
+    await key('ArrowDown')
+    ok((await active()) === 'settings-entry', 'the menu in the place of the account leads to the settings', await active())
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=logout-button]'))`)), 'and has no "Log out"', 'it has')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=settings-dialog]')`)
+    await sleep(200)
+    ok((await active()) === 'work-mode-standalone', 'the settings show the standalone mode as the one in use', await active())
+  })
+
+  // The Systems view (src/preview/kb-mock.ts): its shortcut from inside the terminal, the list, the tabs, Escape.
+  await group(mode, 'the Systems view', async (ok) => {
+    await open(`tab=1${extra}`)
+    await evaluate(`document.querySelector('.xterm-helper-textarea').focus()`)
+    const typed = await count('terminal_input')
+    await key('K', CTRL | SHIFT)
+    await waitFor(`document.activeElement?.id === 'kb-title'`)
+    ok(true, 'Ctrl+Shift+K opens the Systems view from inside the terminal, with its heading focused')
+    ok((await count('terminal_input')) === typed, 'the shortcut is not also typed into the terminal', `${typed} -> ${await count('terminal_input')} writes`)
+    await waitFor(`document.querySelector('[data-testid=kb-detail]')?.dataset.id`)
+    const stops = await evaluate(`[...document.querySelectorAll('[data-kb-item]')].filter((b) => b.tabIndex === 0).length`)
+    ok(stops === 1, 'the list is one tab stop', `${stops} tab stops`)
+    await evaluate(`document.querySelector('[data-kb-item][aria-current=true]').focus()`)
+    const first = await evaluate(`document.activeElement.dataset.id`)
+    await key('ArrowDown')
+    const next = await evaluate(`document.activeElement.dataset.id`)
+    ok(Boolean(next) && next !== first, 'ArrowDown moves to the next item of the list', `${first} -> ${next}`)
+    ok((await evaluate(`document.querySelector('[data-testid=kb-detail]').dataset.id`)) === first, 'moving does not change the item shown', 'the detail followed the focus')
+    await key('Enter')
+    await sleep(300)
+    ok((await evaluate(`document.querySelector('[data-testid=kb-detail]').dataset.id`)) === next, 'Enter shows the focused item', await evaluate(`document.querySelector('[data-testid=kb-detail]').dataset.id`))
+    await key('End')
+    ok((await evaluate(`document.activeElement.dataset.testid`)).startsWith('kb-unassigned'), 'End moves to the last item (a host without a system)', await active())
+    await evaluate(`document.querySelector('[data-testid=kb-tabs] [aria-selected=true]').focus()`)
+    await key('ArrowRight')
+    ok((await active()) === 'kb-tab-notes' && (await shown('kb-notes')), 'ArrowRight in the tabs selects and shows the next one', await active())
+    await key('Home')
+    ok((await active()) === 'kb-tab-document' && (await shown('kb-document')), 'Home goes back to the first tab', await active())
+    await key('Escape')
+    await sleep(300)
+    ok(!(await shown('kb-view')), 'Escape closes the view', 'still open')
+    ok(await evaluate(`Boolean(document.activeElement?.closest('.xterm'))`), 'and the keyboard is back in the terminal', await active())
+  })
+
+  // The question about a new host: announced, never opened by itself; the choices are radio buttons; Escape is "later".
+  await group(mode, 'the question about a new host', async (ok) => {
+    await open(`tab=1&host=unknown${extra}`)
+    ok(!(await shown('host-dialog')), 'a new host is announced without opening the question', 'opened by itself')
+    ok((await evaluate(`document.querySelector('[data-testid=kb-count]')?.textContent.trim()`)) === '1', 'the Systems tool counts the waiting host', 'no count')
+    await evaluate(`document.querySelector('[data-testid=toast-host-choose]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=host-dialog]') && document.querySelector('[data-testid=host-dialog]').dataset.lookup !== 'looking'`)
+    await sleep(200)
+    ok((await active()) === 'host-choice-new', 'the question opens with the keyboard on its first choice', await active())
+    await key('ArrowDown')
+    ok((await active()) === 'host-choice-existing' && (await evaluate(`document.activeElement.checked`)), 'ArrowDown chooses the next option', await active())
+    await key('Escape')
+    await sleep(300)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=host-dialog]'))`)), 'Escape closes the question', 'still open')
+    ok((await count('registry_system_create')) + (await count('registry_host_assign')) + (await count('registry_attach_host')) === 0, 'and decides nothing', 'a placement was sent')
+    ok(!(await shown('kb-count')), 'the host no longer waits in the count (it stays among the hosts without a system)', 'still counted')
+  })
+
+  // The layouts that depend on the window: a compact window puts the side panel over the work area, in view.
+  await group(mode, 'the compact window', async (ok) => {
+    await setup({ width: 800, height: 600 })
+    await open(`tab=1${extra}`)
+    await evaluate(`document.querySelector('[data-testid=approvals-entry]').click()`)
+    await sleep(300)
+    const r = await evaluate(`(() => { const r = document.querySelector('[data-testid=approvals-panel]').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.width), Math.round(r.right)] })()`)
+    ok(r[1] >= 300 && r[2] <= 801 && r[0] >= 0, 'at 800x600 an open side panel is in view', `left ${r[0]}, width ${r[1]}`)
+    ok(await evaluate(`document.querySelector('[data-testid=approvals-panel]').offsetParent !== null`), 'and it is laid out in the page, not in the top layer', 'no offsetParent')
+    await setup({})
+  })
+}
+
+// The features the window's WebView on Linux lacked when tests/e2e-window.sh last printed them (WebKitGTK 2.54,
+// 2026-12-09): it has native dialogs with closedby, popovers and anchor positioning, but no focusgroup, no hint
+// popovers, no interest invokers and no ariaNotify. That mix is neither "everything" nor "nothing", so it is checked too.
+const LINUX_WEBVIEW_LACKS = 'ariaNotify,focusgroup,interestFor,popoverHint'
+if (!args.includes('--no-keys')) {
+  await keyChecks('enhanced', '')
+  await keyChecks('fallback', '&fallback=1')
+  await keyChecks('as the Linux WebView', `&missing=${LINUX_WEBVIEW_LACKS}`)
+}
+
+const features = await evaluate(`import('/src/features.ts').then((m) => m.featureReport())`).catch(() => null)
+if (features) console.log(`# chromium features: ${Object.entries(features).map(([k, v]) => `${k}=${v ? 'yes' : 'no'}`).join(' ')}`)
+ws.close()
+cleanup()
+if (!args.includes('--no-keys')) console.log(keyFailures ? `keys: ${keyFailures} failure(s)` : 'keys: all checks passed')
+process.exit(keyFailures || lintFindings ? 1 : 0)

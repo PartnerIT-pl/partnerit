@@ -1,0 +1,201 @@
+/*
+ * Design tokens of the server's pages. Colour roles are kin to the desktop window's (the same product), but this file
+ * is the server's own and imports nothing from the window.
+ *
+ * Every colour role `--x` has two raw values, `--x-l` (light) and `--x-d` (dark). Three blocks map the roles:
+ *   1. the light mapping (the fallback of every browser),
+ *   2. the dark mapping under `prefers-color-scheme: dark` (the fallback without `light-dark()`),
+ *   3. `light-dark()` where the browser has it, so that `color-scheme` alone decides.
+ * scripts/check-contrast.mjs reads the raw values and the three blocks: a role missing from a block, or a pair below
+ * its contrast limit, fails the check.
+ */
+@layer reset, tokens, base, components, layout, utilities;
+
+@layer tokens {
+  :root {
+    color-scheme: light dark;
+
+    /* Raw values, light. */
+    --bg-l: #eef0f3;
+    --surface-l: #ffffff;
+    --surface-2-l: #f3f4f6;
+    --surface-3-l: #e2e5ea;
+    --text-l: #1b1d21;
+    --text-muted-l: #50565f;
+    --border-l: #d7dae0;
+    --border-strong-l: #7c828c;
+    --accent-l: #1d5bbf;
+    --accent-fill-l: #1d5bbf;
+    --on-accent-l: #ffffff;
+    --accent-soft-l: #e8eff9;
+    --danger-l: #b3261e;
+    --danger-fill-l: #b3261e;
+    --on-danger-l: #ffffff;
+    --danger-soft-l: #fbeceb;
+    --warning-l: #7a4d00;
+    --warning-soft-l: #fff1c2;
+    --success-l: #18723a;
+    --success-soft-l: #e8f4ec;
+    --backdrop-l: #1b1d2199;
+
+    /* Raw values, dark. */
+    --bg-d: #1a1c20;
+    --surface-d: #202328;
+    --surface-2-d: #282b31;
+    --surface-3-d: #33373e;
+    --text-d: #e3e5e9;
+    --text-muted-d: #a5abb5;
+    --border-d: #363a41;
+    --border-strong-d: #7d848f;
+    --accent-d: #82b1ff;
+    --accent-fill-d: #2f6fd6;
+    --on-accent-d: #ffffff;
+    --accent-soft-d: #1f2d44;
+    --danger-d: #ff8f86;
+    --danger-fill-d: #cf3e34;
+    --on-danger-d: #ffffff;
+    --danger-soft-d: #3a2524;
+    --warning-d: #f0bd5d;
+    --warning-soft-d: #3a3020;
+    --success-d: #74d08f;
+    --success-soft-d: #203327;
+    --backdrop-d: #000000a6;
+
+    /* 1. Light mapping. */
+    --bg: var(--bg-l);
+    --surface: var(--surface-l);
+    --surface-2: var(--surface-2-l);
+    --surface-3: var(--surface-3-l);
+    --text: var(--text-l);
+    --text-muted: var(--text-muted-l);
+    --border: var(--border-l);
+    --border-strong: var(--border-strong-l);
+    --accent: var(--accent-l);
+    --accent-fill: var(--accent-fill-l);
+    --on-accent: var(--on-accent-l);
+    --accent-soft: var(--accent-soft-l);
+    --danger: var(--danger-l);
+    --danger-fill: var(--danger-fill-l);
+    --on-danger: var(--on-danger-l);
+    --danger-soft: var(--danger-soft-l);
+    --warning: var(--warning-l);
+    --warning-soft: var(--warning-soft-l);
+    --success: var(--success-l);
+    --success-soft: var(--success-soft-l);
+    --backdrop: var(--backdrop-l);
+
+    /* Type. Sizes are rem, so the reader's own text size scales everything; nothing sets a size on the root. */
+    --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Liberation Sans', sans-serif;
+    --font-mono: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+    --text-xs: 0.75rem;
+    --text-sm: 0.8125rem;
+    --text-md: 0.875rem;
+    --text-lg: 1rem;
+    --text-xl: 1.25rem;
+    --text-2xl: 1.5rem;
+    --leading: 1.45;
+    --leading-tight: 1.25;
+
+    /* Space, shape, size. */
+    --space-1: 0.25rem;
+    --space-2: 0.5rem;
+    --space-3: 0.75rem;
+    --space-4: 1rem;
+    --space-5: 1.5rem;
+    --space-6: 2rem;
+    --radius-1: 0.1875rem;
+    --radius-2: 0.3125rem;
+    --target: 1.75rem;
+    --page-inline: clamp(0.75rem, 2.5vi, 1.5rem);
+    --focus-ring: 0.125rem solid var(--accent);
+  }
+
+  /* A finger needs a larger target than a mouse pointer. */
+  @media (pointer: coarse) {
+    :root {
+      --target: 2.75rem;
+    }
+  }
+
+  /* 2. Dark mapping, for a browser without light-dark(). */
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: var(--bg-d);
+      --surface: var(--surface-d);
+      --surface-2: var(--surface-2-d);
+      --surface-3: var(--surface-3-d);
+      --text: var(--text-d);
+      --text-muted: var(--text-muted-d);
+      --border: var(--border-d);
+      --border-strong: var(--border-strong-d);
+      --accent: var(--accent-d);
+      --accent-fill: var(--accent-fill-d);
+      --on-accent: var(--on-accent-d);
+      --accent-soft: var(--accent-soft-d);
+      --danger: var(--danger-d);
+      --danger-fill: var(--danger-fill-d);
+      --on-danger: var(--on-danger-d);
+      --danger-soft: var(--danger-soft-d);
+      --warning: var(--warning-d);
+      --warning-soft: var(--warning-soft-d);
+      --success: var(--success-d);
+      --success-soft: var(--success-soft-d);
+      --backdrop: var(--backdrop-d);
+    }
+  }
+
+  /* 3. light-dark(): the used colour scheme of the element decides, not only the media query. */
+  @supports (color: light-dark(#000, #fff)) {
+    :root {
+      --bg: light-dark(var(--bg-l), var(--bg-d));
+      --surface: light-dark(var(--surface-l), var(--surface-d));
+      --surface-2: light-dark(var(--surface-2-l), var(--surface-2-d));
+      --surface-3: light-dark(var(--surface-3-l), var(--surface-3-d));
+      --text: light-dark(var(--text-l), var(--text-d));
+      --text-muted: light-dark(var(--text-muted-l), var(--text-muted-d));
+      --border: light-dark(var(--border-l), var(--border-d));
+      --border-strong: light-dark(var(--border-strong-l), var(--border-strong-d));
+      --accent: light-dark(var(--accent-l), var(--accent-d));
+      --accent-fill: light-dark(var(--accent-fill-l), var(--accent-fill-d));
+      --on-accent: light-dark(var(--on-accent-l), var(--on-accent-d));
+      --accent-soft: light-dark(var(--accent-soft-l), var(--accent-soft-d));
+      --danger: light-dark(var(--danger-l), var(--danger-d));
+      --danger-fill: light-dark(var(--danger-fill-l), var(--danger-fill-d));
+      --on-danger: light-dark(var(--on-danger-l), var(--on-danger-d));
+      --danger-soft: light-dark(var(--danger-soft-l), var(--danger-soft-d));
+      --warning: light-dark(var(--warning-l), var(--warning-d));
+      --warning-soft: light-dark(var(--warning-soft-l), var(--warning-soft-d));
+      --success: light-dark(var(--success-l), var(--success-d));
+      --success-soft: light-dark(var(--success-soft-l), var(--success-soft-d));
+      --backdrop: light-dark(var(--backdrop-l), var(--backdrop-d));
+    }
+  }
+
+  /* Forced colours (Windows contrast themes): the roles become system colours; states keep their text and icon. */
+  @media (forced-colors: active) {
+    :root {
+      --bg: Canvas;
+      --surface: Canvas;
+      --surface-2: Canvas;
+      --surface-3: Canvas;
+      --text: CanvasText;
+      --text-muted: CanvasText;
+      --border: CanvasText;
+      --border-strong: CanvasText;
+      --accent: LinkText;
+      --accent-fill: ButtonFace;
+      --on-accent: ButtonText;
+      --accent-soft: Canvas;
+      --danger: CanvasText;
+      --danger-fill: ButtonFace;
+      --on-danger: ButtonText;
+      --danger-soft: Canvas;
+      --warning: CanvasText;
+      --warning-soft: Canvas;
+      --success: CanvasText;
+      --success-soft: Canvas;
+      --backdrop: #000000a6;
+      --focus-ring: 0.125rem solid Highlight;
+    }
+  }
+}

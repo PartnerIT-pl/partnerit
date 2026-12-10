@@ -1,0 +1,20 @@
+== nproc
+4
+== meminfo
+MemTotal:        8130000 kB
+SwapTotal:       2097148 kB
+== cpu
+model name	: Example Virtual CPU @ 2.00GHz
+== df
+Filesystem               Type    1024-blocks      Used Available Capacity Mounted on
+overlay                  overlay   41152736   9150208  29891560      24% /
+tmpfs                    tmpfs         65536         0     65536       0% /dev
+shm                      tmpfs         65536         0     65536       0% /dev/shm
+/dev/vda1                ext4      41152736   9150208  29891560      24% /etc/hosts
+tmpfs                    tmpfs             4         0         4       0% /proc/acpi
+== lsblk
+loop0      1073741824 loop
+vdb       10737418240 disk
+vda       42949672960 disk
+== zpool
+== end

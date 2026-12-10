@@ -1,0 +1,35 @@
+[package]
+name = "partnerit-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The application's MCP server, the hook endpoint of the agent CLIs and the register of agent launches"
+
+[features]
+# Only for the headless test driver: `Host::call_tool_direct`. The window crate must not enable it (checked by
+# scripts/check-release-has-no-test-driver.sh).
+test-driver = []
+
+[dependencies]
+# Pinned exactly: the SDK changes its model types between minor versions (3.x added tasks and MRTR results).
+rmcp = { version = "=3.12.1", default-features = false, features = ["server"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+getrandom = "0.3"
+libc = "0.2"
+partnerit-audit = { path = "../audit" }
+partnerit-identity = { path = "../identity" }
+partnerit-classify = { path = "../classify" }
+partnerit-approvals = { path = "../approvals" }
+partnerit-gate = { path = "../gate" }
+partnerit-secrets = { path = "../secrets" }
+time = { version = "0.3", default-features = false, features = ["std"] }
+# Image content of tool results (work package 2.2); the version already in the lock file.
+base64 = "0.22"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
+tempfile = "3"

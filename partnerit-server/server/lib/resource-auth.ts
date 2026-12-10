@@ -1,0 +1,140 @@
+// The application's API as a resource server: verifies the bearer access token the authorization server issued and then
+// asks the database whether the user and the device are still allowed. The server is online here, so a revoked device
+// or a banned user is refused at once, not when the token expires (the application itself verifies the token offline).
+import { createPublicKey, verify, type KeyObject } from 'node:crypto'
+import { and, eq } from 'drizzle-orm'
+import type { Db } from './db'
+import { device, jwks, user } from '../db/schema'
+import { RESOURCE_ID } from './constants'
+
+export type AuthFailureCode = 'missing_token' | 'invalid_token' | 'device_revoked' | 'user_disabled' | 'unknown_device'
+
+export class AuthFailure extends Error {
+  constructor(
+    readonly code: AuthFailureCode,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+export interface Principal {
+  userId: string
+  deviceId: string
+  roles: string[]
+}
+
+const b64 = (part: string) => Buffer.from(part, 'base64url')
+
+/** Public signing keys by `kid`. They never change once issued, so a hit is kept; an unknown `kid` re-reads the table (at most every 5 s). */
+export class KeyCache {
+  private keys = new Map<string, KeyObject>()
+  private lastLoad = 0
+  constructor(private readonly load: () => Promise<Array<{ id: string; publicKey: string }>>) {}
+
+  async get(kid: string): Promise<KeyObject | undefined> {
+    const known = this.keys.get(kid)
+    if (known) return known
+    if (Date.now() - this.lastLoad < 5000) return undefined
+    this.lastLoad = Date.now()
+    for (const row of await this.load()) {
+      try {
+        this.keys.set(row.id, createPublicKey({ key: JSON.parse(row.publicKey), format: 'jwk' }))
+      } catch {
+        // A row that is not a usable public key is skipped.
+      }
+    }
+    return this.keys.get(kid)
+  }
+}
+
+/** Reads the public keys from the authorization server's `jwks` table. */
+export const databaseKeys = (db: Db) => () => db.select({ id: jwks.id, publicKey: jwks.publicKey }).from(jwks)
+
+export interface VerifyOptions {
+  issuer: string
+  audience?: string
+  /** Seconds since the epoch; a parameter for tests. */
+  now?: number
+}
+
+const invalid = (why: string) => new AuthFailure('invalid_token', why)
+
+/** Checks signature (EdDSA only), issuer, audience and expiry. Returns the claims; throws AuthFailure('invalid_token'). */
+export async function verifyAccessToken(token: string, keys: KeyCache, options: VerifyOptions): Promise<Record<string, unknown>> {
+  const parts = token.split('.')
+  if (parts.length !== 3 || token.length > 8192) throw invalid('the token is malformed')
+  let header: { alg?: unknown; kid?: unknown }
+  try {
+    header = JSON.parse(b64(parts[0]!).toString('utf8'))
+  } catch {
+    throw invalid('the token is malformed')
+  }
+  if (header.alg !== 'EdDSA' || typeof header.kid !== 'string') throw invalid('the token is not signed with EdDSA')
+  const key = await keys.get(header.kid)
+  if (!key) throw invalid('the signing key is unknown')
+  if (!verify(null, Buffer.from(`${parts[0]}.${parts[1]}`), key, b64(parts[2]!))) throw invalid('the signature is invalid')
+  let claims: Record<string, unknown>
+  try {
+    claims = JSON.parse(b64(parts[1]!).toString('utf8'))
+  } catch {
+    throw invalid('the token is malformed')
+  }
+  const now = options.now ?? Date.now() / 1000
+  if (typeof claims.exp !== 'number' || claims.exp <= now) throw invalid('the token has expired')
+  if (claims.iss !== options.issuer) throw invalid('the issuer is wrong')
+  if (!([] as unknown[]).concat(claims.aud).includes(options.audience ?? RESOURCE_ID)) throw invalid('the audience is wrong')
+  return claims
+}
+
+/**
+ * Verifies a bearer token and then the current state in the database: the user exists and is not banned, and the device
+ * exists, belongs to that user and is not revoked. Throws AuthFailure.
+ */
+export async function authenticateBearer(db: Db, keys: KeyCache, issuer: string, authorization: string | null | undefined): Promise<Principal> {
+  const match = /^Bearer ([^\s]+)$/i.exec(authorization ?? '')
+  if (!match) throw new AuthFailure('missing_token', 'a Bearer access token is required')
+  const claims = await verifyAccessToken(match[1]!, keys, { issuer })
+  const userId = claims.sub
+  const deviceId = claims.device_id
+  if (typeof userId !== 'string' || typeof deviceId !== 'string' || !userId || !deviceId) throw invalid('the token names no user or device')
+  const [row] = await db
+    .select({
+      revokedAt: device.revokedAt,
+      boundUser: device.userId,
+      banned: user.banned,
+      banExpires: user.banExpires,
+      role: user.role,
+    })
+    .from(user)
+    .leftJoin(device, and(eq(device.clientId, deviceId), eq(device.userId, user.id)))
+    .where(eq(user.id, userId))
+  if (!row) throw new AuthFailure('user_disabled', 'the user no longer exists')
+  if (row.banned === true && (!row.banExpires || row.banExpires.getTime() > Date.now())) throw new AuthFailure('user_disabled', 'the user is disabled')
+  if (row.boundUser === null) throw new AuthFailure('unknown_device', 'this device is not registered to this user')
+  if (row.revokedAt) throw new AuthFailure('device_revoked', 'this device was revoked')
+  // Roles come from the user row, not from the token, so a role change applies at once.
+  return { userId, deviceId, roles: String(row.role ?? '').split(',').map((r) => r.trim()).filter(Boolean) }
+}
+
+/** A sliding-window counter per key (the device); in memory, which is enough for a single server process. */
+export class RateLimiter {
+  private hits = new Map<string, number[]>()
+  constructor(
+    private readonly max: number,
+    private readonly windowMs: number,
+  ) {}
+
+  /** Returns 0 when the request may go on, otherwise the seconds to wait. */
+  take(key: string, now = Date.now()): number {
+    const recent = (this.hits.get(key) ?? []).filter((t) => now - t < this.windowMs)
+    if (recent.length >= this.max) {
+      this.hits.set(key, recent)
+      return Math.max(1, Math.ceil((recent[0]! + this.windowMs - now) / 1000))
+    }
+    recent.push(now)
+    this.hits.set(key, recent)
+    if (this.hits.size > 10000) for (const [k, v] of this.hits) if (v.every((t) => now - t >= this.windowMs)) this.hits.delete(k)
+    return 0
+  }
+}

@@ -1,0 +1,16 @@
+== ncpu
+2
+== physmem
+4277665792
+== df
+Filesystem         1024-blocks    Used    Avail Capacity  Mounted on
+zroot/ROOT/default    18143140 3125388 15017752    17%    /
+devfs                        1       1        0   100%    /dev
+zroot/var/log         15018060     308 15017752     0%    /var/log
+== mount
+zroot/ROOT/default	/	zfs	rw	0 0
+devfs	/dev	devfs	rw	0 0
+zroot/var/log	/var/log	zfs	rw,noatime	0 0
+== zpool
+zroot	21474836480	3221225472	18253611008	ONLINE
+== end

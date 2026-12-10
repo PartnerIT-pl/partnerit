@@ -1,0 +1,373 @@
+//! The record model.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Identifier of an agent conversation. Defined here for now; it will be joined with the `partnerit-identity` type later.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ConversationId(pub String);
+
+impl ConversationId {
+    /// Wraps a string.
+    pub fn new(s: impl Into<String>) -> Self {
+        Self(s.into())
+    }
+}
+
+/// Who, where and in which conversation an event happened. The device id is fixed per writer.
+///
+/// These fields are identifiers, not free text, and are not passed through the redactor.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Context {
+    /// Logged-in user.
+    pub user_id: Option<String>,
+    /// Conversation of the agent.
+    pub conversation: Option<ConversationId>,
+    /// System identifier (see the plan, "System identity").
+    pub system_id: Option<String>,
+    /// Host identifier.
+    pub host_id: Option<String>,
+    /// Session key.
+    pub session_key: Option<String>,
+}
+
+/// Outcome of a tool call. The output itself is never recorded, only its size.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Outcome {
+    /// The call succeeded.
+    Ok,
+    /// The call failed with an error code.
+    Error {
+        /// Error code.
+        code: String,
+    },
+    /// A guard refused the call.
+    Refused {
+        /// Reason (free text, redacted).
+        reason: String,
+    },
+}
+
+/// The route on which a secret was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretRoute {
+    /// Result of an SSH/RDP/VNC tool.
+    ToolResult,
+    /// Command sent through a tool.
+    Command,
+    /// The agent's own tools, CLI not known. Written before work package 6.2; still read. New records name the CLI
+    /// ([`SecretRoute::ClaudeCodeTool`], [`SecretRoute::CopilotTool`]), because the two are handled differently
+    /// (Claude Code's results are replaced through the hook, Copilot CLI's only where the hook spike verified it).
+    AgentTool,
+    /// A tool of Claude Code itself (`Read`, `Bash`, ...).
+    ClaudeCodeTool,
+    /// A tool of Copilot CLI itself (`view`, `bash`, ...).
+    CopilotTool,
+    /// User prompt.
+    UserPrompt,
+    /// Free text that was about to be written to this log.
+    AuditField,
+}
+
+/// Whether a secret reached a destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reach {
+    /// It did.
+    Yes,
+    /// It did not.
+    No,
+    /// The detector does not know.
+    Unknown,
+}
+
+/// Where a detected secret ended up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reached {
+    /// The model.
+    pub model: Reach,
+    /// The host.
+    pub host: Reach,
+    /// A file on disk.
+    pub disk: Reach,
+}
+
+/// What happened. Serialised as `"kind":"<snake_case name>","data":{...}`.
+///
+/// Open to additions: a stored record with a kind (or a payload) this version does not know is read as
+/// [`Event::Unknown`], and the chain still verifies because the hash covers the bytes, not the model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Event {
+    /// A tool call began.
+    ToolCallStarted {
+        /// Tool name.
+        tool: String,
+        /// Identifier that joins the start and the end of one call.
+        call_id: String,
+        /// Short description of the arguments (free text, redacted).
+        arguments_summary: String,
+    },
+    /// A tool call ended.
+    ToolCallFinished {
+        /// Tool name.
+        tool: String,
+        /// Identifier of the call.
+        call_id: String,
+        /// Result.
+        outcome: Outcome,
+        /// Duration in milliseconds.
+        duration_ms: u64,
+        /// Size of the output in bytes (the output is not recorded).
+        output_bytes: u64,
+    },
+    /// A command is held for approval.
+    ApprovalRequested {
+        /// Identifier of the approval.
+        approval_id: String,
+        /// The command (free text, redacted).
+        command: String,
+        /// Measured impact (free text, redacted).
+        impact_summary: String,
+    },
+    /// The human approved.
+    ApprovalApproved {
+        /// Identifier of the approval.
+        approval_id: String,
+        /// Measured impact (free text, redacted).
+        impact_summary: String,
+    },
+    /// The human cancelled.
+    ApprovalCancelled {
+        /// Identifier of the approval.
+        approval_id: String,
+        /// Measured impact (free text, redacted).
+        impact_summary: String,
+    },
+    /// Nobody decided in time.
+    ApprovalTimedOut {
+        /// Identifier of the approval.
+        approval_id: String,
+        /// Measured impact (free text, redacted).
+        impact_summary: String,
+    },
+    /// A conversation took the session lease.
+    LeaseAcquired {},
+    /// The lease was released.
+    LeaseReleased {},
+    /// The lease was taken over.
+    LeaseTakenOver {
+        /// The conversation that held it.
+        from: Option<ConversationId>,
+    },
+    /// A session was opened.
+    SessionOpened {
+        /// Transport, for example `ssh`, `rdp`, `vnc`, `local`.
+        transport: String,
+    },
+    /// A session was closed.
+    SessionClosed {
+        /// Reason (free text, redacted).
+        reason: String,
+    },
+    /// An agent CLI was launched.
+    AgentLaunched {
+        /// Which CLI.
+        cli: String,
+        /// Whether the guarded launch checks passed.
+        guarded: bool,
+    },
+    /// An agent CLI stopped.
+    AgentStopped {
+        /// Which CLI.
+        cli: String,
+        /// Whether it ran guarded.
+        guarded: bool,
+    },
+    /// The user logged in.
+    Login {},
+    /// The user logged out.
+    Logout {},
+    /// The offline ticket could not be renewed.
+    TicketRenewalFailed {
+        /// Reason (free text, redacted).
+        reason: String,
+    },
+    /// A secret was detected. Never carries the matched text.
+    SecretDetected {
+        /// Rule identifier.
+        rule: String,
+        /// Route on which it was found.
+        route: SecretRoute,
+        /// Name of the field it was found in, when known.
+        field: Option<String>,
+        /// Byte offset in the original text.
+        position: u64,
+        /// Byte length in the original text.
+        length: u64,
+        /// Where it ended up.
+        reached: Reached,
+    },
+    /// The writer found a damaged tail when it opened the log and left it in place. The bytes
+    /// `[offset, offset + length)` of the file are the fragment; `sha256` is their digest.
+    LogRecovered {
+        /// Byte offset of the fragment.
+        offset: u64,
+        /// Length of the fragment in bytes (includes the separator NUL + newline the writer added after it).
+        length: u64,
+        /// Lowercase hex SHA-256 of the fragment.
+        sha256: String,
+    },
+    /// A kind or payload this version does not know. Produced only when reading.
+    #[serde(skip)]
+    Unknown {
+        /// The stored kind.
+        kind: String,
+        /// The stored payload.
+        data: Value,
+    },
+}
+
+impl Event {
+    /// The stored kind name.
+    pub fn kind(&self) -> String {
+        match self.wire() {
+            Ok((kind, _)) => kind,
+            Err(_) => String::new(),
+        }
+    }
+
+    /// `(kind, data)` as stored. The keys of `data` are sorted here, at every depth, and not left to `serde_json`:
+    /// its map keeps insertion order when any crate of the same build turns on the `preserve_order` feature (the
+    /// guard crates do), so without the sort the stored line would depend on what else is compiled into the binary.
+    pub(crate) fn wire(&self) -> Result<(String, Value), serde_json::Error> {
+        if let Event::Unknown { kind, data } = self {
+            let mut data = data.clone();
+            data.sort_all_objects();
+            return Ok((kind.clone(), data));
+        }
+        let mut v = serde_json::to_value(self)?;
+        let kind = v["kind"].as_str().unwrap_or_default().to_string();
+        let mut data = v.get_mut("data").map(Value::take).unwrap_or_else(|| Value::Object(Default::default()));
+        data.sort_all_objects();
+        Ok((kind, data))
+    }
+
+    pub(crate) fn from_wire(kind: String, data: Value) -> Event {
+        let tagged = serde_json::json!({ "kind": kind, "data": data });
+        match serde_json::from_value::<Event>(tagged) {
+            Ok(e) => e,
+            Err(_) => Event::Unknown { kind, data },
+        }
+    }
+
+    /// Passes every free-text field through `f(field_name, text)` and stores the result.
+    pub(crate) fn redact_texts(&mut self, f: &mut dyn FnMut(&'static str, &str) -> String) {
+        let mut apply = |name: &'static str, s: &mut String| {
+            *s = f(name, s);
+        };
+        match self {
+            Event::ToolCallStarted { arguments_summary, .. } => apply("arguments_summary", arguments_summary),
+            Event::ToolCallFinished { outcome, .. } => match outcome {
+                Outcome::Ok => {}
+                Outcome::Error { code } => apply("outcome.code", code),
+                Outcome::Refused { reason } => apply("outcome.reason", reason),
+            },
+            Event::ApprovalRequested { command, impact_summary, .. } => {
+                apply("command", command);
+                apply("impact_summary", impact_summary);
+            }
+            Event::ApprovalApproved { impact_summary, .. }
+            | Event::ApprovalCancelled { impact_summary, .. }
+            | Event::ApprovalTimedOut { impact_summary, .. } => apply("impact_summary", impact_summary),
+            Event::SessionClosed { reason } | Event::TicketRenewalFailed { reason } => apply("reason", reason),
+            Event::Unknown { data, .. } => redact_value(data, f),
+            _ => {}
+        }
+    }
+}
+
+fn redact_value(v: &mut Value, f: &mut dyn FnMut(&'static str, &str) -> String) {
+    match v {
+        Value::String(s) => *s = f("data", s),
+        Value::Array(a) => a.iter_mut().for_each(|x| redact_value(x, f)),
+        Value::Object(m) => m.values_mut().for_each(|x| redact_value(x, f)),
+        _ => {}
+    }
+}
+
+/// One stored record.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(from = "RawRecord")]
+pub struct Record {
+    /// Format version.
+    pub v: u32,
+    /// Sequence number, starting at 1.
+    pub seq: u64,
+    /// Hash of the previous record (the genesis hash for the first one).
+    pub prev: String,
+    /// UTC timestamp, RFC 3339.
+    pub ts: String,
+    /// Device id.
+    pub device: String,
+    /// User id.
+    pub user: Option<String>,
+    /// Conversation id.
+    pub conversation: Option<ConversationId>,
+    /// System identifier.
+    pub system: Option<String>,
+    /// Host identifier.
+    pub host: Option<String>,
+    /// Session key.
+    pub session: Option<String>,
+    /// The event.
+    pub event: Event,
+    /// Hash of this record.
+    pub hash: String,
+}
+
+#[derive(Deserialize)]
+struct RawRecord {
+    v: u32,
+    seq: u64,
+    prev: String,
+    ts: String,
+    device: String,
+    #[serde(default)]
+    user: Option<String>,
+    #[serde(default)]
+    conversation: Option<ConversationId>,
+    #[serde(default)]
+    system: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
+    session: Option<String>,
+    kind: String,
+    #[serde(default)]
+    data: Value,
+    hash: String,
+}
+
+impl From<RawRecord> for Record {
+    fn from(r: RawRecord) -> Self {
+        Record {
+            v: r.v,
+            seq: r.seq,
+            prev: r.prev,
+            ts: r.ts,
+            device: r.device,
+            user: r.user,
+            conversation: r.conversation,
+            system: r.system,
+            host: r.host,
+            session: r.session,
+            event: Event::from_wire(r.kind, r.data),
+            hash: r.hash,
+        }
+    }
+}

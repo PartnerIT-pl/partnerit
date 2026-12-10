@@ -1,0 +1,6 @@
+== docker
+web-proxy	nginx:1.27	running
+nightly-report	example/report:2.1	exited
+== docker-images
+7
+== end

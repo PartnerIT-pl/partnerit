@@ -1,0 +1,41 @@
+{
+  "name": "partnerit-server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "nuxt build",
+    "dev": "nuxt dev",
+    "preview": "nuxt preview",
+    "postinstall": "nuxt prepare",
+    "typecheck": "nuxt typecheck",
+    "check:i18n": "node scripts/check-i18n.mjs",
+    "check:contrast": "node scripts/check-contrast.mjs",
+    "shots": "node scripts/screenshots.mjs",
+    "migrate": "tsx scripts/migrate.ts",
+    "rebuild-models": "tsx scripts/rebuild-models.ts",
+    "create-admin": "tsx scripts/create-admin.ts",
+    "db:generate": "drizzle-kit generate",
+    "db:auth-schema": "auth generate --config scripts/auth-cli.ts --output server/db/schema/auth.ts -y",
+    "test:e2e": "bash tests/e2e.sh",
+    "preview:pages": "bash scripts/preview-pages.sh"
+  },
+  "dependencies": {
+    "@better-auth/oauth-provider": "1.7.29",
+    "@nuxtjs/i18n": "^10.8.0",
+    "better-auth": "1.7.29",
+    "drizzle-orm": "^0.45.4",
+    "nuxt": "^4.7.1",
+    "pg": "8.23.1",
+    "vue": "^3.5.47",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1",
+    "auth": "^1.7.29",
+    "drizzle-kit": "^0.31.11",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "vue-tsc": "^3.4.1"
+  }
+}

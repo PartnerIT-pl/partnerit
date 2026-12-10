@@ -1,0 +1,409 @@
+//! Search over the stored facts, notes and names, and the short digest for an agent that has just connected. Both
+//! read only what is stored, which is already redacted. No index files: the current facts are in memory, and a
+//! search walks them.
+
+use serde::{Deserialize, Serialize};
+
+use crate::kb::Inner;
+use crate::model::{Catalog, Confidence, Fact, Note, NoteKind, Target, Value};
+use crate::render::{date, host_name, hosts_of, show, system_name};
+
+/// Hits returned when the caller gives no limit.
+pub const DEFAULT_SEARCH_LIMIT: usize = 20;
+/// The most hits one search returns.
+pub const MAX_SEARCH_LIMIT: usize = 100;
+/// Longest excerpt of a value or a note in a hit, in characters.
+pub const EXCERPT_CHARS: usize = 200;
+
+/// Where to search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "id", rename_all = "snake_case")]
+pub enum Scope {
+    All,
+    System(String),
+    Host(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HitKind {
+    Fact,
+    Note,
+    /// A system or host name of the catalogue.
+    Name,
+}
+
+/// A system a hit belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SystemRef {
+    pub id: String,
+    pub name: String,
+}
+
+/// One search result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub kind: HitKind,
+    /// For a fact the systems of its host (a host may be in several), for a note the note's system, for a name the
+    /// system or the host's systems; empty for what belongs to no system.
+    pub systems: Vec<SystemRef>,
+    pub host_id: Option<String>,
+    pub host_name: Option<String>,
+    /// The fact key (facts only).
+    pub key: Option<String>,
+    /// The value, the note text or the name, cut to [`EXCERPT_CHARS`].
+    pub excerpt: String,
+    /// `YYYY-MM-DD`: when the value was read or the note written (empty for a name).
+    pub date: String,
+    /// The collector (`linux.identity`), the note's kind and author, or `catalogue`.
+    pub source: String,
+    pub confidence: Option<Confidence>,
+    /// 0: the query equals a key, a value or a name; 1: every word of the query is present; 2: some are.
+    pub rank: u8,
+}
+
+fn excerpt(s: &str) -> String {
+    let mut out: String = s.chars().take(EXCERPT_CHARS).collect();
+    if s.chars().count() > EXCERPT_CHARS {
+        out.push('…');
+    }
+    out.replace('\n', " ")
+}
+
+struct Candidate {
+    hit: SearchHit,
+    exact: Vec<String>,
+    haystack: String,
+    /// Full timestamp, for ordering.
+    at: String,
+}
+
+/// Searches; returns the best `limit` hits (bounded by [`MAX_SEARCH_LIMIT`]) and how many matched in all.
+///
+/// Scopes (placements come from the catalogue):
+/// - `System(s)`: the facts of the hosts placed in `s`, the notes of `s` and the notes of those hosts in `s`;
+/// - `Host(h)`: the facts of `h`, its notes in its current systems and its unplaced notes;
+/// - `All`: every fact, and every note a document shows (not the notes of a system a host has left).
+pub(crate) fn search(inner: &Inner, catalog: &Catalog, query: &str, scope: &Scope, limit: usize) -> (Vec<SearchHit>, usize) {
+    let q = query.trim().to_lowercase();
+    let tokens: Vec<String> = q.split_whitespace().take(10).map(|t| t.chars().take(100).collect()).collect();
+    if tokens.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let refs = |ids: &[String]| -> Vec<SystemRef> { ids.iter().map(|s| SystemRef { id: s.clone(), name: system_name(catalog, s) }).collect() };
+    let in_system = |h: &str, s: &str| catalog.systems_of(h).iter().any(|x| x == s);
+    let mut cands: Vec<Candidate> = Vec::new();
+    let fact_hit = |f: &Fact| {
+        let hname = host_name(inner, catalog, &f.host_id);
+        let systems = refs(catalog.systems_of(&f.host_id));
+        let snames: Vec<&str> = systems.iter().map(|s| s.name.as_str()).collect();
+        let shown = show(&f.key, &f.value);
+        let haystack = format!("{} {} {} {} {}", f.key, f.value.display(), shown, hname, snames.join(" ")).to_lowercase();
+        Candidate {
+            exact: vec![f.key.to_lowercase(), f.value.display().to_lowercase(), shown.to_lowercase()],
+            hit: SearchHit {
+                kind: HitKind::Fact,
+                systems,
+                host_id: Some(f.host_id.clone()),
+                host_name: Some(hname),
+                key: Some(f.key.clone()),
+                excerpt: excerpt(&shown),
+                date: date(&f.collected_at).to_string(),
+                source: f.collector.clone(),
+                confidence: Some(f.confidence),
+                rank: 2,
+            },
+            haystack,
+            at: f.collected_at.clone(),
+        }
+    };
+    for (h, hs) in &inner.hosts {
+        let keep = match scope {
+            Scope::All => true,
+            Scope::System(s) => in_system(h, s),
+            Scope::Host(x) => x == h,
+        };
+        if keep {
+            cands.extend(hs.current.values().map(fact_hit));
+        }
+    }
+    let note_hit = |n: &Note, system: Option<String>, host: Option<String>| {
+        let systems = refs(&system.into_iter().collect::<Vec<_>>());
+        let sname = systems.first().map(|s| s.name.clone()).unwrap_or_default();
+        let hname = host.as_deref().map(|h| host_name(inner, catalog, h));
+        let kind = match n.kind {
+            NoteKind::Observation => "observation",
+            NoteKind::Conclusion => "conclusion",
+        };
+        let haystack = format!("{} {} {} {} {}", n.text, n.basis, n.refs.join(" "), sname, hname.clone().unwrap_or_default()).to_lowercase();
+        Candidate {
+            exact: vec![n.text.to_lowercase()],
+            hit: SearchHit {
+                kind: HitKind::Note,
+                systems,
+                host_id: host,
+                host_name: hname,
+                key: None,
+                excerpt: excerpt(&n.text),
+                date: date(&n.created_at).to_string(),
+                source: format!("{kind} by {}", n.author),
+                confidence: None,
+                rank: 2,
+            },
+            haystack,
+            at: n.created_at.clone(),
+        }
+    };
+    for ((doc, system), notes) in &inner.notes {
+        let host = doc.strip_prefix("host:");
+        let keep = if let Some(sys) = doc.strip_prefix("system:") {
+            match scope {
+                Scope::All => true,
+                Scope::System(s) => s == sys,
+                Scope::Host(_) => false,
+            }
+        } else if let Some(h) = host {
+            // A placed note shows while the host is in that system; an unplaced note always.
+            let shown = system.as_deref().is_none_or(|s| in_system(h, s));
+            shown
+                && match scope {
+                    Scope::All => true,
+                    Scope::System(s) => system.as_deref() == Some(s.as_str()),
+                    Scope::Host(x) => x == h,
+                }
+        } else {
+            // An area's notes: only in the search over everything.
+            matches!(scope, Scope::All)
+        };
+        if keep {
+            for n in notes {
+                cands.push(note_hit(n, system.clone(), host.map(str::to_string)));
+            }
+        }
+    }
+    let name_hit = |name: &str, systems: Vec<SystemRef>, host: Option<String>, extra: &str| Candidate {
+        exact: vec![name.to_lowercase()],
+        haystack: format!("{name} {extra}").to_lowercase(),
+        hit: SearchHit {
+            kind: HitKind::Name,
+            systems,
+            host_name: host.as_ref().map(|_| name.to_string()),
+            host_id: host,
+            key: None,
+            excerpt: excerpt(name),
+            date: String::new(),
+            source: "catalogue".into(),
+            confidence: None,
+            rank: 2,
+        },
+        at: String::new(),
+    };
+    for s in &catalog.systems {
+        if matches!(scope, Scope::All) || matches!(scope, Scope::System(x) if *x == s.id) {
+            cands.push(name_hit(&s.name, refs(std::slice::from_ref(&s.id)), None, s.role.as_deref().unwrap_or("")));
+        }
+    }
+    for h in &catalog.hosts {
+        if let Some(name) = &h.name {
+            let keep = match scope {
+                Scope::All => true,
+                Scope::System(s) => h.systems.contains(s),
+                Scope::Host(x) => *x == h.id,
+            };
+            if keep {
+                cands.push(name_hit(name, refs(&h.systems), Some(h.id.clone()), ""));
+            }
+        }
+    }
+    let mut matched: Vec<(u8, usize, Candidate)> = Vec::new();
+    for mut c in cands {
+        let present = tokens.iter().filter(|t| c.haystack.contains(t.as_str())).count();
+        if present == 0 {
+            continue;
+        }
+        let rank = if c.exact.contains(&q) {
+            0
+        } else if present == tokens.len() {
+            1
+        } else {
+            2
+        };
+        c.hit.rank = rank;
+        matched.push((rank, present, c));
+    }
+    matched.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(b.1.cmp(&a.1))
+            .then(b.2.at.cmp(&a.2.at))
+            .then(a.2.hit.systems.cmp(&b.2.hit.systems))
+            .then(a.2.hit.host_id.cmp(&b.2.hit.host_id))
+            .then(a.2.hit.key.cmp(&b.2.hit.key))
+            .then(a.2.hit.excerpt.cmp(&b.2.hit.excerpt))
+    });
+    let total = matched.len();
+    let hits = matched.into_iter().take(limit.clamp(1, MAX_SEARCH_LIMIT)).map(|(_, _, c)| c.hit).collect();
+    (hits, total)
+}
+
+/// Joins at most `max` items, adding "(+N more)".
+fn some(items: &[String], max: usize) -> String {
+    let mut s = items.iter().take(max).cloned().collect::<Vec<_>>().join(", ");
+    if items.len() > max {
+        s.push_str(&format!(" (+{} more)", items.len() - max));
+    }
+    s
+}
+
+/// The short text for an agent that has just connected; at most `max_bytes` (at least 200) bytes.
+pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_bytes: usize) -> String {
+    let hosts = hosts_of(inner, catalog, target);
+    let mut lines: Vec<String> = Vec::new();
+    let (what, notes): (String, Vec<&Note>) = match target {
+        Target::System(s) => {
+            let info = catalog.system(s);
+            let mut w = format!("System \"{}\"", system_name(catalog, s));
+            if let Some(r) = info.and_then(|i| i.role.as_deref()) {
+                w.push_str(&format!(", role: {r}"));
+            }
+            if let Some(a) = info.and_then(|i| i.area.as_deref()) {
+                w.push_str(&format!(", area {a}"));
+            }
+            let names: Vec<String> = hosts.iter().map(|h| host_name(inner, catalog, h)).collect();
+            w.push_str(&format!(", {} host(s){}{}.", hosts.len(), if names.is_empty() { "" } else { ": " }, names.join(", ")));
+            // The system's notes and its hosts' notes in this system: never notes of another system.
+            let mut notes: Vec<&Note> = inner.notes_of(&target.document_id(), Some(s)).iter().collect();
+            notes.extend(hosts.iter().flat_map(|h| inner.notes_of(&format!("host:{h}"), Some(s))));
+            (w, notes)
+        }
+        Target::Host(h) => {
+            let systems = catalog.systems_of(h);
+            let w = match systems {
+                [] => format!("Host \"{}\", not assigned to a system.", host_name(inner, catalog, h)),
+                [s] => format!("Host \"{}\" of the system \"{}\".", host_name(inner, catalog, h), system_name(catalog, s)),
+                several => format!(
+                    "Host \"{}\" of the systems {}.",
+                    host_name(inner, catalog, h),
+                    several.iter().map(|s| format!("\"{}\"", system_name(catalog, s))).collect::<Vec<_>>().join(", ")
+                ),
+            };
+            (w, inner.host_notes(h, systems))
+        }
+        Target::Area(a) => (format!("Area \"{a}\"."), inner.notes_of(&target.document_id(), None).iter().collect()),
+    };
+    lines.push(what);
+    let runs: Vec<_> = hosts.iter().filter_map(|h| inner.hosts.get(h)).flat_map(|hs| hs.runs.values()).collect();
+    if runs.is_empty() && notes.is_empty() {
+        lines.push("Nothing is known yet: no collector has run and there are no notes.".into());
+        return bound(lines.join("\n"), max_bytes);
+    }
+    match runs.iter().map(|r| date(&r.collected_at)).max() {
+        Some(d) => lines.push(format!("Last collection: {d} ({} collector run(s)). Facts below are read from the system; see the document for sources.", runs.len())),
+        None => lines.push("No collector has run yet.".into()),
+    }
+    let mut to_confirm = Vec::new();
+    for h in hosts.iter().take(10) {
+        let Some(hs) = inner.hosts.get(h) else { continue };
+        if hs.current.is_empty() {
+            continue;
+        }
+        let get = |k: &str| hs.current.get(k).map(|f| show(k, &f.value));
+        let mut parts = Vec::new();
+        if let Some(os) = get("os.release.pretty_name").or_else(|| match (get("os.release.name"), get("os.release.version_id")) {
+            (Some(n), Some(v)) => Some(format!("{n} {v}")),
+            (n, v) => n.or(v),
+        }) {
+            parts.push(os);
+        }
+        if let Some(k) = get("os.kernel.release") {
+            parts.push(format!("kernel {k}"));
+        }
+        if let Some(a) = get("os.arch") {
+            parts.push(a);
+        }
+        if let Some(c) = get("cpu.count") {
+            parts.push(format!("{c} CPU(s)"));
+        }
+        if let Some(m) = get("mem.total_bytes") {
+            parts.push(format!("{m} memory"));
+        }
+        if let Some(v) = get("virt.type") {
+            parts.push(format!("virtualisation {v}"));
+        }
+        lines.push(format!("- {}: {}.", host_name(inner, catalog, h), if parts.is_empty() { "no identification yet".to_string() } else { parts.join(", ") }));
+        let family = |base: &str, field: &str| -> Vec<(String, &Fact)> {
+            hs.current
+                .values()
+                .filter_map(|f| {
+                    let (b, i, fld) = crate::render::split_key(&f.key);
+                    (b == base && fld == field).then(|| (i.unwrap_or("").to_string(), f))
+                })
+                .collect()
+        };
+        let mut ports: Vec<(String, String)> = family("net.listen", "addresses")
+            .into_iter()
+            .map(|(port, _)| {
+                let prog = hs.current.get(&format!("net.listen[{port}].process")).map(|f| f.value.display());
+                (port.clone(), prog.map(|p| format!("{port} ({p})")).unwrap_or(port))
+            })
+            .collect();
+        ports.sort_by_key(|(p, _)| {
+            let (proto, n) = p.split_once('/').unwrap_or((p, "0"));
+            (proto.to_string(), n.parse::<u32>().unwrap_or(0))
+        });
+        if !ports.is_empty() {
+            lines.push(format!("  Listening: {}.", some(&ports.into_iter().map(|(_, s)| s).collect::<Vec<_>>(), 20)));
+        }
+        let running: Vec<String> = family("svc", "state").into_iter().filter(|(_, f)| f.value == Value::text("running")).map(|(n, _)| n).collect();
+        if !running.is_empty() {
+            lines.push(format!("  Running services: {}.", some(&running, 15)));
+        }
+        let pkgs: Vec<String> = family("pkg.version", "").into_iter().map(|(n, f)| format!("{n} {}", f.value.display())).collect();
+        if !pkgs.is_empty() {
+            lines.push(format!("  Notable packages: {}.", some(&pkgs, 12)));
+        }
+        let containers: Vec<String> = family("container", "state").into_iter().map(|(n, f)| format!("{n} ({})", f.value.display())).collect();
+        if !containers.is_empty() {
+            lines.push(format!("  Containers: {}.", some(&containers, 10)));
+        }
+        for f in hs.current.values().filter(|f| f.confidence == Confidence::ToConfirm) {
+            to_confirm.push(format!("{} {} = {}", host_name(inner, catalog, h), f.key, show(&f.key, &f.value)));
+        }
+    }
+    if hosts.len() > 10 {
+        lines.push(format!("- … and {} more host(s).", hosts.len() - 10));
+    }
+    if !to_confirm.is_empty() {
+        lines.push(format!("To be confirmed: {}.", some(&to_confirm, 5)));
+    }
+    if notes.is_empty() {
+        lines.push("Notes: none.".into());
+    } else {
+        let mut sorted = notes.clone();
+        sorted.sort_by(|a, b| (&b.created_at, &b.id).cmp(&(&a.created_at, &a.id)));
+        lines.push(format!("Notes: {}. Newest:", notes.len()));
+        for n in sorted.iter().take(3) {
+            let kind = match n.kind {
+                NoteKind::Observation => "observation",
+                NoteKind::Conclusion => "conclusion",
+            };
+            let text: String = n.text.chars().take(160).collect();
+            let more = if n.text.chars().count() > 160 { "…" } else { "" };
+            lines.push(format!("  - {} {kind} by {}: {}{more}", date(&n.created_at), n.author, text.replace('\n', " ")));
+        }
+    }
+    bound(lines.join("\n"), max_bytes)
+}
+
+/// Cuts at a character boundary, marking the cut.
+fn bound(text: String, max_bytes: usize) -> String {
+    const MARK: &str = "\n…(digest truncated)";
+    let max = max_bytes.max(200);
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max - MARK.len();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{MARK}", &text[..end])
+}

@@ -1,0 +1,148 @@
+// Unit checks of the read-model folding that need no server or database: the Beads fold (events, a delete, a stale event,
+// a full export that replaces the copy, an incomplete export), the incident fold, the audit fold and chain state, and
+// the parsing of the manager API's query strings. Run by tests/e2e.sh as `npx tsx tests/models-unit.ts`; prints one
+// PASS/FAIL line per assertion and exits 1 when any failed. All names are visibly fake.
+import { foldAudit, chainState } from '../server/lib/models/audit'
+import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, type DatabaseState } from '../server/lib/models/beads'
+import { foldIncident } from '../server/lib/models/incidents'
+import type { ModelItem } from '../server/lib/models/util'
+import { ParamError, integer, listParams, oneOf, time, known } from '../server/lib/manager/params'
+import { fingerprintsOf } from '../server/lib/models/registry'
+import { BadRequest, parseLookup } from '../server/lib/registry'
+
+let fails = 0
+const check = (ok: boolean, message: string, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}: ${message}${!ok && detail ? ` (${detail})` : ''}`)
+  if (!ok) fails++
+}
+
+let nextId = 1
+const item = (stream: string, number: number, kind: string | null, subject: string | null, payload: Record<string, unknown> | null, extra: Partial<ModelItem> = {}): ModelItem => ({
+  id: nextId++, deviceId: 'dev-fake-1', userId: 'user-fake-1', stream, number, sha256: 'a'.repeat(64), receivedAt: new Date('2026-12-01T10:00:00Z'),
+  kind, subject, object: null, payload, rejectedRule: null, ...extra,
+})
+
+// ---- Beads ----
+const empty = (): DatabaseState => ({ lastSeq: null, lastExportId: null, issues: new Map(), replaced: false, touched: new Set() })
+const event = (seq: number, op: string, issueId: string, issue?: Record<string, unknown>) =>
+  eventOf({ seq, ts: `2026-12-01T10:00:0${seq}Z`, op, issue_id: issueId, actor: 'user-fake-1', record: issue ? { issue } : {} })
+
+const db = empty()
+applyEvent(db, event(1, 'create', 'fk-1', { id: 'fk-1', title: 'First', status: 'open', priority: 2, issue_type: 'task', labels: ['a'], created_at: '2026-12-01T10:00:01Z', updated_at: '2026-12-01T10:00:01Z' }))
+applyEvent(db, event(2, 'update', 'fk-1', { status: 'in_progress', assignee: 'ann' }))
+check(db.issues.get('fk-1')?.title === 'First' && db.issues.get('fk-1')?.status === 'in_progress' && db.issues.get('fk-1')?.assignee === 'ann',
+  'an update event merges only the fields it carries', JSON.stringify(db.issues.get('fk-1')))
+check(db.issues.get('fk-1')?.updatedAt?.toISOString() === '2026-12-01T10:00:02.000Z', 'an event without updated_at moves the update time to the event time')
+applyEvent(db, event(2, 'update', 'fk-1', { status: 'closed' }))
+check(db.issues.get('fk-1')?.status === 'in_progress' && db.lastSeq === 2, 'an event at or below the journal position is ignored (a stale repeat)')
+applyEvent(db, event(3, 'close', 'fk-1', { status: 'closed', closed_at: '2026-12-01T10:00:03Z' }))
+check(db.issues.get('fk-1')?.status === 'closed' && db.issues.get('fk-1')?.closedAt?.toISOString() === '2026-12-01T10:00:03.000Z', 'a close event sets status and closing time')
+applyEvent(db, event(4, 'delete', 'fk-1'))
+check(db.issues.get('fk-1')?.deleted === true && db.issues.get('fk-1')?.title === 'First', 'a delete event marks the issue deleted and keeps what is known')
+applyEvent(db, event(5, 'update', 'fk-1', { status: 'open' }))
+check(db.issues.get('fk-1')?.deleted === false, 'a later event revives a deleted issue')
+applyEvent(db, event(6, 'comment', 'fk-2'))
+check(db.issues.get('fk-2')?.title === null && db.touched.has('fk-2'), 'an event whose body the application withheld leaves an issue with its identity only')
+applyEvent(db, eventOf({ seq: 7, op: 'update' }))
+check(db.issues.size === 2, 'an event without an issue id is ignored')
+
+// A full export after lost continuity replaces everything the events said.
+const parts = [
+  { part: 2, issues: [{ id: 'fk-4', title: 'Fourth', status: 'open', priority: 1 }] },
+  { part: 1, issues: [{ id: 'fk-3', title: 'Third', status: 'open', priority: 3, labels: ['x', 'y'] }, { id: 'fk-5', withheld: { reason: 'secret', rule: 'private_key_block' } }] },
+]
+check(completeExport(parts, 3) === null && completeExport(parts.slice(0, 1), 2) === null && completeExport(parts, null) === null, 'an export is used only when every part up to the end\'s count is present')
+const lines = completeExport(parts, 2)
+check(lines?.length === 3, 'the parts of a complete export are joined in the order of their part numbers')
+applyExport(db, 'exp-9', lines!, 2)
+check(db.replaced && [...db.issues.keys()].sort().join() === 'fk-3,fk-4,fk-5' && db.lastSeq === 2 && db.lastExportId === 'exp-9', 'a complete export replaces the issues and sets the journal position to its resume number')
+check(db.issues.get('fk-3')?.labels.join() === 'x,y' && db.issues.get('fk-5')?.title === null, 'the export keeps labels, and a withheld issue only its identity')
+applyEvent(db, event(2, 'update', 'fk-3', { title: 'Stale' }))
+check(db.issues.get('fk-3')?.title === 'Third', 'an event at the export position is not applied again')
+applyEvent(db, event(3, 'update', 'fk-3', { title: 'Third, renamed' }))
+check(db.issues.get('fk-3')?.title === 'Third, renamed', 'events after the export are applied')
+check(systemOf('system:11111111-1111-4111-8111-111111111111') === '11111111-1111-4111-8111-111111111111' && systemOf('general') === null && systemOf('area:x') === null, 'the system of a database comes from its identifier')
+check(newIssue('x').labels.length === 0, 'a new issue has no labels')
+
+// ---- incidents ----
+const record = (extra: Record<string, unknown> = {}) => ({
+  v: 1, kind: 'incident', incident_id: 'inc-fake-1', id: 'inc-fake-1', who: { user: 'user-fake-1', conversation: 'conv-1' }, where: { system: 'sys-1', host: 'host-1', session: 'sess-1' },
+  detected_at: '2026-12-01T09:00:00.000Z', route: 'tool_result', rule: 'text.secret.password', secret_type: 'password', marker: '[REDACTED:password:1]',
+  location: { origin: { kind: 'tool_call', tool: 'tmux_run', call_id: 'c1' }, field: 'output', line: 1, offset: 5 }, reached: { model: 'yes', host: 'no', disk: 'unknown' },
+  state: { state: 'open' }, correlation: 'fake-correlation', occurrences: 3, ...extra,
+})
+const opened = foldIncident(undefined, item('incidents', 1, 'incident', 'inc-fake-1', record()))
+check(opened?.state === 'open' && opened.rule === 'text.secret.password' && opened.systemRef === 'sys-1' && opened.reachModel === 'yes' && opened.occurrences === 3 && opened.tool === 'tmux_run',
+  'an incident record gives one row with who, where, rule, route, reach and occurrences', JSON.stringify(opened))
+check(!JSON.stringify(opened).includes('REDACTED') && !JSON.stringify(opened).includes('fake-correlation'), 'the marker and the correlation key are not kept')
+const confirmed = foldIncident(opened ?? undefined, item('incidents', 2, 'incident_state', 'inc-fake-1', { kind: 'incident_state', incident_id: 'inc-fake-1', state: { state: 'confirmed', by: 'user-fake-2', at: '2026-12-01T09:30:00.000Z' } }))
+check(confirmed?.state === 'confirmed' && confirmed.decidedBy === 'user-fake-2' && confirmed.decidedAt?.toISOString() === '2026-12-01T09:30:00.000Z' && confirmed.rule === 'text.secret.password', 'a decision sets the state, who and when, and keeps the record')
+const later2 = foldIncident(confirmed ?? undefined, item('incidents', 3, 'incident_state', 'inc-fake-1', { incident_id: 'inc-fake-1', state: { state: 'dismissed', by: 'user-fake-3', at: '2026-12-01T09:40:00.000Z' } }))
+check(later2?.state === 'dismissed' && later2.decidedBy === 'user-fake-3', 'the newest decision wins')
+const older = foldIncident(later2 ?? undefined, item('incidents', 2, 'incident_state', 'inc-fake-1', { incident_id: 'inc-fake-1', state: { state: 'confirmed', by: 'x', at: '2026-12-01T09:30:00.000Z' } }))
+check(older?.state === 'dismissed', 'a decision with a lower number does not override a newer one')
+const noState = foldIncident(later2 ?? undefined, item('incidents', 4, 'incident_state', 'inc-fake-1', { incident_id: 'inc-fake-1' }))
+check(noState?.state === 'dismissed', 'a state item without a state does not reopen the incident')
+const refused = foldIncident(undefined, item('incidents', 5, 'incident', 'inc-fake-2', null, { rejectedRule: 'bearer_value' }))
+check(refused?.rejectedRule === 'bearer_value' && refused.rule === undefined && refused.state === 'open', 'a refused incident item is a row that says so and holds nothing else')
+check(foldIncident(undefined, item('incidents', 6, 'incident_state', 'inc-fake-3', null, { rejectedRule: 'bearer_value' })) === null, 'a refused decision of an unknown incident stores nothing')
+check(foldIncident(undefined, item('incidents', 7, 'incident', null, null, { rejectedRule: 'jwt_value' })) === null, 'a refused item whose identifier was dropped stores nothing')
+const oldShape = foldIncident(undefined, item('incidents', 8, null, 'inc-fake-4', { incident_id: 'inc-fake-4', state: 'open' }))
+check(oldShape?.state === 'open' && oldShape.rule === null, 'a payload with a plain-text state is read')
+
+// ---- audit ----
+const audit = (number: number, payload: Record<string, unknown>, extra: Partial<ModelItem> = {}) => foldAudit(item('audit', number, null, null, payload, extra))
+const finished = audit(1, { seq: 1, ts: '2026-12-01T08:00:00.000Z', kind: 'tool_call_finished', user: 'u1', conversation: 'c1', system: 's1', host: 'h1', session: 'x1', data: { tool: 'tmux_run', outcome: { status: 'refused', reason: 'x' } }, hash: 'f'.repeat(64) })
+check(finished.outcome === 'refused' && finished.tool === 'tmux_run' && finished.whoUser === 'u1' && finished.systemRef === 's1' && finished.seq === 1, 'an audit record gives the fields a manager filters by', JSON.stringify(finished))
+check(audit(2, { seq: 2, kind: 'approval_approved', data: {} }).outcome === 'approved' && audit(3, { seq: 3, kind: 'approval_timed_out' }).outcome === 'timed_out' && audit(4, { seq: 4, kind: 'login' }).outcome === null, 'approval records have an outcome; other kinds none')
+const stub = audit(5, { seq: 5, kind: 'tool_call_finished', data: {}, withheld: { reason: 'oversized', bytes: 9 } })
+check(stub.withheld === 'oversized' && stub.outcome === null, 'a stub of the application is marked withheld')
+const rejected = audit(6, {}, { payload: null, rejectedRule: 'jwt_value', kind: 'login', object: '6' })
+check(rejected.rejectedRule === 'jwt_value' && rejected.kind === 'login' && rejected.seq === 6 && rejected.whoUser === null, 'a refused audit item keeps its number, kind and seq and nothing of the payload')
+
+const intact = chainState({ lastNumber: 9, lastHash: 'h9' }, [])
+check(intact.intact && intact.continuous_to === 9 && intact.break_count === 0 && intact.head === 'h9', 'a chain without flags is continuous up to the last stored number')
+const broken = chainState({ lastNumber: 9, lastHash: 'h9' }, [{ number: 7, reason: 'broken_link' }, { number: 4, reason: 'broken_link' }])
+check(!broken.intact && broken.continuous_to === 3 && broken.break_count === 2 && broken.breaks[0]?.number === 4, 'a chain with breaks is continuous up to the record before the first one, and the breaks are listed by number')
+check(chainState({ lastNumber: 3, lastHash: 'h' }, [{ number: 1, reason: 'bad_start' }]).continuous_to === 0, 'a chain that breaks at its first record is continuous up to 0')
+check(chainState({ lastNumber: 99, lastHash: 'h' }, Array.from({ length: 60 }, (_, i) => ({ number: i + 2, reason: null }))).breaks.length === 50, 'the list of breaks is bounded')
+
+// ---- query parsing ----
+const refuses = (run: () => unknown) => {
+  try {
+    run()
+    return null
+  } catch (error) {
+    return error instanceof ParamError ? error.message : `unexpected ${error}`
+  }
+}
+check(listParams({}, ['a', 'b'] as const, 'a').limit === 50 && listParams({}, ['a', 'b'] as const, 'a').order === 'desc', 'defaults: page 1, limit 50, the default sort, newest first')
+check(refuses(() => listParams({ limit: '201' }, ['a'] as const, 'a'))?.includes('limit') === true, 'a page size above 200 is refused')
+check(refuses(() => listParams({ page: '0' }, ['a'] as const, 'a'))?.includes('page') === true, 'page 0 is refused')
+check(refuses(() => listParams({ sort: 'nope' }, ['a'] as const, 'a'))?.includes('sort must be one of: a') === true, 'an unknown sort field is refused with the allowed ones')
+check(refuses(() => oneOf({ state: ['open', 'open'] }, 'state', ['open'] as const))?.includes('once') === true, 'a repeated parameter is refused')
+check(refuses(() => time({ from: 'yesterday' }, 'from'))?.includes('ISO 8601') === true && time({ from: '2026-12-01' }, 'from')?.toISOString() === '2026-12-01T00:00:00.000Z', 'a time must be ISO 8601')
+check(refuses(() => integer({ priority: '1.5' }, 'priority', 0, 9)) !== null && integer({ priority: '2' }, 'priority', 0, 9) === 2, 'an integer parameter is checked')
+check(refuses(() => known({ stat: 'open' }, ['state']))?.includes('unknown parameter "stat"') === true && refuses(() => known({ page: '2' }, ['state'])) === null, 'an unknown parameter is refused, the paging ones are always known')
+
+// ---- registry ----
+const fps = fingerprintsOf([{ kind: 'ssh-host-key', algorithm: 'ED25519', value: 'SHA256:ZmFrZQ' }, { kind: 'password', value: 'x' }, 'junk', { kind: 'rdp-certificate', value: 'y'.repeat(201) }])
+check(fps.length === 1 && fps[0]!.value === 'SHA256:ZmFrZQ' && fps[0]!.algorithm === 'ED25519', 'only fingerprints of a known kind with a bounded value are folded', JSON.stringify(fps))
+check(fingerprintsOf(null).length === 0 && fingerprintsOf({ kind: 'ssh-host-key' }).length === 0, 'a fingerprint list that is not a list is ignored')
+const lookupRefused = (body: unknown) => {
+  try {
+    parseLookup(body)
+    return null
+  } catch (error) {
+    return error instanceof BadRequest ? error.message : `unexpected ${error}`
+  }
+}
+const parsed = parseLookup({ v: 1, fingerprints: [{ kind: 'ssh-host-key', value: 'SHA256:ZmFrZQ', algorithm: 'ED25519' }], machine_name: 'web01' })
+check(parsed.fingerprints.length === 1 && parsed.machineName === 'web01', 'a lookup body with fingerprints and a machine name is read')
+check(lookupRefused({ v: 2, fingerprints: [] }) !== null && lookupRefused([]) !== null, 'a lookup body of another version or shape is refused')
+check(lookupRefused({ v: 1, fingerprints: [] })?.includes('1 to 20') === true, 'a lookup without fingerprints is refused')
+check(lookupRefused({ v: 1, fingerprints: Array.from({ length: 21 }, () => ({ kind: 'ssh-host-key', value: 'v' })) })?.includes('1 to 20') === true, 'a lookup with more than 20 fingerprints is refused')
+check(lookupRefused({ v: 1, fingerprints: [{ kind: 'password', value: 'v' }] })?.includes('kind') === true, 'a fingerprint of an unknown kind is refused')
+check(lookupRefused({ v: 1, fingerprints: [{ kind: 'ssh-host-key', value: 'v' }], machine_name: 'x'.repeat(256) })?.includes('machine_name') === true, 'an overlong machine name is refused')
+
+process.exit(fails > 0 ? 1 : 0)

@@ -1,0 +1,689 @@
+//! The knowledge base of one data root: facts per host, notes per document, documents and the change list.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use partnerit_secrets::RedactionContext;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use time::{OffsetDateTime, UtcOffset};
+
+use crate::changes::{Change, ChangeEvent, UNASSIGNED_SYSTEM_ID};
+use crate::collect::{collector, parse, ParseResult, SecretHit, Unparsed};
+use crate::error::{invalid, Error, Result};
+use crate::model::{
+    check_area, check_uuid, cut, Catalog, Confidence, Fact, Gone, Note, NoteKind, Record, Run, Target, Value, MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES,
+    MAX_NOTE_BYTES, MAX_NOTE_REFS,
+};
+use crate::store::{self, Stage, CHANGES, DOCUMENT, FACTS, NOTES};
+
+type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
+
+/// The output of one collector run, as the caller got it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectorRun {
+    pub collector: String,
+    /// The raw output (standard output; the commands send their own errors to `/dev/null`). Already cut to the
+    /// collector's bound by the caller, if it was longer.
+    pub output: String,
+    pub exit_code: Option<i32>,
+}
+
+/// What a run changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunOutcome {
+    pub collector: String,
+    pub complete: bool,
+    /// Keys seen for the first time.
+    pub added: usize,
+    /// Keys with a new value.
+    pub superseded: usize,
+    /// Keys with the same value as before (no fact appended).
+    pub unchanged: usize,
+    /// Keys of this collector that a complete run no longer reported.
+    pub gone: usize,
+    /// New keys not recorded because the host reached [`MAX_CURRENT_FACTS_PER_HOST`].
+    pub dropped_over_limit: usize,
+    /// Values cut to the size limits.
+    pub truncated_values: usize,
+    /// Secrets found in the output or in a value, by rule and key; their values were stored as markers. The caller
+    /// raises the incident.
+    pub secrets: Vec<SecretHit>,
+    pub unparsed: Vec<Unparsed>,
+}
+
+/// A note to add (see [`Kb::add_note`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteInput {
+    pub kind: NoteKind,
+    pub text: String,
+    /// For an observation how it was seen; for a conclusion what it rests on.
+    pub basis: String,
+    /// A user identifier or `<cli>:<conversation>`.
+    pub author: String,
+    #[serde(default)]
+    pub refs: Vec<String>,
+}
+
+/// The result of [`Kb::write_document`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentWrite {
+    pub path: PathBuf,
+    pub sha256: String,
+    /// False when the file already had exactly this content (nothing written, no change recorded).
+    pub changed: bool,
+}
+
+/// The generated document as it lies on disk (see [`Kb::read_document`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredDocument {
+    pub path: PathBuf,
+    /// The file's text (the generated facts part, the notes marker and the notes).
+    pub text: String,
+    /// SHA-256 of the file's bytes: the value the `document_regenerated` change carries.
+    pub sha256: String,
+    /// When the file was last written (UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`). The file is rewritten only when its content
+    /// changes, so this is the time of the last change of the content, not of the last check.
+    pub generated_at: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HostState {
+    /// Newest fact per key, gone keys removed.
+    pub current: BTreeMap<String, Fact>,
+    /// Last run per collector.
+    pub runs: BTreeMap<String, Run>,
+}
+
+#[derive(Default)]
+pub(crate) struct Inner {
+    /// The hosts with facts or runs.
+    pub hosts: BTreeMap<String, HostState>,
+    /// By document id and the system the notes belong to (see [`Note::system_id`]): `(system:<s>, Some(s))`,
+    /// `(host:<h>, Some(s))` for the placement (h, s), `(host:<h>, None)` for unplaced notes, `(area:<a>, None)`.
+    pub notes: BTreeMap<(String, Option<String>), Vec<Note>>,
+    pub last_seq: u64,
+}
+
+impl Inner {
+    /// The notes of a document in one system (`None`: unplaced, or an area's), in file order.
+    pub(crate) fn notes_of(&self, document_id: &str, system: Option<&str>) -> &[Note] {
+        self.notes.get(&(document_id.to_string(), system.map(str::to_string))).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// The notes a host's document and digest show: its notes in each of `systems` (its current systems, in
+    /// placement order), then its unplaced notes. Notes of a system the host has left are not among them.
+    pub(crate) fn host_notes(&self, host: &str, systems: &[String]) -> Vec<&Note> {
+        let doc = format!("host:{host}");
+        let mut out: Vec<&Note> = systems.iter().flat_map(|s| self.notes_of(&doc, Some(s))).collect();
+        out.extend(self.notes_of(&doc, None));
+        out
+    }
+}
+
+/// The knowledge base under one data root. Safe to share between threads; one instance per root per machine (a
+/// second process gets [`Error::Locked`]).
+///
+/// Layout under the root (version 2; the same root as `partnerit-beads` may be used: the file names do not collide):
+///
+/// ```text
+/// kb.lock                                            the process lock
+/// layout.json                                        the layout version, {"version": 2}
+/// changes.jsonl                                      the change list
+/// hosts/<host-uuid>/facts.jsonl, ARCHITECTURE.md     the host's facts and runs, and the host's document, always here
+/// hosts/<host-uuid>/notes.jsonl                      unplaced notes: written while the host had no system
+/// systems/<system-uuid>/notes.jsonl, ARCHITECTURE.md the system's own notes and its document
+/// systems/<system-uuid>/hosts/<host-uuid>/notes.jsonl  the notes of the placement (host, system)
+/// areas/<area-id>/ARCHITECTURE.md, notes.jsonl       what the systems of an area share
+/// ```
+///
+/// A host may belong to several systems. The knowledge base keeps no copy of where a host is: the caller's
+/// [`Catalog`] gives the placements (from the registry, `partnerit-systems`). Facts belong to the host and never move. A
+/// note belongs to a system, to a placement, or is unplaced; a system's document shows its own notes and the notes of
+/// its current hosts in that system, never notes of another system. The notes of a placement the host has left stay
+/// where they are, unshown, and show again when it comes back. When a host gets its first system, the caller moves
+/// its unplaced notes there with [`Kb::assign_host`], recorded as `host_placed`.
+///
+/// An older layout is migrated when the root is opened (see `layout.rs`).
+pub struct Kb {
+    root: PathBuf,
+    inner: Mutex<Inner>,
+    clock: Clock,
+    _lock: File,
+}
+
+pub(crate) fn rfc3339(t: OffsetDateTime) -> String {
+    let t = t.to_offset(UtcOffset::UTC);
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", t.year(), u8::from(t.month()), t.day(), t.hour(), t.minute(), t.second(), t.millisecond())
+}
+
+fn new_uuid() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("the system random generator");
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn is_uuid(s: &str) -> bool {
+    check_uuid("", s).is_ok_and(|l| l == s)
+}
+
+/// The host's own directory: its facts, its document and its unplaced notes.
+pub(crate) fn host_dir(root: &Path, host: &str) -> PathBuf {
+    root.join("hosts").join(host)
+}
+
+/// Where the notes of the placement (host, system) are.
+pub(crate) fn placement_dir(root: &Path, host: &str, system: &str) -> PathBuf {
+    root.join("systems").join(system).join("hosts").join(host)
+}
+
+/// The directory of a note file: the placement's, the host's own (unplaced), the system's or the area's.
+pub(crate) fn notes_dir(root: &Path, target: &Target, system: Option<&str>) -> PathBuf {
+    match (target, system) {
+        (Target::Host(h), Some(s)) => placement_dir(root, h, s),
+        (Target::Host(h), None) => host_dir(root, h),
+        (Target::System(s), _) => root.join("systems").join(s),
+        (Target::Area(a), _) => root.join("areas").join(a),
+    }
+}
+
+/// Notes read from a file, with the system they belong to filled in.
+fn read_notes(path: &Path, system: Option<&str>) -> Result<Vec<Note>> {
+    let mut notes = store::read_lines::<Note>(path)?;
+    for n in &mut notes {
+        n.system_id = system.map(str::to_string);
+    }
+    Ok(notes)
+}
+
+/// Control characters become `_`; the key is cut to [`MAX_KEY_BYTES`] at a character boundary.
+pub(crate) fn clean_key(key: &str) -> String {
+    let mut k: String = key.trim().chars().map(|c| if c.is_control() { '_' } else { c }).collect();
+    if k.len() > MAX_KEY_BYTES {
+        let mut end = MAX_KEY_BYTES;
+        while !k.is_char_boundary(end) {
+            end -= 1;
+        }
+        k.truncate(end);
+    }
+    k
+}
+
+pub(crate) fn line<T: Serialize>(v: &T) -> String {
+    serde_json::to_string(v).expect("the record serialises")
+}
+
+impl Kb {
+    /// Opens the knowledge base in `root` (creating it), taking the process lock and reading every file.
+    pub fn open(root: &Path) -> Result<Kb> {
+        Self::open_with_clock(root, Arc::new(OffsetDateTime::now_utc))
+    }
+
+    /// As [`Kb::open`] with an injected clock (tests).
+    pub fn open_with_clock(root: &Path, clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>) -> Result<Kb> {
+        let lock = store::lock(root)?;
+        crate::layout::migrate(root)?;
+        let mut inner = Inner::default();
+        let put = |inner: &mut Inner, document_id: String, system: Option<&str>, notes: Vec<Note>| {
+            if !notes.is_empty() {
+                inner.notes.insert((document_id, system.map(str::to_string)), notes);
+            }
+        };
+        for (h, dir) in store::subdirs(&root.join("hosts"), is_uuid)? {
+            let mut hs = HostState::default();
+            for r in store::read_lines::<Record>(&dir.join(FACTS))? {
+                match r {
+                    Record::Fact(f) => {
+                        hs.current.insert(f.key.clone(), f);
+                    }
+                    Record::Gone(g) => {
+                        if hs.current.get(&g.key).is_some_and(|f| f.id == g.fact_id) {
+                            hs.current.remove(&g.key);
+                        }
+                    }
+                    Record::Run(r) => {
+                        hs.runs.insert(r.collector.clone(), r);
+                    }
+                }
+            }
+            if !hs.current.is_empty() || !hs.runs.is_empty() {
+                inner.hosts.insert(h.clone(), hs);
+            }
+            put(&mut inner, format!("host:{h}"), None, read_notes(&dir.join(NOTES), None)?);
+        }
+        for (s, sdir) in store::subdirs(&root.join("systems"), is_uuid)? {
+            put(&mut inner, format!("system:{s}"), Some(&s), read_notes(&sdir.join(NOTES), Some(&s))?);
+            for (h, hdir) in store::subdirs(&sdir.join("hosts"), is_uuid)? {
+                put(&mut inner, format!("host:{h}"), Some(&s), read_notes(&hdir.join(NOTES), Some(&s))?);
+            }
+        }
+        for (a, adir) in store::subdirs(&root.join("areas"), |n| check_area(n).is_ok())? {
+            put(&mut inner, format!("area:{a}"), None, read_notes(&adir.join(NOTES), None)?);
+        }
+        // A move of unplaced notes into a system that stopped after the notes were appended to the placement and
+        // before the unplaced file was removed leaves both copies: the placed one counts. The next
+        // [`Kb::assign_host`] removes the leftover file.
+        let placed: BTreeSet<String> =
+            inner.notes.iter().filter(|((d, s), _)| d.starts_with("host:") && s.is_some()).flat_map(|(_, v)| v.iter().map(|n| n.id.clone())).collect();
+        for ((d, s), v) in inner.notes.iter_mut() {
+            if d.starts_with("host:") && s.is_none() {
+                v.retain(|n| !placed.contains(&n.id));
+            }
+        }
+        inner.notes.retain(|_, v| !v.is_empty());
+        inner.last_seq = store::read_lines::<Change>(&root.join(CHANGES))?.last().map_or(0, |c| c.seq);
+        Ok(Kb { root: root.to_path_buf(), inner: Mutex::new(inner), clock, _lock: lock })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn now(&self) -> String {
+        rfc3339((self.clock)())
+    }
+
+    /// Appends changes with the next sequence numbers; the counter moves only when the write succeeded.
+    pub(crate) fn push_changes(&self, inner: &mut Inner, at: &str, events: Vec<(String, ChangeEvent)>) -> Result<()> {
+        let changes: Vec<Change> = events
+            .into_iter()
+            .enumerate()
+            .map(|(i, (system_id, event))| Change { seq: inner.last_seq + 1 + i as u64, at: at.to_string(), system_id, event })
+            .collect();
+        let lines: Vec<String> = changes.iter().map(line).collect();
+        store::append_lines(&self.root.join(CHANGES), &lines)?;
+        inner.last_seq += changes.len() as u64;
+        Ok(())
+    }
+
+    /// The host got a system in the registry: its unplaced notes (written while it had none) move into the placement
+    /// (host, `system`), and the move is recorded as `host_placed` (from no system). Returns whether any note moved.
+    ///
+    /// The caller calls it when the host gets its first system; the notes do not move again. With no unplaced notes
+    /// it does nothing (it only removes a leftover file of an interrupted move). A move is: the notes the placement does
+    /// not have yet are appended to its file in one write, then the unplaced file is removed; a crash in between leaves
+    /// both copies, which the next open counts once and the next call finishes.
+    pub fn assign_host(&self, host: &str, system: &str) -> Result<bool> {
+        let host = check_uuid("host identifier", host)?;
+        let system = check_uuid("system identifier", system)?;
+        let mut inner = self.lock();
+        let document_id = format!("host:{host}");
+        let src = host_dir(&self.root, &host).join(NOTES);
+        let unplaced = inner.notes.get(&(document_id.clone(), None)).cloned().unwrap_or_default();
+        if unplaced.is_empty() {
+            if src.exists() {
+                store::remove_file(&src)?;
+            }
+            return Ok(false);
+        }
+        let key = (document_id.clone(), Some(system.clone()));
+        let have: BTreeSet<String> = inner.notes.get(&key).map(|v| v.iter().map(|n| n.id.clone()).collect()).unwrap_or_default();
+        let moved: Vec<Note> = unplaced.into_iter().filter(|n| !have.contains(&n.id)).map(|n| Note { system_id: Some(system.clone()), ..n }).collect();
+        let lines: Vec<String> = moved.iter().map(line).collect();
+        store::append_lines(&placement_dir(&self.root, &host, &system).join(NOTES), &lines)?;
+        store::remove_file(&src)?;
+        inner.notes.remove(&(document_id.clone(), None));
+        inner.notes.entry(key).or_default().extend(moved);
+        let now = self.now();
+        let ev = ChangeEvent::HostPlaced { document_id, host_id: host.clone(), from_system_id: UNASSIGNED_SYSTEM_ID.to_string() };
+        self.push_changes(&mut inner, &now, vec![(system, ev)])?;
+        Ok(true)
+    }
+
+    /// Parses the output of one run and records it for `host` (see [`Kb::record`]).
+    pub fn record_run(&self, host: &str, run: &CollectorRun, collected_at: Option<OffsetDateTime>) -> Result<RunOutcome> {
+        if collector(&run.collector).is_none() {
+            return Err(Error::UnknownCollector(run.collector.chars().take(80).collect()));
+        }
+        let parsed = parse(&run.collector, &run.output, run.exit_code);
+        self.record(host, &parsed, run.exit_code, collected_at)
+    }
+
+    /// Records a parse result for `host` in the host's own `facts.jsonl` (whatever systems it belongs to: facts belong
+    /// to the machine). `collected_at` defaults to now. The fact changes carry no system (the nil `system_id`).
+    ///
+    /// Every key and value passes the secret detector again before it is written (the parse result may come from
+    /// anywhere): a hit is stored as its marker and returned in [`RunOutcome::secrets`]. A value equal to the current
+    /// one appends nothing; a new value appends a fact that supersedes the old one; a complete run marks the keys of
+    /// its collector it no longer reports as gone. One run is one append to the host's `facts.jsonl`.
+    pub fn record(&self, host: &str, parsed: &ParseResult, exit_code: Option<i32>, collected_at: Option<OffsetDateTime>) -> Result<RunOutcome> {
+        let host = check_uuid("host identifier", host)?;
+        let def = collector(&parsed.collector).ok_or_else(|| Error::UnknownCollector(parsed.collector.chars().take(80).collect()))?;
+        let at = collected_at.map(rfc3339).unwrap_or_else(|| self.now());
+        let now = self.now();
+
+        // Clean, redact and bound every value before anything is compared or written.
+        let mut ctx = RedactionContext::new();
+        let mut secrets = parsed.secrets.clone();
+        let mut seen: BTreeMap<String, (Value, Confidence)> = BTreeMap::new();
+        let mut truncated_values = 0;
+        for f in &parsed.facts {
+            let mut key = clean_key(&f.key);
+            let r = ctx.redact(&key);
+            if !r.hits.is_empty() {
+                key = r.text;
+                cut(&mut key, MAX_KEY_BYTES);
+                secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()) }));
+            }
+            if key.is_empty() {
+                continue;
+            }
+            let mut value = f.value.clone();
+            for s in value.strings_mut() {
+                let r = ctx.redact(s);
+                if !r.hits.is_empty() {
+                    *s = r.text;
+                    secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()) }));
+                }
+            }
+            if value.bound() {
+                truncated_values += 1;
+            }
+            seen.insert(key, (value, f.confidence));
+        }
+        let mut uniq = BTreeSet::new();
+        secrets.retain(|s| uniq.insert((s.rule.clone(), s.key.clone())));
+
+        let mut inner = self.lock();
+        let mut events = Vec::new();
+        let hs = inner.hosts.get(&host).cloned().unwrap_or_default();
+        let system_id = UNASSIGNED_SYSTEM_ID.to_string();
+        let mut out = RunOutcome { collector: def.id.to_string(), complete: parsed.complete, truncated_values, secrets, unparsed: parsed.unparsed.clone(), ..RunOutcome::default() };
+        let mut new_facts = Vec::new();
+        let mut new_keys = 0;
+        for (key, (value, confidence)) in &seen {
+            let supersedes = match hs.current.get(key) {
+                Some(cur) if cur.value == *value && cur.confidence == *confidence && cur.collector == def.id => {
+                    out.unchanged += 1;
+                    continue;
+                }
+                Some(cur) => Some(cur.id.clone()),
+                None => {
+                    if hs.current.len() + new_keys >= MAX_CURRENT_FACTS_PER_HOST {
+                        out.dropped_over_limit += 1;
+                        continue;
+                    }
+                    new_keys += 1;
+                    None
+                }
+            };
+            if supersedes.is_some() {
+                out.superseded += 1;
+            } else {
+                out.added += 1;
+            }
+            new_facts.push(Fact {
+                id: new_uuid(),
+                host_id: host.clone(),
+                key: key.clone(),
+                value: value.clone(),
+                collector: def.id.to_string(),
+                command: def.command.clone(),
+                collected_at: at.clone(),
+                confidence: *confidence,
+                supersedes,
+                origin: None,
+            });
+        }
+        let mut gone = Vec::new();
+        if parsed.complete {
+            for (key, cur) in &hs.current {
+                if cur.collector == def.id && !seen.contains_key(key) {
+                    gone.push(Gone { host_id: host.clone(), key: key.clone(), fact_id: cur.id.clone(), collector: def.id.to_string(), gone_at: at.clone() });
+                }
+            }
+        }
+        out.gone = gone.len();
+        let run = Run {
+            host_id: host.clone(),
+            collector: def.id.to_string(),
+            command: def.command.clone(),
+            collected_at: at.clone(),
+            exit_code,
+            complete: parsed.complete,
+            reported: seen.len(),
+        };
+        let mut lines: Vec<String> = new_facts.iter().cloned().map(Record::Fact).map(|r| line(&r)).collect();
+        lines.extend(gone.iter().cloned().map(Record::Gone).map(|r| line(&r)));
+        lines.push(line(&Record::Run(run.clone())));
+        store::append_lines(&host_dir(&self.root, &host).join(FACTS), &lines)?;
+
+        let state = inner.hosts.entry(host.clone()).or_default();
+        for f in &new_facts {
+            state.current.insert(f.key.clone(), f.clone());
+        }
+        for g in &gone {
+            state.current.remove(&g.key);
+        }
+        state.runs.insert(run.collector.clone(), run);
+        for f in new_facts {
+            let ev = match f.supersedes.clone() {
+                Some(old) => ChangeEvent::FactSuperseded { fact_id: f.id.clone(), host_id: host.clone(), supersedes: old, fact: f },
+                None => ChangeEvent::FactAdded { fact_id: f.id.clone(), host_id: host.clone(), fact: f },
+            };
+            events.push((system_id.clone(), ev));
+        }
+        for g in gone {
+            events.push((system_id.clone(), ChangeEvent::FactGone { fact_id: g.fact_id, host_id: g.host_id, key: g.key, collector: g.collector, gone_at: g.gone_at }));
+        }
+        self.push_changes(&mut inner, &now, events)?;
+        Ok(out)
+    }
+
+    /// Adds a note to the document of `target`. For a host, `system` names the placement the note belongs to (the
+    /// caller checks that the host is in that system), and `None` makes an unplaced note; for a system it must be
+    /// `None` or the system itself, for an area `None`. Refused, with nothing stored, when the text, the basis, the
+    /// author or a reference matches a secret rule ([`Error::SecretInNote`] names the rule, never the text).
+    pub fn add_note(&self, target: &Target, system: Option<&str>, input: &NoteInput) -> Result<Note> {
+        let target = self.checked_target(target)?;
+        let system = system.map(|s| check_uuid("system identifier", s)).transpose()?;
+        let system = match (&target, system) {
+            (Target::Host(_), s) => s,
+            (Target::System(t), None) => Some(t.clone()),
+            (Target::System(t), Some(s)) if s == *t => Some(s),
+            (Target::System(_), Some(_)) => return Err(invalid("note system", "", "a system's note belongs to that system")),
+            (Target::Area(_), None) => None,
+            (Target::Area(_), Some(_)) => return Err(invalid("note system", "", "an area's note belongs to no system")),
+        };
+        let text = input.text.trim();
+        let basis = input.basis.trim();
+        let author = input.author.trim();
+        if text.is_empty() || text.len() > MAX_NOTE_BYTES {
+            return Err(invalid("note text", text, "must be 1 to 4000 bytes"));
+        }
+        if basis.is_empty() || basis.len() > MAX_NOTE_BYTES {
+            return Err(invalid("note basis", basis, "must say how it was seen or what it rests on, in 1 to 4000 bytes"));
+        }
+        if author.is_empty() || author.chars().count() > 100 || author.chars().any(char::is_control) {
+            return Err(invalid("note author", author, "must be 1 to 100 characters without control characters"));
+        }
+        if input.refs.len() > MAX_NOTE_REFS {
+            return Err(invalid("note references", "", "at most 20 fact keys"));
+        }
+        let refs: Vec<String> = input.refs.iter().map(|r| clean_key(r)).filter(|r| !r.is_empty()).collect();
+        for part in [text, basis, author].into_iter().chain(refs.iter().map(String::as_str)) {
+            if let Some(hit) = partnerit_secrets::scan(part).first() {
+                return Err(Error::SecretInNote { rule: hit.rule().id().to_string() });
+            }
+        }
+        let mut inner = self.lock();
+        let now = self.now();
+        let document_id = target.document_id();
+        let dir = notes_dir(&self.root, &target, system.as_deref());
+        let system_id = system.clone().unwrap_or_else(|| UNASSIGNED_SYSTEM_ID.to_string());
+        let note = Note {
+            id: new_uuid(),
+            document_id: document_id.clone(),
+            kind: input.kind,
+            text: text.to_string(),
+            basis: basis.to_string(),
+            author: author.to_string(),
+            created_at: now.clone(),
+            refs,
+            origin: None,
+            system_id: system.clone(),
+        };
+        store::append_lines(&dir.join(NOTES), &[line(&note)])?;
+        inner.notes.entry((document_id.clone(), system)).or_default().push(note.clone());
+        self.push_changes(&mut inner, &now, vec![(system_id, ChangeEvent::NoteAdded { document_id, note_id: note.id.clone(), note: note.clone() })])?;
+        Ok(note)
+    }
+
+    /// Identifiers in canonical form.
+    pub(crate) fn checked_target(&self, target: &Target) -> Result<Target> {
+        match target {
+            Target::System(s) => Target::system(s),
+            Target::Host(h) => Target::host(h),
+            Target::Area(a) => Target::area(a),
+        }
+    }
+
+    /// Where the document of `target` is written.
+    pub fn document_path(&self, target: &Target) -> Result<PathBuf> {
+        let target = self.checked_target(target)?;
+        Ok(match &target {
+            Target::System(s) => self.root.join("systems").join(s).join(DOCUMENT),
+            Target::Host(h) => host_dir(&self.root, h).join(DOCUMENT),
+            Target::Area(a) => self.root.join("areas").join(a).join(DOCUMENT),
+        })
+    }
+
+    /// The document of `target` as written by [`Kb::write_document`], or `None` when it was never written. The text
+    /// is read as it is (invalid UTF-8 is replaced); the caller decides what may be shown.
+    pub fn read_document(&self, target: &Target) -> Result<Option<StoredDocument>> {
+        let path = self.document_path(target)?;
+        let io = |source| Error::Io { path: path.clone(), source };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io(e)),
+        };
+        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).map_err(io)?;
+        Ok(Some(StoredDocument {
+            sha256: sha256_hex(&bytes),
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            generated_at: rfc3339(OffsetDateTime::from(modified)),
+            path,
+        }))
+    }
+
+    /// Renders the document of `target` (see [`crate::render`]).
+    pub fn render(&self, target: &Target, catalog: &Catalog) -> Result<String> {
+        let target = self.checked_target(target)?;
+        Ok(crate::render::render(&self.lock(), &target, catalog))
+    }
+
+    /// Renders the document and writes it when its content changed, recording a `document_regenerated` change.
+    pub fn write_document(&self, target: &Target, catalog: &Catalog) -> Result<DocumentWrite> {
+        let target = self.checked_target(target)?;
+        let path = self.document_path(&target)?;
+        let mut inner = self.lock();
+        let text = crate::render::render(&inner, &target, catalog);
+        let sha256 = sha256_hex(text.as_bytes());
+        if std::fs::read(&path).is_ok_and(|old| old == text.as_bytes()) {
+            return Ok(DocumentWrite { path, sha256, changed: false });
+        }
+        store::write_atomic(&path, text.as_bytes(), Stage::Complete)?;
+        // A host's document belongs to no one system (it shows the host's notes in each of them).
+        let system_id = match &target {
+            Target::System(s) => s.clone(),
+            Target::Host(_) | Target::Area(_) => UNASSIGNED_SYSTEM_ID.to_string(),
+        };
+        let now = self.now();
+        let ev = ChangeEvent::DocumentRegenerated { document_id: target.document_id(), sha256: sha256.clone(), bytes: text.len() };
+        self.push_changes(&mut inner, &now, vec![(system_id, ev)])?;
+        Ok(DocumentWrite { path, sha256, changed: true })
+    }
+
+    /// Searches facts, notes and names (see [`crate::search`]): the best `limit` hits (at most
+    /// [`crate::MAX_SEARCH_LIMIT`]) and the number of all matches. Scope identifiers are compared in lower case.
+    pub fn search(&self, query: &str, scope: &crate::Scope, catalog: &Catalog, limit: usize) -> (Vec<crate::SearchHit>, usize) {
+        let scope = match scope {
+            crate::Scope::All => crate::Scope::All,
+            crate::Scope::System(s) => crate::Scope::System(s.to_ascii_lowercase()),
+            crate::Scope::Host(h) => crate::Scope::Host(h.to_ascii_lowercase()),
+        };
+        crate::search::search(&self.lock(), catalog, query, &scope, limit)
+    }
+
+    /// A short English text about `target` for an agent that has just connected, at most `max_bytes` (at least
+    /// 200); it says plainly when nothing is known yet.
+    pub fn system_digest(&self, target: &Target, catalog: &Catalog, max_bytes: usize) -> Result<String> {
+        let target = self.checked_target(target)?;
+        Ok(crate::search::digest(&self.lock(), catalog, &target, max_bytes))
+    }
+
+    /// The current facts of a host, by key.
+    pub fn facts(&self, host: &str) -> Vec<Fact> {
+        let host = host.to_ascii_lowercase();
+        self.lock().hosts.get(&host).map(|h| h.current.values().cloned().collect()).unwrap_or_default()
+    }
+
+    /// The last run of each collector on a host.
+    pub fn runs(&self, host: &str) -> Vec<Run> {
+        let host = host.to_ascii_lowercase();
+        self.lock().hosts.get(&host).map(|h| h.runs.values().cloned().collect()).unwrap_or_default()
+    }
+
+    /// Every stored note of a document, in every system (also of systems a host has left), oldest first; each
+    /// carries its [`Note::system_id`].
+    pub fn notes(&self, target: &Target) -> Vec<Note> {
+        let Ok(t) = self.checked_target(target) else { return Vec::new() };
+        let doc = t.document_id();
+        let mut v: Vec<Note> = self.lock().notes.iter().filter(|((d, _), _)| *d == doc).flat_map(|(_, n)| n.iter().cloned()).collect();
+        // Stable on the time: notes of one moment keep their file order.
+        v.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        v
+    }
+
+    /// The notes of a document in one system (`None`: a host's unplaced notes, or an area's), oldest first.
+    pub fn notes_in(&self, target: &Target, system: Option<&str>) -> Vec<Note> {
+        let Ok(t) = self.checked_target(target) else { return Vec::new() };
+        let system = system.map(str::to_ascii_lowercase);
+        let mut v = self.lock().notes_of(&t.document_id(), system.as_deref()).to_vec();
+        v.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        v
+    }
+
+    /// The notes shown for a host: its notes in each of `systems` (its current systems) and its unplaced notes,
+    /// oldest first. Notes of a system the host has left are not among them.
+    pub fn host_notes(&self, host: &str, systems: &[String]) -> Vec<Note> {
+        let host = host.to_ascii_lowercase();
+        let systems: Vec<String> = systems.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let mut v: Vec<Note> = self.lock().host_notes(&host, &systems).into_iter().cloned().collect();
+        v.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        v
+    }
+
+    /// The hosts the knowledge base has data for (facts, runs or notes in any system).
+    pub fn hosts(&self) -> Vec<String> {
+        let inner = self.lock();
+        let mut ids: BTreeSet<String> = inner.hosts.keys().cloned().collect();
+        ids.extend(inner.notes.keys().filter_map(|(d, _)| d.strip_prefix("host:").map(str::to_string)));
+        ids.into_iter().collect()
+    }
+
+    /// Changes with a sequence number above `seq` (0 gives all), oldest first.
+    pub fn changes_since(&self, seq: u64) -> Result<Vec<Change>> {
+        let _guard = self.lock();
+        Ok(store::read_lines::<Change>(&self.root.join(CHANGES))?.into_iter().filter(|c| c.seq > seq).collect())
+    }
+
+    /// The number of the last change, 0 when there is none.
+    pub fn last_change(&self) -> u64 {
+        self.lock().last_seq
+    }
+}

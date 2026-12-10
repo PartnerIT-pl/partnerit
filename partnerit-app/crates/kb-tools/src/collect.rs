@@ -1,0 +1,487 @@
+//! One collection run on a host through its SSH session.
+//!
+//! 1. The session's host is found in the registry (see [`crate::KnowledgeLayer`]); a host the registry is not sure of
+//!    is not collected.
+//! 2. The user's switches: a collection turned off types nothing.
+//! 3. The platform: one read-only probe, `uname -s`, labelled `kb.platform`. The SSH layer knows the shell (always a
+//!    POSIX shell: other shells fail its detection) and the host name, not the system. The probe's identity says
+//!    whether the session runs as root now (it is read with this command, so it is current also after a
+//!    `tmux_ssh_su`). A platform without collectors over SSH (anything but Linux and FreeBSD) collects nothing and
+//!    says so.
+//! 4. [`partnerit_kb::plan`] with the switched-off collectors and the root flag; collectors still fresh are skipped unless
+//!    `refresh` is given.
+//! 5. Each command goes through [`partnerit_ssh::SshManager::run_labelled`]: the checks of `tmux_ssh_run` (the user's
+//!    pause, the lease of the calling conversation, the guard, the free prompt), visible in the terminal, and one
+//!    audit record per command with the collector id. It is wrapped as `( <command> ) 2>/dev/null | head -c <bound+1>`:
+//!    the subshell keeps the collectors' shell variables (`re`, `t`, `m`) out of the user's session, standard error
+//!    stays out of the terminal, and the output is cut on the server to the collector's bound plus one byte (so a cut
+//!    is recognised: [`partnerit_kb::parse`] marks an output that reaches the bound incomplete). The pipe's exit code is
+//!    `head`'s; the end mark `== end` is what proves a whole output. The marker protocol of `partnerit-term-proto` returns
+//!    only the command's own output (not the echoed command, not the prompt), and that goes to
+//!    [`partnerit_kb::Kb::record_run`].
+//! 6. A command that fails (refused by the guard, timed out, a broken protocol) is recorded as an incomplete run.
+//!    A time-out leaves the terminal marked BLOCKED by the SSH layer, as for `tmux_ssh_run`: the collection stops
+//!    there and the report says how to recover. It also stops when the session is no longer at a free prompt, when
+//!    the user pauses it, when another conversation has taken it, or when the time budget is spent (checked before
+//!    each command; a running command is never cut, which would leave the terminal blocked). What did not run is
+//!    listed as `not_run`.
+//! 7. Each secret the knowledge base found in an output is one incident (route `tool_result`, tool `kb_collect`, by
+//!    rule and fact key, never the text); the value is stored as its marker.
+//! 8. The documents of the host and of each of its systems are written; `kb_collected` goes to the audit log.
+
+use std::time::{Duration, Instant};
+
+use partnerit_audit::{Context, Event, Reach, Reached};
+use partnerit_identity::ConversationId;
+use partnerit_kb::{collectors, plan, CollectorCommand, CollectorRun, Confidence, Platform, PlanOptions, Target};
+use partnerit_secrets::{incident_id, Incident, Location, Origin, Route, State, Where, Who};
+use partnerit_systems::{Host, System};
+use serde::Serialize;
+use serde_json::json;
+
+use crate::layer::{age_text, host_label, parse_ts, HostOf, KnowledgeLayer};
+
+/// The tool name in the audit records and incidents of a collection.
+pub const COLLECT_TOOL: &str = "kb_collect";
+/// The label of the platform probe.
+pub const PLATFORM_PROBE: &str = "uname -s";
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Who asked: the calling conversation and its call.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    pub conversation: ConversationId,
+    /// `claude` or `copilot`.
+    pub cli: String,
+    pub call_id: String,
+}
+
+/// What the agent asked for.
+#[derive(Debug, Clone, Default)]
+pub struct CollectRequest {
+    pub session: Option<String>,
+    /// Only these collectors (by id); `None`: every collector of the platform.
+    pub collectors: Option<Vec<String>>,
+    /// Run collectors even when their last complete run is within the freshness window.
+    pub refresh: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// Ran; `complete` says whether the output was whole and understood.
+    Run,
+    /// Its last complete run is within the freshness window.
+    Fresh,
+    /// Switched off by the user, needs root, or is for another platform.
+    Skipped,
+    /// The command failed; recorded as an incomplete run.
+    Failed,
+    /// Not started: the collection stopped before it (time budget, session not free, pause, lease).
+    NotRun,
+}
+
+/// One collector in the report.
+#[derive(Debug, Clone, Serialize)]
+pub struct CollectorReport {
+    pub collector: String,
+    pub status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub complete: Option<bool>,
+    pub added: usize,
+    pub superseded: usize,
+    pub unchanged: usize,
+    pub gone: usize,
+    /// Current facts of this collector shown as "to be confirmed".
+    pub to_confirm: usize,
+    /// Secrets found in the output (stored as markers, each an incident).
+    pub secrets: usize,
+    pub seconds: f64,
+}
+
+impl CollectorReport {
+    fn new(collector: &str, status: Status, reason: Option<String>) -> CollectorReport {
+        CollectorReport { collector: collector.to_string(), status, reason, complete: None, added: 0, superseded: 0, unchanged: 0, gone: 0, to_confirm: 0, secrets: 0, seconds: 0.0 }
+    }
+}
+
+/// The result of a collection.
+#[derive(Debug, Clone, Serialize)]
+pub struct CollectReport {
+    pub session: String,
+    pub host: String,
+    pub host_label: String,
+    /// The systems of the host, `{id, name, prefix}` each, in placement order; empty while it has none. The facts of the
+    /// collection belong to the host and show in all of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub systems: Vec<serde_json::Value>,
+    /// `collected`, `partial`, `nothing_to_run`, `disabled`, `unsupported_platform`.
+    pub outcome: &'static str,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<&'static str>,
+    pub root: bool,
+    pub collectors: Vec<CollectorReport>,
+    /// Collectors the user switched off for the host or any of its systems.
+    pub disabled_by_user: Vec<String>,
+    pub documents_written: Vec<String>,
+    pub seconds: f64,
+    pub budget_seconds: u64,
+}
+
+/// A refusal before anything was typed, for the tool's error.
+#[derive(Debug, Clone)]
+pub struct Refusal {
+    pub code: String,
+    pub message: String,
+}
+
+impl Refusal {
+    fn new(code: impl Into<String>, message: impl Into<String>) -> Refusal {
+        Refusal { code: code.into(), message: message.into() }
+    }
+
+    fn from_fail(f: &partnerit_ssh::Fail) -> Refusal {
+        Refusal { code: f.kind.to_string(), message: f.message.clone() }
+    }
+}
+
+/// The text typed for a collector command (see the module documentation).
+///
+/// The exit code the shell returns, and that goes to `record_run`, is the pipe's (`head`'s), not the collector's.
+/// That loses nothing: every collector of `partnerit-kb` ends with `echo '== end'`, so its own status is 0 by design, and a
+/// collector that fails, is interrupted or is cut by `head` has no end mark, which `partnerit-kb` records as an incomplete
+/// run. `PIPESTATUS` would carry the inner status, but FreeBSD's `sh` has none.
+pub fn wrapped_command(c: &CollectorCommand) -> String {
+    format!("( {} ) 2>/dev/null | head -c {}", c.command, c.max_output_bytes + 1)
+}
+
+fn platform_of(uname: &str) -> Option<Platform> {
+    match uname.lines().map(str::trim).find(|l| !l.is_empty())? {
+        "Linux" => Some(Platform::Linux),
+        "FreeBSD" => Some(Platform::Freebsd),
+        _ => None,
+    }
+}
+
+/// Who set a switch: `system <prefix>`, or `the host`.
+pub(crate) fn source_name(t: &crate::settings::SettingsTarget, systems: &[System]) -> String {
+    match t {
+        crate::settings::SettingsTarget::Host(_) => "the host".to_string(),
+        crate::settings::SettingsTarget::System(id) => match systems.iter().find(|s| s.id.eq_ignore_ascii_case(id)) {
+            Some(s) => format!("system {}", s.prefix),
+            None => "a system".to_string(),
+        },
+    }
+}
+
+/// The first line of a failure, bounded.
+fn short(msg: &str) -> String {
+    let l = msg.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let mut s: String = l.chars().take(240).collect();
+    if l.chars().count() > 240 {
+        s.push('…');
+    }
+    s
+}
+
+impl KnowledgeLayer {
+    /// Runs the collection (see the module documentation). An `Err` means nothing was typed (or only the platform
+    /// probe, when it failed).
+    pub async fn collect(&self, caller: &Caller, req: &CollectRequest) -> Result<CollectReport, Refusal> {
+        let started = Instant::now();
+        let ssh = self.ssh().ok_or_else(|| Refusal::new("no_ssh", "The SSH layer is not available."))?;
+        let who = &caller.conversation;
+        let session = ssh.session_name(who, req.session.as_deref()).map_err(|f| Refusal::from_fail(&f))?;
+        if let Some(ids) = &req.collectors {
+            let unknown: Vec<&String> = ids.iter().filter(|i| partnerit_kb::collector(i).is_none()).collect();
+            if !unknown.is_empty() || ids.is_empty() {
+                let known: Vec<&str> = collectors().iter().filter(|c| c.platform != Platform::Windows).map(|c| c.id).collect();
+                return Err(Refusal::new(
+                    "usage",
+                    format!("Unknown collector(s): {}. Known over SSH: {}. Leave `collectors` out to run them all.", unknown.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>().join(", "), known.join(", ")),
+                ));
+            }
+        }
+        let host = match self.host_of_session(&session) {
+            HostOf::Known(h) => h,
+            HostOf::Refused { status, message } => return Err(Refusal::new(status, message)),
+        };
+        self.sync_placement(&host);
+        let systems = self.systems_of(&host);
+        // The host's own switches keep applying after it has systems; the effective ones are the union (owner,
+        // 2026-12-10), so placing a host never starts a collector someone switched off on it.
+        let effective = self.settings.effective(&host.id, &systems.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
+        let switches = effective.switches.clone();
+        // Who switched `collector` off, for the report ("system web1", "the host").
+        let who_off = |collector: &str| -> String {
+            let names: Vec<String> = effective.sources.iter().filter(|(_, sw)| sw.disabled.iter().any(|d| d == collector)).map(|(t, _)| source_name(t, &systems)).collect();
+            names.join(", ")
+        };
+        let mut report = CollectReport {
+            session: session.clone(),
+            host: host.id.clone(),
+            host_label: host_label(&host),
+            systems: systems.iter().map(KnowledgeLayer::system_json).collect(),
+            outcome: "collected",
+            message: String::new(),
+            platform: None,
+            root: false,
+            collectors: Vec::new(),
+            disabled_by_user: switches.disabled.clone(),
+            documents_written: Vec::new(),
+            seconds: 0.0,
+            budget_seconds: self.options.budget.as_secs(),
+        };
+        if switches.collection_disabled {
+            report.outcome = "disabled";
+            let off: Vec<String> = effective.sources.iter().filter(|(_, sw)| sw.collection_disabled).map(|(t, _)| source_name(t, &systems)).collect();
+            report.message = format!("The user has turned the collection off for {}. Nothing was typed. Use kb_system for what is already known.", off.join(", "));
+            return Ok(report);
+        }
+
+        // The platform probe: the first thing typed, after the pause and lease checks of the SSH layer.
+        let probe = ssh.run_labelled(who, &session, PLATFORM_PROBE, PROBE_TIMEOUT, COLLECT_TOOL, "kb.platform").await.map_err(|f| Refusal::from_fail(&f))?;
+        report.root = probe.identity.starts_with("0:");
+        let Some(platform) = platform_of(&probe.output) else {
+            let seen: String = probe.output.trim().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(40).collect();
+            report.outcome = "unsupported_platform";
+            report.message = format!(
+                "The host reports the system {seen:?}. Collectors over SSH exist for Linux and FreeBSD only, so nothing was collected. (Windows hosts are described through RDP, which is not wired to the knowledge base yet.)"
+            );
+            report.seconds = started.elapsed().as_secs_f64();
+            self.record_collected(caller, &session, &host, &systems, &report);
+            return Ok(report);
+        };
+        report.platform = Some(platform.as_str());
+
+        let planned = plan(platform, &PlanOptions { privileged: report.root, disabled: switches.disabled.clone() });
+        let requested = |id: &str| req.collectors.as_ref().is_none_or(|l| l.iter().any(|x| x == id));
+        let last_runs = self.kb.runs(&host.id);
+        let mut to_run: Vec<CollectorCommand> = Vec::new();
+        for c in collectors().iter().filter(|c| c.platform == platform && requested(c.id)) {
+            if switches.disabled.iter().any(|d| d == c.id) {
+                report.collectors.push(CollectorReport::new(c.id, Status::Skipped, Some(format!("switched off by the user for {}", who_off(c.id)))));
+                continue;
+            }
+            let Some(cmd) = planned.iter().find(|p| p.collector == c.id) else {
+                report.collectors.push(CollectorReport::new(
+                    c.id,
+                    Status::Skipped,
+                    Some("needs root; the session does not run as root (tmux_ssh_su, then kb_collect with this collector, to include it)".into()),
+                ));
+                continue;
+            };
+            if !req.refresh {
+                let fresh = last_runs.iter().find(|r| r.collector == c.id && r.complete).and_then(|r| parse_ts(&r.collected_at).map(|t| (r.collected_at.clone(), t)));
+                if let Some((at, t)) = fresh {
+                    let age = (time::OffsetDateTime::now_utc() - t).unsigned_abs();
+                    if age < self.options.freshness {
+                        report.collectors.push(CollectorReport::new(c.id, Status::Fresh, Some(format!("last complete run {} ago ({at}); `refresh` runs it again", age_text(age)))));
+                        continue;
+                    }
+                }
+            }
+            to_run.push(cmd.clone());
+        }
+        // Requested collectors of another platform.
+        for id in req.collectors.iter().flatten() {
+            if partnerit_kb::collector(id).is_some_and(|c| c.platform != platform) {
+                report.collectors.push(CollectorReport::new(id, Status::Skipped, Some(format!("for another platform; the host runs {}", platform.as_str()))));
+            }
+        }
+
+        let catalog_needed = !to_run.is_empty();
+        let mut stopped: Option<String> = None;
+        for c in &to_run {
+            if let Some(why) = &stopped {
+                report.collectors.push(CollectorReport::new(&c.collector, Status::NotRun, Some(why.clone())));
+                continue;
+            }
+            if started.elapsed() >= self.options.budget {
+                let why = format!("the time budget of {} s was spent", self.options.budget.as_secs());
+                stopped = Some(why.clone());
+                report.collectors.push(CollectorReport::new(&c.collector, Status::NotRun, Some(why)));
+                continue;
+            }
+            let t0 = Instant::now();
+            let r = ssh.run_labelled(who, &session, &wrapped_command(c), Duration::from_secs(u64::from(c.timeout_secs)), COLLECT_TOOL, &c.collector).await;
+            let mut entry = CollectorReport::new(&c.collector, Status::Run, None);
+            let (output, exit_code) = match r {
+                Ok(o) => {
+                    let mut out = o.output;
+                    if out.len() > c.max_output_bytes {
+                        let mut end = c.max_output_bytes;
+                        while !out.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        out.truncate(end);
+                    }
+                    (out, Some(o.exit_code))
+                }
+                Err(f) => {
+                    let nothing_ran = matches!(f.kind, "paused_by_user" | "held_by_other_conversation" | "no_session" | "session_ended" | "connecting");
+                    if nothing_ran {
+                        let why = format!("{}: {}", f.kind, short(&f.message));
+                        stopped = Some(format!("the collection stopped: {why}"));
+                        report.collectors.push(CollectorReport::new(&c.collector, Status::NotRun, Some(why)));
+                        continue;
+                    }
+                    entry.status = Status::Failed;
+                    entry.reason = Some(format!("{}: {}", f.kind, short(&f.message)));
+                    (String::new(), None)
+                }
+            };
+            match self.kb.record_run(&host.id, &CollectorRun { collector: c.collector.clone(), output, exit_code }, None) {
+                Ok(outcome) => {
+                    entry.complete = Some(outcome.complete);
+                    entry.added = outcome.added;
+                    entry.superseded = outcome.superseded;
+                    entry.unchanged = outcome.unchanged;
+                    entry.gone = outcome.gone;
+                    entry.secrets = outcome.secrets.len();
+                    for s in &outcome.secrets {
+                        self.incidents.record(self.collect_incident(caller, &session, &host, s, &c.collector));
+                    }
+                    if entry.status == Status::Run && !outcome.complete {
+                        let why: Vec<String> = outcome.unparsed.iter().filter(|u| u.part == "(output)").map(|u| u.reason.clone()).collect();
+                        if !why.is_empty() {
+                            entry.reason = Some(format!("incomplete: {}", why.join("; ")));
+                        }
+                    }
+                }
+                Err(e) => {
+                    entry.status = Status::Failed;
+                    entry.reason = Some(format!("not recorded: {e}"));
+                }
+            }
+            entry.to_confirm = self.kb.facts(&host.id).iter().filter(|f| f.collector == c.collector && f.confidence == Confidence::ToConfirm).count();
+            entry.seconds = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+            let failed = entry.status == Status::Failed;
+            report.collectors.push(entry);
+            if failed {
+                // The session must still be at a free prompt for the next command; a time-out leaves it BLOCKED.
+                let state = ssh.list().into_iter().find(|s| s.name == session).map(|s| s.state).unwrap_or("CLOSED");
+                if state != "READY" {
+                    stopped = Some(format!(
+                        "the collection stopped: the session is {state} after the failed command; check it with tmux_ssh_status and tmux_ssh_capture (a hanging command stops with tmux_ssh_keys [\"C-c\"])"
+                    ));
+                }
+            }
+        }
+
+        if catalog_needed {
+            let catalog = self.catalog();
+            // The host's document and the document of each of its systems: the facts belong to the host and show in all.
+            let mut targets = vec![Target::Host(host.id.clone())];
+            targets.extend(host.systems.iter().map(|s| Target::System(s.clone())));
+            for t in targets {
+                match self.kb.write_document(&t, &catalog) {
+                    Ok(_) => report.documents_written.push(t.document_id()),
+                    Err(e) => report.message.push_str(&format!("The document {} could not be written: {e}. ", t.document_id())),
+                }
+            }
+        }
+        let count = |st: Status| report.collectors.iter().filter(|c| c.status == st).count();
+        let (run, failed, not_run) = (count(Status::Run), count(Status::Failed), count(Status::NotRun));
+        report.outcome = if run + failed == 0 {
+            "nothing_to_run"
+        } else if failed + not_run > 0 {
+            "partial"
+        } else {
+            "collected"
+        };
+        let msg = match report.outcome {
+            "nothing_to_run" if not_run > 0 => "Nothing was run.".to_string(),
+            "nothing_to_run" => "Nothing to run: every requested collector is fresh, switched off or needs root. Use kb_system to read what is known; `refresh` collects again.".to_string(),
+            _ => format!("{run} collector(s) ran, {failed} failed, {not_run} not run. The facts are in the knowledge base; read them with kb_system."),
+        };
+        report.message = format!("{msg} {}", report.message).trim().to_string();
+        if let Some(why) = &stopped {
+            report.message.push_str(&format!(" Stopped early: {why}."));
+        }
+        report.seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+        self.record_collected(caller, &session, &host, &systems, &report);
+        Ok(report)
+    }
+
+    fn collect_incident(&self, caller: &Caller, session: &str, host: &Host, s: &partnerit_kb::SecretHit, collector: &str) -> Incident {
+        let user = self.ssh().and_then(|m| m.settings().user_id.clone());
+        let key = self.ssh().and_then(|m| m.session_key(session));
+        Incident {
+            id: incident_id(),
+            who: Who { user, conversation: Some(partnerit_audit::ConversationId::new(caller.conversation.as_str())) },
+            // The system, or the host while it has none (the rule of the SSH routes).
+            // Several systems: the host's id, as the facts belong to the host and no one system is meant.
+            where_: Where { system: Some(if let [only] = host.systems.as_slice() { only.clone() } else { host.id.clone() }), host: Some(host.id.clone()), session: key },
+            detected_at: partnerit_audit::format_rfc3339_millis(time::OffsetDateTime::now_utc()),
+            route: Route::ToolResult,
+            rule: s.rule.clone(),
+            secret_type: s.kind.clone(),
+            marker: None,
+            location: Location {
+                origin: Origin::ToolCall { tool: COLLECT_TOOL.into(), call_id: caller.call_id.clone() },
+                field: Some(match &s.key {
+                    Some(k) => format!("{collector}:{k}"),
+                    None => collector.to_string(),
+                }),
+                line: None,
+                offset: None,
+            },
+            // Printed on the host; stored and shown only as its marker.
+            reached: Reached { model: Reach::No, host: Reach::Yes, disk: Reach::No },
+            state: State::Open,
+            correlation: None,
+            occurrences: 1,
+        }
+    }
+
+    fn record_collected(&self, caller: &Caller, session: &str, host: &Host, systems: &[System], r: &CollectReport) {
+        let ssh = self.ssh();
+        let ctx = Context {
+            user_id: ssh.as_ref().and_then(|m| m.settings().user_id.clone()),
+            conversation: Some(partnerit_audit::ConversationId::new(caller.conversation.as_str())),
+            // The audit context holds one system: the host's only one; with several, `data.systems` lists them all.
+            system_id: if let [only] = systems { Some(only.id.clone()) } else { None },
+            host_id: Some(host.id.clone()),
+            session_key: ssh.as_ref().and_then(|m| m.session_key(session)),
+        };
+        let count = |st: Status| r.collectors.iter().filter(|c| c.status == st).count();
+        let sum = |f: fn(&CollectorReport) -> usize| r.collectors.iter().map(f).sum::<usize>();
+        let data = json!({
+            "session": session, "host": host.id, "systems": systems.iter().map(|s| &s.id).collect::<Vec<_>>(), "platform": r.platform, "root": r.root, "outcome": r.outcome,
+            "run": count(Status::Run), "fresh": count(Status::Fresh), "skipped": count(Status::Skipped), "failed": count(Status::Failed),
+            "not_run": count(Status::NotRun), "added": sum(|c| c.added), "superseded": sum(|c| c.superseded), "gone": sum(|c| c.gone),
+            "to_confirm": sum(|c| c.to_confirm), "secrets": sum(|c| c.secrets), "seconds": r.seconds,
+        });
+        let _ = self.audit.append(&ctx, Event::Unknown { kind: "kb_collected".into(), data });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wrapped commands pass the SSH layer's guard as the bare ones do (`partnerit-kb`'s `collectors_guard.rs`).
+    #[test]
+    fn every_wrapped_command_passes_the_ssh_guard() {
+        for p in [Platform::Linux, Platform::Freebsd] {
+            for c in plan(p, &PlanOptions { privileged: true, disabled: vec![] }) {
+                let w = wrapped_command(&c);
+                assert_eq!(partnerit_ssh::guard::decide(partnerit_term_proto::SendKind::Run, &w), None, "{}: {w}", c.collector);
+                assert!(!w.contains('\n'));
+            }
+        }
+        assert_eq!(partnerit_ssh::guard::decide(partnerit_term_proto::SendKind::Run, PLATFORM_PROBE), None);
+    }
+
+    #[test]
+    fn platforms() {
+        assert_eq!(platform_of("Linux\n"), Some(Platform::Linux));
+        assert_eq!(platform_of("FreeBSD\n"), Some(Platform::Freebsd));
+        assert_eq!(platform_of("Darwin\n"), None);
+        assert_eq!(platform_of(""), None);
+    }
+}

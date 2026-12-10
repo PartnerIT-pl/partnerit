@@ -1,0 +1,315 @@
+//! The approvals service with a real audit log: holds, the panel's decisions, the agent's waits and redemptions, the
+//! time-out written by the timer, the local hold measured in the background, and the audit records with a chain that
+//! verifies.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use partnerit_approvals::{Approvals, Config, HoldSpec, PanelDecision, State};
+use partnerit_audit::{Redacted, Redactor, SystemClock, Writer, WriterConfig};
+use partnerit_gate::report::{Outcome, Report};
+
+struct NoRedaction;
+
+impl Redactor for NoRedaction {
+    fn redact(&self, text: &str) -> Redacted {
+        Redacted { text: text.to_string(), hits: Vec::new() }
+    }
+}
+
+struct Fx {
+    dir: tempfile::TempDir,
+}
+
+impl Fx {
+    fn new() -> Fx {
+        Fx { dir: tempfile::tempdir().unwrap() }
+    }
+
+    fn service(&self, limit: Duration) -> (Arc<Approvals>, partnerit_approvals::Panel) {
+        let audit = Arc::new(Writer::open(self.dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(NoRedaction), Arc::new(SystemClock)).unwrap());
+        let mut cfg = Config::new(Arc::new(NoRedaction), Some("user-test".into()));
+        cfg.hold_limit = limit;
+        Approvals::new(audit, cfg)
+    }
+
+    fn records(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.dir.path().join("audit.jsonl")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    fn kinds(&self) -> Vec<String> {
+        self.records().iter().map(|r| r["kind"].as_str().unwrap().to_string()).collect()
+    }
+
+    fn verify(&self) {
+        let head = partnerit_audit::verify(self.dir.path().join("audit.jsonl")).unwrap_or_else(|e| panic!("the chain does not verify: {e}"));
+        assert_eq!(head.count as usize, self.records().len());
+    }
+}
+
+fn spec(cmd: &str, conv: &str, session: Option<&str>) -> HoldSpec {
+    HoldSpec {
+        display: cmd.into(),
+        exact: format!("ssh run\n{cmd}"),
+        conversation: conv.into(),
+        session: session.map(str::to_string),
+        origin: "ssh run".into(),
+        forced: false,
+        rule: None,
+        risks: vec!["remove".into()],
+    }
+}
+
+fn report(files: u64) -> Report {
+    Report {
+        sections: vec![partnerit_gate::report::Section {
+            title: "ssh run · rm -rf".into(),
+            server: Some("host:/srv".into()),
+            command: "rm -rf build".into(),
+            outcome: Outcome::RemoveFiles { files, bytes: 4096, capped_at: None },
+            items: vec![],
+            more: 0,
+            notes: vec![],
+        }],
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_approve_redeem_and_records() {
+    let fx = Fx::new();
+    let (svc, panel) = fx.service(Duration::from_secs(600));
+    let mut changes = panel.subscribe();
+    let s = spec("rm -rf build", "conv-a", Some("ssh-1"));
+
+    // Cancel.
+    let st = svc.hold(&s, report(7)).unwrap();
+    assert_eq!(st.state, State::Pending);
+    assert!(changes.has_changed().unwrap(), "the panel is notified of a new hold");
+    changes.borrow_and_update();
+    let pending = panel.pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].summary, "delete 7 files (about 4.0 KB)");
+    assert!(svc.existing(&s.exact, "conv-a", Some("ssh-1")).is_some(), "a repeated call finds the waiting hold");
+    panel.decide(&st.id, PanelDecision::Cancel).unwrap();
+    let w = svc.wait("conv-a", st.id.as_str(), Duration::from_secs(1)).await.unwrap();
+    assert_eq!(w.state, State::Cancelled);
+    assert!(Approvals::agent_text(&w).contains("the user pressed Cancel"));
+    let e = svc.redeem(st.id.as_str(), &s.exact, "conv-a", Some("ssh-1")).unwrap_err();
+    assert!(e.contains("the user cancelled it"), "{e}");
+    assert!(panel.decide(&st.id, PanelDecision::Approve).is_err(), "a decided hold is not decided again");
+
+    // Approve: wrong command, conversation and session are refused and do not use it up; then once.
+    let st = svc.hold(&s, report(7)).unwrap();
+    panel.decide(&st.id, PanelDecision::Approve).unwrap();
+    let id = st.id.as_str();
+    assert!(svc.redeem(id, "ssh run\nrm -rf other", "conv-a", Some("ssh-1")).unwrap_err().contains("different command"));
+    assert!(svc.redeem(id, &s.exact, "conv-b", Some("ssh-1")).unwrap_err().contains("different conversation"));
+    assert!(svc.redeem(id, &s.exact, "conv-a", Some("ssh-2")).unwrap_err().contains("different session"));
+    assert!(svc.redeem(id, "ssh start\nrm -rf build", "conv-a", Some("ssh-1")).unwrap_err().contains("different command"), "the send kind is part of the binding");
+    svc.redeem(id, &s.exact, "conv-a", Some("ssh-1")).unwrap();
+    assert!(svc.redeem(id, &s.exact, "conv-a", Some("ssh-1")).unwrap_err().contains("already used"));
+    assert!(svc.redeem("ap-999-ffffffff", &s.exact, "conv-a", Some("ssh-1")).unwrap_err().contains("no such approval"));
+    // Another conversation cannot read the state.
+    assert!(svc.wait("conv-b", id, Duration::ZERO).await.is_none());
+    assert!(svc.status("conv-a", id).unwrap().used);
+
+    let kinds = fx.kinds();
+    for k in ["approval_requested", "approval_hold", "approval_cancelled", "approval_approved", "approval_decision", "approval_used", "approval_redeem_refused"] {
+        assert!(kinds.iter().any(|x| x == k), "no {k} record in {kinds:?}");
+    }
+    let decisions: Vec<_> = fx.records().into_iter().filter(|r| r["kind"] == "approval_decision").collect();
+    assert!(decisions.iter().all(|r| r["data"]["decided_by"] == "user" && r["data"]["via"] == "panel"), "{decisions:?}");
+    let refused: Vec<String> = fx.records().iter().filter(|r| r["kind"] == "approval_redeem_refused").map(|r| r["data"]["reason"].as_str().unwrap().to_string()).collect();
+    assert_eq!(refused, ["cancelled", "other_command", "other_conversation", "other_session", "other_command", "already_used", "not_found"]);
+    let hold = fx.records().into_iter().find(|r| r["kind"] == "approval_hold").unwrap();
+    assert_eq!(hold["data"]["risks"], serde_json::json!(["remove"]));
+    assert_eq!(hold["session"], "ssh-1");
+    fx.verify();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_decides_the_timer_records_the_time_out() {
+    let fx = Fx::new();
+    let (svc, panel) = fx.service(Duration::from_millis(300));
+    let s = spec("rm -rf build", "conv-a", Some("ssh-1"));
+    let st = svc.hold(&s, report(1)).unwrap();
+    // Nobody waits and nobody decides: the timer still writes the time-out.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(fx.kinds().iter().any(|k| k == "approval_timed_out"), "{:?}", fx.kinds());
+    assert!(panel.pending().is_empty());
+    assert!(panel.decide(&st.id, PanelDecision::Approve).is_err(), "a decision after the limit does not count");
+    let w = svc.wait("conv-a", st.id.as_str(), Duration::ZERO).await.unwrap();
+    assert_eq!(w.state, State::TimedOut);
+    // The configured limit, not the default ten minutes.
+    let t = Approvals::agent_text(&w);
+    assert!(t.contains("no answer within 0 s") && !t.contains("10 minutes"), "{t}");
+    assert!(svc.redeem(st.id.as_str(), &s.exact, "conv-a", Some("ssh-1")).unwrap_err().contains("timed out"));
+    fx.verify();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wait_returns_on_the_decision() {
+    let fx = Fx::new();
+    let (svc, panel) = fx.service(Duration::from_secs(600));
+    let st = svc.hold(&spec("git reset --hard", "conv-a", None), Report::default()).unwrap();
+    let svc2 = svc.clone();
+    let id = st.id.to_string();
+    let waiter = tokio::spawn(async move { svc2.wait("conv-a", &id, Duration::from_secs(20)).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let w = svc.wait("conv-a", st.id.as_str(), Duration::from_millis(50)).await.unwrap();
+    assert_eq!(w.state, State::Pending);
+    assert!(Approvals::agent_text(&w).contains("Call approval_wait again"));
+    let started = std::time::Instant::now();
+    panel.decide(&st.id, PanelDecision::Approve).unwrap();
+    assert_eq!(waiter.await.unwrap().unwrap().state, State::Approved);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_hold_is_measured_in_the_background_and_redeemed_once() {
+    let fx = Fx::new();
+    let (svc, panel) = fx.service(Duration::from_secs(600));
+    let work = tempfile::tempdir().unwrap();
+    for i in 0..6 {
+        std::fs::create_dir_all(work.path().join("build/sub")).unwrap();
+        std::fs::write(work.path().join(format!("build/sub/f{i}")), b"x").unwrap();
+    }
+    let risks = partnerit_classify::guard::assess_local("rm -rf build");
+    let mut s = spec("rm -rf build", "conv-l", None);
+    s.exact = format!("local shell\n{}\nrm -rf build", work.path().display());
+    s.origin = "local shell".into();
+    let st = svc.hold_local(&s, "rm -rf build", risks, Some(work.path().to_path_buf())).unwrap();
+    // The report arrives by itself.
+    let mut report = None;
+    for _ in 0..100 {
+        let p = panel.pending();
+        if let Some(x) = p.iter().find(|x| x.id == st.id && !x.measuring) {
+            report = Some(x.clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let report = report.expect("the background measurement did not finish");
+    assert!(report.summary.starts_with("delete 6 files"), "{}", report.summary);
+    assert!(fx.kinds().iter().any(|k| k == "approval_measured"));
+    assert!(work.path().join("build").exists(), "the measurement is read-only");
+
+    assert!(svc.redeem_matching(&s.exact, "conv-l", None).is_none(), "not approved yet");
+    panel.decide(&st.id, PanelDecision::Approve).unwrap();
+    assert!(svc.redeem_matching("local shell\n/elsewhere\nrm -rf build", "conv-l", None).is_none(), "another directory");
+    assert!(svc.redeem_matching(&s.exact, "conv-other", None).is_none(), "another conversation");
+    assert_eq!(svc.redeem_matching(&s.exact, "conv-l", None), Some(st.id.clone()));
+    assert!(svc.redeem_matching(&s.exact, "conv-l", None).is_none(), "once");
+
+    // Without a working directory the hold exists and says it was not measured.
+    let st = svc.hold_local(&s, "rm -rf build", partnerit_classify::guard::assess_local("rm -rf build"), None).unwrap();
+    let st = svc.status("conv-l", st.id.as_str()).unwrap();
+    assert!(!st.measuring && st.summary.contains("could not be measured"), "{}", st.summary);
+    fx.verify();
+}
+
+/// A redactor that changes the text: the measurement still runs on the real command, and the panel, the agent and the
+/// audit log see only the redacted one.
+struct HidesBuild;
+
+impl Redactor for HidesBuild {
+    fn redact(&self, text: &str) -> Redacted {
+        Redacted { text: text.replace("build", "[hidden]"), hits: Vec::new() }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn measured_on_the_real_command_shown_redacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(HidesBuild), Arc::new(SystemClock)).unwrap());
+    let (svc, panel) = Approvals::new(audit, Config::new(Arc::new(HidesBuild), Some("user-test".into())));
+    let work = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(work.path().join("build")).unwrap();
+    for i in 0..4 {
+        std::fs::write(work.path().join(format!("build/f{i}")), b"x").unwrap();
+    }
+    let mut s = spec("rm -rf build", "conv-r", None);
+    s.display = svc.redact("rm -rf build");
+    assert_eq!(s.display, "rm -rf [hidden]");
+    s.exact = format!("local shell\n{}\nrm -rf build", work.path().display());
+    let st = svc.hold_local(&s, "rm -rf build", partnerit_classify::guard::assess_local("rm -rf build"), Some(work.path().to_path_buf())).unwrap();
+    let mut done = None;
+    for _ in 0..100 {
+        if let Some(x) = panel.pending().into_iter().find(|x| x.id == st.id && !x.measuring) {
+            done = Some(x);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let done = done.expect("measured");
+    assert!(done.summary.starts_with("delete 4 files"), "measured on the real path: {}", done.summary);
+    assert_eq!(done.command, "rm -rf [hidden]");
+    assert!(done.report.sections.iter().all(|x| x.command == "rm -rf [hidden]"), "{:?}", done.report);
+    let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+    assert!(!log.contains("rm -rf build"), "the audit log has the real text");
+
+    // A report measured by the caller (the SSH tools) is shown with the redacted text too.
+    let mut r = report(2);
+    r.sections[0].command = "rm -rf build".into();
+    let mut s2 = spec("rm -rf build", "conv-r", Some("ssh-1"));
+    s2.display = "rm -rf [hidden]".into();
+    let st = svc.hold(&s2, r).unwrap();
+    assert!(st.report.sections.iter().all(|x| x.command == "rm -rf [hidden]"));
+}
+
+/// Work package 1.7b review: an approval whose session changed is withdrawn before it is used, recorded as
+/// `session_changed`, and cannot be retried; an unchanged session redeems it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redeem_checked_withdraws_when_the_session_changed() {
+    let fx = Fx::new();
+    let (svc, panel) = fx.service(Duration::from_secs(600));
+    let s = spec("rm -rf build", "conv-a", Some("ssh-1"));
+    let st = svc.hold(&s, report(3)).unwrap();
+    let id = st.id.as_str();
+    // Not approved yet: the session check is not even asked.
+    let asked = std::sync::atomic::AtomicBool::new(false);
+    let e = svc.redeem_checked(id, &s.exact, "conv-a", Some("ssh-1"), || async { asked.store(true, std::sync::atomic::Ordering::SeqCst); true }).await.unwrap_err();
+    assert!(e.contains("not decided yet") && !asked.load(std::sync::atomic::Ordering::SeqCst), "{e}");
+    panel.decide(&st.id, PanelDecision::Approve).unwrap();
+    let e = svc.redeem_checked(id, &s.exact, "conv-a", Some("ssh-1"), || async { false }).await.unwrap_err();
+    assert!(e.contains("no longer describes what the command would do"), "{e}");
+    let after = svc.status("conv-a", id).unwrap();
+    assert_eq!(after.state, State::Withdrawn);
+    assert!(!after.used);
+    assert!(svc.redeem_checked(id, &s.exact, "conv-a", Some("ssh-1"), || async { true }).await.is_err(), "not retryable");
+    let reasons: Vec<String> = fx.records().iter().filter(|r| r["kind"] == "approval_redeem_refused").map(|r| r["data"]["reason"].as_str().unwrap().to_string()).collect();
+    assert_eq!(reasons, ["pending", "session_changed", "session_changed"]);
+    // Unchanged: used once.
+    let st = svc.hold(&s, report(3)).unwrap();
+    panel.decide(&st.id, PanelDecision::Approve).unwrap();
+    svc.redeem_checked(st.id.as_str(), &s.exact, "conv-a", Some("ssh-1"), || async { true }).await.unwrap();
+    assert!(svc.status("conv-a", st.id.as_str()).unwrap().used);
+    fx.verify();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_the_login_cancels_every_pending_hold_as_the_application() {
+    let fx = Fx::new();
+    let (svc, panel) = fx.service(Duration::from_secs(600));
+    let a = svc.hold(&spec("rm -rf a", "conv-a", Some("ssh-1")), report(3)).unwrap();
+    let b = svc.hold(&spec("rm -rf b", "conv-a", Some("ssh-1")), report(4)).unwrap();
+    let decided = svc.hold(&spec("rm -rf c", "conv-a", Some("ssh-1")), report(5)).unwrap();
+    panel.decide(&decided.id, PanelDecision::Approve).unwrap();
+    let origin = panel.origin(&a.id).unwrap();
+    assert_eq!((origin.origin.as_str(), origin.cwd), ("ssh run", None));
+
+    assert_eq!(panel.cancel_all_pending(), 2);
+    assert!(panel.pending().is_empty());
+    for id in [&a.id, &b.id] {
+        assert_eq!(svc.status("conv-a", id.as_str()).unwrap().state, State::Cancelled);
+    }
+    assert_eq!(svc.status("conv-a", decided.id.as_str()).unwrap().state, State::Approved, "a decided hold is left alone");
+    let by: Vec<(String, String)> = fx
+        .records()
+        .into_iter()
+        .filter(|r| r["kind"] == "approval_decision")
+        .map(|r| (r["data"]["decided_by"].as_str().unwrap().to_string(), r["data"]["via"].as_str().unwrap().to_string()))
+        .collect();
+    assert_eq!(by, [("user".into(), "panel".into()), ("application".into(), "end_of_login".into()), ("application".into(), "end_of_login".into())]);
+    fx.verify();
+}

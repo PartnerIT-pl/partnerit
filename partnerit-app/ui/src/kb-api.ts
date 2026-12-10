@@ -1,0 +1,293 @@
+// Typed wrappers of the commands of the registry of systems (src-tauri/src/registry.rs) and of the knowledge base
+// (src-tauri/src/kb_view.rs). Their top comments are the contract; nothing here adds to it. Names and texts arrive
+// with a detected secret already replaced by its marker `[REDACTED:<type>:<n>]`: the page never holds a secret.
+import { invoke } from '@tauri-apps/api/core'
+
+// ---- the registry: hosts, systems, what the organisation's server knows
+
+/** A host of another workstation that the server takes for the same machine. */
+export interface CandidateHost {
+  host_id: string
+  machine_name: string | null
+  same_machine_name: boolean | null
+  last_seen_at: string | null
+  last_seen_by_user: string | null
+  last_seen_by_device: string | null
+}
+
+/** A system of the organisation that holds a host with one of this host's fingerprints. */
+export interface Candidate {
+  system_id: string
+  name: string | null
+  prefix: string | null
+  area: string | null
+  /** Another system uses this prefix. (The same machine in another system is information, not a collision.) */
+  collision: boolean
+  /** This workstation has the system already. */
+  local: boolean
+  /** This host is in the system already (attaching again only repeats the import). Absent from an older build: false. */
+  placed?: boolean
+  hosts: CandidateHost[]
+}
+
+export type Lookup = { state: 'known'; systems: Candidate[] } | { state: 'unknown' } | { state: 'not_known_now'; reason: string }
+
+/** Payload of `registry_host_observed`, and the answer of `registry_lookup_host`. */
+export interface LookupView {
+  host_id: string
+  machine_name: string | null
+  address: string | null
+  lookup: Lookup
+}
+
+export interface HostRow {
+  host_id: string
+  short_id: string
+  machine_name: string | null
+  /** The address seen last. */
+  address: string | null
+  addresses: string[]
+  first_seen: string | null
+  last_seen: string | null
+  /** Every system of the host, in the order they were added; empty for none. */
+  system_ids: string[]
+}
+
+export interface SystemHead {
+  id: string
+  name: string
+  prefix: string
+  area: string | null
+  created_at: string
+  created_by: string
+}
+
+export interface SystemRow extends SystemHead {
+  /** Newest first. */
+  hosts: HostRow[]
+}
+
+export interface DocumentWrite {
+  path: string
+  sha256: string
+  changed: boolean
+}
+
+/** The answer of the three local placements (create, assign, unassign). `system` is the system the host entered or left. */
+export interface Placement {
+  system: SystemHead | null
+  host: HostRow
+  /** The regenerated documents; `error` says why they were not (the placement itself stands). */
+  documents: { system: DocumentWrite | null; host: DocumentWrite | null; error: string | null }
+}
+
+export interface Rejected {
+  id: string
+  /** English, never the item's text. */
+  reason: string
+}
+
+/** A secret found in an imported description: the rule, the type and the fact's key. Never a value. */
+export interface SecretHit {
+  rule: string
+  kind: string
+  key: string | null
+}
+
+export interface ImportReport {
+  facts_added: number
+  facts_known: number
+  facts_older: number
+  facts_rejected: Rejected[]
+  notes_added: number
+  notes_known: number
+  notes_rejected: Rejected[]
+  secrets: SecretHit[]
+  truncated_values: number
+}
+
+/** What `registry_attach_host` did. */
+export interface AttachReport {
+  system: SystemHead
+  /** The system was added to this workstation now (false: it was here already). */
+  created: boolean
+  /** Fields of the local system that differ from the server's and were kept. */
+  differs: ('name' | 'prefix' | 'area')[]
+  matched_hosts: string[]
+  unreadable_values: number
+  import: ImportReport
+  system_document: DocumentWrite
+  host_document: DocumentWrite
+}
+
+// ---- the knowledge base
+
+export type TargetKind = 'system' | 'host'
+
+export interface Target {
+  kind: TargetKind
+  id: string
+}
+
+export interface DocInfo {
+  path: string
+  sha256: string
+  generated_at: string
+}
+
+export interface SwitchSummary {
+  collection_disabled: boolean
+  disabled_count: number
+}
+
+export interface HostEntry {
+  host_id: string
+  short_id: string
+  machine_name: string | null
+  address: string | null
+  /** Every system of the host in placement order, the same in every entry of the host. */
+  system_ids: string[]
+  /** The host's facts (the same under each of its systems). */
+  facts: number
+  /** Its notes in the system this entry is listed under (among the hosts without a system: its unplaced notes). */
+  notes: number
+  /** The newest complete collector run. */
+  last_collected: string | null
+  document: DocInfo | null
+  /** The effective switches: the host's own and those of every system it is in, together. */
+  switches: SwitchSummary
+}
+
+export interface SystemEntry {
+  id: string
+  name: string
+  prefix: string
+  area: string | null
+  notes: number
+  document: DocInfo | null
+  switches: SwitchSummary
+  hosts: HostEntry[]
+}
+
+/** Only what has a description: at least one current fact or one note. */
+export interface Overview {
+  systems: SystemEntry[]
+  unassigned_hosts: HostEntry[]
+}
+
+export interface DocumentView {
+  kind: TargetKind
+  id: string
+  document_id: string
+  name: string
+  exists: boolean
+  /** Markdown generated by the application; null when the file was never written. */
+  text: string | null
+  /** How many detected secrets were replaced by their marker in `text`. */
+  redacted: number
+  /** Where the file is or will be. */
+  path: string
+  sha256: string | null
+  generated_at: string | null
+  bytes: number
+}
+
+export interface NoteOrigin {
+  from: string
+  device: string | null
+  remote_host: string | null
+  imported_at: string
+}
+
+export interface Note {
+  id: string
+  kind: 'observation' | 'conclusion'
+  text: string
+  /** For an observation how it was seen, for a conclusion what it rests on. */
+  basis: string
+  /** A user or `<cli>:<conversation>`. */
+  author: string
+  created_at: string
+  refs: string[]
+  /** Set for a note imported from the server. */
+  origin: NoteOrigin | null
+  /** The system the note belongs to; null for a note written while the host had no system. */
+  system_id: string | null
+  redacted: number
+}
+
+export interface NotesView {
+  document_id: string
+  /** Oldest first. */
+  notes: Note[]
+}
+
+export interface CollectorInfo {
+  /** `<platform>.<topic>`. */
+  id: string
+  platform: string
+  /** One English sentence of the application; the page translates the ones it knows. */
+  purpose: string
+  /** Needs root (Linux, FreeBSD) or an elevated administrator (Windows). */
+  privileged: boolean
+}
+
+export interface Switches {
+  /** Switched-off collector ids. */
+  disabled: string[]
+  collection_disabled: boolean
+}
+
+/** What one system of a host has switched off. */
+export interface SystemSwitches extends Switches {
+  id: string
+  name: string
+}
+
+export interface SettingsView {
+  kind: TargetKind
+  id: string
+  name: string
+  /** The targets whose switches make `effective`: a system itself; a host, then each of its systems in placement order. */
+  applies_to: Target[]
+  /** Always true since a host's own switches keep applying in its systems (kept for older pages). */
+  editable: boolean
+  /** The target's own switches: the ones the form edits. */
+  switches: Switches
+  /** The ones a collection uses: the host's own and those of every system it is in, together. */
+  effective: Switches
+  /** For a host, what each of its systems has set, in placement order; `[]` for a system. */
+  by_system: SystemSwitches[]
+  collectors: CollectorInfo[]
+}
+
+/** Payload of `kb_changed`: no text, the page asks again for what it shows. */
+export interface KbChanged {
+  revision: number
+  kb_seq: number
+  documents: string[]
+  notes: string[]
+  facts: boolean
+  settings: boolean
+}
+
+export const OBSERVED_EVENT = 'registry_host_observed'
+export const KB_CHANGED_EVENT = 'kb_changed'
+
+export const kbApi = {
+  lookupHost: (hostId: string) => invoke<LookupView>('registry_lookup_host', { hostId }),
+  attachHost: (hostId: string, systemId: string) => invoke<AttachReport>('registry_attach_host', { hostId, systemId }),
+  systemsList: () => invoke<SystemRow[]>('registry_systems_list'),
+  hostsUnassigned: () => invoke<HostRow[]>('registry_hosts_unassigned'),
+  systemCreate: (hostId: string, name: string, prefix: string, area: string | null) =>
+    invoke<Placement>('registry_system_create', { hostId, name, prefix, area }),
+  hostAssign: (hostId: string, systemId: string) => invoke<Placement>('registry_host_assign', { hostId, systemId }),
+  hostUnassign: (hostId: string, systemId: string) => invoke<Placement>('registry_host_unassign', { hostId, systemId }),
+  overview: () => invoke<Overview>('kb_overview'),
+  document: (target: Target) => invoke<DocumentView>('kb_document', { kind: target.kind, id: target.id }),
+  /** For a host: the notes of its current systems and its unplaced ones, or with `system` only those in that system. */
+  notes: (target: Target, system?: string) => invoke<NotesView>('kb_notes', { kind: target.kind, id: target.id, ...(system ? { system } : {}) }),
+  settingsGet: (target: Target) => invoke<SettingsView>('kb_settings_get', { kind: target.kind, id: target.id }),
+  settingsSet: (target: Target, disabled: string[], collectionDisabled: boolean) =>
+    invoke<SettingsView>('kb_settings_set', { kind: target.kind, id: target.id, disabled, collectionDisabled }),
+}

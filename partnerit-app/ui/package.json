@@ -1,0 +1,29 @@
+{
+  "name": "partnerit-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build && node scripts/check-no-preview.mjs",
+    "preview": "vite preview",
+    "preview:ui": "vite --host 127.0.0.1 --port 5174 --strictPort",
+    "check:i18n": "node scripts/check-i18n.mjs",
+    "check:contrast": "node scripts/check-contrast.mjs",
+    "check:no-preview": "node scripts/check-no-preview.mjs",
+    "screenshots": "node scripts/preview-shots.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "vue": "^3.5.47",
+    "vue-i18n": "^11.4.25"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.1",
+    "typescript": "^6.0.0",
+    "vite": "^8.4.1",
+    "vue-tsc": "^3.4.0"
+  }
+}

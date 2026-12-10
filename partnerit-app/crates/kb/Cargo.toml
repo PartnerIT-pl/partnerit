@@ -1,0 +1,23 @@
+[package]
+name = "partnerit-kb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Knowledge base about the systems an administrator works on: read-only collectors as data, the fact store, the generated ARCHITECTURE.md with notes, search, the digest and the change list"
+
+# Every dependency is a version already in the workspace lock file, pinned exactly (no new crate in the build).
+[dependencies]
+partnerit-secrets = { path = "../secrets" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+thiserror = "=2.0.21"
+getrandom = "=0.3.4"
+sha2 = "=0.10.9"
+time = { version = "=0.3.55", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+# The guard test checks every collector command with the same classification the SSH and RDP tools use.
+partnerit-classify = { path = "../classify" }
+partnerit-patterns = { path = "../patterns" }

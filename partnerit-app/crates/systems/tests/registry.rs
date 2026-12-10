@@ -1,0 +1,430 @@
+//! Behaviour of the registry through its public API. All values are visibly fake.
+
+use std::sync::{Arc, Mutex};
+
+use partnerit_systems::{
+    format_address, ChangeKind, Error, Evidence, Fingerprint, FingerprintKind, IssueHome, Observation, Registry, FILE_NAME,
+};
+use time::OffsetDateTime;
+
+fn fp(value: &str) -> Fingerprint {
+    Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", &format!("SHA256:{value}")).unwrap()
+}
+
+fn ev(host: &str, port: u16, name: Option<&str>, fps: &[&str]) -> Evidence {
+    Evidence::new(host, port, name, fps.iter().map(|f| fp(f)).collect())
+}
+
+fn open(dir: &std::path::Path) -> Registry {
+    Registry::open(dir).unwrap()
+}
+
+fn host_of(o: Observation) -> partnerit_systems::Host {
+    match o {
+        Observation::New { host } | Observation::KeyChanged { host } | Observation::Known { host, .. } => host,
+        Observation::Unidentified => panic!("unidentified"),
+    }
+}
+
+#[test]
+fn new_host_then_known_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let h = match r.observe(&ev("Web1.example", 22, Some("web1"), &["aaa"])).unwrap() {
+        Observation::New { host } => host,
+        o => panic!("{o:?}"),
+    };
+    assert_eq!(h.machine_name.as_deref(), Some("web1"));
+    assert_eq!(h.addresses.len(), 1);
+    assert_eq!(h.addresses[0].address, "web1.example:22", "host name in lower case");
+    assert!(h.systems.is_empty());
+    assert_eq!(h.id.len(), 36);
+    match r.observe(&ev("web1.example", 22, Some("WEB1"), &["aaa"])).unwrap() {
+        Observation::Known { host, name_changed, address_added, fingerprints_added } => {
+            assert_eq!(host.id, h.id);
+            assert!(name_changed.is_none(), "case does not count as a change");
+            assert!(!address_added);
+            assert_eq!(fingerprints_added, 0);
+        }
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(r.hosts().len(), 1);
+}
+
+#[test]
+fn known_host_at_a_new_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let id = host_of(r.observe(&ev("10.0.0.5", 22, Some("db1"), &["k1"])).unwrap()).id;
+    match r.observe(&ev("db1.example", 2222, Some("db1"), &["k1"])).unwrap() {
+        Observation::Known { host, address_added, .. } => {
+            assert_eq!(host.id, id);
+            assert!(address_added);
+            let addrs: Vec<_> = host.addresses.iter().map(|a| a.address.as_str()).collect();
+            assert_eq!(addrs, ["10.0.0.5:22", "db1.example:2222"]);
+        }
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(r.hosts().len(), 1);
+    assert!(r.changes_since(0).iter().any(|c| matches!(&c.kind, ChangeKind::HostAddressAdded { address, .. } if address == "db1.example:2222")));
+}
+
+#[test]
+fn changed_key_at_a_known_address_is_not_merged() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let old = host_of(r.observe(&ev("10.0.0.5", 22, Some("db1"), &["old-key"])).unwrap());
+    let before = r.changes_since(0).len();
+    match r.observe(&ev("10.0.0.5", 22, Some("db1"), &["new-key"])).unwrap() {
+        Observation::KeyChanged { host } => assert_eq!(host.id, old.id),
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(r.hosts().len(), 1, "nothing was created or merged");
+    assert_eq!(r.hosts()[0].fingerprints, old.fingerprints);
+    assert_eq!(r.changes_since(0).len(), before);
+    // The human says "reinstalled": the new fingerprint joins the host.
+    assert_eq!(r.add_fingerprints(&old.id, &[fp("new-key"), fp("new-key")]).unwrap(), 1);
+    assert!(matches!(r.observe(&ev("10.0.0.5", 22, Some("db1"), &["new-key"])).unwrap(), Observation::Known { host, .. } if host.id == old.id));
+    // The human says "a different machine": a separate record, with the same address.
+    let dir2 = tempfile::tempdir().unwrap();
+    let r2 = open(dir2.path());
+    let old2 = host_of(r2.observe(&ev("10.0.0.5", 22, Some("db1"), &["old-key"])).unwrap());
+    let other = r2.create_host(&ev("10.0.0.5", 22, Some("db1"), &["new-key"])).unwrap();
+    assert_ne!(other.id, old2.id);
+    assert_eq!(r2.hosts().len(), 2);
+}
+
+#[test]
+fn changed_key_with_another_name_or_address_is_a_new_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    r.observe(&ev("10.0.0.5", 22, Some("db1"), &["k1"])).unwrap();
+    assert!(matches!(r.observe(&ev("10.0.0.5", 22, Some("db2"), &["k2"])).unwrap(), Observation::New { .. }), "other name at the same address");
+    assert!(matches!(r.observe(&ev("10.0.0.6", 22, Some("db1"), &["k3"])).unwrap(), Observation::New { .. }), "same name at another address");
+    assert!(matches!(r.observe(&ev("10.0.0.5", 22, None, &["k4"])).unwrap(), Observation::New { .. }), "no name: no match by name");
+}
+
+#[test]
+fn name_change_is_reported_not_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let id = host_of(r.observe(&ev("h", 22, Some("old-name"), &["k"])).unwrap()).id;
+    match r.observe(&ev("h", 22, Some("new-name"), &["k"])).unwrap() {
+        Observation::Known { host, name_changed: Some(c), .. } => {
+            assert_eq!((c.stored.as_str(), c.reported.as_str()), ("old-name", "new-name"));
+            assert_eq!(host.machine_name.as_deref(), Some("old-name"));
+        }
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(r.host(&id).unwrap().machine_name.as_deref(), Some("old-name"));
+    r.set_machine_name(&id, "new-name").unwrap();
+    assert_eq!(r.host(&id).unwrap().machine_name.as_deref(), Some("new-name"));
+    // A host first seen without a name takes the first reported one.
+    let id2 = host_of(r.observe(&ev("h2", 22, None, &["k2"])).unwrap()).id;
+    match r.observe(&ev("h2", 22, Some("later"), &["k2"])).unwrap() {
+        Observation::Known { host, name_changed: None, .. } => assert_eq!(host.machine_name.as_deref(), Some("later")),
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(r.host(&id2).unwrap().machine_name.as_deref(), Some("later"));
+}
+
+#[test]
+fn cloned_fingerprints_are_told_apart_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let a = host_of(r.observe(&ev("10.0.0.1", 22, Some("node-a"), &["shared"])).unwrap());
+    // A clone shows up with the same key and another name: reported as a name change of `a`; the human says "a
+    // different machine".
+    assert!(matches!(r.observe(&ev("10.0.0.2", 22, Some("node-b"), &["shared"])).unwrap(), Observation::Known { name_changed: Some(_), address_added: false, .. }));
+    assert_eq!(r.host(&a.id).unwrap().addresses.len(), 1, "the clone's address was not put on the original");
+    let b = r.create_host(&ev("10.0.0.2", 22, Some("node-b"), &["shared"])).unwrap();
+    assert_ne!(a.id, b.id);
+    // From now on the name decides.
+    assert_eq!(host_of(r.observe(&ev("10.0.0.9", 22, Some("node-b"), &["shared"])).unwrap()).id, b.id);
+    assert_eq!(host_of(r.observe(&ev("10.0.0.9", 22, Some("NODE-A"), &["shared"])).unwrap()).id, a.id);
+    // A name that matches neither: the address decides, then the oldest record; the mismatch is reported.
+    match r.observe(&ev("10.0.0.2", 22, Some("node-c"), &["shared"])).unwrap() {
+        Observation::Known { host, name_changed: Some(c), .. } => {
+            assert_eq!(host.id, b.id, "reached at 10.0.0.2 before");
+            assert!(!host.addresses.iter().any(|a| a.address == "10.9.9.9:22"));
+            assert_eq!(c.stored, "node-b");
+        }
+        o => panic!("{o:?}"),
+    }
+    match r.observe(&ev("10.9.9.9", 22, Some("node-c"), &["shared"])).unwrap() {
+        Observation::Known { host, .. } => assert_eq!(host.id, a.id, "the oldest record"),
+        o => panic!("{o:?}"),
+    }
+    // Both match by name and by address (the same name on both clones): the oldest wins.
+    let c = r.create_host(&ev("10.0.0.1", 22, Some("node-a"), &["shared"])).unwrap();
+    assert_ne!(c.id, a.id);
+    assert_eq!(host_of(r.observe(&ev("10.0.0.1", 22, Some("node-a"), &["shared"])).unwrap()).id, a.id);
+}
+
+#[test]
+fn evidence_without_a_fingerprint_matches_nothing_and_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    r.observe(&ev("10.0.0.5", 22, Some("db1"), &["k1"])).unwrap();
+    let changes = r.last_change();
+    assert_eq!(r.observe(&ev("10.0.0.5", 22, Some("db1"), &[])).unwrap(), Observation::Unidentified);
+    assert_eq!(r.hosts().len(), 1);
+    assert_eq!(r.last_change(), changes);
+    assert!(!dir.path().join("nothing").exists());
+    let empty = tempfile::tempdir().unwrap();
+    let r2 = open(empty.path());
+    assert_eq!(r2.observe(&ev("x", 22, None, &[])).unwrap(), Observation::Unidentified);
+    assert!(!empty.path().join(FILE_NAME).exists(), "nothing was written");
+}
+
+#[test]
+fn invalid_fingerprints_and_addresses_are_refused() {
+    assert!(Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", "MD5:aa:bb").is_err());
+    assert!(Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", "SHA256:").is_err());
+    assert!(Fingerprint::new(FingerprintKind::SshHostKey, "", "SHA256:abc").is_err());
+    assert!(Fingerprint::new(FingerprintKind::RdpCertificate, "x509", "SHA256:AB:CD").is_ok());
+    assert_eq!(format_address("[::1]", 22), "[::1]:22");
+    assert_eq!(format_address("HOST", 2222), "host:2222");
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let bad = Evidence { address: " ".into(), machine_name: None, fingerprints: vec![fp("x")] };
+    assert!(matches!(r.observe(&bad), Err(Error::Invalid { .. })));
+}
+
+#[test]
+fn systems_create_assign_unassign_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let h1 = host_of(r.observe(&ev("a", 22, Some("a"), &["ka"])).unwrap()).id;
+    let h2 = host_of(r.observe(&ev("b", 22, Some("b"), &["kb"])).unwrap()).id;
+    let s = r.create_system("  Billing  ", "bill", Some("prod"), "user-1").unwrap();
+    assert_eq!(s.name, "Billing");
+    assert_eq!((s.prefix.as_str(), s.area.as_deref(), s.created_by.as_str()), ("bill", Some("prod"), "user-1"));
+    assert!(s.created_at.ends_with('Z') && s.created_at.len() == 24, "{}", s.created_at);
+    // Errors.
+    assert!(matches!(r.create_system("Other", "bill", None, "u"), Err(Error::DuplicatePrefix(p)) if p == "bill"));
+    for bad in ["", "a", "Bill", "1bill", "bi-ll", "waytoolongprefix"] {
+        assert!(matches!(r.create_system("X", bad, None, "u"), Err(Error::Invalid { .. })), "{bad}");
+    }
+    assert!(matches!(r.create_system("X", "okay", Some("Bad Area"), "u"), Err(Error::Invalid { .. })));
+    assert!(matches!(r.create_system("  ", "okay", None, "u"), Err(Error::Invalid { .. })));
+    assert!(matches!(r.create_system("X", "okay", None, ""), Err(Error::Invalid { .. })));
+    assert_eq!(r.systems().len(), 1, "failed creations left nothing");
+    assert!(matches!(r.assign("nope", &s.id), Err(Error::UnknownHost(_))));
+    assert!(matches!(r.assign(&h1, "nope"), Err(Error::UnknownSystem(_))));
+    assert!(matches!(r.unassign("nope", &s.id), Err(Error::UnknownHost(_))));
+    assert!(matches!(r.rename_system("nope", "x"), Err(Error::UnknownSystem(_))));
+    assert!(matches!(r.hosts_of("nope"), Err(Error::UnknownSystem(_))));
+    assert!(matches!(r.systems_of("nope"), Err(Error::UnknownHost(_))));
+    // Placements.
+    assert!(r.systems_of(&h1).unwrap().is_empty());
+    r.assign(&h1, &s.id).unwrap();
+    r.assign(&h1, &s.id).unwrap();
+    r.assign(&h2, &s.id).unwrap();
+    assert_eq!(r.systems_of(&h1).unwrap().iter().map(|x| x.id.clone()).collect::<Vec<_>>(), [s.id.clone()], "a placement it has changes nothing");
+    assert_eq!(r.hosts_of(&s.id).unwrap().len(), 2);
+    let s2 = r.create_system("Mail", "mail", None, "user-1").unwrap();
+    // A second system is a second placement, not a refusal.
+    r.assign(&h1, &s2.id).unwrap();
+    assert_eq!(r.systems_of(&h1).unwrap().iter().map(|x| x.id.clone()).collect::<Vec<_>>(), [s.id.clone(), s2.id.clone()], "in the order they were added");
+    assert_eq!(r.host(&h1).unwrap().systems, [s.id.clone(), s2.id.clone()]);
+    assert_eq!(r.hosts_of(&s2.id).unwrap().len(), 1);
+    // Taking it out of one system removes that pair only.
+    r.unassign(&h1, &s.id).unwrap();
+    r.unassign(&h1, &s.id).unwrap();
+    assert_eq!(r.hosts_of(&s.id).unwrap().len(), 1);
+    assert_eq!(r.host(&h1).unwrap().systems, [s2.id.clone()]);
+    // A pair the host does not have (also of an unknown system) changes nothing.
+    let before = r.last_change();
+    r.unassign(&h2, &s2.id).unwrap();
+    r.unassign(&h2, "nope").unwrap();
+    assert_eq!(r.last_change(), before);
+    r.rename_system(&s.id, "Billing 2").unwrap();
+    r.rename_system(&s.id, "Billing 2").unwrap();
+    let again = r.system(&s.id).unwrap();
+    assert_eq!((again.name.as_str(), again.id.as_str(), again.prefix.as_str()), ("Billing 2", s.id.as_str(), "bill"));
+}
+
+#[test]
+fn issue_homes_for_hosts_in_none_one_and_two_systems() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let h = host_of(r.observe(&ev("a", 22, Some("a"), &["ka"])).unwrap());
+    let label = format!("host:{}", &h.id.replace('-', "")[..8]);
+    assert_eq!(h.short_id().len(), 8);
+    assert_eq!(r.issue_homes(&h.id).unwrap(), [IssueHome::General { label: label.clone() }]);
+    let s = r.create_system("S", "ss", None, "u").unwrap();
+    let s2 = r.create_system("T", "tt", None, "u").unwrap();
+    r.assign(&h.id, &s.id).unwrap();
+    assert_eq!(r.issue_homes(&h.id).unwrap(), [IssueHome::System(s.id.clone())]);
+    r.assign(&h.id, &s2.id).unwrap();
+    assert_eq!(r.issue_homes(&h.id).unwrap(), [IssueHome::System(s.id.clone()), IssueHome::System(s2.id.clone())]);
+    r.unassign(&h.id, &s.id).unwrap();
+    r.unassign(&h.id, &s2.id).unwrap();
+    assert_eq!(r.issue_homes(&h.id).unwrap(), [IssueHome::General { label }], "the label is stable");
+    assert!(matches!(r.issue_homes("nope"), Err(Error::UnknownHost(_))));
+}
+
+#[test]
+fn rules_match_partnerit_beads() {
+    let prefixes = ["", "a", "ab", "Ab", "1ab", "a-b", "a_b", "abcdefghijkl", "abcdefghijklm", "a1", "ab ", "é1"];
+    for p in prefixes {
+        assert_eq!(partnerit_systems::validate_prefix(p).is_ok(), partnerit_beads::validate_prefix(p).is_ok(), "prefix {p:?}");
+    }
+    let areas = ["", "a", "A", "-a", "_a", "a-b_c", "a b", &"a".repeat(63), &"a".repeat(64)];
+    for a in areas {
+        assert_eq!(partnerit_systems::validate_area(a).is_ok(), partnerit_beads::Target::area(a).is_ok(), "area {a:?}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let s = r.create_system("S", "ss", None, "u").unwrap();
+    assert_eq!(partnerit_beads::Target::system(&s.id).unwrap(), partnerit_beads::Target::System(s.id.clone()), "the identifier is a UUID partnerit-beads accepts");
+}
+
+#[test]
+fn persistence_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hosts, systems) = {
+        let r = open(dir.path());
+        let h = host_of(r.observe(&ev("a.example", 2222, Some("a"), &["ka", "kb"])).unwrap());
+        let s = r.create_system("S", "ss", Some("prod"), "u").unwrap();
+        r.assign(&h.id, &s.id).unwrap();
+        (r.hosts(), r.systems())
+    };
+    let r = open(dir.path());
+    assert_eq!(r.hosts(), hosts);
+    assert_eq!(r.systems(), systems);
+    assert_eq!(r.changes_since(0).len(), 3);
+    // The file: versioned JSON, private, no leftover temporary file.
+    let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["version"], 2);
+    assert_eq!(v["hosts"][0]["systems"][0], systems[0].id);
+    assert!(v["hosts"][0].get("system").is_none());
+    assert_eq!(v["hosts"][0]["fingerprints"][0]["kind"], "ssh-host-key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(dir.path().join(FILE_NAME)).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn corrupt_and_newer_files_are_refused_and_left_alone() {
+    for (content, newer) in [("{ not json", false), ("{\"version\": 1, \"hosts\": 5}", false), ("{\"hosts\": []}", false), ("{\"version\": 3, \"hosts\": [], \"future\": true}", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(&path, content).unwrap();
+        let err = Registry::open(dir.path()).err().expect("refused");
+        let shown = err.to_string();
+        assert!(shown.contains(&path.display().to_string()), "{shown}");
+        assert_eq!(matches!(err, Error::NewerVersion { found: 3, .. }), newer, "{shown}");
+        assert_eq!(matches!(err, Error::Corrupt { .. }), !newer, "{shown}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content, "never overwritten");
+        // The lock was released with the failed open.
+        std::fs::remove_file(&path).unwrap();
+        Registry::open(dir.path()).unwrap();
+    }
+}
+
+#[test]
+fn a_second_open_is_refused_while_the_first_lives() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = open(dir.path());
+    let err = Registry::open(dir.path()).err().expect("refused");
+    assert!(matches!(err, Error::Locked { .. }), "{err}");
+    assert!(err.to_string().contains("systems.lock"), "{err}");
+    drop(first);
+    open(dir.path());
+}
+
+/// Child side of `a_second_process_is_refused`: does nothing unless the parent sets the directory.
+#[test]
+fn child_probe() {
+    let Ok(dir) = std::env::var("PARTNERIT_SYSTEMS_PROBE_DIR") else { return };
+    match Registry::open(std::path::Path::new(&dir)) {
+        Err(Error::Locked { .. }) => println!("PROBE:REFUSED"),
+        Err(e) => println!("PROBE:OTHER {e}"),
+        Ok(_) => println!("PROBE:OPENED"),
+    }
+}
+
+#[test]
+fn a_second_process_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = open(dir.path());
+    let run = |dir: &std::path::Path| {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "child_probe", "--nocapture", "--test-threads=1"])
+            .env("PARTNERIT_SYSTEMS_PROBE_DIR", dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let out = run(dir.path());
+    assert!(out.contains("PROBE:REFUSED"), "{out}");
+    drop(held);
+    let out = run(dir.path());
+    assert!(out.contains("PROBE:OPENED"), "{out}");
+}
+
+#[test]
+fn concurrent_use_in_one_process_is_safe() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Arc::new(open(dir.path()));
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let r = r.clone();
+            std::thread::spawn(move || {
+                for j in 0..5 {
+                    r.observe(&ev(&format!("h{i}-{j}"), 22, Some(&format!("n{i}-{j}")), &[&format!("k{i}-{j}")])).unwrap();
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert_eq!(r.hosts().len(), 40);
+    let seqs: Vec<u64> = r.changes_since(0).iter().map(|c| c.seq).collect();
+    assert_eq!(seqs, (1..=40).collect::<Vec<u64>>());
+}
+
+#[test]
+fn the_change_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let ticks = Arc::new(Mutex::new(0i64));
+    let t = ticks.clone();
+    let clock = Arc::new(move || {
+        let mut n = t.lock().unwrap();
+        *n += 1;
+        OffsetDateTime::from_unix_timestamp(1_800_000_000 + *n).unwrap()
+    });
+    let r = Registry::open_with_clock(dir.path(), clock).unwrap();
+    assert_eq!(r.last_change(), 0);
+    let h = host_of(r.observe(&ev("a", 22, Some("a"), &["ka"])).unwrap());
+    r.observe(&ev("a2", 22, Some("a"), &["ka"])).unwrap();
+    let s = r.create_system("S", "ss", None, "u").unwrap();
+    r.rename_system(&s.id, "S2").unwrap();
+    r.assign(&h.id, &s.id).unwrap();
+    r.unassign(&h.id, &s.id).unwrap();
+    let all = r.changes_since(0);
+    let types: Vec<String> = all.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
+    assert_eq!(types, ["host_created", "host_address_added", "system_created", "system_renamed", "host_assigned", "host_unassigned"]);
+    assert_eq!(r.last_change(), 6);
+    assert_eq!(r.changes_since(4).iter().map(|c| c.seq).collect::<Vec<_>>(), [5, 6]);
+    assert!(r.changes_since(6).is_empty());
+    let first = serde_json::to_value(&all[0]).unwrap();
+    assert_eq!(first["seq"], 1);
+    assert_eq!(first["host"], h.id);
+    assert_eq!(first["at"], "2027-01-15T08:00:01.000Z");
+    assert_eq!(first["fingerprints"][0]["value"], "SHA256:ka");
+    // Append-only: the earlier entries stay as they were after more changes.
+    r.rename_system(&s.id, "S3").unwrap();
+    assert_eq!(&r.changes_since(0)[..6], &all[..]);
+    let reopened = {
+        drop(r);
+        open(dir.path())
+    };
+    assert_eq!(reopened.changes_since(0).len(), 7);
+}

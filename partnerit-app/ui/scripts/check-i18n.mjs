@@ -1,0 +1,36 @@
+// Dependency-free checks: the two UI catalogues have identical key sets, and the locale
+// resolution function gives the expected result for the shared table of inputs (the same table
+// as in crates/i18n/src/lib.rs). Run with `npm run check:i18n`.
+import { readFileSync } from 'node:fs'
+import { resolveLocale } from '../src/resolve-locale.mjs'
+
+const root = new URL('../src/locales/', import.meta.url)
+const load = (name) => JSON.parse(readFileSync(new URL(name, root), 'utf8'))
+
+function flatten(obj, prefix = '') {
+  return Object.entries(obj).flatMap(([key, value]) =>
+    value !== null && typeof value === 'object' ? flatten(value, `${prefix}${key}.`) : [`${prefix}${key}`],
+  )
+}
+
+let failed = false
+const fail = (message) => {
+  console.error(`FAIL: ${message}`)
+  failed = true
+}
+
+const en = new Set(flatten(load('en.json')))
+const pl = new Set(flatten(load('pl.json')))
+for (const key of en) if (!pl.has(key)) fail(`key "${key}" is missing in pl.json`)
+for (const key of pl) if (!en.has(key)) fail(`key "${key}" is missing in en.json`)
+
+const polish = ['pl', 'pl-PL', 'pl_PL', 'pl_PL.UTF-8', 'PL_pl', 'pl_PL@euro', 'PL', 'pl.UTF-8', 'pl-Latn-PL']
+const english = [
+  'en', 'en-US', 'en_US.UTF-8', 'de_DE.UTF-8', 'C', 'POSIX', 'C.UTF-8', '', 'plt_XX', 'pls', 'p', 'p_PL',
+  'fr-PL', '_pl', '-pl', 'ceb', undefined, null,
+]
+for (const tag of polish) if (resolveLocale(tag) !== 'pl') fail(`${JSON.stringify(tag)} should resolve to pl`)
+for (const tag of english) if (resolveLocale(tag) !== 'en') fail(`${JSON.stringify(tag)} should resolve to en`)
+
+if (failed) process.exit(1)
+console.log(`i18n OK: ${en.size} keys in both catalogues, ${polish.length + english.length} resolution cases`)

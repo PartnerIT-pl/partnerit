@@ -1,0 +1,151 @@
+/* Base: the document, typography, focus, motion and small utilities. */
+
+html {
+  accent-color: var(--accent-fill);
+  /* No font size here: the operating system's text scale reaches the page through the browser's default. */
+}
+
+html,
+body,
+#app {
+  block-size: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--text-md);
+  line-height: var(--leading);
+  -webkit-font-smoothing: antialiased;
+}
+
+@supports (scrollbar-color: auto) {
+  :root:not(.no-enhance) {
+    scrollbar-color: var(--border-strong) var(--surface-2);
+  }
+}
+
+::selection {
+  background: var(--term-selection);
+  color: var(--text);
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: var(--weight-strong);
+  line-height: var(--leading-tight);
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: var(--text-2xl);
+}
+
+h2 {
+  font-size: var(--text-lg);
+}
+
+h3 {
+  font-size: var(--text-md);
+}
+
+p,
+li {
+  text-wrap: pretty;
+}
+
+p {
+  margin: 0;
+}
+
+code,
+pre,
+kbd,
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.95em;
+}
+
+kbd {
+  display: inline-block;
+  min-inline-size: 1.5em;
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: var(--text-sm);
+  text-align: center;
+  white-space: nowrap;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+/* One visible focus ring for everything that can take the keyboard. It is written for `:focus` and taken away where
+   the engine knows the focus did not come from the keyboard, so an engine without `:focus-visible` shows the ring on
+   every focus instead of never. */
+:where(a, button, input, select, textarea, summary, [tabindex], [contenteditable]):focus {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
+
+:where(a, button, input, select, textarea, summary, [tabindex], [contenteditable]):focus:not(:focus-visible) {
+  outline: none;
+}
+
+@media (forced-colors: active) {
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus {
+    outline-color: Highlight;
+  }
+}
+
+/* A heading that only receives focus from script (the title of a view or panel that has just opened) is a place to
+   read from, not a control: it shows no ring. */
+:where(h1, h2, h3)[tabindex='-1']:focus {
+  outline: none;
+}
+
+/* Text that only assistive technology reads; it stays in the DOM and in textContent. */
+.visually-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.truncate {
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wrap-anywhere {
+  overflow-wrap: anywhere;
+}
+
+/* Motion: entries fade and rise a little; nothing moves under reduced motion. Exits are instant. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --rise: 0rem;
+  }
+}
+

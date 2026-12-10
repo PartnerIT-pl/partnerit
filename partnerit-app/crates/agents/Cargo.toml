@@ -1,0 +1,22 @@
+[package]
+name = "partnerit-agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Per-launch directory, command line and environment for the agent CLIs (Claude Code, Copilot CLI)"
+
+[features]
+# Only for the headless test driver: keeping a launch directory after the launch ends. The window crate must not
+# enable it (checked by scripts/check-release-has-no-test-driver.sh).
+test-driver = []
+
+[dependencies]
+serde_json = "1"
+partnerit-identity = { path = "../identity" }
+partnerit-mcp = { path = "../mcp" }
+# The conventions for issues are included in the instructions from one source.
+partnerit-beads = { path = "../beads" }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,26 @@
+[package]
+name = "partnerit-beads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Integration with the bundled issue tracker bd (Beads): databases per system, write queue, allowed commands, event journal"
+
+[dependencies]
+partnerit-sidecar = { path = "../sidecar" }
+# The MCP tool `bd` (module `tool`).
+partnerit-mcp = { path = "../mcp" }
+partnerit-audit = { path = "../audit" }
+partnerit-secrets = { path = "../secrets" }
+partnerit-systems = { path = "../systems" }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+# The tool tests call it through the host as the test driver does; dev-dependency only.
+partnerit-mcp = { path = "../mcp", features = ["test-driver"] }
+partnerit-identity = { path = "../identity" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

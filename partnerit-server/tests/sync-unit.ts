@@ -1,0 +1,115 @@
+// Unit checks of the synchronisation intake that need no server or database: token verification (with a locally made
+// key), the secret check and batch validation. Run by tests/e2e-sync.sh as `npx tsx tests/sync-unit.ts`; prints one
+// PASS/FAIL line per assertion and exits 1 when any failed.
+import { generateKeyPairSync, sign } from 'node:crypto'
+import { KeyCache, RateLimiter, verifyAccessToken, AuthFailure } from '../server/lib/resource-auth'
+import { findSecret } from '../server/lib/secret-check'
+import { auditGenesis, indexOf, indexOfRejected, parseBatch, SyncRequestError } from '../server/lib/sync'
+
+let fails = 0
+const check = (ok: boolean, message: string, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}: ${message}${!ok && detail ? ` (${detail})` : ''}`)
+  if (!ok) fails++
+}
+const b64 = (value: unknown) => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url')
+
+const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+const other = generateKeyPairSync('ed25519')
+const keys = new KeyCache(async () => [{ id: 'k1', publicKey: JSON.stringify(publicKey.export({ format: 'jwk' })) }])
+const ISS = 'http://127.0.0.1:1'
+const AUD = 'urn:partnerit:api'
+const NOW = 1_800_000_000
+const make = (claims: Record<string, unknown>, { kid = 'k1', alg = 'EdDSA', key = privateKey } = {}) => {
+  const head = b64({ alg, kid })
+  const body = b64({ iss: ISS, aud: AUD, exp: NOW + 100, sub: 'u1', device_id: 'd1', ...claims })
+  return `${head}.${body}.${sign(null, Buffer.from(`${head}.${body}`), key).toString('base64url')}`
+}
+const verdict = async (token: string, now = NOW) => {
+  try {
+    await verifyAccessToken(token, keys, { issuer: ISS, now })
+    return 'ok'
+  } catch (error) {
+    return error instanceof AuthFailure ? `${error.code}: ${error.message}` : String(error)
+  }
+}
+
+check((await verdict(make({}))) === 'ok', 'a correctly signed token with the right issuer and audience is accepted')
+check((await verdict(make({ aud: 'urn:other' }))).includes('audience'), 'a token for another audience is refused')
+check((await verdict(make({ aud: ['urn:other', AUD] }))) === 'ok', 'an audience list that contains ours is accepted')
+check((await verdict(make({ iss: 'http://elsewhere' }))).includes('issuer'), 'a token from another issuer is refused')
+check((await verdict(make({ exp: NOW - 1 }))).includes('expired'), 'an expired token is refused')
+check((await verdict(make({}), NOW + 101)).includes('expired'), 'a token is refused from the second it expires')
+check((await verdict(make({ exp: undefined }))).includes('expired'), 'a token without exp is refused')
+check((await verdict(make({}, { key: other.privateKey }))).includes('signature'), 'a token signed with another key is refused')
+check((await verdict(make({}, { kid: 'nope' }))).includes('key is unknown'), 'a token with an unknown key id is refused')
+check((await verdict(make({}, { alg: 'none' }))).includes('EdDSA'), 'a token whose header says alg=none is refused')
+check((await verdict(make({}, { alg: 'HS256' }))).includes('EdDSA'), 'a token whose header says HS256 is refused')
+check((await verdict('not-a-token')).includes('malformed') && (await verdict('a.b.c')).includes('malformed'), 'garbage is refused as malformed')
+const good = make({})
+const [h, p, s] = good.split('.')
+const tamperedBody = b64({ iss: ISS, aud: AUD, exp: NOW + 100, sub: 'someone-else', device_id: 'd1' })
+check((await verdict(`${h}.${tamperedBody}.${s}`)).includes('signature'), 'a token with a changed payload is refused (signature)')
+void p
+
+const limiter = new RateLimiter(3, 1000)
+check([0, 1, 2].every((i) => limiter.take('d', 100 + i) === 0) && limiter.take('d', 200) > 0 && limiter.take('other', 200) === 0 && limiter.take('d', 1200) === 0,
+  'the rate limiter allows 3 per window per device, refuses the 4th with a wait, and recovers after the window')
+
+const fakeJwt = `eyJ${'a'.repeat(12)}.eyJ${'b'.repeat(12)}.${'c'.repeat(16)}`
+const rules: Array<[string, unknown, string | null]> = [
+  ['a private key block', { text: 'x\n-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA' }, 'private_key_block'],
+  ['an RSA private key block in a nested array', { a: [{ b: '-----BEGIN RSA PRIVATE KEY-----' }] }, 'private_key_block'],
+  ['a public key block', { text: '-----BEGIN PUBLIC KEY-----' }, null],
+  ['an access_token field', { access_token: 'fake-token-value-123456' }, 'token_field'],
+  ['a refresh_token field nested', { data: { refresh_token: 'fake-token-value-123456' } }, 'token_field'],
+  ['a redacted token field', { access_token: '[REDACTED]' }, null],
+  ['a short token field', { access_token: 'abc' }, null],
+  ['a Bearer value in free text', { text: 'curl -H "Authorization: Bearer fakefakefakefakefakefake1234"' }, 'bearer_value'],
+  ['a JWT-shaped value', { text: fakeJwt }, 'jwt_value'],
+  ['the word Bearer in prose', { text: 'the Bearer of this note' }, null],
+  ['an ordinary audit record', { v: 1, seq: 4, kind: 'tool_call_started', data: { tool: 'tmux_ssh_run', arguments_summary: 'uptime' } }, null],
+]
+for (const [name, payload, expected] of rules) check(findSecret(payload) === expected, `secret check: ${name} -> ${expected ?? 'nothing'}`, String(findSecret(payload)))
+
+const hex = 'a'.repeat(64)
+const body = (items: unknown[], extra: Record<string, unknown> = {}) => ({ v: 1, stream: 'incidents', items, ...extra })
+const item = (number: number, payload: Record<string, unknown> = { incident_id: 'inc-1' }) => ({ number, sha256: hex, payload })
+const refuses = (input: unknown, code: string, status = 400) => {
+  try {
+    parseBatch(input)
+    return false
+  } catch (error) {
+    return error instanceof SyncRequestError && error.code === code && error.status === status
+  }
+}
+check(refuses({ v: 2, stream: 'kb', items: [] }, 'unsupported_version'), 'a batch of another version is refused')
+check(refuses(body([item(1)], { stream: 'secrets' }), 'unknown_stream'), 'a stream outside the allow list is refused')
+check(refuses(body([]), 'invalid_request'), 'an empty batch is refused')
+check(refuses(body([item(1), item(3)]), 'not_consecutive'), 'numbers that skip are refused inside a batch')
+check(refuses(body([{ number: 0, sha256: hex, payload: {} }]), 'invalid_item'), 'number 0 is refused')
+check(refuses(body([{ number: 1, sha256: 'ABC', payload: {} }]), 'invalid_item'), 'a malformed sha256 is refused')
+check(refuses(body([item(1, { other: 1 })]), 'invalid_item'), 'an incidents item without incident_id is refused')
+check(refuses({ v: 1, stream: 'kb', items: [item(1, { system_id: 's1' })] }, 'invalid_item'), 'a kb item without a fact or document id is refused')
+check(refuses({ v: 1, stream: 'beads', items: [item(1, { seq: 1 })] }, 'invalid_item'), 'a beads item without database_id is refused')
+check(refuses(body(Array.from({ length: 501 }, (_, i) => item(i + 1))), 'batch_too_large', 413), 'more than 500 items are refused with 413')
+check(refuses(body([item(1, { incident_id: 'i', blob: 'x'.repeat(256 * 1024) })]), 'item_too_large', 413), 'an item larger than 256 KiB is refused with 413')
+check(!refuses({ v: 1, stream: 'kb', items: [item(1, { system_id: 's1', document_id: 'd1' })] }, 'x'), 'a kb item with system_id and document_id is accepted')
+check(refuses({ v: 1, stream: 'registry', items: [item(1, { host_id: 'h1' })] }, 'invalid_item'), 'a registry item without a kind is refused')
+check(refuses({ v: 1, stream: 'registry', items: [item(1, { kind: 'host_created' })] }, 'invalid_item'), 'a registry item without a host or system id is refused')
+{
+  const hostItem = indexOf('registry', { number: 1, sha256: hex, payload: { kind: 'host_assigned', host_id: 'h1', system_id: 's1' } })
+  const systemItem = indexOf('registry', { number: 2, sha256: hex, payload: { kind: 'system_created', system_id: 's1' } })
+  check(hostItem.subject === 'h1' && hostItem.object === 's1' && systemItem.subject === 's1' && systemItem.object === null,
+    'a registry item is indexed by its host (and the system of a host change), else by its system')
+}
+check(auditGenesis('device-fake-1') === '8e34e6bcc32ee21dedb3b71f25a325d66c01bf083a7eebc7d89b1a34d8ddfa8c', 'the audit genesis value matches the worked example of crates/audit')
+
+// A refused item keeps its number but nothing of the secret: an identifier that itself looks like a secret is dropped.
+const leaky = { number: 1, sha256: hex, payload: { incident_id: fakeJwt, kind: 'opened' } }
+check(indexOf('incidents', leaky).subject === fakeJwt, 'an accepted item is indexed by its identifier as sent')
+const cleaned = indexOfRejected('incidents', leaky)
+check(cleaned.subject === null && cleaned.kind === 'opened', 'a refused item loses an identifier that looks like a secret and keeps the others', JSON.stringify(cleaned).slice(0, 40))
+const plain = indexOfRejected('incidents', { number: 2, sha256: hex, payload: { incident_id: 'inc-2', access_token: 'fake-token-value-123456' } })
+check(plain.subject === 'inc-2', 'a refused item keeps an identifier that is not a secret')
+
+process.exit(fails > 0 ? 1 : 0)

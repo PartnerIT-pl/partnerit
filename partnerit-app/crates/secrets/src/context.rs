@@ -1,0 +1,275 @@
+//! Redaction: markers, numbering of distinct secrets, the keyed hash.
+//!
+//! A [`RedactionContext`] numbers distinct secrets: the first secret it sees is 1, the next different one 2, and the
+//! same value seen again (by any rule, in any later text redacted with the same context) gets its number again. To do
+//! that without keeping the values, it keeps only `HMAC-SHA256(key, value)` for each value, under a 256-bit key drawn
+//! from the system random source when the context is made. The key never leaves the context and is zeroed when the
+//! context is dropped.
+//!
+//! The same digest, cut to 128 bits and written in hex, is the incident's correlation key ([`CorrelationKey`]). It
+//! cannot be turned back into the secret: HMAC is a one-way function and, without the key, a guess of the value
+//! (even a short dictionary password) cannot be checked against it. For the same reason two contexts give
+//! unrelated keys for the same secret, so correlation keys cannot be compared across conversations or devices; that
+//! is intended.
+//!
+//! What is and is not guaranteed about memory: the key and the stream buffer are zeroed on drop (`zeroize`), and the
+//! stream buffer's freed tail is zeroed when emitted text is removed from it. Not guaranteed: copies the allocator
+//! left behind when a buffer grew before this crate could zero it (the stream buffer reserves its bound up front to
+//! make that rare), copies in the caller's own strings (the text passed to `redact` belongs to the caller), and
+//! copies the compiler or the regex engine make in registers or on the stack.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::detect::{engine, Hit};
+use crate::Rule;
+
+/// The word in the marker `[REDACTED:<type>:<n>]`. The plan's table writes the marker with this word.
+pub const MARKER_WORD: &str = "REDACTED";
+
+/// The marker for a secret of `kind` numbered `n` in its context. It says nothing about the value: no length, no
+/// prefix, no hash.
+pub fn marker(kind: &str, n: u32) -> String {
+    format!("[{MARKER_WORD}:{kind}:{n}]")
+}
+
+/// A keyed digest of a secret, for grouping the same secret within one context. See the module documentation for
+/// why it cannot be reversed or compared across contexts.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct CorrelationKey(pub String);
+
+/// One redacted secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedactedHit {
+    /// The rule that found it.
+    pub rule: &'static Rule,
+    /// Byte range of the secret in the original text (for a stream: counted from the start of the stream).
+    pub original: Range<usize>,
+    /// Byte range of the marker in the redacted text (for a stream: in the redacted output from its start).
+    pub redacted: Range<usize>,
+    /// Line of the marker in the redacted text, from 1.
+    pub line: u64,
+    /// Number of the secret in its context (the `n` of the marker).
+    pub number: u32,
+    /// Keyed digest of the value.
+    pub correlation: CorrelationKey,
+}
+
+impl RedactedHit {
+    /// The marker that replaced the secret.
+    pub fn marker(&self) -> String {
+        marker(self.rule.kind(), self.number)
+    }
+}
+
+/// A redacted text with its hits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redaction {
+    pub text: String,
+    pub hits: Vec<RedactedHit>,
+}
+
+/// Numbers secrets consistently within one context (a conversation, a session, one tool result: the caller decides).
+pub struct RedactionContext {
+    key: Zeroizing<[u8; 32]>,
+    numbers: HashMap<[u8; 32], u32>,
+    next: u32,
+}
+
+impl std::fmt::Debug for RedactionContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedactionContext").field("secrets", &self.numbers.len()).finish_non_exhaustive()
+    }
+}
+
+impl Default for RedactionContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RedactionContext {
+    /// A context with a fresh random key.
+    ///
+    /// # Panics
+    /// When the system random source fails (as the other crates of the application do).
+    pub fn new() -> Self {
+        let mut key = Zeroizing::new([0u8; 32]);
+        getrandom::fill(key.as_mut()).expect("system random source");
+        Self::with_key(*key)
+    }
+
+    /// A context with a given key. For tests that need stable correlation keys; the application uses [`Self::new`].
+    pub fn with_key(key: [u8; 32]) -> Self {
+        let mut k = key;
+        let ctx = RedactionContext { key: Zeroizing::new(k), numbers: HashMap::new(), next: 1 };
+        k.zeroize();
+        ctx
+    }
+
+    fn digest(&self, secret: &[u8]) -> [u8; 32] {
+        hmac_sha256(&self.key[..], secret)
+    }
+
+    /// The number and correlation key of a secret value, assigning the next number to a new value.
+    pub(crate) fn number(&mut self, secret: &[u8]) -> (u32, CorrelationKey) {
+        let d = self.digest(secret);
+        let n = match self.numbers.get(&d) {
+            Some(n) => *n,
+            None => {
+                let n = self.next;
+                self.next += 1;
+                self.numbers.insert(d, n);
+                n
+            }
+        };
+        (n, CorrelationKey(hex(&d[..16])))
+    }
+
+    /// The correlation key of the bytes `range` of `text`, without numbering them (for command-line hits that are
+    /// refused rather than redacted).
+    pub fn correlation_of(&self, text: &str, range: Range<usize>) -> Option<CorrelationKey> {
+        let v = text.as_bytes().get(range)?;
+        Some(CorrelationKey(hex(&self.digest(v)[..16])))
+    }
+
+    /// Redacts a whole text.
+    pub fn redact(&mut self, text: &str) -> Redaction {
+        let hits = engine().scan(text.as_bytes(), true);
+        let mut out = Vec::with_capacity(text.len());
+        let mut rh = Vec::with_capacity(hits.len());
+        self.apply(text.as_bytes(), &hits, 0, 0, 1, &mut out, &mut rh);
+        Redaction { text: into_string(out), hits: rh }
+    }
+
+    /// Replaces `hits` in `text`, appending to `out`. `orig_base`, `red_base` and `line_base` place the text in a
+    /// longer stream (offsets of its first byte, line number of its first line).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply(
+        &mut self,
+        text: &[u8],
+        hits: &[Hit],
+        orig_base: usize,
+        red_base: usize,
+        line_base: u64,
+        out: &mut Vec<u8>,
+        rh: &mut Vec<RedactedHit>,
+    ) {
+        let start_len = out.len();
+        let mut line = line_base;
+        let mut pos = 0;
+        for h in hits {
+            let seg = &text[pos..h.range.start];
+            line += memchr::memchr_iter(b'\n', seg).count() as u64;
+            out.extend_from_slice(seg);
+            let (n, correlation) = self.number(h.secret_bytes(text));
+            let rule = h.rule();
+            let m = marker(rule.kind(), n);
+            let at = red_base + (out.len() - start_len);
+            out.extend_from_slice(m.as_bytes());
+            rh.push(RedactedHit {
+                rule,
+                original: orig_base + h.range.start..orig_base + h.range.end,
+                redacted: at..at + m.len(),
+                line,
+                number: n,
+                correlation,
+            });
+            pos = h.range.end;
+        }
+        out.extend_from_slice(&text[pos..]);
+    }
+}
+
+pub(crate) fn into_string(out: Vec<u8>) -> String {
+    match String::from_utf8(out) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    }
+}
+
+/// Redacts `text` with a fresh context.
+pub fn redact(text: &str) -> Redaction {
+    RedactionContext::new().redact(text)
+}
+
+fn hex(b: &[u8]) -> String {
+    const H: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(b.len() * 2);
+    for &x in b {
+        s.push(H[(x >> 4) as usize] as char);
+        s.push(H[(x & 15) as usize] as char);
+    }
+    s
+}
+
+/// HMAC-SHA256 (RFC 2104) over `sha2` 0.10, the SHA-256 implementation partnerit-audit already uses; the `hmac` crate in
+/// the lock file is built for a newer `digest` and would bring a second SHA-256 into the build.
+pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut k = Zeroizing::new([0u8; BLOCK]);
+    if key.len() > BLOCK {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = Zeroizing::new([0x36u8; BLOCK]);
+    let mut opad = Zeroizing::new([0x5cu8; BLOCK]);
+    for i in 0..BLOCK {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(&ipad[..]);
+    inner.update(msg);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(&opad[..]);
+    outer.update(inner);
+    outer.finalize().into()
+}
+
+/// The audit writer's redactor (`partnerit_audit::Redactor`). Each call uses a fresh context, so the numbers in one field
+/// start at 1. The audit record of a hit keeps the original position and length (`SecretDetected`), which the marker
+/// itself deliberately does not show.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AuditRedactor;
+
+impl partnerit_audit::Redactor for AuditRedactor {
+    fn redact(&self, text: &str) -> partnerit_audit::Redacted {
+        let r = RedactionContext::new().redact(text);
+        partnerit_audit::Redacted {
+            text: r.text,
+            hits: r
+                .hits
+                .into_iter()
+                .map(|h| partnerit_audit::Hit { rule: h.rule.id().to_string(), position: h.original.start, length: h.original.len() })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hmac_rfc4231_case_2() {
+        let d = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(hex(&d), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    }
+
+    #[test]
+    fn same_secret_same_number() {
+        let mut c = RedactionContext::with_key([7; 32]);
+        assert_eq!(c.number(b"one").0, 1);
+        assert_eq!(c.number(b"two").0, 2);
+        assert_eq!(c.number(b"one").0, 1);
+        let other = RedactionContext::with_key([8; 32]).number(b"one").1;
+        assert_ne!(c.number(b"one").1, other);
+    }
+}

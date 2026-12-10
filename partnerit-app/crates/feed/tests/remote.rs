@@ -1,0 +1,277 @@
+//! Lookup and attach against a local stand-in of the server (a plain HTTP listener on 127.0.0.1 that answers with
+//! fixed bodies). All values are fake.
+
+mod common;
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::fake_token;
+use partnerit_feed::{attach_host, lookup_host, AttachError, Lookup};
+use partnerit_kb::{Kb, Target};
+use partnerit_sync::{RegistryClient, TokenSource};
+use partnerit_systems::{Evidence, Fingerprint, FingerprintKind, Observation, Registry};
+use serde_json::{json, Value};
+
+const FP: &str = "SHA256:Zm9vYmFyYmF6cXV4ZmFrZWZpbmdlcnByaW50MDAwMDE";
+const SYS: &str = "5e5e5e5e-0000-4000-8000-000000000001";
+const REMOTE_HOST: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+const OTHER_HOST: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+
+struct Token;
+impl TokenSource for Token {
+    fn access_token(&self, _fresh: bool) -> Result<String, String> {
+        Ok("test-only-fake-access".into())
+    }
+}
+
+type Answer = Box<dyn Fn(&str, &str) -> (u16, Value) + Send + Sync>;
+
+/// Serves until the test ends; records every request line and whether it carried the bearer token.
+fn stand_in(answer: Answer) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut length = 0;
+            let mut auth = false;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let l = line.trim_end();
+                if l.is_empty() {
+                    break;
+                }
+                let lower = l.to_ascii_lowercase();
+                if let Some(v) = lower.strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+                if lower == "authorization: bearer test-only-fake-access" {
+                    auth = true;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+            log.lock().unwrap().push(format!("{} auth={auth}", first.trim()));
+            let (status, value) = answer(&path, &String::from_utf8_lossy(&body));
+            let text = value.to_string();
+            let _ = write!(stream, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
+        }
+    });
+    (base, seen)
+}
+
+fn fact(id: &str, host: &str, key: &str, value: Value) -> Value {
+    json!({"fact_id": id, "host_id": host, "key": key, "value": value, "collector": "linux.identity", "command": "uname -n",
+           "collected_at": "2026-12-01T12:00:00.000Z", "confidence": "read", "supersedes": null, "device": {"id": "device-a", "name": "laptop a"}})
+}
+
+fn description(name: &str) -> Value {
+    json!({
+        "v": 1,
+        "system": {"system_id": SYS, "name": name, "prefix": "bil", "area": "finance", "collision": false},
+        "hosts": [
+            {"host_id": REMOTE_HOST, "machine_name": "web01", "addresses": ["web01.example.test:22"], "fingerprints": [{"kind": "ssh-host-key", "algorithm": "ED25519", "value": FP}]},
+            {"host_id": OTHER_HOST, "machine_name": "db01", "addresses": [], "fingerprints": [{"kind": "ssh-host-key", "algorithm": "ED25519", "value": "SHA256:b3RoZXI"}]}
+        ],
+        "facts": {"items": [
+            fact("f0000000-0000-4000-8000-000000000001", REMOTE_HOST, "os.release.pretty_name", json!("Debian GNU/Linux 12 (bookworm)")),
+            fact("f0000000-0000-4000-8000-000000000002", REMOTE_HOST, "host.name", json!("web01")),
+            fact("f0000000-0000-4000-8000-000000000003", REMOTE_HOST, "os.odd", json!({"an": "object"})),
+            fact("f0000000-0000-4000-8000-000000000004", OTHER_HOST, "host.name", json!("db01")),
+        ], "page": 1, "limit": 500, "total": 4},
+        "notes": [
+            {"note_id": "e0000000-0000-4000-8000-000000000001", "document_id": format!("system:{SYS}"), "kind": "observation", "text": "Invoices are printed at night",
+             "basis": "crontab", "author": "user-a", "created_at": "2026-12-01T12:07:00.000Z", "refs": []},
+            {"note_id": "e0000000-0000-4000-8000-000000000002", "document_id": format!("host:{OTHER_HOST}"), "kind": "observation", "text": "Not this machine",
+             "basis": "x", "author": "user-a", "created_at": "2026-12-01T12:07:00.000Z", "refs": []}
+        ],
+        "notes_total": 2
+    })
+}
+
+fn local_host(r: &Registry) -> partnerit_systems::Host {
+    let fp = Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", FP).unwrap();
+    match r.observe(&Evidence::new("web01.example.test", 22, Some("web01"), vec![fp])).unwrap() {
+        Observation::New { host } => host,
+        o => panic!("{o:?}"),
+    }
+}
+
+#[test]
+fn offline_lookup_answers_not_known_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(&dir.path().join("systems")).unwrap();
+    let host = local_host(&r);
+    // A port nothing listens on.
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let client = RegistryClient::new(&format!("http://127.0.0.1:{port}"), Duration::from_secs(2)).unwrap();
+    assert!(matches!(lookup_host(&client, &Token, &r, &host), Lookup::NotKnownNow { .. }));
+    struct NoToken;
+    impl TokenSource for NoToken {
+        fn access_token(&self, _: bool) -> Result<String, String> {
+            Err("there is no login ticket".into())
+        }
+    }
+    assert!(matches!(lookup_host(&client, &NoToken, &r, &host), Lookup::NotKnownNow { reason } if reason.contains("ticket")));
+}
+
+#[test]
+fn lookup_sends_the_fingerprints_and_checks_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(&dir.path().join("systems")).unwrap();
+    let host = local_host(&r);
+    let token = fake_token();
+    let asked = Arc::new(Mutex::new(Value::Null));
+    let keep = asked.clone();
+    let tok = token.clone();
+    let (base, seen) = stand_in(Box::new(move |path, body| {
+        assert_eq!(path, "/api/sync/registry/lookup");
+        *keep.lock().unwrap() = serde_json::from_str(body).unwrap();
+        (200, json!({"v": 1, "systems": [
+            {"system_id": SYS.to_ascii_uppercase(), "name": format!("Billing {tok}"), "prefix": "bil", "area": "finance", "collision": true,
+             "hosts": [{"host_id": REMOTE_HOST, "machine_name": "web01", "same_machine_name": true, "matched": [{"kind": "ssh-host-key", "value": FP}],
+                        "last_seen_at": "2026-12-01T12:00:00.000Z", "last_seen_by": {"user": {"id": "u1", "name": "Ann"}, "device": {"id": "d1", "name": "laptop a"}}},
+                       {"host_id": "../../x"}]},
+            {"system_id": "not-a-uuid", "name": "x"}
+        ]}))
+    }));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    let Lookup::Known { systems } = lookup_host(&client, &Token, &r, &host) else { panic!("known") };
+    assert_eq!(systems.len(), 1, "an entry with a bad identifier is dropped");
+    let s = &systems[0];
+    assert_eq!(s.system_id, SYS);
+    assert!(s.collision && !s.local && !s.placed);
+    assert!(!s.name.as_ref().unwrap().contains(&token) && s.name.as_ref().unwrap().contains("[REDACTED:"), "a secret in a name is not shown");
+    assert_eq!(s.hosts.len(), 1);
+    assert_eq!((s.hosts[0].last_seen_by_user.as_deref(), s.hosts[0].last_seen_by_device.as_deref()), (Some("Ann"), Some("laptop a")));
+    let a = asked.lock().unwrap().clone();
+    assert_eq!(a, json!({"v": 1, "fingerprints": [{"kind": "ssh-host-key", "value": FP}], "machine_name": "web01"}));
+    assert!(seen.lock().unwrap()[0].ends_with("auth=true"));
+
+    // An answer of another version is not used.
+    let (base, _) = stand_in(Box::new(|_, _| (200, json!({"v": 2, "systems": []}))));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    assert!(matches!(lookup_host(&client, &Token, &r, &host), Lookup::NotKnownNow { .. }));
+    // Nothing known.
+    let (base, _) = stand_in(Box::new(|_, _| (200, json!({"v": 1, "systems": []}))));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    assert_eq!(lookup_host(&client, &Token, &r, &host), Lookup::Unknown);
+}
+
+#[test]
+fn attach_adopts_imports_regenerates_and_twice_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(&dir.path().join("systems")).unwrap();
+    let kb = Kb::open(&dir.path().join("kb")).unwrap();
+    let host = local_host(&r);
+    let (base, seen) = stand_in(Box::new(|path, _| {
+        assert!(path.starts_with(&format!("/api/sync/registry/systems/{SYS}?page=")), "{path}");
+        (200, description("Billing"))
+    }));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    let rep = attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b").unwrap();
+    assert!(rep.created && rep.differs.is_empty());
+    assert_eq!(rep.matched_hosts, vec![REMOTE_HOST.to_string()], "only the remote host with this machine's fingerprint");
+    assert_eq!((rep.import.facts_added, rep.import.notes_added, rep.unreadable_values), (2, 1, 1), "{rep:?}");
+    assert_eq!(r.system(SYS).unwrap().prefix, "bil");
+    assert_eq!(r.host(&host.id).unwrap().systems, [SYS]);
+    let doc = std::fs::read_to_string(&rep.system_document.path).unwrap();
+    assert!(doc.contains("Billing") && doc.contains("Debian GNU/Linux 12") && doc.contains("Invoices are printed at night") && !doc.contains("Not this machine"), "{doc}");
+    assert!(kb.facts(&host.id).iter().all(|f| f.origin.is_some() && f.host_id == host.id));
+    assert!(seen.lock().unwrap().iter().all(|l| l.ends_with("auth=true")));
+
+    let registry_seq = r.last_change();
+    let kb_seq = kb.last_change();
+    let again = attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b").unwrap();
+    assert!(!again.created && again.import.is_empty() && !again.system_document.changed && !again.host_document.changed, "{again:?}");
+    assert_eq!((r.last_change(), kb.last_change()), (registry_seq, kb_seq), "the second attach changed nothing");
+    assert_eq!(kb.notes(&Target::system(SYS).unwrap()).len(), 1);
+}
+
+#[test]
+fn clashes_and_hostile_descriptions_change_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(&dir.path().join("systems")).unwrap();
+    let kb = Kb::open(&dir.path().join("kb")).unwrap();
+    let host = local_host(&r);
+    let token = fake_token();
+
+    // A secret in the system's name: refused before anything is stored.
+    let name = format!("Billing {token}");
+    let (base, _) = stand_in(Box::new(move |_, _| (200, description(&name))));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    let err = attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b").unwrap_err();
+    assert!(matches!(err, AttachError::Invalid(_)) && !err.to_string().contains(&token), "{err}");
+    assert!(r.system(SYS).is_none() && kb.last_change() == 0 && r.host(&host.id).unwrap().systems.is_empty());
+
+    // A description of another system than the one asked for.
+    let (base, _) = stand_in(Box::new(|_, _| (200, description("Billing"))));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    assert!(matches!(attach_host(&client, &Token, &r, &kb, &host.id, "5e5e5e5e-0000-4000-8000-0000000000ff", "user-b"), Err(AttachError::Invalid(_))));
+    assert!(matches!(attach_host(&client, &Token, &r, &kb, &host.id, "../../etc", "user-b"), Err(AttachError::Invalid(_))));
+
+    // A local system already uses the prefix: refused, nothing adopted, nothing assigned.
+    r.create_system("Local billing", "bil", None, "user-b").unwrap();
+    assert!(matches!(attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b"), Err(AttachError::Registry(partnerit_systems::Error::DuplicatePrefix(_)))));
+    assert!(r.system(SYS).is_none() && r.host(&host.id).unwrap().systems.is_empty());
+
+    // The server does not know the system.
+    let (base, _) = stand_in(Box::new(|_, _| (404, json!({"error": "not_found", "message": "system not found"}))));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    assert!(matches!(attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b"), Err(AttachError::UnknownSystem(_))));
+}
+
+#[test]
+fn a_host_in_a_system_is_attached_to_a_second_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(&dir.path().join("systems")).unwrap();
+    let kb = Kb::open(&dir.path().join("kb")).unwrap();
+    let host = local_host(&r);
+    let first = r.create_system("First system", "fst", None, "user-b").unwrap();
+    r.assign(&host.id, &first.id).unwrap();
+    let (base, _) = stand_in(Box::new(|_, _| (200, description("Billing"))));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+
+    // The lookup says which systems the host has.
+    let (lookup_base, _) = stand_in(Box::new(|_, _| {
+        (200, json!({"v": 1, "systems": [
+            {"system_id": SYS, "name": "Billing", "prefix": "bil", "collision": false, "hosts": [{"host_id": REMOTE_HOST}]},
+            {"system_id": "5e5e5e5e-0000-4000-8000-000000000002", "name": "Other", "prefix": "oth", "collision": false, "hosts": []}
+        ]}))
+    }));
+    let lookup_client = RegistryClient::new(&lookup_base, Duration::from_secs(5)).unwrap();
+    let r2 = r.host(&host.id).unwrap();
+    r.adopt_system("5e5e5e5e-0000-4000-8000-000000000002", "Other", "oth", None, "user-b").unwrap();
+    r.assign(&host.id, "5e5e5e5e-0000-4000-8000-000000000002").unwrap();
+    let Lookup::Known { systems } = lookup_host(&lookup_client, &Token, &r, &r2) else { panic!("known") };
+    let placed: Vec<(&str, bool)> = systems.iter().map(|s| (s.prefix.as_deref().unwrap(), s.placed)).collect();
+    assert_eq!(placed, vec![("bil", false), ("oth", true)], "placed follows the registry's placements now, not the snapshot");
+    r.unassign(&host.id, "5e5e5e5e-0000-4000-8000-000000000002").unwrap();
+
+    // The attach adds the placement; the first one stays.
+    let rep = attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b").unwrap();
+    assert!(rep.created);
+    assert_eq!(r.host(&host.id).unwrap().systems, [first.id.clone(), SYS.to_string()]);
+    assert_eq!((rep.import.facts_added, rep.import.notes_added), (2, 1), "{rep:?}");
+    assert_eq!(kb.notes(&Target::system(SYS).unwrap()).len(), 1);
+    assert!(kb.notes(&Target::system(&first.id).unwrap()).is_empty(), "the system's note is not in the other system");
+    assert!(kb.facts(&host.id).iter().all(|f| f.host_id == host.id));
+
+    // Attaching again to a system the host has changes nothing.
+    let registry_seq = r.last_change();
+    let kb_seq = kb.last_change();
+    let again = attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b").unwrap();
+    assert!(!again.created && again.import.is_empty() && !again.system_document.changed && !again.host_document.changed, "{again:?}");
+    assert_eq!((r.last_change(), kb.last_change()), (registry_seq, kb_seq));
+    assert_eq!(r.host(&host.id).unwrap().systems, [first.id, SYS.to_string()]);
+}

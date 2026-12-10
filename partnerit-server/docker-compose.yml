@@ -1,0 +1,15 @@
+# PostgreSQL database for development only: docker compose up -d db
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: partnerit
+      POSTGRES_PASSWORD: partnerit-dev-only
+      POSTGRES_DB: partnerit
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+
+volumes:
+  db-data:

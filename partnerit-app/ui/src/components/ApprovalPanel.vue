@@ -1,0 +1,130 @@
+<script setup lang="ts">
+// The approval panel: the commands held for the user's decision, with where they came from, the measured impact and
+// the time left. Cancel is the default action and has the keyboard; only these two buttons decide. Both are plain
+// buttons outside any form, so Enter on anything else never approves, and no shortcut or toast approves either. A new
+// hold does not open the panel by itself; it is announced (TerminalWorkspace.vue).
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { api, asApiError } from '../api'
+import { closeSide } from '../panels'
+import { withKeys } from '../keyboard'
+import { services, timeLeft } from '../services'
+import { errorText, formatTime, noteText, originParts, outcomeText } from '../text'
+import EmptyState from './ui/EmptyState.vue'
+import Icon from './ui/Icon.vue'
+import SidePanel from './ui/SidePanel.vue'
+import StatusBadge from './ui/StatusBadge.vue'
+
+const { t, te } = useI18n()
+const now = ref(performance.now())
+const problem = ref<string | null>(null)
+let timer: number | undefined
+
+/** Under a minute left: the time is shown as a warning (with its words and clock icon, not by colour alone). */
+const URGENT_MS = 60_000
+
+onMounted(() => {
+  timer = window.setInterval(() => (now.value = performance.now()), 1000)
+})
+onBeforeUnmount(() => window.clearInterval(timer))
+
+// The first hold's Cancel button takes the keyboard when the panel opens. When the list changes while the panel is
+// open, the keyboard moves to it only from inside the panel or from nowhere (the hold that had it was decided): a new
+// hold never takes the keyboard out of a terminal the user is typing in; it is announced instead. With no hold left,
+// the keyboard goes to the panel's heading rather than being lost.
+watch(
+  () => [services.panelOpen, services.holds.map((h) => h.view.id).join(',')] as const,
+  async ([open], before) => {
+    if (!open) return
+    const opened = !before?.[0]
+    await nextTick()
+    const panel = document.querySelector<HTMLElement>('[data-testid=approvals-panel]')
+    if (!panel) return
+    const active = document.activeElement
+    if (!opened && active && active !== document.body && !panel.contains(active)) return
+    const cancel = panel.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')
+    if (!cancel) {
+      if (!opened) panel.querySelector<HTMLElement>('h2')?.focus()
+      return
+    }
+    // The buttons of a hold stay in view by themselves (sticky), so the focus does not scroll the panel: the first
+    // hold is shown from its top, where the command is.
+    cancel.focus({ preventScroll: true })
+    if (opened) panel.scrollTop = 0
+  },
+  { immediate: true },
+)
+
+async function decide(id: string, decision: 'approve' | 'cancel'): Promise<void> {
+  problem.value = null
+  try {
+    await api.approvalDecide(id, decision)
+  } catch (e) {
+    problem.value = errorText(t, te, asApiError(e))
+  }
+}
+</script>
+
+<template>
+  <SidePanel
+    id="approvals-panel"
+    :open="services.panelOpen"
+    :title="t('approvals.title')"
+    testid="approvals-panel"
+    close-testid="approvals-close"
+    :close-label="t('approvals.close')"
+    :close-tip="withKeys(t('approvals.close'), 'approvals')"
+    :focus-on-open="services.holds.length === 0"
+    @close="closeSide()"
+  >
+    <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="approvals-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+    <EmptyState v-if="!services.holds.length" icon="shieldCheck" testid="approvals-none">{{ t('approvals.none') }}</EmptyState>
+    <article
+      v-for="h in services.holds"
+      :key="h.view.id"
+      class="entry hold"
+      data-testid="hold"
+      :data-id="h.view.id"
+      :aria-labelledby="`hold-${h.view.id}-what`"
+    >
+      <div class="entry-line">
+        <StatusBadge tone="warning" icon="shield">{{ t('approvals.held') }}</StatusBadge>
+        <StatusBadge
+          :tone="timeLeft(h, now) < URGENT_MS ? 'danger' : 'neutral'"
+          icon="clock"
+          class="hold-time-badge"
+        ><span data-testid="hold-time">{{ t('approvals.timeLeft', { time: formatTime(timeLeft(h, now)) }) }}</span></StatusBadge>
+      </div>
+      <p class="hold-label" :id="`hold-${h.view.id}-what`">{{ t('approvals.what') }}</p>
+      <pre class="command" data-testid="hold-command" tabindex="0">{{ h.view.command }}</pre>
+      <p class="hold-label">{{ t('approvals.where') }}</p>
+      <p class="hold-where">
+        <Icon :name="h.view.origin.kind === 'ssh' ? 'sessions' : 'terminal'" />
+        <span class="hold-origin" data-testid="hold-origin">
+          <span>{{ originParts(t, h.view.origin).label }}</span>{{ ' ' }}<code v-if="originParts(t, h.view.origin).detail">{{ originParts(t, h.view.origin).detail }}</code>
+        </span>
+      </p>
+      <p class="hold-label">{{ t('approvals.impact') }}</p>
+      <p v-if="h.view.forced" class="muted">{{ t('approvals.forced') }}</p>
+      <p v-if="h.view.measuring" class="muted" data-testid="hold-measuring">{{ t('approvals.measuring') }}</p>
+      <section v-for="(s, i) in h.view.sections" :key="i" class="hold-section">
+        <!-- The part of the command a section measures is named only when the command has several parts. -->
+        <p v-if="h.view.sections.length > 1 || s.title.trim() !== h.view.command.trim()" class="hold-title" data-testid="hold-title">{{ s.title }}<span v-if="s.server" class="muted"> · {{ t('approvals.server', { server: s.server }) }}</span></p>
+        <p class="hold-outcome" data-testid="hold-outcome" :data-kind="s.outcome.kind">{{ outcomeText(t, s) }}</p>
+        <ul v-if="s.items.length" class="hold-items">
+          <li v-for="item in s.items" :key="item" class="mono">{{ item }}</li>
+          <li v-if="s.more" class="muted">{{ t('approvals.more', { n: s.more }) }}</li>
+        </ul>
+        <p v-for="(n, j) in s.notes" :key="j" class="muted" data-testid="hold-note">{{ noteText(t, n) }}</p>
+      </section>
+      <div class="actions hold-actions">
+        <button type="button" class="btn" data-testid="hold-cancel" @click="decide(h.view.id, 'cancel')">
+          <Icon name="x" />{{ t('approvals.cancel') }}
+        </button>
+        <button type="button" class="btn btn-danger" data-testid="hold-approve" @click="decide(h.view.id, 'approve')">
+          <Icon name="check" />{{ t('approvals.approve') }}
+        </button>
+      </div>
+    </article>
+  </SidePanel>
+</template>

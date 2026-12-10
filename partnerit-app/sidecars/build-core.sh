@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Builds the terminal core (partnerit-core/, a Cargo workspace of its own) in release mode for one target triple and
+# installs it as sidecars/bin/partnerit-core-<triple>: the name Tauri's `bundle > externalBin` expects. The window's
+# build (src-tauri/build.rs, through tauri-build) copies that file next to the window's executable and fails when it
+# is missing, so run this before building the window. The tests and the test driver start the core from the same file.
+#
+# Usage: sidecars/build-core.sh [<target triple>]   (default: the host triple of rustc)
+# The core's build directory is partnerit-core/target, whatever CARGO_TARGET_DIR says, so a window build with its own
+# target directory never finds the core's output where tauri-build copies the sidecar.
+# Supports Linux and macOS; the core has no Windows implementation yet.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+core="$(cd "$here/../../partnerit-core" && pwd)"
+die() { echo "build-core.sh: $*" >&2; exit 1; }
+
+command -v cargo >/dev/null || die "cargo not found"
+triple="${1:-$(rustc -vV | sed -n 's/^host: //p')}"
+[ -n "$triple" ] || die "cannot tell the target triple"
+case "$triple" in
+  *-windows-*) die "the core has no Windows implementation yet ($triple)" ;;
+esac
+
+args=(build --release --locked --manifest-path "$core/Cargo.toml" --target-dir "$core/target" --bin partnerit-core)
+built="$core/target/release/partnerit-core"
+if [ "$triple" != "$(rustc -vV | sed -n 's/^host: //p')" ]; then
+  args+=(--target "$triple")
+  built="$core/target/$triple/release/partnerit-core"
+fi
+env -u CARGO_TARGET_DIR cargo "${args[@]}"
+
+mkdir -p "$here/bin"
+dest="$here/bin/partnerit-core-$triple"
+# Replace atomically, so a running window or test never sees a half-written file.
+cp "$built" "$dest.new" && chmod 755 "$dest.new" && mv -f "$dest.new" "$dest"
+echo "partnerit-core: ok -> $dest"

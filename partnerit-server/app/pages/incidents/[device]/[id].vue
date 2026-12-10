@@ -1,0 +1,159 @@
+<script setup lang="ts">
+// One incident with the history of its states: GET /api/manager/incidents/<device>/<incident>. The server holds the
+// description of the incident, never the secret, so there is nothing secret this page could show.
+import type { IncidentDetail } from '~/utils/api-types'
+
+const { t, n } = useI18n()
+const label = useLabel()
+const route = useRoute()
+const device = computed(() => param(route.params.device))
+const id = computed(() => param(route.params.id))
+const { data, state, reload } = useApi<IncidentDetail>(() => ({ path: `/api/manager/incidents/${segment(device.value)}/${segment(id.value)}` }))
+const incident = computed(() => data.value?.incident ?? null)
+const refused = computed(() => incident.value?.state === 'rejected')
+const places = ['model', 'host', 'disk'] as const
+const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }])
+</script>
+
+<template>
+  <div class="page page-narrow">
+    <PageHead :title="t('incidents.one', { id })" :crumbs="crumbs">
+      <template v-if="incident" #state><StateBadge group="incidentState" :value="incident.state" /></template>
+    </PageHead>
+
+    <ViewState v-if="state !== 'ready'" :state="state" :back="{ to: '/incidents', label: t('incidents.backToList') }" @retry="reload" />
+    <template v-else-if="incident && data">
+      <div v-if="refused" class="notice notice-warning">
+        <AppIcon name="ban" />
+        <p class="notice-title">{{ t('incidents.refusedTitle') }}</p>
+        <p>{{ t('incidents.refusedText') }} <code v-if="incident.rejected_rule">{{ incident.rejected_rule }}</code></p>
+      </div>
+      <div v-else-if="isUnchecked(incident)" class="notice notice-info">
+        <AppIcon name="info" />
+        <p class="notice-title">{{ t('incidents.unchecked') }}</p>
+        <p>{{ t('incidents.uncheckedText') }}</p>
+      </div>
+
+      <div v-if="!refused" class="columns">
+        <section class="panel facts" aria-labelledby="incident-what">
+          <h2 id="incident-what">{{ t('incidents.what') }}</h2>
+          <dl>
+            <dt>{{ t('incidents.rule') }}</dt>
+            <dd><IncidentRule :rule="incident.rule" :secret-type="incident.secret_type" /></dd>
+            <dt>{{ t('incidents.secretType') }}</dt>
+            <dd><template v-if="incident.secret_type">{{ label('secretType', incident.secret_type) }}</template><NoValue v-else /></dd>
+            <dt>{{ t('incidents.route') }}</dt>
+            <dd><template v-if="incident.route">{{ label('route', incident.route) }}</template><NoValue v-else /></dd>
+            <dt>{{ t('incidents.tool') }}</dt>
+            <dd><code v-if="incident.origin?.tool">{{ incident.origin.tool }}</code><NoValue v-else /></dd>
+            <dt>{{ t('incidents.occurrences') }}</dt>
+            <dd><template v-if="incident.occurrences !== null">{{ n(incident.occurrences) }}</template><NoValue v-else /></dd>
+            <dt>{{ t('incidents.detectedLong') }}</dt>
+            <dd><TimeUtc :value="incident.detected_at" zone /></dd>
+            <dt>{{ t('common.received') }}</dt>
+            <dd><TimeUtc :value="incident.received_at" zone /></dd>
+          </dl>
+        </section>
+
+        <section class="panel facts" aria-labelledby="incident-reached">
+          <h2 id="incident-reached">{{ t('incidents.reachedTitle') }}</h2>
+          <dl>
+            <template v-for="place in places" :key="place">
+              <dt>{{ t(`incidents.reachedPlace.${place}`) }}</dt>
+              <dd><StateBadge group="reach" :value="incident.reached?.[place] ?? 'unknown'" /></dd>
+            </template>
+          </dl>
+          <p class="muted">{{ t('incidents.neverSecret') }}</p>
+        </section>
+
+        <section class="panel facts" aria-labelledby="incident-where">
+          <h2 id="incident-where">{{ t('incidents.where') }}</h2>
+          <dl>
+            <dt>{{ t('incidents.user') }}</dt>
+            <dd><template v-if="incident.user">{{ incident.user }}</template><NoValue v-else /></dd>
+            <dt>{{ t('incidents.system') }}</dt>
+            <dd><SystemRef :id="incident.system" /></dd>
+            <dt>{{ t('incidents.host') }}</dt>
+            <dd><HostRef :id="incident.host" /></dd>
+            <dt>{{ t('incidents.session') }}</dt>
+            <dd><code v-if="incident.session">{{ incident.session }}</code><NoValue v-else /></dd>
+            <dt>{{ t('incidents.conversation') }}</dt>
+            <dd>
+              <template v-if="incident.conversation">
+                <code>{{ incident.conversation }}</code>
+                <NuxtLink class="cell-sub" :to="{ path: '/audit', query: { conversation: incident.conversation, device } }">{{ t('incidents.auditOfConversation') }}</NuxtLink>
+              </template>
+              <NoValue v-else />
+            </dd>
+          </dl>
+        </section>
+
+        <section class="panel facts" aria-labelledby="incident-decision">
+          <h2 id="incident-decision">{{ t('incidents.decision') }}</h2>
+          <dl>
+            <dt>{{ t('incidents.state') }}</dt>
+            <dd><StateBadge group="incidentState" :value="incident.state" /></dd>
+            <dt>{{ t('incidents.decidedBy') }}</dt>
+            <dd><template v-if="incident.decided_by">{{ incident.decided_by }}</template><NoValue v-else :text="t('incidents.notDecided')" /></dd>
+            <dt>{{ t('incidents.decidedAt') }}</dt>
+            <dd><TimeUtc :value="incident.decided_at" zone /></dd>
+          </dl>
+          <p v-if="incident.state === 'open'" class="muted">{{ t('incidents.openHint') }}</p>
+        </section>
+      </div>
+
+      <section class="panel facts" aria-labelledby="incident-upload">
+        <h2 id="incident-upload">{{ t('common.upload') }}</h2>
+        <dl>
+          <dt>{{ t('common.device') }}</dt>
+          <dd><NamedRef :value="incident.device" :what="t('common.deviceId')" /></dd>
+          <dt>{{ t('common.deviceId') }}</dt>
+          <dd><CopyValue :value="device" :what="t('common.deviceId')" /></dd>
+          <dt>{{ t('common.uploadedBy') }}</dt>
+          <dd><NamedRef :value="incident.uploaded_by" :what="t('common.userId')" /></dd>
+          <template v-if="refused">
+            <dt>{{ t('common.received') }}</dt>
+            <dd><TimeUtc :value="incident.received_at" zone /></dd>
+          </template>
+        </dl>
+      </section>
+
+      <section class="section" aria-labelledby="incident-history">
+        <div class="section-head">
+          <h2 id="incident-history">{{ t('incidents.history') }}</h2>
+          <span class="count">{{ t('incidents.historyHint') }}</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col" class="num">{{ t('common.itemNumber') }}</th>
+                <th scope="col">{{ t('incidents.event') }}</th>
+                <th scope="col">{{ t('incidents.state') }}</th>
+                <th scope="col">{{ t('incidents.decidedBy') }}</th>
+                <th scope="col">{{ t('incidents.decidedAt') }}</th>
+                <th scope="col">{{ t('common.received') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="entry in data.history" :key="entry.number">
+                <th scope="row" class="num" :data-label="t('common.itemNumber')">{{ entry.number }}</th>
+                <td :data-label="t('incidents.event')">{{ label('incidentEvent', entry.kind) }}</td>
+                <td :data-label="t('incidents.state')">
+                  <StateBadge v-if="entry.rejected_rule" group="incidentState" value="rejected" />
+                  <StateBadge v-else-if="entry.state" group="incidentState" :value="entry.state" />
+                  <NoValue v-else />
+                  <span v-if="entry.rejected_rule" class="cell-sub">{{ t('incidents.refusedBy') }} <code>{{ entry.rejected_rule }}</code></span>
+                </td>
+                <td :data-label="t('incidents.decidedBy')"><template v-if="entry.by">{{ entry.by }}</template><NoValue v-else /></td>
+                <td :data-label="t('incidents.decidedAt')"><TimeUtc :value="entry.at" /></td>
+                <td :data-label="t('common.received')"><TimeUtc :value="entry.received_at" /></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="muted">{{ t('common.timesUtc') }}</p>
+      </section>
+    </template>
+  </div>
+</template>

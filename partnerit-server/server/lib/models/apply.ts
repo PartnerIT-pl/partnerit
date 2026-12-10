@@ -1,0 +1,267 @@
+// Folds stored items into the read models. The one function `applyItems` is used twice: by the intake, for the items it
+// has just stored (in the same transaction), and by the rebuild, for every stored item in the order of `sync_item.id`.
+// Both therefore give the same rows. Rules that make this safe:
+//  - per (device, stream) the items arrive in number order in both cases, and the models of incidents, audit and Beads
+//    are keyed by device, so devices do not interact;
+//  - the knowledge-base tables are shared between devices, so their writes do not depend on the order across devices:
+//    inserts that ignore a repeat, LEAST / GREATEST for times, and "latest (time, item id) wins" for each placement of
+//    a host in a system (registry_placement: one row per pair, so a host may be in several systems);
+//  - the registry tables likewise (server/lib/models/registry.ts).
+import { and, asc, eq, getTableColumns, inArray, lt, sql } from 'drizzle-orm'
+import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres'
+import type { PgDatabase, PgTable } from 'drizzle-orm/pg-core'
+import type * as schema from '../../db/schema'
+import { auditRecord, beadsDatabase, beadsIssue, incident, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, syncItem } from '../../db/schema'
+import { foldAudit } from './audit'
+import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, type DatabaseState, type IssueState } from './beads'
+import { foldIncident, type IncidentRow } from './incidents'
+import { applyRegistry, EPOCH, upsertPlacements, type PlacementWrite } from './registry'
+import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
+
+/** The database or a transaction of it. */
+export type Conn = PgDatabase<NodePgQueryResultHKT, typeof schema>
+
+const CHUNK = 400
+const chunks = <T>(rows: T[]): T[][] => Array.from({ length: Math.ceil(rows.length / CHUNK) }, (_, i) => rows.slice(i * CHUNK, (i + 1) * CHUNK))
+
+/** `set` of an upsert: every column of the table (except `skip`) takes the value that was offered. */
+function offered(table: PgTable, skip: string[]): never {
+  const set: Record<string, ReturnType<typeof sql.raw>> = {}
+  for (const [key, column] of Object.entries(getTableColumns(table))) if (!skip.includes(key)) set[key] = sql.raw(`excluded."${column.name}"`)
+  return set as never
+}
+
+export async function applyItems(conn: Conn, items: ModelItem[]): Promise<void> {
+  const of = (stream: string) => items.filter((item) => item.stream === stream)
+  await applyIncidents(conn, of('incidents'))
+  await applyAudit(conn, of('audit'))
+  await applyBeads(conn, of('beads'))
+  await applyKb(conn, of('kb'))
+  await applyRegistry(conn, of('registry'))
+}
+
+// ---- incidents ----
+
+const sep = '\u0000'
+
+async function applyIncidents(conn: Conn, items: ModelItem[]): Promise<void> {
+  const wanted = items.filter((item) => item.subject)
+  if (wanted.length === 0) return
+  const stored = await conn
+    .select()
+    .from(incident)
+    .where(and(inArray(incident.deviceId, [...new Set(wanted.map((i) => i.deviceId))]), inArray(incident.incidentId, [...new Set(wanted.map((i) => i.subject as string))])))
+  const rows = new Map(stored.map((row) => [row.deviceId + sep + row.incidentId, row as IncidentRow]))
+  const dirty = new Set<string>()
+  for (const item of wanted) {
+    const key = item.deviceId + sep + item.subject
+    const next = foldIncident(rows.get(key), item)
+    if (next) {
+      rows.set(key, next)
+      dirty.add(key)
+    }
+  }
+  for (const part of chunks([...dirty].map((key) => rows.get(key)!))) {
+    await conn.insert(incident).values(part).onConflictDoUpdate({ target: [incident.deviceId, incident.incidentId], set: offered(incident, ['deviceId', 'incidentId']) })
+  }
+}
+
+// ---- audit ----
+
+async function applyAudit(conn: Conn, items: ModelItem[]): Promise<void> {
+  for (const part of chunks(items.map(foldAudit))) await conn.insert(auditRecord).values(part).onConflictDoNothing()
+}
+
+// ---- beads ----
+
+const asState = (row: typeof beadsIssue.$inferSelect): IssueState => ({
+  ...newIssue(row.issueId),
+  title: row.title, status: row.status, priority: row.priority, issueType: row.issueType, assignee: row.assignee,
+  labels: Array.isArray(row.labels) ? (row.labels as string[]) : [], createdBy: row.createdBy, createdAt: row.createdAt, updatedAt: row.updatedAt,
+  closedAt: row.closedAt, deleted: row.deleted, lastSeq: row.lastSeq,
+})
+
+async function applyBeads(conn: Conn, items: ModelItem[]): Promise<void> {
+  const groups = new Map<string, ModelItem[]>()
+  for (const item of items) {
+    if (!item.subject) continue
+    const key = item.deviceId + sep + item.subject
+    groups.set(key, [...(groups.get(key) ?? []), item])
+  }
+  for (const group of groups.values()) await applyBeadsDatabase(conn, group[0]!.deviceId, group[0]!.subject!, group)
+}
+
+async function applyBeadsDatabase(conn: Conn, deviceId: string, databaseId: string, group: ModelItem[]): Promise<void> {
+  const [row] = await conn.select().from(beadsDatabase).where(and(eq(beadsDatabase.deviceId, deviceId), eq(beadsDatabase.databaseId, databaseId)))
+  const state: DatabaseState = { lastSeq: row?.lastSeq ?? null, lastExportId: row?.lastExportId ?? null, issues: new Map(), replaced: false, touched: new Set() }
+  const isEvent = (item: ModelItem) => !item.rejectedRule && (item.kind === 'event' || item.kind === null)
+  const ids = [...new Set(group.filter(isEvent).map((item) => clip(payloadOf(item).issue_id)).filter((id): id is string => id !== null))]
+  for (const part of chunks(ids)) {
+    const loaded = await conn.select().from(beadsIssue).where(and(eq(beadsIssue.deviceId, deviceId), eq(beadsIssue.databaseId, databaseId), inArray(beadsIssue.issueId, part)))
+    for (const issue of loaded) state.issues.set(issue.issueId, asState(issue))
+  }
+  const meta = { scope: row?.scope ?? null, prefix: row?.prefix ?? null, projectId: row?.projectId ?? null }
+  for (const item of group) {
+    if (item.rejectedRule) continue
+    const p = payloadOf(item)
+    meta.scope = clip(p.scope, 16) ?? meta.scope
+    meta.prefix = clip(p.prefix, 64) ?? meta.prefix
+    meta.projectId = clip(p.project_id) ?? meta.projectId
+    if (item.kind === 'snapshot_end') {
+      const exportId = clip(p.export_id)
+      if (!exportId) continue
+      // The parts are items of the same device and database, stored before this end.
+      const parts = await conn
+        .select({ payload: syncItem.payload })
+        .from(syncItem)
+        .where(
+          and(
+            eq(syncItem.deviceId, deviceId), eq(syncItem.stream, 'beads'), eq(syncItem.subject, databaseId), inArray(syncItem.kind, ['snapshot', 'snapshot_part']),
+            lt(syncItem.number, item.number), sql`${syncItem.payload}->>'export_id' = ${exportId}`,
+          ),
+        )
+        .orderBy(asc(syncItem.number))
+      const lines = completeExport(parts.map((part) => ({ part: isRecord(part.payload) ? int(part.payload.part) : null, issues: isRecord(part.payload) ? part.payload.issues : null })), int(p.parts))
+      if (lines) applyExport(state, exportId, lines, isRecord(p.resume) ? int(p.resume.seq) : null)
+    } else if (item.kind === 'event' || item.kind === null) {
+      applyEvent(state, eventOf(p))
+    }
+  }
+  const last = group[group.length - 1]!
+  const systemId = systemOf(databaseId)
+  const toRow = (issue: IssueState): typeof beadsIssue.$inferInsert => ({ ...issue, deviceId, databaseId, userId: last.userId, systemId, prefix: meta.prefix })
+  if (state.replaced) {
+    await conn.delete(beadsIssue).where(and(eq(beadsIssue.deviceId, deviceId), eq(beadsIssue.databaseId, databaseId)))
+    for (const part of chunks([...state.issues.values()].map(toRow))) await conn.insert(beadsIssue).values(part).onConflictDoNothing()
+  } else {
+    const touched = [...state.touched].map((id) => toRow(state.issues.get(id)!))
+    for (const part of chunks(touched)) {
+      await conn.insert(beadsIssue).values(part).onConflictDoUpdate({ target: [beadsIssue.deviceId, beadsIssue.databaseId, beadsIssue.issueId], set: offered(beadsIssue, ['deviceId', 'databaseId', 'issueId']) })
+    }
+  }
+  const header = { deviceId, databaseId, userId: last.userId, systemId, scope: meta.scope, prefix: meta.prefix, projectId: meta.projectId, lastSeq: state.lastSeq, lastExportId: state.lastExportId, updatedAt: last.receivedAt }
+  await conn.insert(beadsDatabase).values(header).onConflictDoUpdate({ target: [beadsDatabase.deviceId, beadsDatabase.databaseId], set: offered(beadsDatabase, ['deviceId', 'databaseId']) })
+}
+
+// ---- knowledge base ----
+
+/** The system id of "no system" in the application's change list. */
+const NIL = '00000000-0000-0000-0000-000000000000'
+
+/**
+ * Facts, notes and documents of the application's change list (crates/kb/src/changes.rs): seq, at, system_id, kind, ...
+ *
+ * Placements. Stations that predate placements state where a host is only through the `system_id` of its changes, so the
+ * fold derives placements from them (the registry stream, where it exists, always wins because it is later than the epoch):
+ *  - a fact item (added, superseded, gone) with a system writes "assigned" for (host, system) at the epoch;
+ *  - `host_placed` writes "assigned" for (host, its system_id) at its time, and "unassigned" for (host, from_system_id) when
+ *    that is a real system. A nil system is "no system": it is never a placement.
+ * A `host_placed` out of nil also gives the host's unplaced notes (nil, same device, lower item id) its system: the one
+ * update of a note after its insert. New stations send facts with the nil system and place notes themselves.
+ */
+async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
+  const systems = new Map<string, { first: Date; last: Date }>()
+  const users = new Map<string, { systemId: string; userId: string }>()
+  const hosts = new Map<string, { first: Date; last: Date }>()
+  const placements: PlacementWrite[] = []
+  const moves: Array<{ hostId: string; systemId: string; deviceId: string; item: number }> = []
+  const facts: Array<typeof kbFact.$inferInsert> = []
+  const gone: Array<{ factId: string; at: Date }> = []
+  const notes: Array<typeof kbNote.$inferInsert> = []
+  const versions: Array<typeof kbDocumentVersion.$inferInsert> = []
+  for (const item of items) {
+    if (item.rejectedRule) continue
+    const p = payloadOf(item)
+    const systemId = clip(p.system_id)
+    if (!systemId) continue
+    const at = when(p.at)
+    const seen = at ?? item.receivedAt
+    const system = systems.get(systemId)
+    systems.set(systemId, { first: system && system.first < seen ? system.first : seen, last: system && system.last > seen ? system.last : seen })
+    users.set(systemId + sep + item.userId, { systemId, userId: item.userId })
+    const touchHost = (hostId: string | null, fromFact: boolean) => {
+      if (!hostId) return
+      const known = hosts.get(hostId)
+      hosts.set(hostId, { first: known && known.first < seen ? known.first : seen, last: known && known.last > seen ? known.last : seen })
+      if (fromFact && systemId !== NIL) placements.push({ hostId, systemId, assigned: true, at: EPOCH, item: item.id })
+    }
+    const fact = isRecord(p.fact) ? p.fact : null
+    switch (item.kind) {
+      case 'fact_added':
+      case 'fact_superseded': {
+        const factId = clip(fact?.id) ?? clip(p.fact_id)
+        const hostId = clip(fact?.host_id) ?? clip(p.host_id)
+        const key = clip(fact?.key, 500)
+        if (!fact || !factId || !hostId || !key) break
+        touchHost(hostId, true)
+        facts.push({
+          factId, itemId: item.id, deviceId: item.deviceId, userId: item.userId, systemId, hostId, key, value: { v: fact.value ?? null },
+          collector: clip(fact.collector, 100), command: clip(fact.command, 2000), collectedAt: when(fact.collected_at) ?? seen,
+          confidence: clip(fact.confidence, 32), supersedes: clip(fact.supersedes),
+        })
+        break
+      }
+      case 'fact_gone': {
+        const factId = clip(p.fact_id)
+        if (factId) gone.push({ factId, at: when(p.gone_at) ?? seen })
+        touchHost(clip(p.host_id), true)
+        break
+      }
+      case 'note_added': {
+        const note = isRecord(p.note) ? p.note : null
+        const noteId = clip(note?.id) ?? clip(p.note_id)
+        const documentId = clip(note?.document_id) ?? clip(p.document_id)
+        if (!note || !noteId || !documentId) break
+        notes.push({
+          noteId, itemId: item.id, deviceId: item.deviceId, userId: item.userId, systemId, documentId, kind: clip(note.kind, 32), text: clip(note.text, 8000),
+          basis: clip(note.basis, 8000), author: clip(note.author), createdAt: when(note.created_at) ?? seen,
+          refs: Array.isArray(note.refs) ? note.refs.map((r) => clip(r, 500)).filter((r) => r !== null).slice(0, 50) : [],
+        })
+        break
+      }
+      case 'document_regenerated': {
+        const documentId = clip(p.document_id)
+        if (documentId) versions.push({ deviceId: item.deviceId, number: item.number, itemId: item.id, userId: item.userId, systemId, documentId, at: seen, sha256: clip(p.sha256, 64), bytes: int(p.bytes) })
+        break
+      }
+      case 'host_placed': {
+        const hostId = clip(p.host_id)
+        touchHost(hostId, false)
+        if (!hostId) break
+        const from = clip(p.from_system_id)
+        const time = at ?? EPOCH
+        if (systemId !== NIL) placements.push({ hostId, systemId, assigned: true, at: time, item: item.id })
+        if (from && from !== NIL && from !== systemId) placements.push({ hostId, systemId: from, assigned: false, at: time, item: item.id })
+        if (systemId !== NIL && (!from || from === NIL)) moves.push({ hostId, systemId, deviceId: item.deviceId, item: item.id })
+        break
+      }
+    }
+  }
+  for (const [systemId, seen] of systems) {
+    await conn.insert(kbSystem).values({ systemId, firstSeenAt: seen.first, lastSeenAt: seen.last }).onConflictDoUpdate({
+      target: kbSystem.systemId,
+      set: { firstSeenAt: sql`least(${kbSystem.firstSeenAt}, excluded.first_seen_at)`, lastSeenAt: sql`greatest(${kbSystem.lastSeenAt}, excluded.last_seen_at)` },
+    })
+  }
+  for (const part of chunks([...users.values()])) await conn.insert(kbSystemUser).values(part).onConflictDoNothing()
+  for (const [hostId, host] of hosts) {
+    await conn
+      .insert(kbHost)
+      .values({ hostId, firstSeenAt: host.first, lastSeenAt: host.last })
+      .onConflictDoUpdate({
+        target: kbHost.hostId,
+        set: { firstSeenAt: sql`least(${kbHost.firstSeenAt}, excluded.first_seen_at)`, lastSeenAt: sql`greatest(${kbHost.lastSeenAt}, excluded.last_seen_at)` },
+      })
+  }
+  await upsertPlacements(conn, placements)
+  for (const part of chunks(facts)) await conn.insert(kbFact).values(part).onConflictDoNothing()
+  for (const entry of gone) await conn.update(kbFact).set({ goneAt: entry.at }).where(eq(kbFact.factId, entry.factId))
+  for (const part of chunks(notes)) await conn.insert(kbNote).values(part).onConflictDoNothing()
+  for (const move of moves) {
+    await conn
+      .update(kbNote)
+      .set({ systemId: move.systemId })
+      .where(and(eq(kbNote.documentId, `host:${move.hostId}`), eq(kbNote.systemId, NIL), eq(kbNote.deviceId, move.deviceId), lt(kbNote.itemId, move.item)))
+  }
+  for (const part of chunks(versions)) await conn.insert(kbDocumentVersion).values(part).onConflictDoNothing()
+}

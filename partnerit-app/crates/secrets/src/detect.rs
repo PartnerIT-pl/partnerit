@@ -1,0 +1,328 @@
+//! The detector: one case-insensitive Aho-Corasick pass over the rule triggers, then each triggered rule's expression
+//! on the triggered line (line rules) or anchored at the trigger (block rules), then the Kubernetes rule, then the
+//! value checks and the merge of overlapping hits.
+//!
+//! All expressions use the `regex` crate (finite automata, no backtracking, no look-around), so the time of one
+//! search is linear in the text it looks at. Line rules look only at one line; block rules stop at their own bounds
+//! (see `rules.rs`), so the total work stays linear in the input even with many triggers.
+
+use std::ops::Range;
+use std::sync::OnceLock;
+
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
+use regex::bytes::Regex;
+
+use crate::placeholder::is_placeholder;
+use crate::rules::{Shape, RULES};
+use crate::validate;
+
+/// One detected secret: which rule, where. It never holds the matched text; the text is only reachable through the
+/// crate-internal `secret_bytes`, which the redactor uses to number values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub(crate) rule: u16,
+    pub(crate) range: Range<usize>,
+}
+
+impl Hit {
+    /// The rule that found it.
+    pub fn rule(&self) -> &'static crate::Rule {
+        &crate::Rule::all()[self.rule as usize]
+    }
+
+    /// Byte range of the secret in the scanned text.
+    pub fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
+
+    /// The bytes of the secret. Crate-internal on purpose: only the redactor reads them, to compute the keyed hash.
+    pub(crate) fn secret_bytes<'t>(&self, text: &'t [u8]) -> &'t [u8] {
+        &text[self.range.clone()]
+    }
+}
+
+pub(crate) struct Compiled {
+    pub re: Option<Regex>,
+    /// Capture group indexes that hold the secret (every group not named `k`).
+    secret_groups: Vec<usize>,
+    key_group: Option<usize>,
+}
+
+pub(crate) struct Engine {
+    pub rules: Vec<Compiled>,
+    /// All triggers; pattern id → (rule index, is block).
+    ac: AhoCorasick,
+    ac_rules: Vec<(usize, bool)>,
+    /// Block triggers only (for the stream's hold detection).
+    pub block_ac: AhoCorasick,
+    pub block_rules: Vec<usize>,
+    pub block_trigger_max: usize,
+    /// Line rules without triggers (run over the whole text).
+    always: Vec<usize>,
+    k8s: usize,
+}
+
+pub(crate) fn engine() -> &'static Engine {
+    static ENGINE: OnceLock<Engine> = OnceLock::new();
+    ENGINE.get_or_init(Engine::build)
+}
+
+fn ac(patterns: &[&str]) -> AhoCorasick {
+    AhoCorasickBuilder::new()
+        .ascii_case_insensitive(true)
+        .match_kind(MatchKind::Standard)
+        .build(patterns)
+        .expect("trigger automaton")
+}
+
+impl Engine {
+    fn build() -> Engine {
+        let mut rules = Vec::new();
+        let mut pats = Vec::new();
+        let mut ac_rules = Vec::new();
+        let mut block_pats = Vec::new();
+        let mut block_rules = Vec::new();
+        let mut always = Vec::new();
+        let mut k8s = usize::MAX;
+        for (i, r) in RULES.iter().enumerate() {
+            let compiled = if r.shape == Shape::Kubernetes {
+                k8s = i;
+                Compiled { re: None, secret_groups: vec![], key_group: None }
+            } else {
+                let re = Regex::new(r.pattern).unwrap_or_else(|e| panic!("rule {}: {e}", r.id));
+                let mut secret_groups = Vec::new();
+                let mut key_group = None;
+                for (g, name) in re.capture_names().enumerate().skip(1) {
+                    if name == Some("k") {
+                        key_group = Some(g);
+                    } else {
+                        secret_groups.push(g);
+                    }
+                }
+                Compiled { re: Some(re), secret_groups, key_group }
+            };
+            rules.push(compiled);
+            let is_block = matches!(r.shape, Shape::Block { .. });
+            if r.shape == Shape::Line && r.triggers.is_empty() {
+                always.push(i);
+            }
+            for t in r.triggers {
+                pats.push(*t);
+                ac_rules.push((i, is_block));
+                if is_block {
+                    block_pats.push(*t);
+                    block_rules.push(i);
+                }
+            }
+        }
+        let block_trigger_max = block_pats.iter().map(|p| p.len()).max().unwrap_or(1);
+        Engine {
+            rules,
+            ac: ac(&pats),
+            ac_rules,
+            block_ac: ac(&block_pats),
+            block_rules,
+            block_trigger_max,
+            always,
+            k8s,
+        }
+    }
+
+    /// Whether a block rule may start at `p` (the word-start condition).
+    pub(crate) fn block_may_start(&self, rule: usize, text: &[u8], p: usize) -> bool {
+        match RULES[rule].shape {
+            Shape::Block { word_start: true } => p == 0 || !(text[p - 1].is_ascii_alphanumeric() || text[p - 1] == b'_'),
+            _ => true,
+        }
+    }
+
+    /// The anchored match of a block rule at `p`: the end of the whole match and the hit (if the value passes).
+    pub(crate) fn block_match(&self, rule: usize, text: &[u8], p: usize, out: &mut Vec<Hit>) -> Option<usize> {
+        let c = &self.rules[rule];
+        let hay = &text[p..];
+        let caps = c.re.as_ref()?.captures(hay)?;
+        let whole = caps.get(0)?;
+        self.accept(rule, hay, &caps, p, out);
+        Some(p + whole.end())
+    }
+
+    /// Scans `text`. `prefilter: false` runs every line rule on every line (for the tests that check the triggers).
+    pub(crate) fn scan(&self, text: &[u8], prefilter: bool) -> Vec<Hit> {
+        let mut out = Vec::new();
+        let n = self.rules.len();
+        let mut last_line: Vec<usize> = vec![usize::MAX; n];
+        let mut last_block: Vec<usize> = vec![usize::MAX; n];
+        let mut line_jobs: Vec<(usize, usize, usize)> = Vec::new();
+        // Current line bounds, cached across trigger matches (they come in order of their end).
+        let mut cur = (usize::MAX, 0usize);
+        for m in self.ac.find_overlapping_iter(text) {
+            let (rule, is_block) = self.ac_rules[m.pattern().as_usize()];
+            let p = m.start();
+            if is_block {
+                if last_block[rule] != p && self.block_may_start(rule, text, p) {
+                    last_block[rule] = p;
+                    self.block_match(rule, text, p, &mut out);
+                }
+                continue;
+            }
+            if !prefilter {
+                continue;
+            }
+            if cur.0 == usize::MAX || p < cur.0 || p > cur.1 {
+                let ls = memchr::memrchr(b'\n', &text[..p]).map_or(0, |i| i + 1);
+                let le = memchr::memchr(b'\n', &text[p..]).map_or(text.len(), |i| p + i);
+                cur = (ls, le);
+            }
+            if last_line[rule] != cur.0 {
+                last_line[rule] = cur.0;
+                line_jobs.push((rule, cur.0, cur.1));
+            }
+        }
+        if !prefilter {
+            let mut s = 0;
+            while s <= text.len() {
+                let e = memchr::memchr(b'\n', &text[s..]).map_or(text.len(), |i| s + i);
+                for (rule, r) in RULES.iter().enumerate() {
+                    if r.shape == Shape::Line && !r.triggers.is_empty() {
+                        line_jobs.push((rule, s, e));
+                    }
+                }
+                if e == text.len() {
+                    break;
+                }
+                s = e + 1;
+            }
+        }
+        for (rule, ls, le) in line_jobs {
+            let line = &text[ls..le];
+            let re = self.rules[rule].re.as_ref().expect("line rule");
+            for caps in re.captures_iter(line) {
+                self.accept(rule, line, &caps, ls, &mut out);
+            }
+        }
+        for &rule in &self.always {
+            let re = self.rules[rule].re.as_ref().expect("line rule");
+            for caps in re.captures_iter(text) {
+                self.accept(rule, text, &caps, 0, &mut out);
+            }
+        }
+        if self.k8s != usize::MAX {
+            let mut ranges = Vec::new();
+            crate::k8s::scan(text, &mut ranges);
+            for (s, e) in ranges {
+                self.accept_range(self.k8s, text, s, e, None, &mut out);
+            }
+        }
+        drop_marker_overlaps(text, &mut out);
+        merge(out)
+    }
+
+    /// Turns one regex match into a hit, after trimming and the checks. `base` is the offset of `hay` in the text;
+    /// `hay` is the slice the expression ran on (a line, or the text from a block trigger).
+    fn accept(&self, rule: usize, hay: &[u8], caps: &regex::bytes::Captures<'_>, base: usize, out: &mut Vec<Hit>) {
+        let c = &self.rules[rule];
+        let m = if c.secret_groups.is_empty() {
+            caps.get(0)
+        } else {
+            c.secret_groups.iter().find_map(|&g| caps.get(g))
+        };
+        let Some(m) = m else { return };
+        let key = c.key_group.and_then(|g| caps.get(g)).map(|k| k.as_bytes());
+        // `hay` starts at `base` in the text; `accept_range` works on absolute offsets with the hay as the text.
+        let (s, e) = (m.start(), m.end());
+        let mut hits = Vec::new();
+        self.accept_range(rule, hay, s, e, key, &mut hits);
+        out.extend(hits.into_iter().map(|h| Hit { rule: h.rule, range: h.range.start + base..h.range.end + base }));
+    }
+
+    fn accept_range(&self, rule: usize, text: &[u8], mut s: usize, mut e: usize, key: Option<&[u8]>, out: &mut Vec<Hit>) {
+        let r = &RULES[rule];
+        while s < e && text[s].is_ascii_whitespace() {
+            s += 1;
+        }
+        while e > s && text[e - 1].is_ascii_whitespace() {
+            e -= 1;
+        }
+        if r.trim_comma && e > s && text[e - 1] == b',' {
+            e -= 1;
+        }
+        let v = &text[s..e];
+        if v.len() < r.min_len || is_placeholder(v) || !validate::passes(r.check, v, key) {
+            return;
+        }
+        out.push(Hit { rule: rule as u16, range: s..e });
+    }
+}
+
+/// Removes hits that overlap a marker `[REDACTED:<type>:<n>]` already in the text, so that redacting a redacted
+/// text changes nothing (a marker's `:<type>:` would otherwise read as `key: value` to the assignment rules).
+fn drop_marker_overlaps(text: &[u8], hits: &mut Vec<Hit>) {
+    let prefix = format!("[{}:", crate::MARKER_WORD);
+    let mut markers = Vec::new();
+    let mut from = 0;
+    while let Some(i) = memchr::memmem::find(&text[from..], prefix.as_bytes()) {
+        let s = from + i;
+        let body = &text[s + prefix.len()..];
+        let len = body.iter().take(64).position(|c| *c == b']');
+        match len {
+            Some(l) if is_marker_body(&body[..l]) => {
+                let e = s + prefix.len() + l + 1;
+                markers.push(s..e);
+                from = e;
+            }
+            _ => from = s + 1,
+        }
+    }
+    if markers.is_empty() {
+        return;
+    }
+    hits.retain(|h| !markers.iter().any(|m| h.range.start < m.end && m.start < h.range.end));
+}
+
+/// `<type>:<n>` with a lower-case type and a decimal number.
+fn is_marker_body(b: &[u8]) -> bool {
+    match b.iter().position(|c| *c == b':') {
+        Some(i) => {
+            i > 0
+                && b[..i].iter().all(|c| c.is_ascii_lowercase() || *c == b'-')
+                && i + 1 < b.len()
+                && b[i + 1..].iter().all(u8::is_ascii_digit)
+        }
+        None => false,
+    }
+}
+
+/// Sorts hits and merges overlapping ones: the union of the ranges, reported with the rule that comes first in the
+/// table (the more specific one). Touching ranges stay separate. Deterministic for a given set of hits.
+pub(crate) fn merge(mut hits: Vec<Hit>) -> Vec<Hit> {
+    hits.sort_by(|a, b| a.range.start.cmp(&b.range.start).then(a.rule.cmp(&b.rule)).then(b.range.end.cmp(&a.range.end)));
+    let mut out: Vec<Hit> = Vec::with_capacity(hits.len());
+    for h in hits {
+        if let Some(last) = out.last_mut() {
+            if h.range.start < last.range.end {
+                last.range.end = last.range.end.max(h.range.end);
+                last.rule = last.rule.min(h.rule);
+                continue;
+            }
+        }
+        out.push(h);
+    }
+    out
+}
+
+/// Scans `text` for secrets. The hits are sorted, do not overlap, and carry no text.
+pub fn scan(text: &str) -> Vec<Hit> {
+    engine().scan(text.as_bytes(), true)
+}
+
+/// [`scan`] for bytes (terminal output that may not be valid UTF-8).
+pub fn scan_bytes(text: &[u8]) -> Vec<Hit> {
+    engine().scan(text, true)
+}
+
+/// Every line rule on every line, without the trigger prefilter. Only for tests that check that the triggers do not
+/// lose a match; much slower.
+#[doc(hidden)]
+pub fn scan_without_prefilter(text: &[u8]) -> Vec<Hit> {
+    engine().scan(text, false)
+}

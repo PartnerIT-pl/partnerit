@@ -1,0 +1,139 @@
+//! Where incidents go: the one sink every route reports to (work package 6.2).
+//!
+//! The SSH manager and the hook handler are given an [`IncidentSink`]; the default, [`AuditSink`], appends the
+//! incident's audit event (`secret_detected`) with the incident's who and where as the record's context. The
+//! incident panel and the synchronisation queue are later packages: they get their own sink (or wrap this one).
+//!
+//! The audit writer's own redaction of free-text fields (route `audit_field`) does not go through a sink: the writer
+//! records those hits itself, and a sink that appends to the same writer would re-enter it.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use partnerit_audit::{Context, Writer};
+
+use crate::context::RedactedHit;
+use crate::incident::Incident;
+
+/// Receives every incident of every route. Implementations must not block for long: they are called on the path of
+/// a tool result or a hook answer.
+pub trait IncidentSink: Send + Sync {
+    /// Records one incident. Never carries the secret (see [`Incident`]).
+    fn record(&self, incident: Incident);
+}
+
+/// The default sink: the incident's audit event in the application's audit log.
+pub struct AuditSink {
+    audit: Arc<Writer>,
+}
+
+impl AuditSink {
+    pub fn new(audit: Arc<Writer>) -> AuditSink {
+        AuditSink { audit }
+    }
+}
+
+impl IncidentSink for AuditSink {
+    fn record(&self, incident: Incident) {
+        let ctx = Context {
+            user_id: incident.who.user.clone(),
+            conversation: incident.who.conversation.clone(),
+            system_id: incident.where_.system.clone(),
+            host_id: incident.where_.host.clone(),
+            session_key: incident.where_.session.clone(),
+        };
+        // A failed append is the writer's error to report; the caller has already redacted or refused.
+        let _ = self.audit.append(&ctx, incident.audit_event());
+    }
+}
+
+/// A new incident identifier, unique on this device: `inc-<random per process>-<counter>`. The random part (64
+/// bits from the system random source, drawn once per process) keeps two runs of the application apart; the counter
+/// keeps the incidents of one run apart.
+///
+/// # Panics
+/// When the system random source fails (as [`crate::RedactionContext::new`] does).
+pub fn incident_id() -> String {
+    static PREFIX: OnceLock<String> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let prefix = PREFIX.get_or_init(|| {
+        let mut b = [0u8; 8];
+        getrandom::fill(&mut b).expect("system random source");
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    });
+    format!("inc-{prefix}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Groups the hits of one carrier (one tool result, one hook payload) so that the same secret repeated in it is one
+/// incident with a count: hits with the same rule and the same correlation key (the same value, within the
+/// redaction context that numbered them) form one group, kept at its first hit. `T` tags each hit with where it was
+/// (the field name).
+#[derive(Debug, Clone)]
+pub struct HitGroups<T> {
+    groups: Vec<(T, RedactedHit, u32)>,
+}
+
+impl<T> Default for HitGroups<T> {
+    fn default() -> Self {
+        HitGroups { groups: Vec::new() }
+    }
+}
+
+impl<T> HitGroups<T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds one hit.
+    pub fn add(&mut self, tag: T, hit: RedactedHit) {
+        match self.groups.iter_mut().find(|(_, h, _)| h.rule.id() == hit.rule.id() && h.correlation == hit.correlation) {
+            Some(g) => g.2 = g.2.saturating_add(1),
+            None => self.groups.push((tag, hit, 1)),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
+
+    /// Number of distinct secrets.
+    pub fn len(&self) -> usize {
+        self.groups.len()
+    }
+
+    /// The groups: the tag and hit of the first occurrence, and how many hits the group has.
+    pub fn into_vec(self) -> Vec<(T, RedactedHit, u32)> {
+        self.groups
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RedactionContext;
+
+    #[test]
+    fn ids_are_distinct() {
+        let a = incident_id();
+        let b = incident_id();
+        assert_ne!(a, b);
+        assert!(a.starts_with("inc-") && a.len() > 20, "{a}");
+    }
+
+    #[test]
+    fn repeats_of_one_secret_are_one_group() {
+        let token = ["gh", "p_", &"FaKe0ExAmPlE1q7W9z2X".repeat(2)[..36]].concat();
+        let other = ["gh", "p_", &"ExAmPlE1q7W9z2XFaKe0".repeat(2)[..36]].concat();
+        let mut ctx = RedactionContext::with_key([3; 32]);
+        let r = ctx.redact(&format!("{token}\n{token}\n{other}\n{token}\n"));
+        assert_eq!(r.hits.len(), 4);
+        let mut g = HitGroups::new();
+        for h in r.hits {
+            g.add("output", h);
+        }
+        let v = g.into_vec();
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[0].2, v[1].2), (3, 1));
+        assert_eq!(v[0].1.line, 1);
+    }
+}

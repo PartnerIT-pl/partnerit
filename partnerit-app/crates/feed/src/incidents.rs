@@ -1,0 +1,102 @@
+//! The incidents source: [`QueueSink`], an [`IncidentSink`] that puts every incident into the `incidents` stream and
+//! then hands it on to the sink it wraps (the audit record of work package 6.2 is still written).
+//!
+//! Items:
+//!
+//! - `kind: "incident"`: the incident record as it is (`id, who, where, detected_at, route, rule, secret_type, marker,
+//!   location, reached, state, correlation, occurrences`) with `v` and `incident_id` (the server's index needs that
+//!   name; it is the same as `id`) added. The record never holds the secret, a part of it or its length.
+//! - `kind: "incident_state"`: a person's decision, from [`QueueSink::record_state`]: `incident_id` and `state`
+//!   (`{"state":"confirmed"|"dismissed","by":…,"at":…}`). The newest item of an incident is its state.
+//!
+//! There is no cursor: the sink is called once per incident, and a repeated state item says the same again.
+//! Incidents are not scanned for secrets, because they cannot hold one by construction; the server's own check
+//! still looks at every item.
+//!
+//! If the queue refuses the item (disk full, an oversized record), the incident is **still handed on** and the failure
+//! is kept for [`QueueSink::take_failures`]; nothing is lost silently on the application's side.
+
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
+
+use partnerit_secrets::{Incident, IncidentSink, State};
+use partnerit_sync::{Queue, Stream};
+use serde_json::{json, Value};
+
+use crate::{
+    error::{Error, Result},
+    guard::{admit, size_of, ITEM_LIMIT},
+};
+
+/// Failures kept at most; the counter goes on.
+const KEPT_FAILURES: usize = 100;
+
+pub struct QueueSink {
+    queue: Arc<Queue>,
+    inner: Arc<dyn IncidentSink>,
+    failed: AtomicU64,
+    failures: Mutex<Vec<String>>,
+}
+
+impl QueueSink {
+    pub fn new(queue: Arc<Queue>, inner: Arc<dyn IncidentSink>) -> QueueSink {
+        QueueSink { queue, inner, failed: AtomicU64::new(0), failures: Mutex::new(Vec::new()) }
+    }
+
+    /// The payload of an incident item.
+    pub fn incident_payload(incident: &Incident) -> Value {
+        let mut payload = serde_json::to_value(incident).expect("an incident serialises");
+        if let Some(m) = payload.as_object_mut() {
+            m.insert("v".into(), json!(1));
+            m.insert("kind".into(), json!("incident"));
+            m.insert("incident_id".into(), json!(incident.id));
+        }
+        payload
+    }
+
+    /// Enqueues the decision of a person about an incident (what `Incident::confirm` and `Incident::dismiss` set).
+    /// Returns the item's number. The incident panel calls this after it changed the state.
+    pub fn record_state(&self, incident_id: &str, state: &State) -> Result<u64> {
+        let payload = json!({"v": 1, "kind": "incident_state", "incident_id": incident_id, "state": state});
+        self.enqueue(incident_id, &payload)
+    }
+
+    /// How many items the queue refused so far.
+    pub fn failure_count(&self) -> u64 {
+        self.failed.load(Ordering::Relaxed)
+    }
+
+    /// The messages of the failures since the last call (the last [`KEPT_FAILURES`] of them).
+    pub fn take_failures(&self) -> Vec<String> {
+        std::mem::take(&mut *self.failures.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn enqueue(&self, id: &str, payload: &Value) -> Result<u64> {
+        let result = (|| {
+            admit(Stream::Incidents, id, payload)?;
+            let bytes = size_of(payload);
+            if bytes > ITEM_LIMIT {
+                return Err(Error::Queue(format!("the incident item is {bytes} bytes, more than one queue item may hold")));
+            }
+            Ok(self.queue.enqueue(Stream::Incidents, payload)?)
+        })();
+        if let Err(e) = &result {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+            let mut kept = self.failures.lock().unwrap_or_else(|p| p.into_inner());
+            if kept.len() >= KEPT_FAILURES {
+                kept.remove(0);
+            }
+            kept.push(format!("incident {id}: {e}"));
+        }
+        result
+    }
+}
+
+impl IncidentSink for QueueSink {
+    fn record(&self, incident: Incident) {
+        let _ = self.enqueue(&incident.id, &Self::incident_payload(&incident));
+        self.inner.record(incident);
+    }
+}

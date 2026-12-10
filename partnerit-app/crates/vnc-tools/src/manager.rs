@@ -1,0 +1,1126 @@
+//! VNC sessions of agents on the application's own VNC client (`partnerit-vnc`), built the same way as the RDP tools
+//! (`partnerit-rdp-tools`), with the pieces both share in `partnerit-desktop-tools`. There is no VNC driver in the original
+//! (`~/Projekty/GIT/harness`): the behaviour follows the port of `rdp.sh` where VNC has the notion, and each difference
+//! from the RDP tools is noted where it happens:
+//!
+//! - No PowerShell worker, no drive, no `exec`, `put`, `read` or `log`: VNC has no channel for them. Commands are
+//!   typed into a terminal on the desktop and their result read off a screenshot; an SSH session to the same host is the
+//!   better way to run commands when one exists.
+//! - No certificate: VNC has none. The password question goes to [`VncResponder`]; a server without authentication is
+//!   reported as such in the result.
+//! - VNC is not encrypted. The tools connect directly only to a literal loopback address (a local server, or a port the
+//!   user forwarded); a remote server is reached with `via`, through an SSH tunnel the application opens
+//!   ([`crate::tunnel`]). The tools never set the library's `allow_unencrypted`.
+//! - Typed text is checked as a command line of both a POSIX shell and PowerShell (VNC does not tell which system the
+//!   desktop runs; `partnerit_desktop_tools::guard::decide_typed_any`).
+//! - No clipboard tools: the RDP tools have none either, and the brief follows them.
+//! - Exit codes are the RDP tools' (`partnerit_desktop_tools::code`): 2 no session, 3 usage, 4 busy or paused, 5 time limit,
+//!   6 blocked, 10 held by another conversation.
+
+use crate::keys;
+use crate::tunnel::{Tunnel, Tunnels};
+use partnerit_approvals::Approvals;
+use partnerit_audit::{Event, Writer};
+use partnerit_desktop_tools::ctx::{event, record, record_with};
+use partnerit_desktop_tools::gate::{Gate, GateCall};
+use partnerit_desktop_tools::grid::{self, Region};
+use partnerit_desktop_tools::guard::{self, Block, ANY_SHELL};
+use partnerit_desktop_tools::lease::{LeaseBook, Ticket};
+use partnerit_desktop_tools::shield::{Shield, SinkSlot};
+use partnerit_desktop_tools::{code, now_ms, shown, valid_session_name, DesktopCtx, Fail, Transport};
+use partnerit_identity::ConversationId;
+use partnerit_lease::{Consent, LeaseError, LeaseState, ReleaseOutcome};
+use partnerit_secrets::IncidentSink;
+use partnerit_vnc::{
+    ConnectError, ConnectInfo, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialKind, CredentialRequest, CredentialSource, Credentials, MouseButton, Secret,
+    Security, Session, SessionError, Target,
+};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+pub use partnerit_desktop_tools::code as exit_code;
+
+/// Longest wait for another action on the same session (the RDP tools' 180 s).
+pub const LOCK_WAIT: Duration = Duration::from_secs(180);
+/// The first display's port.
+pub const VNC_PORT: u16 = partnerit_vnc::DEFAULT_PORT;
+/// How long the end of a session waits for its tunnel's end, to name the tunnel as the reason.
+const TUNNEL_END_WAIT: Duration = Duration::from_secs(3);
+
+fn transport() -> Transport {
+    Transport::Vnc
+}
+
+/// The session name: `ai-<first label of the host, or the address with dashes>-vnc-<port>`. With a tunnel, the host is
+/// the SSH host's.
+pub fn default_name(host: &str, port: u16) -> String {
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    let base = if h.contains(':') || h.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        h.replace(['.', ':'], "-")
+    } else {
+        h.split('.').next().unwrap_or(h).to_string()
+    };
+    let base: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    format!("ai-{base}-vnc-{port}")
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The human's answers
+
+/// The password question for the window.
+#[derive(Debug, Clone)]
+pub struct PasswordRequest {
+    pub session: String,
+    /// What the connection is for, for example `VNC 127.0.0.1:5901` or `VNC localhost:5901 through tester@host:22`.
+    pub purpose: String,
+    /// The VNC server as the agent named it.
+    pub target: String,
+    /// A classic VNC password, or an Apple Remote Desktop server that may take a macOS account.
+    pub kind: CredentialKind,
+    /// The account the agent named for an Apple Remote Desktop server.
+    pub account: Option<String>,
+    /// The SSH end of the tunnel, when there is one.
+    pub via: Option<String>,
+}
+
+/// The human's answer (`partnerit_desktop_tools::PasswordAnswer`, shared with the RDP tools).
+pub type PasswordAnswer = partnerit_desktop_tools::PasswordAnswer<Secret>;
+pub type PasswordFuture = partnerit_desktop_tools::PasswordFuture<Secret>;
+
+/// Whoever answers the connection's password question: the application's window, or the test driver's script.
+pub trait VncResponder: Send + Sync {
+    fn password(&self, req: PasswordRequest) -> PasswordFuture;
+}
+
+/// Settings of the VNC layer. Set by the application (and by tests); never from tool parameters.
+#[derive(Clone)]
+pub struct VncSettings {
+    /// Idle time after which another conversation may take a session (120 s).
+    pub lease_ttl: Duration,
+    /// Connection options. `allow_unencrypted` is ignored: the tools never set it.
+    pub connect: ConnectOptions,
+    /// Longest wait for the first whole picture of the desktop after the connect.
+    pub ready_wait: Duration,
+    /// The logged-in user, for the audit records.
+    pub user_id: Option<String>,
+}
+
+impl Default for VncSettings {
+    fn default() -> VncSettings {
+        VncSettings { lease_ttl: partnerit_lease::DEFAULT_TTL, connect: ConnectOptions::default(), ready_wait: Duration::from_secs(15), user_id: None }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Sessions
+
+/// One VNC session of the agents.
+pub struct VncSession {
+    pub(crate) ctx: Arc<DesktopCtx>,
+    /// The VNC server as the agent named it (`127.0.0.1:5901`, or `localhost:5901` as the SSH host sees it).
+    pub target: Target,
+    vnc: Arc<Session>,
+    tunnel: Option<Arc<dyn Tunnel>>,
+    paused: AtomicBool,
+    action: tokio::sync::Mutex<()>,
+    created_ms: u64,
+    last_screenshot: Mutex<Option<Instant>>,
+    /// The reason the application gives before it ends the session itself (disconnect, end of all), so the end
+    /// watcher records it instead of the client's generic one.
+    end_note: Mutex<Option<String>>,
+}
+
+impl VncSession {
+    pub fn name(&self) -> String {
+        self.ctx.name()
+    }
+
+    pub fn id(&self) -> u64 {
+        self.ctx.id
+    }
+
+    /// The `partnerit-vnc` session (for the window's view: `frame()`, `damage()`, `pointer()`; a later package).
+    pub fn vnc(&self) -> &Arc<Session> {
+        &self.vnc
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    /// `direct (loopback)` or `ssh tunnel through account@host:port`.
+    pub fn route(&self) -> String {
+        match &self.tunnel {
+            None => "direct (loopback)".into(),
+            Some(t) => format!("ssh tunnel through {}", t.ssh_target()),
+        }
+    }
+
+    fn server(&self) -> String {
+        let n = self.vnc.info().server_name;
+        format!("{} ({})", if n.is_empty() { self.target.host.clone() } else { n }, self.name())
+    }
+
+    fn ended(&self) -> bool {
+        self.vnc.end_reason().is_some()
+    }
+
+    /// Why the session ended: the tunnel's end when it ended, else the VNC client's reason.
+    fn end_text(&self) -> Option<String> {
+        let vnc = self.vnc.end_reason()?;
+        Some(self.tunnel.as_ref().and_then(|t| t.ended()).unwrap_or_else(|| vnc.message()))
+    }
+}
+
+/// A session as listed for an agent or the sessions panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub name: String,
+    pub id: u64,
+    pub target: String,
+    /// `direct (loopback)` or `ssh tunnel through …`.
+    pub route: String,
+    /// `READY`, `PAUSED`, `ENDED`.
+    pub state: &'static str,
+    pub holder: Option<ConversationId>,
+    pub idle_secs: u64,
+    pub server_name: String,
+    pub security: &'static str,
+    pub created_ms: u64,
+}
+
+/// The tunnel of `connect`: the SSH destination and port.
+#[derive(Debug, Clone)]
+pub struct Via {
+    pub target: String,
+    pub port: Option<i64>,
+}
+
+/// All VNC sessions of the agents.
+pub struct VncManager {
+    me: Weak<VncManager>,
+    vnc: partnerit_vnc::Manager,
+    observer: Arc<Observer>,
+    audit: Arc<Writer>,
+    responder: Arc<dyn VncResponder>,
+    settings: VncSettings,
+    book: LeaseBook,
+    sessions: Mutex<Vec<Arc<VncSession>>>,
+    ended: Mutex<HashMap<String, String>>,
+    next_id: AtomicU64,
+    connect_lock: tokio::sync::Mutex<()>,
+    gate: Gate,
+    incidents: Arc<SinkSlot>,
+    tunnels: OnceLock<Arc<dyn Tunnels>>,
+    watchers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+impl VncManager {
+    pub fn new(audit: Arc<Writer>, responder: Arc<dyn VncResponder>, settings: VncSettings) -> Arc<VncManager> {
+        let observer = Arc::new(Observer { audit: audit.clone(), bound: Mutex::new(HashMap::new()) });
+        let incidents = SinkSlot::new(Arc::new(partnerit_secrets::AuditSink::new(audit.clone())));
+        Arc::new_cyclic(|me| VncManager {
+            me: me.clone(),
+            vnc: partnerit_vnc::Manager::new(observer.clone()),
+            observer,
+            audit,
+            responder,
+            book: LeaseBook::new(settings.lease_ttl),
+            settings,
+            sessions: Mutex::new(Vec::new()),
+            ended: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            connect_lock: tokio::sync::Mutex::new(()),
+            gate: Gate::new(),
+            incidents,
+            tunnels: OnceLock::new(),
+            watchers: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Connects the approval gate. Without it a call that needs the user's approval is refused, fail closed.
+    pub fn set_approvals(&self, approvals: Arc<Approvals>) -> bool {
+        self.gate.set(approvals)
+    }
+
+    /// Replaces where the incidents of the VNC routes go (default: the audit log).
+    pub fn set_incident_sink(&self, sink: Arc<dyn IncidentSink>) {
+        self.incidents.set(sink);
+    }
+
+    /// Connects the SSH layer that opens the tunnels of `via` (the application passes its `SshManager`). Without it
+    /// `via` is refused.
+    pub fn set_tunnels(&self, tunnels: Arc<dyn Tunnels>) -> bool {
+        self.tunnels.set(tunnels).is_ok()
+    }
+
+    pub fn settings(&self) -> &VncSettings {
+        &self.settings
+    }
+
+    fn all(&self) -> Vec<Arc<VncSession>> {
+        self.sessions.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn by_name(&self, name: &str) -> Option<Arc<VncSession>> {
+        self.all().into_iter().find(|s| s.name() == name)
+    }
+
+    /// The named session, for the window.
+    pub fn session(&self, name: &str) -> Option<Arc<VncSession>> {
+        self.by_name(name)
+    }
+
+    fn shield(&self, s: &VncSession, who: &ConversationId, tool: &'static str) -> Shield {
+        let (w, wh) = s.ctx.incident_parties(Some(who));
+        Shield::new(Some(s.ctx.clone()), w, wh, tool)
+    }
+
+    fn done(&self, mut sh: Shield, r: Result<Value, Fail>) -> Result<Value, Fail> {
+        let r = sh.result(r);
+        sh.finish(&self.incidents);
+        r
+    }
+
+    // ---- leases
+
+    fn lease(&self, s: &VncSession, who: &ConversationId, reservation: Duration) -> Result<Ticket<'_>, Fail> {
+        let ttl = self.settings.lease_ttl.as_secs();
+        self.book
+            .acquire(&self.audit, &s.ctx, who, reservation, |prev| {
+                format!(
+                    "NOTE: took over VNC session '{}' from another conversation ({}): it released the session or was idle for more than {} s. The screen may show ITS results; do not take them for yours. Start with a screenshot and find out the state.",
+                    s.name(), prev.id8(), ttl
+                )
+            })
+            .map_err(|e| self.busy(s, who, e))
+    }
+
+    /// Held by another conversation, nothing was sent.
+    fn busy(&self, s: &VncSession, who: &ConversationId, e: LeaseError) -> Fail {
+        let LeaseError::HeldByOther { holder, idle_secs, requester_lost_it } = e;
+        record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "vnc_lease_refused", json!({"holder": holder, "idle_secs": idle_secs}));
+        let ttl = self.settings.lease_ttl.as_secs();
+        let first = if requester_lost_it {
+            format!(
+                "This conversation LOST VNC session '{}' to another agent conversation ({holder}), after {ttl} s of idle time of this conversation or by the user's takeover. NOTHING was sent.",
+                s.name()
+            )
+        } else {
+            format!("VNC session '{}' is held by another agent conversation ({holder}). NOTHING was sent to the screen.", s.name())
+        };
+        Fail::new(
+            code::NOT_OWNER,
+            "held_by_other_conversation",
+            format!(
+                "session={} state=HELD_BY_AGENT owner={holder} idle={idle_secs}s\n{first}\nDo not fight for the session; ask the user what to do next:\n  - wait: the session becomes free after {ttl} s of idle time of the other conversation (or when it releases it)\n  - take over: only the user can do that, in the application's sessions panel (the other conversation then loses the session)\nDo not open a second connection to the same desktop: both would type into the same screen.",
+                s.name()
+            ),
+        )
+        .with("session", json!(s.name()))
+        .with("state", json!("HELD_BY_AGENT"))
+        .with("holder", json!(holder))
+        .with("idle_secs", json!(idle_secs))
+    }
+
+    /// The user's takeover from the sessions panel. Not a tool. Returns the previous holder.
+    pub fn takeover(&self, name: &str, who: &ConversationId, consent: Consent) -> Result<Option<ConversationId>, LeaseError> {
+        let Some(s) = self.by_name(name) else { return Ok(None) };
+        let acq = self.book.leases().takeover(&s.id(), who, consent, 0)?;
+        s.ctx.set_actor(who);
+        if acq.forced || acq.previous_holder.is_some() {
+            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.as_ref().map(|p| partnerit_audit::ConversationId::new(p.as_str())) });
+        }
+        Ok(acq.previous_holder)
+    }
+
+    // ---- choosing a session
+
+    fn setup_instructions() -> &'static str {
+        "Ask the user for the VNC server: the host and the port or display number (display N is port 5900+N), and for a server that is not on this machine the SSH account and host to tunnel through (`via`). NEVER ask for the password. Then call tmux_vnc_connect. The user types the VNC password (and the SSH password of the tunnel) in the application's window; you do not see them."
+    }
+
+    fn resolve(&self, who: &ConversationId, name: Option<&str>) -> Result<Arc<VncSession>, Fail> {
+        let all = self.all();
+        if let Some(n) = name {
+            if let Some(s) = all.iter().find(|s| s.name() == n) {
+                return Ok(s.clone());
+            }
+            let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).cloned();
+            let msg = match ended {
+                Some(why) => format!("VNC session '{}' has ended: {why}. {}", shown(n), Self::setup_instructions()),
+                None => format!(
+                    "There is no VNC session '{}'. Sessions: {}. {}",
+                    shown(n),
+                    if all.is_empty() { "none".into() } else { all.iter().map(|s| s.name()).collect::<Vec<_>>().join(", ") },
+                    Self::setup_instructions()
+                ),
+            };
+            return Err(Fail::new(code::NOT_AVAILABLE, "no_session", msg));
+        }
+        let mine: Vec<_> = all.iter().filter(|s| self.book.leases().describe(&s.id(), who) == LeaseState::ThisConversation).cloned().collect();
+        if mine.len() == 1 {
+            return Ok(mine[0].clone());
+        }
+        match all.len() {
+            0 => Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no VNC session. {}", Self::setup_instructions()))),
+            1 => Ok(all[0].clone()),
+            _ => Err(Fail::new(
+                code::BUSY,
+                "several_sessions",
+                format!(
+                    "Several VNC sessions are running; name one in the `session` parameter (do not take one held by another conversation): {}",
+                    all.iter().map(|s| format!("{} [{}]", s.name(), self.book.leases().describe(&s.id(), who))).collect::<Vec<_>>().join(", ")
+                ),
+            )),
+        }
+    }
+
+    fn connected(&self, s: &VncSession) -> Result<(), Fail> {
+        match s.end_text() {
+            None => Ok(()),
+            Some(r) => Err(Fail::new(code::NOT_AVAILABLE, "session_ended", format!("VNC session '{}' has ended ({r}). Nothing was sent. {}", s.name(), Self::setup_instructions()))),
+        }
+    }
+
+    fn not_paused(&self, s: &VncSession) -> Result<(), Fail> {
+        if s.paused() {
+            return Err(Fail::new(
+                code::BUSY,
+                "paused",
+                "The agent is paused: the user has control of the desktop. Nothing was sent. Wait; the user hands control back in the application.",
+            )
+            .with("session", json!(s.name())));
+        }
+        Ok(())
+    }
+
+    async fn action<'a>(&self, s: &'a VncSession) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
+        match tokio::time::timeout(LOCK_WAIT, s.action.lock()).await {
+            Ok(g) => Ok(g),
+            Err(_) => Err(Fail::new(code::BUSY, "locked", format!("Another action on session '{}' has taken more than {} s; try later.", s.name(), LOCK_WAIT.as_secs()))),
+        }
+    }
+
+    fn input_fail(&self, s: &VncSession, e: SessionError) -> Fail {
+        match e {
+            SessionError::InputPaused => Fail::new(code::BUSY, "paused", "The user took control (pause) while the input was being sent; the rest was not sent. Wait for the user."),
+            SessionError::Ended(r) => {
+                let why = s.tunnel.as_ref().and_then(|t| t.ended()).unwrap_or_else(|| r.message());
+                Fail::new(code::NOT_AVAILABLE, "session_ended", format!("VNC session '{}' has ended ({why}).", s.name()))
+            }
+            other => Fail::new(code::BUSY, "input_failed", format!("The input could not be sent: {}", other.message())),
+        }
+    }
+
+    // ---- connect
+
+    /// Connects with the application's VNC client, directly to a loopback address or through an SSH tunnel (`via`).
+    /// The human answers the password question (and the tunnel's SSH questions) in the window; the agent never sees
+    /// them.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect(&self, who: &ConversationId, host: Option<&str>, port: Option<i64>, display: Option<i64>, via: Option<Via>, account: Option<&str>, name: Option<&str>) -> Result<Value, Fail> {
+        let shown_host = host.unwrap_or("localhost").to_string();
+        let r = self.connect_raw(who, host, port, display, via, account, name).await;
+        let named = match &r {
+            Ok(v) => v["session"].as_str().map(str::to_string),
+            Err(f) => f.data["session"].as_str().map(str::to_string),
+        };
+        let sh = match named.and_then(|n| self.by_name(&n)) {
+            Some(s) => self.shield(&s, who, "tmux_vnc_connect"),
+            None => Shield::new(
+                None,
+                partnerit_secrets::Who { user: self.settings.user_id.clone(), conversation: Some(partnerit_audit::ConversationId::new(who.as_str())) },
+                partnerit_secrets::Where { system: Some(shown_host.clone()), host: Some(shown_host), session: None },
+                "tmux_vnc_connect",
+            ),
+        };
+        self.done(sh, r)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn connect_raw(&self, who: &ConversationId, host: Option<&str>, port: Option<i64>, display: Option<i64>, via: Option<Via>, account: Option<&str>, name: Option<&str>) -> Result<Value, Fail> {
+        let port = match (port, display) {
+            (Some(_), Some(_)) => return Err(Fail::usage("give `port` or `display`, not both")),
+            (None, None) => VNC_PORT,
+            (Some(p), None) if (1..=65535).contains(&p) => p as u16,
+            (Some(p), None) => return Err(Fail::usage(format!("port out of range 1-65535: {p}"))),
+            (None, Some(d)) if (0..=99).contains(&d) => VNC_PORT + d as u16,
+            (None, Some(d)) => return Err(Fail::usage(format!("display out of range 0-99: {d}"))),
+        };
+        let host = match (host, &via) {
+            (Some(h), _) => h,
+            (None, Some(_)) => "localhost",
+            (None, None) => return Err(Fail::usage("parameter `host` is required (or `via` with the SSH host to tunnel through)")),
+        };
+        let target = Target::new(host, Some(port)).map_err(|e| Fail::usage(format!("{}. Ask the user for the host (a DNS name or an IP address).", e.message())))?;
+        if via.is_none() && !target.is_loopback() {
+            // Before any connection: VNC is not encrypted. The library would refuse it too; the tool says what to do.
+            return Err(Fail::new(
+                code::BLOCKED,
+                "unencrypted_refused",
+                format!(
+                    "Refused, nothing was sent: VNC is not encrypted (its password check is weak, and the desktop and every key typed cross the network readable), so the application connects directly only to a loopback address such as 127.0.0.1 or ::1 (a name such as localhost does not count). '{}' is not one. Connect through an SSH tunnel with `via` ({{\"target\": \"<account>@<ssh host>\", \"port\": 22}}; then `host` is the VNC server as the SSH host sees it, by default localhost), or ask the user how to reach the server. Do not look for another route.",
+                    shown(host)
+                ),
+            )
+            .with("target", json!(target.label())));
+        }
+        if let Some(a) = account {
+            if a.is_empty() || a.len() > 104 || a.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return Err(Fail::usage(format!("bad account name: '{}'", shown(a))));
+            }
+        }
+        let tunnels = match &via {
+            None => None,
+            Some(_) => match self.tunnels.get() {
+                Some(t) => Some(t.clone()),
+                None => return Err(Fail::new(code::NOT_AVAILABLE, "no_tunnel", "SSH tunnels are not available in this application, so `via` cannot be used. Tell the user; do not look for another route to the server.")),
+            },
+        };
+        let base_host = match &via {
+            Some(v) => v.target.rsplit('@').next().unwrap_or(&v.target).to_string(),
+            None => target.host.clone(),
+        };
+        let name = match name {
+            Some(n) if valid_session_name(n) => n.to_string(),
+            Some(n) => return Err(Fail::usage(format!("bad session name '{}': it must be ai-<letters, digits, - or _>", shown(n)))),
+            None => default_name(&base_host, port),
+        };
+        let _one = self.connect_lock.lock().await;
+        if let Some(s) = self.by_name(&name) {
+            if !s.ended() {
+                return Err(Fail::new(
+                    code::BUSY,
+                    "already_connected",
+                    format!("VNC session '{name}' to {} is already connected; use it (tmux_vnc_status). To connect to another desktop of the same host, give another `name`.", s.target.label()),
+                )
+                .with("session", json!(name)));
+            }
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let ctx = Arc::new(DesktopCtx::new(transport(), id, &name, self.settings.user_id.clone(), &base_host));
+        ctx.set_actor(who);
+        let via_label = via.as_ref().map(|v| format!("{}{}", v.target, v.port.map(|p| format!(":{p}")).unwrap_or_default()));
+        record(&self.audit, &ctx, "vnc_connect", json!({"target": target.label(), "via": via_label}));
+        let tunnel: Option<Arc<dyn Tunnel>> = match (&via, tunnels) {
+            (Some(v), Some(t)) => match t.open(who, &v.target, v.port, &target.host, port, &name).await {
+                Ok(t) => Some(Arc::from(t)),
+                Err(f) => {
+                    record(&self.audit, &ctx, "vnc_connect_failed", json!({"target": target.label(), "via": via_label, "reason": format!("ssh tunnel: {}", f.kind)}));
+                    let msg = format!("The VNC connection to {} was not attempted: the SSH tunnel failed.\n{}", target.label(), f.message);
+                    return Err(Fail { message: msg, ..f }.with("target", json!(target.label())));
+                }
+            },
+            _ => None,
+        };
+        let connect_to = match &tunnel {
+            Some(t) => Target::new("127.0.0.1", Some(t.local_port())).map_err(|e| Fail::usage(e.message()))?,
+            None => target.clone(),
+        };
+        let mut options = self.settings.connect.clone();
+        // Never from the settings either: a non-loopback address goes through a tunnel.
+        options.allow_unencrypted = false;
+        let purpose = match &tunnel {
+            Some(t) => format!("VNC {} through {}", target.label(), t.ssh_target()),
+            None => format!("VNC {}", target.label()),
+        };
+        let creds = Creds {
+            responder: self.responder.clone(),
+            audit: self.audit.clone(),
+            ctx: ctx.clone(),
+            purpose,
+            target: target.label(),
+            account: account.map(str::to_string),
+            via: tunnel.as_ref().map(|t| t.ssh_target()),
+        };
+        let session = match self.vnc.connect(&connect_to, &options, &creds).await {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(t) = &tunnel {
+                    t.close("the VNC connection through the tunnel failed").await;
+                }
+                record(&self.audit, &ctx, "vnc_connect_failed", json!({"target": target.label(), "via": via_label, "reason": e.message()}));
+                let (c, kind) = match &e {
+                    ConnectError::Cancelled => (code::BUSY, "cancelled"),
+                    ConnectError::TimedOut { .. } => (code::TIMEOUT, "connect_timed_out"),
+                    ConnectError::InvalidTarget(_) | ConnectError::InvalidOptions(_) => (code::USAGE, "usage"),
+                    ConnectError::AuthenticationFailed { .. } | ConnectError::TooManyAttempts(_) => (code::BUSY, "authentication_failed"),
+                    _ => (code::BUSY, "connect_failed"),
+                };
+                let advice = match &e {
+                    ConnectError::Cancelled => "The user cancelled the window; do not connect again unless they ask.".to_string(),
+                    ConnectError::AuthenticationFailed { .. } => "The server refused the password. Ask the user to check it and try again; never ask for the password.".to_string(),
+                    ConnectError::TooManyAttempts(_) => "The server refuses further attempts for a while. Tell the user.".to_string(),
+                    ConnectError::NoSupportedSecurity { .. } => "This server needs a security type the application's VNC client does not implement (for example VeNCrypt or TLS). Tell the user.".to_string(),
+                    _ if tunnel.is_some() => format!("The tunnel worked, but the VNC server did not answer at {} as the SSH host sees it: check the host and the port or display with the user.", target.label()),
+                    _ => "Tell the user what failed.".to_string(),
+                };
+                return Err(Fail::new(c, kind, format!("VNC connection to {} failed: {}. {advice}", target.label(), e.message())).with("target", json!(target.label())));
+            }
+        };
+        self.observer.bind(session.id(), ctx.clone());
+        let s = Arc::new(VncSession {
+            ctx: ctx.clone(),
+            target: target.clone(),
+            vnc: session.clone(),
+            tunnel: tunnel.clone(),
+            paused: AtomicBool::new(false),
+            action: tokio::sync::Mutex::new(()),
+            created_ms: now_ms(),
+            last_screenshot: Mutex::new(None),
+            end_note: Mutex::new(None),
+        });
+        self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
+        self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(&name);
+        self.watch_end(&s);
+        let info = session.info();
+        event(&self.audit, &ctx, Event::SessionOpened { transport: "vnc".into() });
+        record(
+            &self.audit,
+            &ctx,
+            "vnc_connected",
+            json!({
+                "target": target.label(), "connected_to": connect_to.label(), "security": info.security.as_str(), "password_truncated": info.password_truncated,
+                "tunnelled": tunnel.is_some(), "via": tunnel.as_ref().map(|t| t.ssh_target()), "desktop": format!("{}x{}", info.width, info.height),
+                "server_name": info.server_name, "rfb_version": info.rfb_version, "shared": info.shared,
+            }),
+        );
+        let t = self.lease(&s, who, Duration::from_secs(60))?;
+        let mut notes = t.notes.clone();
+        if let Err(e) = session.wait_ready(self.settings.ready_wait).await {
+            notes.push(format!("NOTE: the desktop was not painted whole within {} s ({}); take a screenshot.", self.settings.ready_wait.as_secs(), e.message()));
+        }
+        drop(t);
+        let (w, h) = session.size();
+        let mut v = json!({
+            "session": s.name(), "state": "READY", "target": target.label(), "server_name": info.server_name, "desktop": format!("{w}x{h}"),
+            "rfb_version": info.rfb_version, "security": info.security.as_str(), "route": s.route(), "connected_to": connect_to.label(),
+            "encrypted": tunnel.is_some(),
+        });
+        connect_facts(&mut v, &info, tunnel.as_deref());
+        if !notes.is_empty() {
+            v["notes"] = json!(notes);
+        }
+        Ok(v)
+    }
+
+    /// When the session ends (server, network, tunnel, disconnect, end of all), its tunnel and lease go.
+    fn watch_end(&self, s: &Arc<VncSession>) {
+        let weak = self.me.clone();
+        let s2 = s.clone();
+        let h = tokio::spawn(async move {
+            let reason = match s2.tunnel.clone() {
+                None => {
+                    let r = s2.vnc.wait_ended().await.message();
+                    s2.end_note.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or(r)
+                }
+                Some(t) => {
+                    let tunnel_first = tokio::select! {
+                        r = s2.vnc.wait_ended() => Err(r),
+                        r = t.wait_ended() => Ok(r),
+                    };
+                    match tunnel_first {
+                        // The tunnel ended first: the VNC connection through it is gone too.
+                        Ok(why) => {
+                            let _ = s2.vnc.disconnect().await;
+                            why
+                        }
+                        // The VNC connection ended: when the tunnel ends with it (ssh exited), the tunnel is the reason.
+                        Err(r) if s2.end_note.lock().unwrap_or_else(|p| p.into_inner()).is_some() => {
+                            let note = s2.end_note.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or_else(|| r.message());
+                            t.close(&note).await;
+                            note
+                        }
+                        Err(r) => match tokio::time::timeout(TUNNEL_END_WAIT, t.wait_ended()).await {
+                            Ok(why) => why,
+                            Err(_) => {
+                                t.close("the VNC session through the tunnel ended").await;
+                                r.message()
+                            }
+                        },
+                    }
+                }
+            };
+            if let Some(m) = weak.upgrade() {
+                m.cleanup(&s2, &reason).await;
+            }
+        });
+        let mut w = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
+        w.retain(|h| !h.is_finished());
+        w.push(h);
+    }
+
+    /// The session leaves the list, its tunnel is closed, the lease forgotten; `vnc_ended` once, with the reason.
+    async fn cleanup(&self, s: &Arc<VncSession>, reason: &str) {
+        let removed = {
+            let mut all = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let before = all.len();
+            all.retain(|x| !Arc::ptr_eq(x, s));
+            before != all.len()
+        };
+        if let Some(t) = &s.tunnel {
+            t.close(reason).await;
+        }
+        if removed {
+            self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), reason.to_string());
+            event(&self.audit, &s.ctx, Event::SessionClosed { reason: reason.to_string() });
+            record(&self.audit, &s.ctx, "vnc_ended", json!({"reason": reason, "tunnelled": s.tunnel.is_some(), "after_s": now_ms().saturating_sub(s.created_ms) / 1000}));
+        }
+        self.book.leases().forget(&s.id());
+        self.observer.unbind(s.vnc.id());
+    }
+
+    // ---- status, sessions, release, disconnect
+
+    /// Never takes the lease; refuses (code 10) when another conversation holds it.
+    pub async fn status(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_vnc_status");
+        let r = (|| {
+            if let Err(e) = self.book.leases().check(&s.id(), who) {
+                return Err(self.busy(&s, who, e));
+            }
+            let info = s.vnc.info();
+            let (w, h) = s.vnc.size();
+            let paused = s.paused();
+            let mut v = json!({
+                "session": s.name(), "state": if s.ended() { "ENDED" } else if paused { "PAUSED" } else { "READY" },
+                "target": s.target.label(), "route": s.route(), "server_name": info.server_name, "desktop": format!("{w}x{h}"),
+                "security": info.security.as_str(), "encrypted": s.tunnel.is_some(), "paused": paused, "control": if paused { "user" } else { "agent" },
+                "lease": self.book.leases().describe(&s.id(), who).to_string(),
+            });
+            if let Some(r) = s.end_text() {
+                v["ended"] = json!(r);
+            }
+            Ok(v)
+        })();
+        self.done(sh, r)
+    }
+
+    pub fn sessions(&self, who: &ConversationId) -> Value {
+        let list: Vec<Value> = self
+            .list()
+            .into_iter()
+            .map(|i| {
+                let lease = match &i.holder {
+                    None => "free".to_string(),
+                    Some(h) if h == who => "this conversation".to_string(),
+                    Some(h) => format!("HELD: other conversation {}, idle {}s", h.id8(), i.idle_secs),
+                };
+                json!({"session": i.name, "state": i.state, "target": i.target, "route": i.route, "server_name": i.server_name, "lease": lease})
+            })
+            .collect();
+        json!({
+            "sessions": list,
+            "note": "Name the session in the `session` parameter when there are several. Do not use a session held by another conversation: ask the user (wait, or a takeover by the user).",
+        })
+    }
+
+    /// Every session with owner and state, for the sessions panel.
+    pub fn list(&self) -> Vec<SessionInfo> {
+        self.all()
+            .into_iter()
+            .map(|s| {
+                let holder = self.book.leases().holder(&s.id());
+                let info = s.vnc.info();
+                SessionInfo {
+                    name: s.name(),
+                    id: s.id(),
+                    target: s.target.label(),
+                    route: s.route(),
+                    state: if s.ended() { "ENDED" } else if s.paused() { "PAUSED" } else { "READY" },
+                    idle_secs: holder.as_ref().map(|h| h.idle_secs).unwrap_or(0),
+                    holder: holder.map(|h| h.holder),
+                    server_name: info.server_name,
+                    security: info.security.as_str(),
+                    created_ms: s.created_ms,
+                }
+            })
+            .collect()
+    }
+
+    pub fn release(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        match self.book.leases().release(&s.id(), who) {
+            ReleaseOutcome::Released => {
+                s.ctx.set_actor(who);
+                event(&self.audit, &s.ctx, Event::LeaseReleased {});
+                Ok(json!({"session": s.name(), "lease": "released"}))
+            }
+            ReleaseOutcome::NotHolder { state } => Ok(json!({"session": s.name(), "lease": format!("not held by this conversation ({state})")})),
+        }
+    }
+
+    /// Ends the session (keys released, the connection closed, the tunnel ended). Refused while another conversation
+    /// holds it.
+    pub async fn disconnect(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        {
+            let _t = self.lease(&s, who, Duration::ZERO)?;
+        }
+        let n = s.name();
+        record(&self.audit, &s.ctx, "vnc_disconnect", json!({"by": "agent"}));
+        *s.end_note.lock().unwrap_or_else(|p| p.into_inner()) = Some("disconnected by the agent".into());
+        let _ = s.vnc.disconnect().await;
+        self.cleanup(&s, "disconnected by the agent").await;
+        let tunnel = if s.tunnel.is_some() { " The SSH tunnel is closed too." } else { "" };
+        Ok(json!({"session": n, "state": "DISCONNECTED", "message": format!("The VNC connection is closed.{tunnel} The desktop itself keeps running on the server.")}))
+    }
+
+    /// Ends every session (logout, window close): keys released, connections and tunnels closed. Returns how many
+    /// were running.
+    pub async fn end_all(&self, reason: &str) -> usize {
+        let all = self.all();
+        for s in &all {
+            *s.end_note.lock().unwrap_or_else(|p| p.into_inner()) = Some(reason.to_string());
+        }
+        let n = self.vnc.end_all(reason).await;
+        for s in &all {
+            self.cleanup(s, reason).await;
+        }
+        let watchers: Vec<_> = std::mem::take(&mut *self.watchers.lock().unwrap_or_else(|p| p.into_inner()));
+        for h in watchers {
+            let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
+        }
+        n
+    }
+
+    // ---- screen
+
+    /// The desktop with the coordinate grid as a PNG (returned beside the text, never written to disk), optionally
+    /// cut to `region` at full resolution.
+    pub async fn screenshot(&self, who: &ConversationId, name: Option<&str>, region: Option<Region>, grid: bool) -> Result<(Value, Vec<u8>), Fail> {
+        let s = self.resolve(who, name)?;
+        let sh = self.shield(&s, who, "tmux_vnc_screenshot");
+        let mut png = Vec::new();
+        let r = async {
+            let t = self.lease(&s, who, Duration::from_secs(30))?;
+            self.connected(&s)?;
+            let _g = self.action(&s).await?;
+            let f = s.vnc.frame();
+            let (w, h) = (u32::from(f.width), u32::from(f.height));
+            let (bytes, r) = grid::screenshot_png(w, h, f.rgba, region, grid).map_err(Fail::usage)?;
+            png = bytes;
+            *s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+            let mut v = json!({
+                "session": s.name(), "desktop": format!("{w}x{h}"), "image": format!("{}x{} PNG", r.width, r.height),
+                "region": if region.is_some() { json!(r.to_string()) } else { Value::Null },
+                "grid_step": if grid { json!(grid::GRID_STEP) } else { Value::Null },
+                "control": if s.paused() { "user (paused)" } else { "agent" },
+                "how_to_read": if grid { "Red lines every 100 px, labelled with their desktop coordinate (x at the top, y at the left; in a cut region they keep the desktop's coordinates). Click coordinates are desktop pixels. The mouse pointer is not drawn." } else { "No grid. The mouse pointer is not drawn." },
+            });
+            if !t.notes.is_empty() {
+                v["notes"] = json!(t.notes);
+            }
+            Ok(v)
+        }
+        .await;
+        let r = self.done(sh, r)?;
+        Ok((r, png))
+    }
+
+    fn check_xy(s: &VncSession, x: i64, y: i64) -> Result<(u16, u16), Fail> {
+        let (w, h) = s.vnc.size();
+        if x < 0 || y < 0 || x >= i64::from(w) || y >= i64::from(h) {
+            return Err(Fail::usage(format!("coordinates outside the {w}x{h} desktop: {x} {y}")));
+        }
+        Ok((x as u16, y as u16))
+    }
+
+    /// The common path of every input tool: lease, connected, not paused, the guard and the approval gate, one action
+    /// at a time, then the input. Counts the input for the approvals' marker.
+    #[allow(clippy::too_many_arguments)]
+    async fn input<F, Fut>(&self, who: &ConversationId, name: Option<&str>, tool: &'static str, field: &str, text: &str, block: Option<Block>, approval: Option<&str>, send: F) -> Result<Value, Fail>
+    where
+        F: FnOnce(Arc<VncSession>) -> Fut,
+        Fut: Future<Output = Result<Value, SessionError>>,
+    {
+        let s = self.resolve(who, name)?;
+        let mut sh = self.shield(&s, who, match tool {
+            "move" => "tmux_vnc_move",
+            "click" => "tmux_vnc_click",
+            "scroll" => "tmux_vnc_scroll",
+            "type" => "tmux_vnc_type",
+            _ => "tmux_vnc_key",
+        });
+        let r = async {
+            let t = self.lease(&s, who, Duration::from_secs(30))?;
+            self.connected(&s)?;
+            self.not_paused(&s)?;
+            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text, approval, what: "typed or clicked" };
+            let age = s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs());
+            self.gate.gui(&self.audit, &self.incidents, &call, block, ANY_SHELL, || s.paused(), Some(s.server()), age, &mut sh).await?;
+            let _g = self.action(&s).await?;
+            // The human may have taken control while this call waited.
+            self.not_paused(&s)?;
+            s.ctx.note_send();
+            let mut v = send(s.clone()).await.map_err(|e| self.input_fail(&s, e))?;
+            v["session"] = json!(s.name());
+            if let Some(id) = approval {
+                v["approval"] = json!(id);
+            }
+            if !t.notes.is_empty() {
+                v["notes"] = json!(t.notes);
+            }
+            Ok(v)
+        }
+        .await;
+        self.done(sh, r)
+    }
+
+    pub async fn move_to(&self, who: &ConversationId, name: Option<&str>, x: i64, y: i64) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let (x, y) = Self::check_xy(&s, x, y)?;
+        self.input(who, Some(&s.name()), "move", "coordinates", "", None, None, move |s| async move {
+            s.vnc.mouse_move(x, y).await?;
+            Ok(json!({"moved_to": [x, y]}))
+        })
+        .await
+    }
+
+    /// Move, 150 ms, click (left, right, middle or double). A `label` is checked by the guard.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn click(&self, who: &ConversationId, name: Option<&str>, x: i64, y: i64, button: &str, label: Option<&str>, approval: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let (x, y) = Self::check_xy(&s, x, y)?;
+        let (btn, double) = match button {
+            "l" | "left" | "" => (MouseButton::Left, false),
+            "r" | "right" => (MouseButton::Right, false),
+            "m" | "middle" => (MouseButton::Middle, false),
+            "double" => (MouseButton::Left, true),
+            other => return Err(Fail::usage(format!("button must be left, right, middle or double (got '{}')", shown(other)))),
+        };
+        let label = label.unwrap_or_default().to_string();
+        let block = guard::decide_label(&label, ANY_SHELL);
+        let text = format!("{x} {y} {button} {label}");
+        self.input(who, Some(&s.name()), "click", "label", &text, block, approval, move |s| async move {
+            s.vnc.mouse_move(x, y).await?;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            s.vnc.click(btn, x, y).await?;
+            if double {
+                s.vnc.click(btn, x, y).await?;
+            }
+            Ok(json!({"clicked": [x, y], "button": if double { "double" } else { button }}))
+        })
+        .await
+    }
+
+    /// Move, jiggle by one pixel, then `clicks` wheel notches 60 ms apart (as the RDP tools).
+    pub async fn scroll(&self, who: &ConversationId, name: Option<&str>, x: i64, y: i64, up: bool, clicks: i64) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        let (x, y) = Self::check_xy(&s, x, y)?;
+        if !(1..=99).contains(&clicks) {
+            return Err(Fail::usage("clicks (wheel notches) must be 1-99"));
+        }
+        let (w, h) = s.vnc.size();
+        self.input(who, Some(&s.name()), "scroll", "coordinates", "", None, None, move |s| async move {
+            s.vnc.mouse_move(x, y).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            s.vnc.mouse_move((x + 1).min(w - 1), (y + 1).min(h - 1)).await?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            s.vnc.mouse_move(x, y).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            for i in 0..clicks {
+                if i > 0 {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+                s.vnc.wheel(if up { 120 } else { -120 }).await?;
+            }
+            Ok(json!({"scrolled": if up { "up" } else { "down" }, "at": [x, y], "clicks": clicks}))
+        })
+        .await
+    }
+
+    /// Types text by keysym (independent of the desktop's keyboard layout for Latin-1 and Unicode characters). Checked
+    /// as a POSIX and a PowerShell command line; only its length is recorded.
+    pub async fn type_text(&self, who: &ConversationId, name: Option<&str>, text: &str, approval: Option<&str>) -> Result<Value, Fail> {
+        if text.is_empty() {
+            return Err(Fail::usage("parameter `text` is required"));
+        }
+        // Before the gate, so an approved text cannot fail afterwards.
+        if let Some(c) = text.chars().find(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r')) {
+            return Err(Fail::usage(format!("the text holds a control character (U+{:04X}) that cannot be typed; for keys use tmux_vnc_key", c as u32)));
+        }
+        let block = guard::decide_typed_any(text);
+        let owned = text.to_string();
+        let n = text.chars().count();
+        self.input(who, name, "type", "text", text, block, approval, move |s| async move {
+            s.vnc.type_text(&owned).await?;
+            Ok(json!({"typed_characters": n}))
+        })
+        .await
+    }
+
+    /// Key names from the closed list, pressed in order; `alt+F4`, `ctrl+alt+Delete` and `super+l` need the user's
+    /// approval.
+    pub async fn key(&self, who: &ConversationId, name: Option<&str>, names: &[String], approval: Option<&str>) -> Result<Value, Fail> {
+        if names.is_empty() {
+            return Err(Fail::usage(format!("parameter `keys` is required: {}", partnerit_desktop_tools::keys::accepted())));
+        }
+        let combos = names.iter().map(|k| keys::parse(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?;
+        let block = guard::decide_keys(names, ANY_SHELL);
+        let joined = names.join(" ");
+        let list = names.to_vec();
+        self.input(who, name, "key", "keys", &joined, block, approval, move |s| async move {
+            for c in &combos {
+                s.vnc.key_combo(c).await?;
+            }
+            Ok(json!({"keys": list}))
+        })
+        .await
+    }
+
+    // ---- pause
+
+    /// The user takes over: every key is released, input tools refuse until the user resumes. Needs no lease.
+    pub async fn pause(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        s.paused.store(true, Ordering::SeqCst);
+        let released = s.vnc.pause_input().await;
+        record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "vnc_paused", json!({"by": "agent"}));
+        let mut v = json!({
+            "session": s.name(), "state": "PAUSED", "control": "user",
+            "message": "The agent is paused: the user controls the desktop in the application's view. Input tools refuse until the user hands control back; only the user can resume.",
+        });
+        if let Err(e) = released {
+            v["note"] = json!(format!("Releasing the keys failed: {}", e.message()));
+        }
+        Ok(v)
+    }
+
+    /// The agent cannot take control back from the user.
+    pub fn resume(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
+        let s = self.resolve(who, name)?;
+        if s.paused() {
+            return Err(Fail::new(
+                code::BUSY,
+                "paused_by_user",
+                "The user has control (the agent was paused): nothing changed. Wait until the user hands control back in the application; do not resume for them.",
+            )
+            .with("session", json!(s.name())));
+        }
+        Ok(json!({"session": s.name(), "state": "READY", "control": "agent", "message": "The session is not paused; nothing to resume."}))
+    }
+
+    /// The user hands control back (the window's button; the test driver plays the user).
+    pub fn resume_by_user(&self, name: &str) -> bool {
+        let Some(s) = self.by_name(name) else { return false };
+        if !s.paused.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        s.vnc.resume_input();
+        record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "vnc_resumed", json!({"by": "user"}));
+        true
+    }
+}
+
+/// What the connection told, as facts for the agent: no authentication, the 8-character limit of VNC passwords, the
+/// encryption of the route.
+fn connect_facts(v: &mut Value, info: &ConnectInfo, tunnel: Option<&dyn Tunnel>) {
+    let mut facts = Vec::new();
+    match info.security {
+        Security::None => facts.push("The server asked for no password: anyone who can reach its port has this desktop.".to_string()),
+        Security::VncAuth => {
+            v["password_truncated"] = json!(info.password_truncated);
+            if info.password_truncated {
+                facts.push("The password the user typed is longer than 8 characters; classic VNC authentication uses only its first 8. That is how VNC works, not an error.".to_string());
+            }
+        }
+        Security::AppleArd => {}
+    }
+    match tunnel {
+        None => facts.push("Direct connection on this machine's loopback; VNC itself is not encrypted.".to_string()),
+        Some(t) => {
+            v["tunnel"] = json!({"ssh": t.ssh_target(), "remote": t.remote(), "local": format!("127.0.0.1:{}", t.local_port()), "host_fingerprints": t.host_fingerprints()});
+            facts.push(format!("The connection runs through an SSH tunnel to {} (encrypted between this machine and the SSH host; from there to {} it is plain VNC).", t.ssh_target(), t.remote()));
+        }
+    }
+    v["facts"] = json!(facts);
+}
+
+/// The credential source of one connect: the password from the responder.
+struct Creds {
+    responder: Arc<dyn VncResponder>,
+    audit: Arc<Writer>,
+    ctx: Arc<DesktopCtx>,
+    purpose: String,
+    target: String,
+    account: Option<String>,
+    via: Option<String>,
+}
+
+impl CredentialSource for Creds {
+    fn credentials(&self, request: CredentialRequest) -> CredentialFuture {
+        let kind = request.kind;
+        let fut = self.responder.password(PasswordRequest {
+            session: self.ctx.name(),
+            purpose: self.purpose.clone(),
+            target: self.target.clone(),
+            kind,
+            account: self.account.clone(),
+            via: self.via.clone(),
+        });
+        let audit = self.audit.clone();
+        let ctx = self.ctx.clone();
+        let username = if kind == CredentialKind::AppleAccount { self.account.clone() } else { None };
+        let kind_name = if kind == CredentialKind::AppleAccount { "apple_account" } else { "password" };
+        Box::pin(async move {
+            match fut.await {
+                PasswordAnswer::Password(password) => {
+                    record(&audit, &ctx, "vnc_password_prompt", json!({"kind": kind_name, "outcome": "provided"}));
+                    CredentialAnswer::Provided(Credentials { username, password })
+                }
+                PasswordAnswer::Cancel => {
+                    record(&audit, &ctx, "vnc_password_prompt", json!({"kind": kind_name, "outcome": "cancelled"}));
+                    CredentialAnswer::Cancel
+                }
+            }
+        })
+    }
+}
+
+/// The session observer: a desktop size change as `vnc_resized`. The connect and the end are written by the manager,
+/// which knows the tunnel and the reason.
+struct Observer {
+    audit: Arc<Writer>,
+    bound: Mutex<HashMap<u64, Arc<DesktopCtx>>>,
+}
+
+impl Observer {
+    fn bind(&self, id: u64, ctx: Arc<DesktopCtx>) {
+        self.bound.lock().unwrap_or_else(|p| p.into_inner()).insert(id, ctx);
+    }
+
+    fn unbind(&self, id: u64) {
+        self.bound.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+    }
+}
+
+impl partnerit_vnc::SessionObserver for Observer {
+    fn event(&self, session: u64, e: &partnerit_vnc::Event) {
+        if let partnerit_vnc::Event::Resized { width, height } = e {
+            let ctx = self.bound.lock().unwrap_or_else(|p| p.into_inner()).get(&session).cloned();
+            if let Some(c) = ctx {
+                record(&self.audit, &c, "vnc_resized", json!({"desktop": format!("{width}x{height}")}));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        assert_eq!(default_name("127.0.0.1", 5901), "ai-127-0-0-1-vnc-5901");
+        assert_eq!(default_name("srv.example.com", 5900), "ai-srv-vnc-5900");
+        assert_eq!(default_name("::1", 5902), "ai---1-vnc-5902");
+        assert!(valid_session_name(&default_name("127.0.0.1", 5901)));
+    }
+}

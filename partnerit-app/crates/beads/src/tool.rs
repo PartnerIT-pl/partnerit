@@ -1,0 +1,734 @@
+//! The MCP tool `bd`: the only way an agent of the application reads and writes open issues.
+//!
+//! The agent's shell has `bd` blocked (the launch rules deny it by name); this tool runs the bundled `bd` through
+//! the library: the allow list of subcommands and flags ([`crate::allow`]), the location guard, a database per target.
+//! Nothing is passed through a shell: `args` is an array of strings.
+//!
+//! # Call
+//!
+//! | Parameter | Meaning |
+//! |---|---|
+//! | `system` | the system's prefix or UUID from the registry, `general` (issues of no system), or `area:<id>` (issues shared by the systems of an area) |
+//! | `args` | the `bd` subcommand and its arguments, an array of strings |
+//! | `host` | optional short host id; only with `general` and `create`: the issue gets the label `host:<short id>` |
+//!
+//! # What happens to a call, in order
+//!
+//! 1. The shape of the arguments is checked (`invalid_argument`).
+//! 2. Every string (`system`, `host`, each item of `args`) goes through `partnerit_secrets::scan`. A hit refuses the call
+//!    (`secret_refused`): the error names the rule and the argument (its position and option), never the text, and the
+//!    audit log gets a `secret_detected` record by rule only. Nothing of the text is written anywhere.
+//! 3. The subcommand and flags go through the allow list (`not_allowed`, with the list of allowed subcommands).
+//! 4. The target is resolved (`unknown_system`, with the known systems; `unknown_host`).
+//! 5. A read runs at once on the library's read-only handle. A write first waits for its turn: one write at a time
+//!    per database directory, in arrival order, across all conversations (an async lock per directory). A write that
+//!    waits longer than [`Options::write_wait`] returns `busy` ("try again") and changes nothing. The first write to a
+//!    target creates its database, with the prefix of the system (the registry's); for `general` and an area the
+//!    prefix is derived (see [`general_prefix`], [`area_prefix`]) unless the database already exists.
+//! 6. The output is redacted with `partnerit_secrets::redact` and bounded ([`Options::max_output`]); a cut is announced.
+//!
+//! The actor of a write is `<cli>:<conversation id>` (`claude:conv-…`), so the journal and `created_by` show which
+//! conversation changed an issue.
+//!
+//! # Audit
+//!
+//! The host writes `tool_call_started` / `tool_call_finished` for every call. The started record carries the summary
+//! of [`summarise_args`]: the target as the agent named it, the subcommand, the issue id when the call names one, the
+//! option names and the lengths of the free text (titles, descriptions, notes), never the text itself. The finished
+//! record carries the outcome (`ok`, or the error code above).
+//!
+//! # Difference from the original knowledge base (PP)
+//!
+//! None to port: the PP practice runs `bd` in the shell. Here the shell is closed and every write passes this one door.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use partnerit_audit::{Context, Event, Reach, Reached, SecretRoute, Writer};
+use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolError, ToolHandler, ToolOutput, ToolSpec};
+use serde_json::{json, Map, Value};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+
+use crate::{
+    allow,
+    db::{Beads, RunOutput},
+    error::Error,
+    target::Target,
+};
+
+/// The name of the tool.
+pub const TOOL_NAME: &str = "bd";
+
+/// Most items in `args`, and most bytes of all items together.
+const MAX_ARGS: usize = 64;
+const MAX_ARGS_BYTES: usize = 64 * 1024;
+
+/// Tuning of the tool.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// How long a write waits for its turn before it answers `busy`.
+    pub write_wait: Duration,
+    /// Most bytes of `bd` output returned to the agent.
+    pub max_output: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { write_wait: Duration::from_secs(60), max_output: 32 * 1024 }
+    }
+}
+
+/// Prefix of the general database of the workstation (when it does not exist yet).
+pub fn general_prefix() -> &'static str {
+    "general"
+}
+
+/// Prefix of the database of an area (when it does not exist yet): `area` and the letters and digits of the area
+/// identifier, at most 12 characters. Two areas whose identifiers agree in these characters collide: the second one is
+/// refused with the library's `PrefixTaken` error.
+pub fn area_prefix(area: &str) -> String {
+    let mut p = String::from("area");
+    p.extend(area.chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+    p.truncate(12);
+    p
+}
+
+/// One async lock per database directory: the write queue across conversations. `tokio`'s mutex is fair, so waiting
+/// writers get their turn in arrival order.
+#[derive(Default)]
+pub(crate) struct WriteQueue {
+    locks: Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
+}
+
+pub(crate) struct Busy;
+
+impl WriteQueue {
+    /// Waits for the turn on `dir`; the returned guard holds it.
+    pub(crate) async fn enter(&self, dir: &Path, wait: Duration) -> Result<OwnedMutexGuard<()>, Busy> {
+        let lock = self.locks.lock().unwrap_or_else(|p| p.into_inner()).entry(dir.to_path_buf()).or_default().clone();
+        tokio::time::timeout(wait, lock.lock_owned()).await.map_err(|_| Busy)
+    }
+}
+
+struct Tool {
+    beads: Beads,
+    systems: Arc<partnerit_systems::Registry>,
+    audit: Arc<Writer>,
+    user_id: Option<String>,
+    queue: WriteQueue,
+    options: Options,
+}
+
+/// Registers the tool `bd` on `registry`, with the default [`Options`].
+///
+/// `beads` is the set of databases (one data root), `systems` the registry of hosts and systems (prefixes, hosts),
+/// `audit` the log the host writes to (for the secret record).
+pub fn register_tools(
+    registry: &Registry,
+    beads: Beads,
+    systems: Arc<partnerit_systems::Registry>,
+    audit: Arc<Writer>,
+    user_id: Option<String>,
+) -> Result<(), RegistryError> {
+    register_tools_with(registry, beads, systems, audit, user_id, Options::default())
+}
+
+/// [`register_tools`] with explicit [`Options`].
+pub fn register_tools_with(
+    registry: &Registry,
+    beads: Beads,
+    systems: Arc<partnerit_systems::Registry>,
+    audit: Arc<Writer>,
+    user_id: Option<String>,
+    options: Options,
+) -> Result<(), RegistryError> {
+    let tool = Arc::new(Tool { beads, systems, audit, user_id, queue: WriteQueue::default(), options });
+    let handler: ToolHandler = Arc::new(move |ctx, args| {
+        let tool = tool.clone();
+        Box::pin(async move { tool.call(ctx, args).await })
+    });
+    let summary: ArgSummary = Arc::new(summarise_args);
+    registry.register_with_summary(
+        ToolSpec { name: TOOL_NAME.into(), description: DESCRIPTION.into(), input_schema: schema() },
+        handler,
+        Some(summary),
+    )
+}
+
+const DESCRIPTION: &str = "Read and write the open issues (Beads) of a system. This is the only way to do it: the `bd` program is blocked in your shell. `system` is the system's prefix or id (an unknown one returns the list of known systems), `general` for an issue that belongs to no system, or `area:<id>` for an issue shared by an area's systems; `args` is the bd subcommand and its arguments as a list of strings (list, show, search, ready, create, update, note, close, comment, dep, label ...; anything else returns the allowed list). The first create for a system makes its database; writes of several conversations are queued, and a `busy` error means: try again. With `general`, `host` (a short host id) puts the label host:<id> on a created issue. Never put a secret in an issue. Example: {\"system\": \"web1\", \"args\": [\"create\", \"--title=Renew the TLS certificate\", \"--type=task\", \"--priority=2\", \"--description=State: ...\\nTo do: ...\"]}. Example: {\"system\": \"web1\", \"args\": [\"list\", \"--status=open\"]}.";
+
+fn schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "system": {"type": "string", "description": "The system's prefix (for example web1) or id; `general`; or `area:<id>`"},
+            "args": {"type": "array", "items": {"type": "string"}, "description": "The bd subcommand and its arguments, each a separate string, for example [\"list\", \"--status=open\"]. A value that starts with '-' is written --flag=value"},
+            "host": {"type": "string", "description": "Only with system `general` and `create`: the short host id; the issue gets the label host:<id>"},
+        },
+        "required": ["system", "args"],
+        "additionalProperties": false,
+    })
+}
+
+fn fail(code: &str, message: impl Into<String>) -> ToolError {
+    ToolError::new(code, message)
+}
+
+/// The arguments of a call after the shape check.
+struct Call<'a> {
+    system: &'a str,
+    argv: Vec<String>,
+    host: Option<&'a str>,
+}
+
+fn parse<'a>(args: &'a Map<String, Value>) -> Result<Call<'a>, ToolError> {
+    let system = args
+        .get("system")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| fail("invalid_argument", "parameter `system` is required: a system's prefix or id, `general` or `area:<id>`"))?;
+    let list = args
+        .get("args")
+        .and_then(Value::as_array)
+        .ok_or_else(|| fail("invalid_argument", "parameter `args` is required: the bd subcommand and its arguments as an array of strings, for example [\"list\", \"--status=open\"]"))?;
+    if list.is_empty() || list.len() > MAX_ARGS {
+        return Err(fail("invalid_argument", format!("`args` must hold 1 to {MAX_ARGS} strings (got {})", list.len())));
+    }
+    let mut argv = Vec::with_capacity(list.len());
+    for (i, item) in list.iter().enumerate() {
+        match item.as_str() {
+            Some(s) => argv.push(s.to_string()),
+            None => {
+                let ty = match item {
+                    Value::Null => "null",
+                    Value::Bool(_) => "a boolean",
+                    Value::Number(_) => "a number",
+                    Value::Array(_) => "an array",
+                    _ => "an object",
+                };
+                return Err(fail(
+                    "invalid_argument",
+                    format!("`args` must be an array of strings: item {i} is {ty}. Write numbers as strings, for example \"--priority=2\"."),
+                ));
+            }
+        }
+    }
+    if argv.iter().map(String::len).sum::<usize>() > MAX_ARGS_BYTES {
+        return Err(fail("invalid_argument", format!("`args` is too long: at most {MAX_ARGS_BYTES} bytes in total")));
+    }
+    let host = match args.get("host") {
+        None => None,
+        Some(v) => Some(v.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| fail("invalid_argument", "parameter `host` must be a short host id"))?),
+    };
+    Ok(Call { system, argv, host })
+}
+
+/// What a secret hit refers to, for the error message: the item's position and the option it belongs to.
+struct Where {
+    /// Audit field name: `system`, `host` or `args[<index>]`.
+    field: String,
+    /// For the agent.
+    shown: String,
+}
+
+/// Names the option an item of `args` belongs to: `--flag=value` (this item), or the flag right before it.
+fn option_of(argv: &[String], i: usize) -> Option<String> {
+    let flag_name = |s: &str| -> Option<String> {
+        let name = s.split_once('=').map_or(s, |(n, _)| n);
+        let ok = name.starts_with('-') && name.len() > 1 && name[1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        ok.then(|| name.to_string())
+    };
+    if argv[i].starts_with('-') {
+        if let Some(n) = flag_name(&argv[i]) {
+            return Some(n);
+        }
+    }
+    (i > 0 && !argv[i - 1].contains('=')).then(|| flag_name(&argv[i - 1])).flatten()
+}
+
+/// Scans every string of the call. Returns, for each hit, where it was and the rule, in order.
+fn scan_call(call: &Call<'_>) -> Vec<(Where, &'static str, usize, usize)> {
+    let mut out = Vec::new();
+    let mut scan = |field: String, shown: String, text: &str| {
+        for hit in partnerit_secrets::scan(text) {
+            let range = hit.range();
+            out.push((Where { field: field.clone(), shown: shown.clone() }, hit.rule().id(), range.start, range.len()));
+        }
+    };
+    scan("system".into(), "`system`".into(), call.system);
+    if let Some(h) = call.host {
+        scan("host".into(), "`host`".into(), h);
+    }
+    for (i, a) in call.argv.iter().enumerate() {
+        let shown = match option_of(&call.argv, i) {
+            Some(o) => format!("`args` item {i} (option {o})"),
+            None => format!("`args` item {i}"),
+        };
+        scan(format!("args[{i}]"), shown, a);
+    }
+    out
+}
+
+impl Tool {
+    fn context(&self, ctx: &CallContext) -> Context {
+        Context {
+            user_id: self.user_id.clone(),
+            conversation: Some(partnerit_audit::ConversationId::new(ctx.conversation.as_str())),
+            ..Context::default()
+        }
+    }
+
+    async fn call(&self, ctx: CallContext, args: Map<String, Value>) -> Result<ToolOutput, ToolError> {
+        let call = parse(&args)?;
+
+        // 2. Secrets: before anything else looks at the text, and before anything echoes it.
+        let hits = scan_call(&call);
+        if let Some((first, rule, ..)) = hits.first() {
+            let audit_ctx = self.context(&ctx);
+            for (w, rule, position, length) in &hits {
+                // The rule and the place only (the same route as a secret in an SSH command).
+                let _ = self.audit.append(
+                    &audit_ctx,
+                    Event::SecretDetected {
+                        rule: (*rule).to_string(),
+                        route: SecretRoute::Command,
+                        field: Some(w.field.clone()),
+                        position: *position as u64,
+                        length: *length as u64,
+                        reached: Reached { model: Reach::Yes, host: Reach::No, disk: Reach::No },
+                    },
+                );
+            }
+            return Err(fail(
+                "secret_refused",
+                format!(
+                    "Refused: {} contains what looks like a secret (rule {rule}). Nothing was run and nothing of it was recorded. \
+                     Do not put a password, token, key or other secret in an issue: write where it is kept instead, then repeat the call.",
+                    first.shown
+                ),
+            ));
+        }
+
+        // 3. The allow list.
+        let checked = allow::check(&call.argv).map_err(|e| lib_error(&e))?;
+        let write = checked.rule.write;
+        let subcommand = checked.rule.path.join(" ");
+
+        // 4. The target.
+        let (target, prefix) = self.resolve(call.system)?;
+        let mut argv = call.argv.clone();
+        if let Some(host) = call.host {
+            if !matches!(target, Target::General) {
+                return Err(fail("invalid_argument", "`host` is used only with system `general`: it labels an issue that belongs to no system"));
+            }
+            if subcommand != "create" {
+                return Err(fail("invalid_argument", "`host` is used only with `create`: it puts the label host:<id> on the new issue"));
+            }
+            let short = self.host_short_id(host)?;
+            // Right behind the subcommand, before any `--`.
+            argv.insert(1, format!("--labels=host:{short}"));
+        }
+        let actor = actor_of(&ctx);
+        let db = self
+            .beads
+            .database(target, &prefix)
+            .and_then(|d| d.as_actor(&actor))
+            .map_err(|e| lib_error(&e))?;
+
+        // 5. Run: a write waits for its turn, a read does not.
+        let output = if write {
+            let guard = self.queue.enter(db.dir(), self.options.write_wait).await.map_err(|Busy| {
+                fail(
+                    "busy",
+                    format!(
+                        "Another write to this database did not finish within {} s, so this one did not start and nothing was changed. Try again.",
+                        self.options.write_wait.as_secs()
+                    ),
+                )
+            })?;
+            // The turn is held until `bd` has finished, even if the caller gives up meanwhile.
+            tokio::task::spawn_blocking(move || {
+                let _turn = guard;
+                db.run(&argv)
+            })
+            .await
+        } else {
+            tokio::task::spawn_blocking(move || db.run(&argv)).await
+        };
+        let output = output.map_err(|e| fail("internal", format!("the bd run was interrupted: {e}")))?.map_err(|e| lib_error(&e))?;
+        Ok(ToolOutput::text(render(&output, self.options.max_output)))
+    }
+
+    /// The target and the prefix of its database.
+    fn resolve(&self, system: &str) -> Result<(Target, String), ToolError> {
+        let existing_or = |target: Target, derived: String| -> Result<(Target, String), ToolError> {
+            let prefix = match self.beads.existing(target.clone()).map_err(|e| lib_error(&e))? {
+                Some(db) => db.prefix().to_string(),
+                None => derived,
+            };
+            Ok((target, prefix))
+        };
+        if system.eq_ignore_ascii_case("general") {
+            return existing_or(Target::General, general_prefix().to_string());
+        }
+        if let Some(area) = system.strip_prefix("area:") {
+            let target = Target::area(area).map_err(|e| fail("invalid_argument", e.to_string()))?;
+            return existing_or(target, area_prefix(area));
+        }
+        let systems = self.systems.systems();
+        let found = systems.iter().find(|s| s.prefix.eq_ignore_ascii_case(system) || s.id.eq_ignore_ascii_case(system));
+        match found {
+            Some(s) => Ok((Target::system(&s.id).map_err(|e| lib_error(&e))?, s.prefix.clone())),
+            None => {
+                let known = if systems.is_empty() {
+                    "there are no systems yet".to_string()
+                } else {
+                    systems.iter().map(|s| format!("{} ({})", s.prefix, s.name)).collect::<Vec<_>>().join(", ")
+                };
+                Err(fail(
+                    "unknown_system",
+                    format!(
+                        "There is no system {:?}. Known systems (prefix and name): {known}. Use `general` for an issue that belongs to no system, or `area:<id>` for an area.",
+                        shown(system)
+                    ),
+                ))
+            }
+        }
+    }
+
+    fn host_short_id(&self, host: &str) -> Result<String, ToolError> {
+        let hosts = self.systems.hosts();
+        match hosts.iter().find(|h| h.short_id().eq_ignore_ascii_case(host) || h.id.eq_ignore_ascii_case(host)) {
+            Some(h) => Ok(h.short_id()),
+            None => {
+                let known: Vec<String> = hosts
+                    .iter()
+                    .take(20)
+                    .map(|h| match &h.machine_name {
+                        Some(n) => format!("{} ({n})", h.short_id()),
+                        None => h.short_id(),
+                    })
+                    .collect();
+                Err(fail(
+                    "unknown_host",
+                    format!(
+                        "There is no host {:?}. Known hosts (short id and name): {}.",
+                        shown(host),
+                        if known.is_empty() { "none yet".to_string() } else { known.join(", ") }
+                    ),
+                ))
+            }
+        }
+    }
+}
+
+/// `<cli>:<conversation id>`, at most 128 characters.
+fn actor_of(ctx: &CallContext) -> String {
+    let mut a = format!("{}:{}", ctx.cli.as_str(), ctx.conversation.as_str());
+    a.truncate(128);
+    a
+}
+
+/// A name the agent sent, shortened and limited to printable ASCII before it is echoed back.
+fn shown(s: &str) -> String {
+    let t: String = s.chars().take(64).map(|c| if c.is_ascii_graphic() { c } else { '?' }).collect();
+    if s.chars().count() > 64 {
+        t + "..."
+    } else {
+        t
+    }
+}
+
+fn cut(mut s: String, max: usize) -> String {
+    if s.len() > max {
+        let mut at = max;
+        while !s.is_char_boundary(at) {
+            at -= 1;
+        }
+        s.truncate(at);
+    }
+    s
+}
+
+/// The error for the agent. The text of `bd`'s standard error goes through the redaction first.
+fn lib_error(e: &Error) -> ToolError {
+    match e {
+        Error::NotAllowed(m) => fail("not_allowed", m.clone()),
+        Error::NoDatabase(_) => fail(
+            "no_database",
+            "Nothing has been recorded for this target yet: its database is created by the first write (a create). There are no issues to read.",
+        ),
+        Error::Failed { subcommand, code, stderr } => {
+            let text = cut(partnerit_secrets::redact(stderr.expose()).text, 2048);
+            let code = code.map_or("none (killed by a signal)".to_string(), |c| c.to_string());
+            fail("bd_failed", format!("bd {subcommand} failed with exit code {code}: {}", text.trim()))
+        }
+        Error::TimedOut { .. } => fail("timed_out", e.to_string()),
+        Error::PrefixTaken { .. } | Error::PrefixMismatch { .. } | Error::InvalidPrefix { .. } => fail("prefix_conflict", e.to_string()),
+        Error::InvalidName { .. } => fail("invalid_argument", e.to_string()),
+        other => fail("bd_error", other.to_string()),
+    }
+}
+
+/// The result text: `bd`'s output redacted and bounded, with the warnings of `bd` after it.
+fn render(out: &RunOutput, max: usize) -> String {
+    let redacted = partnerit_secrets::redact(&out.stdout).text;
+    let total = redacted.len();
+    let mut text = cut(redacted, max);
+    if text.len() < total {
+        text.push_str(&format!(
+            "\n[output cut: the first {} of {total} bytes are shown; narrow the call, for example with --limit, --status or a search]",
+            text.len()
+        ));
+    }
+    if text.trim().is_empty() {
+        text = "(bd printed nothing: the command succeeded)".to_string();
+    }
+    if !out.stderr.is_empty() {
+        let warn = cut(partnerit_secrets::redact(out.stderr.expose()).text, 1024);
+        text.push_str(&format!("\n[bd warnings: {}]", warn.trim()));
+    }
+    text
+}
+
+/// Flags that take no value: the token after them is not their value.
+const BOOLEAN_FLAGS: &[&str] = &[
+    "all", "assigned", "brief", "brief-deps", "children", "claim", "dry-run", "explain", "flat", "include-comments",
+    "include-dependents", "include-deferred", "local-time", "long", "no-activity", "no-assignee", "no-blocked",
+    "no-inherit-labels", "no-labels", "no-parent", "overdue", "plain", "pretty", "r", "ready", "refs", "reverse",
+    "sections", "short", "silent", "suggest-next", "thread", "tree", "u", "unassigned", "deferred",
+];
+
+/// Subcommands whose first plain argument is an issue identifier.
+const ID_COMMANDS: &[&str] = &[
+    "show", "update", "note", "close", "reopen", "comment", "unclaim", "defer", "undefer", "children", "dep add",
+    "dep remove", "dep relate", "dep unrelate", "dep list", "dep tree", "link", "label add", "label remove",
+];
+
+fn looks_like_issue_id(s: &str) -> bool {
+    s.len() <= 64
+        && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && s.contains('-')
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+}
+
+/// The audit summary of a call (see `partnerit_mcp::ArgSummary`), written before the call runs: the target as named, the
+/// subcommand, the issue identifier when the call names one, the option names and the lengths of the free text.
+/// Nothing of a title, description, note or reason is copied, and a value that holds a secret is not copied either.
+pub fn summarise_args(args: &Map<String, Value>) -> String {
+    let word = |s: &str| -> Value {
+        let ok = !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.'));
+        if ok && partnerit_secrets::scan(s).is_empty() {
+            json!(s)
+        } else {
+            json!("(withheld)")
+        }
+    };
+    let system = args.get("system").and_then(Value::as_str).map_or(Value::Null, word);
+    let host = args.get("host").and_then(Value::as_str).map(word);
+    let argv: Vec<String> = args
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(|v| v.as_str().unwrap_or_default().to_string()).collect())
+        .unwrap_or_default();
+
+    // Only an allowed subcommand is named; anything else may be text the agent should not have sent.
+    let rule = allow::check(&argv).ok().map(|c| c.rule);
+    let command = rule.map_or("(not allowed)".to_string(), |r| r.path.join(" "));
+    let words = rule.map_or(0, |r| r.path.len());
+    let takes_id = ID_COMMANDS.contains(&command.as_str());
+
+    let mut options: Vec<String> = Vec::new();
+    let mut lengths: Vec<usize> = Vec::new();
+    let mut issue: Option<String> = None;
+    let mut ended = false; // after a bare `--` everything is plain
+    let mut skip_value = false;
+    for token in argv.iter().skip(words) {
+        if skip_value {
+            skip_value = false;
+            lengths.push(token.len());
+            continue;
+        }
+        if !ended && token == "--" {
+            ended = true;
+            continue;
+        }
+        if !ended && token.starts_with('-') && token.len() > 1 {
+            let body = token.trim_start_matches('-');
+            let (name, value) = match body.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (body, None),
+            };
+            let name_ok = !name.is_empty() && name.len() <= 40 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            if name_ok {
+                options.push(name.to_string());
+            }
+            match value {
+                Some(v) => lengths.push(v.len()),
+                None if !BOOLEAN_FLAGS.contains(&name) => skip_value = true,
+                None => {}
+            }
+            continue;
+        }
+        if takes_id && issue.is_none() && looks_like_issue_id(token) {
+            issue = Some(token.clone());
+        } else {
+            lengths.push(token.len());
+        }
+    }
+    let mut v = json!({
+        "system": system,
+        "command": command,
+        "issue": issue,
+        "options": options,
+        "text_lengths": lengths,
+    });
+    if let Some(h) = host {
+        v["host"] = h;
+    }
+    cut(v.to_string(), 512)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    // Visibly fake, built from parts so that no secret-shaped literal is in the source.
+    fn fake_secret() -> String {
+        ["API", "_TOKEN", "=fake-not-secret-", "bd-0001"].concat()
+    }
+
+    #[test]
+    fn the_summary_holds_names_and_lengths_but_no_text() {
+        let s = summarise_args(&m(json!({"system": "web1", "args": ["create", "--title=Renew the certificate", "--description=State: expired", "--priority=2"]})));
+        let v: Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["system"], "web1");
+        assert_eq!(v["command"], "create");
+        assert_eq!(v["options"], json!(["title", "description", "priority"]));
+        assert_eq!(v["text_lengths"], json!([21, 14, 1]));
+        assert!(!s.contains("Renew") && !s.contains("expired"), "{s}");
+    }
+
+    #[test]
+    fn the_summary_names_the_issue_and_skips_the_value_of_a_flag() {
+        let s = summarise_args(&m(json!({"system": "web1", "args": ["update", "--title", "fix-it", "web1-ab3", "--claim"]})));
+        let v: Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["issue"], "web1-ab3");
+        assert_eq!(v["options"], json!(["title", "claim"]));
+        assert!(!s.contains("fix-it"), "{s}");
+        let s = summarise_args(&m(json!({"system": "web1", "args": ["note", "web1-ab3", "a note that is long"]})));
+        let v: Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["issue"], "web1-ab3");
+        assert_eq!(v["text_lengths"], json!([19]));
+        // A read names no issue; a title that looks like an identifier is a length.
+        let v: Value = serde_json::from_str(&summarise_args(&m(json!({"system": "web1", "args": ["create", "fix-it"]})))).unwrap();
+        assert_eq!(v["issue"], Value::Null);
+    }
+
+    #[test]
+    fn the_summary_never_carries_a_secret_or_a_command_that_is_not_allowed() {
+        let secret = fake_secret();
+        let s = summarise_args(&m(json!({"system": secret, "args": ["create", format!("--description={secret}")], "host": secret})));
+        assert!(!s.contains("fake-not-secret"), "{s}");
+        assert!(s.contains("(withheld)"), "{s}");
+        let s = summarise_args(&m(json!({"system": "web1", "args": [secret, "x"]})));
+        assert!(!s.contains("fake-not-secret") && s.contains("(not allowed)"), "{s}");
+        let s = summarise_args(&m(json!({"system": "web1", "args": ["sql", "drop table x"]})));
+        assert!(!s.contains("drop") && s.contains("(not allowed)"), "{s}");
+        // Wrong types do not panic.
+        let _ = summarise_args(&m(json!({"system": 5, "args": [1, null]})));
+    }
+
+    #[test]
+    fn the_option_of_a_hit_is_named() {
+        let argv: Vec<String> = ["create", "--description=x", "--notes", "y", "plain"].map(String::from).to_vec();
+        assert_eq!(option_of(&argv, 1).as_deref(), Some("--description"));
+        assert_eq!(option_of(&argv, 3).as_deref(), Some("--notes"));
+        assert_eq!(option_of(&argv, 4), None);
+        assert_eq!(option_of(&argv, 0), None);
+    }
+
+    #[test]
+    fn the_shape_of_the_arguments_is_checked() {
+        let bad = |v: Value| parse(&m(v)).err().map(|e| (e.code, e.message));
+        assert!(bad(json!({"args": ["list"]})).unwrap().1.contains("`system` is required"));
+        assert!(bad(json!({"system": "a"})).unwrap().1.contains("`args` is required"));
+        assert!(bad(json!({"system": "a", "args": []})).unwrap().1.contains("1 to 64"));
+        let (code, msg) = bad(json!({"system": "a", "args": ["list", 5]})).unwrap();
+        assert_eq!(code, "invalid_argument");
+        assert!(msg.contains("item 1 is a number"), "{msg}");
+        assert!(bad(json!({"system": "a", "args": ["list"], "host": 3})).unwrap().1.contains("`host`"));
+        assert!(bad(json!({"system": "a", "args": ["list"]})).is_none());
+    }
+
+    #[test]
+    fn a_secret_in_any_string_is_found_with_its_place_and_no_text() {
+        let secret = fake_secret();
+        let args = m(json!({"system": "web1", "args": ["create", "--title=ok", "--description", secret]}));
+        let call = parse(&args).unwrap();
+        let hits = scan_call(&call);
+        assert_eq!(hits.len(), 1, "{}", hits.len());
+        assert_eq!(hits[0].0.field, "args[3]");
+        assert_eq!(hits[0].0.shown, "`args` item 3 (option --description)");
+        assert!(hits[0].1.starts_with("text.secret."));
+    }
+
+    #[test]
+    fn the_output_is_redacted_and_bounded_with_a_note() {
+        let secret = fake_secret();
+        let out = RunOutput { stdout: format!("{{\"notes\": \"{secret}\"}}"), json: None, stderr: crate::Captured::new(String::new()) };
+        let text = render(&out, 1000);
+        assert!(!text.contains("fake-not-secret") && text.contains("[REDACTED:"), "{text}");
+        let long = RunOutput { stdout: "é".repeat(500), json: None, stderr: crate::Captured::new("a warning".into()) };
+        let text = render(&long, 101);
+        assert!(text.contains("[output cut: the first 100 of 1000 bytes are shown") && text.contains("[bd warnings: a warning]"), "{text}");
+        let empty = RunOutput { stdout: String::new(), json: None, stderr: crate::Captured::new(String::new()) };
+        assert!(render(&empty, 10).contains("printed nothing"));
+    }
+
+    #[test]
+    fn the_area_prefix_is_a_valid_prefix() {
+        for a in ["web", "db-2_x", "9", "a-b-c-d-e-f-g-h-i-j-k"] {
+            let p = area_prefix(a);
+            crate::validate_prefix(&p).unwrap_or_else(|e| panic!("{a}: {p}: {e}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn writes_to_one_directory_run_in_arrival_order_and_a_long_wait_is_busy() {
+        let q = Arc::new(WriteQueue::default());
+        let dir = PathBuf::from("/x/db-a");
+        let first = q.enter(&dir, Duration::from_secs(1)).await.ok().unwrap();
+        // Another directory does not wait.
+        assert!(q.enter(Path::new("/x/db-b"), Duration::from_millis(50)).await.is_ok());
+        // The same directory: busy after the bound.
+        assert!(q.enter(&dir, Duration::from_millis(50)).await.is_err());
+        // Arrival order: waiters get the turn one by one in the order they came.
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut tasks = Vec::new();
+        for i in 0..5 {
+            let (q, dir, order) = (q.clone(), dir.clone(), order.clone());
+            tasks.push(tokio::spawn(async move {
+                let g = q.enter(&dir, Duration::from_secs(10)).await.ok().unwrap();
+                order.lock().unwrap().push(i);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                drop(g);
+            }));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drop(first);
+        for t in tasks {
+            t.await.unwrap();
+        }
+        assert_eq!(*order.lock().unwrap(), vec![0, 1, 2, 3, 4]);
+    }
+}

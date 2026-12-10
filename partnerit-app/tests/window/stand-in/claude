@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+# A stand-in for Claude Code in the free agent case of tests/e2e-window.sh: it is found first on PATH only when that
+# script puts this directory there. It makes no model call. With the arguments the window gives a Claude Code launch
+# it does just enough to be checked:
+#   1. unless the working directory holds a file named `partnerit-stand-in-no-hooks`, it runs the SessionStart hook command
+#      from the launch's --settings file (the real partnerit-hook-bridge), so the launch can become guarded;
+#   2. it starts the MCP server of the launch's --mcp-config file (the real partnerit-mcp-bridge with the one-time token),
+#      sends initialize and tools/list, and prints every tool name as "PARTNERIT-TOOL: <name>";
+#   3. it prints "PARTNERIT-STAND-IN: pid=<pid>" and then reads lines typed in its terminal, keeping the bridge connected, until
+#      it is killed (the window ends it when the tab closes or the login ends) or told to end:
+#        /cd <dir>     changes its working directory, like Copilot CLI's `/cd` (no hook fires for it, as in the real
+#                      CLI; the next hook event carries the new `cwd`), and prints "PARTNERIT-CD: <dir>";
+#        /run <cmd>    sends <cmd> to the PreToolUse hook as a Bash call from the current directory (it never runs it)
+#                      and prints "PARTNERIT-HOOK: PreToolUse exit=<code> decision=<allow|deny> approval=<id or ->";
+#        /exit <code>  runs the SessionEnd hook, prints "PARTNERIT-STAND-IN: exit <code>" and exits with that code by itself,
+#                      like a CLI the user leaves with `/exit` (job-4ga).
+# Every line it prints starts with "PARTNERIT-", so the page can read them from the terminal. It never prints a credential.
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+
+def say(text):
+    sys.stdout.write(text + "\r\n")
+    sys.stdout.flush()
+
+
+def option(name):
+    args = sys.argv[1:]
+    for i, a in enumerate(args):
+        if a == name and i + 1 < len(args):
+            return args[i + 1]
+    return None
+
+
+def run_hook(settings_path, name, event):
+    """Runs the hook command of `name` from the launch's settings with `event` (the real partnerit-hook-bridge)."""
+    with open(settings_path) as f:
+        settings = json.load(f)
+    command = settings["hooks"][name][0]["hooks"][0]["command"]
+    event = {"session_id": "partnerit-stand-in", "hook_event_name": name, "cwd": os.getcwd(), **event}
+    return subprocess.run(["sh", "-c", command], input=json.dumps(event).encode(), capture_output=True, timeout=20)
+
+
+def session_start_hook(settings_path):
+    r = run_hook(settings_path, "SessionStart", {"source": "startup"})
+    say(f"PARTNERIT-HOOK: SessionStart exit={r.returncode}")
+
+
+def pre_tool_hook(settings_path, command, n):
+    r = run_hook(settings_path, "PreToolUse", {
+        "tool_name": "Bash", "tool_input": {"command": command, "description": "stand-in"}, "tool_use_id": f"toolu_stand_in_{n}"})
+    out = r.stdout.decode(errors="replace").strip()
+    decision, approval = "allow", "-"
+    if out:
+        try:
+            spec = json.loads(out).get("hookSpecificOutput", {})
+        except ValueError:
+            spec = {}
+        decision = spec.get("permissionDecision", "unreadable")
+        reason = spec.get("permissionDecisionReason", "")
+        found = re.search(r"\bap-[A-Za-z0-9-]+", reason)
+        if found:
+            approval = found.group(0)
+    say(f"PARTNERIT-HOOK: PreToolUse exit={r.returncode} decision={decision} approval={approval}")
+
+
+def commands(settings, hooks, proc):
+    """Reads the lines typed in the terminal until /exit."""
+    n = 0
+    for line in sys.stdin:
+        line = line.strip()
+        if line.startswith("/cd "):
+            try:
+                os.chdir(line[4:].strip())
+                say(f"PARTNERIT-CD: {os.getcwd()}")
+            except OSError as e:
+                say(f"PARTNERIT-CD: error: {e.strerror}")
+        elif line.startswith("/run ") and hooks:
+            n += 1
+            pre_tool_hook(settings, line[5:].strip(), n)
+        elif line.startswith("/exit"):
+            code = int(line[5:].strip() or "0")
+            if hooks:
+                run_hook(settings, "SessionEnd", {"reason": "prompt_input_exit"})
+            proc.terminate()
+            say(f"PARTNERIT-STAND-IN: exit {code}")
+            return code
+    # The terminal's input ended: wait to be killed, as before.
+    while True:
+        time.sleep(3600)
+
+
+def rpc(proc, message):
+    proc.stdin.write((json.dumps(message) + "\n").encode())
+    proc.stdin.flush()
+
+
+def answer(proc, wanted_id, deadline):
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            return None
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        if m.get("id") == wanted_id:
+            return m
+    return None
+
+
+def main():
+    settings = option("--settings")
+    mcp = option("--mcp-config")
+    if not settings or not mcp:
+        say("PARTNERIT-STAND-IN: error: --settings and --mcp-config are required")
+        return 2
+    hooks = not os.path.exists("partnerit-stand-in-no-hooks")
+    if hooks:
+        session_start_hook(settings)
+    else:
+        say("PARTNERIT-HOOK: skipped")
+    with open(mcp) as f:
+        server = json.load(f)["mcpServers"]["partnerit"]
+    proc = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    deadline = time.time() + 20
+    rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "partnerit-stand-in", "version": "0"}}})
+    init = answer(proc, 1, deadline)
+    if not init or "result" not in init:
+        say(f"PARTNERIT-STAND-IN: error: initialize failed: {json.dumps(init)[:200]}")
+    else:
+        rpc(proc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+        rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        listed = answer(proc, 2, deadline)
+        for tool in (listed or {}).get("result", {}).get("tools", []):
+            say(f"PARTNERIT-TOOL: {tool['name']}")
+        say(f"PARTNERIT-TOOLS: {len((listed or {}).get('result', {}).get('tools', []))}")
+    say(f"PARTNERIT-STAND-IN: pid={os.getpid()}")
+    return commands(settings, hooks, proc)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

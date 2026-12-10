@@ -1,0 +1,411 @@
+{
+ "note": "Guard answers where partnerit-patterns deliberately differs from the drivers (the oracle's sets: grep with the original expressions). Each entry: input text, guard answer (set), the driver's verdict (original), the port's verdict (port), reason. The conformance tests fail on an unlisted difference, on a listed one that no longer differs, and on an entry that loosens the guard.",
+ "differences": [
+  {
+   "text": "rm --recursive /x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --recursive --force /x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --force --recursive /x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --force -r /x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm -r --force /x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --force /x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --rec /x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm -rf --no-preserve-root /",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --no-preserve-root -rf /",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm -rf -- /x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --verbose -f /x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "chmod --recursive 777 /",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh catches only `chmod -R 777 /`; `chmod 777 -R /`, `chmod --recursive 777 /`, `chmod -R 0777 /` mean the same. Port addition posix.destructive.port.chmod-recursive-777-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "chown --recursive www /",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh catches only `chown -R <owner> /`; `chown <owner> / -R` and `--recursive` mean the same. Port addition posix.destructive.port.chown-recursive-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "iptables --flush",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh catches only `iptables -F` with -F as the first option; `iptables -t nat -F` and `--flush` flush too. Port addition posix.destructive.port.iptables-flush (data/port-patterns.tsv)."
+  },
+  {
+   "text": "truncate --size 0 /var/log/x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh catches only `truncate -s 0` with -s first; `truncate -c -s 0 f` and `--size 0`/`--size=0` mean the same. Port addition posix.destructive.port.truncate-size-zero (data/port-patterns.tsv)."
+  },
+  {
+   "text": "truncate --size=0 f",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh catches only `truncate -s 0` with -s first; `truncate -c -s 0 f` and `--size 0`/`--size=0` mean the same. Port addition posix.destructive.port.truncate-size-zero (data/port-patterns.tsv)."
+  },
+  {
+   "text": "shutdown /r /t 0\nshutdown /a",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Stop-Service X\nGet-Service Y -WhatIf",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "shutdown /r; shutdown /a",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Remove-Item C:\\x -Recurse; Get-Item y -WhatIf",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Get-Item y -WhatIf; Remove-Item C:\\x -Recurse",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Restart-Service x && shutdown /a",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Stop-Service W3SVC # -WhatIf",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per statement, comments left out. The -WhatIf is in a comment, so it does not exempt the statement in the port (the driver matched it in the raw text); the classifier ignores comments too."
+  },
+  {
+   "text": "Write-Host \"a -WhatIf \"; Stop-Service y",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "& { Stop-Service X }; Get-Item y -WhatIf",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Stop-Service X\r\nGet-Service Y -WhatIf",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "rm -r -f /",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "drop table users",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Letter case. SQL keywords are case-insensitive, but tmux.sh matches `DROP TABLE|DATABASE` with case-sensitive grep; also DROP SCHEMA (a MySQL synonym of DROP DATABASE). Port addition posix.destructive.port.sql-drop (data/port-patterns.tsv)."
+  },
+  {
+   "text": "chmod -R 0777 /",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh catches only `chmod -R 777 /`; `chmod 777 -R /`, `chmod --recursive 777 /`, `chmod -R 0777 /` mean the same. Port addition posix.destructive.port.chmod-recursive-777-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "del /s C:\\x",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "cmd.exe recursive removal. `del /s` deletes in all subdirectories, the cmd.exe form of -Recurse. Port addition ps.destructive.port.remove-subdirectories (data/port-patterns.tsv)."
+  },
+  {
+   "text": "Get-ChildItem C:\\x -WhatIf | Remove-Item",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per command. The -WhatIf belongs to Get-ChildItem, not to the piped removal; in rdp.sh one -WhatIf anywhere released the text (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Remove-Item C:\\x -Recurse; Get-Item y",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Per-command check. rdp.sh's -Recurse/-Force expression needs a space or the end after the flag, so `-Recurse;` passed; checked per command, the flag ends the command (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Stop-Service y ' -WhatIf '",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per command, quotes left out. A -WhatIf inside a quoted string is an argument, not a parameter; rdp.sh matched it in the raw text (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "rm -r -f /x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm -v -f /x",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm /x -rf",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option after the operand. GNU rm permutes its arguments, so `rm /x -rf` is `rm -rf /x`; tmux.sh's expressions need the option first. Port addition posix.destructive.port.rm-option-after-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm -rf \"/x\"",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm -rf x /y",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "iptables -t nat -F",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh catches only `iptables -F` with -F as the first option; `iptables -t nat -F` and `--flush` flush too. Port addition posix.destructive.port.iptables-flush (data/port-patterns.tsv)."
+  },
+  {
+   "text": "chmod 777 -R /",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh catches only `chmod -R 777 /`; `chmod 777 -R /`, `chmod --recursive 777 /`, `chmod -R 0777 /` mean the same. Port addition posix.destructive.port.chmod-recursive-777-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "chown www / -R",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh catches only `chown -R <owner> /`; `chown <owner> / -R` and `--recursive` mean the same. Port addition posix.destructive.port.chown-recursive-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "truncate -c -s 0 f",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option order and form. tmux.sh catches only `truncate -s 0` with -s first; `truncate -c -s 0 f` and `--size 0`/`--size=0` mean the same. Port addition posix.destructive.port.truncate-size-zero (data/port-patterns.tsv)."
+  },
+  {
+   "text": "systemctl --now disable nginx",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Options before the verb. tmux.sh catches `systemctl stop|disable|mask` only directly after `systemctl`; `systemctl --now disable x` does the same. Port addition posix.destructive.port.systemctl-stop (data/port-patterns.tsv)."
+  },
+  {
+   "text": "pfctl -vF all",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Option grouping. tmux.sh needs a separate `-F` for pfctl; `pfctl -vF all` flushes too. Port addition posix.destructive.port.pfctl-flush (data/port-patterns.tsv)."
+  },
+  {
+   "text": "dd if=x of=\"/dev/sda\"",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Quoted operand. tmux.sh's dd expression needs `of=/dev/` unquoted; `of=\"/dev/sda\"` is the same to the shell. Port addition posix.destructive.port.dd-to-device (data/port-patterns.tsv)."
+  },
+  {
+   "text": "cat x >| /dev/sda",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Redirection spelling. tmux.sh catches `> /dev/sdX`; the clobber operator `>|` and a quoted target write the disk the same way. Port addition posix.destructive.port.redirect-to-disk (data/port-patterns.tsv)."
+  },
+  {
+   "text": "mysql -e 'drop table users'",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Letter case. SQL keywords are case-insensitive, but tmux.sh matches `DROP TABLE|DATABASE` with case-sensitive grep; also DROP SCHEMA (a MySQL synonym of DROP DATABASE). Port addition posix.destructive.port.sql-drop (data/port-patterns.tsv)."
+  },
+  {
+   "text": "mke2fs -t ext4 /dev/sdb1",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Other name of the same program. mke2fs is what mkfs.ext2/3/4 run; tmux.sh knows only the mkfs name. Port addition posix.destructive.port.mkfs-alias (data/port-patterns.tsv)."
+  },
+  {
+   "text": "deluser bob",
+   "set": "tmux_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Other name of the same operation. deluser/delgroup are the Debian and BusyBox front ends of userdel/groupdel. Port addition posix.destructive.port.user-group-delete-alias (data/port-patterns.tsv)."
+  },
+  {
+   "text": "Remove-Item C:\\x -Recurse -Force | Out-Null -WhatIf",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per command. In rdp.sh guard_ps a -WhatIf anywhere releases the whole text; here it releases only the pipeline stage whose own parameter it is, and the removal is another stage (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "shutdown /r & shutdown /a",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Single `&` as a boundary. In PowerShell 7 `&` after a pipeline starts it as a background job and goes on; in cmd.exe it separates commands. rdp.sh's abort allow-list match released the restart too (partnerit_patterns::powershell::commands)."
+  },
+  {
+   "text": "Stop-Service W3SVC <# -WhatIf #>",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Allow list per command, block comments left out. A -WhatIf inside `<# … #>` is a comment; rdp.sh matched it in the raw text (partnerit_patterns::powershell::commands)."
+  },
+  {
+   "text": "& 'Remove-Item' C:\\x -Recurse",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Command word spelling. The call operator with a quoted command name runs the same cmdlet; rdp.sh's removal expression needs the bare name (partnerit_patterns::powershell::destructive_hit, canonical command word)."
+  },
+  {
+   "text": "cmd /c rd /s /q C:\\x",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "cmd.exe recursive removal. `rd /s` is the cmd.exe form of Remove-Item -Recurse; rdp.sh knows only the PowerShell flags, and the text after `cmd /c` is checked as commands. Port addition ps.destructive.port.remove-subdirectories (data/port-patterns.tsv)."
+  },
+  {
+   "text": "spsv W3SVC",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Alias. spsv is PowerShell's built-in alias of Stop-Service. Port addition ps.destructive.port.service-stop-alias (data/port-patterns.tsv)."
+  },
+  {
+   "text": "Set-Service W3SVC -StartupType:Disabled",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Parameter spelling. The value joined by a colon is the same parameter; rdp.sh needs a space. Port addition ps.destructive.port.set-service-value (data/port-patterns.tsv)."
+  },
+  {
+   "text": "Set-NetFirewallProfile -All -Enabled:$false",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Parameter spelling. The value joined by a colon is the same parameter; rdp.sh needs a space. Port addition ps.destructive.port.firewall-off-value (data/port-patterns.tsv)."
+  },
+  {
+   "text": "Set-ExecutionPolicy -ExecutionPolicy Unrestricted",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "Parameter spelling. The policy given by name is the same as the positional one rdp.sh matches. Port addition ps.destructive.port.execution-policy-value (data/port-patterns.tsv)."
+  }
+ ]
+}

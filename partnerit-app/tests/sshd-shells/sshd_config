@@ -1,0 +1,9 @@
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication no
+PermitRootLogin no
+PerSourcePenalties no
+# A UTF-8 locale on the far side, as administrators' sessions usually have (Debian forwards LANG from the client):
+# in the C locale readline and zle mangle typed non-ASCII bytes, which is a property of the locale, not of the shell.
+SetEnv LANG=C.UTF-8
+LogLevel VERBOSE

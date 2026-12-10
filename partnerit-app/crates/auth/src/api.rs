@@ -1,0 +1,162 @@
+//! The HTTP side: the endpoints of the server, in blocking form. Call from a thread, not from an async task.
+//! Nothing here logs; errors carry no response bodies and no URLs.
+
+use std::sync::Once;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::error::AuthError;
+use crate::jwt::KeySet;
+use crate::secret::Secret;
+
+/// The protected resource: must be named in every authorization and token request, otherwise the server issues an
+/// opaque token that cannot be verified offline.
+pub const RESOURCE: &str = "urn:partnerit:api";
+
+static TLS_PROVIDER: Once = Once::new();
+
+/// reqwest is built without a bundled crypto provider; this installs rustls' `ring` provider once. When the
+/// application has installed another provider before, that one stays.
+#[allow(deprecated)]
+fn install_tls_provider() {
+    // The ring provider is marked deprecated because it offers no post-quantum key exchange; classical TLS 1.3 is
+    // enough for this client, and ring avoids the C++ build of aws-lc.
+    TLS_PROVIDER.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
+pub(crate) struct TokenResponse {
+    pub access_token: Secret,
+    pub refresh_token: Option<Secret>,
+}
+
+#[derive(Deserialize)]
+struct RawTokenResponse {
+    access_token: String,
+    refresh_token: Option<String>,
+}
+
+pub(crate) struct Api {
+    client: reqwest::blocking::Client,
+    base: String,
+}
+
+fn network(error: reqwest::Error) -> AuthError {
+    let error = error.without_url();
+    let kind = if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connection failed"
+    } else {
+        "request failed"
+    };
+    AuthError::Network(kind.to_string())
+}
+
+/// Turns an error answer into an error value without keeping the body: only a sanitised `error` member survives.
+fn error_from(response: reqwest::blocking::Response) -> AuthError {
+    let status = response.status().as_u16();
+    let body: Option<Value> = response.json().ok();
+    let code = body
+        .as_ref()
+        .and_then(|b| b.get("error"))
+        .and_then(Value::as_str)
+        .map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(64).collect::<String>())
+        .filter(|s| !s.is_empty());
+    match code {
+        Some(error) if (400..500).contains(&status) && status != 429 => AuthError::Rejected { error, status },
+        _ => AuthError::ServerStatus(status),
+    }
+}
+
+impl Api {
+    pub fn new(base: &str, timeout: Duration) -> Result<Self, AuthError> {
+        install_tls_provider();
+        let client = reqwest::blocking::Client::builder()
+            .timeout(timeout)
+            .connect_timeout(timeout.min(Duration::from_secs(5)))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("partnerit-app")
+            .build()
+            .map_err(|_| AuthError::Network("the HTTP client could not be created".into()))?;
+        Ok(Api { client, base: base.trim_end_matches('/').to_string() })
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("{}{}", self.base, path)
+    }
+
+    pub fn register_device(&self, name: &str) -> Result<String, AuthError> {
+        let response = self.client.post(self.url("/api/auth/device/register")).json(&serde_json::json!({ "name": name })).send().map_err(network)?;
+        if !response.status().is_success() {
+            return Err(error_from(response));
+        }
+        let body: Value = response.json().map_err(|_| AuthError::Protocol("the registration answer is not JSON"))?;
+        body.get("device_id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string).ok_or(AuthError::Protocol("the registration answer has no device_id"))
+    }
+
+    /// Returns the raw document (cached as it is) and the parsed keys.
+    pub fn fetch_keys(&self) -> Result<(String, KeySet), AuthError> {
+        let response = self.client.get(self.url("/api/auth/jwks")).send().map_err(network)?;
+        if !response.status().is_success() {
+            return Err(error_from(response));
+        }
+        let text = response.text().map_err(network)?;
+        let keys = KeySet::from_jwks(&text)?;
+        if keys.is_empty() {
+            return Err(AuthError::Protocol("the key set holds no usable key"));
+        }
+        Ok((text, keys))
+    }
+
+    fn token(&self, form: &[(&str, &str)]) -> Result<TokenResponse, AuthError> {
+        let response = self.client.post(self.url("/api/auth/oauth2/token")).form(form).send().map_err(network)?;
+        if !response.status().is_success() {
+            return Err(error_from(response));
+        }
+        let raw: RawTokenResponse = response.json().map_err(|_| AuthError::Protocol("the token answer has an unexpected shape"))?;
+        if raw.access_token.is_empty() {
+            return Err(AuthError::Protocol("the token answer has no access token"));
+        }
+        Ok(TokenResponse { access_token: Secret::new(raw.access_token), refresh_token: raw.refresh_token.filter(|t| !t.is_empty()).map(Secret::new) })
+    }
+
+    pub fn exchange_code(&self, device_id: &str, code: &str, redirect_uri: &str, verifier: &str) -> Result<TokenResponse, AuthError> {
+        self.token(&[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", redirect_uri),
+            ("code_verifier", verifier),
+            ("client_id", device_id),
+            ("resource", RESOURCE),
+        ])
+    }
+
+    pub fn refresh(&self, device_id: &str, refresh_token: &str) -> Result<TokenResponse, AuthError> {
+        self.token(&[("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", device_id), ("resource", RESOURCE)])
+    }
+
+    /// The revocation endpoint of the server's metadata (RFC 8414), when it has one on its own origin.
+    pub fn revocation_endpoint(&self) -> Result<Option<String>, AuthError> {
+        let response = self.client.get(self.url("/.well-known/oauth-authorization-server")).send().map_err(network)?;
+        if !response.status().is_success() {
+            return Err(error_from(response));
+        }
+        let body: Value = response.json().map_err(|_| AuthError::Protocol("the metadata is not JSON"))?;
+        let endpoint = body.get("revocation_endpoint").and_then(Value::as_str);
+        // Refresh tokens are only ever sent to the server the user logged in to.
+        Ok(endpoint.filter(|e| e.starts_with(&format!("{}/", self.base))).map(str::to_string))
+    }
+
+    pub fn revoke(&self, endpoint: &str, device_id: &str, refresh_token: &str) -> Result<(), AuthError> {
+        let response = self.client.post(endpoint).form(&[("token", refresh_token), ("token_type_hint", "refresh_token"), ("client_id", device_id)]).send().map_err(network)?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(error_from(response))
+        }
+    }
+}

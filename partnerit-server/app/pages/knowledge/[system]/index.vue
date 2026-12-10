@@ -1,0 +1,225 @@
+<script setup lang="ts">
+// One system of the knowledge base: its hosts, its facts with the command each was read with and when, and its
+// documents (GET /api/manager/knowledge/systems/<system>; the facts with their filters and pages come from
+// GET .../systems/<system>/facts). The system is named by the registry when a station uploaded an entry for it.
+// A host may be in several systems: the other systems of each host come from the registry's row of this system
+// (GET /api/manager/knowledge/registry, which carries the placements; the system's own answer does not) and are shown
+// as information, "also in". The collision badge means only that another system uses the prefix.
+import type { Fact, Page, RegistryRow, SystemDetail } from '~/utils/api-types'
+import type { AlsoIn } from '~/utils/knowledge'
+
+const { t, n } = useI18n()
+const { systemName } = useDirectory()
+const route = useRoute()
+const id = computed(() => param(route.params.system))
+const api = computed(() => `/api/manager/knowledge/systems/${segment(id.value)}`)
+const { data, state, detail, reload } = useApi<SystemDetail>(() => ({ path: api.value }))
+
+const list = useListQuery({ filters: ['host', 'prefix', 'q', 'history', 'include_gone'], sorts: ['key', 'collected_at'], defaultSort: 'key', defaultOrder: 'asc', descendingFirst: ['collected_at'] })
+const facts = useApi<Page<Fact>>(() => ({ path: `${api.value}/facts`, query: list.apiQuery.value }), {
+  announce: (page) => (page.total ? t('knowledge.factsFound', { count: n(page.total) }) : t('knowledge.factsEmpty')),
+})
+
+const system = computed(() => data.value?.system ?? null)
+const title = computed(() => {
+  if (system.value?.unassigned || id.value === UNASSIGNED_SYSTEM) return t('knowledge.unassigned')
+  // Until the server has answered, and when it knows no such system, the page does not claim anything about a name.
+  if (!system.value) return t('knowledge.system')
+  return system.value.name ? t('knowledge.one', { name: system.value.name }) : t('knowledge.oneUnnamed')
+})
+const crumbs = computed(() => [{ to: '/knowledge', label: t('knowledge.title') }])
+const hostOptions = computed(() => (data.value?.hosts ?? []).map((host) => ({ value: host.host_id, label: host.machine_name ?? host.host_id })))
+const machineOf = (hostId: string | null) => data.value?.hosts.find((host) => host.host_id === hostId)?.machine_name ?? null
+/** With the history shown, or the facts that are gone: the column that says which row is which. */
+const withState = computed(() => list.values.value.history !== '' || list.values.value.include_gone !== '')
+const superseded = computed(() => new Set((facts.data.value?.items ?? []).map((fact) => fact.supersedes).filter(Boolean)))
+
+/** The registry's row of this system, for the other systems of its hosts; none for the hosts without a system. */
+const registry = useApi<Page<RegistryRow>>(() => (id.value === UNASSIGNED_SYSTEM ? null : { path: '/api/manager/knowledge/registry', query: { q: id.value, limit: 200 } }))
+const registryRow = computed(() => registry.data.value?.items.find((row) => row.system_id === id.value) ?? null)
+function otherSystems(hostId: string): AlsoIn[] {
+  const row = registryRow.value
+  const host = row?.hosts.find((h) => h.host_id === hostId)
+  return row && host ? alsoIn(row, host) : []
+}
+</script>
+
+<template>
+  <div class="page">
+    <PageHead :title="title" :crumbs="crumbs">
+      <template v-if="system?.collision" #state>
+        <NuxtLink class="badge badge-warning" :to="{ path: '/knowledge/registry', query: { q: id, collisions: '1' } }"><AppIcon name="conflict" /><span>{{ t('knowledge.collision') }}</span></NuxtLink>
+      </template>
+    </PageHead>
+
+    <ViewState v-if="state !== 'ready'" :state="state" :detail="detail" :back="{ to: '/knowledge', label: t('knowledge.backToList') }" @retry="reload" />
+    <template v-else-if="system && data">
+      <section class="panel facts" aria-labelledby="system-about">
+        <h2 id="system-about">{{ t('knowledge.about') }}</h2>
+        <dl>
+          <dt>{{ t('common.name') }}</dt>
+          <dd><template v-if="system.name">{{ system.name }}</template><span v-else class="muted">{{ system.unassigned ? t('knowledge.unassignedText') : t('knowledge.noName') }}</span></dd>
+          <dt>{{ t('common.identifier') }}</dt>
+          <dd><CopyValue :value="system.system_id" :what="t('common.systemId')" /></dd>
+          <dt>{{ t('knowledge.prefix') }}</dt>
+          <dd><code v-if="system.prefix">{{ system.prefix }}</code><NoValue v-else /></dd>
+          <dt>{{ t('knowledge.area') }}</dt>
+          <dd><template v-if="system.area">{{ system.area }}</template><NoValue v-else /></dd>
+          <dt>{{ t('knowledge.firstSeen') }}</dt>
+          <dd><TimeUtc :value="system.first_seen_at" zone /></dd>
+          <dt>{{ t('knowledge.lastSeen') }}</dt>
+          <dd><TimeUtc :value="system.last_seen_at" zone /></dd>
+        </dl>
+        <p>
+          <NuxtLink :to="{ path: '/incidents', query: { system: id } }">{{ t('knowledge.incidentsOf') }}</NuxtLink>
+          ·
+          <NuxtLink :to="{ path: '/issues', query: { system: id } }">{{ t('knowledge.issuesOf') }}</NuxtLink>
+          ·
+          <NuxtLink :to="{ path: '/audit', query: { system: id } }">{{ t('knowledge.auditOf') }}</NuxtLink>
+        </p>
+      </section>
+
+      <section class="section" aria-labelledby="system-hosts">
+        <div class="section-head">
+          <h2 id="system-hosts">{{ t('knowledge.hosts') }}</h2>
+          <span class="count">{{ n(data.hosts.length) }}</span>
+        </div>
+        <p v-if="!data.hosts.length" class="muted">{{ t('knowledge.hostsEmpty') }}</p>
+        <div v-else class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">{{ t('knowledge.host') }}</th>
+                <th scope="col">{{ t('knowledge.identity') }}</th>
+                <th scope="col" class="num">{{ t('knowledge.facts') }}</th>
+                <th scope="col">{{ t('knowledge.alsoInColumn') }}</th>
+                <th scope="col">{{ t('knowledge.firstSeen') }}</th>
+                <th scope="col">{{ t('knowledge.lastSeen') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="host in data.hosts" :key="host.host_id">
+                <th scope="row" :data-label="t('knowledge.host')">
+                  <span class="cell-lines">
+                    <span v-if="host.machine_name">{{ host.machine_name }}</span>
+                    <CopyValue :value="host.host_id" :what="t('common.hostId')" short width="14rem" />
+                  </span>
+                </th>
+                <td :data-label="t('knowledge.identity')"><HostIdentity :addresses="host.addresses" :fingerprints="host.fingerprints" /></td>
+                <td class="num" :data-label="t('knowledge.facts')">
+                  <NuxtLink :to="list.location({ host: host.host_id, page: 1 })">{{ n(host.current_facts) }}</NuxtLink>
+                </td>
+                <td :data-label="t('knowledge.alsoInColumn')">
+                  <ul v-if="otherSystems(host.host_id).length" class="plain-list" data-also-in>
+                    <li v-for="other in otherSystems(host.host_id)" :key="`${other.system_id}/${other.other_host_id ?? ''}`">
+                      <NuxtLink :to="systemPage(other.system_id)">{{ systemName(other.system_id) ?? t('knowledge.otherSystem') }}</NuxtLink>
+                      <span v-if="other.other_host_id" class="cell-sub">{{ t('knowledge.asHost') }} <CopyValue :value="other.other_host_id" :what="t('common.hostId')" short width="8rem" /></span>
+                    </li>
+                  </ul>
+                  <NoValue v-else />
+                </td>
+                <td :data-label="t('knowledge.firstSeen')"><TimeUtc :value="host.first_seen_at" minutes /></td>
+                <td :data-label="t('knowledge.lastSeen')"><TimeUtc :value="host.last_seen_at" minutes /></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="system-facts">
+        <div class="section-head">
+          <h2 id="system-facts">{{ t('knowledge.factsTitle') }}</h2>
+        </div>
+        <FilterForm :list="list" :label="t('knowledge.factsFilters')">
+          <template #default="{ form }">
+            <FieldSelect v-model="form.host" name="host" :label="t('knowledge.host')" :options="hostOptions" />
+            <FieldText v-model="form.prefix" name="prefix" :label="t('knowledge.keyPrefix')" mono />
+            <FieldText v-model="form.q" name="q" type="search" :label="t('knowledge.keyContains')" mono />
+            <FieldCheck v-model="form.history" name="history" :label="t('knowledge.history')" />
+            <FieldCheck v-model="form.include_gone" name="include_gone" :label="t('knowledge.gone')" />
+          </template>
+        </FilterForm>
+
+        <ViewState v-if="facts.state.value !== 'ready'" :state="facts.state.value" :detail="facts.detail.value" :cleared="list.cleared.value" @retry="facts.reload" />
+        <template v-else-if="facts.data.value">
+          <div v-if="facts.data.value.items.length" class="table-wrap">
+            <table class="data-table wide" :aria-busy="facts.busy.value">
+              <caption>{{ t('knowledge.factsCaption', { count: n(facts.data.value.total) }) }}</caption>
+              <thead>
+                <tr>
+                  <SortHeader :list="list" column="key" :label="t('knowledge.key')" />
+                  <th scope="col" class="col-main">{{ t('knowledge.value') }}</th>
+                  <th scope="col">{{ t('knowledge.host') }}</th>
+                  <th scope="col">{{ t('knowledge.command') }}</th>
+                  <SortHeader :list="list" column="collected_at" :label="t('knowledge.collected')" />
+                  <th scope="col">{{ t('knowledge.confidence') }}</th>
+                  <th v-if="withState" scope="col">{{ t('knowledge.factState') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="fact in facts.data.value.items" :key="fact.fact_id">
+                  <th scope="row" :data-label="t('knowledge.key')"><DottedName :value="fact.key" /></th>
+                  <td :data-label="t('knowledge.value')"><FactValue :value="fact.value" /></td>
+                  <td :data-label="t('knowledge.host')"><HostRef :id="fact.host_id" :name="machineOf(fact.host_id)" /></td>
+                  <td :data-label="t('knowledge.command')">
+                    <code v-if="fact.command" class="command">{{ fact.command }}</code>
+                    <NoValue v-else />
+                    <span v-if="fact.collector" class="cell-sub">{{ t('knowledge.collector') }}: <code>{{ fact.collector }}</code></span>
+                  </td>
+                  <td :data-label="t('knowledge.collected')"><TimeUtc :value="fact.collected_at" minutes /></td>
+                  <td class="nowrap" :data-label="t('knowledge.confidence')"><StateBadge v-if="fact.confidence" group="confidence" :value="fact.confidence" plain /><NoValue v-else /></td>
+                  <td v-if="withState" :data-label="t('knowledge.factState')">
+                    <span v-if="fact.gone_at" class="badge"><AppIcon name="minus-circle" /><span>{{ t('knowledge.goneAt', { when: utcTime(fact.gone_at, false) }) }}</span></span>
+                    <span v-else-if="superseded.has(fact.fact_id)" class="state-text"><AppIcon name="clock" /><span>{{ t('knowledge.superseded') }}</span></span>
+                    <NoValue v-else />
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <ListEmpty v-else-if="facts.data.value.total === 0" :list="list" :empty="t('knowledge.factsEmpty')" :hint="t('knowledge.factsEmptyHint')" />
+          <ListPagination :list="list" :total="facts.data.value.total" :page="facts.data.value.page" :limit="facts.data.value.limit" :shown="facts.data.value.items.length" />
+        </template>
+      </section>
+
+      <section class="section" aria-labelledby="system-documents">
+        <div class="section-head">
+          <h2 id="system-documents">{{ t('knowledge.documentsTitle') }}</h2>
+          <span class="count">{{ n(data.documents.length) }}</span>
+        </div>
+        <p v-if="!data.documents.length" class="muted">{{ t('knowledge.documentsEmpty') }}</p>
+        <div v-else class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">{{ t('knowledge.document') }}</th>
+                <th scope="col" class="num">{{ t('knowledge.versions') }}</th>
+                <th scope="col" class="num">{{ t('knowledge.notes') }}</th>
+                <th scope="col">{{ t('knowledge.latest') }}</th>
+                <th scope="col">{{ t('common.hash') }}</th>
+                <th scope="col" class="num">{{ t('common.size') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="document in data.documents" :key="document.document_id">
+                <th scope="row" :data-label="t('knowledge.document')"><NuxtLink :to="documentPage(document.document_id)"><DocumentName :id="document.document_id" /></NuxtLink></th>
+                <td class="num" :data-label="t('knowledge.versions')">{{ n(document.versions) }}</td>
+                <td class="num" :data-label="t('knowledge.notes')">{{ n(document.notes) }}</td>
+                <td :data-label="t('knowledge.latest')">
+                  <template v-if="document.latest">
+                    <NuxtLink :to="versionPage(document.document_id, document.latest.version)">{{ t('knowledge.versionNumber', { version: document.latest.version }) }}</NuxtLink>
+                    <span class="cell-sub"><TimeUtc :value="document.latest.at" minutes /></span>
+                  </template>
+                  <NoValue v-else />
+                </td>
+                <td :data-label="t('common.hash')"><CopyValue v-if="document.latest?.sha256" :value="document.latest.sha256" :what="t('knowledge.hashWhat')" short width="12rem" /><NoValue v-else /></td>
+                <td class="num" :data-label="t('common.size')"><template v-if="document.latest?.bytes != null">{{ byteSize(document.latest.bytes, n) }}</template><NoValue v-else /></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="muted">{{ t('knowledge.noText') }} {{ t('common.timesUtc') }}</p>
+      </section>
+    </template>
+  </div>
+</template>

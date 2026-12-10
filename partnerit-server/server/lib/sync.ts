@@ -1,0 +1,242 @@
+// Synchronisation intake: validation of a batch and its storage. Plain TypeScript (no Nuxt auto-imports) so it can be
+// tested apart from the HTTP layer.
+//
+// Wire format (version 1), one stream per request:
+//   {"v":1,"stream":"audit|beads|incidents|kb","items":[{"number":N,"sha256":"<64 hex>","payload":{...}}, ...]}
+// Numbers are assigned by the client, per device and stream, from 1, one after another. `sha256` is the client's hash of
+// the payload text it holds; the server does not recompute it (JSON is not stored byte for byte) but compares it between
+// repeats, so a different payload under a stored number is found.
+import { createHash } from 'node:crypto'
+import { and, asc, between, eq, sql } from 'drizzle-orm'
+import type { Db } from './db'
+import { syncFlag, syncItem, syncStream } from '../db/schema'
+import { SYNC_MAX_ITEMS_PER_BATCH, SYNC_MAX_ITEM_BYTES, SYNC_STREAMS, type SyncStream } from './constants'
+import { applyToModels } from './models/rebuild'
+import { findSecret } from './secret-check'
+
+export class SyncRequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly extra: Record<string, unknown> = {},
+  ) {
+    super(message)
+  }
+}
+
+export interface BatchItem {
+  number: number
+  sha256: string
+  payload: Record<string, unknown>
+}
+export interface Batch {
+  stream: SyncStream
+  items: BatchItem[]
+}
+
+const HEX64 = /^[0-9a-f]{64}$/
+const bad = (code: string, message: string, extra: Record<string, unknown> = {}) => new SyncRequestError(400, code, message, extra)
+
+/** Checks the shape of a parsed body. Throws SyncRequestError (400, or 413 for the size limits). */
+export function parseBatch(body: unknown): Batch {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('invalid_request', 'the body must be a JSON object')
+  const { v, stream, items } = body as Record<string, unknown>
+  if (v !== 1) throw bad('unsupported_version', 'only version 1 is supported')
+  if (typeof stream !== 'string' || !(SYNC_STREAMS as readonly string[]).includes(stream)) {
+    throw bad('unknown_stream', `the stream must be one of: ${SYNC_STREAMS.join(', ')}`)
+  }
+  if (!Array.isArray(items) || items.length === 0) throw bad('invalid_request', 'items must be a non-empty array')
+  if (items.length > SYNC_MAX_ITEMS_PER_BATCH) {
+    throw new SyncRequestError(413, 'batch_too_large', `a batch holds at most ${SYNC_MAX_ITEMS_PER_BATCH} items`, { limit: SYNC_MAX_ITEMS_PER_BATCH })
+  }
+  const parsed: BatchItem[] = []
+  for (const [index, raw] of items.entries()) {
+    const item = raw as Record<string, unknown> | null
+    const number = item?.number
+    if (!item || typeof item !== 'object' || typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) {
+      throw bad('invalid_item', `item ${index} has no valid number (an integer from 1)`, { index })
+    }
+    if (typeof item.sha256 !== 'string' || !HEX64.test(item.sha256)) throw bad('invalid_item', `item ${number} has no valid sha256 (64 lowercase hex digits)`, { number })
+    const payload = item.payload
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw bad('invalid_item', `item ${number} has no payload object`, { number })
+    const size = Buffer.byteLength(JSON.stringify(payload), 'utf8')
+    if (size > SYNC_MAX_ITEM_BYTES) {
+      throw new SyncRequestError(413, 'item_too_large', `item ${number} is ${size} bytes; the limit is ${SYNC_MAX_ITEM_BYTES}`, { number, limit: SYNC_MAX_ITEM_BYTES })
+    }
+    const previous = parsed[parsed.length - 1]
+    if (previous && number !== previous.number + 1) throw bad('not_consecutive', `item numbers must rise by one; ${number} follows ${previous.number}`, { number })
+    parsed.push({ number, sha256: item.sha256, payload: payload as Record<string, unknown> })
+  }
+  const batch = { stream: stream as SyncStream, items: parsed }
+  for (const item of parsed) indexOf(batch.stream, item) // validates the identifiers the stream needs
+  return batch
+}
+
+interface Indexed {
+  kind: string | null
+  subject: string | null
+  object: string | null
+}
+
+const text = (value: unknown): string | null => (typeof value === 'string' && value.length > 0 && value.length <= 200 ? value : typeof value === 'number' && Number.isFinite(value) ? String(value) : null)
+
+/** The identifiers an item is indexed by. Throws 400 when a stream's required identifier is missing. */
+export function indexOf(stream: SyncStream, item: BatchItem): Indexed {
+  const p = item.payload
+  const need = (value: string | null, name: string) => {
+    if (value === null) throw bad('invalid_item', `item ${item.number}: the payload of the ${stream} stream needs "${name}"`, { number: item.number })
+    return value
+  }
+  switch (stream) {
+    case 'audit':
+      return { kind: text(p.kind), subject: null, object: text(p.seq) }
+    case 'beads': // one item per journal event of one Beads database; kind "snapshot" restarts the server's copy of it
+      return { kind: text(p.kind) ?? 'event', subject: need(text(p.database_id), 'database_id'), object: text(p.seq) }
+    case 'incidents':
+      return { kind: text(p.kind), subject: need(text(p.incident_id), 'incident_id'), object: null }
+    case 'kb': {
+      const object = text(p.fact_id) ?? text(p.document_id)
+      return { kind: text(p.kind), subject: need(text(p.system_id), 'system_id'), object: need(object, 'fact_id or document_id') }
+    }
+    case 'registry': { // one item per change of the application's registry of hosts and systems (crates/feed/src/registry.rs)
+      const kind = need(text(p.kind), 'kind')
+      const host = text(p.host_id)
+      const system = text(p.system_id)
+      return { kind, subject: need(host ?? system, 'host_id or system_id'), object: host ? system : null }
+    }
+  }
+}
+
+/**
+ * The identifiers of an item the secret check refused. The payload of such an item is not stored, and these fields come
+ * from that payload, so one that itself looks like a secret is dropped too.
+ */
+export function indexOfRejected(stream: SyncStream, item: BatchItem): Indexed {
+  const ix = indexOf(stream, item)
+  const clean = (value: string | null) => (value !== null && findSecret(value) === null ? value : null)
+  return { kind: clean(ix.kind), subject: clean(ix.subject), object: clean(ix.object) }
+}
+
+export const auditGenesis = (device: string) => createHash('sha256').update(`partnerit-audit-genesis-v1:${device}`, 'utf8').digest('hex')
+
+/** Chain rule of crates/audit/tests/verify_chain.mjs: `prev` is the hash of the record before, or the genesis value for the first. */
+function checkLink(device: string, lastHash: string | null, payload: Record<string, unknown>): { ok: true; hash: string } | { ok: false; reason: string; hash: string | null; expected: string; got: unknown } {
+  const expected = lastHash ?? auditGenesis(device)
+  const hash = typeof payload.hash === 'string' && HEX64.test(payload.hash) ? payload.hash : null
+  if (hash === null) return { ok: false, reason: 'malformed_record', hash, expected, got: payload.prev }
+  if (payload.prev !== expected) return { ok: false, reason: lastHash === null ? 'bad_start' : 'broken_link', hash, expected, got: payload.prev }
+  if (payload.device !== device) return { ok: false, reason: 'device_changed', hash, expected, got: payload.prev }
+  return { ok: true, hash }
+}
+
+export type ItemStatus = 'stored' | 'duplicate' | 'conflict' | 'rejected'
+export interface ItemResult {
+  number: number
+  status: ItemStatus
+  rule?: string
+  stored_sha256?: string
+  offered_sha256?: string
+}
+export type StoreOutcome =
+  | { gap: false; acked: number; results: ItemResult[]; chainBreaks: number[] }
+  | { gap: true; expected: number; acked: number }
+
+export interface Uploader {
+  userId: string
+  deviceId: string
+}
+
+/** The highest stored number of every stream of a device (0 for a stream with nothing yet). */
+export async function streamState(db: Db, deviceId: string): Promise<Record<SyncStream, number>> {
+  const rows = await db.select({ stream: syncStream.stream, last: syncStream.lastNumber }).from(syncStream).where(eq(syncStream.deviceId, deviceId))
+  const state = Object.fromEntries(SYNC_STREAMS.map((s) => [s, 0])) as Record<SyncStream, number>
+  for (const row of rows) if (row.stream in state) state[row.stream as SyncStream] = row.last
+  return state
+}
+
+/**
+ * Stores a batch. One transaction under a per-(device, stream) lock, so two uploads of the same stream are applied one
+ * after the other. Nothing is stored when the batch leaves a gap.
+ */
+export function storeBatch(db: Db, who: Uploader, batch: Batch): Promise<StoreOutcome> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`sync:${who.deviceId}:${batch.stream}`}, 0))`)
+    const [state] = await tx
+      .select()
+      .from(syncStream)
+      .where(and(eq(syncStream.deviceId, who.deviceId), eq(syncStream.stream, batch.stream)))
+    const acked = state?.lastNumber ?? 0
+    const first = batch.items[0]!.number
+    if (first > acked + 1) return { gap: true as const, expected: acked + 1, acked }
+
+    const results: ItemResult[] = []
+    const chainBreaks: number[] = []
+    // Numbers already stored: compare hashes.
+    const lastOld = Math.min(batch.items[batch.items.length - 1]!.number, acked)
+    const stored =
+      first <= acked
+        ? await tx
+            .select({ number: syncItem.number, sha256: syncItem.sha256, rule: syncItem.rejectedRule })
+            .from(syncItem)
+            .where(and(eq(syncItem.deviceId, who.deviceId), eq(syncItem.stream, batch.stream), between(syncItem.number, first, lastOld)))
+            .orderBy(asc(syncItem.number))
+        : []
+    const storedByNumber = new Map(stored.map((row) => [row.number, row]))
+    const flags: Array<typeof syncFlag.$inferInsert> = []
+    const rows: Array<typeof syncItem.$inferInsert> = []
+    let lastHash = state?.lastHash ?? null
+
+    for (const item of batch.items) {
+      if (item.number <= acked) {
+        const old = storedByNumber.get(item.number)
+        if (!old) continue // cannot happen: the stream has no gaps
+        if (old.sha256 === item.sha256) {
+          results.push(old.rule ? { number: item.number, status: 'rejected', rule: old.rule } : { number: item.number, status: 'duplicate' })
+        } else {
+          results.push({ number: item.number, status: 'conflict', stored_sha256: old.sha256, offered_sha256: item.sha256 })
+          flags.push({
+            kind: 'conflict', deviceId: who.deviceId, userId: who.userId, stream: batch.stream, number: item.number,
+            fingerprint: item.sha256, detail: { stored_sha256: old.sha256, offered_sha256: item.sha256 },
+          })
+        }
+        continue
+      }
+      const rule = findSecret(item.payload)
+      const link = batch.stream === 'audit' ? checkLink(who.deviceId, lastHash, item.payload) : null
+      if (link && !link.ok) {
+        chainBreaks.push(item.number)
+        flags.push({
+          kind: 'chain_break', deviceId: who.deviceId, userId: who.userId, stream: batch.stream, number: item.number,
+          // Only a hash-shaped value is recorded: `prev` is client text, and a refused payload must leave nothing behind.
+          detail: { reason: link.reason, expected_prev: link.expected, got_prev: typeof link.got === 'string' && HEX64.test(link.got) ? link.got : null },
+        })
+      }
+      if (link?.hash) lastHash = link.hash
+      const ix = rule ? indexOfRejected(batch.stream, item) : indexOf(batch.stream, item)
+      if (rule) {
+        // The row keeps the number (the stream stays gapless) but not the payload.
+        results.push({ number: item.number, status: 'rejected', rule })
+        rows.push({ deviceId: who.deviceId, userId: who.userId, stream: batch.stream, number: item.number, sha256: item.sha256, ...ix, payload: null, rejectedRule: rule })
+        flags.push({
+          kind: 'secret_suspected', deviceId: who.deviceId, userId: who.userId, stream: batch.stream, number: item.number, detail: { rule },
+        })
+      } else {
+        results.push({ number: item.number, status: 'stored' })
+        rows.push({ deviceId: who.deviceId, userId: who.userId, stream: batch.stream, number: item.number, sha256: item.sha256, ...ix, payload: item.payload })
+      }
+    }
+    if (rows.length > 0) {
+      const inserted = await tx.insert(syncItem).values(rows).returning()
+      // The read models of the manager's views, folded from exactly the items stored now (a repeat stores nothing).
+      await applyToModels(tx, inserted)
+      const last = rows[rows.length - 1]!.number
+      await tx
+        .insert(syncStream)
+        .values({ deviceId: who.deviceId, stream: batch.stream, lastNumber: last, lastHash })
+        .onConflictDoUpdate({ target: [syncStream.deviceId, syncStream.stream], set: { lastNumber: last, lastHash, updatedAt: sql`now()` } })
+    }
+    if (flags.length > 0) await tx.insert(syncFlag).values(flags).onConflictDoNothing()
+    return { gap: false as const, acked: Math.max(acked, ...rows.map((r) => r.number)), results, chainBreaks }
+  })
+}

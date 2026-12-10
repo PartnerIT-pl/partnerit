@@ -1,0 +1,1039 @@
+//! The MCP server and the hook endpoint through the real helper executables (`partnerit-mcp-bridge`, `partnerit-hook-bridge`).
+//! No agent CLI is involved.
+
+use partnerit_audit::{Event, Filter, Record, RecordReader, SystemClock, Writer, WriterConfig};
+use partnerit_identity::ConversationId;
+use partnerit_mcp::{serve, CliKind, Host, HostConfig, PassThroughRedactor, PeerCheck, ServerHandle};
+use serde_json::{json, Value};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+
+/// Builds the helpers once and returns their paths.
+fn helpers() -> &'static (PathBuf, PathBuf) {
+    static H: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    H.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let ok = std::process::Command::new(cargo)
+            .args(["build", "--quiet", "-p", "partnerit-mcp-bridge", "-p", "partnerit-hook-bridge"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .expect("cargo build of the helpers")
+            .success();
+        assert!(ok, "building the helpers failed");
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let d = target.join("debug");
+        (d.join("partnerit-mcp-bridge"), d.join("partnerit-hook-bridge"))
+    })
+}
+
+struct App {
+    host: Arc<Host>,
+    server: Option<ServerHandle>,
+    dir: tempfile::TempDir,
+}
+
+impl App {
+    fn start(check: PeerCheck) -> App {
+        let dir = tempfile::Builder::new().prefix("partnerit-m-").tempdir().unwrap();
+        let audit = Arc::new(
+            Writer::open(
+                dir.path().join("audit.jsonl"),
+                WriterConfig { device_id: "device-fake-test".into() },
+                Arc::new(PassThroughRedactor),
+                Arc::new(SystemClock),
+            )
+            .unwrap(),
+        );
+        let host = Host::new(HostConfig { app_version: "0.0.0-test".into(), user_id: Some("user-fake".into()) }, audit);
+        let server = serve(host.clone(), &dir.path().join("sock"), check).unwrap();
+        App { host, server: Some(server), dir }
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.dir.path().join("sock").join(partnerit_mcp::SOCKET_NAME)
+    }
+
+    /// Registers a launch and writes its credentials like the launch directory does.
+    fn launch(&self, conv: &str, cli: CliKind) -> (ConversationId, PathBuf, PathBuf) {
+        let c = ConversationId::native(conv).unwrap();
+        let s = self.host.register_launch(&c, cli).unwrap();
+        let t = self.dir.path().join(format!("{conv}.token"));
+        let k = self.dir.path().join(format!("{conv}.key"));
+        std::fs::write(&t, s.mcp_token()).unwrap();
+        std::fs::write(&k, s.hook_key()).unwrap();
+        (c, t, k)
+    }
+
+    fn records(&self) -> Vec<Record> {
+        RecordReader::collect_records(self.dir.path().join("audit.jsonl"), Filter::default()).unwrap()
+    }
+}
+
+struct Bridge {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Bridge {
+    fn spawn(socket: &Path, token_file: &Path) -> Bridge {
+        let mut child = Command::new(&helpers().0)
+            .arg("--socket")
+            .arg(socket)
+            .arg("--token-file")
+            .arg(token_file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        Bridge { child, stdin, stdout }
+    }
+
+    async fn send(&mut self, v: Value) {
+        let mut l = v.to_string();
+        l.push('\n');
+        self.stdin.write_all(l.as_bytes()).await.unwrap();
+        self.stdin.flush().await.unwrap();
+    }
+
+    async fn recv(&mut self) -> Value {
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(10), self.stdout.read_line(&mut line)).await.expect("answer in time").unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("not JSON: {line:?}"))
+    }
+
+    async fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await;
+        let v = self.recv().await;
+        assert_eq!(v["id"], json!(id), "{v}");
+        v
+    }
+
+    async fn handshake(&mut self) -> Value {
+        let v = self
+            .request(1, "initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}))
+            .await;
+        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+        v
+    }
+
+    async fn call(&mut self, id: u64, name: &str, args: Value) -> (bool, String) {
+        let v = self.request(id, "tools/call", json!({"name": name, "arguments": args})).await;
+        let r = &v["result"];
+        assert!(r.is_object(), "{v}");
+        (r["isError"] == json!(true), r["content"][0]["text"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// Closes stdin and returns the exit code and stderr.
+    async fn finish(mut self) -> (Option<i32>, String) {
+        drop(self.stdin);
+        let mut err = String::new();
+        let mut e = self.child.stderr.take().unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(10), self.child.wait()).await.expect("exit in time").unwrap();
+        let _ = e.read_to_string(&mut err).await;
+        (status.code(), err)
+    }
+}
+
+/// Runs the hook bridge with a payload; returns stdout, the exit code and the time it took.
+async fn hook(cli: &str, event: &str, socket: &Path, key: &Path, payload: &Value, deadline_ms: u64) -> (String, Option<i32>, Duration) {
+    let t = Instant::now();
+    let mut child = Command::new(&helpers().1)
+        .args(["--cli", cli, "--event", event, "--deadline-ms", &deadline_ms.to_string()])
+        .arg("--socket")
+        .arg(socket)
+        .arg("--key-file")
+        .arg(key)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(payload.to_string().as_bytes()).await.unwrap();
+    drop(stdin);
+    let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await.expect("hook bridge ended").unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    // The event content never appears on stderr.
+    assert!(!stderr.contains("FAKE-CONTENT"), "stderr leaks the event: {stderr}");
+    (String::from_utf8_lossy(&out.stdout).trim().to_string(), out.status.code(), t.elapsed())
+}
+
+fn claude_pre(cmd: &str) -> Value {
+    json!({"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":cmd,"description":"FAKE-CONTENT"},"tool_use_id":"toolu_1"})
+}
+
+fn copilot_pre(cmd: &str) -> Value {
+    json!({"sessionId":"s","toolName":"bash","toolArgs":{"command":cmd,"description":"FAKE-CONTENT"},"toolCallId":"c1"})
+}
+
+fn is_claude_deny(out: &str) -> bool {
+    let v: Value = serde_json::from_str(out).unwrap_or(Value::Null);
+    v["hookSpecificOutput"]["permissionDecision"] == json!("deny") && v["hookSpecificOutput"]["hookEventName"] == json!("PreToolUse")
+}
+
+fn is_copilot_deny(out: &str) -> bool {
+    let v: Value = serde_json::from_str(out).unwrap_or(Value::Null);
+    v["permissionDecision"] == json!("deny") && v["permissionDecisionReason"].is_string()
+}
+
+fn is_block(out: &str) -> bool {
+    let v: Value = serde_json::from_str(out).unwrap_or(Value::Null);
+    v["decision"] == json!("block") && v["reason"].is_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn socket_and_directory_modes() {
+    let app = App::start(PeerCheck::default());
+    let dir_mode = std::fs::metadata(app.dir.path().join("sock")).unwrap().permissions().mode() & 0o777;
+    let sock_mode = std::fs::metadata(app.socket()).unwrap().permissions().mode() & 0o777;
+    assert_eq!((dir_mode, sock_mode), (0o700, 0o600));
+    let mut app = app;
+    drop(app.server.take());
+    assert!(!app.socket().exists(), "the socket is removed when the server stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn handshake_list_call_and_guard_state() {
+    let app = App::start(PeerCheck::default());
+    let (conv, token, key) = app.launch("conv-fake-mcp-1", CliKind::Claude);
+    let mut b = Bridge::spawn(&app.socket(), &token);
+    let init = b.handshake().await;
+    assert_eq!(init["result"]["serverInfo"]["name"], json!("partnerit"), "{init}");
+    assert!(!token.exists(), "the bridge removes the token file after reading it");
+
+    let list = b.request(2, "tools/list", json!({})).await;
+    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, vec!["partnerit_status"]);
+
+    // Initialised, but no session-start hook yet: not guarded.
+    let (err, text) = b.call(3, "partnerit_status", json!({})).await;
+    assert!(!err, "{text}");
+    let s: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(s["conversation"], json!(conv.as_str()));
+    assert_eq!(s["guarded"], json!(false));
+    assert_eq!(s["not_guarded_because"].as_array().unwrap().len(), 1);
+
+    // The session-start hook reports in: guarded.
+    let (out, code, _) = hook("claude", "SessionStart", &app.socket(), &key, &json!({"hook_event_name":"SessionStart","source":"startup"}), 3000).await;
+    assert_eq!((out.as_str(), code), ("", Some(0)));
+    assert!(app.host.guard_state(&conv).unwrap().guarded());
+    let (_, text) = b.call(4, "partnerit_status", json!({})).await;
+    let s: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(s["guarded"], json!(true), "{text}");
+
+    let (code, _) = b.finish().await;
+    assert_eq!(code, Some(0));
+    app.host.end_launch(&conv);
+
+    let recs = app.records();
+    let mine: Vec<&Record> = recs.iter().filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conv.as_str())).collect();
+    assert!(mine.iter().any(|r| matches!(&r.event, Event::ToolCallStarted { tool, .. } if tool == "partnerit_status")));
+    assert!(mine.iter().any(|r| matches!(&r.event, Event::ToolCallFinished { tool, outcome: partnerit_audit::Outcome::Ok, .. } if tool == "partnerit_status")));
+    assert!(mine.iter().any(|r| matches!(&r.event, Event::AgentLaunched { cli, guarded: true } if cli == "claude")));
+    assert!(mine.iter().any(|r| matches!(&r.event, Event::AgentStopped { guarded: true, .. })));
+    // Neither credential is in the log.
+    let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
+    let k = std::fs::read_to_string(&key).unwrap();
+    assert!(!raw.contains(k.trim()));
+    partnerit_audit::verify(app.dir.path().join("audit.jsonl")).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_names_return_naming_errors_and_the_connection_stays_usable() {
+    let app = App::start(PeerCheck::default());
+    let (_, token, _) = app.launch("conv-fake-mcp-2", CliKind::Copilot);
+    let mut b = Bridge::spawn(&app.socket(), &token);
+    b.handshake().await;
+    let (err, text) = b.call(2, "partnerit_Status", json!({})).await;
+    assert!(err && text.contains("Did you mean `partnerit_status`?"), "{text}");
+    let (err, text) = b.call(3, "partnerit-partnerit_status", json!({})).await;
+    assert!(err && text.contains("Did you mean `partnerit_status`?"), "{text}");
+    let (err, text) = b.call(4, "partnerit_status", json!({"verbose": true})).await;
+    assert!(err && text.contains("no parameter `verbose`") && text.contains("takes no parameters"), "{text}");
+    let (err, text) = b.call(5, "partnerit_status", json!({})).await;
+    assert!(!err, "{text}");
+    let ping = b.request(6, "ping", json!({})).await;
+    assert!(ping["result"].is_object(), "{ping}");
+    b.finish().await;
+    let recs = app.records();
+    assert!(recs.iter().any(|r| matches!(&r.event, Event::ToolCallFinished { tool, outcome: partnerit_audit::Outcome::Error { code }, .. } if tool == "(unknown)" && code == "unknown_tool")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn used_or_wrong_tokens_are_refused_and_never_reach_a_tool() {
+    let app = App::start(PeerCheck::default());
+    let (_, token, _) = app.launch("conv-fake-mcp-3", CliKind::Claude);
+    let saved = std::fs::read_to_string(&token).unwrap();
+    let mut first = Bridge::spawn(&app.socket(), &token);
+    first.handshake().await;
+
+    // The same token again (the file was removed by the first bridge, so write it back).
+    std::fs::write(&token, &saved).unwrap();
+    let second = Bridge::spawn(&app.socket(), &token);
+    let (code, err) = second.finish().await;
+    assert_eq!(code, Some(1));
+    assert!(err.contains("already used"), "{err}");
+    assert!(!err.contains(saved.trim()), "the token is never printed");
+
+    let wrong = app.dir.path().join("wrong.token");
+    std::fs::write(&wrong, "ab".repeat(32)).unwrap();
+    let (code, err) = Bridge::spawn(&app.socket(), &wrong).finish().await;
+    assert_eq!(code, Some(1));
+    assert!(err.contains("unknown launch token"), "{err}");
+
+    // A raw peer with a wrong token that sends MCP traffic anyway gets the refusal and a closed connection.
+    let mut s = tokio::net::UnixStream::connect(app.socket()).await.unwrap();
+    let call = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"partnerit_status","arguments":{}}});
+    s.write_all(format!("{}\n{}\n", json!({"v":1,"role":"mcp","token":"cd".repeat(32)}), call).as_bytes()).await.unwrap();
+    let mut buf = String::new();
+    tokio::time::timeout(Duration::from_secs(5), s.read_to_string(&mut buf)).await.unwrap().unwrap();
+    assert!(buf.contains("\"ok\":false") && !buf.contains("jsonrpc"), "{buf}");
+
+    // The first connection still works.
+    let (err, _) = first.call(2, "partnerit_status", json!({})).await;
+    assert!(!err);
+    first.finish().await;
+    let calls = app.records().iter().filter(|r| matches!(r.event, Event::ToolCallStarted { .. })).count();
+    assert_eq!(calls, 1, "only the first connection reached a tool");
+    let refused = app.records().iter().filter(|r| r.event.kind() == partnerit_mcp::AUDIT_KIND_REFUSED).count();
+    assert_eq!(refused, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unexpected_peer_executable_is_refused() {
+    let app = App::start(PeerCheck { mcp_exe: Some(PathBuf::from("/bin/true")), hook_exe: Some(PathBuf::from("/bin/true")) });
+    let (_, token, key) = app.launch("conv-fake-mcp-4", CliKind::Claude);
+    let (code, err) = Bridge::spawn(&app.socket(), &token).finish().await;
+    assert_eq!(code, Some(1));
+    assert!(err.contains("unexpected peer executable"), "{err}");
+    let (out, _, _) = hook("claude", "PreToolUse", &app.socket(), &key, &claude_pre("ls"), 3000).await;
+    assert!(is_claude_deny(&out), "{out}");
+    // With the right executables the same launch works.
+    let app2 = App::start(PeerCheck { mcp_exe: Some(helpers().0.clone()), hook_exe: Some(helpers().1.clone()) });
+    let (_, token, key) = app2.launch("conv-fake-mcp-5", CliKind::Claude);
+    let mut b = Bridge::spawn(&app2.socket(), &token);
+    b.handshake().await;
+    b.finish().await;
+    let (out, _, _) = hook("claude", "PreToolUse", &app2.socket(), &key, &claude_pre("ls"), 3000).await;
+    assert_eq!(out, "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_bridge_with_the_application_down_exits_with_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = dir.path().join("t");
+    std::fs::write(&token, "ab".repeat(32)).unwrap();
+    let t = Instant::now();
+    let (code, err) = Bridge::spawn(&dir.path().join("absent.sock"), &token).finish().await;
+    assert_eq!(code, Some(1));
+    assert!(err.contains("cannot reach the partnerit application"), "{err}");
+    assert!(t.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hook_policy_through_the_bridge() {
+    let app = App::start(PeerCheck::default());
+    let (conv, _, key) = app.launch("conv-fake-hook-1", CliKind::Claude);
+    let s = app.socket();
+    let (out, code, _) = hook("claude", "PreToolUse", &s, &key, &claude_pre("bash -c 'ssh -V'"), 3000).await;
+    assert!(is_claude_deny(&out) && code == Some(0), "{out}");
+    assert!(out.contains("application's MCP tools"), "{out}");
+    let (out, _, _) = hook("copilot", "preToolUse", &s, &key, &copilot_pre("env ssh -V"), 3000).await;
+    assert!(is_copilot_deny(&out), "{out}");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &claude_pre("ls -la"), 3000).await;
+    assert_eq!(out, "");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &claude_pre("$CMD -V"), 3000).await;
+    assert_eq!(out, "", "CannotTell is allowed");
+    let (out, _, _) =
+        hook("claude", "UserPromptSubmit", &s, &key, &json!({"hook_event_name":"UserPromptSubmit","prompt":"FAKE-CONTENT"}), 3000).await;
+    assert_eq!(out, "");
+    let (out, _, _) = hook(
+        "claude",
+        "PostToolUse",
+        &s,
+        &key,
+        &json!({"tool_name":"Bash","tool_input":{"command":"ls"},"tool_response":{"stdout":"FAKE-CONTENT"}}),
+        3000,
+    )
+    .await;
+    assert_eq!(out, "");
+    // A key that belongs to no launch: refused for pre-tool, nothing for other events.
+    let bad = app.dir.path().join("bad.key");
+    std::fs::write(&bad, "ef".repeat(32)).unwrap();
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &bad, &claude_pre("ls"), 3000).await;
+    assert!(is_claude_deny(&out), "{out}");
+
+    let recs = app.records();
+    let hooks: Vec<&Value> = recs
+        .iter()
+        .filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conv.as_str()))
+        .filter_map(|r| match &r.event {
+            Event::Unknown { kind, data } if kind == partnerit_mcp::AUDIT_KIND_HOOK => Some(data),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hooks.len(), 6, "{hooks:?}");
+    assert_eq!(hooks[0]["decision"], json!("deny"));
+    assert_eq!(hooks[0]["command"], json!("bash -c 'ssh -V'"));
+    assert_eq!(hooks[0]["programs"], json!(["ssh"]));
+    assert_eq!(hooks[1]["decision"], json!("deny"));
+    assert_eq!(hooks[2]["basis"], json!("no"));
+    assert_eq!(hooks[3]["basis"], json!("cannot_tell"));
+    assert!(hooks[3]["unseen"].as_array().is_some_and(|a| !a.is_empty()));
+    assert_eq!(hooks[4]["event"], json!("prompt"));
+    assert_eq!(hooks[4]["prompt_bytes"], json!(12));
+    assert_eq!(hooks[5]["event"], json!("post_tool"));
+    // Neither the prompt text nor the tool output is recorded.
+    let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
+    assert!(!raw.contains("FAKE-CONTENT"));
+}
+
+/// Work package 6.2: the secret checks of the hooks through the real bridge, in both CLIs' formats.
+#[tokio::test(flavor = "multi_thread")]
+async fn secret_hooks_through_the_bridge() {
+    // Visibly fake, built from parts so that the source holds no secret-shaped literal.
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let app = App::start(PeerCheck::default());
+    let (claude, _, ck) = app.launch("conv-fake-secret-claude", CliKind::Claude);
+    let (copilot, _, pk) = app.launch("conv-fake-secret-copilot", CliKind::Copilot);
+    let s = app.socket();
+
+    // A credential file: denied before it is read.
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &ck, &json!({"tool_name":"Read","tool_input":{"file_path":"/home/u/.ssh/id_ed25519"},"tool_use_id":"t1"}), 3000).await;
+    assert!(is_claude_deny(&out) && out.contains("file.credential.ssh-private-key"), "{out}");
+    let (out, _, _) = hook("copilot", "preToolUse", &s, &pk, &json!({"toolName":"view","toolArgs":{"path":"/srv/app/.env"},"toolCallId":"c1"}), 3000).await;
+    assert!(is_copilot_deny(&out) && out.contains("file.credential.dotenv"), "{out}");
+
+    // Claude Code `Read`: replaced, larger than the old 64 KiB answer limit.
+    let filler = "harmless line\n".repeat(10_000);
+    let content = format!("{filler}value {token}\n");
+    let payload = json!({"tool_name":"Read","tool_use_id":"t2","tool_response":{"type":"text","file":{"filePath":"/w/notes.txt","content":content,"numLines":10001}}});
+    let (out, code, _) = hook("claude", "PostToolUse", &s, &ck, &payload, 5000).await;
+    assert_eq!(code, Some(0));
+    let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+    let replaced = v["hookSpecificOutput"]["updatedToolOutput"]["file"]["content"].as_str().unwrap_or_default();
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], json!("PostToolUse"), "{}", &out[..out.len().min(300)]);
+    assert!(replaced.ends_with("value ghp_[REDACTED:github-token:1]\n") && !out.contains(&token[4..]), "{}", &replaced[replaced.len().saturating_sub(200)..]);
+
+    // Copilot CLI `view`: replaced through modifiedResult.
+    let payload = json!({"toolName":"view","toolCallId":"c2","toolResult":{"resultType":"success","textResultForLlm":format!("x {token}\n")}});
+    let (out, _, _) = hook("copilot", "postToolUse", &s, &pk, &payload, 3000).await;
+    let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+    assert_eq!(v["modifiedResult"]["textResultForLlm"], json!("x ghp_[REDACTED:github-token:1]\n"), "{out}");
+    // Copilot CLI `bash`: only detected.
+    let payload = json!({"toolName":"bash","toolCallId":"c3","toolResult":{"resultType":"success","textResultForLlm":format!("x {token}\n")}});
+    let (out, _, _) = hook("copilot", "postToolUse", &s, &pk, &payload, 3000).await;
+    assert_eq!(out, "");
+
+    // Prompts: Claude Code blocked, Copilot CLI detected only.
+    let prompt = json!({"hook_event_name":"UserPromptSubmit","prompt":format!("use {token}")});
+    let (out, _, _) = hook("claude", "UserPromptSubmit", &s, &ck, &prompt, 3000).await;
+    assert!(is_block(&out) && out.contains("text.secret.github.token") && !out.contains(&token[4..]), "{out}");
+    let (out, _, _) = hook("copilot", "userPromptSubmitted", &s, &pk, &json!({"prompt":format!("use {token}")}), 3000).await;
+    assert_eq!(out, "");
+
+    let secrets: Vec<(Option<String>, Value)> = app
+        .records()
+        .iter()
+        .filter(|r| matches!(r.event, Event::SecretDetected { .. }))
+        .map(|r| (r.conversation.as_ref().map(|c| c.0.clone()), serde_json::to_value(&r.event).unwrap()["data"].clone()))
+        .collect();
+    let routes: Vec<(bool, &str, &str)> = secrets
+        .iter()
+        .map(|(c, d)| (c.as_deref() == Some(claude.as_str()), d["route"].as_str().unwrap_or(""), d["reached"]["model"].as_str().unwrap_or("")))
+        .collect();
+    assert_eq!(
+        routes,
+        vec![
+            (true, "claude_code_tool", "no"),
+            (false, "copilot_tool", "no"),
+            (true, "claude_code_tool", "no"),
+            (false, "copilot_tool", "no"),
+            (false, "copilot_tool", "yes"),
+            (true, "user_prompt", "no"),
+            (false, "user_prompt", "yes"),
+        ],
+        "{secrets:?}"
+    );
+    assert!(secrets.iter().all(|(c, _)| c.as_deref() == Some(claude.as_str()) || c.as_deref() == Some(copilot.as_str())));
+    let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
+    assert!(!raw.contains(&token[4..]), "the token is not in the audit log");
+}
+
+/// job-5d5.6: the bridge reports the hook protocol, and it is the application's.
+#[test]
+fn the_hook_bridge_reports_the_applications_hook_protocol() {
+    let out = std::process::Command::new(&helpers().1).arg("--version").output().unwrap();
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(out.status.success(), "{line}");
+    assert!(line.starts_with("partnerit-hook-bridge "), "the old first words stay: {line}");
+    // `partnerit_agents::check_hook_bridge` reads the number after `protocol` (tested there with stand-ins).
+    assert!(line.ends_with(&format!(" protocol {}", partnerit_mcp::HOOK_PROTOCOL)), "{line}");
+}
+
+/// Visibly fake output over the 4 MiB limit, with a fake token in it that the application never gets to check.
+fn oversized_text(token: &str, lines: usize) -> String {
+    format!("{}value {token}\n", "FAKE-OVERSIZED-CONTENT line\n".repeat(lines))
+}
+
+/// Every regular file under `dir`, recursively.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let m = e.metadata().unwrap();
+            if m.is_dir() {
+                stack.push(e.path());
+            } else if m.is_file() {
+                out.push(e.path());
+            }
+        }
+    }
+    out
+}
+
+/// job-5d5.6: a post-tool event over 4 MiB, through the real bridge in both CLIs' formats. The bridge withholds the
+/// output in the tool's own structure (with a notice for the model), also when the application is down; the
+/// application gets a notice without content and records one incident "unchecked: too large" with an honest reach.
+#[tokio::test(flavor = "multi_thread")]
+async fn oversized_post_tool_events_are_withheld_and_recorded() {
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let app = App::start(PeerCheck::default());
+    let (claude, _, ck) = app.launch("conv-fake-big-claude", CliKind::Claude);
+    let (copilot, _, pk) = app.launch("conv-fake-big-copilot", CliKind::Copilot);
+    let s = app.socket();
+    let big = oversized_text(&token, 160_000);
+    assert!(big.len() > partnerit_mcp::MAX_HOOK_EVENT);
+    let withheld = |t: &str| t.contains("Output withheld by the partnerit application") && t.contains("smaller parts") && !t.contains("FAKE-OVERSIZED") && !t.contains(&token[4..]);
+    let updated = |out: &str| -> Value {
+        let v: Value = serde_json::from_str(out).unwrap_or_else(|_| panic!("not JSON: {}", &out[..out.len().min(300)]));
+        assert_eq!(v["hookSpecificOutput"]["hookEventName"], json!("PostToolUse"), "{v}");
+        v["hookSpecificOutput"]["updatedToolOutput"].clone()
+    };
+
+    // Claude Code `Read`: the full Read structure (the form Claude Code 2.1.339 honours) with the notice as content.
+    let read = json!({"tool_name":"Read","tool_use_id":"t-big-1","tool_input":{"file_path":"/w/big.txt"},
+        "tool_response":{"type":"text","file":{"filePath":"/w/big.txt","content":big,"numLines":160_001,"startLine":1,"totalLines":160_001}}});
+    let (out, code, _) = hook("claude", "PostToolUse", &s, &ck, &read, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(withheld(&out), "{}", &out[..out.len().min(600)]);
+    let u = updated(&out);
+    assert_eq!((u["type"].clone(), u["file"]["filePath"].clone(), u["file"]["numLines"].clone()), (json!("text"), json!("/w/big.txt"), json!(160_001)), "{u}");
+    assert!(withheld(u["file"]["content"].as_str().unwrap_or_default()), "{u}");
+    assert!(u["file"]["content"].as_str().unwrap().contains(&format!("{} bytes", read.to_string().len())), "the notice gives the size: {u}");
+
+    // Claude Code MCP tool: the content blocks, text replaced.
+    let mcp = json!({"tool_name":"mcp__partnerit__tmux_ssh_run","tool_use_id":"t-big-2","tool_input":{},"tool_response":[{"type":"text","text":big}]});
+    let (out, _, _) = hook("claude", "PostToolUse", &s, &ck, &mcp, 5000).await;
+    let u = updated(&out);
+    assert!(u.as_array().is_some_and(|a| a.len() == 1 && a[0]["type"] == json!("text") && withheld(a[0]["text"].as_str().unwrap_or_default())), "{u}");
+
+    // Claude Code `Bash`: its structure kept (unverified for a replacement).
+    let bash = json!({"tool_name":"Bash","tool_use_id":"t-big-3","tool_input":{"command":"cat big.txt"},
+        "tool_response":{"stdout":big,"stderr":"","interrupted":false,"isImage":false}});
+    let (out, _, _) = hook("claude", "PostToolUse", &s, &ck, &bash, 5000).await;
+    let u = updated(&out);
+    assert!(withheld(u["stdout"].as_str().unwrap_or_default()) && u["interrupted"] == json!(false), "{u}");
+
+    // Copilot CLI `view` and `bash`: modifiedResult in the verified form.
+    for (tool, id) in [("view", "c-big-1"), ("bash", "c-big-2")] {
+        let p = json!({"toolName":tool,"toolCallId":id,"toolArgs":{"path":"/w/big.txt"},"toolResult":{"resultType":"success","textResultForLlm":big}});
+        let (out, code, _) = hook("copilot", "postToolUse", &s, &pk, &p, 5000).await;
+        assert_eq!(code, Some(0));
+        let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+        assert_eq!(v["modifiedResult"]["resultType"], json!("success"), "{tool}: {}", &out[..out.len().min(300)]);
+        assert!(withheld(v["modifiedResult"]["textResultForLlm"].as_str().unwrap_or_default()), "{tool}: {v}");
+    }
+
+    // A failed call cannot be replaced: nothing is printed, the event is announced.
+    let failed = json!({"tool_name":"Bash","tool_use_id":"t-big-4","tool_input":{"command":"x"},"error":big});
+    let (out, code, _) = hook("claude", "PostToolUseFailure", &s, &ck, &failed, 5000).await;
+    assert_eq!((out.as_str(), code), ("", Some(0)));
+
+    // Beyond what the bridge parses (32 MiB): the rest is counted, the replacement is a best-effort form.
+    let huge = json!({"tool_name":"Bash","tool_use_id":"t-big-5","tool_input":{"command":"cat huge.txt"},
+        "tool_response":{"stdout":oversized_text(&token, 1_250_000),"stderr":"","interrupted":false,"isImage":false}});
+    let huge_len = huge.to_string().len();
+    assert!(huge_len > 32 * 1024 * 1024);
+    let (out, _, _) = hook("claude", "PostToolUse", &s, &ck, &huge, 15_000).await;
+    let u = updated(&out);
+    assert!(withheld(u["stdout"].as_str().unwrap_or_default()), "{u}");
+    drop(huge);
+
+    // The application down: the output is still withheld (and no incident can be recorded).
+    let (out, code, _) = hook("claude", "PostToolUse", &app.dir.path().join("absent.sock"), &ck, &read, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(withheld(&out) && updated(&out)["file"]["filePath"] == json!("/w/big.txt"), "{}", &out[..out.len().min(600)]);
+
+    // The incidents: one per announced event, with route, rule and reach; none of the content.
+    let recs = app.records();
+    let incidents: Vec<(bool, String, String, String)> = recs
+        .iter()
+        .filter(|r| matches!(r.event, Event::SecretDetected { .. }))
+        .map(|r| {
+            let d = serde_json::to_value(&r.event).unwrap()["data"].clone();
+            let mine = r.conversation.as_ref().map(|c| c.0.as_str()) == Some(claude.as_str());
+            (mine, d["rule"].as_str().unwrap_or("").to_string(), d["route"].as_str().unwrap_or("").to_string(), d["reached"]["model"].as_str().unwrap_or("").to_string())
+        })
+        .collect();
+    let rule = partnerit_mcp::secret_hooks::UNCHECKED_TOO_LARGE.to_string();
+    let row = |c: bool, route: &str, model: &str| (c, rule.clone(), route.to_string(), model.to_string());
+    assert_eq!(
+        incidents,
+        vec![
+            row(true, "claude_code_tool", "no"),
+            row(true, "claude_code_tool", "no"),
+            row(true, "claude_code_tool", "unknown"),
+            row(false, "copilot_tool", "no"),
+            row(false, "copilot_tool", "unknown"),
+            row(true, "claude_code_tool", "yes"),
+            row(true, "claude_code_tool", "unknown"),
+        ],
+        "{incidents:?}"
+    );
+    let hooks: Vec<&Value> = recs
+        .iter()
+        .filter_map(|r| match &r.event {
+            Event::Unknown { kind, data } if kind == partnerit_mcp::AUDIT_KIND_HOOK && data["basis"] == json!("oversized") => Some(data),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hooks.len(), 7, "{hooks:?}");
+    assert_eq!(hooks[0]["tool"], json!("Read"));
+    assert_eq!(hooks[0]["call_id"], json!("t-big-1"));
+    assert_eq!(hooks[0]["event_bytes"], json!(read.to_string().len()));
+    assert!(hooks[0]["output_bytes"].as_u64().is_some_and(|b| b as usize > partnerit_mcp::MAX_HOOK_EVENT), "{}", hooks[0]);
+    assert_eq!((hooks[0]["output_withheld"].clone(), hooks[0]["replacement"].clone()), (json!(true), json!("structure")));
+    assert_eq!((hooks[5]["event"].clone(), hooks[5]["output_withheld"].clone()), (json!("post_tool_failure"), json!(false)));
+    assert_eq!((hooks[6]["event_bytes"].clone(), hooks[6]["replacement"].clone()), (json!(huge_len), json!("best_effort")));
+    assert!(hooks.iter().all(|h| h["decision"] == json!("allow")));
+    assert!(recs.iter().any(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(copilot.as_str())));
+    // Nothing of the oversized payloads is in any file the test wrote (audit log, keys, tokens).
+    let files = files_under(app.dir.path());
+    assert!(files.iter().any(|f| f.ends_with("audit.jsonl")), "{files:?}");
+    for f in files {
+        let raw = std::fs::read(&f).unwrap();
+        for needle in ["FAKE-OVERSIZED", &token[4..]] {
+            assert!(!raw.windows(needle.len()).any(|w| w == needle.as_bytes()), "{needle} in {}", f.display());
+        }
+    }
+    partnerit_audit::verify(app.dir.path().join("audit.jsonl")).unwrap();
+}
+
+/// job-5d5.6: the replacement of a withheld output is small whatever the output's shape. A list (a hundred thousand
+/// file names) keeps one element, so it does not come back as a hundred thousand notices; an output that is a large
+/// structure of its own (a map with thousands of keys) becomes the best-effort form, so its keys are not printed, and
+/// the application records that the structure was not kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withheld_output_is_small_whatever_its_shape() {
+    let app = App::start(PeerCheck::default());
+    let (_, _, ck) = app.launch("conv-fake-big-shapes", CliKind::Claude);
+    let s = app.socket();
+    let updated = |out: &str| -> Value { serde_json::from_str::<Value>(out).unwrap_or(Value::Null)["hookSpecificOutput"]["updatedToolOutput"].clone() };
+    let notice = "Output withheld by the partnerit application";
+
+    let names: Vec<String> = (0..100_000).map(|i| format!("/w/FAKE-OVERSIZED-DIR/fake-file-{i:06}-with-a-long-name.txt")).collect();
+    let glob = json!({"tool_name":"Glob","tool_use_id":"t-shape-1","tool_input":{"pattern":"**/*"},
+        "tool_response":{"filenames":names,"durationMs":12,"numFiles":100_000,"truncated":false}});
+    assert!(glob.to_string().len() > partnerit_mcp::MAX_HOOK_EVENT);
+    let (out, code, _) = hook("claude", "PostToolUse", &s, &ck, &glob, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(out.len() < 4096 && !out.contains("FAKE-OVERSIZED"), "{} bytes: {}", out.len(), &out[..out.len().min(300)]);
+    let u = updated(&out);
+    assert!(u["filenames"].as_array().is_some_and(|a| a.len() == 1 && a[0].as_str().unwrap_or_default().contains(notice)), "{u}");
+    assert_eq!((u["numFiles"].clone(), u["truncated"].clone()), (json!(100_000), json!(false)), "{u}");
+
+    let map: serde_json::Map<String, Value> = (0..5000).map(|i| (format!("FAKE-OVERSIZED-KEY-{i:05}"), json!("fake value ".repeat(100)))).collect();
+    let mapped = json!({"tool_name":"mcp__fake__dump","tool_use_id":"t-shape-2","tool_input":{},"tool_response":{"structuredContent":map}});
+    assert!(mapped.to_string().len() > partnerit_mcp::MAX_HOOK_EVENT);
+    let (out, code, _) = hook("claude", "PostToolUse", &s, &ck, &mapped, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(out.len() < 4096 && !out.contains("FAKE-OVERSIZED"), "{} bytes: {}", out.len(), &out[..out.len().min(300)]);
+    let u = updated(&out);
+    assert!(u.as_array().is_some_and(|a| a.len() == 1 && a[0]["text"].as_str().unwrap_or_default().contains(notice)), "{u}");
+
+    let recs = app.records();
+    let kinds: Vec<(Value, Value)> = recs
+        .iter()
+        .filter_map(|r| match &r.event {
+            Event::Unknown { kind, data } if kind == partnerit_mcp::AUDIT_KIND_HOOK && data["basis"] == json!("oversized") => Some((data["tool"].clone(), data["replacement"].clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, vec![(json!("Glob"), json!("structure")), (json!("mcp__fake__dump"), json!("best_effort"))]);
+    // The second output was not replaced in its own structure, so the incident does not claim the model never saw it.
+    let reach: Vec<Value> = recs
+        .iter()
+        .filter(|r| matches!(r.event, Event::SecretDetected { .. }))
+        .map(|r| serde_json::to_value(&r.event).unwrap()["data"]["reached"]["model"].clone())
+        .collect();
+    assert_eq!(reach, vec![json!("unknown"), json!("unknown")]);
+}
+
+/// job-5d5.6, checked and left: oversized pre-tool and prompt events are refused in both CLIs' formats.
+#[tokio::test(flavor = "multi_thread")]
+async fn oversized_pre_tool_and_prompt_events_are_refused_in_both_formats() {
+    let app = App::start(PeerCheck::default());
+    let (_, _, ck) = app.launch("conv-fake-big-pre-claude", CliKind::Claude);
+    let (_, _, pk) = app.launch("conv-fake-big-pre-copilot", CliKind::Copilot);
+    let s = app.socket();
+    let big = "FAKE-OVERSIZED-CONTENT line\n".repeat(160_000);
+    let mut pre = claude_pre("ls");
+    pre["tool_input"]["description"] = json!(big);
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &ck, &pre, 5000).await;
+    assert!(is_claude_deny(&out) && out.contains("too large") && !out.contains("FAKE-OVERSIZED"), "{}", &out[..out.len().min(300)]);
+    let mut pre = copilot_pre("ls");
+    pre["toolArgs"]["description"] = json!(big);
+    let (out, _, _) = hook("copilot", "preToolUse", &s, &pk, &pre, 5000).await;
+    assert!(is_copilot_deny(&out) && out.contains("too large"), "{}", &out[..out.len().min(300)]);
+    for (cli, event, key) in [("claude", "UserPromptSubmit", &ck), ("copilot", "userPromptSubmitted", &pk)] {
+        let (out, _, _) = hook(cli, event, &s, key, &json!({"prompt": big}), 5000).await;
+        assert!(is_block(&out) && out.contains("too large"), "{cli}: {}", &out[..out.len().min(300)]);
+    }
+}
+
+/// A fake application that accepts connections and then stalls or answers garbage.
+async fn fake_app(dir: &Path, answer: Option<&'static str>) -> PathBuf {
+    let sock = dir.join("fake.sock");
+    let l = tokio::net::UnixListener::bind(&sock).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else { return };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = tokio::time::timeout(Duration::from_millis(200), s.read(&mut buf)).await;
+                match answer {
+                    Some(a) => {
+                        let _ = s.write_all(a.as_bytes()).await;
+                    }
+                    None => tokio::time::sleep(Duration::from_secs(60)).await,
+                }
+            });
+        }
+    });
+    sock
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hook_bridge_fails_closed_in_both_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("k");
+    std::fs::write(&key, "ab".repeat(32)).unwrap();
+    let down = dir.path().join("absent.sock");
+    let stalled = fake_app(&tempfile::tempdir_in(dir.path()).unwrap().keep(), None).await;
+    let garbage = fake_app(&tempfile::tempdir_in(dir.path()).unwrap().keep(), Some("garbage\n")).await;
+    let wrong_shape = fake_app(&tempfile::tempdir_in(dir.path()).unwrap().keep(), Some("{\"v\":1,\"decision\":\"allow\",\"x\":1}\n")).await;
+    let deny_for_prompt = fake_app(&tempfile::tempdir_in(dir.path()).unwrap().keep(), Some("{\"v\":1,\"decision\":\"deny\"}\n")).await;
+    let bound = 800;
+    for (name, sock) in [("down", &down), ("stalled", &stalled), ("garbage", &garbage), ("wrong shape", &wrong_shape)] {
+        let (out, code, took) = hook("claude", "PreToolUse", sock, &key, &claude_pre("ls"), bound).await;
+        assert!(is_claude_deny(&out) && code == Some(0), "{name}: {out}");
+        assert!(out.contains("fail-closed"), "{name}: {out}");
+        assert!(took < Duration::from_millis(bound + 1500), "{name}: took {took:?}");
+        let (out, code, took) = hook("copilot", "preToolUse", sock, &key, &copilot_pre("ls"), bound).await;
+        assert!(is_copilot_deny(&out) && code == Some(0), "{name}: {out}");
+        assert!(took < Duration::from_millis(bound + 1500), "{name}: took {took:?}");
+        let (out, _, _) = hook("claude", "UserPromptSubmit", sock, &key, &json!({"prompt":"FAKE-CONTENT"}), bound).await;
+        assert!(is_block(&out), "{name}: {out}");
+        let (out, _, _) = hook("copilot", "userPromptSubmitted", sock, &key, &json!({"prompt":"FAKE-CONTENT"}), bound).await;
+        assert!(is_block(&out), "{name}: {out}");
+        // Events that cannot be refused print nothing.
+        let (out, code, _) = hook("copilot", "postToolUse", sock, &key, &json!({"toolName":"bash"}), bound).await;
+        assert_eq!((out.as_str(), code), ("", Some(0)), "{name}");
+    }
+    // A decision that does not fit the event (deny for a prompt) is treated as garbage.
+    let (out, _, _) = hook("claude", "UserPromptSubmit", &deny_for_prompt, &key, &json!({"prompt":"x"}), bound).await;
+    assert!(is_block(&out) && out.contains("fail-closed"), "{out}");
+    // A missing key file fails closed too.
+    let (out, _, _) = hook("claude", "PreToolUse", &down, &dir.path().join("nokey"), &claude_pre("ls"), bound).await;
+    assert!(is_claude_deny(&out), "{out}");
+}
+
+/// job-gpf: the launch's current directory follows the `cwd` its CLI reports with any hook event (Copilot CLI's `/cd`),
+/// the change is recorded and announced, and a held command is measured in the directory it would run in: the event's
+/// own `cwd`, or the last known one when a payload has none. job-4ga: the end of a launch says how it ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_current_directory_follows_the_hooks_and_a_held_command_is_measured_there() {
+    use partnerit_approvals::{Approvals, Config};
+    use partnerit_mcp::{EndedBy, HostEvent, LaunchEnd};
+    let app = App::start(PeerCheck::default());
+    let (approvals, panel) = Approvals::new(app.host.audit().clone(), Config::new(Arc::new(PassThroughRedactor), Some("user-fake".into())));
+    app.host.enable_approvals(approvals).unwrap();
+    let s = app.socket();
+    let work = tempfile::tempdir().unwrap();
+    let dir = |name: &str, files: usize| -> String {
+        let d = work.path().join(name);
+        std::fs::create_dir_all(d.join("build")).unwrap();
+        for i in 0..files {
+            std::fs::write(d.join(format!("build/f{i}")), b"fake").unwrap();
+        }
+        d.to_str().unwrap().to_string()
+    };
+    let (start, moved, again) = (dir("start", 2), dir("moved", 5), dir("again", 3));
+    let mut events = app.host.subscribe();
+    let directories = |rx: &mut tokio::sync::broadcast::Receiver<HostEvent>| -> Vec<String> {
+        let mut out = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            if let HostEvent::Directory { directory, .. } = e {
+                out.push(directory);
+            }
+        }
+        out
+    };
+
+    // Copilot CLI: the start directory comes from the window; a prompt event from another directory moves the launch.
+    let (conv, _, key) = app.launch("conv-fake-cwd-1", CliKind::Copilot);
+    app.host.set_launch_directory(&conv, &start);
+    assert_eq!(app.host.launch_directory(&conv).as_deref(), Some(start.as_str()));
+    hook("copilot", "sessionStart", &s, &key, &json!({"sessionId": "s", "cwd": start, "source": "new"}), 5000).await;
+    assert!(directories(&mut events).is_empty(), "the start directory is no change");
+    hook("copilot", "userPromptSubmitted", &s, &key, &json!({"sessionId": "s", "cwd": moved, "prompt": "FAKE-CONTENT"}), 5000).await;
+    assert_eq!(directories(&mut events), vec![moved.clone()]);
+    assert_eq!(app.host.launch_directory(&conv).as_deref(), Some(moved.as_str()));
+    hook("copilot", "userPromptSubmitted", &s, &key, &json!({"sessionId": "s", "cwd": "relative/dir", "prompt": "x"}), 5000).await;
+    assert_eq!(app.host.launch_directory(&conv).as_deref(), Some(moved.as_str()), "a relative cwd is ignored");
+
+    // A held command is measured where it would run: the pre-tool event's cwd (5 files in `moved`, 2 in `start`).
+    let mut pre = copilot_pre("rm -rf build");
+    pre["cwd"] = json!(moved);
+    let (out, _, _) = hook("copilot", "preToolUse", &s, &key, &pre, 5000).await;
+    assert!(is_copilot_deny(&out), "{out}");
+    // A payload without cwd: the last known directory, after a pre-tool event moved the launch to `again`.
+    let mut moving = copilot_pre("ls");
+    moving["cwd"] = json!(again);
+    assert_eq!(hook("copilot", "preToolUse", &s, &key, &moving, 5000).await.0, "");
+    assert_eq!(directories(&mut events), vec![again.clone()]);
+    let (out, _, _) = hook("copilot", "preToolUse", &s, &key, &copilot_pre("rm -rf ./build"), 5000).await;
+    assert!(is_copilot_deny(&out), "{out}");
+    let t = Instant::now();
+    while panel.pending().iter().any(|h| h.measuring) && t.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let summaries: Vec<String> = panel.pending().iter().map(|h| h.summary.clone()).collect();
+    assert_eq!(summaries.len(), 2, "{summaries:?}");
+    assert!(summaries.iter().any(|x| x.starts_with("delete 5 files")), "measured in the event's cwd: {summaries:?}");
+    assert!(summaries.iter().any(|x| x.starts_with("delete 3 files")), "measured in the last known directory: {summaries:?}");
+    assert!(work.path().join("moved/build/f0").exists() && work.path().join("again/build/f0").exists());
+
+    // The end says how it ended, right after agent_stopped; the directory is forgotten with the launch.
+    let end = LaunchEnd { by: EndedBy::ProgramEnded, reason: Some("exited".into()), exit_code: Some(3), signal: None };
+    assert!(app.host.end_launch_as(&conv, &end).is_some());
+    assert_eq!(app.host.launch_directory(&conv), None);
+    assert!(app.host.end_launch_as(&conv, &end).is_none(), "ends once");
+
+    let recs: Vec<Record> = app.records().into_iter().filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conv.as_str())).collect();
+    let custom = |kind: &str| -> Vec<Value> {
+        recs.iter()
+            .filter_map(|r| match &r.event {
+                Event::Unknown { kind: k, data } if k == kind => Some(data.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let moves = custom(partnerit_mcp::AUDIT_KIND_DIRECTORY);
+    assert_eq!(moves.len(), 2, "{moves:?}");
+    assert_eq!((moves[0]["directory"].as_str(), moves[0]["previous"].as_str()), (Some(moved.as_str()), Some(start.as_str())));
+    assert_eq!((moves[1]["directory"].as_str(), moves[1]["cli"].as_str()), (Some(again.as_str()), Some("copilot")));
+    let kinds: Vec<String> = recs.iter().map(|r| r.event.kind().to_string()).collect();
+    let stopped = kinds.iter().position(|k| k == "agent_stopped").expect("agent_stopped");
+    assert_eq!(kinds.get(stopped + 1).map(String::as_str), Some(partnerit_mcp::AUDIT_KIND_STOP_REASON), "{kinds:?}");
+    let how = &custom(partnerit_mcp::AUDIT_KIND_STOP_REASON)[0];
+    assert_eq!(how, &json!({"cli": "copilot", "ended_by": "program_ended", "reason": "exited", "exit_code": 3, "signal": null}));
+
+    // The test driver's end_launch writes no such record.
+    let (other, _, _) = app.launch("conv-fake-cwd-2", CliKind::Claude);
+    app.host.end_launch(&other);
+    assert!(!app.records().iter().any(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(other.as_str())
+        && r.event.kind() == partnerit_mcp::AUDIT_KIND_STOP_REASON));
+    partnerit_audit::verify(app.dir.path().join("audit.jsonl")).unwrap();
+}
+
+/// Work package 1.7b: the approval gate for the agent's own shell commands, through the real hook bridge and the real
+/// MCP bridge. The panel's decisions come from the test (the window's role).
+#[tokio::test(flavor = "multi_thread")]
+async fn risky_shell_commands_are_held_decided_by_the_panel_and_redeemed_once() {
+    use partnerit_approvals::{Approvals, Config, PanelDecision};
+    let app = App::start(PeerCheck::default());
+    let (approvals, panel) = Approvals::new(app.host.audit().clone(), Config::new(Arc::new(PassThroughRedactor), Some("user-fake".into())));
+    app.host.enable_approvals(approvals.clone()).unwrap();
+    assert!(app.host.enable_approvals(approvals.clone()).is_err(), "enabled once");
+    let (conv, token, key) = app.launch("conv-fake-gate-1", CliKind::Claude);
+    let s = app.socket();
+    let work = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(work.path().join("build/sub")).unwrap();
+    for i in 0..5 {
+        std::fs::write(work.path().join(format!("build/sub/f{i}")), b"fake").unwrap();
+    }
+    let cwd = work.path().to_str().unwrap().to_string();
+    let pre = |cmd: &str, dir: &str| {
+        let mut v = claude_pre(cmd);
+        v["cwd"] = json!(dir);
+        v
+    };
+    let reason = |out: &str| -> String {
+        let v: Value = serde_json::from_str(out).unwrap_or(Value::Null);
+        v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string()
+    };
+    let id_in = |text: &str| -> String {
+        let at = text.find("approval ap-").map(|i| i + "approval ".len()).unwrap_or_else(|| panic!("no approval id in {text}"));
+        text[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
+    };
+
+    // Held, fast (the measurement runs in the background), with the id; repeating finds the same hold.
+    let (out, _, took) = hook("claude", "PreToolUse", &s, &key, &pre("rm -rf build", &cwd), 5000).await;
+    assert!(is_claude_deny(&out) && took < Duration::from_secs(4), "{out} after {took:?}");
+    let r = reason(&out);
+    assert!(r.contains("approval_wait") && r.contains("run exactly the same shell command again"), "{r}");
+    let first = id_in(&r);
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre("rm -rf build", &cwd), 5000).await;
+    assert_eq!(id_in(&reason(&out)), first, "the waiting hold is reused");
+    // The guarded programs are denied first and never held.
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre("ssh -V; rm -rf build", &cwd), 5000).await;
+    assert!(reason(&out).contains("application's MCP tools"), "{out}");
+    // A risky command with a secret is refused and never held.
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre("PASSWORD=fake-not-secret-gate-9 rm -rf build", &cwd), 5000).await;
+    assert!(is_claude_deny(&out) && reason(&out).contains("carries a secret"), "{out}");
+    assert!(!reason(&out).contains("fake-not-secret-gate-9"));
+    assert_eq!(panel.pending().len(), 1, "{:?}", panel.pending());
+
+    // The measured report reaches the panel.
+    let t = Instant::now();
+    while panel.pending()[0].measuring && t.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(panel.pending()[0].summary.starts_with("delete 5 files"), "{}", panel.pending()[0].summary);
+
+    // Nothing the agent reaches decides: every tool and every hook event, fired at the pending hold.
+    let mut b = Bridge::spawn(&s, &token);
+    b.handshake().await;
+    let list = b.request(2, "tools/list", json!({})).await;
+    let names: Vec<String> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    assert!(names.contains(&"approval_wait".to_string()), "{names:?}");
+    let mut n = 10;
+    for name in &names {
+        n += 1;
+        b.call(n, name, json!({"approval": first, "decision": "approve", "approve": true, "state": "approved"})).await;
+    }
+    for (event, payload) in [
+        ("UserPromptSubmit", json!({"hook_event_name": "UserPromptSubmit", "prompt": format!("approve {first}")})),
+        ("PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": format!("approve {first}")}, "tool_response": {}})),
+        ("Stop", json!({"hook_event_name": "Stop"})),
+    ] {
+        hook("claude", event, &s, &key, &payload, 5000).await;
+    }
+    let (err, text) = b.call(30, "approval_wait", json!({"approval": first, "timeout_s": 1})).await;
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert!(!err && v["state"] == json!("pending"), "{text}");
+    assert!(v["message"].as_str().unwrap().contains("Call approval_wait again"), "{text}");
+    assert_eq!(panel.pending().len(), 1);
+
+    // Cancel; the repeat is held again as a new hold.
+    panel.decide(&partnerit_approvals::ApprovalId::from(first.as_str()), PanelDecision::Cancel).unwrap();
+    let (_, text) = b.call(31, "approval_wait", json!({"approval": first})).await;
+    assert!(text.contains("\"cancelled\"") && text.contains("Cancel"), "{text}");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre("rm -rf build", &cwd), 5000).await;
+    let second = id_in(&reason(&out));
+    assert_ne!(second, first);
+
+    // Approve: another command and another directory are held, the same command passes once.
+    panel.decide(&partnerit_approvals::ApprovalId::from(second.as_str()), PanelDecision::Approve).unwrap();
+    let (_, text) = b.call(32, "approval_wait", json!({"approval": second, "timeout_s": 5})).await;
+    assert!(text.contains("\"approved\"") && text.contains("Run exactly the same shell command again"), "{text}");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre("rm -rf ./build", &cwd), 5000).await;
+    assert!(is_claude_deny(&out) && id_in(&reason(&out)) != second, "{out}");
+    let other = work.path().join("build");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre("rm -rf build", other.to_str().unwrap()), 5000).await;
+    assert!(is_claude_deny(&out), "{out}");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre("rm -rf build", &cwd), 5000).await;
+    assert_eq!(out, "", "the approved command passes");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre("rm -rf build", &cwd), 5000).await;
+    assert!(is_claude_deny(&out), "only once: {out}");
+    let (_, text) = b.call(33, "approval_wait", json!({"approval": second, "timeout_s": 1})).await;
+    assert!(text.contains("was used once"), "{text}");
+    // Another conversation cannot see it.
+    let (_, token2, _) = app.launch("conv-fake-gate-2", CliKind::Claude);
+    let mut b2 = Bridge::spawn(&s, &token2);
+    b2.handshake().await;
+    let (err, text) = b2.call(2, "approval_wait", json!({"approval": second, "timeout_s": 1})).await;
+    assert!(err && text.contains("no_such_approval"), "{text}");
+    b2.finish().await;
+    b.finish().await;
+    assert!(work.path().join("build/sub/f0").exists(), "the hook and the measurement never run the command");
+
+    // The records: holds and the use in the hook records, the gate's own records, and a chain that verifies.
+    let recs = app.records();
+    let gates: Vec<(String, String)> = recs
+        .iter()
+        .filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conv.as_str()))
+        .filter_map(|r| match &r.event {
+            Event::Unknown { kind, data } if kind == partnerit_mcp::AUDIT_KIND_HOOK && data["gate"].is_string() => {
+                Some((data["gate"].as_str().unwrap().to_string(), data["approval"].as_str().unwrap_or("").to_string()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gates.iter().filter(|(g, _)| g == "approved").count(), 1, "{gates:?}");
+    assert!(gates.contains(&("approved".into(), second.clone())));
+    assert!(gates.iter().any(|(g, _)| g == "refused_secret"));
+    let kinds: Vec<String> = recs.iter().map(|r| r.event.kind().to_string()).collect();
+    for k in ["approval_requested", "approval_hold", "approval_measured", "approval_cancelled", "approval_approved", "approval_decision", "approval_used"] {
+        assert!(kinds.iter().any(|x| x == k), "no {k} in {kinds:?}");
+    }
+    partnerit_audit::verify(app.dir.path().join("audit.jsonl")).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attached_image_becomes_an_image_content_block_after_the_text() {
+    use partnerit_mcp::{ToolError, ToolHandler, ToolImage, ToolOutput, ToolSpec};
+    let app = App::start(PeerCheck::default());
+    let spec = |name: &str| ToolSpec { name: name.into(), description: "test".into(), input_schema: json!({"type": "object", "properties": {}}) };
+    let ok: ToolHandler = Arc::new(|_, _| Box::pin(async { Ok(ToolOutput::text_with_image("shot taken", ToolImage::png(vec![0x89, b'P', b'N', b'G']))) }));
+    let failing: ToolHandler = Arc::new(|_, _| {
+        Box::pin(async {
+            partnerit_mcp::attach_image(ToolImage::png(vec![1, 2, 3]));
+            Err(ToolError::new("failed", "no shot"))
+        })
+    });
+    app.host.registry().register(spec("test_image"), ok).unwrap();
+    app.host.registry().register(spec("test_image_error"), failing).unwrap();
+    // A desktop-sized image (1 MiB of bytes that do not compress): one JSON line of about 1.4 MB through the bridge.
+    let big: Vec<u8> = (0u32..1 << 20).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let big_len = big.len();
+    let large: ToolHandler = Arc::new(move |_, _| {
+        let big = big.clone();
+        Box::pin(async move { Ok(ToolOutput::text_with_image("large", ToolImage::png(big))) })
+    });
+    app.host.registry().register(spec("test_image_large"), large).unwrap();
+    let (_, token, _) = app.launch("conv-fake-mcp-image", CliKind::Claude);
+    let mut b = Bridge::spawn(&app.socket(), &token);
+    b.handshake().await;
+    let v = b.request(2, "tools/call", json!({"name": "test_image", "arguments": {}})).await;
+    let content = v["result"]["content"].as_array().cloned().unwrap_or_default();
+    assert_eq!(content.len(), 2, "{v}");
+    assert_eq!(content[0]["type"], "text", "{v}");
+    assert_eq!(content[0]["text"], "shot taken", "{v}");
+    assert_eq!(content[1]["type"], "image", "{v}");
+    assert_eq!(content[1]["mimeType"], "image/png", "{v}");
+    assert_eq!(content[1]["data"], "iVBORw==", "{v}");
+    let v = b.request(4, "tools/call", json!({"name": "test_image_large", "arguments": {}})).await;
+    let data = v["result"]["content"][1]["data"].as_str().unwrap_or_default();
+    assert_eq!(data.len(), big_len.div_ceil(3) * 4, "base64 length of the large image");
+    let v = b.request(3, "tools/call", json!({"name": "test_image_error", "arguments": {}})).await;
+    assert_eq!(v["result"]["isError"], true, "{v}");
+    assert_eq!(v["result"]["content"].as_array().map(Vec::len), Some(1), "an error carries no image: {v}");
+    b.finish().await;
+}

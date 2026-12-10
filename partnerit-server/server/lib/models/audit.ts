@@ -1,0 +1,71 @@
+// Audit model: one row per item of the `audit` stream. The record is the application's own line of the audit log
+// (crates/audit): v, seq, prev, ts, device, user, conversation, system, host, session, kind, data, hash. A stub of
+// crates/feed/src/audit.rs carries `withheld{reason}` and an empty `data`.
+//
+// Chain state per device (`chainState`): the intake keeps `sync_stream.last_number` / `last_hash` and writes a
+// `chain_break` flag for every record whose `prev` is not the hash of the record before it. A break does not stop the
+// stream: the chain head moves on to the record that broke it, so one tampered or lost record is one flag.
+import type { auditRecord } from '../../db/schema'
+import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
+
+export type AuditRow = typeof auditRecord.$inferInsert
+
+const APPROVAL_OUTCOMES: Record<string, string> = { approval_approved: 'approved', approval_cancelled: 'cancelled', approval_timed_out: 'timed_out' }
+
+export function foldAudit(item: ModelItem): AuditRow {
+  const p = payloadOf(item)
+  const data = isRecord(p.data) ? p.data : {}
+  const kind = clip(p.kind, 64) ?? item.kind
+  const outcomeStatus = isRecord(data.outcome) ? clip(data.outcome.status, 16) : null
+  const withheld = isRecord(p.withheld) ? clip(p.withheld.reason, 32) : null
+  return {
+    deviceId: item.deviceId,
+    number: item.number,
+    userId: item.userId,
+    receivedAt: item.receivedAt,
+    seq: int(p.seq) ?? (item.object !== null && /^\d+$/.test(item.object) ? Number(item.object) : null),
+    ts: when(p.ts),
+    kind,
+    whoUser: clip(p.user),
+    conversation: clip(p.conversation),
+    systemRef: clip(p.system),
+    hostRef: clip(p.host),
+    sessionRef: clip(p.session),
+    tool: clip(data.tool),
+    outcome: kind === 'tool_call_finished' ? outcomeStatus : kind ? (APPROVAL_OUTCOMES[kind] ?? null) : null,
+    hash: clip(p.hash, 64),
+    withheld,
+    rejectedRule: item.rejectedRule,
+  }
+}
+
+export interface ChainBreak {
+  number: number
+  reason: string | null
+}
+
+export interface ChainState {
+  /** The highest stored number of the device's audit stream. */
+  stored: number
+  /** The chain is unbroken from number 1 up to this number (equal to `stored` when nothing broke; 0 when the first record already broke it). */
+  continuous_to: number
+  intact: boolean
+  /** The records whose `prev` did not match, in order of number (at most `limit`), and how many there are. */
+  breaks: ChainBreak[]
+  break_count: number
+  head: string | null
+}
+
+/** Summarises one device's stream from its row of `sync_stream` and its `chain_break` flags. */
+export function chainState(stream: { lastNumber: number; lastHash: string | null }, breaks: ChainBreak[], limit = 50): ChainState {
+  const sorted = [...breaks].sort((a, b) => a.number - b.number)
+  const first = sorted[0]?.number ?? null
+  return {
+    stored: stream.lastNumber,
+    continuous_to: first === null ? stream.lastNumber : first - 1,
+    intact: first === null,
+    breaks: sorted.slice(0, limit),
+    break_count: sorted.length,
+    head: stream.lastHash,
+  }
+}

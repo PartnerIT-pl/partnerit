@@ -1,0 +1,50 @@
+<script setup lang="ts">
+// The list of keyboard shortcuts (the same table the window uses, keyboard.ts), with the keys that are not shortcuts
+// but matter: Delete on a tab, Escape, F6. The heading and the close button stay in view; the list scrolls.
+import { useI18n } from 'vue-i18n'
+import { shortcutsAvailable } from '../keyboard'
+import ModalDialog from './ui/ModalDialog.vue'
+import ScrollArea from './ui/ScrollArea.vue'
+import Icon from './ui/Icon.vue'
+
+const emit = defineEmits<{ close: [] }>()
+const { t } = useI18n()
+
+const rows = [
+  ...shortcutsAvailable().map((s) => ({ id: s.id, keys: [s.keys] })),
+  // Handled by the terminal itself (terminal-session.ts).
+  { id: 'copy', keys: [['Ctrl', 'Shift', 'C']] },
+  { id: 'paste', keys: [['Ctrl', 'Shift', 'V']] },
+  { id: 'regionOutside', keys: [['F6'], ['Shift', 'F6']] },
+  { id: 'deleteTab', keys: [['Delete']] },
+  { id: 'escape', keys: [['Escape']] },
+]
+</script>
+
+<template>
+  <ModalDialog labelledby="shortcuts-title" closedby="any" wide @cancel="emit('close')" @dismissed="emit('close')">
+    <div class="modal-body" data-testid="shortcuts-dialog">
+      <div class="modal-head">
+        <Icon name="keyboard" />
+        <h2 id="shortcuts-title">{{ t('keys.title') }}</h2>
+        <button type="button" class="btn btn-quiet btn-sm" autofocus data-testid="shortcuts-close" @click="emit('close')">
+          <Icon name="x" />{{ t('keys.close') }}
+        </button>
+      </div>
+      <p class="muted">{{ t('keys.intro') }}</p>
+      <ScrollArea :label="t('keys.list')">
+        <dl class="keys-list">
+          <div v-for="r in rows" :key="r.id" class="keys-row" :data-shortcut="r.id">
+            <dt>{{ t(`keys.${r.id}`) }}</dt>
+            <dd>
+              <template v-for="(combo, i) in r.keys" :key="i">
+                <span v-if="i" class="muted keys-or">{{ t('keys.or') }}</span>
+                <span class="keys-combo"><kbd v-for="k in combo" :key="k">{{ k }}</kbd></span>
+              </template>
+            </dd>
+          </div>
+        </dl>
+      </ScrollArea>
+    </div>
+  </ModalDialog>
+</template>

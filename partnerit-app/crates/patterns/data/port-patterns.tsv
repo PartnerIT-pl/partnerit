@@ -1,0 +1,78 @@
+# The port's own guard expressions: NOT imported from the harness. scripts/extract-patterns.sh does not
+# produce this file and a re-import of upstream-patterns.tsv leaves it alone. Same format and the same
+# matcher (grep -E semantics; the set decides the case: tmux.destructive is case-sensitive, the rdp sets
+# are not).
+#
+# Deliberate difference from the drivers: the original expressions depend on the order and the form of
+# the options (`rm -rf /x` is refused, `rm -r -f /x`, `rm -v -f /x`, `rm /x -rf`, `rm --force /x`,
+# `iptables -t nat -F` and `chmod 777 -R /` are not), on the quoting of the operand (`rm -rf "/x"`) and
+# on the exact spelling of the command (`"rm"`, `ip6tables`, `mke2fs`). These expressions close those
+# gaps family by family: within one simple command (no `;`, `&`, `|`, `(`, `)` in between), the command
+# word, a destructive option in any of its forms (a short cluster in any grouping, the GNU long option
+# and its unambiguous abbreviations) and the target, in any order. They are checked only after the
+# original expressions, so a text the driver refuses reports the same rule as before. Each one is
+# exercised by corpus texts listed in tests/fixtures/known-differences.json.
+#
+# Shared pieces (written out in every expression, as the format has no macros):
+#   command start  (^|[[:space:];&|(`'"/\])     start of line, a separator, a subshell, a backtick, a
+#                                               quote, a path (`/bin/rm`) or an escape (`\rm`); not a
+#                                               letter, so `perform -f /x` and `confirm --force /x` pass
+#   any words      ([[:space:]]+[^;&|()`[:space:]]+)*
+#   word end       ([[:space:]]|$|[;&|)`])         also the end of a backtick substitution
+#   absolute path  ['"]?/                       also when the operand is quoted
+#
+# 1. rm: a recursive or forced option (`-r`, `-R`, `-f` in any cluster; `--recursive`, `--force` and
+#    their abbreviations) somewhere before an absolute operand. `rm bar /x` is not caught here: the
+#    original's `-?` lets any word containing r/R count as the option, so it refuses that text; the port
+#    keeps that refusal (upstream expression 1) but does not copy the accident.
+tmux.destructive	(^|[[:space:];&|(`'"/\])rm['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?(-[[:alnum:]]*[rRf][[:alnum:]]*|--(r(e(c(u(r(s(i(v(e)?)?)?)?)?)?)?)?|f(o(r(c(e)?)?)?)?))['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?/
+# 2. rm: the same option after the absolute operand (GNU rm permutes its arguments: `rm /x -rf`).
+tmux.destructive	(^|[[:space:];&|(`'"/\])rm['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?/[^;&|()`[:space:]]*([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?(-[[:alnum:]]*[rRf][[:alnum:]]*|--(r(e(c(u(r(s(i(v(e)?)?)?)?)?)?)?)?|f(o(r(c(e)?)?)?)?))['"]?([[:space:]]|$|[;&|)`])
+# 3. chmod: recursive (`-R` in any cluster, `--recursive` from `--rec` on, as `--r`/`--re` are ambiguous
+#    with --reference) with mode 777 (also `0777`, `a=rwx`, `ugo+rwx`) on an absolute path, the option
+#    before the mode, between the mode and the path, or after the path.
+tmux.destructive	(^|[[:space:];&|(`'"/\])chmod['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+(['"]?(-[[:alnum:]]*R[[:alnum:]]*|--rec(u(r(s(i(v(e)?)?)?)?)?)?)['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?(0*777|(a|ugo)[+=]rwx)['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?/|['"]?(0*777|(a|ugo)[+=]rwx)['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?(-[[:alnum:]]*R[[:alnum:]]*|--rec(u(r(s(i(v(e)?)?)?)?)?)?)['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?/|['"]?(0*777|(a|ugo)[+=]rwx)['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?/[^;&|()`[:space:]]*([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?(-[[:alnum:]]*R[[:alnum:]]*|--rec(u(r(s(i(v(e)?)?)?)?)?)?)['"]?([[:space:]]|$|[;&|)`]))
+# 4. chown: recursive (as for chmod) on the root directory itself (the original's `/` followed by a space
+#    or the end; also `//`, `/.`, `/*`, quoted, or followed by `;`), the option before or after it.
+tmux.destructive	(^|[[:space:];&|(`'"/\])chown['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+(['"]?(-[[:alnum:]]*R[[:alnum:]]*|--rec(u(r(s(i(v(e)?)?)?)?)?)?)['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?/+(\.|\*)?/*['"]?([[:space:]]|$|[;&|)`])|['"]?/+(\.|\*)?/*['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?(-[[:alnum:]]*R[[:alnum:]]*|--rec(u(r(s(i(v(e)?)?)?)?)?)?)['"]?([[:space:]]|$|[;&|)`]))
+# 5. iptables (also ip6tables and the -legacy/-nft names of both): flush (`-F` in any cluster, `--flush`)
+#    after other options (`iptables -t nat -F`, `iptables -w -F`).
+tmux.destructive	(^|[[:space:];&|(`'"/\])ip6?tables(-legacy|-nft)?['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?(-[[:alnum:]]*F[[:alnum:]]*|--flush)['"]?([[:space:]]|$|[;&|)`])
+# 6. truncate: size 0 after other options or operands (`truncate -c -s 0 f`, `truncate f -s 0`), in a
+#    cluster (`-cs0`), or as `--size 0`/`--size=0` and its abbreviations. Like the original, a size that
+#    starts with 0 counts.
+tmux.destructive	(^|[[:space:];&|(`'"/\])truncate['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?(-[co]*s['"]?[[:space:]]*['"]?|--s(i(z(e)?)?)?['"]?(=|[[:space:]]+)['"]?)0
+# 7. systemctl stop/disable/mask with options before the verb (`systemctl --now disable x`,
+#    `systemctl -q stop x`, `systemctl --user mask x`).
+tmux.destructive	(^|[[:space:];&|(`'"/\])systemctl['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?(stop|disable|mask)['"]?([[:space:]]|$|[;&|)`])
+# 8. pfctl flush inside a cluster of short options (`pfctl -vF all`; the original needs a separate `-F`).
+tmux.destructive	(^|[[:space:];&|(`'"/\])pfctl['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?-[[:alnum:]]*F
+# 9. dd with a quoted output device (`dd if=x of="/dev/sda"`, `dd "of=/dev/sda"`).
+tmux.destructive	(^|[[:space:];&|(`'"/\])dd['"]?([[:space:]]+[^;&|()`[:space:]]+)*[[:space:]]+['"]?of=['"]?/dev/
+# 10. Redirection to a disk with the clobber operator (`>| /dev/sda`) or a quoted target (`> "/dev/sda"`).
+tmux.destructive	>\|?[[:space:]]*['"]?/dev/[svn][dvm]
+# 11. SQL DROP DATABASE/TABLE in any letter case (SQL keywords are case-insensitive; the driver's
+#     `grep -Eq` is not), and DROP SCHEMA, which MySQL defines as a synonym of DROP DATABASE.
+tmux.destructive	(^|[^[:alnum:]_])[Dd][Rr][Oo][Pp][[:space:]]+([Dd][Aa][Tt][Aa][Bb][Aa][Ss][Ee]|[Tt][Aa][Bb][Ll][Ee]|[Ss][Cc][Hh][Ee][Mm][Aa])([^[:alnum:]_]|$)
+# 12. Other names of the mkfs programs: mke2fs (mkfs.ext2/3/4 are links to it), mkdosfs (mkfs.fat),
+#     mkntfs (mkfs.ntfs).
+tmux.destructive	(^|[^[:alnum:]_.-])(mke2fs|mkdosfs|mkntfs)([^[:alnum:]_]|$)
+# 13. deluser/delgroup, the Debian and BusyBox front ends of userdel/groupdel.
+tmux.destructive	(^|[^[:alnum:]_.-])(deluser|delgroup)['"]?([[:space:]]|$)
+#
+# PowerShell (rdp.sh guard_ps). These are checked only on one command at a time (see
+# partnerit_patterns::powershell::commands), after the driver's expressions.
+#
+# 14. spsv, the built-in alias of Stop-Service.
+rdp.destructive	(^|[;|&{(/ ])spsv([[:space:]]|$)
+# 15. Set-Service with the value joined by a colon, quoted, or the parameter abbreviated or given by its
+#     alias (`-Status:Stopped`, `-StartupType 'Disabled'`, `-StartType Disabled`).
+rdp.destructive	set-service[^|]*-st[a-z]*(:|[[:space:]]+)['"]?(stopped|disabled)
+# 16. Set-NetFirewallProfile -Enabled with the value joined by a colon or quoted.
+rdp.destructive	set-netfirewallprofile[^|]*-enabled(:|[[:space:]]+)['"]?\$?false
+# 17. Set-ExecutionPolicy Unrestricted given by name (`-ExecutionPolicy Unrestricted`), after other
+#     parameters, or quoted.
+rdp.destructive	set-executionpolicy[^|]*[[:space:]:]['"]?unrestricted
+# 18. The cmd.exe form of recursive removal: `rd /s`, `rmdir /s`, `del /s`, `erase /s` (with a removal
+#     command and an absolute target, like the driver's -Recurse/-Force).
+rdp.remove_flag	[[:space:]]/s([[:space:]]|$)

@@ -1,0 +1,335 @@
+//! The data of the knowledge base: values, facts, the records of `facts.jsonl`, notes, targets, the caller's
+//! catalogue of names, and the limits.
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{invalid, Result};
+
+/// Longest text value, in bytes; a longer one is cut at a character boundary and ends with [`TRUNCATED_MARK`].
+pub const MAX_TEXT_BYTES: usize = 1024;
+/// Most items of a list value; further items are dropped and the list ends with [`TRUNCATED_MARK`].
+pub const MAX_LIST_ITEMS: usize = 64;
+/// Longest item of a list value, in bytes.
+pub const MAX_LIST_ITEM_BYTES: usize = 256;
+/// Longest key, in bytes.
+pub const MAX_KEY_BYTES: usize = 200;
+/// Most current facts of one host. A run that would add more new keys records the first ones (in key order) and
+/// reports how many it dropped.
+pub const MAX_CURRENT_FACTS_PER_HOST: usize = 5000;
+/// Longest note text and longest note basis, in bytes.
+pub const MAX_NOTE_BYTES: usize = 4000;
+/// Most references of one note.
+pub const MAX_NOTE_REFS: usize = 20;
+/// The end of a value that was cut.
+pub const TRUNCATED_MARK: &str = "…[truncated]";
+
+/// The value of a fact: a string, an integer, a boolean or a short list of strings. A size in bytes is an integer
+/// in bytes; a percentage an integer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    List(Vec<String>),
+}
+
+impl Value {
+    pub fn text(s: impl Into<String>) -> Value {
+        Value::Text(s.into())
+    }
+
+    /// The value as one line of text (a list joined with `, `).
+    pub fn display(&self) -> String {
+        match self {
+            Value::Bool(b) => if *b { "yes".into() } else { "no".into() },
+            Value::Int(n) => n.to_string(),
+            Value::Text(s) => s.clone(),
+            Value::List(l) => l.join(", "),
+        }
+    }
+
+    /// Applies the size limits; true when something was cut.
+    pub(crate) fn bound(&mut self) -> bool {
+        match self {
+            Value::Text(s) => cut(s, MAX_TEXT_BYTES),
+            Value::List(l) => {
+                let mut cutted = false;
+                if l.len() > MAX_LIST_ITEMS {
+                    l.truncate(MAX_LIST_ITEMS - 1);
+                    l.push(TRUNCATED_MARK.to_string());
+                    cutted = true;
+                }
+                for item in l.iter_mut() {
+                    cutted |= cut(item, MAX_LIST_ITEM_BYTES);
+                }
+                cutted
+            }
+            _ => false,
+        }
+    }
+
+    /// Every string inside the value, for the secret check.
+    pub(crate) fn strings_mut(&mut self) -> Vec<&mut String> {
+        match self {
+            Value::Text(s) => vec![s],
+            Value::List(l) => l.iter_mut().collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Cuts `s` to at most `max` bytes (the mark included) at a character boundary; true when it did.
+pub(crate) fn cut(s: &mut String, max: usize) -> bool {
+    if s.len() <= max {
+        return false;
+    }
+    let mut end = max.saturating_sub(TRUNCATED_MARK.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    s.push_str(TRUNCATED_MARK);
+    true
+}
+
+/// How sure the value is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Confidence {
+    /// Read from the system as it is.
+    Read,
+    /// Read, but its meaning could not be checked (an unknown output format, a value from a cache that may be
+    /// stale, an inference from indirect signs). Shown as "to be confirmed".
+    ToConfirm,
+}
+
+/// One fact: a value read from a host by a collector.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fact {
+    /// UUID.
+    pub id: String,
+    pub host_id: String,
+    /// A dotted path, with an index in brackets where a family has several members: `os.release.version_id`,
+    /// `net.listen[tcp/443].process`, `fs[/var].size_bytes`.
+    pub key: String,
+    pub value: Value,
+    /// The collector's identifier (`linux.identity`).
+    pub collector: String,
+    /// The exact command the value was read with.
+    pub command: String,
+    /// When the value was first read with this content (UTC, RFC 3339). Later runs that read the same value do not
+    /// add a fact; they are recorded as runs.
+    pub collected_at: String,
+    pub confidence: Confidence,
+    /// The id of the fact this one replaced (the previous value of the key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<String>,
+    /// Set for a fact another station collected and this one imported ([`crate::Kb::import`]); absent for a fact
+    /// collected here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
+/// Where an imported fact or note comes from. Every value is short public text checked before it is stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// What it was imported from (`server`).
+    pub from: String,
+    /// The station (device id) that uploaded it, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// The identifier the other station gave the host (each station numbers its hosts itself).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_host: Option<String>,
+    /// When it was imported here.
+    pub imported_at: String,
+}
+
+/// A key that a later complete run of its collector no longer reported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gone {
+    pub host_id: String,
+    pub key: String,
+    /// The fact that is gone.
+    pub fact_id: String,
+    pub collector: String,
+    /// The run that no longer reported it.
+    pub gone_at: String,
+}
+
+/// One run of a collector on a host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub host_id: String,
+    pub collector: String,
+    pub command: String,
+    pub collected_at: String,
+    pub exit_code: Option<i32>,
+    /// The output was whole and understood; only a complete run marks keys gone.
+    pub complete: bool,
+    /// Facts the run reported (new, changed and unchanged).
+    pub reported: usize,
+}
+
+/// One line of `facts.jsonl`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "record", rename_all = "snake_case")]
+pub enum Record {
+    Fact(Fact),
+    Gone(Gone),
+    Run(Run),
+}
+
+/// What a note is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    /// Something a person or an agent saw; `basis` says how they saw it.
+    Observation,
+    /// An inference; `basis` says what it rests on.
+    Conclusion,
+}
+
+/// A note of a person or an agent, kept apart from the facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    /// UUID.
+    pub id: String,
+    /// The document the note belongs to (`system:<uuid>`, `host:<uuid>`, `area:<id>`).
+    pub document_id: String,
+    pub kind: NoteKind,
+    pub text: String,
+    /// For an observation how it was seen, for a conclusion what it rests on.
+    pub basis: String,
+    /// A user identifier or `<cli>:<conversation>`.
+    pub author: String,
+    pub created_at: String,
+    /// Fact keys the note refers to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
+    /// Set for a note imported from another station ([`crate::Kb::import`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    /// The system the note belongs to: the system of a system's note, the system of the placement for a host's note,
+    /// `None` for an unplaced host note (written while the host had no system) and for an area's note. Not stored in
+    /// the note's line: it is filled from the directory the line is read from (and the change list carries it as the
+    /// change's own `system_id`), so the files keep their format.
+    #[serde(skip)]
+    pub system_id: Option<String>,
+}
+
+/// What a document, a note or a digest is about.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", content = "id", rename_all = "snake_case")]
+pub enum Target {
+    /// A system (UUID): all its hosts.
+    System(String),
+    /// A host (UUID), in any number of systems.
+    Host(String),
+    /// An area (the `partnerit-beads` area identifier): what several systems share.
+    Area(String),
+}
+
+impl Target {
+    pub fn system(id: &str) -> Result<Target> {
+        Ok(Target::System(check_uuid("system identifier", id)?))
+    }
+
+    pub fn host(id: &str) -> Result<Target> {
+        Ok(Target::Host(check_uuid("host identifier", id)?))
+    }
+
+    pub fn area(id: &str) -> Result<Target> {
+        check_area(id)?;
+        Ok(Target::Area(id.to_string()))
+    }
+
+    /// `system:<uuid>`, `host:<uuid>` or `area:<id>`: the `document_id` of the change list.
+    pub fn document_id(&self) -> String {
+        match self {
+            Target::System(id) => format!("system:{id}"),
+            Target::Host(id) => format!("host:{id}"),
+            Target::Area(id) => format!("area:{id}"),
+        }
+    }
+}
+
+/// A UUID in the 8-4-4-4-12 form, returned in lower case (the `partnerit-beads` rule for system identifiers; host
+/// identifiers of `partnerit-systems` have the same form).
+pub(crate) fn check_uuid(what: &'static str, id: &str) -> Result<String> {
+    let id = id.to_ascii_lowercase();
+    let groups: Vec<&str> = id.split('-').collect();
+    let ok = groups.len() == 5 && groups.iter().zip([8usize, 4, 4, 4, 12]).all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()));
+    if ok {
+        Ok(id)
+    } else {
+        Err(invalid(what, &id, "must be a UUID (8-4-4-4-12 hexadecimal digits)"))
+    }
+}
+
+/// The area rule of `partnerit-beads`.
+pub(crate) fn check_area(id: &str) -> Result<()> {
+    let ok = !id.is_empty()
+        && id.len() <= 63
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    if ok {
+        Ok(())
+    } else {
+        Err(invalid("area identifier", id, "must be 1-63 characters of a-z, 0-9, '-' and '_', starting with a letter or a digit"))
+    }
+}
+
+/// Names the knowledge base does not own: the caller gives them from its registry of hosts and systems
+/// (`partnerit-systems`) and from what the user said about a system's role.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Catalog {
+    pub systems: Vec<SystemInfo>,
+    pub hosts: Vec<HostInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemInfo {
+    pub id: String,
+    pub name: String,
+    /// What the system is for, when someone said so.
+    pub role: Option<String>,
+    pub area: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostInfo {
+    pub id: String,
+    /// The machine name of the registry.
+    pub name: Option<String>,
+    /// The systems the host is placed in, in placement order (the registry's placements; the knowledge base keeps
+    /// no copy of them).
+    pub systems: Vec<String>,
+}
+
+impl Catalog {
+    pub fn system(&self, id: &str) -> Option<&SystemInfo> {
+        self.systems.iter().find(|s| s.id == id)
+    }
+
+    pub fn host(&self, id: &str) -> Option<&HostInfo> {
+        self.hosts.iter().find(|h| h.id == id)
+    }
+
+    /// The systems a host is placed in (empty for a host the catalogue does not list).
+    pub fn systems_of(&self, host: &str) -> &[String] {
+        self.host(host).map(|h| h.systems.as_slice()).unwrap_or(&[])
+    }
+
+    /// The hosts placed in `system`.
+    pub fn hosts_in(&self, system: &str) -> impl Iterator<Item = &HostInfo> + '_ {
+        let system = system.to_string();
+        self.hosts.iter().filter(move |h| h.systems.contains(&system))
+    }
+}
+
+/// The first 8 hex digits of a UUID (the `partnerit-systems` short form).
+pub fn short_id(uuid: &str) -> String {
+    uuid.chars().filter(|c| *c != '-').take(8).collect()
+}

@@ -1,0 +1,1026 @@
+{
+  "app": {
+    "title": "partnerit"
+  },
+  "login": {
+    "starting": "Uruchamianie…",
+    "server": "Adres serwera",
+    "serverFromEnvironment": "Adres ustawia zmienna środowiskowa PARTNERIT_SERVER_URL.",
+    "submit": "Zaloguj się",
+    "cancel": "Anuluj",
+    "waiting": "Czekam na przeglądarkę. Dokończ tam logowanie.",
+    "logout": "Wyloguj",
+    "storeMemory": "Brak systemowego magazynu kluczy. Logowanie jest trzymane tylko w pamięci, więc trzeba się logować przy każdym uruchomieniu aplikacji.",
+    "notice": {
+      "logout": "Wylogowano.",
+      "revoked": "Administrator zakończył Twój dostęp. Zaloguj się ponownie.",
+      "offline_grace": "Serwer był niedostępny zbyt długo, więc sesja się zakończyła. Zaloguj się ponownie, gdy serwer będzie dostępny.",
+      "expired_no_refresh": "Logowanie wygasło. Zaloguj się ponownie.",
+      "server_needed": "Logowanie wygasło, a serwer jest niedostępny. Aby kontynuować, potrzebny jest serwer."
+    },
+    "error": {
+      "unreachable": "Nie można połączyć się z serwerem.",
+      "cancelled": "Logowanie zostało anulowane.",
+      "timeout": "Logowanie nie zakończyło się w wyznaczonym czasie.",
+      "device_refused": "Serwer odrzucił to urządzenie. Zwróć się do administratora.",
+      "refused": "Serwer odrzucił logowanie.",
+      "browser": "Nie udało się otworzyć przeglądarki.",
+      "storage": "Nie udało się zapisać logowania w systemowym magazynie kluczy.",
+      "in_progress": "Logowanie już trwa.",
+      "listener": "Aplikacja nie mogła nasłuchiwać odpowiedzi przeglądarki.",
+      "protocol": "Odpowiedź serwera nie została przyjęta.",
+      "unavailable": "Nie udało się przygotować logowania."
+    },
+    "status": {
+      "network": "Nie można połączyć się z serwerem. Próbuję ponownie.",
+      "server_status": "Serwer zgłasza problem. Próbuję ponownie.",
+      "storage": "Magazyn kluczy odrzucił nowy token. Próbuję ponownie.",
+      "failed": "Odnowienie logowania nie powiodło się. Próbuję ponownie.",
+      "paused": "Logowanie jest odnawiane. Nowych terminali nie można otworzyć, dopóki to nie nastąpi."
+    },
+    "intro": "Zaloguj się kontem organizacji, aby otwierać terminale i uruchamiać agentów.",
+    "serverHint": "Adres od administratora, na przykład https://partnerit.example.test",
+    "standaloneHint": "Nie masz serwera? Aplikacja może też pracować samodzielnie. Tryb pracy zmienisz w ustawieniach."
+  },
+  "terminal": {
+    "new": "Nowy terminal",
+    "close": "Zamknij terminal",
+    "tabTitle": "Terminal {n}",
+    "starting": "Uruchamianie terminala…",
+    "none": "Brak otwartych terminali.",
+    "closed": {
+      "exited": "Zakończony (kod {code})",
+      "signaled": "Zakończony sygnałem {signal}",
+      "killed": "Terminal został zabity",
+      "server_stop": "Usługa terminali została zatrzymana",
+      "connection_lost": "Utracono połączenie z usługą terminali",
+      "unknown": "Terminal zakończył działanie ({reason})"
+    }
+  },
+  "errors": {
+    "login_required": "Wymagane logowanie.",
+    "sidecar_missing": "Nie znaleziono dołączonej usługi terminali.",
+    "sidecar_unsupported": "Dołączona usługa terminali nie jest dostępna na tej platformie ({platform}).",
+    "core_start_failed": "Nie udało się uruchomić usługi terminali: {detail}",
+    "core_starting": "Usługa terminali jeszcze się uruchamia.",
+    "core_stopped": "Usługa terminali została zatrzymana.",
+    "core_disconnected": "Utracono połączenie z usługą terminali.",
+    "core_error": "Usługa terminali zgłosiła błąd: {detail}",
+    "terminal_not_found": "Ten terminal już nie istnieje.",
+    "not_available": "Ta funkcja nie jest dostępna w tej wersji.",
+    "unknown": "Nieoczekiwany błąd ({detail}).",
+    "not_logged_in": "Wymagane logowanie.",
+    "ticket_expired": "Logowanie wygasło i właśnie się odnawia. Do tego czasu nie można zaczynać nowej pracy.",
+    "login_in_progress": "Logowanie już trwa.",
+    "server_url_empty": "Podaj adres serwera.",
+    "server_url_invalid": "To nie jest poprawny adres serwera.",
+    "server_url_scheme": "Adres serwera musi zaczynać się od https://.",
+    "server_url_insecure": "Użyj https. Zwykłe http jest dozwolone tylko dla localhost.",
+    "server_url_extra": "Adres serwera nie może zawierać nazwy użytkownika, hasła, zapytania ani fragmentu.",
+    "server_url_from_environment": "Adres ustawia zmienna środowiskowa PARTNERIT_SERVER_URL i nie można go tu zmienić.",
+    "server_url_locked": "Adres można zmienić tylko po wylogowaniu.",
+    "settings_not_saved": "Nie udało się zapisać ustawienia: {detail}",
+    "services_stopped": "Narzędzia aplikacji nie działają. Najpierw się zaloguj.",
+    "prompt_not_found": "To pytanie nie jest już otwarte.",
+    "prompt_answer_kind": "To pytanie wymaga innego rodzaju odpowiedzi.",
+    "approval_not_found": "To polecenie nie czeka już na decyzję.",
+    "agent_cli_missing": "{name} nie jest zainstalowany: nie znaleziono polecenia {command}.",
+    "agent_cli_unknown": "Nieznany agent ({detail}).",
+    "agent_directory_invalid": "Katalog roboczy nie istnieje albo nie jest katalogiem: {detail}",
+    "agent_bridge_missing": "Brakuje programu pomocniczego aplikacji, więc nie można uruchamiać agentów: {detail}",
+    "agent_start_failed": "Nie udało się uruchomić agenta: {detail}",
+    "session_failed": "Operacja na sesji się nie udała: {detail}",
+    "session_not_paused": "Klawisze trafiają do tej sesji tylko wtedy, gdy wstrzymasz na niej agentów.",
+    "audit_unreadable": "Nie udało się odczytać dziennika. {detail}",
+    "incident_not_found": "Ten incydent już nie istnieje.",
+    "incident_decided": "Decyzja w tym incydencie już zapadła.",
+    "login_unavailable": "Logowanie jest możliwe tylko w trybie wielostanowiskowym.",
+    "work_mode_from_environment": "Tryb pracy ustawia zmienna środowiskowa PARTNERIT_WORK_MODE i nie można go tu zmienić.",
+    "work_mode_invalid": "To nie jest tryb pracy. Wybierz samodzielny albo wielostanowiskowy.",
+    "work_mode_env_invalid": "Zmienna środowiskowa PARTNERIT_WORK_MODE ma wartość, która nie jest trybem pracy (standalone albo server), więc została pominięta."
+  },
+  "account": {
+    "signedIn": "Zalogowano jako {id}",
+    "menu": "Konto",
+    "standalone": "Samodzielnie",
+    "standaloneTip": "Praca samodzielna: bez konta i bez serwera",
+    "standaloneTitle": "Tryb samodzielny",
+    "standaloneNote": "Bez konta i bez serwera. Wszystko zostaje na tym komputerze i nic nie jest synchronizowane."
+  },
+  "role": {
+    "admin": "administrator",
+    "manager": "kierownik",
+    "operator": "operator"
+  },
+  "mode": {
+    "name": {
+      "standalone": "Samodzielny",
+      "server": "Wielostanowiskowy (z serwerem)"
+    },
+    "choice": {
+      "title": "Jak ma pracować aplikacja?",
+      "intro": "Wybierz jeden tryb. Później zmienisz go w ustawieniach.",
+      "legend": "Tryb pracy",
+      "standalone": {
+        "title": "Samodzielnie",
+        "account": "Bez konta i bez logowania",
+        "server": "Bez serwera: nic nie jest synchronizowane",
+        "data": "Dziennik audytu, incydenty i zgłoszenia zostają na tym komputerze"
+      },
+      "server": {
+        "title": "Wielostanowiskowo (z serwerem)",
+        "account": "Logujesz się na serwerze swojej organizacji",
+        "server": "Twoja praca jest synchronizowana z serwerem",
+        "data": "Kierownik widzi incydenty, dziennik audytu i zgłoszenia"
+      },
+      "missing": "Wybierz jeden z dwóch trybów.",
+      "continue": "Dalej",
+      "restartHint": "Aplikacja uruchomi się ponownie w wybranym trybie."
+    },
+    "restarting": {
+      "title": "Ponowne uruchamianie aplikacji…",
+      "mode": "Nowy tryb pracy: {mode}"
+    },
+    "confirm": {
+      "title": "Zmienić tryb pracy na „{mode}”?",
+      "ends": "Wszystkie terminale, sesje i agenci zakończą pracę, a aplikacja uruchomi się ponownie.",
+      "data": "Każdy tryb ma własne dane: dziennik audytu, incydenty, bazę wiedzy i zgłoszenia. Nic, co zapisano w trybie samodzielnym, nigdy nie trafia na serwer.",
+      "next": {
+        "standalone": "Po ponownym uruchomieniu aplikacja otworzy się bez logowania.",
+        "server": "Po ponownym uruchomieniu aplikacja poprosi o zalogowanie na serwerze organizacji."
+      },
+      "cancel": "Anuluj",
+      "ok": "Zmień i uruchom ponownie"
+    }
+  },
+  "settings": {
+    "entry": "Ustawienia",
+    "title": "Ustawienia",
+    "close": "Zamknij",
+    "mode": {
+      "legend": "Tryb pracy",
+      "inUse": "używany",
+      "hint": {
+        "standalone": "Bez konta i bez serwera. Wszystko zostaje na tym komputerze.",
+        "server": "Logujesz się na serwerze swojej organizacji, a Twoja praca jest z nim synchronizowana."
+      },
+      "same": "Aby zmienić tryb, wybierz drugi.",
+      "willRestart": "Zmiana kończy wszystkie terminale, sesje i agentów oraz uruchamia aplikację ponownie. Potwierdzisz ją w następnym kroku.",
+      "change": "Zmień tryb…",
+      "pinned": "Tryb pracy tej instalacji ustawia zmienna środowiskowa PARTNERIT_WORK_MODE i nie można go tu zmienić."
+    }
+  },
+  "prompt": {
+    "kind": {
+      "host_key_unknown": "Nieznany klucz hosta",
+      "host_key_retry": "Nieznany klucz hosta",
+      "password": "Hasło konta",
+      "passphrase": "Hasło do klucza SSH",
+      "keyboard_interactive": "Pytanie serwera",
+      "confirm": "Potwierdzenie",
+      "su_password": "Hasło dla su",
+      "other": "Pytanie ssh",
+      "code": "Kod jednorazowy"
+    },
+    "session": "Sesja: {session}",
+    "fingerprint": "Odcisk klucza",
+    "hostKeyHelp": "Zaakceptuj tylko wtedy, gdy odcisk jest taki, jaki podał administrator serwera.",
+    "accept": "Zaakceptuj klucz hosta",
+    "refuse": "Odrzuć",
+    "allow": "Zezwól",
+    "deny": "Odmów",
+    "answer": "Odpowiedź",
+    "submit": "Wyślij",
+    "cancel": "Anuluj",
+    "waiting": "Kolejne pytania w kolejce: {n}",
+    "notice": "Klucz sprzętowy",
+    "dismiss": "Zamknij",
+    "field": {
+      "password": "Hasło",
+      "passphrase": "Hasło do klucza (passphrase)",
+      "keyboard_interactive": "Twoja odpowiedź",
+      "su_password": "Hasło dla su",
+      "code": "Kod jednorazowy",
+      "passwordFor": "Hasło konta {account}"
+    },
+    "neverStored": "Wpisywane znaki są ukryte. Odpowiedź trafia tylko do ssh i nigdzie nie jest zapisywana.",
+    "label": {
+      "session": "Sesja",
+      "account": "Konto",
+      "purpose": "Po co"
+    },
+    "asks": {
+      "ssh": "ssh pyta:",
+      "server": "Serwer pyta:",
+      "su": "su pyta:"
+    },
+    "suHelp": "su działa w tej sesji. Podaj hasło konta, na które przełącza su.",
+    "again": "Pytanie wróciło po Twojej odpowiedzi. Jeśli poprzednia była błędna, wpisz ją jeszcze raz.",
+    "details": "Czego dotyczy pytanie"
+  },
+  "approvals": {
+    "entry": "Zatwierdzenia",
+    "title": "Polecenia do zatwierdzenia",
+    "close": "Zamknij",
+    "none": "Żadne polecenie nie czeka na zatwierdzenie.",
+    "approve": "Zatwierdź",
+    "cancel": "Anuluj",
+    "timeLeft": "Automatyczna odmowa za {time}",
+    "measuring": "Trwa pomiar skutków…",
+    "forced": "Wstrzymane, bo wymuszone, bez reguły pomiaru.",
+    "server": "serwer {server}",
+    "more": "i jeszcze {n}",
+    "origin": {
+      "sshEnded": "Sesja SSH {session} (zakończona)",
+      "localUnknown": "Własna powłoka agenta",
+      "other": "{origin}",
+      "sshSession": "Sesja SSH {session}",
+      "localIn": "Własna powłoka agenta, w katalogu"
+    },
+    "outcome": {
+      "remove_files": "Pliki do usunięcia: {files}, około {size}",
+      "remove_files_capped": "Pliki do usunięcia: więcej niż {limit}",
+      "remove_nothing": "Nic nie zostanie usunięte: żaden plik nie pasuje do {targets}",
+      "remove_empty_paths": "Ścieżki bez plików w środku: {paths}",
+      "remove_no_paths": "rm bez ścieżek",
+      "remove_dynamic_path": "{label}: nie da się zmierzyć",
+      "directory_not_found": "{label}: nie znaleziono katalogu {dir}",
+      "forced": "Polecenie, które strażnik przepuszcza tylko po wymuszeniu",
+      "failed": "{title}: nie udało się zmierzyć",
+      "too_many_fragments": "{title}: nie zmierzono, za dużo fragmentów w jednym poleceniu",
+      "unmeasured": "Bez pomiaru: {what} {labels}"
+    },
+    "action": {
+      "type_into_terminal": "tekst wpisywany do sesji terminala",
+      "type_into_desktop": "tekst wpisywany na zdalnym pulpicie",
+      "click_element": "kliknięcie na zdalnym pulpicie",
+      "send_keys": "kombinacja klawiszy na zdalnym pulpicie",
+      "other": "polecenie bez reguły pomiaru"
+    },
+    "note": {
+      "timed_out": "Pomiar przerwano po {seconds} s; wynik może być niepełny.",
+      "count_capped": "Liczenie przerwano po {limit} plikach.",
+      "measurement_failed": "Pomiar się nie udał: {reason}",
+      "paths_missing": "Ścieżki nie istnieją, więc nic nie zostanie usunięte.",
+      "typed_without_guard": "Tekst trafia do sesji tak, jak jest, więc nie jest mierzony.",
+      "no_rule": "Brak reguły pomiaru: przeczytaj polecenie i zdecyduj.",
+      "no_rule_forced": "Brak reguły pomiaru dla tego polecenia: przeczytaj je powyżej i zatwierdź tylko wtedy, gdy tego chcesz.",
+      "directory_not_found": "Nie znaleziono katalogu {dir}, więc skutku nie da się zmierzyć.",
+      "paths": "Ścieżki: {targets}"
+    },
+    "held": "Wstrzymane",
+    "what": "Polecenie",
+    "where": "Gdzie się wykona",
+    "impact": "Zmierzone skutki"
+  },
+  "agent": {
+    "cli": {
+      "claude": "Claude Code",
+      "copilot": "Copilot CLI"
+    },
+    "start": {
+      "entry": "Uruchom agenta",
+      "title": "Uruchom agenta",
+      "cli": "Agent",
+      "directory": "Katalog roboczy",
+      "directoryHelp": "Agent pracuje w tym katalogu. ~ to Twój katalog domowy.",
+      "guardHelp": "Agent działa w nowej karcie z narzędziami i zabezpieczeniami aplikacji, bez Twoich własnych umiejętności, wtyczek i instrukcji.",
+      "submit": "Uruchom",
+      "cancel": "Anuluj",
+      "options": "Agent i katalog"
+    },
+    "starting": "Uruchamianie agenta…",
+    "guard": {
+      "guarded": "Chroniony: hooki i narzędzia aplikacji działają.",
+      "checking": "Sprawdzanie, czy aplikacja chroni tego agenta…",
+      "notGuarded": "Niechroniony.",
+      "notGuardedShort": "niechroniony",
+      "noHooks": "Hooki agenta nie zgłosiły się do aplikacji.",
+      "noTools": "Agent nie połączył się z narzędziami aplikacji."
+    },
+    "directoryLabel": "Katalog:",
+    "startedIn": "Uruchomiony w {directory}",
+    "tabTip": "{cli} w {directory}",
+    "ended": {
+      "clean": "{cli} zakończył pracę.",
+      "failed": "{cli} zakończył pracę z błędem (kod wyjścia {code}).",
+      "signal": "{cli} został zatrzymany sygnałem {signal}.",
+      "killed": "{cli} został zatrzymany z zewnątrz.",
+      "connectionLost": "{cli} zakończył pracę: utracono połączenie z usługą terminali.",
+      "unknown": "{cli} zakończył pracę, a usługa terminali nie podała, w jaki sposób.",
+      "kept": "Ostatni ekran zostaje tutaj, dopóki nie zamkniesz karty.",
+      "close": "Zamknij kartę",
+      "short": "zakończony",
+      "tabClosed": "Jego karta została zamknięta.",
+      "tabClosedIn": "Jego karta została zamknięta. Pracował w {directory}.",
+      "toastClean": "{cli} zakończył pracę",
+      "toastFailed": "{cli} zakończył pracę nieoczekiwanie",
+      "keptToast": "Karta zostaje otwarta z ostatnim ekranem.",
+      "show": "Pokaż kartę"
+    }
+  },
+  "sessions": {
+    "entry": "Sesje",
+    "title": "Sesje i agenci",
+    "close": "Zamknij",
+    "none": "Żadna zdalna sesja nie jest otwarta.",
+    "system": "System {system}",
+    "systemNone": "Bez przypisanego systemu",
+    "account": "Konto {account}",
+    "state": {
+      "READY": "Gotowa",
+      "BUSY": "Zajęta: powłoka nie czeka na polecenie",
+      "BLOCKED": "Zablokowana po błędzie",
+      "CONNECTING": "Łączenie",
+      "CLOSED": "Zamknięta"
+    },
+    "paused": "Wstrzymana: masz klawiaturę, agenci nic nie wyślą",
+    "holder": {
+      "free": "Wolna: żaden agent jej nie trzyma",
+      "agent": "Trzyma ją {cli}, karta {tab}",
+      "agentClosed": "Trzyma ją {cli} (jego karta jest zamknięta)",
+      "selftest": "Trzyma ją autotest okna ({id})",
+      "other": "Trzyma ją inna rozmowa ({id})"
+    },
+    "lease": "zwolniona po {time} bezczynności",
+    "jobs": "Zadania w tle",
+    "jobSince": "od {time}",
+    "last": {
+      "title": "Ostatnie polecenie",
+      "ok": "zakończone, kod wyjścia 0",
+      "failed": "nieudane, kod wyjścia {code}",
+      "running": "jeszcze trwa",
+      "sent": "wysłane"
+    },
+    "watch": "Podgląd",
+    "pause": "Wstrzymaj agentów",
+    "handBack": "Oddaj agentowi",
+    "disconnect": "Rozłącz",
+    "confirm": {
+      "title": "Rozłączyć {name}?",
+      "text": "To kończy połączenie SSH. Agent, który używa tej sesji, ją traci. Zadania w tle na serwerze działają dalej.",
+      "ok": "Rozłącz",
+      "cancel": "Anuluj"
+    },
+    "agents": "Agenci",
+    "agentsNone": "Żaden agent nie działa.",
+    "agentEnded": "Zakończony",
+    "agentUsed": "użyte narzędzia: {tools}",
+    "view": {
+      "title": "{name} (podgląd)",
+      "readonly": "Tylko do odczytu: agenci mogą używać {name}, więc to, co wpisujesz, nie jest wysyłane. Wstrzymaj agentów, żeby przejąć klawiaturę.",
+      "writable": "Masz klawiaturę na {name}: agenci są wstrzymani. Oddaj ją, gdy skończysz.",
+      "gone": "Sesja {name} się zakończyła."
+    },
+    "audit": "Audyt",
+    "systems": "Systemy {systems}"
+  },
+  "audit": {
+    "entry": "Audyt",
+    "title": "Audyt: co zrobili agenci i aplikacja",
+    "close": "Zamknij",
+    "verifyAgain": "Sprawdź ponownie",
+    "integrity": {
+      "running": "Sprawdzanie dziennika...",
+      "ok": "Sprawdzono: {count} zapisów, ostatni skrót {head}",
+      "grown": " (dziennik urósł od tego czasu; sprawdź ponownie)",
+      "problem": "Problem w zapisie {record}: {kind}",
+      "failed": "Nie udało się sprawdzić dziennika ({detail})"
+    },
+    "problem": {
+      "broken_hash": "zapis został zmieniony",
+      "broken_link": "zapis nie wynika z poprzedniego",
+      "sequence_gap": "przed nim brakuje zapisu",
+      "reordered": "zapisy są w złej kolejności",
+      "unparseable": "wiersz nie jest zapisem",
+      "torn_tail": "dziennik kończy się niedokończonym wierszem",
+      "unsupported_version": "nieznana wersja zapisu",
+      "line_too_long": "wiersz jest za długi",
+      "device_changed": "w dzienniku zmieniło się urządzenie",
+      "bad_recovery": "zapis odzyskiwania się nie zgadza",
+      "truncated": "na końcu brakuje zapisów",
+      "head_mismatch": "dziennik różni się od oczekiwanego ostatniego skrótu"
+    },
+    "filter": {
+      "agent": "Agent",
+      "session": "Sesja",
+      "kind": "Rodzaje",
+      "outcome": "Wynik",
+      "text": "Tekst w podsumowaniu",
+      "from": "Od",
+      "to": "Do",
+      "all": "Wszystko",
+      "reset": "Wyczyść filtry",
+      "title": "Filtry",
+      "kindsChosen": "Wybrane: {n}",
+      "apply": "Zastosuj filtry",
+      "active": "Zastosowane: {n}",
+      "none": "Żaden filtr nie jest zastosowany.",
+      "changed": "Zmienione; jeszcze nie zastosowane."
+    },
+    "col": {
+      "time": "Czas",
+      "who": "Kto",
+      "session": "Sesja",
+      "kind": "Rodzaj",
+      "summary": "Podsumowanie",
+      "outcome": "Wynik"
+    },
+    "who": {
+      "user": "Użytkownik",
+      "application": "Aplikacja",
+      "agent": "{cli} {id}",
+      "agentUnknown": "Agent {id}"
+    },
+    "outcome": {
+      "ok": "Udane",
+      "failed": "Nieudane",
+      "refused": "Odmowa",
+      "held": "Wstrzymane"
+    },
+    "kind": {
+      "tool_call_started": "Początek wywołania narzędzia",
+      "tool_call_finished": "Koniec wywołania narzędzia",
+      "approval_requested": "Polecenie wstrzymane do zatwierdzenia",
+      "approval_hold": "Wstrzymanie: źródło i reguła",
+      "approval_approved": "Zatwierdzone",
+      "approval_cancelled": "Anulowane",
+      "approval_timed_out": "Upłynął czas zatwierdzenia",
+      "approval_decision": "Decyzja użytkownika",
+      "approval_used": "Zatwierdzenie wykorzystane",
+      "lease_acquired": "Sesja przejęta przez agenta",
+      "lease_released": "Sesja zwolniona",
+      "lease_taken_over": "Sesja przejęta od innego agenta",
+      "session_opened": "Sesja otwarta",
+      "session_closed": "Sesja zamknięta",
+      "agent_launched": "Agent uruchomiony",
+      "agent_launch_not_guarded": "Agent uruchomiony bez ochrony",
+      "agent_stopped": "Agent zatrzymany",
+      "agent_stop_reason": "Jak agent zakończył pracę",
+      "agent_directory_changed": "Agent zmienił katalog",
+      "agent_hook": "Hook agenta",
+      "login": "Logowanie",
+      "logout": "Wylogowanie",
+      "ticket_renewal_failed": "Nieudane odnowienie logowania",
+      "secret_detected": "Wykryto sekret",
+      "log_recovered": "Odzyskany koniec dziennika",
+      "ssh_connect": "Połączenie SSH",
+      "ssh_connect_waiting": "Połączenie SSH czeka",
+      "ssh_connected": "Połączono przez SSH",
+      "ssh_connect_failed": "Nieudane połączenie SSH",
+      "ssh_connection_ended": "Połączenie SSH zakończone",
+      "ssh_command_sent": "Wysłane polecenie",
+      "ssh_command_result": "Wynik polecenia",
+      "ssh_command_blocked": "Polecenie zablokowane",
+      "ssh_refused": "Odmowa",
+      "ssh_terminal_dirty": "Terminal nie czeka na polecenie",
+      "ssh_terminal_clean": "Terminal czeka na polecenie",
+      "ssh_shell": "Uwaga o powłoce",
+      "ssh_su": "Zmiana konta",
+      "askpass_prompt": "Pytanie o hasło",
+      "ssh_lease_refused": "Odmowa: sesję ma inny agent",
+      "ssh_session_paused": "Agenci wstrzymani przez użytkownika",
+      "ssh_session_resumed": "Oddane agentom",
+      "ssh_session_disconnected_by_user": "Rozłączone przez użytkownika",
+      "ssh_paused_refused": "Odmowa: sesja wstrzymana",
+      "ssh_session_renamed": "Zmieniona nazwa sesji",
+      "ssh_job_result": "Wynik zadania w tle",
+      "incident_confirmed": "Incydent potwierdzony",
+      "incident_dismissed": "Incydent odrzucony",
+      "work_mode_changed": "Zmiana trybu pracy"
+    },
+    "route": {
+      "tool_result": "wynik narzędzia",
+      "command": "polecenie",
+      "agent_tool": "narzędzie agenta",
+      "claude_code_tool": "narzędzie Claude Code",
+      "copilot_tool": "narzędzie Copilot CLI",
+      "user_prompt": "prompt użytkownika",
+      "audit_field": "tekst do dziennika"
+    },
+    "reach": {
+      "yes": "tak",
+      "no": "nie",
+      "unknown": "nie wiadomo"
+    },
+    "secret": {
+      "badge": "Sekret",
+      "summary": "Reguła {rule}, znaleziono w: {route}. Dotarł do: model {model}, host {host}, dysk {disk}. Tekst nie jest zapisywany.",
+      "unchecked": "Niesprawdzone",
+      "uncheckedSummary": "Niesprawdzone: wynik był za duży ({rule}), droga: {route}. Dotarł do: model {model}, host {host}, dysk {disk}."
+    },
+    "summary": {
+      "exitCode": "kod wyjścia {code}",
+      "connectFailed": "Nie udało się połączyć z {target}: {reason}",
+      "questions": "Zadane pytania: {n}",
+      "su": "su na konto {account} na {host}: {outcome}",
+      "workMode": "Z „{from}” na „{to}”",
+      "agentDirectory": "Z {previous} do {directory}",
+      "agentStop": {
+        "exited": "Program sam zakończył pracę, kod wyjścia {code}",
+        "signal": "Program został zatrzymany sygnałem {signal}",
+        "program": "Program sam zakończył pracę ({reason})",
+        "tab_closed": "Zakończony przez aplikację: zamknięto jego kartę",
+        "session_ended": "Zakończony przez aplikację: wylogowano albo zamknięto okno",
+        "start_failed": "Uruchomienie się nie powiodło"
+      }
+    },
+    "copy": "Kopiuj JSON",
+    "copied": "Skopiowano",
+    "waiting": "Nowe zapisy: {n}. Pokaż",
+    "count": "Pokazane zapisy: {n}",
+    "older": "Wczytaj starsze",
+    "partial": "Przeszukano część dziennika; „Wczytaj starsze” szuka dalej.",
+    "end": "To początek dziennika.",
+    "none": "Żaden zapis nie pasuje.",
+    "noneYet": "W dzienniku audytu nie ma jeszcze zapisów.",
+    "reason": {
+      "cancelled_by_user": "anulowane przez użytkownika",
+      "host_key_changed": "klucz hosta się zmienił",
+      "host_key_not_accepted": "klucz hosta nie został zaakceptowany",
+      "authentication_failed": "logowanie się nie powiodło",
+      "password_change_required": "serwer wymaga zmiany hasła",
+      "connection_refused": "połączenie odrzucone",
+      "connection_timed_out": "upłynął czas na połączenie",
+      "host_unreachable": "host jest nieosiągalny",
+      "connection_closed": "serwer zamknął połączenie",
+      "ssh_ended": "ssh się zakończył"
+    },
+    "suOutcome": {
+      "started": "rozpoczęte",
+      "no_password_prompt": "nie pojawiło się pytanie o hasło",
+      "timeout": "brak odpowiedzi na czas",
+      "cancelled": "anulowane",
+      "prompt_gone": "pytanie zostało wycofane",
+      "authentication_failed": "błędne hasło",
+      "no_shell": "konto nie ma powłoki logowania",
+      "ok": "udane"
+    },
+    "tableLabel": "Zapisy audytu"
+  },
+  "sync": {
+    "entry": "Synchronizacja",
+    "title": "Synchronizacja z serwerem",
+    "close": "Zamknij",
+    "state": {
+      "up_to_date": "Na bieżąco",
+      "sending": "Wysyłanie",
+      "offline": "Brak połączenia",
+      "halted": "Zatrzymana",
+      "problem": "Problem",
+      "stopped": "Nie działa"
+    },
+    "waiting": "Czeka: {n}",
+    "lastSuccess": "Ostatnio wysłano: {time}",
+    "never": "W tej sesji nic jeszcze nie wysłano.",
+    "sendNow": "Wyślij teraz",
+    "sending": "Wysyłanie...",
+    "streams": "Oczekujące w strumieniach",
+    "stream": {
+      "audit": "Dziennik audytu",
+      "beads": "Zgłoszenia",
+      "incidents": "Incydenty",
+      "kb": "Baza wiedzy",
+      "registry": "Hosty i systemy"
+    },
+    "streamLine": "czeka: {n}, wysłano do numeru {acked} z {queued}",
+    "streamBlocked": "zablokowany",
+    "say": {
+      "up_to_date": "Wszystko, co zapisała ta stacja, zostało wysłane na serwer.",
+      "sending": "Elementy czekają na wysłanie na serwer.",
+      "offline": "Serwer jest nieosiągalny. Elementy czekają na tej stacji i zostaną wysłane, gdy serwer odpowie.",
+      "problem": "Coś zatrzymuje część synchronizacji. Reszta działa dalej.",
+      "stopped": "Synchronizacja nie działa."
+    },
+    "halt": {
+      "device_revoked": "Serwer unieważnił to urządzenie. Nic nie jest wysyłane, dopóki nie zalogujesz się ponownie.",
+      "user_disabled": "Serwer wyłączył Twoje konto. Nic nie jest wysyłane, dopóki nie zostanie włączone i nie zalogujesz się ponownie.",
+      "unauthorized": "Serwer nie przyjął logowania. Zaloguj się ponownie."
+    },
+    "problem": {
+      "source": "{stream}: źródło się zatrzymało ({detail})",
+      "blocked": "{stream}: wysyłanie jest zablokowane ({detail})",
+      "conflict": "Serwer ma inną treść pod numerem, który wysłano ponownie ({detail})",
+      "rejected": "Serwer odmówił przyjęcia treści elementu ({detail})",
+      "chain_break": "Serwer zgłasza przerwę w łańcuchu audytu ({detail})",
+      "unrepairable": "Serwer i ta stacja nie zgadzają się i nie da się ich uzgodnić ({detail})",
+      "too_large": "Element jest za duży dla serwera ({detail})",
+      "refused": "Serwer odmówił przyjęcia paczki ({detail})",
+      "token": "Nie ma jeszcze ważnego logowania do wysyłania ({detail})",
+      "incident_queue": "Nie udało się dodać incydentów do kolejki ({detail})",
+      "start": "Synchronizacja się nie uruchomiła ({detail})",
+      "queue": "Nie można odczytać lokalnej kolejki ({detail})"
+    },
+    "warnings": "Uwagi"
+  },
+  "incidents": {
+    "entry": "Incydenty",
+    "title": "Incydenty",
+    "close": "Zamknij",
+    "intro": "Sekrety wykryte na drodze agenta lub Twojej oraz wyniki zbyt duże, żeby je sprawdzić. Treść sekretu nigdy nie jest zapisywana: tylko reguła, miejsce i to, dokąd dotarł.",
+    "filter": {
+      "label": "Pokaż",
+      "open": "Otwarte",
+      "all": "Wszystkie"
+    },
+    "none": {
+      "open": "Żaden incydent nie czeka na decyzję.",
+      "all": "Na tej stacji nie zapisano żadnego incydentu."
+    },
+    "count": "Pokazano: {n}",
+    "col": {
+      "time": "Czas",
+      "who": "Kto",
+      "where": "Gdzie",
+      "rule": "Reguła",
+      "reached": "Dotarł do",
+      "times": "Razy",
+      "state": "Stan"
+    },
+    "who": {
+      "user": "Ty ({id})",
+      "agent": "{cli} {id}",
+      "agentUnknown": "Agent {id}",
+      "application": "Aplikacja"
+    },
+    "where": {
+      "tool": "narzędzie {tool}",
+      "stream": "wyjście terminala {stream}",
+      "hook": "hook {event} programu {cli}",
+      "route": "droga: {route}",
+      "session": "sesja {session}",
+      "system": "system {system}",
+      "host": "host {host}",
+      "unknown": "nieznane"
+    },
+    "position": "wiersz {line}",
+    "reached": "model: {model}; host: {host}; dysk: {disk}",
+    "state": {
+      "open": "Otwarty",
+      "confirmed": "Potwierdzony przez {by}, {at}",
+      "dismissed": "Odrzucony przez {by}, {at}"
+    },
+    "confirm": "Potwierdź",
+    "dismiss": "Odrzuć",
+    "confirmHint": "Potwierdź: sekret naprawdę wyciekł, zmień go.",
+    "dismissHint": "Odrzuć: to nie jest sekret albo nie jest wyciek.",
+    "problem": "Nie udało się zmienić incydentu.",
+    "tableLabel": "Incydenty",
+    "ruleName": {
+      "unchecked_too_large": "Niesprawdzone: wynik był za duży",
+      "unchecked": "Niesprawdzone"
+    }
+  },
+  "common": {
+    "loading": "Wczytywanie…"
+  },
+  "shell": {
+    "tabs": "Terminale",
+    "toolbar": "Narzędzia",
+    "notifications": "Powiadomienia",
+    "create": "Nowy terminal lub agent",
+    "panels": "Panele i widoki"
+  },
+  "keys": {
+    "title": "Skróty klawiszowe",
+    "entry": "Skróty",
+    "intro": "Terminal zachowuje swoje klawisze. Okno używa tylko Ctrl+Shift z literą, Ctrl+Page Up lub Page Down i Ctrl+F6, których programy terminalowe nie używają.",
+    "or": "lub",
+    "close": "Zamknij",
+    "newTerminal": "Nowy terminal",
+    "startAgent": "Uruchom agenta",
+    "closeTab": "Zamknij widoczną kartę",
+    "nextTab": "Następna karta",
+    "previousTab": "Poprzednia karta",
+    "approvals": "Otwórz lub zamknij zatwierdzenia",
+    "sessions": "Otwórz lub zamknij sesje",
+    "audit": "Otwórz lub zamknij audyt",
+    "incidents": "Otwórz lub zamknij incydenty",
+    "sync": "Otwórz lub zamknij synchronizację",
+    "nextRegion": "Następna część okna",
+    "previousRegion": "Poprzednia część okna",
+    "shortcuts": "Ta lista",
+    "regionOutside": "Następna lub poprzednia część okna, poza terminalem",
+    "deleteTab": "Zamknij zaznaczoną kartę na pasku kart",
+    "escape": "Zamknij panel, widok, menu lub okno dialogowe",
+    "list": "Lista skrótów",
+    "copy": "Kopiuj zaznaczenie w terminalu",
+    "paste": "Wklej do terminala",
+    "knowledge": "Otwórz lub zamknij systemy"
+  },
+  "toast": {
+    "close": "Zamknij powiadomienie",
+    "hold": {
+      "title": "Polecenie czeka na Twoje zatwierdzenie",
+      "review": "Przejrzyj"
+    },
+    "incident": {
+      "title": "Nowy incydent",
+      "text": "Otwarte incydenty: {n}",
+      "open": "Pokaż incydenty"
+    },
+    "sync": {
+      "title": "Synchronizacja: {state}",
+      "open": "Pokaż szczegóły"
+    }
+  },
+  "registry": {
+    "toast": {
+      "title": "Nowy host: {host}",
+      "text": "Do jakiego systemu należy? Pytanie poczeka, aż na nie odpowiesz.",
+      "choose": "Wybierz system…"
+    },
+    "placed": {
+      "title": "{host} należy teraz do systemu {system}",
+      "show": "Pokaż"
+    },
+    "host": {
+      "address": "Adres",
+      "id": "Identyfikator",
+      "seen": "Widziany",
+      "seenSpan": "pierwszy raz {first}, ostatnio {last}"
+    },
+    "system": {
+      "prefix": "Prefiks",
+      "area": "Obszar",
+      "noArea": "brak",
+      "created": "Nazwany",
+      "createdBy": "{time}, {user}"
+    },
+    "dialog": {
+      "title": "Do jakiego systemu należy {host}?",
+      "choices": "Możliwe przypisania hosta",
+      "legend": "Ten host",
+      "attach": "Dołącz do systemu {system}",
+      "new": "Nazwij nowy system",
+      "newOnly": "Nazwij system, do którego należy ten host.",
+      "existing": "Przypisz do systemu z tej stacji",
+      "later": "Zdecyduj później",
+      "laterHint": "Zdecyduj później: host poczeka w widoku Systemy (Ctrl+Shift+K), w grupie „Hosty bez systemu”.",
+      "lookup": {
+        "asking": "Pytam serwer organizacji o tę maszynę…",
+        "known": "Serwer organizacji zna tę maszynę z innej stacji. Dołączenie przejmuje tamten system i opis tej maszyny.",
+        "unknown": "Serwer organizacji jeszcze nie zna tej maszyny.",
+        "notNow": "Nie można teraz zapytać serwera organizacji. Możesz nazwać system albo przypisać hosta tutaj lub zapytać ponownie.",
+        "again": "Zapytaj ponownie"
+      },
+      "candidate": {
+        "unnamed": "System {id}",
+        "hostUnnamed": "Host {id}",
+        "local": "Jest już na tej stacji",
+        "collision": "Prefiksu {prefix} używa inny system. Sprawdź, zanim dołączysz.",
+        "hosts": "Hosty tego systemu, które serwer uznaje za tę maszynę:",
+        "otherName": "podał inną nazwę maszyny",
+        "seenNever": "jeszcze niewidziany",
+        "seen": "ostatnio widziany {time}",
+        "seenBy": "ostatnio widziany {time}, {user}",
+        "seenByOn": "ostatnio widziany {time}, {user}, urządzenie {device}",
+        "placed": "Ten host już w nim jest",
+        "placedHint": "Ponowne dołączenie zaimportuje tylko to, co serwer dostał od tamtej pory."
+      },
+      "field": {
+        "name": "Nazwa systemu",
+        "nameHint": "Dla ludzi, np. „Sklep” albo „Rozliczenia”. Do 100 znaków.",
+        "prefix": "Prefiks",
+        "prefixHint": "Początek identyfikatorów zgłoszeń systemu: od 2 do 12 małych liter i cyfr, np. sklep.",
+        "area": "Obszar (opcjonalnie)",
+        "areaHint": "Grupuje systemy, np. handel: małe litery, cyfry, - i _.",
+        "system": "System",
+        "systemChoose": "Wybierz system",
+        "systemOption": "{name} ({prefix})"
+      },
+      "submit": {
+        "attach": "Dołącz",
+        "create": "Nazwij system",
+        "assign": "Przypisz",
+        "attaching": "Dołączam…",
+        "saving": "Zapisuję…"
+      },
+      "error": {
+        "choice": "Wybierz, czym jest ten host.",
+        "nameRequired": "Podaj nazwę systemu.",
+        "nameLong": "Nazwa może mieć najwyżej 100 znaków.",
+        "nameSecret": "Nazwa wygląda na sekret, więc nie została zapisana. Wybierz inną.",
+        "nameRefused": "Ta nazwa nie została przyjęta. Użyj od 1 do 100 znaków bez znaków sterujących.",
+        "prefix": "Prefiks ma od 2 do 12 znaków: małe litery od a do z i cyfry, na początku litera.",
+        "prefixTaken": "Inny system na tej stacji ma już prefiks {prefix}.",
+        "area": "Obszar ma do 63 znaków: małe litery, cyfry, - i _, na początku litera albo cyfra.",
+        "system": "Wybierz system."
+      },
+      "titleMore": "Dodaj {host} do systemu",
+      "inSystems": "Należy już do",
+      "cancel": "Anuluj"
+    },
+    "report": {
+      "title": "{host} dołączony do systemu {system}",
+      "label": "Co zrobiło dołączenie",
+      "created": "System został dodany na tej stacji z nazwą, prefiksem i obszarem, które zna serwer.",
+      "existing": "Ta stacja miała już ten system; host został do niego dodany.",
+      "differs": "Zostaje tak jak na tej stacji, na serwerze jest inaczej: {fields}.",
+      "field": {
+        "name": "nazwa",
+        "prefix": "prefiks",
+        "area": "obszar"
+      },
+      "imported": "Pobrane z serwera",
+      "factsAdded": "Dodane fakty",
+      "factsKnown": "Fakty, które już tu były",
+      "factsOlder": "Fakty starsze niż tutejsze (zostają tutejsze)",
+      "factsRejected": "Fakty niepobrane",
+      "notesAdded": "Dodane notatki",
+      "notesKnown": "Notatki, które już tu były",
+      "notesRejected": "Notatki niepobrane",
+      "truncated": "Wartości skrócone do limitu",
+      "matched": "Pasujące hosty na serwerze",
+      "secrets": {
+        "title": "Sekrety w pobranym opisie: {n}",
+        "text": "Każdy został zastąpiony znacznikiem przed zapisaniem; żadna wartość nie trafiła do plików tej stacji ani do tego okna. Tabela mówi, która reguła go wykryła i w którym fakcie.",
+        "label": "Sekrety wykryte w pobranym opisie",
+        "rule": "Reguła",
+        "kind": "Rodzaj",
+        "key": "Fakt",
+        "noKey": "poza faktami"
+      },
+      "rejected": "Dlaczego część nie została pobrana: {n}",
+      "documents": "Zapisane dokumenty",
+      "documentSystem": "System:",
+      "documentSystemSame": "System (bez zmian):",
+      "documentHost": "Host:",
+      "documentHostSame": "Host (bez zmian):",
+      "close": "Zamknij",
+      "open": "Pokaż system"
+    },
+    "errors": {
+      "registry_unavailable": "Rejestr systemów nie jest teraz otwarty. Zaloguj się ponownie albo uruchom aplikację jeszcze raz.",
+      "registry_offline": "Nie można teraz zapytać serwera organizacji. Nic nie zostało zmienione; spróbuj później.",
+      "registry_unknown_system": "Serwer nie zna już tego systemu. Zapytaj serwer ponownie.",
+      "registry_unknown_host": "Tego hosta nie ma już w rejestrze.",
+      "registry_invalid": "Opis systemu z serwera nie przeszedł kontroli, na przykład dlatego, że zawiera sekret. Nic nie zostało zmienione.",
+      "registry_prefix_taken": "Inny system na tej stacji ma już prefiks {prefix}.",
+      "registry_error": "Nie udało się zmienić rejestru. Nic nie przepadło; spróbuj ponownie."
+    }
+  },
+  "kb": {
+    "entry": "Systemy",
+    "title": "Systemy",
+    "close": "Zamknij",
+    "intro": "Systemy i hosty tej stacji, to, co baza wiedzy o nich wie, i to, co wolno z nich zbierać.",
+    "overviewProblem": "Nie można teraz odczytać opisów: {reason} Systemy i hosty są pokazane bez nich.",
+    "none": {
+      "title": "Nie ma jeszcze żadnego systemu ani hosta.",
+      "hint": "Host zostaje zapisany przy pierwszym udanym połączeniu z nim. Wtedy wskazujesz, do jakiego systemu należy, a jego opis rośnie tutaj w miarę zbierania faktów i dodawania notatek."
+    },
+    "list": {
+      "label": "Systemy i hosty",
+      "systems": "Systemy",
+      "unassigned": "Hosty bez systemu",
+      "noSystems": "Nie ma jeszcze systemów.",
+      "noUnassigned": "Każdy host ma system.",
+      "hosts": "Hosty: {n}",
+      "facts": "Fakty: {n}",
+      "notes": "Notatki: {n}",
+      "notDescribed": "jeszcze bez opisu",
+      "new": "Nowy",
+      "alsoIn": "także w: {systems}"
+    },
+    "detail": {
+      "back": "Wszystkie systemy i hosty",
+      "none": "Wybierz system albo hosta.",
+      "lastCollected": "Ostatnie zbieranie",
+      "choose": "Wybierz system…",
+      "unassign": "Wyjmij z systemu {system}",
+      "noSystem": "Ten host nie ma jeszcze systemu. Wybierz go teraz albo później: fakty i notatki zostają przy hoście.",
+      "unassigned": "{host} został wyjęty z systemu {system}. Jego notatki z tego systemu zostają tam i pokażą się znowu, gdy host wróci.",
+      "documentsLater": "Dokumenty zostaną zapisane ponownie przy następnym połączeniu albo zbieraniu.",
+      "add": "Dodaj do systemu…",
+      "unassignedLast": "{host} został wyjęty z systemu {system} i czeka w grupie „Hosty bez systemu”. Jego notatki z tego systemu zostają tam i pokażą się znowu, gdy host wróci."
+    },
+    "tabs": {
+      "label": "Opis",
+      "document": "Dokument",
+      "notes": "Notatki",
+      "collection": "Zbieranie"
+    },
+    "document": {
+      "generated": "Zapisany {time} · {size}",
+      "file": "Plik",
+      "showAs": "Pokaż jako",
+      "formatted": "Sformatowany",
+      "plain": "Zwykły tekst",
+      "table": "Fakty",
+      "redacted": "Wykryte w tym dokumencie sekrety są pokazane jako znaczniki: {n}. Ich wartości nie ma w tym oknie.",
+      "none": "Nie ma jeszcze dokumentu.",
+      "noneHint": "Zostanie zapisany po zebraniu faktów albo dodaniu notatki, w pliku"
+    },
+    "notes": {
+      "agent": "{cli}, rozmowa {id}",
+      "imported": "Pobrana z serwera {time}",
+      "importedFrom": "Pobrana z serwera (urządzenie {device}) {time}",
+      "none": "Nie ma jeszcze notatek.",
+      "noneHint": "Obserwacje i wnioski dodają ludzie i agenci; agenci narzędziem kb_note.",
+      "refs": "Dotyczy:",
+      "redacted": "Wykryte sekrety pokazane jako znaczniki: {n}",
+      "kind": {
+        "observation": "Obserwacja",
+        "conclusion": "Wniosek"
+      },
+      "basis": {
+        "observation": "Jak to stwierdzono:",
+        "conclusion": "Na podstawie:"
+      },
+      "inSystem": "W systemie {system}",
+      "unplaced": "Sprzed przypisania do systemu",
+      "noneHintHost": "Obserwacje i wnioski dodają ludzie i agenci; agenci narzędziem kb_note. Notatki z systemu, z którego host wyjęto, zostają tam i pokażą się znowu, gdy host wróci."
+    },
+    "collection": {
+      "legend": "Zbieranie",
+      "onSystem": "Zbieraj fakty o systemie {name}",
+      "onHost": "Zbieraj fakty o hoście {name}",
+      "hint": "Zbieranie tylko odczytuje. Jego polecenia działają w chronionej sesji hosta, widać je w terminalu i trafiają do audytu. Zmiana obowiązuje od następnego zbierania.",
+      "off": "Zbieranie jest wyłączone: żaden z poniższych kolektorów nie działa.",
+      "onCount": "włączone: {on} z {total}",
+      "needsRoot": "Wymaga roota",
+      "needsAdmin": "Wymaga administratora",
+      "unknownOff": "Wyłączone także, nieznane tej wersji:",
+      "save": "Zapisz ustawienia",
+      "discard": "Odrzuć zmiany",
+      "changed": "Zmiany nie są zapisane.",
+      "saved": "Zapisane. Obowiązuje od następnego zbierania.",
+      "ownTitle": "Przełączniki hosta {host}",
+      "offIn": "Wyłączony w: {systems}"
+    },
+    "platform": {
+      "linux": "Linux",
+      "freebsd": "FreeBSD",
+      "windows": "Windows"
+    },
+    "topic": {
+      "identity": "System i wersja",
+      "resources": "Procesory, pamięć i dyski",
+      "lvm": "Wolumeny LVM",
+      "network": "Sieć",
+      "listening": "Nasłuchujące porty",
+      "packages": "Pakiety",
+      "software": "Zainstalowane programy",
+      "features": "Role i funkcje",
+      "services": "Usługi",
+      "containers": "Kontenery",
+      "updates": "Aktualizacje",
+      "accounts": "Konta",
+      "firewall": "Zapora",
+      "firewall_rules": "Reguły zapory"
+    },
+    "purpose": {
+      "linux_identity": "Odczytuje nazwę i wersję systemu, jądro, nazwę hosta, wirtualizację, czas uruchomienia i strefę czasową.",
+      "linux_resources": "Odczytuje liczbę procesorów, pamięć, systemy plików z rozmiarem i zajętością, dyski i pule ZFS.",
+      "linux_lvm": "Odczytuje grupy woluminów i woluminy logiczne LVM z ich rozmiarami.",
+      "linux_network": "Odczytuje interfejsy sieciowe z adresami, trasę domyślną i serwery DNS.",
+      "linux_listening": "Odczytuje nasłuchujące porty TCP i UDP oraz, jeśli widać to bez roota, nazwę programu, do którego należą (nigdy jego argumentów).",
+      "linux_packages": "Odczytuje menedżera pakietów, liczbę zainstalowanych pakietów i wersje ważniejszych z nich (serwery WWW, bazy danych, środowiska kontenerów, serwer SSH).",
+      "linux_services": "Odczytuje nazwy działających i włączonych usług systemd (bez ich definicji).",
+      "linux_containers": "Odczytuje kontenery Dockera i Podmana jako nazwy, obrazy i stany oraz liczbę obrazów (nigdy konfiguracji ani zmiennych środowiska).",
+      "linux_accounts": "Liczy konta z powłoką logowania oraz członków grup sudo, wheel i admin (tylko liczby, bez nazw).",
+      "linux_updates": "Liczy oczekujące aktualizacje pakietów na podstawie lokalnej pamięci podręcznej (bez pobierania; dane mogą być nieaktualne).",
+      "linux_firewall": "Sprawdza, jakie narzędzia zapory są zainstalowane i które usługi zapory działają.",
+      "linux_firewall_rules": "Liczy reguły nftables i iptables.",
+      "freebsd_identity": "Odczytuje wersje jądra i przestrzeni użytkownika FreeBSD, nazwę hosta, wirtualizację, czas uruchomienia i strefę czasową.",
+      "freebsd_resources": "Odczytuje liczbę procesorów, pamięć, systemy plików z rozmiarem i zajętością oraz pule ZFS.",
+      "freebsd_network": "Odczytuje interfejsy sieciowe z adresami, trasę domyślną i serwery DNS.",
+      "freebsd_listening": "Odczytuje nasłuchujące porty TCP i UDP z nazwą programu, do którego należą (nigdy jego argumentów).",
+      "freebsd_packages": "Odczytuje liczbę zainstalowanych pakietów i wersje ważniejszych z nich (serwery WWW, bazy danych, serwer SSH).",
+      "freebsd_services": "Odczytuje nazwy włączonych usług rc (bez ich ustawień).",
+      "freebsd_accounts": "Liczy konta z powłoką logowania oraz członków grup wheel i operator (tylko liczby, bez nazw).",
+      "freebsd_firewall": "Sprawdza, które moduły zapory (pf, ipfw, ipfilter) są załadowane w jądrze.",
+      "windows_identity": "Odczytuje wydanie i wersję Windows, nazwę komputera i domenę, wirtualizację, czas uruchomienia i strefę czasową.",
+      "windows_resources": "Odczytuje liczbę procesorów, model procesora, pamięć i dyski lokalne z rozmiarem i zajętością.",
+      "windows_network": "Odczytuje adresy IP poszczególnych interfejsów, trasę domyślną i serwery DNS.",
+      "windows_listening": "Odczytuje nasłuchujące porty TCP i punkty końcowe UDP z nazwą procesu, do którego należą (nigdy jego wiersza poleceń).",
+      "windows_software": "Liczy zainstalowane programy i odczytuje wersje ważniejszych z nich (serwery WWW, bazy danych, środowiska kontenerów, serwer SSH), tylko z ich nazw wyświetlanych.",
+      "windows_features": "Odczytuje zainstalowane role i funkcje Windows Server (tylko w Windows Server).",
+      "windows_services": "Odczytuje nazwy działających usług i tych, które uruchamiają się automatycznie (bez ich wierszy poleceń).",
+      "windows_updates": "Liczy zainstalowane aktualizacje (poprawki) i odczytuje datę najnowszej.",
+      "windows_accounts": "Liczy włączone konta lokalne i członków lokalnej grupy Administratorzy (tylko liczby, bez nazw).",
+      "windows_firewall": "Sprawdza, czy każdy profil Zapory Windows jest włączony."
+    },
+    "errors": {
+      "kb_unavailable": "Baza wiedzy nie jest teraz otwarta. Zaloguj się ponownie albo uruchom aplikację jeszcze raz.",
+      "kb_invalid": "Aplikacja nie przyjęła żądania.",
+      "kb_unknown_system": "Tego systemu nie ma już w rejestrze.",
+      "kb_unknown_host": "Tego hosta nie ma już w rejestrze.",
+      "kb_error": "Nie udało się odczytać ani zapisać bazy wiedzy. Spróbuj ponownie."
+    },
+    "placements": {
+      "title": "Systemy tego hosta",
+      "hint": "Po wyjęciu hosta z systemu jego notatki zostają w tym systemie: są ukryte, dopóki host jest poza nim, i wracają razem z nim. Fakty zostają przy hoście."
+    },
+    "effective": {
+      "title": "Obowiązuje na tym hoście",
+      "hint": "Zbieranie uwzględnia razem przełączniki samego hosta i każdego z jego systemów: to, co wyłączy którykolwiek z nich, nie działa. Przełączniki systemu zmienia się w systemie.",
+      "thisHost": "ten host",
+      "collectionOff": "Na tym hoście zbieranie nie działa. Wyłączone przez:",
+      "allRun": "Na tym hoście działają wszystkie kolektory.",
+      "skipped": "Pomijane kolektory: {n}",
+      "offBy": "– wyłącza:"
+    }
+  }
+}

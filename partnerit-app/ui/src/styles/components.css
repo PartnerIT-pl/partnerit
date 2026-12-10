@@ -1,0 +1,1282 @@
+/* Components. Each block names the guide it follows; enhancements sit under @supports and `:root:not(.no-enhance)`. */
+
+/* ---- icons */
+.icon {
+  inline-size: 1.125em;
+  block-size: 1.125em;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: -0.175em;
+}
+
+/* ---- buttons: secondary (default), primary, quiet, danger. Danger is outlined, never filled like primary. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-block-size: var(--target-size);
+  min-inline-size: var(--target-size);
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 500;
+  line-height: var(--leading-tight);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .btn:hover {
+    background: var(--surface-2);
+  }
+}
+
+.btn:active {
+  background: var(--surface-3);
+}
+
+.btn-primary {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+@media (hover: hover) {
+  .btn-primary:hover {
+    background: var(--accent-fill);
+  }
+}
+
+@supports (color: color-mix(in oklab, #000, #fff)) {
+  @media (hover: hover) {
+    :root:not(.no-enhance) .btn-primary:hover {
+      background: color-mix(in oklab, var(--accent-fill), black 14%);
+    }
+  }
+}
+
+.btn-quiet {
+  border-color: transparent;
+  background: transparent;
+}
+
+.btn-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+@media (hover: hover) {
+  .btn-danger:hover {
+    background: var(--danger-soft);
+  }
+}
+
+.btn:disabled,
+.btn[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-sm {
+  padding: 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.btn-icon {
+  padding: 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.actions-end {
+  justify-content: flex-end;
+}
+
+/* ---- count: a number next to a label, readable without colour */
+.count {
+  display: inline-block;
+  min-inline-size: 1.4em;
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid currentColor;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+  line-height: 1.35;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- status badge: icon + word + colour, never colour alone */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.badge[data-tone='success'] {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.badge[data-tone='warning'] {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.badge[data-tone='danger'] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.badge[data-tone='info'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* ---- toolbar (ui-components/toolbar): one tab stop, arrows move; groups are told apart by their place in the bar */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.toolbar-separator {
+  align-self: stretch;
+  margin-block: var(--space-2);
+  border-inline-start: var(--border-width) solid var(--border);
+}
+
+.tool {
+  position: relative;
+  padding-inline: var(--space-2);
+  border-color: transparent;
+  background: transparent;
+  color: var(--text);
+  font-weight: 400;
+}
+
+/* An open panel or view: the pressed look is a boundary and a mark under the tool, not colour alone. */
+.tool[aria-expanded='true'] {
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+
+.tool[aria-expanded='true']::after {
+  content: '';
+  position: absolute;
+  inset-inline: var(--space-2);
+  inset-block-end: 0;
+  border-block-end: 2px solid var(--accent);
+}
+
+/* Something waits for the user (a held command, an open incident): a count and a warning-coloured boundary. */
+.tool[data-attention='true'] {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+/* ---- tabs (ui-components/tabs, the "smaller inactive tabs" overflow): one row that never wraps. Inactive tabs give up
+   width down to a minimum, the selected tab keeps its whole title, and past that the strip scrolls: the selected tab is
+   scrolled into view, Ctrl+Page Up/Down walk the tabs and the wheel moves the strip, so its scrollbar is not drawn. */
+.tabstrip {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: flex-end;
+  gap: 1px;
+  min-inline-size: 0;
+  padding-inline-start: var(--space-1);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+}
+
+.tabstrip::-webkit-scrollbar {
+  display: none;
+}
+
+/* More tabs than fit: the strip's end is drawn as an edge, so a tab cut there reads as "goes on", not as a fault. */
+.tabstrip[data-overflow='true'] {
+  border-inline-end: var(--border-width) solid var(--border-strong);
+}
+
+.tab {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-inline-size: 5.5rem;
+  max-inline-size: 15rem;
+  margin-block-start: var(--space-1);
+  border: var(--border-width) solid transparent;
+  border-block-end: 0;
+  border-start-start-radius: var(--radius-md);
+  border-start-end-radius: var(--radius-md);
+  color: var(--text-muted);
+}
+
+/* A tab that carries a state mark gives up width only as far as a tab without one, so the start of its title stays
+   readable next to the mark. */
+.tab[data-flagged='true'] {
+  min-inline-size: 7.5rem;
+}
+
+@media (hover: hover) {
+  .tab:hover {
+    background: var(--surface-3);
+    color: var(--text);
+  }
+}
+
+.tab[data-selected='true'] {
+  flex-shrink: 0;
+  min-inline-size: max-content;
+  max-inline-size: none;
+  border-color: var(--border);
+  background: var(--term-bg);
+  color: var(--text);
+}
+
+/* The selected tab is marked by shape as well as colour: a bar on its top edge, drawn as a border so that forced
+   colours keep it. */
+.tab[data-selected='true']::before {
+  content: '';
+  position: absolute;
+  inset-inline: -1px;
+  inset-block-start: -1px;
+  border-block-start: 2px solid var(--accent);
+  border-start-start-radius: var(--radius-md);
+  border-start-end-radius: var(--radius-md);
+}
+
+.tab-button {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  min-block-size: var(--target-size);
+  padding: 0 var(--space-1) 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: default;
+  text-align: start;
+}
+
+/* The strip clips: the ring is drawn inside the tab. */
+.tab-button:focus {
+  outline-offset: -3px;
+}
+
+.tab-title {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tab[data-ended='true'] .tab-title {
+  text-decoration: line-through;
+}
+
+/* A state of the tab's content (an agent that is not guarded): icon and words in the selected tab, the icon alone
+   (with the words kept for assistive technology and the tooltip) in the others. */
+.tab-flag {
+  flex: none;
+  padding-inline: var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.tab:not([data-selected='true']) .tab-flag-label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.tab-close {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  margin-inline-end: var(--space-1);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .tab-close:hover {
+    background: var(--surface-3);
+    color: var(--text);
+  }
+
+  .tab:hover .tab-close:hover {
+    background: var(--surface);
+  }
+}
+
+.tab-close:active {
+  background: var(--border);
+}
+
+/* ---- a directory path on one line (PathText.vue): the directories before the last one give way first */
+.path {
+  display: inline-flex;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: nowrap;
+}
+
+.path-stem,
+.path-leaf {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.path-stem {
+  flex: 0 9999 auto;
+}
+
+/* Room for the ellipsis, so a path whose start is cut still shows that it has one. */
+.path-stem[data-long='true'] {
+  min-inline-size: 2ch;
+}
+
+.path-leaf {
+  flex: 0 1 auto;
+}
+
+/* ---- side panel: docked to the main area's end; over the content when the main area is narrow */
+.side-panel {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  inline-size: var(--side-panel-size);
+  border-inline-start: var(--border-width) solid var(--border);
+  background: var(--surface);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.panel-head {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  border-block-end: var(--border-width) solid var(--border);
+  background: var(--surface);
+}
+
+.panel-head h2 {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  font-size: var(--text-md);
+}
+
+.panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) var(--space-5);
+}
+
+.panel-section-title {
+  margin-block-start: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+
+/* A list item of a panel: an entry with a quiet boundary, no heavy card. */
+.entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.entry-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+/* ---- modal dialog (ui-components/dialog): native <dialog> opened with showModal(). `display` is set only while it is
+   open, so the closed dialog stays hidden. The box never grows past the window: its body scrolls. */
+.modal {
+  box-sizing: border-box;
+  inline-size: min(34rem, calc(100% - 2 * var(--space-4)));
+  max-inline-size: none;
+  max-block-size: calc(100% - 1.5rem);
+  padding: 0;
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 0.5rem 1.5rem var(--shadow);
+  overflow: hidden;
+}
+
+.modal[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-wide {
+  inline-size: min(52rem, calc(100% - 2 * var(--space-4)));
+}
+
+.modal:modal {
+  overscroll-behavior: contain;
+}
+
+.modal::backdrop {
+  background: var(--backdrop);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-block-size: 0;
+  padding: var(--space-4) var(--space-5) var(--space-4);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* A long part of a dialog scrolls by itself (ui/ScrollArea.vue), so the heading, the field and the buttons stay in
+   view. It gives up height before anything else does; the padding keeps focus rings inside it from being clipped. */
+.modal-scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-block-size: 4rem;
+  margin: calc(-1 * var(--space-1));
+  padding: var(--space-1);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.modal-scroll > * {
+  flex: none;
+}
+
+/* A dialog that has opened a second one over itself (the settings under the confirmation of a change): it stays
+   open, so the keyboard comes back to it, but only the upper one is painted. */
+.modal.modal-under,
+.modal.modal-under::backdrop {
+  visibility: hidden;
+}
+
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.modal-head h2 {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  font-size: var(--text-lg);
+}
+
+/* A button in the head (Close) is taller than the title's line: it reaches over the head by half the difference on
+   each side, so its label sits on the title's first line and the head stays as tall as in a dialog without one. */
+.modal-head > .btn {
+  flex: none;
+  margin-block: calc((var(--text-lg) * var(--leading-tight) - var(--target-size)) / 2);
+}
+
+.modal-head > .icon {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  color: var(--text-muted);
+}
+
+.modal .actions {
+  justify-content: flex-end;
+  margin-block-start: var(--space-1);
+}
+
+@supports (transition-behavior: allow-discrete) {
+  @media (prefers-reduced-motion: no-preference) {
+    :root:not(.no-enhance) .modal[open] {
+      transition: opacity var(--duration-medium) var(--ease-out), translate var(--duration-medium) var(--ease-out);
+    }
+
+    @starting-style {
+      :root:not(.no-enhance) .modal[open] {
+        opacity: 0;
+        translate: 0 var(--rise);
+      }
+    }
+  }
+}
+
+/* ---- popover menu (ui-components/menu) */
+.menu {
+  position: fixed;
+  min-inline-size: 14rem;
+  max-inline-size: min(22rem, calc(100% - 2 * var(--space-2)));
+  margin: 0;
+  padding: var(--space-1);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 0.375rem 1rem var(--shadow);
+  z-index: 40;
+}
+
+/* Without the popover attribute the fallback hides the closed menu itself. */
+.menu[hidden] {
+  display: none;
+}
+
+/* Where anchor positioning works the menu hangs under its button and flips at the window's edges; elsewhere the
+   component's script places it (AccountBar.vue). The anchor is named, because a popover opened from script has no
+   implicit anchor, and it is the button's wrapper: the button's own anchor name belongs to its tooltip (tooltip.ts). */
+@supports (position-area: block-end) {
+  :root:not(.no-enhance) .account {
+    anchor-name: --account-trigger;
+  }
+
+  :root:not(.no-enhance) .menu[popover] {
+    inset: auto;
+    position-anchor: --account-trigger;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    margin-block-start: var(--space-1);
+  }
+}
+
+.menu-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-block-end: var(--border-width) solid var(--border);
+  margin-block-end: var(--space-1);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  inline-size: 100%;
+  min-block-size: var(--target-size);
+  padding: var(--space-1) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+  cursor: pointer;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--surface-3);
+}
+
+.menu-item .menu-keys {
+  margin-inline-start: auto;
+  padding-inline-start: var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+@supports (transition-behavior: allow-discrete) {
+  @media (prefers-reduced-motion: no-preference) {
+    :root:not(.no-enhance) .menu:popover-open {
+      transition: opacity var(--duration-fast) var(--ease-out), translate var(--duration-fast) var(--ease-out);
+    }
+
+    @starting-style {
+      :root:not(.no-enhance) .menu:popover-open {
+        opacity: 0;
+        translate: 0 calc(-1 * var(--rise));
+      }
+    }
+  }
+}
+
+/* ---- tooltip (ui-components/tooltip): `title` by default; a hint popover where interest invokers and anchors work */
+.tip {
+  inset: auto;
+  margin: 0;
+  max-inline-size: 20rem;
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--text);
+  color: var(--surface);
+  font-size: var(--text-sm);
+  position-area: block-end;
+  position-try-fallbacks: flip-block;
+  margin-block-start: var(--space-1);
+}
+
+/* ---- toasts (ui-components/persistent-toast-notifications) */
+.toasts {
+  position: fixed;
+  inset: auto var(--space-3) calc(var(--space-6) + var(--space-3)) auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  inline-size: min(24rem, calc(100% - 2 * var(--space-3)));
+  max-block-size: calc(100% - 6rem);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: auto;
+  z-index: 30;
+}
+
+.toasts:empty,
+.toasts[data-empty='true'] {
+  display: none;
+}
+
+.toast {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-3);
+  align-items: start;
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--border-strong);
+  border-inline-start-width: 0.25rem;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: 0 0.375rem 1rem var(--shadow);
+}
+
+.toast[data-tone='danger'] {
+  border-inline-start-color: var(--danger);
+}
+
+.toast[data-tone='warning'] {
+  border-inline-start-color: var(--warning);
+}
+
+.toast[data-tone='info'] {
+  border-inline-start-color: var(--accent);
+}
+
+.toast > .icon {
+  margin-block-start: 0.15em;
+}
+
+.toast[data-tone='danger'] > .icon {
+  color: var(--danger);
+}
+
+.toast[data-tone='warning'] > .icon {
+  color: var(--warning);
+}
+
+.toast[data-tone='info'] > .icon {
+  color: var(--accent);
+}
+
+.toast-title {
+  font-weight: var(--weight-strong);
+}
+
+.toast-text {
+  grid-column: 2;
+  margin: 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.toast .actions {
+  grid-column: 2;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .toast {
+    animation: toast-in var(--duration-medium) var(--ease-out);
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    translate: 0 var(--rise);
+  }
+}
+
+/* ---- form field (forms/forms): label above, hint and error below, error not by colour alone */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.field > label,
+.field-label {
+  font-weight: 500;
+}
+
+.input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: var(--target-size);
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  line-height: var(--leading-tight);
+}
+
+.input:read-only:is(input, textarea) {
+  background: var(--surface-2);
+}
+
+/* A select draws no arrow of its own. With the engine's own appearance WebKitGTK keeps its own font, fill and arrow
+   whatever the stylesheet says, so the fields of one row would not look alike. Without it the select takes the
+   field's style, and its mark is the interface's icon, placed over its end. */
+.select-wrap {
+  position: relative;
+  display: block;
+}
+
+.select-wrap > select {
+  display: block;
+  -webkit-appearance: none;
+  appearance: none;
+  padding-inline-end: calc(var(--space-2) * 2 + 1.125em);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.select-wrap > .icon {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: calc(var(--space-2) + var(--border-width));
+  margin-block: auto;
+  pointer-events: none;
+}
+
+.input[aria-invalid='true'] {
+  border-color: var(--danger);
+  border-width: 2px;
+}
+
+.field-hint {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.field-error {
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-start;
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+.field-error:empty {
+  display: none;
+}
+
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.choices legend {
+  margin-block-end: var(--space-1);
+  padding: 0;
+  font-weight: 500;
+}
+
+.choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: var(--target-size);
+}
+
+/* The native boxes have a fixed size: tie them to the text, so that they grow with the system's text scale. */
+input[type='radio'],
+input[type='checkbox'] {
+  flex: none;
+  inline-size: 1em;
+  block-size: 1em;
+  margin: 0;
+}
+
+/* ---- inline messages: a neutral band; the tone is a mark on its start edge and the colour of its icon, and the
+   words say what it is */
+.message {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-inline-start: var(--mark-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+
+.message > .icon {
+  margin-block-start: 0.15em;
+}
+
+.message[data-tone='danger'] {
+  border-inline-start-color: var(--danger);
+}
+
+.message[data-tone='danger'] > .icon {
+  color: var(--danger);
+}
+
+.message[data-tone='warning'] {
+  border-inline-start-color: var(--warning);
+}
+
+.message[data-tone='warning'] > .icon {
+  color: var(--warning);
+}
+
+.message[data-tone='info'] {
+  border-inline-start-color: var(--accent);
+}
+
+.message[data-tone='info'] > .icon {
+  color: var(--accent);
+}
+
+/* ---- empty state */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-5) var(--space-4);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.empty-state > .icon {
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+}
+
+.empty-state-title {
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* ---- loading (ui-components/spinner): an indeterminate <progress> drawn as a ring. It turns for about five seconds
+   and then stands still (nothing on screen moves longer than 5 s without a way to stop it); under reduced motion it
+   does not turn at all. */
+.spinner {
+  appearance: none;
+  box-sizing: border-box;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  border: 0.1875rem solid var(--border);
+  border-block-start-color: var(--accent);
+  border-radius: 50%;
+  background: transparent;
+  color: transparent;
+  vertical-align: middle;
+}
+
+.spinner::-webkit-progress-bar {
+  background: transparent;
+}
+
+.spinner::-webkit-progress-value {
+  background: transparent;
+}
+
+.spinner::-moz-progress-bar {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .spinner {
+    animation: spin 1s linear 5;
+  }
+}
+
+@keyframes spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+.loading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  color: var(--text-muted);
+}
+
+/* ---- data table (ui-atoms/responsive-table): sticky header, rows reachable by keyboard, stacked when narrow */
+.table-region {
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: auto;
+  container: table / inline-size;
+}
+
+/* The table becomes a list of cards below 50 em of its region (700 px at the default text size): an em in a container
+   condition is the container's own. A table with long cells becomes one sooner, below 920 px: its region carries a
+   larger font size, only for that measure, and gives the normal size back to what is in it. */
+.table-region-roomy {
+  font-size: 1.15rem;
+}
+
+.table-region-roomy > * {
+  font-size: var(--text-md);
+}
+
+.data-table {
+  /* Where the content of the first column starts; a main view sets it to its own padding (views.css). */
+  --table-start: var(--space-3);
+
+  inline-size: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.data-table thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  padding: var(--space-2) var(--space-3);
+  border-block-end: var(--border-width) solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+  text-align: start;
+  text-wrap: balance;
+  white-space: nowrap;
+}
+
+.data-table td {
+  padding: var(--space-2) var(--space-3);
+  border-block-end: var(--border-width) solid var(--border);
+  vertical-align: top;
+}
+
+.data-table tbody tr:hover > td {
+  background: var(--surface-2);
+}
+
+.data-table td:first-child,
+.data-table th:first-child {
+  padding-inline-start: var(--table-start);
+}
+
+/* The last column ends where the first one starts from the other side, in line with what stands above the table. */
+.data-table td:last-child,
+.data-table th:last-child {
+  padding-inline-end: var(--table-start);
+}
+
+/* The mark of a row that needs attention is a border, so forced colours keep it; the cell gives up the same width, so
+   its content stays in line with its column. */
+.data-table tr[data-flag='danger'] > td:first-child {
+  border-inline-start: var(--mark-width) solid var(--danger);
+  padding-inline-start: calc(var(--table-start) - var(--mark-width));
+}
+
+.data-table code {
+  overflow-wrap: anywhere;
+}
+
+.data-table .cell-fixed {
+  white-space: nowrap;
+}
+
+.data-table .cell-fixed code {
+  overflow-wrap: normal;
+}
+
+.data-table .cell-number {
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.row-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-block-size: 1.5rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+
+.row-toggle .icon {
+  transition: rotate var(--duration-fast) var(--ease-out);
+}
+
+.row-toggle[aria-expanded='true'] .icon {
+  rotate: 90deg;
+}
+
+.detail-cell {
+  background: var(--surface-2);
+}
+
+@supports (container-type: inline-size) {
+  @container table (width < 50em) {
+    :root:not(.no-enhance) .data-table,
+    :root:not(.no-enhance) .data-table tbody,
+    :root:not(.no-enhance) .data-table tr,
+    :root:not(.no-enhance) .data-table td {
+      display: block;
+    }
+
+    :root:not(.no-enhance) .data-table thead {
+      display: none;
+    }
+
+    :root:not(.no-enhance) .data-table tbody tr {
+      margin: var(--space-2);
+      border: var(--border-width) solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    :root:not(.no-enhance) .data-table td {
+      border-block-end: 0;
+      padding-block: var(--space-1);
+    }
+
+    :root:not(.no-enhance) .data-table td:empty,
+    :root:not(.no-enhance) .data-table td[data-empty='true'] {
+      display: none;
+    }
+
+    :root:not(.no-enhance) .data-table td,
+    :root:not(.no-enhance) .data-table td:first-child {
+      padding-inline: var(--space-3);
+    }
+
+    /* A card carries the mark along its whole edge, not only next to its first line; its cells give up the width the
+       mark adds to the card's border. */
+    :root:not(.no-enhance) .data-table tr[data-flag='danger'] {
+      border-inline-start: var(--mark-width) solid var(--danger);
+    }
+
+    :root:not(.no-enhance) .data-table tr[data-flag='danger'] > td {
+      border-inline-start: 0;
+      padding-inline-start: calc(var(--space-3) - var(--mark-width) + var(--border-width));
+    }
+
+    /* A card reads from the start of each line: a number set to the end of its column would stand apart. */
+    :root:not(.no-enhance) .data-table td.cell-number {
+      text-align: start;
+    }
+
+    :root:not(.no-enhance) .data-table td[data-label]::before {
+      content: attr(data-label) ': ';
+      color: var(--text-muted);
+      font-size: var(--text-sm);
+    }
+  }
+}
+
+/* ---- status bar: one quiet row */
+.statusbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding: 0 var(--space-2);
+  border-block-start: var(--border-width) solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.statusbar-start {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.statusbar-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline-start: auto;
+}
+
+.status-item {
+  min-block-size: calc(var(--target-size) - var(--space-1));
+  padding-inline: var(--space-2);
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.status-item[aria-expanded='true'] {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.status-item[data-tone='warning'],
+.status-text[data-tone='warning'] {
+  color: var(--warning);
+}
+
+.status-item[data-tone='danger'] {
+  color: var(--danger);
+}
+
+.status-item[data-tone='success'] .icon {
+  color: var(--success);
+}
+
+.status-text {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  min-inline-size: 0;
+  margin: 0;
+}
+
+/* A compact window (see --side-panel-size in tokens.css for the number): the tools and the status items keep their
+   icon, count and state; their label stays for assistive technology and in the tooltip. */
+@media (max-width: 70em) {
+  .tool .tool-label,
+  .status-item .status-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@media (forced-colors: active) {
+  .tab[data-selected='true']::before {
+    border-block-start-color: Highlight;
+  }
+
+  .tool[aria-expanded='true']::after {
+    border-block-end-color: Highlight;
+  }
+
+  .tool[aria-expanded='true'],
+  .status-item[aria-expanded='true'],
+  .tool[data-attention='true'] {
+    border-color: CanvasText;
+  }
+
+  .badge,
+  .count,
+  .toast,
+  .message,
+  .entry {
+    border-color: CanvasText;
+  }
+
+  .spinner {
+    forced-color-adjust: none;
+    border-color: Canvas;
+    border-block-start-color: CanvasText;
+  }
+
+  /* A filled surface keeps its own pair of system colours. Left to the browser, its label would be painted on the
+     page's backplate in the colour meant for the fill, and could not be read. */
+  .btn-primary,
+  .btn-primary:hover {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .tip {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+}

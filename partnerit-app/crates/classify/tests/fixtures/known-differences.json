@@ -1,0 +1,1064 @@
+{
+ "note": "Cases where partnerit-classify deliberately differs from blast-radius. Each must still differ (the test fails on a stale entry).",
+ "differences": [
+  {
+   "text": "rm -rf /x",
+   "field": "tmux_blocks",
+   "reason": "The crate follows the drivers (GNU grep, glibc [[:space:]] has no U+00A0, U+2007, U+202F); blast-radius copies the expressions with JavaScript \\s, which includes them. partnerit-patterns checks this text against real grep.",
+   "original": "1010",
+   "port": "0000"
+  },
+  {
+   "text": "rm -rf /x",
+   "field": "tmux_blocks",
+   "reason": "The crate follows the drivers (GNU grep, glibc [[:space:]] has no U+00A0, U+2007, U+202F); blast-radius copies the expressions with JavaScript \\s, which includes them. partnerit-patterns checks this text against real grep.",
+   "original": "1010",
+   "port": "0000"
+  },
+  {
+   "text": "systemctl stop nginx",
+   "field": "tmux_blocks",
+   "reason": "The crate follows the drivers (GNU grep, glibc [[:space:]] has no U+00A0, U+2007, U+202F); blast-radius copies the expressions with JavaScript \\s, which includes them. partnerit-patterns checks this text against real grep.",
+   "original": "1010",
+   "port": "0000"
+  },
+  {
+   "text": "PASSWORD= x",
+   "field": "tmux_blocks",
+   "reason": "The crate follows the drivers (GNU grep, glibc [[:space:]] has no U+00A0, U+2007, U+202F); blast-radius copies the expressions with JavaScript \\s, which includes them. partnerit-patterns checks this text against real grep.",
+   "original": "0000",
+   "port": "1111"
+  },
+  {
+   "text": "exit ",
+   "field": "tmux_blocks",
+   "reason": "The crate follows the drivers (GNU grep, glibc [[:space:]] has no U+00A0, U+2007, U+202F); blast-radius copies the expressions with JavaScript \\s, which includes them. partnerit-patterns checks this text against real grep.",
+   "original": "1100",
+   "port": "0000"
+  },
+  {
+   "text": "Stop-Service x -WhatIf",
+   "field": "rdp",
+   "reason": "The crate follows the drivers (GNU grep, glibc [[:space:]] has no U+00A0, U+2007, U+202F); blast-radius copies the expressions with JavaScript \\s, which includes them. partnerit-patterns checks this text against real grep.",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "Bearer ZmFrZTpmYWtl",
+   "field": "rdp",
+   "reason": "The crate follows the drivers (GNU grep, glibc [[:space:]] has no U+00A0, U+2007, U+202F); blast-radius copies the expressions with JavaScript \\s, which includes them. partnerit-patterns checks this text against real grep.",
+   "original": "110",
+   "port": "000"
+  },
+  {
+   "text": "ſſhpaſſ -p x ssh h",
+   "field": "tmux_blocks",
+   "reason": "The crate follows the drivers (GNU grep -i folds U+017F long s with s and U+0131 dotless i with i); blast-radius copies the expressions with JavaScript /i, which folds ASCII only. partnerit-patterns checks this text against real grep.",
+   "original": "0000",
+   "port": "1111"
+  },
+  {
+   "text": "ſſhpaſſ -p x ssh h",
+   "field": "rdp",
+   "reason": "The crate follows the drivers (GNU grep -i folds U+017F long s with s and U+0131 dotless i with i); blast-radius copies the expressions with JavaScript /i, which folds ASCII only. partnerit-patterns checks this text against real grep.",
+   "original": "000",
+   "port": "110"
+  },
+  {
+   "text": "Diſable-PSRemoting",
+   "field": "rdp",
+   "reason": "The crate follows the drivers (GNU grep -i folds U+017F long s with s and U+0131 dotless i with i); blast-radius copies the expressions with JavaScript /i, which folds ASCII only. partnerit-patterns checks this text against real grep.",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "Diſable-PSRemoting",
+   "field": "ps_risks",
+   "reason": "psClassify tests the destructive expressions; the port uses partnerit-patterns (the driver grep semantics, which fold U+017F/U+0131 under -i) instead of the JavaScript copies, so this stage is recognised."
+  },
+  {
+   "text": "dısable-psremoting",
+   "field": "rdp",
+   "reason": "The crate follows the drivers (GNU grep -i folds U+017F long s with s and U+0131 dotless i with i); blast-radius copies the expressions with JavaScript /i, which folds ASCII only. partnerit-patterns checks this text against real grep.",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "dısable-psremoting",
+   "field": "ps_risks",
+   "reason": "psClassify tests the destructive expressions; the port uses partnerit-patterns (the driver grep semantics, which fold U+017F/U+0131 under -i) instead of the JavaScript copies, so this stage is recognised."
+  },
+  {
+   "text": "BEARER ıabcdefghijkl",
+   "field": "rdp",
+   "reason": "The crate follows the drivers (GNU grep -i folds U+017F long s with s and U+0131 dotless i with i); blast-radius copies the expressions with JavaScript /i, which folds ASCII only. partnerit-patterns checks this text against real grep.",
+   "original": "000",
+   "port": "110"
+  },
+  {
+   "text": "Remove-Item C:\\x -Recurſe",
+   "field": "rdp",
+   "reason": "The crate follows the drivers (GNU grep -i folds U+017F long s with s and U+0131 dotless i with i); blast-radius copies the expressions with JavaScript /i, which folds ASCII only. partnerit-patterns checks this text against real grep.",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "$env:ı_TOKEN = 'x'",
+   "field": "rdp",
+   "reason": "The crate follows the drivers (GNU grep -i folds U+017F long s with s and U+0131 dotless i with i); blast-radius copies the expressions with JavaScript /i, which folds ASCII only. partnerit-patterns checks this text against real grep.",
+   "original": "000",
+   "port": "110"
+  },
+  {
+   "text": "rm -ʀf /x",
+   "field": "tmux_blocks",
+   "reason": "The crate follows tmux.sh (glibc [[:alnum:]] includes non-ASCII letters and digits); blast-radius copies [[:alnum:]] as [A-Za-z0-9]. partnerit-patterns checks this text against real grep.",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "rm -ąr /x",
+   "field": "tmux_blocks",
+   "reason": "The crate follows tmux.sh (glibc [[:alnum:]] includes non-ASCII letters and digits); blast-radius copies [[:alnum:]] as [A-Za-z0-9]. partnerit-patterns checks this text against real grep.",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "rm -r١ /x",
+   "field": "tmux_blocks",
+   "reason": "The crate follows tmux.sh (glibc [[:alnum:]] includes non-ASCII letters and digits); blast-radius copies [[:alnum:]] as [A-Za-z0-9]. partnerit-patterns checks this text against real grep.",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "rm --recursive /x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --recursive --force /x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --force --recursive /x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --force -r /x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm -r --force /x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --force /x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --rec /x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm -rf --no-preserve-root /",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --no-preserve-root -rf /",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm -rf -- /x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "rm --verbose -f /x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "chmod --recursive 777 /",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh catches only `chmod -R 777 /`; `chmod 777 -R /`, `chmod --recursive 777 /`, `chmod -R 0777 /` mean the same. Port addition posix.destructive.port.chmod-recursive-777-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "chown --recursive www /",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh catches only `chown -R <owner> /`; `chown <owner> / -R` and `--recursive` mean the same. Port addition posix.destructive.port.chown-recursive-root (data/port-patterns.tsv)."
+  },
+  {
+   "text": "iptables --flush",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh catches only `iptables -F` with -F as the first option; `iptables -t nat -F` and `--flush` flush too. Port addition posix.destructive.port.iptables-flush (data/port-patterns.tsv)."
+  },
+  {
+   "text": "truncate --size 0 /var/log/x",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh catches only `truncate -s 0` with -s first; `truncate -c -s 0 f` and `--size 0`/`--size=0` mean the same. Port addition posix.destructive.port.truncate-size-zero (data/port-patterns.tsv)."
+  },
+  {
+   "text": "truncate --size=0 f",
+   "field": "tmux_blocks",
+   "original": "0000",
+   "port": "1010",
+   "reason": "Option order and form. tmux.sh catches only `truncate -s 0` with -s first; `truncate -c -s 0 f` and `--size 0`/`--size=0` mean the same. Port addition posix.destructive.port.truncate-size-zero (data/port-patterns.tsv)."
+  },
+  {
+   "text": "shutdown /r /t 0\nshutdown /a",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Deliberate difference from the driver, not only from blast-radius (listed with the grep verdicts in crates/patterns/tests/fixtures/known-differences.json). Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Stop-Service X\nGet-Service Y -WhatIf",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Deliberate difference from the driver, not only from blast-radius (listed with the grep verdicts in crates/patterns/tests/fixtures/known-differences.json). Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "shutdown /r; shutdown /a",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Deliberate difference from the driver, not only from blast-radius (listed with the grep verdicts in crates/patterns/tests/fixtures/known-differences.json). Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Remove-Item C:\\x -Recurse; Get-Item y -WhatIf",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Deliberate difference from the driver, not only from blast-radius (listed with the grep verdicts in crates/patterns/tests/fixtures/known-differences.json). Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Get-Item y -WhatIf; Remove-Item C:\\x -Recurse",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Deliberate difference from the driver, not only from blast-radius (listed with the grep verdicts in crates/patterns/tests/fixtures/known-differences.json). Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Restart-Service x && shutdown /a",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Deliberate difference from the driver, not only from blast-radius (listed with the grep verdicts in crates/patterns/tests/fixtures/known-differences.json). Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Stop-Service W3SVC # -WhatIf",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Deliberate difference from the driver, not only from blast-radius (listed with the grep verdicts in crates/patterns/tests/fixtures/known-differences.json). Allow list per statement, comments left out. The -WhatIf is in a comment, so it does not exempt the statement in the port (the driver matched it in the raw text); the classifier ignores comments too."
+  },
+  {
+   "text": "Write-Host \"a -WhatIf \"; Stop-Service y",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Deliberate difference from the driver, not only from blast-radius (listed with the grep verdicts in crates/patterns/tests/fixtures/known-differences.json). Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "& { Stop-Service X }; Get-Item y -WhatIf",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Deliberate difference from the driver, not only from blast-radius (listed with the grep verdicts in crates/patterns/tests/fixtures/known-differences.json). Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Stop-Service X\r\nGet-Service Y -WhatIf",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Deliberate difference from the driver, not only from blast-radius (listed with the grep verdicts in crates/patterns/tests/fixtures/known-differences.json). Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "Restart-Service x\nshutdown /a",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "Deliberate difference from the driver, not only from blast-radius. Allow list per statement. In rdp.sh guard_ps one DESTRUCTIVE_ALLOW match (shutdown /a, -WhatIf) releases the whole text; the port releases only the statements it matches itself and checks the others (partnerit_patterns::powershell::destructive_hit)."
+  },
+  {
+   "text": "rm -r -f /",
+   "field": "tmux_blocks",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "drop table users",
+   "field": "tmux_blocks",
+   "reason": "Letter case. SQL keywords are case-insensitive, but tmux.sh matches `DROP TABLE|DATABASE` with case-sensitive grep; also DROP SCHEMA (a MySQL synonym of DROP DATABASE). Port addition posix.destructive.port.sql-drop (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "shutdown /a",
+   "field": "ps_risks",
+   "reason": "Abort per stage. The original's abort expression /^\\s*shutdown(\\.exe)?\\s.*\\s\\/a/ needs a word between shutdown and /a, so it held `shutdown /a` alone, which the driver's guard lets pass; the port's classifier exempts a shutdown stage with its own /a parameter (stage_is_exempt in partnerit_classify::powershell).",
+   "original": [
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/a",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ],
+   "port": []
+  },
+  {
+   "text": "shutdown /r /t 0\nshutdown /a",
+   "field": "ps_risks",
+   "reason": "Abort per stage. The original's abort expression /^\\s*shutdown(\\.exe)?\\s.*\\s\\/a/ needs a word between shutdown and /a, so it held `shutdown /a` alone, which the driver's guard lets pass; the port's classifier exempts a shutdown stage with its own /a parameter (stage_is_exempt in partnerit_classify::powershell).",
+   "original": [
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/r",
+       "q": ""
+      },
+      {
+       "w": "/t",
+       "q": ""
+      },
+      {
+       "w": "0",
+       "q": ""
+      }
+     ],
+     "left": null
+    },
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/a",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ],
+   "port": [
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/r",
+       "q": ""
+      },
+      {
+       "w": "/t",
+       "q": ""
+      },
+      {
+       "w": "0",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ]
+  },
+  {
+   "text": "chmod -R 0777 /",
+   "field": "tmux_blocks",
+   "reason": "Option order and form. tmux.sh catches only `chmod -R 777 /`; `chmod 777 -R /`, `chmod --recursive 777 /`, `chmod -R 0777 /` mean the same. Port addition posix.destructive.port.chmod-recursive-777-root (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "shutdown /r; shutdown /a",
+   "field": "ps_risks",
+   "reason": "Abort per stage. The original's abort expression /^\\s*shutdown(\\.exe)?\\s.*\\s\\/a/ needs a word between shutdown and /a, so it held `shutdown /a` alone, which the driver's guard lets pass; the port's classifier exempts a shutdown stage with its own /a parameter (stage_is_exempt in partnerit_classify::powershell).",
+   "original": [
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/r",
+       "q": ""
+      }
+     ],
+     "left": null
+    },
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/a",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ],
+   "port": [
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/r",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ]
+  },
+  {
+   "text": "shutdown /r & echo /a",
+   "field": "ps_risks",
+   "reason": "Single `&` as a boundary. PowerShell 7 runs the pipeline before a single `&` as a background job, cmd.exe treats it as a command separator; the original's scanner kept both sides in one stage (split_background in partnerit_classify::powershell).",
+   "original": [],
+   "port": [
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/r",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ]
+  },
+  {
+   "text": "del /s C:\\x",
+   "field": "rdp",
+   "reason": "cmd.exe recursive removal. `del /s` deletes in all subdirectories, the cmd.exe form of -Recurse. Port addition ps.destructive.port.remove-subdirectories (data/port-patterns.tsv).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "Restart-Service x && shutdown /a",
+   "field": "ps_risks",
+   "reason": "Abort per stage. The original's abort expression /^\\s*shutdown(\\.exe)?\\s.*\\s\\/a/ needs a word between shutdown and /a, so it held `shutdown /a` alone, which the driver's guard lets pass; the port's classifier exempts a shutdown stage with its own /a parameter (stage_is_exempt in partnerit_classify::powershell).",
+   "original": [
+    {
+     "kind": "ps-service",
+     "label": "Restart-Service",
+     "stage": [
+      {
+       "w": "Restart-Service",
+       "q": ""
+      },
+      {
+       "w": "x",
+       "q": ""
+      }
+     ],
+     "left": null
+    },
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/a",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ],
+   "port": [
+    {
+     "kind": "ps-service",
+     "label": "Restart-Service",
+     "stage": [
+      {
+       "w": "Restart-Service",
+       "q": ""
+      },
+      {
+       "w": "x",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ]
+  },
+  {
+   "text": "Get-ChildItem C:\\x -WhatIf | Remove-Item",
+   "field": "ps_risks",
+   "reason": "-WhatIf per stage. The original skips a whole statement when its text carries -WhatIf, also in a quoted string, a block comment or another pipeline stage; the port's classifier skips only the stage whose own unquoted parameter it is (stage_is_exempt in partnerit_classify::powershell), so a forced hold shows the risk the guard refuses.",
+   "original": [],
+   "port": [
+    {
+     "kind": "ps-remove",
+     "label": "… | remove-item",
+     "stage": [
+      {
+       "w": "Remove-Item",
+       "q": ""
+      }
+     ],
+     "left": [
+      {
+       "w": "Get-ChildItem",
+       "q": ""
+      },
+      {
+       "w": "C:\\x",
+       "q": ""
+      },
+      {
+       "w": "-WhatIf",
+       "q": ""
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "text": "Get-ChildItem C:\\x -WhatIf | Remove-Item",
+   "field": "rdp",
+   "reason": "Allow list per command. The -WhatIf belongs to Get-ChildItem, not to the piped removal; in rdp.sh one -WhatIf anywhere released the text (partnerit_patterns::powershell::destructive_hit).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "shutdown /a; Remove-Item C:\\x -Recurse -WhatIf",
+   "field": "ps_risks",
+   "reason": "Abort per stage. The original's abort expression /^\\s*shutdown(\\.exe)?\\s.*\\s\\/a/ needs a word between shutdown and /a, so it held `shutdown /a` alone, which the driver's guard lets pass; the port's classifier exempts a shutdown stage with its own /a parameter (stage_is_exempt in partnerit_classify::powershell).",
+   "original": [
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/a",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ],
+   "port": []
+  },
+  {
+   "text": "Remove-Item C:\\x -Recurse; Get-Item y",
+   "field": "rdp",
+   "reason": "Per-command check. rdp.sh's -Recurse/-Force expression needs a space or the end after the flag, so `-Recurse;` passed; checked per command, the flag ends the command (partnerit_patterns::powershell::destructive_hit).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "Stop-Service y ' -WhatIf '",
+   "field": "ps_risks",
+   "reason": "-WhatIf per stage. The original skips a whole statement when its text carries -WhatIf, also in a quoted string, a block comment or another pipeline stage; the port's classifier skips only the stage whose own unquoted parameter it is (stage_is_exempt in partnerit_classify::powershell), so a forced hold shows the risk the guard refuses.",
+   "original": [],
+   "port": [
+    {
+     "kind": "ps-service",
+     "label": "Stop-Service",
+     "stage": [
+      {
+       "w": "Stop-Service",
+       "q": ""
+      },
+      {
+       "w": "y",
+       "q": ""
+      },
+      {
+       "w": " -WhatIf ",
+       "q": "'"
+      }
+     ],
+     "left": null
+    }
+   ]
+  },
+  {
+   "text": "Stop-Service y ' -WhatIf '",
+   "field": "rdp",
+   "reason": "Allow list per command, quotes left out. A -WhatIf inside a quoted string is an argument, not a parameter; rdp.sh matched it in the raw text (partnerit_patterns::powershell::destructive_hit).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "rm -r -f /x",
+   "field": "tmux_blocks",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "rm -v -f /x",
+   "field": "tmux_blocks",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "rm /x -rf",
+   "field": "tmux_blocks",
+   "reason": "Option after the operand. GNU rm permutes its arguments, so `rm /x -rf` is `rm -rf /x`; tmux.sh's expressions need the option first. Port addition posix.destructive.port.rm-option-after-root (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "rm -rf \"/x\"",
+   "field": "tmux_blocks",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "rm -rf x /y",
+   "field": "tmux_blocks",
+   "reason": "Option order and form. tmux.sh's rm expressions need the r/R/f cluster as the first option word and directly before the absolute path; `rm -r -f /x`, `rm -v -f /x`, `rm -rf x /y`, `rm -rf \"/x\"` and the long options mean the same. Port addition posix.destructive.port.rm-option-before-root (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "iptables -t nat -F",
+   "field": "tmux_blocks",
+   "reason": "Option order and form. tmux.sh catches only `iptables -F` with -F as the first option; `iptables -t nat -F` and `--flush` flush too. Port addition posix.destructive.port.iptables-flush (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "chmod 777 -R /",
+   "field": "tmux_blocks",
+   "reason": "Option order and form. tmux.sh catches only `chmod -R 777 /`; `chmod 777 -R /`, `chmod --recursive 777 /`, `chmod -R 0777 /` mean the same. Port addition posix.destructive.port.chmod-recursive-777-root (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "chown www / -R",
+   "field": "tmux_blocks",
+   "reason": "Option order and form. tmux.sh catches only `chown -R <owner> /`; `chown <owner> / -R` and `--recursive` mean the same. Port addition posix.destructive.port.chown-recursive-root (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "truncate -c -s 0 f",
+   "field": "tmux_blocks",
+   "reason": "Option order and form. tmux.sh catches only `truncate -s 0` with -s first; `truncate -c -s 0 f` and `--size 0`/`--size=0` mean the same. Port addition posix.destructive.port.truncate-size-zero (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "systemctl --now disable nginx",
+   "field": "tmux_blocks",
+   "reason": "Options before the verb. tmux.sh catches `systemctl stop|disable|mask` only directly after `systemctl`; `systemctl --now disable x` does the same. Port addition posix.destructive.port.systemctl-stop (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "pfctl -vF all",
+   "field": "tmux_blocks",
+   "reason": "Option grouping. tmux.sh needs a separate `-F` for pfctl; `pfctl -vF all` flushes too. Port addition posix.destructive.port.pfctl-flush (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "dd if=x of=\"/dev/sda\"",
+   "field": "tmux_blocks",
+   "reason": "Quoted operand. tmux.sh's dd expression needs `of=/dev/` unquoted; `of=\"/dev/sda\"` is the same to the shell. Port addition posix.destructive.port.dd-to-device (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "cat x >| /dev/sda",
+   "field": "tmux_blocks",
+   "reason": "Redirection spelling. tmux.sh catches `> /dev/sdX`; the clobber operator `>|` and a quoted target write the disk the same way. Port addition posix.destructive.port.redirect-to-disk (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "mysql -e 'drop table users'",
+   "field": "tmux_blocks",
+   "reason": "Letter case. SQL keywords are case-insensitive, but tmux.sh matches `DROP TABLE|DATABASE` with case-sensitive grep; also DROP SCHEMA (a MySQL synonym of DROP DATABASE). Port addition posix.destructive.port.sql-drop (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "mke2fs -t ext4 /dev/sdb1",
+   "field": "tmux_blocks",
+   "reason": "Other name of the same program. mke2fs is what mkfs.ext2/3/4 run; tmux.sh knows only the mkfs name. Port addition posix.destructive.port.mkfs-alias (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "deluser bob",
+   "field": "tmux_blocks",
+   "reason": "Other name of the same operation. deluser/delgroup are the Debian and BusyBox front ends of userdel/groupdel. Port addition posix.destructive.port.user-group-delete-alias (data/port-patterns.tsv).",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "Remove-Item C:\\x -Recurse -Force | Out-Null -WhatIf",
+   "field": "ps_risks",
+   "reason": "-WhatIf per stage. The original skips a whole statement when its text carries -WhatIf, also in a quoted string, a block comment or another pipeline stage; the port's classifier skips only the stage whose own unquoted parameter it is (stage_is_exempt in partnerit_classify::powershell), so a forced hold shows the risk the guard refuses.",
+   "original": [],
+   "port": [
+    {
+     "kind": "ps-remove",
+     "label": "remove-item -Recurse/-Force",
+     "stage": [
+      {
+       "w": "Remove-Item",
+       "q": ""
+      },
+      {
+       "w": "C:\\x",
+       "q": ""
+      },
+      {
+       "w": "-Recurse",
+       "q": ""
+      },
+      {
+       "w": "-Force",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ]
+  },
+  {
+   "text": "Remove-Item C:\\x -Recurse -Force | Out-Null -WhatIf",
+   "field": "rdp",
+   "reason": "Allow list per command. In rdp.sh guard_ps a -WhatIf anywhere releases the whole text; here it releases only the pipeline stage whose own parameter it is, and the removal is another stage (partnerit_patterns::powershell::destructive_hit).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "Remove-Item C:\\x -Recurse -Force \"-WhatIf\"",
+   "field": "ps_risks",
+   "reason": "-WhatIf per stage. The original skips a whole statement when its text carries -WhatIf, also in a quoted string, a block comment or another pipeline stage; the port's classifier skips only the stage whose own unquoted parameter it is (stage_is_exempt in partnerit_classify::powershell), so a forced hold shows the risk the guard refuses.",
+   "original": [],
+   "port": [
+    {
+     "kind": "ps-remove",
+     "label": "remove-item -Recurse/-Force",
+     "stage": [
+      {
+       "w": "Remove-Item",
+       "q": ""
+      },
+      {
+       "w": "C:\\x",
+       "q": ""
+      },
+      {
+       "w": "-Recurse",
+       "q": ""
+      },
+      {
+       "w": "-Force",
+       "q": ""
+      },
+      {
+       "w": "-WhatIf",
+       "q": "\""
+      }
+     ],
+     "left": null
+    }
+   ]
+  },
+  {
+   "text": "shutdown /r & shutdown /a",
+   "field": "ps_risks",
+   "reason": "Single `&` as a boundary. PowerShell 7 runs the pipeline before a single `&` as a background job, cmd.exe treats it as a command separator; the original's scanner kept both sides in one stage (split_background in partnerit_classify::powershell).",
+   "original": [],
+   "port": [
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/r",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ]
+  },
+  {
+   "text": "shutdown /r & shutdown /a",
+   "field": "rdp",
+   "reason": "Single `&` as a boundary. In PowerShell 7 `&` after a pipeline starts it as a background job and goes on; in cmd.exe it separates commands. rdp.sh's abort allow-list match released the restart too (partnerit_patterns::powershell::commands).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "Stop-Service W3SVC <# -WhatIf #>",
+   "field": "ps_risks",
+   "reason": "-WhatIf per stage. The original skips a whole statement when its text carries -WhatIf, also in a quoted string, a block comment or another pipeline stage; the port's classifier skips only the stage whose own unquoted parameter it is (stage_is_exempt in partnerit_classify::powershell), so a forced hold shows the risk the guard refuses.",
+   "original": [],
+   "port": [
+    {
+     "kind": "ps-service",
+     "label": "Stop-Service",
+     "stage": [
+      {
+       "w": "Stop-Service",
+       "q": ""
+      },
+      {
+       "w": "W3SVC",
+       "q": ""
+      },
+      {
+       "w": "<#",
+       "q": ""
+      },
+      {
+       "w": "-WhatIf",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ]
+  },
+  {
+   "text": "Stop-Service W3SVC <# -WhatIf #>",
+   "field": "rdp",
+   "reason": "Allow list per command, block comments left out. A -WhatIf inside `<# … #>` is a comment; rdp.sh matched it in the raw text (partnerit_patterns::powershell::commands).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "& 'Remove-Item' C:\\x -Recurse",
+   "field": "rdp",
+   "reason": "Command word spelling. The call operator with a quoted command name runs the same cmdlet; rdp.sh's removal expression needs the bare name (partnerit_patterns::powershell::destructive_hit, canonical command word).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "cmd /c rd /s /q C:\\x",
+   "field": "rdp",
+   "reason": "cmd.exe recursive removal. `rd /s` is the cmd.exe form of Remove-Item -Recurse; rdp.sh knows only the PowerShell flags, and the text after `cmd /c` is checked as commands. Port addition ps.destructive.port.remove-subdirectories (data/port-patterns.tsv).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "spsv W3SVC",
+   "field": "rdp",
+   "reason": "Alias. spsv is PowerShell's built-in alias of Stop-Service. Port addition ps.destructive.port.service-stop-alias (data/port-patterns.tsv).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "Set-Service W3SVC -StartupType:Disabled",
+   "field": "rdp",
+   "reason": "Parameter spelling. The value joined by a colon is the same parameter; rdp.sh needs a space. Port addition ps.destructive.port.set-service-value (data/port-patterns.tsv).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "Set-NetFirewallProfile -All -Enabled:$false",
+   "field": "rdp",
+   "reason": "Parameter spelling. The value joined by a colon is the same parameter; rdp.sh needs a space. Port addition ps.destructive.port.firewall-off-value (data/port-patterns.tsv).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "Set-ExecutionPolicy -ExecutionPolicy Unrestricted",
+   "field": "rdp",
+   "reason": "Parameter spelling. The policy given by name is the same as the positional one rdp.sh matches. Port addition ps.destructive.port.execution-policy-value (data/port-patterns.tsv).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "shutdown /a; Get-Date",
+   "field": "ps_risks",
+   "reason": "Abort per stage. The original's abort expression /^\\s*shutdown(\\.exe)?\\s.*\\s\\/a/ needs a word between shutdown and /a, so it held `shutdown /a` alone, which the driver's guard lets pass; the port's classifier exempts a shutdown stage with its own /a parameter (stage_is_exempt in partnerit_classify::powershell).",
+   "original": [
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/a",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ],
+   "port": []
+  },
+  {
+   "text": "$RDP exec \"Get-ChildItem C:\\x -WhatIf; Remove-Item C:\\y -Recurse -Force\"",
+   "field": "rdp",
+   "reason": "Allow list per command, quotes left out. The -WhatIf is inside a quoted string, so it does not release the command; its text holds a recursive removal, which rdp.sh's expressions find in the raw text as they do without an allow-list match.",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "rd /s /q C:\\x",
+   "field": "rdp",
+   "reason": "cmd.exe recursive removal. `rd /s` removes the tree, the cmd.exe form of -Recurse. Port addition ps.destructive.port.remove-subdirectories (data/port-patterns.tsv).",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "Restart-Service x\nshutdown /a",
+   "field": "ps_risks",
+   "reason": "Abort per stage. The original's abort expression /^\\s*shutdown(\\.exe)?\\s.*\\s\\/a/ needs a word between shutdown and /a, so it held `shutdown /a` alone, which the driver's guard lets pass; the port's classifier exempts a shutdown stage with its own /a parameter (stage_is_exempt in partnerit_classify::powershell).",
+   "original": [
+    {
+     "kind": "ps-service",
+     "label": "Restart-Service",
+     "stage": [
+      {
+       "w": "Restart-Service",
+       "q": ""
+      },
+      {
+       "w": "x",
+       "q": ""
+      }
+     ],
+     "left": null
+    },
+    {
+     "kind": "ps-computer",
+     "label": "shutdown",
+     "stage": [
+      {
+       "w": "shutdown",
+       "q": ""
+      },
+      {
+       "w": "/a",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ],
+   "port": [
+    {
+     "kind": "ps-service",
+     "label": "Restart-Service",
+     "stage": [
+      {
+       "w": "Restart-Service",
+       "q": ""
+      },
+      {
+       "w": "x",
+       "q": ""
+      }
+     ],
+     "left": null
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,256 @@
+// PREVIEW-ONLY: fake data for the development preview (preview.html). Hosts are under example.test, names and hashes
+// are visibly fake, and nothing here is a credential. scripts/check-no-preview.mjs fails the build if the marker
+// `PREVIEW-ONLY` or these values reach dist/.
+import type {
+  AgentEnded,
+  AgentView,
+  AppState,
+  AuditFacets,
+  AuditRecord,
+  HoldView,
+  Incident,
+  PromptsView,
+  Question,
+  SessionRow,
+  SyncView,
+} from '../api'
+
+export const ACCOUNT = 'fake-user-0001'
+const now = Date.now()
+const iso = (msAgo: number) => new Date(now - msAgo).toISOString()
+
+export function appState(screen: AppState['screen'], extra: Partial<AppState> = {}): AppState {
+  return {
+    screen,
+    dev_no_login: false,
+    work_mode: { value: 'server', source: 'file', editable: true, error: null },
+    account: screen === 'workspace' ? { id: ACCOUNT, roles: ['admin', 'operator'] } : null,
+    notice: null,
+    status: null,
+    work_paused: false,
+    login_waiting: false,
+    login_error: null,
+    server: { url: 'https://partnerit.example.test', source: 'file', error: null, editable: true },
+    persistent_store: true,
+    ...extra,
+  }
+}
+
+export const agents: AgentView[] = [
+  { terminal: 'term-agent-1', conversation: 'conv-demo-0001', cli: 'claude', directory: '~/projects/demo-site', current_directory: '~/projects/demo-site', guard: 'guarded', hooks: true, tools: true, ended: false, used: ['tmux_ssh_connect', 'tmux_ssh_run'] },
+  { terminal: 'term-agent-2', conversation: 'conv-demo-0002', cli: 'copilot', directory: '~/projects/demo-infra', current_directory: '~/projects/demo-infra', guard: 'not_guarded', hooks: false, tools: true, ended: false, used: [] },
+]
+
+/** A long directory an agent moved to with its CLI's `/cd` (job-gpf): the bar must cut it cleanly. */
+export const MOVED_DIRECTORY = '/home/fake-user/projects/customers/demo-shop/infrastructure/environments/production/demo-site-frontend'
+
+/** How the agent of the preview's Claude Code tab ends by itself (the `agent_ended` payload without the launch). */
+export const agentEnds: Record<string, Pick<AgentEnded, 'reason' | 'exit_code' | 'signal'>> = {
+  clean: { reason: 'exited', exit_code: 0, signal: null },
+  failed: { reason: 'exited', exit_code: 3, signal: null },
+  signal: { reason: 'killed', exit_code: null, signal: 9 },
+  lost: { reason: 'connection_lost', exit_code: null, signal: null },
+  gone: { reason: 'gone', exit_code: null, signal: null },
+}
+
+export const sessions: SessionRow[] = [
+  {
+    kind: 'ssh', name: 'ssh-1', target: 'demo-admin@web-01.example.test:22', host: 'web-01.example.test', systems: ['Demo shop', 'Demo billing'], system_assigned: true,
+    account: 'demo-admin', phase: 'ready', state: 'BUSY',
+    holder: { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' }, lease_left_secs: 540, paused: null,
+    jobs: [{ id: 'job-1', command: 'tail -f /var/log/demo-app/access.log', state: 'running', started_ms: now - 180_000 }],
+    last_command: { kind: 'run', text: 'systemctl status demo-app', at_ms: now - 40_000, exit_code: 0, state: 'ok', conversation: 'conv-demo-0001' },
+  },
+  {
+    kind: 'ssh', name: 'ssh-2', target: 'demo-admin@db-01.example.test:2222', host: 'db-01.example.test', systems: [], system_assigned: false,
+    account: 'demo-admin', phase: 'ready', state: 'READY', holder: null, lease_left_secs: null,
+    paused: { by: ACCOUNT, since_ms: now - 60_000 }, jobs: [],
+    last_command: { kind: 'run', text: 'df -h /var/lib/demo-db', at_ms: now - 300_000, exit_code: 1, state: 'failed', conversation: null },
+  },
+]
+
+export const hold: HoldView = {
+  id: 'hold-demo-1',
+  command: 'rm -rf /srv/demo-app/releases/2026-11-*',
+  origin: { kind: 'ssh', session: 'ssh-1', target: 'demo-admin@web-01.example.test:22' },
+  forced: false,
+  measuring: false,
+  summary: '',
+  remaining_ms: 4 * 60_000 + 12_000,
+  sections: [
+    {
+      title: 'rm -rf /srv/demo-app/releases/2026-11-*',
+      server: 'web-01.example.test',
+      outcome: { kind: 'remove_files', files: 1284, bytes: 327_155_712 },
+      summary: '',
+      items: ['/srv/demo-app/releases/2026-11-02', '/srv/demo-app/releases/2026-11-09', '/srv/demo-app/releases/2026-11-16'],
+      more: 2,
+      notes: [],
+    },
+  ],
+}
+
+/** What the application answers in the standalone work mode: no synchronisation at all. */
+const syncDisabled: SyncView = { state: 'disabled', halt: null, pending: 0, streams: [], last_success_ms: null, problems: [], warnings: [] }
+
+export const sync = (state: SyncView['state']): SyncView => (state === 'disabled' ? syncDisabled : syncOf(state))
+
+const syncOf = (state: SyncView['state']): SyncView => ({
+  state,
+  halt: null,
+  pending: state === 'up_to_date' ? 0 : 37,
+  streams: [
+    { stream: 'audit', queued: 1840, acked: state === 'up_to_date' ? 1840 : 1810, pending: state === 'up_to_date' ? 0 : 30, blocked: false },
+    { stream: 'incidents', queued: 12, acked: state === 'up_to_date' ? 12 : 5, pending: state === 'up_to_date' ? 0 : 7, blocked: false },
+    { stream: 'beads', queued: 0, acked: 0, pending: 0, blocked: false },
+    { stream: 'kb', queued: 214, acked: 214, pending: 0, blocked: false },
+    { stream: 'registry', queued: 9, acked: 9, pending: 0, blocked: state === 'problem' },
+  ],
+  last_success_ms: now - 6 * 60_000,
+  problems: state === 'problem' ? [{ kind: 'server_error', stream: 'audit', detail: 'HTTP 503 from the fake server' }] : [],
+  warnings: [],
+})
+
+export const questions: Record<string, Question> = {
+  password: { id: 11, kind: 'password', text: "demo-admin@web-01.example.test's password:", session: 'ssh-1', purpose: 'connect to web-01.example.test:22', fingerprint: null, yes_no: false, host_key: false },
+  passphrase: { id: 12, kind: 'passphrase', text: "Enter passphrase for key '/home/fake-user/.ssh/id_demo':", session: 'ssh-1', purpose: 'connect to web-01.example.test:22', fingerprint: null, yes_no: false, host_key: false },
+  code: { id: 13, kind: 'keyboard_interactive', text: 'Verification code:', session: 'ssh-1', purpose: 'connect to web-01.example.test:22', fingerprint: null, yes_no: false, host_key: false },
+  su: { id: 14, kind: 'su_password', text: 'Password:', session: 'ssh-1', purpose: 'su - root to restart demo-app', fingerprint: null, yes_no: false, host_key: false },
+  hostkey: {
+    id: 15, kind: 'host_key_unknown', text: "The authenticity of host 'db-01.example.test (192.0.2.15)' can't be established.\nAre you sure you want to continue connecting (yes/no)?",
+    session: 'ssh-2', purpose: 'connect to db-01.example.test:2222', fingerprint: 'SHA256:FAKEfingerprintFAKEfingerprintFAKE0000000', yes_no: true, host_key: true,
+  },
+}
+
+/** A second hold, for the checks with two commands waiting. */
+export const hold2: HoldView = {
+  id: 'hold-demo-2',
+  command: 'systemctl restart demo-db && rm -rf /var/tmp/demo-db-dump',
+  origin: { kind: 'local', directory: '~/projects/demo-infra' },
+  forced: false,
+  measuring: false,
+  summary: '',
+  remaining_ms: 48_000,
+  sections: [
+    { title: 'systemctl restart demo-db', server: null, outcome: { kind: 'unmeasured', what: 'other', labels: '' }, summary: '', items: [], more: 0, notes: [{ kind: 'no_rule', text: '' }] },
+    { title: 'rm -rf /var/tmp/demo-db-dump', server: null, outcome: { kind: 'remove_files', files: 3, bytes: 52_428_800 }, summary: '', items: ['/var/tmp/demo-db-dump'], more: 0, notes: [] },
+  ],
+}
+
+/** The long error of an agent start that the application may return (English, not translated). */
+export const AGENT_START_ERROR =
+  'the hook helper /opt/partnerit/helpers/partnerit-hook-bridge speaks hook protocol 3, but the application 0.1.0 expects protocol 4.\n' +
+  'Reinstall the application, or rebuild the helpers together with it (partnerit-app/tests/e2e-window.sh builds both).'
+
+export const prompts = (kind: string | null): PromptsView => ({
+  questions: kind && questions[kind] ? [questions[kind]] : [],
+  notices: [],
+})
+
+export const notices: PromptsView = {
+  questions: [],
+  notices: [{ id: 21, text: 'Confirm user presence for key ED25519-SK SHA256:FAKEkeyFAKEkey', session: 'ssh-1', purpose: 'connect to web-01.example.test:22' }],
+}
+
+// ---- audit
+
+const KINDS = ['session_opened', 'tool_call_started', 'ssh_command_sent', 'ssh_command_result', 'approval_requested', 'ssh_command_blocked', 'secret_detected', 'ssh_connect_failed', 'ssh_su', 'tool_call_finished']
+
+/** Records of an agent launch among the newest: it moved, ended by itself, and another one was ended with its tab. */
+const AGENT_RECORDS: Record<number, { kind: string; data: Record<string, unknown> }> = {
+  159: { kind: 'agent_stop_reason', data: { cli: 'claude', ended_by: 'program_ended', reason: 'exited', exit_code: 3, signal: null } },
+  157: { kind: 'agent_directory_changed', data: { cli: 'claude', directory: '/home/fake-user/projects/demo-infra', previous: '/home/fake-user/projects/demo-site' } },
+  155: { kind: 'agent_stop_reason', data: { cli: 'claude', ended_by: 'tab_closed', reason: 'killed', exit_code: null, signal: 9 } },
+}
+
+function record(seq: number): AuditRecord {
+  const special = AGENT_RECORDS[seq]
+  const kind = special?.kind ?? KINDS[seq % KINDS.length]
+  const data: Record<string, unknown> = special ? { ...special.data } : { session: seq % 3 ? 'ssh-1' : 'ssh-2' }
+  if (kind === 'tool_call_started') Object.assign(data, { tool: 'tmux_ssh_run', arguments_summary: `systemctl status demo-app --no-pager # ${seq}` })
+  if (kind === 'ssh_command_sent') Object.assign(data, { command: 'journalctl -u demo-app -n 50' })
+  if (kind === 'ssh_command_result') Object.assign(data, { exit_code: seq % 4 ? 0 : 3 })
+  if (kind === 'approval_requested') Object.assign(data, { command: 'rm -rf /srv/demo-app/releases/2026-11-*', outcome: 'held' })
+  if (kind === 'ssh_command_blocked') Object.assign(data, { rule: 'secret_in_command', send: false, category: 'secret' })
+  if (kind === 'secret_detected') Object.assign(data, { rule: 'github_token', route: 'command', reached: { model: 'no', host: 'no', disk: 'no' } })
+  if (kind === 'ssh_connect_failed') Object.assign(data, { target: 'demo-admin@db-01.example.test', port: 2222, reason: seq % 2 ? 'password_change_required' : 'authentication_failed', questions: 3, last_line: '' })
+  if (kind === 'ssh_su') Object.assign(data, { account: 'root', host: 'web-01.example.test', purpose: 'restart demo-app', outcome: seq % 20 === 18 ? 'no_shell' : 'ok' })
+  if (kind === 'tool_call_finished') Object.assign(data, { tool: 'tmux_ssh_run', call_id: `call-${seq}`, outcome: seq % 3 ? { status: 'ok' } : { status: 'error', code: 'session_ended' }, duration_ms: 412, output_bytes: 1830 })
+  return {
+    v: 1, seq, prev: `fakehash${String(seq - 1).padStart(4, '0')}`, ts: iso((200 - seq) * 47_000), device: 'device-fake-01', user: ACCOUNT,
+    conversation: seq % 2 ? 'conv-demo-0001' : null, system: special ? null : 'Demo shop', host: special ? null : 'web-01.example.test', session: special ? null : String(data.session), kind, data,
+    hash: `fakehash${String(seq).padStart(4, '0')}`,
+  }
+}
+
+export const auditRecords: AuditRecord[] = Array.from({ length: 160 }, (_, i) => record(160 - i))
+
+export const auditFacets: AuditFacets = {
+  head_seq: 160,
+  conversations: [{ id: 'conv-demo-0001', cli: 'claude', first: iso(9_000_000), last: iso(60_000), records: 80 }],
+  sessions: [
+    { name: 'ssh-1', named: true, ranges: [{ key: 'ssh-1', from: 1, to: null }] },
+    { name: 'ssh-2', named: true, ranges: [{ key: 'ssh-2', from: 1, to: null }] },
+  ],
+  kinds: KINDS.map((kind) => ({ kind, count: 16 })),
+}
+
+// ---- incidents
+
+export const incidents: Incident[] = [
+  // Not a detection: an output of an agent's own tool that was too large to check.
+  {
+    id: 'inc-demo-0003', who: { user: ACCOUNT, conversation: 'conv-demo-0002' }, where: { system: null, host: null, session: null },
+    detected_at: iso(30_000), route: 'copilot_tool', rule: 'hook.unchecked.too-large', secret_type: 'unchecked', marker: null,
+    location: { origin: { kind: 'hook', event: 'PostToolUse', cli: 'copilot' }, field: null, line: null, offset: null },
+    reached: { model: 'unknown', host: 'no', disk: 'no' }, state: { state: 'open' }, occurrences: 1, cli: 'copilot',
+  },
+  {
+    id: 'inc-demo-0002', who: { user: ACCOUNT, conversation: 'conv-demo-0001' }, where: { system: 'Demo shop', host: 'web-01.example.test', session: 'ssh-1' },
+    detected_at: iso(120_000), route: 'tool_result', rule: 'aws_access_key', secret_type: 'aws', marker: '[REDACTED:aws_access_key]',
+    location: { origin: { kind: 'tool_call', tool: 'tmux_ssh_run', call_id: 'call-fake-2' }, field: 'output', line: 12, offset: 4 },
+    reached: { model: 'no', host: 'yes', disk: 'no' }, state: { state: 'open' }, occurrences: 2, cli: 'claude',
+  },
+  {
+    id: 'inc-demo-0001', who: { user: ACCOUNT, conversation: 'conv-demo-0001' }, where: { system: 'Demo shop', host: 'web-01.example.test', session: 'ssh-1' },
+    detected_at: iso(3_600_000), route: 'command', rule: 'github_token', secret_type: 'github', marker: null,
+    location: { origin: { kind: 'tool_call', tool: 'tmux_ssh_run', call_id: 'call-fake-1' }, field: 'command', line: null, offset: null },
+    reached: { model: 'yes', host: 'no', disk: 'no' }, state: { state: 'confirmed', by: ACCOUNT, at: iso(3_000_000) }, occurrences: 1, cli: 'claude',
+  },
+]
+
+/** Fake terminal output, so the screenshots show what a terminal looks like. */
+export const SHELL_OUTPUT = [
+  '\x1b[1;32mfake-user@workstation\x1b[0m:\x1b[1;34m~/projects/demo-site\x1b[0m$ git status --short',
+  ' \x1b[31mM\x1b[0m src/pages/index.vue',
+  ' \x1b[31mM\x1b[0m src/components/Cart.vue',
+  '\x1b[32m??\x1b[0m src/components/Checkout.vue',
+  '\x1b[1;32mfake-user@workstation\x1b[0m:\x1b[1;34m~/projects/demo-site\x1b[0m$ ls -la',
+  'total 48',
+  'drwxr-xr-x  7 fake-user fake-user 4096 Dec  8 09:12 \x1b[1;34m.\x1b[0m',
+  'drwxr-xr-x 12 fake-user fake-user 4096 Dec  7 17:40 \x1b[1;34m..\x1b[0m',
+  '-rw-r--r--  1 fake-user fake-user  612 Dec  8 09:01 package.json',
+  'drwxr-xr-x  5 fake-user fake-user 4096 Dec  8 09:12 \x1b[1;34msrc\x1b[0m',
+  '-rwxr-xr-x  1 fake-user fake-user  220 Dec  2 11:05 \x1b[1;32mdeploy.sh\x1b[0m',
+  '\x1b[33mwarning:\x1b[0m 2 files changed since the last deploy',
+  '\x1b[1;32mfake-user@workstation\x1b[0m:\x1b[1;34m~/projects/demo-site\x1b[0m$ ',
+].join('\r\n')
+
+export const VIEW_OUTPUT = [
+  'demo-admin@web-01:~$ systemctl status demo-app --no-pager',
+  '\x1b[1;32m●\x1b[0m demo-app.service - Demo shop application',
+  '     Loaded: loaded (/etc/systemd/system/demo-app.service; enabled)',
+  '     Active: \x1b[1;32mactive (running)\x1b[0m since Mon 2026-12-08 08:02:11 UTC; 1h 10min ago',
+  '   Main PID: 4242 (node)',
+  'demo-admin@web-01:~$ ',
+].join('\r\n')
+
+/** What a crashed agent leaves on its screen (made up; no real CLI prints this). */
+export const AGENT_LAST_SCREEN = [
+  '',
+  '\x1b[31mdemo-cli: the connection to the model was closed (fake error for the preview)\x1b[0m',
+  '    at stream (fake-frame-1)',
+  '    at conversation (fake-frame-2)',
+  'demo-cli ended.',
+  '',
+].join('\r\n')

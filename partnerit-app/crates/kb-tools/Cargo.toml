@@ -1,0 +1,30 @@
+[package]
+name = "partnerit-kb-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The knowledge base at work: read-only collectors run through the guarded SSH session, the kb_* agent tools and the digest after a connect"
+
+# Every dependency is already in the workspace lock file (no new crate in the build).
+[dependencies]
+partnerit-audit = { path = "../audit" }
+partnerit-beads = { path = "../beads" }
+partnerit-identity = { path = "../identity" }
+partnerit-kb = { path = "../kb" }
+partnerit-mcp = { path = "../mcp" }
+partnerit-secrets = { path = "../secrets" }
+partnerit-ssh = { path = "../ssh" }
+partnerit-systems = { path = "../systems" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "net", "io-util"] }
+partnerit-core-client = { path = "../core-client" }
+partnerit-term-proto = { path = "../term-proto" }
+# The tests call the tools through the host as the test driver does; dev-dependency only, absent from the application.
+partnerit-mcp = { path = "../mcp", features = ["test-driver"] }

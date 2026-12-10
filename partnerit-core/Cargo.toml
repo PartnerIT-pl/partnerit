@@ -1,0 +1,39 @@
+[package]
+name = "partnerit-core"
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+description = "Terminal core of the partnerit application: pseudo-terminals, screen models and attach streams over one Unix socket"
+
+# Its own workspace for now, so nothing outside this directory changes.
+[workspace]
+
+[[bin]]
+name = "partnerit-core"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "process", "macros", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The same emulator the guard's screen model uses (`crates/term-proto`), so a paint rebuilds the same screen there.
+vt100 = "0.18"
+memchr = "2"
+libc = "0.2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "net"] }
+tempfile = "3"
+vt100 = "0.18"
+libc = "0.2"
+# The application's client library, used by the integration tests exactly as the application uses it. The path and the
+# package name are the only place that names it; the rename of the application's directories changes this line only.
+partnerit-client = { package = "partnerit-core-client", path = "../partnerit-app/crates/core-client" }
+
+[profile.dev]
+opt-level = 1
+
+# The emulator parses every byte a program prints; unoptimised it is slower than a flood of output.
+[profile.dev.package."*"]
+opt-level = 3

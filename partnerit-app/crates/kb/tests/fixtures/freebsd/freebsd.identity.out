@@ -1,0 +1,14 @@
+== version
+14.1-RELEASE-p5
+14.1-RELEASE-p6
+== uname
+FreeBSD 14.1-RELEASE-p5 amd64
+== hostname
+fw-example-1.example.org
+== boottime
+{ sec = 1796000000, usec = 52316 } Mon Dec  1 09:33:20 2026
+== vm_guest
+kvm
+== timezone
+Etc/UTC
+== end

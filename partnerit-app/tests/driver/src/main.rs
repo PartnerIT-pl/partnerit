@@ -1,0 +1,658 @@
+//! `partnerit-test-driver`: wires the libraries the window will use (audit log, MCP server and hook endpoint, launch
+//! directory, terminals of the bundled core) without a window, so end-to-end tests can launch an agent CLI and assert on the
+//! audit log. Not part of any release: the window crate does not depend on it, and the one library switch it turns on
+//! (`partnerit-agents/test-driver`) is checked by `scripts/check-release-has-no-test-driver.sh`.
+//!
+//! Subcommands (all take `--state <dir>`; the audit log is `<dir>/audit.jsonl`, the summary `<dir>/summary.json`):
+//!
+//! - `run --cli C --workdir W --prompt P [--model M] [--out F] [--timeout-s N] [--stop-after-prompt]`:
+//!   starts the application side, launches the CLI with `-p`, waits for it, ends the launch. With
+//!   `--stop-after-prompt` the application stops serving (socket removed, connections dropped) shortly after the
+//!   prompt hook was answered, so the CLI's next tool call meets an absent application.
+//! - `prepare --cli C --workdir W --prompt P [--model M]`: prepares a launch and keeps its directory, writes
+//!   `<state>/prepared.json`, and exits; the application is then stopped (its socket absent).
+//! - `run-prepared [--out F] [--timeout-s N]`: starts the launch from `prepared.json` with no application running.
+//! - `copilot-lists --workdir W`: prepares a Copilot launch and runs `copilot skill list`, `plugin list` and
+//!   `mcp list` in its environment (no model call), writing `<state>/copilot-<what>.txt`.
+//! - `interactive --cli C --workdir W --core <partnerit-core> [--seconds N] [--send SECS:TEXT]... [--out F]`: launches the
+//!   CLI interactively in a terminal of a private core started for the run, records every change of the screen, then kills
+//!   the terminal and stops the core.
+//!
+//! SSH (`tmux_ssh_*` tools): `run` with `--core <partnerit-core> --ssh-script FILE` also starts the SSH layer on a private
+//! core started for the run and registers the tools. FILE (JSON, kept outside the state and launch directories, so the CLI
+//! never sees it) scripts the password window: `{"answers": [{"kind": "host_key_unknown", "answer": "yes"},
+//! {"kind": "password", "answer": "<visibly fake test password>"}]}`; answers per kind are used in order, a question
+//! with no answer left is cancelled. `ssh` gets `-F /dev/null`, a private known-hosts file and one password attempt.
+//! - `ssh-cases --core H --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: driver-only cases without an agent
+//!   CLI, through the host's tool calls (same checks, same audit records): a wrong password, a connect, a second
+//!   conversation refused, destructive commands held for approval and a secret refused. Writes
+//!   `<state>/ssh-cases.json`.
+//!
+//! RDP (`tmux_rdp_*` tools, work package 2.2): `run` with `--rdp-script FILE --rdp-standin SCRIPT` also starts the RDP
+//! layer and registers the tools. FILE (JSON, kept outside the state and launch directories) answers the connection's
+//! questions in place of the window: `{"certificate": "accept", "password": "<visibly fake test password>"}`. SCRIPT is
+//! the stand-in worker of the xrdp test container (`tests/xrdp/standin-worker.sh`): it is put on the session's share and
+//! started by typing into the session's terminal, in place of `agent.ps1` and Win+R. At the end every RDP session is
+//! ended (`end_all`).
+//! - `rdp-cases --rdp-script FILE --rdp-standin SCRIPT --rdp-host H --rdp-port N --rdp-account A --rdp-container C`:
+//!   driver-only cases of the RDP tools against the local xrdp container C, through the host's tool calls, with two
+//!   conversations (see `rdp.rs`). Writes `<state>/rdp-cases.json` and the screenshots under `<state>/frames/`.
+//!
+//! VNC (`tmux_vnc_*` tools, work package 3.2, see `vnc.rs`): `run` with `--vnc-script FILE` also starts the VNC layer
+//! and registers the tools; with `--core` and `--ssh-script` the tunnels of `via` go through the SSH layer. FILE (JSON,
+//! kept outside the state and launch directories) answers the password question in place of the window:
+//! `{"password": "<visibly fake test password>"}`. At the end every VNC session is ended (`end_all`).
+//! - `vnc-cases --vnc-script FILE --vnc-port N --vnc-none-port N --vnc-container C --vnc-ssh-container T --core H
+//!   --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: driver-only cases of the VNC tools with two
+//!   conversations, directly against the TigerVNC container C (port N with VNC authentication, the other without) and
+//!   through an SSH tunnel to the container T. Writes `<state>/vnc-cases.json` and the screenshots under
+//!   `<state>/frames/`.
+//!
+//! Beads (the `bd` tool): `run` with `--beads` registers the tool with a registry that holds the test system `bill1` and a data
+//! root in a temporary directory, and writes what the database holds into `summary.json` (`beads`).
+//! - `beads-cases --state DIR`: driver-only cases of the tool without an agent CLI (see `beads.rs`). Writes
+//!   `<state>/beads-cases.json`.
+//!
+//! Secrets (work package 6.2): the audit writer and the approval panel redact with `partnerit_secrets::AuditRedactor` (as the
+//! window does), and every incident of the SSH routes and the hooks goes to the audit log and to
+//! `<state>/incidents.jsonl` (the test's record; an incident never holds the secret).
+//! - `secrets-cases --core H --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: driver-only cases of secret leak
+//!   control without an agent CLI (see `secrets.rs`): tool results with fake secrets read from files the test put in
+//!   the container, a job printing a token in two halves, commands carrying a token refused, and hook payloads of
+//!   both CLIs fed to the hook handler. Writes `<state>/secrets-cases.json`.
+//!
+//! Knowledge base (work package 4.2, see `kb.rs`): `run` with `--kb-data DIR` (and `--core`, `--ssh-script`) also registers
+//! the `kb_*` tools and the `bd` tool on the knowledge base and registry in DIR, with the SSH tools' connect digest.
+//! - `kb-cases --core H --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: driver-only cases of the knowledge
+//!   tools with two conversations, against the local sshd container. Writes `<state>/kb-cases.json` and keeps the data in
+//!   `<state>/kb-data`.
+//!
+//! Approval gate: every subcommand starts the approvals service (`partnerit-approvals`) with the host (`approval_wait`, the
+//! hold of risky shell commands in the pre-tool hook) and the SSH layer. The window's approval panel is replaced by a
+//! script: `--approvals-script FILE` (`{"rules": [{"contains": "<text of the held command>", "decision":
+//! "approve"|"cancel"|"none", "delay_ms": N}]}`; rules are used once each, in order, for a hold whose measurement has
+//! finished; a hold no rule matches stays pending and times out). `--hold-limit-s N` shortens the ten-minute limit. What
+//! the script saw (the holds with their measured reports) and decided is written to `<state>/approvals.json`.
+//! - `gate-cases --core H --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N --workdir W`: driver-only cases of the
+//!   approval gate without an agent CLI: SSH holds for `run`, `start` and `send_raw`, Cancel, Approve, redemption with
+//!   another command, conversation or session, single use, a time-out, a secret that is never held, an attempt to decide
+//!   from the agent's side, and the local hook through the real `partnerit-hook-bridge` on `rm -rf build` in W. Writes
+//!   `<state>/gate-cases.json` and `<state>/approvals.json`.
+
+use partnerit_agents::{prepare, Helpers, LaunchRequest, Mode, PreparedLaunch};
+use partnerit_approvals::script::{Rule, Script};
+use partnerit_approvals::{Approvals, Config as ApprovalsConfig};
+use partnerit_audit::{SystemClock, Writer, WriterConfig};
+use partnerit_core_client::{AttachOptions, EnvPolicy, HistoryPolicy, Launcher, LauncherConfig, RunSpec};
+use partnerit_identity::ConversationId;
+use partnerit_mcp::{serve, CliKind, HookEventKind, Host, HostConfig, HostEvent, PeerCheck, ServerHandle};
+use partnerit_secrets::{AuditRedactor, AuditSink, Incident, IncidentSink};
+use std::io::Write as _;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod beads;
+mod gate;
+mod kb;
+mod rdp;
+mod secrets;
+mod ssh;
+mod vnc;
+
+type R<T> = Result<T, Box<dyn std::error::Error>>;
+
+struct Opts {
+    cmd: String,
+    cli: Option<CliKind>,
+    state: PathBuf,
+    workdir: Option<PathBuf>,
+    prompt: Option<String>,
+    model: Option<String>,
+    out: Option<PathBuf>,
+    timeout: Duration,
+    stop_after_prompt: bool,
+    core_exe: Option<PathBuf>,
+    seconds: u64,
+    sends: Vec<(u64, String)>,
+    ssh_script: Option<PathBuf>,
+    ssh_target: Option<String>,
+    ssh_port: Option<u16>,
+    approvals_script: Option<PathBuf>,
+    hold_limit: Option<Duration>,
+    beads: bool,
+    rdp_script: Option<PathBuf>,
+    rdp_host: Option<String>,
+    rdp_port: Option<u16>,
+    rdp_account: Option<String>,
+    rdp_container: Option<String>,
+    rdp_standin: Option<PathBuf>,
+    kb_data: Option<PathBuf>,
+    vnc_script: Option<PathBuf>,
+    vnc_port: Option<u16>,
+    vnc_none_port: Option<u16>,
+    vnc_container: Option<String>,
+    vnc_ssh_container: Option<String>,
+}
+
+fn usage() -> ! {
+    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|rdp-cases|kb-cases|vnc-cases> --state DIR [options]; see the source header");
+    std::process::exit(2)
+}
+
+fn parse() -> Opts {
+    let mut a = std::env::args().skip(1);
+    let cmd = a.next().unwrap_or_else(|| usage());
+    let mut o = Opts {
+        cmd,
+        cli: None,
+        state: PathBuf::new(),
+        workdir: None,
+        prompt: None,
+        model: None,
+        out: None,
+        timeout: Duration::from_secs(300),
+        stop_after_prompt: false,
+        core_exe: None,
+        seconds: 40,
+        sends: Vec::new(),
+        ssh_script: None,
+        ssh_target: None,
+        ssh_port: None,
+        approvals_script: None,
+        hold_limit: None,
+        beads: false,
+        rdp_script: None,
+        rdp_host: None,
+        rdp_port: None,
+        rdp_account: None,
+        rdp_container: None,
+        rdp_standin: None,
+        kb_data: None,
+        vnc_script: None,
+        vnc_port: None,
+        vnc_none_port: None,
+        vnc_container: None,
+        vnc_ssh_container: None,
+    };
+    while let Some(k) = a.next() {
+        let mut v = || a.next().unwrap_or_else(|| usage());
+        match k.as_str() {
+            "--cli" => o.cli = Some(CliKind::parse(&v()).unwrap_or_else(|| usage())),
+            "--state" => o.state = PathBuf::from(v()),
+            "--workdir" => o.workdir = Some(PathBuf::from(v())),
+            "--prompt" => o.prompt = Some(v()),
+            "--model" => o.model = Some(v()),
+            "--out" => o.out = Some(PathBuf::from(v())),
+            "--timeout-s" => o.timeout = Duration::from_secs(v().parse().unwrap_or_else(|_| usage())),
+            "--stop-after-prompt" => o.stop_after_prompt = true,
+            "--core" => o.core_exe = Some(PathBuf::from(v())),
+            "--seconds" => o.seconds = v().parse().unwrap_or_else(|_| usage()),
+            "--send" => {
+                let s = v();
+                let (t, text) = s.split_once(':').unwrap_or_else(|| usage());
+                o.sends.push((t.parse().unwrap_or_else(|_| usage()), unescape(text)));
+            }
+            "--ssh-script" => o.ssh_script = Some(PathBuf::from(v())),
+            "--ssh-target" => o.ssh_target = Some(v()),
+            "--ssh-port" => o.ssh_port = Some(v().parse().unwrap_or_else(|_| usage())),
+            "--approvals-script" => o.approvals_script = Some(PathBuf::from(v())),
+            "--beads" => o.beads = true,
+            "--rdp-script" => o.rdp_script = Some(PathBuf::from(v())),
+            "--rdp-host" => o.rdp_host = Some(v()),
+            "--rdp-port" => o.rdp_port = Some(v().parse().unwrap_or_else(|_| usage())),
+            "--rdp-account" => o.rdp_account = Some(v()),
+            "--rdp-container" => o.rdp_container = Some(v()),
+            "--rdp-standin" => o.rdp_standin = Some(PathBuf::from(v())),
+            "--vnc-script" => o.vnc_script = Some(PathBuf::from(v())),
+            "--vnc-port" => o.vnc_port = Some(v().parse().unwrap_or_else(|_| usage())),
+            "--vnc-none-port" => o.vnc_none_port = Some(v().parse().unwrap_or_else(|_| usage())),
+            "--vnc-container" => o.vnc_container = Some(v()),
+            "--vnc-ssh-container" => o.vnc_ssh_container = Some(v()),
+            "--kb-data" => o.kb_data = Some(PathBuf::from(v())),
+            "--hold-limit-s" => o.hold_limit = Some(Duration::from_secs(v().parse().unwrap_or_else(|_| usage()))),
+            _ => usage(),
+        }
+    }
+    if o.state.as_os_str().is_empty() {
+        usage()
+    }
+    o
+}
+
+/// `\r`, `\n`, `\t`, `\e` (escape) in `--send` texts.
+fn unescape(s: &str) -> String {
+    s.replace("\\r", "\r").replace("\\n", "\n").replace("\\t", "\t").replace("\\e", "\x1b")
+}
+
+/// The helpers are built next to this executable.
+fn helpers_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
+}
+
+fn program(cli: CliKind) -> PathBuf {
+    let name = cli.as_str();
+    std::env::var_os("PATH")
+        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|c| c.is_file()))
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+struct App {
+    host: Arc<Host>,
+    audit: Arc<Writer>,
+    server: Arc<Mutex<Option<ServerHandle>>>,
+    socket: PathBuf,
+    /// The approval gate's agent-side handle (given to the host and the SSH layer).
+    approvals: Arc<Approvals>,
+    /// The scripted stand-in for the window's approval panel.
+    script: Mutex<Option<Script>>,
+    state: PathBuf,
+    /// Where every incident goes: the audit log and `<state>/incidents.jsonl`.
+    incidents: Arc<dyn IncidentSink>,
+    _socket_dir: tempfile::TempDir,
+}
+
+/// The driver's incident sink: the default (the audit record) plus one JSON line per incident for the tests.
+struct DriverSink {
+    audit: AuditSink,
+    file: Mutex<std::fs::File>,
+}
+
+impl IncidentSink for DriverSink {
+    fn record(&self, incident: Incident) {
+        if let Ok(line) = serde_json::to_string(&incident) {
+            let mut f = self.file.lock().unwrap();
+            let _ = writeln!(f, "{line}");
+            let _ = f.flush();
+        }
+        self.audit.record(incident);
+    }
+}
+
+impl App {
+    /// Stops the scripted panel and writes what it saw and decided to `<state>/approvals.json`.
+    fn finish_approvals(&self) -> Value {
+        let log = self.script.lock().unwrap().take().map(Script::stop).unwrap_or_default();
+        let v = json!(log);
+        let _ = std::fs::write(self.state.join("approvals.json"), serde_json::to_vec_pretty(&v).unwrap_or_default());
+        v
+    }
+}
+
+/// The rules of `--approvals-script`.
+fn load_rules(o: &Opts) -> R<Vec<Rule>> {
+    let Some(p) = &o.approvals_script else { return Ok(Vec::new()) };
+    let v: Value = serde_json::from_slice(&std::fs::read(p)?)?;
+    let rules = v["rules"].as_array().ok_or("the approvals script needs a `rules` array")?;
+    Ok(rules.iter().map(Rule::from_json).collect::<Result<Vec<_>, _>>()?)
+}
+
+fn start_app(state: &Path) -> R<App> {
+    start_app_with(state, Vec::new(), None)
+}
+
+fn start_app_with(state: &Path, rules: Vec<Rule>, hold_limit: Option<Duration>) -> R<App> {
+    std::fs::create_dir_all(state)?;
+    let audit = Arc::new(Writer::open(
+        state.join("audit.jsonl"),
+        WriterConfig { device_id: "device-test-driver".into() },
+        Arc::new(AuditRedactor),
+        Arc::new(SystemClock),
+    )?);
+    let host = Host::new(HostConfig { app_version: env!("CARGO_PKG_VERSION").into(), user_id: Some("user-test-driver".into()) }, audit.clone());
+    let incidents: Arc<dyn IncidentSink> = Arc::new(DriverSink {
+        audit: AuditSink::new(audit.clone()),
+        file: Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(state.join("incidents.jsonl"))?),
+    });
+    host.set_incident_sink(incidents.clone());
+    let mut cfg = ApprovalsConfig::new(Arc::new(AuditRedactor), Some("user-test-driver".into()));
+    if let Some(l) = hold_limit {
+        cfg.hold_limit = l;
+    }
+    let (approvals, panel) = Approvals::new(audit.clone(), cfg);
+    host.enable_approvals(approvals.clone()).map_err(|e| format!("enable the approval gate: {e}"))?;
+    let script = Script::start(panel, rules);
+    // A short path: Unix socket paths are limited to about 108 bytes.
+    let socket_dir = tempfile::Builder::new().prefix("partnerit-e-").tempdir()?;
+    let h = helpers_dir();
+    let check = PeerCheck { mcp_exe: Some(h.join("partnerit-mcp-bridge")), hook_exe: Some(h.join("partnerit-hook-bridge")) };
+    let server = serve(host.clone(), &socket_dir.path().join("s"), check)?;
+    let socket = server.socket_path().to_path_buf();
+    Ok(App {
+        host,
+        audit,
+        server: Arc::new(Mutex::new(Some(server))),
+        socket,
+        approvals,
+        script: Mutex::new(Some(script)),
+        state: state.to_path_buf(),
+        incidents,
+        _socket_dir: socket_dir,
+    })
+}
+
+fn new_conversation(cli: CliKind) -> ConversationId {
+    let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    ConversationId::native(&format!("conv-e2e-{}-{:x}", cli.as_str(), n)).expect("valid id")
+}
+
+fn request(o: &Opts, cli: CliKind, conversation: &ConversationId, socket: &Path, mode: Mode, extra: Vec<String>) -> LaunchRequest {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let h = helpers_dir();
+    LaunchRequest {
+        cli,
+        program: program(cli),
+        workdir: o.workdir.clone().unwrap_or_else(|| usage()),
+        conversation: conversation.clone(),
+        mode,
+        model: o.model.clone(),
+        runtime_dir: o.state.join("launches"),
+        helpers: Helpers { mcp_bridge: h.join("partnerit-mcp-bridge"), hook_bridge: h.join("partnerit-hook-bridge"), socket: socket.to_path_buf() },
+        copilot_config: Some(partnerit_agents::default_copilot_config(&home)),
+        home,
+        extra_args: extra,
+    }
+}
+
+/// Output options per CLI so the transcript can be checked.
+fn stream_args(cli: CliKind) -> Vec<String> {
+    match cli {
+        CliKind::Claude => ["--output-format", "stream-json", "--verbose", "--include-hook-events"].map(String::from).to_vec(),
+        CliKind::Copilot => ["--output-format", "json"].map(String::from).to_vec(),
+    }
+}
+
+fn write_summary(state: &Path, v: &Value) -> R<()> {
+    std::fs::write(state.join("summary.json"), serde_json::to_vec_pretty(v)?)?;
+    println!("{v}");
+    Ok(())
+}
+
+async fn spawn_and_wait(launch: &PreparedLaunch, out: &Path, timeout: Duration) -> R<Option<i32>> {
+    let stdout = std::fs::File::create(out)?;
+    let stderr = std::fs::File::create(out.with_extension("err"))?;
+    let mut cmd = tokio::process::Command::from(launch.command());
+    cmd.stdin(Stdio::null()).stdout(stdout).stderr(stderr).kill_on_drop(true);
+    let mut child = cmd.spawn()?;
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(s) => Ok(s?.code()),
+        Err(_) => {
+            let _ = child.kill().await;
+            Ok(None)
+        }
+    }
+}
+
+async fn cmd_run(o: Opts) -> R<()> {
+    let cli = o.cli.unwrap_or_else(|| usage());
+    let app = start_app_with(&o.state, load_rules(&o)?, o.hold_limit)?;
+    let ssh = match &o.ssh_script {
+        Some(script) => Some(ssh::Ssh::start(&o, script, &app).await?),
+        None => None,
+    };
+    let beads = if o.beads || o.kb_data.is_some() { Some(beads::BeadsLayer::start_at(&app, o.kb_data.as_ref().map(|d| d.join("registry")))?) } else { None };
+    let kb = match (&o.kb_data, &ssh, &beads) {
+        (Some(d), Some(s), Some(b)) => Some(kb::KbLayer::start(&app, s, b, d)?),
+        (Some(_), _, _) => return Err("--kb-data needs --core and --ssh-script (the SSH tools are registered next to the knowledge tools)".into()),
+        _ => None,
+    };
+    let rdp = match &o.rdp_script {
+        Some(script) => Some(rdp::Rdp::start(&o, script, &app)?),
+        None => None,
+    };
+    let vnc = match &o.vnc_script {
+        Some(script) => Some(vnc::Vnc::start(script, &app, ssh.as_ref())?),
+        None => None,
+    };
+    let conv = new_conversation(cli);
+    let secrets = app.host.register_launch(&conv, cli)?;
+    let prompt = o.prompt.clone().unwrap_or_else(|| usage());
+    let launch = prepare(&request(&o, cli, &conv, &app.socket, Mode::Print { prompt }, stream_args(cli)), &secrets)?;
+    drop(secrets);
+    let stopped = Arc::new(Mutex::new(false));
+    if o.stop_after_prompt {
+        let mut rx = app.host.subscribe();
+        let server = app.server.clone();
+        let conv2 = conv.clone();
+        let stopped2 = stopped.clone();
+        tokio::spawn(async move {
+            while let Ok(e) = rx.recv().await {
+                if let HostEvent::Hook { conversation, kind: HookEventKind::Prompt, decision: "allow" } = e {
+                    if conversation == conv2 {
+                        // Leave time for the answer to reach the hook bridge (microseconds; 1.5 s was too long: Claude Code made its
+                        // tool call 1.2 s after the prompt), then stop serving.
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        server.lock().unwrap().take();
+                        *stopped2.lock().unwrap() = true;
+                        return;
+                    }
+                }
+            }
+        });
+    }
+    let out = o.out.clone().unwrap_or_else(|| o.state.join("out.jsonl"));
+    let started = Instant::now();
+    let code = spawn_and_wait(&launch, &out, o.timeout).await?;
+    let guard = app.host.guard_state(&conv).unwrap_or_default();
+    app.host.end_launch(&conv);
+    let dir = launch.dir().to_path_buf();
+    let described = launch.describe();
+    let warnings = launch.warnings().to_vec();
+    drop(launch);
+    // The VNC sessions end before the SSH layer (their tunnels belong to it).
+    let vnc = match vnc {
+        Some(v) => v.finish().await,
+        None => Value::Null,
+    };
+    let ssh = match ssh {
+        Some(s) => s.finish().await,
+        None => Value::Null,
+    };
+    let rdp = match rdp {
+        Some(r) => r.finish().await,
+        None => Value::Null,
+    };
+    let approvals = app.finish_approvals();
+    let kb = kb.map(kb::KbLayer::finish).unwrap_or(Value::Null);
+    let beads = beads.map(beads::BeadsLayer::finish).unwrap_or(Value::Null);
+    write_summary(
+        &o.state,
+        &json!({
+            "beads": beads, "kb": kb,
+            "conversation": conv.as_str(), "cli": cli.as_str(), "exit_code": code, "seconds": started.elapsed().as_secs(),
+            "guarded": guard.guarded(), "missing": guard.missing(), "launch_dir": dir, "launch_dir_removed": !dir.exists(),
+            "application_stopped_after_prompt": *stopped.lock().unwrap(), "command": described, "warnings": warnings,
+            "ssh": ssh, "rdp": rdp, "vnc": vnc, "approvals_decided": approvals.as_array().map(Vec::len).unwrap_or(0),
+        }),
+    )
+}
+
+async fn cmd_prepare(o: Opts) -> R<()> {
+    let cli = o.cli.unwrap_or_else(|| usage());
+    let app = start_app(&o.state)?;
+    let conv = new_conversation(cli);
+    let secrets = app.host.register_launch(&conv, cli)?;
+    let prompt = o.prompt.clone().unwrap_or_else(|| usage());
+    let launch = prepare(&request(&o, cli, &conv, &app.socket, Mode::Print { prompt }, stream_args(cli)), &secrets)?;
+    let v = json!({
+        "conversation": conv.as_str(), "cli": cli.as_str(), "program": launch.program(), "args": launch.args(),
+        "env": launch.env(), "env_remove": launch.env_remove(), "workdir": launch.workdir(), "socket": app.socket,
+    });
+    let dir = launch.keep();
+    let mut v = v;
+    v["launch_dir"] = json!(dir);
+    std::fs::write(o.state.join("prepared.json"), serde_json::to_vec_pretty(&v)?)?;
+    // The application stops here: the server is dropped, the socket removed.
+    drop(app);
+    println!("{v}");
+    Ok(())
+}
+
+async fn cmd_run_prepared(o: Opts) -> R<()> {
+    let p: Value = serde_json::from_slice(&std::fs::read(o.state.join("prepared.json"))?)?;
+    let socket = PathBuf::from(p["socket"].as_str().unwrap_or_default());
+    if socket.exists() {
+        return Err("the application socket exists; this command needs the application stopped".into());
+    }
+    let mut cmd = tokio::process::Command::new(p["program"].as_str().unwrap_or_default());
+    for a in p["args"].as_array().into_iter().flatten() {
+        cmd.arg(a.as_str().unwrap_or_default());
+    }
+    for k in p["env_remove"].as_array().into_iter().flatten() {
+        cmd.env_remove(k.as_str().unwrap_or_default());
+    }
+    for (k, v) in p["env"].as_object().into_iter().flatten() {
+        cmd.env(k, v.as_str().unwrap_or_default());
+    }
+    cmd.current_dir(p["workdir"].as_str().unwrap_or_default());
+    let out = o.out.clone().unwrap_or_else(|| o.state.join("out.jsonl"));
+    cmd.stdin(Stdio::null())
+        .stdout(std::fs::File::create(&out)?)
+        .stderr(std::fs::File::create(out.with_extension("err"))?)
+        .kill_on_drop(true);
+    let mut child = cmd.spawn()?;
+    let code = match tokio::time::timeout(o.timeout, child.wait()).await {
+        Ok(s) => s?.code(),
+        Err(_) => {
+            let _ = child.kill().await;
+            None
+        }
+    };
+    let dir = PathBuf::from(p["launch_dir"].as_str().unwrap_or_default());
+    let _ = std::fs::remove_dir_all(&dir);
+    write_summary(&o.state, &json!({"conversation": p["conversation"], "cli": p["cli"], "exit_code": code, "launch_dir_removed": !dir.exists()}))
+}
+
+async fn cmd_copilot_lists(o: Opts) -> R<()> {
+    let app = start_app(&o.state)?;
+    let conv = new_conversation(CliKind::Copilot);
+    let secrets = app.host.register_launch(&conv, CliKind::Copilot)?;
+    let launch = prepare(&request(&o, CliKind::Copilot, &conv, &app.socket, Mode::Interactive, vec![]), &secrets)?;
+    for what in ["skill", "plugin", "mcp"] {
+        let mut c = std::process::Command::new(launch.program());
+        c.current_dir(launch.workdir()).args([what, "list"]).stdin(Stdio::null());
+        for k in launch.env_remove() {
+            c.env_remove(k);
+        }
+        c.envs(launch.env());
+        let out = c.output()?;
+        let mut text = out.stdout;
+        text.extend_from_slice(&out.stderr);
+        std::fs::write(o.state.join(format!("copilot-{what}.txt")), text)?;
+    }
+    app.host.end_launch(&conv);
+    Ok(())
+}
+
+async fn cmd_interactive(o: Opts) -> R<()> {
+    let cli = o.cli.unwrap_or_else(|| usage());
+    let core_exe = o.core_exe.clone().unwrap_or_else(|| usage());
+    let app = start_app(&o.state)?;
+    let conv = new_conversation(cli);
+    let secrets = app.host.register_launch(&conv, cli)?;
+    let launch = prepare(&request(&o, cli, &conv, &app.socket, Mode::Interactive, vec![]), &secrets)?;
+    drop(secrets);
+
+    // In /tmp: socket paths are limited to about 100 bytes.
+    let base = tempfile::Builder::new().prefix("partnerit-i-").tempdir_in("/tmp")?;
+    let launcher = Launcher::new(LauncherConfig {
+        exe: std::fs::canonicalize(&core_exe)?,
+        socket: base.path().join("run/core.sock"),
+        owner: format!("partnerit-test-driver-{}", std::process::id()),
+        env: EnvPolicy::private(base.path())?,
+        client: Default::default(),
+    })?;
+    let mut core = launcher.start().await?;
+    let mut log = String::new();
+    let result: R<()> = async {
+        let client = core.connect().await?;
+        let mut env: BTreeMap<String, String> = launch.env().clone();
+        // The core's environment is private (no bus): pass the session bus so a keyring-backed login can work.
+        if let Ok(bus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
+            env.insert("DBUS_SESSION_BUS_ADDRESS".into(), bus);
+        }
+        let argv: Vec<String> = launch.argv().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let spec = RunSpec {
+            argv,
+            cwd: Some(launch.workdir().to_string_lossy().into_owned()),
+            env,
+            labels: BTreeMap::new(),
+            size: Some((120, 40)),
+            name: Some("agent".into()),
+        };
+        let t = client.run(spec).await?;
+        let (att, mut sub) = client.attach(&t.address, AttachOptions::new(120, 40)).await?;
+        tokio::spawn(async move { while sub.recv().await.is_some() {} });
+        let started = Instant::now();
+        let mut last = String::new();
+        let mut sends = o.sends.clone();
+        sends.sort_by_key(|s| s.0);
+        let mut sends = sends.into_iter().peekable();
+        while started.elapsed() < Duration::from_secs(o.seconds) {
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            let secs = started.elapsed().as_secs();
+            if let Ok(r) = client.read(&t.address, 0, HistoryPolicy::Refuse).await {
+                if r.text != last {
+                    log.push_str(&format!("===== t={secs}s =====\n{}\n", r.text.trim_end()));
+                    last = r.text;
+                }
+            }
+            while sends.peek().is_some_and(|s| s.0 <= secs) {
+                let (at, text) = sends.next().unwrap();
+                log.push_str(&format!("===== t={secs}s: sent keys scheduled at {at}s: {:?} =====\n", text));
+                att.send_input(text.as_bytes())?;
+            }
+            let state = client.get(&t.address).await?;
+            if !state.is_live() {
+                log.push_str(&format!("===== t={secs}s: the program ended: {:?} =====\n", state.reason));
+                break;
+            }
+        }
+        let _ = client.kill(&t.address).await;
+        Ok(())
+    }
+    .await;
+    let stopped = core.stop(Duration::from_secs(15)).await;
+    let left = usize::from(core.is_running());
+    let guard = app.host.guard_state(&conv).unwrap_or_default();
+    app.host.end_launch(&conv);
+    let out = o.out.clone().unwrap_or_else(|| o.state.join("screens.txt"));
+    std::fs::write(&out, &log)?;
+    let dir = launch.dir().to_path_buf();
+    drop(launch);
+    write_summary(
+        &o.state,
+        &json!({
+            "conversation": conv.as_str(), "cli": cli.as_str(), "error": result.err().map(|e| e.to_string()),
+            "core_stopped": stopped.as_ref().is_ok_and(|r| !r.killed), "stop_error": stopped.err().map(|e| e.to_string()), "processes_left": left,
+            "guarded": guard.guarded(), "missing": guard.missing(), "launch_dir_removed": !dir.exists(),
+        }),
+    )
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn main() {
+    let o = parse();
+    let r = match o.cmd.as_str() {
+        "run" => cmd_run(o).await,
+        "prepare" => cmd_prepare(o).await,
+        "run-prepared" => cmd_run_prepared(o).await,
+        "copilot-lists" => cmd_copilot_lists(o).await,
+        "interactive" => cmd_interactive(o).await,
+        "ssh-cases" => ssh::cmd_ssh_cases(o).await,
+        "gate-cases" => gate::cmd_gate_cases(o).await,
+        "beads-cases" => beads::cmd_beads_cases(o).await,
+        "secrets-cases" => secrets::cmd_secrets_cases(o).await,
+        "rdp-cases" => rdp::cmd_rdp_cases(o).await,
+        "kb-cases" => kb::cmd_kb_cases(o).await,
+        "vnc-cases" => vnc::cmd_vnc_cases(o).await,
+        _ => usage(),
+    };
+    if let Err(e) = r {
+        eprintln!("partnerit-test-driver: {e}");
+        std::process::exit(1);
+    }
+}

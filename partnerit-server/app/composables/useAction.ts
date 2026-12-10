@@ -1,0 +1,48 @@
+// One change sent to the server from a page of the administration (a new user, new roles, a revoked device, a saved
+// setting). The outcome is either the server's answer or a failure the page shows next to the control: the server
+// refused the role (403), the record is gone (404), it did not accept a value (400, with its own short message), or it
+// did not answer. A 401 means the session ended: the page leaves for the sign-in page. Nothing is retried by itself.
+
+export interface ActionFailure {
+  /** What happened; the catalogue group `action` has the sentence for each. */
+  kind: 'refused' | 'missing' | 'invalid' | 'failed'
+  /** The server's own short message for a value it did not accept (English). */
+  detail: string
+}
+
+export function useAction() {
+  const { t } = useI18n()
+  const session = useSession()
+  const { announce, alert } = useAnnounce()
+  const busy = ref(false)
+  const failure = ref<ActionFailure | null>(null)
+
+  /** Sends the change; `done` is what a screen reader hears when the server accepted it. Null when it failed. */
+  async function send<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: Record<string, unknown>, done?: string): Promise<T | null> {
+    if (busy.value) return null
+    busy.value = true
+    failure.value = null
+    try {
+      const answer = await $fetch<T>(path, { method, body: method === 'DELETE' ? undefined : (body ?? {}) })
+      if (done) announce(done)
+      return answer
+    } catch (error) {
+      const status = statusOf(error)
+      if (status === 401) {
+        session.expired()
+        return null
+      }
+      const message = (error as { data?: { message?: unknown } })?.data?.message
+      failure.value = {
+        kind: status === 403 ? 'refused' : status === 404 ? 'missing' : status === 400 || status === 422 ? 'invalid' : 'failed',
+        detail: (status === 400 || status === 422) && typeof message === 'string' ? message.slice(0, 200) : '',
+      }
+      alert(t(`action.${failure.value.kind}`))
+      return null
+    } finally {
+      busy.value = false
+    }
+  }
+
+  return { busy, failure, send, clear: () => (failure.value = null) }
+}

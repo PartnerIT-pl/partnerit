@@ -1,0 +1,119 @@
+<script setup lang="ts">
+// The organisation's registry of systems and hosts (GET /api/manager/knowledge/registry): what each station said about
+// the systems it made or attached to. The server merges nothing. A machine may be in several systems (owner's decision,
+// 2026-12-10): under each host the other systems it is in are named as information ("also in"), with the other
+// station's host record when it is another record of the same machine. The only collision is a prefix used by two
+// systems; this view names both sides of it, so that a person can decide what to do on the stations.
+import type { Page, RegistryRow } from '~/utils/api-types'
+
+const { t, n } = useI18n()
+const { systemName } = useDirectory()
+const list = useListQuery({
+  filters: ['q', 'collisions'],
+  sorts: ['last_seen_at', 'first_seen_at', 'name', 'prefix'],
+  defaultSort: 'last_seen_at',
+  defaultOrder: 'desc',
+  descendingFirst: ['last_seen_at', 'first_seen_at'],
+})
+const { data, state, detail, busy, reload } = useApi<Page<RegistryRow>>(() => ({ path: '/api/manager/knowledge/registry', query: list.apiQuery.value }), {
+  announce: (page) => (page.total ? t('knowledge.registryFound', { count: n(page.total) }) : t('knowledge.registryEmpty')),
+})
+const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VIEWS.map((view) => ({ to: view.to, label: t(view.label) })) }))
+
+/** The other system of a collision, by its name when one of the rows of this page or the registry knows it. */
+const nameOf = (id: string) => data.value?.items.find((row) => row.system_id === id)?.name ?? systemName(id)
+const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: id } })
+</script>
+
+<template>
+  <div class="page">
+    <PageHead :title="t('knowledge.registryTitle')" :section="section" :lead="t('knowledge.registryLead')" />
+
+    <FilterForm :list="list" :label="t('knowledge.registryFilters')">
+      <template #default="{ form }">
+        <FieldText v-model="form.q" name="q" type="search" :label="t('knowledge.search')" :span="2" />
+        <FieldCheck v-model="form.collisions" name="collisions" :label="t('knowledge.onlyCollisions')" />
+      </template>
+    </FilterForm>
+
+    <ViewState v-if="state !== 'ready'" :state="state" :detail="detail" :cleared="list.cleared.value" @retry="reload" />
+    <template v-else-if="data">
+      <div v-if="data.items.length" class="table-wrap">
+        <table class="data-table wide" :aria-busy="busy">
+          <caption>{{ t('knowledge.registryCaption', { count: n(data.total) }) }}</caption>
+          <thead>
+            <tr>
+              <SortHeader :list="list" column="name" :label="t('knowledge.system')" />
+              <SortHeader :list="list" column="prefix" :label="t('knowledge.prefix')" />
+              <th scope="col">{{ t('knowledge.area') }}</th>
+              <th scope="col">{{ t('knowledge.createdBy') }}</th>
+              <th scope="col">{{ t('knowledge.hosts') }}</th>
+              <th scope="col">{{ t('knowledge.collision') }}</th>
+              <SortHeader :list="list" column="last_seen_at" :label="t('knowledge.lastSeen')" />
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in data.items" :key="row.system_id" :data-collision="row.collision?.prefix.length ? 'yes' : 'no'" :data-shared="row.hosts.filter((host) => alsoIn(row, host).length).length">
+              <th scope="row" :data-label="t('knowledge.system')">
+                <span class="cell-lines">
+                  <span v-if="row.name">{{ row.name }}</span>
+                  <CopyValue :value="row.system_id" :what="t('common.systemId')" short width="12rem" />
+                  <NuxtLink class="cell-sub" :to="systemPage(row.system_id)">{{ t('knowledge.knowledgeOf') }}</NuxtLink>
+                </span>
+              </th>
+              <td :data-label="t('knowledge.prefix')"><code v-if="row.prefix">{{ row.prefix }}</code><NoValue v-else /></td>
+              <td :data-label="t('knowledge.area')"><template v-if="row.area">{{ row.area }}</template><NoValue v-else /></td>
+              <td :data-label="t('knowledge.createdBy')">
+                <span class="cell-stack">
+                  <span v-if="row.adopted" class="badge" :title="t('knowledge.adoptedHint')"><AppIcon name="link" /><span>{{ t('knowledge.adopted') }}</span></span>
+                  <!-- Who: the user as the station names them, then the account and the device that uploaded the entry. -->
+                  <span v-if="row.created.by">{{ row.created.by }}</span>
+                  <span v-if="row.created.user" :class="{ 'cell-sub': row.created.by }"><NamedRef :value="row.created.user" :what="t('common.userId')" /></span>
+                  <span v-if="row.created.device" class="cell-sub"><NamedRef :value="row.created.device" :what="t('common.deviceId')" /></span>
+                  <span class="cell-sub"><TimeUtc :value="row.created.at ?? row.first_seen_at" minutes /></span>
+                </span>
+              </td>
+              <td :data-label="t('knowledge.hosts')">
+                <ul v-if="row.hosts.length" class="plain-list hosts-list">
+                  <li v-for="host in row.hosts" :key="host.host_id">
+                    <strong v-if="host.machine_name">{{ host.machine_name }}</strong>
+                    <CopyValue :value="host.host_id" :what="t('common.hostId')" short width="10rem" />
+                    <HostIdentity :addresses="host.addresses" :fingerprints="host.fingerprints" />
+                    <p v-if="alsoIn(row, host).length" class="also-in" data-also-in>
+                      <span class="muted">{{ t('knowledge.alsoIn') }}</span>
+                      <span v-for="other in alsoIn(row, host)" :key="`${other.system_id}/${other.other_host_id ?? ''}`" class="also-in-item">
+                        <NuxtLink :to="inRegistry(other.system_id)">{{ nameOf(other.system_id) ?? t('knowledge.otherSystem') }}</NuxtLink>
+                        <span v-if="other.other_host_id" class="muted">{{ t('knowledge.asHost') }}</span>
+                        <CopyValue v-if="other.other_host_id" :value="other.other_host_id" :what="t('common.hostId')" short width="8rem" />
+                      </span>
+                    </p>
+                  </li>
+                </ul>
+                <span v-else class="muted">{{ t('knowledge.noHosts') }}</span>
+              </td>
+              <td :data-label="t('knowledge.collision')">
+                <div v-if="row.collision?.prefix.length" class="collision">
+                  <span class="badge badge-warning"><AppIcon name="conflict" /><span>{{ t('knowledge.collision') }}</span></span>
+                  <div>
+                    <p>{{ t('knowledge.samePrefix', { prefix: row.prefix ?? '' }) }}</p>
+                    <ul class="plain-list">
+                      <li v-for="other in row.collision.prefix" :key="other">
+                        <NuxtLink :to="inRegistry(other)">{{ nameOf(other) ?? t('knowledge.otherSystem') }}</NuxtLink>
+                        <CopyValue :value="other" :what="t('common.systemId')" short width="10rem" />
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+                <span v-else class="state-text"><AppIcon name="check" /><span>{{ t('knowledge.noCollision') }}</span></span>
+              </td>
+              <td :data-label="t('knowledge.lastSeen')"><TimeUtc :value="row.last_seen_at" minutes /></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <ListEmpty v-else-if="data.total === 0" :list="list" :empty="t('knowledge.registryEmpty')" :hint="t('knowledge.registryEmptyHint')" />
+      <ListPagination :list="list" :total="data.total" :page="data.page" :limit="data.limit" :shown="data.items.length" />
+      <p class="muted">{{ t('common.timesUtc') }}</p>
+    </template>
+  </div>
+</template>

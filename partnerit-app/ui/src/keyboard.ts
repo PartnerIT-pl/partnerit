@@ -1,0 +1,140 @@
+// The keyboard model of the workspace.
+//
+// The terminal keeps its keys: Tab, Escape, the function keys and every Ctrl or Alt combination a program uses go to
+// the program. The window takes only what terminal emulators conventionally leave free: Ctrl+Shift with a letter,
+// Ctrl+Page Up/Down and Ctrl+F6. Outside a terminal, F6 also moves between the regions of the window (tab strip,
+// toolbar, account, side panel, main area, status bar), as in other desktop applications. Escape closes the overlay
+// that has the keyboard and gives it back to where it came from (or to the terminal). No shortcut decides an approval.
+// While a modal dialog is open, no shortcut runs: the dialog has the keyboard.
+import { closeTab, activateNeighbour, activeTab, focusActiveTerminal, openTab } from './workspace'
+import { side, toggleSide, toggleView, ui, view } from './panels'
+import { syncShown } from './services'
+
+export interface Shortcut {
+  id: string
+  /** Key names as shown to the user. */
+  keys: string[]
+  match: (e: KeyboardEvent) => boolean
+  run: () => void
+  /** Also runs while the keyboard is in a terminal (default true). */
+  inTerminal?: boolean
+  /** False while what the shortcut opens does not exist (the synchronisation in the standalone work mode): the key
+   *  then goes to the terminal like any other, and the list of shortcuts leaves the row out. */
+  available?: () => boolean
+}
+
+const only = (e: KeyboardEvent, ctrl: boolean, shift: boolean) => e.ctrlKey === ctrl && e.shiftKey === shift && !e.altKey && !e.metaKey
+const ctrlShift = (code: string) => (e: KeyboardEvent) => only(e, true, true) && e.code === code
+
+function closeActiveTab(): void {
+  const tab = activeTab()
+  if (tab) void closeTab(tab.key)
+}
+
+function switchTab(step: 1 | -1): void {
+  if (activateNeighbour(step)) requestAnimationFrame(() => focusActiveTerminal())
+}
+
+export const SHORTCUTS: Shortcut[] = [
+  { id: 'newTerminal', keys: ['Ctrl', 'Shift', 'T'], match: ctrlShift('KeyT'), run: () => openTab() },
+  { id: 'startAgent', keys: ['Ctrl', 'Shift', 'N'], match: ctrlShift('KeyN'), run: () => (ui.agentStartOpen = true) },
+  { id: 'closeTab', keys: ['Ctrl', 'Shift', 'W'], match: ctrlShift('KeyW'), run: closeActiveTab },
+  { id: 'nextTab', keys: ['Ctrl', 'Page Down'], match: (e) => only(e, true, false) && e.key === 'PageDown', run: () => switchTab(1) },
+  { id: 'previousTab', keys: ['Ctrl', 'Page Up'], match: (e) => only(e, true, false) && e.key === 'PageUp', run: () => switchTab(-1) },
+  { id: 'approvals', keys: ['Ctrl', 'Shift', 'A'], match: ctrlShift('KeyA'), run: () => toggleSide('approvals') },
+  { id: 'sessions', keys: ['Ctrl', 'Shift', 'S'], match: ctrlShift('KeyS'), run: () => toggleSide('sessions') },
+  { id: 'audit', keys: ['Ctrl', 'Shift', 'L'], match: ctrlShift('KeyL'), run: () => toggleView('audit') },
+  { id: 'incidents', keys: ['Ctrl', 'Shift', 'X'], match: ctrlShift('KeyX'), run: () => toggleView('incidents') },
+  { id: 'knowledge', keys: ['Ctrl', 'Shift', 'K'], match: ctrlShift('KeyK'), run: () => toggleView('kb') },
+  { id: 'sync', keys: ['Ctrl', 'Shift', 'Y'], match: ctrlShift('KeyY'), run: () => toggleSide('sync'), available: syncShown },
+  { id: 'nextRegion', keys: ['Ctrl', 'F6'], match: (e) => e.key === 'F6' && !e.shiftKey && !e.altKey && !e.metaKey && (e.ctrlKey || !inTerminal()), run: () => moveRegion(1) },
+  { id: 'previousRegion', keys: ['Ctrl', 'Shift', 'F6'], match: (e) => e.key === 'F6' && e.shiftKey && !e.altKey && !e.metaKey && (e.ctrlKey || !inTerminal()), run: () => moveRegion(-1) },
+  { id: 'shortcuts', keys: ['Ctrl', 'Shift', '?'], match: ctrlShift('Slash'), run: () => (ui.shortcutsOpen = true) },
+]
+
+/** The shortcuts that exist now, for the list the user reads. */
+export const shortcutsAvailable = (): Shortcut[] => SHORTCUTS.filter((s) => s.available?.() !== false)
+
+/** "Ctrl+Shift+T": for tooltips and the shortcuts list. */
+export function keysOf(id: string): string {
+  return SHORTCUTS.find((s) => s.id === id)?.keys.join('+') ?? ''
+}
+
+/** The label with its shortcut, as a tooltip shows it. */
+export const withKeys = (label: string, id: string) => `${label} (${keysOf(id)})`
+
+export function inTerminal(): boolean {
+  return Boolean((document.activeElement as HTMLElement | null)?.closest('.xterm'))
+}
+
+function modalOpen(): boolean {
+  try {
+    return document.querySelector('dialog:modal') !== null
+  } catch {
+    return document.querySelector('dialog[open]') !== null
+  }
+}
+
+// ---- regions (F6)
+
+const REGIONS = ['tabs', 'toolbar', 'account', 'side', 'main', 'status'] as const
+type Region = (typeof REGIONS)[number]
+
+function visible(el: Element | null): el is HTMLElement {
+  return !!el && (el as HTMLElement).getClientRects().length > 0
+}
+
+/** Focuses the entry point of a region; false when the region is not on screen. */
+function enter(r: Region): boolean {
+  const root = [...document.querySelectorAll<HTMLElement>(`[data-region=${r}]`)].find((el) => visible(el))
+  if (!root) return false
+  if (r === 'main') {
+    if (view()) {
+      const heading = [...root.querySelectorAll<HTMLElement>('.main-view')].find((v) => visible(v))?.querySelector<HTMLElement>('h2')
+      heading?.focus()
+      return Boolean(heading)
+    }
+    return focusActiveTerminal()
+  }
+  if (r === 'side') {
+    const heading = root.querySelector<HTMLElement>('h2')
+    heading?.focus()
+    return Boolean(heading) && side() !== null
+  }
+  const target =
+    root.querySelector<HTMLElement>('[aria-selected=true]') ??
+    root.querySelector<HTMLElement>('[tabindex="0"]') ??
+    root.querySelector<HTMLElement>('button, [tabindex]')
+  if (!visible(target)) return false
+  target.focus()
+  return true
+}
+
+export function moveRegion(step: 1 | -1): void {
+  const here = (document.activeElement as HTMLElement | null)?.closest('[data-region]')?.getAttribute('data-region') as Region | null
+  let i = here ? REGIONS.indexOf(here) : -1
+  for (let n = 0; n < REGIONS.length; n++) {
+    i = (i + step + REGIONS.length) % REGIONS.length
+    if (enter(REGIONS[i])) return
+  }
+}
+
+// ---- the handler
+
+function onKey(e: KeyboardEvent): void {
+  if (e.isComposing || e.repeat || modalOpen()) return
+  for (const s of SHORTCUTS) {
+    if (!s.match(e) || s.available?.() === false) continue
+    e.preventDefault()
+    // Before xterm.js sees it: the shortcut is the window's, not the program's.
+    e.stopPropagation()
+    s.run()
+    return
+  }
+}
+
+/** Installs the window's shortcuts (capture phase, ahead of the terminal); returns the uninstall function. */
+export function installShortcuts(): () => void {
+  window.addEventListener('keydown', onKey, true)
+  return () => window.removeEventListener('keydown', onKey, true)
+}

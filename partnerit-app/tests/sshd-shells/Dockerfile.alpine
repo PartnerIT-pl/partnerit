@@ -1,0 +1,22 @@
+# Test target of the shell matrix (`crates/term-proto/tests/shells.rs`): BusyBox ash as the real `/bin/sh` login shell,
+# with BusyBox's own userland (`ps`, `less`, `su`, `stat`, ...). Run it only on 127.0.0.1, named `partnerit-...`, and remove it
+# after the test. The passwords are visibly fake test values, the same as in `tests/sshd`.
+FROM alpine:latest
+# bash is installed outside the default PATH: background jobs need it on the server (`SKILL.md` of the original:
+# "Server: bash, base64"), and many Alpine servers do not have it. `tash` has no bash; `tashjobs` finds it through its
+# own ~/.profile.
+# `busybox-suid` makes BusyBox's `su` work (part of a full Alpine install, missing from the container image).
+RUN apk add --no-cache openssh-server busybox-suid bash \
+    && mkdir -p /opt/partnerit-bash/bin && mv /bin/bash /opt/partnerit-bash/bin/bash \
+    && sed -i '\|^/bin/bash$|d' /etc/shells \
+    && ssh-keygen -A
+RUN set -e; \
+    for u in tash tashjobs tother; do \
+        adduser -D -s /bin/sh "$u"; echo "$u:fake-ssh-password-0001" | chpasswd; \
+    done; \
+    echo 'root:fake-root-password-0002' | chpasswd; \
+    printf '%s\n' 'PATH="$PATH:/opt/partnerit-bash/bin"; export PATH' > /home/tashjobs/.profile; \
+    chown tashjobs:tashjobs /home/tashjobs/.profile
+COPY sshd_config /etc/ssh/sshd_config.d/partnerit-test.conf
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e"]

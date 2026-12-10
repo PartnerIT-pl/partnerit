@@ -1,0 +1,1320 @@
+//! A connected session: one tokio task owns the connection (`TokioFramed`) and IronRDP's `ActiveStage`, and the
+//! [`Session`] handle talks to it through a command channel (spike, "Recommended design", session task).
+//!
+//! The task `select!`s between reading a PDU (`Framed::read_pdu` is cancel-safe), the commands, the clipboard
+//! backend's messages, and a 50 ms timer that pumps the drive backend's deferred answers (the reference client does
+//! the same) and runs the liveness probe. It decodes the image into a framebuffer the handle can copy at any time,
+//! reports damaged rectangles to subscribers, keeps the pointer's shape and position, runs the
+//! Deactivation-Reactivation Sequence (after a resize, or when the server asks), and ends with a reason.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use ironrdp_cliprdr::backend::ClipboardMessage;
+use ironrdp_cliprdr::pdu::{ClipboardFormat, ClipboardFormatId};
+use ironrdp_cliprdr::CliprdrClient;
+use ironrdp_connector::connection_activation::{ConnectionActivationFactory, ConnectionActivationState};
+use ironrdp_core::WriteBuf;
+use ironrdp_graphics::image_processing::PixelFormat;
+use ironrdp_input::Operation;
+use ironrdp_pdu::geometry::InclusiveRectangle;
+use ironrdp_pdu::rdp::headers::ShareDataPdu;
+use ironrdp_pdu::rdp::refresh_rectangle::RefreshRectanglePdu;
+use ironrdp_pdu::rdp::session_info::{LogonErrorNotificationData, LogonErrorNotificationDataErrorCode, LogonErrorNotificationType};
+use ironrdp_pdu::Action;
+use ironrdp_rdpdr::Rdpdr;
+use ironrdp_session::image::DecodedImage;
+use ironrdp_session::{ActiveStage, ActiveStageOutput};
+use ironrdp_tokio::{FramedWrite as _, TokioFramed};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot, watch, Notify};
+use tokio::task::JoinHandle;
+
+use crate::clipboard::ClipShared;
+use crate::connect::ConnectInfo;
+use crate::drive::{DriveShared, DriveStatus};
+use crate::error::{AccountProblem, AuthEvidence, ConnectError, EndReason, SessionError};
+use crate::input::{text_operations, Combo, InputEvent, Key, MouseButton, Scancode, TextMode};
+use crate::manager::{Event, SessionObserver};
+
+pub(crate) type Framed = TokioFramed<tokio_rustls::client::TlsStream<TcpStream>>;
+
+/// Session tasks alive in this process (for tests and diagnostics: zero after every session ended).
+static LIVE_TASKS: AtomicUsize = AtomicUsize::new(0);
+
+/// The number of session tasks still running in this process.
+pub fn live_session_tasks() -> usize {
+    LIVE_TASKS.load(Ordering::SeqCst)
+}
+
+/// Damaged rectangles kept per subscriber before they are merged into their bounding box.
+const MAX_PENDING_RECTS: usize = 32;
+/// How long the task waits for the server to end the connection after the client's shutdown request.
+const SHUTDOWN_WAIT: Duration = Duration::from_millis(1000);
+/// A resize asked for sooner than this after an activation is held until this much time has passed. xrdp 0.10.1
+/// crashed (its connection process ended with SIGSEGV, ending the connection) on a Display Control resize about 0.35 s
+/// after a reconnection attached to the session, while it was still resizing the session to the new connection; 1 s
+/// later it worked (found by this crate's xrdp test; the spike resized later and did not see it).
+const RESIZE_SETTLE: Duration = Duration::from_secs(2);
+/// How long [`Session::disconnect`] waits for the task before it aborts it.
+const DISCONNECT_WAIT: Duration = Duration::from_millis(2500);
+
+/// A copy of the whole desktop, RGBA 8 bits per channel, rows top to bottom, alpha always 255. The pointer is not
+/// drawn into it (see [`Session::pointer`]).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Frame {
+    pub width: u16,
+    pub height: u16,
+    pub rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for Frame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Frame({}x{})", self.width, self.height)
+    }
+}
+
+/// A damaged part of the desktop with its current pixels (RGBA, alpha 255).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Region {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+    pub rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for Region {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Region({}x{} at {},{})", self.width, self.height, self.x, self.y)
+    }
+}
+
+/// What changed since the previous [`DamageStream::next`]. After a resize, `regions` covers the whole new desktop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameUpdate {
+    pub width: u16,
+    pub height: u16,
+    pub regions: Vec<Region>,
+}
+
+/// The pointer's image: RGBA without premultiplied alpha.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PointerShape {
+    pub width: u16,
+    pub height: u16,
+    pub hotspot_x: u16,
+    pub hotspot_y: u16,
+    pub rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for PointerShape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PointerShape({}x{} hotspot {},{})", self.width, self.height, self.hotspot_x, self.hotspot_y)
+    }
+}
+
+/// The pointer as the server last described it, and its position (the server's or the client's last move).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PointerState {
+    pub x: u16,
+    pub y: u16,
+    pub visible: bool,
+    /// `None`: the system's default pointer.
+    pub shape: Option<Arc<PointerShape>>,
+}
+
+/// What [`Session::wait_ready`] saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Readiness {
+    pub width: u16,
+    pub height: u16,
+    pub drive: DriveStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rect {
+    left: u16,
+    top: u16,
+    right: u16,
+    bottom: u16,
+}
+
+impl Rect {
+    fn union(self, o: Rect) -> Rect {
+        Rect { left: self.left.min(o.left), top: self.top.min(o.top), right: self.right.max(o.right), bottom: self.bottom.max(o.bottom) }
+    }
+
+    fn area(self) -> u64 {
+        (u64::from(self.right) + 1).saturating_sub(u64::from(self.left))
+            * (u64::from(self.bottom) + 1).saturating_sub(u64::from(self.top))
+    }
+}
+
+#[derive(Debug, Default)]
+struct DamageState {
+    rects: Vec<Rect>,
+    closed: bool,
+}
+
+/// One subscriber's pending damage: bounded, merged into the bounding box when a slow consumer lets it grow.
+#[derive(Debug, Default)]
+pub(crate) struct DamageQueue {
+    state: Mutex<DamageState>,
+    notify: Notify,
+}
+
+impl DamageQueue {
+    /// Adds a damaged rectangle. The pending rectangles are merged into their bounding box when there are more than
+    /// [`MAX_PENDING_RECTS`] or when their areas add up to more than that box: one `next()` then copies at most one
+    /// desktop's worth of pixels, however slow the consumer.
+    fn push(&self, r: Rect) {
+        {
+            let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            s.rects.push(r);
+            let bbox = s.rects.iter().fold(r, |acc, x| acc.union(*x));
+            let total: u64 = s.rects.iter().map(|x| x.area()).sum();
+            if s.rects.len() > MAX_PENDING_RECTS || total > bbox.area() {
+                s.rects.clear();
+                s.rects.push(bbox);
+            }
+        }
+        self.notify.notify_one();
+    }
+
+    fn reset_to(&self, r: Rect) {
+        {
+            let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            s.rects.clear();
+            s.rects.push(r);
+        }
+        self.notify.notify_one();
+    }
+
+    fn close(&self) {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).closed = true;
+        self.notify.notify_one();
+    }
+}
+
+/// The live view's feed: damaged regions with their pixels. Memory stays bounded however slow the consumer is.
+pub struct DamageStream {
+    queue: Arc<DamageQueue>,
+    shared: Arc<Shared>,
+}
+
+impl DamageStream {
+    /// Waits for damage and returns it with the current pixels; `None` once the session has ended.
+    pub async fn next(&mut self) -> Option<FrameUpdate> {
+        loop {
+            let rects = {
+                let mut s = self.queue.state.lock().unwrap_or_else(|p| p.into_inner());
+                if s.rects.is_empty() && s.closed {
+                    return None;
+                }
+                std::mem::take(&mut s.rects)
+            };
+            if !rects.is_empty() {
+                let img = self.shared.image.lock().unwrap_or_else(|p| p.into_inner());
+                let (w, h) = (img.width(), img.height());
+                let regions = rects.into_iter().filter_map(|r| copy_region(&img, r)).collect();
+                return Some(FrameUpdate { width: w, height: h, regions });
+            }
+            self.queue.notify.notified().await;
+        }
+    }
+}
+
+fn copy_region(img: &DecodedImage, r: Rect) -> Option<Region> {
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 || r.left >= w || r.top >= h {
+        return None;
+    }
+    let right = r.right.min(w - 1);
+    let bottom = r.bottom.min(h - 1);
+    let (rw, rh) = (right - r.left + 1, bottom - r.top + 1);
+    let stride = img.stride();
+    let data = img.data();
+    let mut rgba = Vec::with_capacity(usize::from(rw) * usize::from(rh) * 4);
+    for y in r.top..=bottom {
+        let start = usize::from(y) * stride + usize::from(r.left) * 4;
+        rgba.extend_from_slice(&data[start..start + usize::from(rw) * 4]);
+    }
+    opaque(&mut rgba);
+    Some(Region { x: r.left, y: r.top, width: rw, height: rh, rgba })
+}
+
+/// The decoder leaves alpha at 0 in places; every pixel of the desktop is opaque.
+fn opaque(rgba: &mut [u8]) {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+}
+
+/// Which 32x32 cells of the desktop were painted since the last redraw request.
+#[derive(Debug, Default)]
+struct Coverage {
+    cols: usize,
+    rows: usize,
+    cells: Vec<bool>,
+    covered: usize,
+}
+
+impl Coverage {
+    const CELL: usize = 32;
+
+    fn new(w: u16, h: u16) -> Coverage {
+        let cols = usize::from(w).div_ceil(Self::CELL);
+        let rows = usize::from(h).div_ceil(Self::CELL);
+        Coverage { cols, rows, cells: vec![false; cols * rows], covered: 0 }
+    }
+
+    /// Returns true when this rectangle completed the coverage.
+    fn add(&mut self, r: Rect) -> bool {
+        if self.cells.is_empty() || self.covered == self.cells.len() {
+            return false;
+        }
+        let c0 = usize::from(r.left) / Self::CELL;
+        let c1 = (usize::from(r.right) / Self::CELL).min(self.cols - 1);
+        let r0 = usize::from(r.top) / Self::CELL;
+        let r1 = (usize::from(r.bottom) / Self::CELL).min(self.rows - 1);
+        for row in r0..=r1 {
+            for col in c0..=c1 {
+                let i = row * self.cols + col;
+                if !self.cells[i] {
+                    self.cells[i] = true;
+                    self.covered += 1;
+                }
+            }
+        }
+        self.covered == self.cells.len()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Ended {
+    pub reason: EndReason,
+    pub after: Duration,
+}
+
+/// What waiters look at; the task bumps the `changes` counter whenever any of it changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Status {
+    logged_on: bool,
+    drive: Option<DriveStatus>,
+    clip_version: u64,
+    painted: u64,
+    display_control: bool,
+    size: (u16, u16),
+}
+
+/// State shared by the task and the handle.
+pub(crate) struct Shared {
+    pub id: u64,
+    pub info: Mutex<ConnectInfo>,
+    pub image: Mutex<DecodedImage>,
+    pointer: Mutex<PointerState>,
+    damage: Mutex<Vec<Weak<DamageQueue>>>,
+    pub clip: Arc<ClipShared>,
+    pub clipboard_enabled: bool,
+    pub drive: Arc<DriveShared>,
+    /// Evidence of a logon: the server's logon notification, or the drive channel's "user logged on".
+    pub logged_on: AtomicBool,
+    pub logon_error: Mutex<Option<ConnectError>>,
+    painted: AtomicUsize,
+    display_control: AtomicBool,
+    input_paused: AtomicBool,
+    /// Set by `connect` when the connection was reported to the observer; the end is reported only then.
+    pub reported: AtomicBool,
+    pub changes: watch::Sender<u64>,
+    pub ended: watch::Sender<Option<Ended>>,
+    pub observer: Arc<dyn SessionObserver>,
+}
+
+impl Shared {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        id: u64,
+        info: ConnectInfo,
+        image: DecodedImage,
+        clip: Arc<ClipShared>,
+        clipboard_enabled: bool,
+        drive: Arc<DriveShared>,
+        observer: Arc<dyn SessionObserver>,
+        logged_on: bool,
+    ) -> Arc<Shared> {
+        Arc::new(Shared {
+            id,
+            info: Mutex::new(info),
+            image: Mutex::new(image),
+            pointer: Mutex::new(PointerState::default()),
+            damage: Mutex::new(Vec::new()),
+            clip,
+            clipboard_enabled,
+            drive,
+            logged_on: AtomicBool::new(logged_on),
+            logon_error: Mutex::new(None),
+            painted: AtomicUsize::new(0),
+            display_control: AtomicBool::new(false),
+            input_paused: AtomicBool::new(false),
+            reported: AtomicBool::new(false),
+            changes: watch::channel(0).0,
+            ended: watch::channel(None).0,
+            observer,
+        })
+    }
+
+    fn bump(&self) {
+        self.changes.send_modify(|v| *v = v.wrapping_add(1));
+    }
+
+    pub(crate) fn ended(&self) -> Option<Ended> {
+        self.ended.borrow().clone()
+    }
+}
+
+/// Commands to the task. Replies carry the result.
+pub(crate) enum Command {
+    Input(Vec<Operation>, oneshot::Sender<Result<(), SessionError>>),
+    ReleaseAll(oneshot::Sender<Result<(), SessionError>>),
+    SetClipboard(String, oneshot::Sender<Result<(), SessionError>>),
+    Resize(u32, u32, oneshot::Sender<Result<(), SessionError>>),
+    Redraw(oneshot::Sender<Result<(), SessionError>>),
+    Disconnect(EndReason),
+}
+
+/// Liveness probe settings: after `idle` without any PDU from the server, ask for a small repaint; no answer within
+/// `answer` ends the session as not answering (spike, pitfall 4: an idle server sends nothing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Liveness {
+    pub idle: Duration,
+    pub answer: Duration,
+}
+
+impl Default for Liveness {
+    fn default() -> Liveness {
+        Liveness { idle: Duration::from_secs(20), answer: Duration::from_secs(10) }
+    }
+}
+
+/// Everything the task needs, built by `connect`.
+pub(crate) struct TaskParts {
+    pub framed: Framed,
+    pub stage: ActiveStage,
+    pub factory: ConnectionActivationFactory,
+    pub desktop: (u16, u16),
+    pub refresh_rect: bool,
+    pub suppress_output: bool,
+    pub clip_rx: mpsc::UnboundedReceiver<ClipboardMessage>,
+    pub liveness: Option<Liveness>,
+}
+
+/// A connected RDP session.
+pub struct Session {
+    pub(crate) shared: Arc<Shared>,
+    cmd: mpsc::Sender<Command>,
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session").field("id", &self.shared.id).field("target", &self.info().target).finish()
+    }
+}
+
+impl Session {
+    pub(crate) fn start(shared: Arc<Shared>, parts: TaskParts) -> Session {
+        let (cmd, cmd_rx) = mpsc::channel(64);
+        LIVE_TASKS.fetch_add(1, Ordering::SeqCst);
+        let runner = Runner {
+            framed: parts.framed,
+            stage: parts.stage,
+            factory: parts.factory,
+            input: ironrdp_input::Database::new(),
+            shared: Arc::clone(&shared),
+            cmd_rx,
+            clip_rx: parts.clip_rx,
+            desktop: parts.desktop,
+            refresh_rect: parts.refresh_rect,
+            suppress_output: parts.suppress_output,
+            shutdown_sent: false,
+            last_rx: Instant::now(),
+            probe_sent: None,
+            liveness: parts.liveness,
+            started: Instant::now(),
+            coverage: Coverage::new(parts.desktop.0, parts.desktop.1),
+            status: Status::default(),
+            activated_at: Instant::now(),
+            pending_resize: None,
+        };
+        let task = tokio::spawn(runner.run());
+        Session { shared, cmd, task: Mutex::new(Some(task)) }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.shared.id
+    }
+
+    /// What the connection negotiated.
+    pub fn info(&self) -> ConnectInfo {
+        self.shared.info.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The desktop size.
+    pub fn size(&self) -> (u16, u16) {
+        let img = self.shared.image.lock().unwrap_or_else(|p| p.into_inner());
+        (img.width(), img.height())
+    }
+
+    /// A copy of the whole desktop (for a screenshot).
+    pub fn frame(&self) -> Frame {
+        let img = self.shared.image.lock().unwrap_or_else(|p| p.into_inner());
+        let mut rgba = img.data().to_vec();
+        opaque(&mut rgba);
+        Frame { width: img.width(), height: img.height(), rgba }
+    }
+
+    /// Subscribes to damaged regions (for the live view). The first update covers the whole desktop.
+    pub fn damage(&self) -> DamageStream {
+        let queue = Arc::new(DamageQueue::default());
+        let (w, h) = self.size();
+        if w > 0 && h > 0 {
+            queue.reset_to(Rect { left: 0, top: 0, right: w - 1, bottom: h - 1 });
+        }
+        if self.shared.ended().is_some() {
+            queue.close();
+        }
+        let mut subs = self.shared.damage.lock().unwrap_or_else(|p| p.into_inner());
+        subs.retain(|w| w.strong_count() > 0);
+        subs.push(Arc::downgrade(&queue));
+        DamageStream { queue, shared: Arc::clone(&self.shared) }
+    }
+
+    pub fn pointer(&self) -> PointerState {
+        self.shared.pointer.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Evidence of a logon has been seen (with NLA the logon happened during authentication).
+    pub fn logged_on(&self) -> bool {
+        self.shared.logged_on.load(Ordering::SeqCst)
+    }
+
+    pub fn drive_status(&self) -> DriveStatus {
+        self.shared.drive.status()
+    }
+
+    /// Whether the server's Display Control channel is ready (needed by [`Session::resize`]).
+    pub fn can_resize(&self) -> bool {
+        self.shared.display_control.load(Ordering::SeqCst)
+    }
+
+    /// Why the session ended, once it has.
+    pub fn end_reason(&self) -> Option<EndReason> {
+        self.shared.ended().map(|e| e.reason)
+    }
+
+    /// Waits until the session ends and returns why.
+    pub async fn wait_ended(&self) -> EndReason {
+        let mut rx = self.shared.ended.subscribe();
+        loop {
+            if let Some(e) = rx.borrow_and_update().clone() {
+                return e.reason;
+            }
+            if rx.changed().await.is_err() {
+                return EndReason::Protocol("session state dropped".into());
+            }
+        }
+    }
+
+    async fn call<T>(&self, make: impl FnOnce(oneshot::Sender<Result<T, SessionError>>) -> Command) -> Result<T, SessionError> {
+        if let Some(e) = self.shared.ended() {
+            return Err(SessionError::Ended(e.reason));
+        }
+        let (tx, rx) = oneshot::channel();
+        if self.cmd.send(make(tx)).await.is_err() {
+            return Err(self.ended_error());
+        }
+        rx.await.unwrap_or_else(|_| Err(self.ended_error()))
+    }
+
+    fn ended_error(&self) -> SessionError {
+        SessionError::Ended(self.shared.ended().map(|e| e.reason).unwrap_or(EndReason::Protocol("session task ended".into())))
+    }
+
+    /// Sends input events in order.
+    pub async fn input(&self, events: &[InputEvent]) -> Result<(), SessionError> {
+        let ops = events.iter().map(|e| e.operation()).collect();
+        self.send_ops(ops).await
+    }
+
+    async fn send_ops(&self, ops: Vec<Operation>) -> Result<(), SessionError> {
+        if self.shared.input_paused.load(Ordering::SeqCst) {
+            return Err(SessionError::InputPaused);
+        }
+        self.call(|tx| Command::Input(ops, tx)).await
+    }
+
+    pub async fn mouse_move(&self, x: u16, y: u16) -> Result<(), SessionError> {
+        self.input(&[InputEvent::MouseMove { x, y }]).await
+    }
+
+    pub async fn mouse_button(&self, button: MouseButton, down: bool) -> Result<(), SessionError> {
+        self.input(&[InputEvent::MouseButton { button, down }]).await
+    }
+
+    /// Moves to (x, y), presses and releases the button.
+    pub async fn click(&self, button: MouseButton, x: u16, y: u16) -> Result<(), SessionError> {
+        self.input(&[
+            InputEvent::MouseMove { x, y },
+            InputEvent::MouseButton { button, down: true },
+            InputEvent::MouseButton { button, down: false },
+        ])
+        .await
+    }
+
+    /// Vertical wheel: positive scrolls up (away from the user). One notch is 120 units.
+    pub async fn wheel(&self, units: i16) -> Result<(), SessionError> {
+        self.input(&[InputEvent::Wheel { vertical: true, units }]).await
+    }
+
+    pub async fn key(&self, scancode: Scancode, down: bool) -> Result<(), SessionError> {
+        self.input(&[InputEvent::Key { scancode, down }]).await
+    }
+
+    /// Presses and releases one named key.
+    pub async fn key_press(&self, key: Key) -> Result<(), SessionError> {
+        let s = key.scancode().ok_or_else(|| SessionError::InvalidInput(format!("no scan code for {key:?}")))?;
+        self.input(&[InputEvent::Key { scancode: s, down: true }, InputEvent::Key { scancode: s, down: false }]).await
+    }
+
+    /// A key combination such as [`Combo::ctrl_alt_del`] or [`Combo::win_r`].
+    pub async fn key_combo(&self, combo: &Combo) -> Result<(), SessionError> {
+        let ops = combo.operations().map_err(SessionError::InvalidInput)?;
+        self.send_ops(ops).await
+    }
+
+    /// Types text (see [`TextMode`]).
+    pub async fn type_text(&self, text: &str, mode: TextMode) -> Result<(), SessionError> {
+        let ops = text_operations(text, mode).map_err(SessionError::InvalidInput)?;
+        self.send_ops(ops).await
+    }
+
+    /// Releases every key and button the client believes is down, so no modifier stays stuck.
+    pub async fn release_all(&self) -> Result<(), SessionError> {
+        self.call(Command::ReleaseAll).await
+    }
+
+    /// Releases every key and button and refuses input until [`Session::resume_input`].
+    pub async fn pause_input(&self) -> Result<(), SessionError> {
+        self.shared.input_paused.store(true, Ordering::SeqCst);
+        self.release_all().await
+    }
+
+    pub fn resume_input(&self) {
+        self.shared.input_paused.store(false, Ordering::SeqCst);
+    }
+
+    /// Puts text on the client's side of the clipboard and announces it to the session (the session's next paste gets
+    /// it). Refused above the clipboard limit.
+    pub async fn set_clipboard_text(&self, text: &str) -> Result<(), SessionError> {
+        if !self.shared.clipboard_enabled {
+            return Err(SessionError::NotAvailable("the clipboard is off in the connection options".into()));
+        }
+        if text.len() > self.shared.clip.limit {
+            return Err(SessionError::TooLarge { limit: self.shared.clip.limit });
+        }
+        let text = text.to_owned();
+        self.call(|tx| Command::SetClipboard(text, tx)).await
+    }
+
+    /// The text the session last copied, waiting up to `wait` for a fetch in flight. `None` when the session has not
+    /// copied text.
+    pub async fn clipboard_text(&self, wait: Duration) -> Result<Option<String>, SessionError> {
+        if !self.shared.clipboard_enabled {
+            return Err(SessionError::NotAvailable("the clipboard is off in the connection options".into()));
+        }
+        let deadline = tokio::time::Instant::now() + wait;
+        let mut rx = self.shared.changes.subscribe();
+        loop {
+            {
+                let s = self.shared.clip.lock();
+                if !s.remote_pending {
+                    if s.remote_too_large {
+                        return Err(SessionError::TooLarge { limit: self.shared.clip.limit });
+                    }
+                    return Ok(s.remote.clone());
+                }
+            }
+            if let Some(e) = self.shared.ended() {
+                return Err(SessionError::Ended(e.reason));
+            }
+            if tokio::time::timeout_at(deadline, rx.changed()).await.is_err() {
+                return Err(SessionError::TimedOut(wait));
+            }
+        }
+    }
+
+    /// Asks the server to repaint the whole desktop.
+    pub async fn request_redraw(&self) -> Result<(), SessionError> {
+        self.call(Command::Redraw).await
+    }
+
+    /// Asks the server for a new desktop size (Display Control). The new size arrives with a reactivation
+    /// ([`Event::Resized`]). Within 2 s of the connection or of a reactivation the request is held and sent when that
+    /// time has passed (the latest request wins): xrdp crashed on an earlier one.
+    pub async fn resize(&self, width: u32, height: u32) -> Result<(), SessionError> {
+        if !(200..=8192).contains(&width) || !(200..=8192).contains(&height) {
+            return Err(SessionError::InvalidInput(format!("size {width}x{height} outside 200-8192")));
+        }
+        self.call(|tx| Command::Resize(width, height, tx)).await
+    }
+
+    /// Waits until the connection is usable, not only connected (spike, pitfall 19): the whole desktop painted after a
+    /// redraw request and, with a drive, the drive accepted by the server. Reports the missing piece on timeout.
+    pub async fn wait_ready(&self, timeout: Duration) -> Result<Readiness, SessionError> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut rx = self.shared.changes.subscribe();
+        let mut painted_at_request = self.shared.painted.load(Ordering::SeqCst);
+        let mut last_request = tokio::time::Instant::now();
+        self.request_redraw().await?;
+        loop {
+            let painted = self.shared.painted.load(Ordering::SeqCst) > painted_at_request;
+            let drive = self.drive_status();
+            let drive_ok = matches!(drive, DriveStatus::NotConfigured | DriveStatus::Accepted);
+            if let DriveStatus::Refused(code) = &drive {
+                return Err(SessionError::NotAvailable(format!("the server refused the drive ({code})")));
+            }
+            if painted && drive_ok {
+                let (width, height) = self.size();
+                return Ok(Readiness { width, height, drive });
+            }
+            if let Some(e) = self.shared.ended() {
+                return Err(SessionError::Ended(e.reason));
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                let mut missing = Vec::new();
+                if !painted {
+                    missing.push("no whole desktop after a redraw request".to_owned());
+                }
+                match drive {
+                    DriveStatus::Waiting => missing.push("drive not announced: no logon notification on the drive channel".into()),
+                    DriveStatus::Announced => missing.push("drive announced, the server did not answer".into()),
+                    _ => {}
+                }
+                return Err(SessionError::NotAvailable(format!("not usable after {} ms: {}", timeout.as_millis(), missing.join("; "))));
+            }
+            // An xrdp session paints only after it attached the connection: ask again every 2 s.
+            if !painted && now.duration_since(last_request) >= Duration::from_secs(2) {
+                painted_at_request = self.shared.painted.load(Ordering::SeqCst);
+                last_request = now;
+                self.request_redraw().await?;
+            }
+            let wake = deadline.min(last_request + Duration::from_secs(2));
+            let _ = tokio::time::timeout_at(wake, rx.changed()).await;
+        }
+    }
+
+    /// Ends the session: releases keys, asks the server to end the connection, waits briefly for it, closes the
+    /// socket. Returns within about 2.5 s whatever the server does. The session on the server stays (a disconnect,
+    /// not a logoff), so a reconnect lands in it.
+    pub async fn disconnect(&self) -> EndReason {
+        self.end(EndReason::ClientDisconnect).await
+    }
+
+    pub(crate) async fn end(&self, reason: EndReason) -> EndReason {
+        let task = self.task.lock().unwrap_or_else(|p| p.into_inner()).take();
+        match task {
+            Some(mut task) => {
+                let _ = self.cmd.try_send(Command::Disconnect(reason.clone()));
+                if tokio::time::timeout(DISCONNECT_WAIT, &mut task).await.is_err() {
+                    task.abort();
+                    let _ = task.await;
+                }
+                if self.shared.ended().is_none() {
+                    // The task was aborted before it recorded the end.
+                    finish(&self.shared, reason, Duration::ZERO);
+                }
+            }
+            None => {
+                let _ = self.wait_ended().await;
+            }
+        }
+        self.end_reason().unwrap_or(EndReason::ClientDisconnect)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Dropping the handle closes the command channel: the task then shuts down gracefully on its own. A task that
+        // does not end by itself is aborted here, so nothing outlives the handle for long.
+        if let Some(task) = self.task.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            if !task.is_finished() {
+                let handle = task.abort_handle();
+                match tokio::runtime::Handle::try_current() {
+                    Ok(rt) => {
+                        rt.spawn(async move {
+                            tokio::time::sleep(DISCONNECT_WAIT).await;
+                            handle.abort();
+                        });
+                    }
+                    // Outside a runtime (no graceful end possible from here): end the task at once.
+                    Err(_) => handle.abort(),
+                }
+            }
+        }
+    }
+}
+
+/// Records the end once: sets the reason, closes the damage streams, wakes the waiters, tells the observer.
+fn finish(shared: &Shared, reason: EndReason, after: Duration) {
+    let first = shared.ended.send_if_modified(|e| {
+        if e.is_none() {
+            *e = Some(Ended { reason: reason.clone(), after });
+            true
+        } else {
+            false
+        }
+    });
+    if !first {
+        return;
+    }
+    tracing::info!(target: "partnerit_rdp", session = shared.id, "session ended after {} ms: {}", after.as_millis(), reason.message());
+    for q in shared.damage.lock().unwrap_or_else(|p| p.into_inner()).iter().filter_map(Weak::upgrade) {
+        q.close();
+    }
+    shared.bump();
+    if shared.reported.load(Ordering::SeqCst) {
+        shared.observer.event(shared.id, &Event::Disconnected { reason, after });
+    }
+}
+
+struct LiveGuard;
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        LIVE_TASKS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct Runner {
+    framed: Framed,
+    stage: ActiveStage,
+    factory: ConnectionActivationFactory,
+    input: ironrdp_input::Database,
+    shared: Arc<Shared>,
+    cmd_rx: mpsc::Receiver<Command>,
+    clip_rx: mpsc::UnboundedReceiver<ClipboardMessage>,
+    desktop: (u16, u16),
+    refresh_rect: bool,
+    suppress_output: bool,
+    /// The client sent its shutdown request: the server's plain "user requested" is the answer.
+    shutdown_sent: bool,
+    last_rx: Instant,
+    probe_sent: Option<Instant>,
+    liveness: Option<Liveness>,
+    started: Instant,
+    coverage: Coverage,
+    status: Status,
+    /// When the last (re)activation finished.
+    activated_at: Instant,
+    /// A resize held until [`RESIZE_SETTLE`] after the activation (the latest request wins).
+    pending_resize: Option<(u32, u32)>,
+}
+
+impl Runner {
+    async fn run(mut self) {
+        let _live = LiveGuard;
+        // Lock keys off, as RDP clients do after connecting; then a redraw: xrdp does not repaint when it attaches the
+        // connection to the session (spike, pitfall 3).
+        let sync = ironrdp_input::synchronize_event(false, false, false, false);
+        let mut reason = match self.fastpath(&[sync]).await {
+            Ok(()) => self.redraw().await.err(),
+            Err(r) => Some(r),
+        };
+        if reason.is_none() {
+            reason = Some(self.main_loop().await);
+        }
+        let reason = reason.unwrap_or(EndReason::ClientDisconnect);
+        finish(&self.shared, reason, self.started.elapsed());
+        // `self` (and with it the socket) is dropped here.
+    }
+
+    async fn main_loop(&mut self) -> EndReason {
+        let mut tick = tokio::time::interval(Duration::from_millis(50));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                cmd = self.cmd_rx.recv() => {
+                    let Some(cmd) = cmd else {
+                        // Every handle is gone.
+                        self.shutdown().await;
+                        return EndReason::ClientDisconnect;
+                    };
+                    if let Command::Disconnect(reason) = cmd {
+                        self.shutdown().await;
+                        return reason;
+                    }
+                    if let Err(r) = self.command(cmd).await {
+                        return r;
+                    }
+                }
+                pdu = self.framed.read_pdu() => {
+                    match pdu {
+                        Ok((action, payload)) => {
+                            if let Err(r) = self.on_pdu(action, &payload).await {
+                                return r;
+                            }
+                        }
+                        Err(e) => return EndReason::ConnectionLost(format!("{} ({:?})", e, e.kind())),
+                    }
+                }
+                Some(msg) = self.clip_rx.recv() => {
+                    if let Err(r) = self.clip_message(msg).await {
+                        return r;
+                    }
+                }
+                _ = tick.tick() => {
+                    if let Err(r) = self.on_tick().await {
+                        return r;
+                    }
+                }
+            }
+            self.publish_status();
+        }
+    }
+
+    async fn write(&mut self, frame: &[u8]) -> Result<(), EndReason> {
+        self.framed.write_all(frame).await.map_err(|e| EndReason::ConnectionLost(format!("write: {e}")))
+    }
+
+    async fn on_pdu(&mut self, action: Action, payload: &[u8]) -> Result<(), EndReason> {
+        self.last_rx = Instant::now();
+        self.probe_sent = None;
+        let received_at = self.framed.last_read_at();
+        let outputs = {
+            let mut img = self.shared.image.lock().unwrap_or_else(|p| p.into_inner());
+            self.stage.process(&mut img, action, payload, received_at)
+        }
+        .map_err(|e| EndReason::Protocol(format!("{}", e.report())))?;
+        self.outputs(outputs).await
+    }
+
+    async fn outputs(&mut self, outputs: Vec<ActiveStageOutput>) -> Result<(), EndReason> {
+        for out in outputs {
+            match out {
+                ActiveStageOutput::ResponseFrame(frame) => self.write(&frame).await?,
+                ActiveStageOutput::GraphicsUpdate(rect) => self.damaged(&rect),
+                ActiveStageOutput::PointerDefault => {
+                    let mut p = self.shared.pointer.lock().unwrap_or_else(|p| p.into_inner());
+                    p.visible = true;
+                    p.shape = None;
+                }
+                ActiveStageOutput::PointerHidden => {
+                    self.shared.pointer.lock().unwrap_or_else(|p| p.into_inner()).visible = false;
+                }
+                ActiveStageOutput::PointerPosition { x, y } => {
+                    let mut p = self.shared.pointer.lock().unwrap_or_else(|p| p.into_inner());
+                    (p.x, p.y) = (x, y);
+                }
+                ActiveStageOutput::PointerBitmap(ptr) => {
+                    let shape = PointerShape {
+                        width: ptr.width,
+                        height: ptr.height,
+                        hotspot_x: ptr.hotspot_x,
+                        hotspot_y: ptr.hotspot_y,
+                        rgba: ptr.bitmap_data.clone(),
+                    };
+                    let mut p = self.shared.pointer.lock().unwrap_or_else(|p| p.into_inner());
+                    p.visible = true;
+                    p.shape = Some(Arc::new(shape));
+                }
+                ActiveStageOutput::Terminate(reason) => return Err(EndReason::from_server(&reason, self.shutdown_sent)),
+                ActiveStageOutput::DeactivateAll => self.reactivate().await?,
+                ActiveStageOutput::SaveSessionInfo { logon_complete: true } => {
+                    self.shared.logged_on.store(true, Ordering::SeqCst);
+                }
+                ActiveStageOutput::LogonErrors(info) => {
+                    let err = match (info.error_type, info.error_data) {
+                        (_, LogonErrorNotificationData::ErrorCode(LogonErrorNotificationDataErrorCode::FailedBadPassword)) => {
+                            Some(ConnectError::AuthenticationFailed { evidence: AuthEvidence::ServerRefused })
+                        }
+                        (_, LogonErrorNotificationData::ErrorCode(LogonErrorNotificationDataErrorCode::FailedUpdatePassword)) => {
+                            Some(ConnectError::AccountRestricted(AccountProblem::PasswordMustChange))
+                        }
+                        (LogonErrorNotificationType::NoPermission, _) => {
+                            Some(ConnectError::AccountRestricted(AccountProblem::LogonNotGranted))
+                        }
+                        (LogonErrorNotificationType::AccessDenied, _) => {
+                            Some(ConnectError::AuthenticationFailed { evidence: AuthEvidence::ServerRefused })
+                        }
+                        _ => None,
+                    };
+                    if let Some(err) = err {
+                        tracing::info!(target: "partnerit_rdp", session = self.shared.id, "logon error notification: {}", err.message());
+                        *self.shared.logon_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(err);
+                        self.shared.bump();
+                    }
+                }
+                ActiveStageOutput::ServerRedirection(_) => {
+                    return Err(EndReason::Protocol("the server redirected the connection; redirection is not supported".into()))
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn damaged(&mut self, rect: &InclusiveRectangle) {
+        // A surface-commands PDU with only frame markers comes back as an all-zero rectangle (spike, pitfall 8).
+        if rect.left == 0 && rect.top == 0 && rect.right == 0 && rect.bottom == 0 {
+            return;
+        }
+        let r = Rect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+        if self.coverage.add(r) {
+            self.shared.painted.fetch_add(1, Ordering::SeqCst);
+        }
+        for q in self.shared.damage.lock().unwrap_or_else(|p| p.into_inner()).iter().filter_map(Weak::upgrade) {
+            q.push(r);
+        }
+    }
+
+    /// The Deactivation-Reactivation Sequence (after a resize, or whenever the server sends Deactivate All).
+    async fn reactivate(&mut self) -> Result<(), EndReason> {
+        let mut seq = self.factory.create();
+        let mut buf = WriteBuf::new();
+        loop {
+            let written = ironrdp_tokio::single_sequence_step_read(&mut self.framed, &mut seq, &mut buf)
+                .await
+                .map_err(|e| EndReason::Protocol(format!("reactivation: {}", e.report())))?;
+            if written.size().is_some() {
+                let frame = buf.filled().to_vec();
+                self.write(&frame).await?;
+            }
+            if let ConnectionActivationState::Finalized {
+                desktop_size,
+                share_id,
+                enable_server_pointer,
+                pointer_software_rendering,
+                static_channel_chunk_size,
+                ..
+            } = seq.connection_activation_state()
+            {
+                let (w, h) = (desktop_size.width, desktop_size.height);
+                *self.shared.image.lock().unwrap_or_else(|p| p.into_inner()) = DecodedImage::new(PixelFormat::RgbA32, w, h);
+                if !self.stage.reactivate(
+                    seq.io_channel_id(),
+                    seq.user_channel_id(),
+                    share_id,
+                    enable_server_pointer,
+                    pointer_software_rendering,
+                    static_channel_chunk_size,
+                ) {
+                    return Err(EndReason::Protocol("invalid static channel chunk size after reactivation".into()));
+                }
+                let resized = (w, h) != self.desktop;
+                self.desktop = (w, h);
+                self.coverage = Coverage::new(w, h);
+                if w > 0 && h > 0 {
+                    let all = Rect { left: 0, top: 0, right: w - 1, bottom: h - 1 };
+                    for q in self.shared.damage.lock().unwrap_or_else(|p| p.into_inner()).iter().filter_map(Weak::upgrade) {
+                        q.reset_to(all);
+                    }
+                }
+                self.shared.info.lock().unwrap_or_else(|p| p.into_inner()).desktop = (w, h);
+                self.activated_at = Instant::now();
+                if resized && self.shared.reported.load(Ordering::SeqCst) {
+                    self.shared.observer.event(self.shared.id, &Event::Resized { width: w, height: h });
+                }
+                return self.redraw().await;
+            }
+        }
+    }
+
+    async fn fastpath(&mut self, events: &[ironrdp_pdu::input::fast_path::FastPathInputEvent]) -> Result<(), EndReason> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let outputs = {
+            let mut img = self.shared.image.lock().unwrap_or_else(|p| p.into_inner());
+            self.stage.process_fastpath_input(&mut img, events)
+        }
+        .map_err(|e| EndReason::Protocol(format!("input: {}", e.report())))?;
+        self.outputs(outputs).await
+    }
+
+    async fn release_all(&mut self) -> Result<(), EndReason> {
+        let events = self.input.release_all();
+        self.fastpath(&events).await
+    }
+
+    async fn redraw(&mut self) -> Result<(), EndReason> {
+        self.coverage = Coverage::new(self.desktop.0, self.desktop.1);
+        let frames = self
+            .stage
+            .request_full_redraw(self.desktop.0, self.desktop.1, self.refresh_rect, self.suppress_output)
+            .map_err(|e| EndReason::Protocol(format!("redraw: {}", e.report())))?;
+        for f in frames {
+            self.write(&f).await?;
+        }
+        Ok(())
+    }
+
+    /// `Err` ends the session.
+    async fn command(&mut self, cmd: Command) -> Result<(), EndReason> {
+        match cmd {
+            Command::Input(ops, reply) => {
+                for op in &ops {
+                    if let Operation::MouseMove(pos) = op {
+                        let mut p = self.shared.pointer.lock().unwrap_or_else(|p| p.into_inner());
+                        (p.x, p.y) = (pos.x, pos.y);
+                    }
+                }
+                let events = self.input.apply(ops);
+                let r = self.fastpath(&events).await;
+                let _ = reply.send(r.as_ref().map(|_| ()).map_err(|e| SessionError::Ended(e.clone())));
+                r
+            }
+            Command::ReleaseAll(reply) => {
+                let r = self.release_all().await;
+                let _ = reply.send(r.as_ref().map(|_| ()).map_err(|e| SessionError::Ended(e.clone())));
+                r
+            }
+            Command::SetClipboard(text, reply) => {
+                let ready = {
+                    let mut s = self.shared.clip.lock();
+                    s.local = Some(text);
+                    s.version += 1;
+                    s.ready
+                };
+                // Before the channel is ready, the backend announces the text when the server asks for the format list.
+                let r = if ready {
+                    self.cliprdr(|c| c.initiate_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)])).await
+                } else {
+                    Ok(())
+                };
+                let _ = reply.send(r.clone());
+                Ok(())
+            }
+            Command::Resize(w, h, reply) => {
+                let r = if self.stage.display_control_ready() != Some(true) {
+                    Err(SessionError::NotAvailable("the server's Display Control channel is not ready".into()))
+                } else if self.activated_at.elapsed() < RESIZE_SETTLE {
+                    self.pending_resize = Some((w, h));
+                    Ok(())
+                } else {
+                    self.send_resize(w, h).await
+                };
+                let _ = reply.send(r.clone());
+                match r {
+                    Err(SessionError::Ended(reason)) => Err(reason),
+                    _ => Ok(()),
+                }
+            }
+            Command::Redraw(reply) => {
+                let r = self.redraw().await;
+                let _ = reply.send(r.as_ref().map(|_| ()).map_err(|e| SessionError::Ended(e.clone())));
+                r
+            }
+            Command::Disconnect(_) => Ok(()),
+        }
+    }
+
+    async fn cliprdr(
+        &mut self,
+        f: impl FnOnce(
+            &mut CliprdrClient,
+        ) -> ironrdp_pdu::PduResult<ironrdp_cliprdr::CliprdrSvcMessages<ironrdp_cliprdr::Client>>,
+    ) -> Result<(), SessionError> {
+        let Some(c) = self.stage.get_svc_processor_mut::<CliprdrClient>() else {
+            return Err(SessionError::NotAvailable("the server did not open the clipboard channel".into()));
+        };
+        let messages = f(c).map_err(|e| SessionError::Protocol(format!("clipboard: {e}")))?;
+        let frame = self
+            .stage
+            .process_svc_processor_messages(messages)
+            .map_err(|e| SessionError::Protocol(format!("clipboard: {}", e.report())))?;
+        self.write(&frame).await.map_err(SessionError::Ended)
+    }
+
+    async fn clip_message(&mut self, msg: ClipboardMessage) -> Result<(), EndReason> {
+        let r = match msg {
+            ClipboardMessage::SendInitiateCopy(formats) => self.cliprdr(|c| c.initiate_copy(&formats)).await,
+            ClipboardMessage::SendFormatData(response) => self.cliprdr(|c| c.submit_format_data(response)).await,
+            ClipboardMessage::SendInitiatePaste(format) => self.cliprdr(|c| c.initiate_paste(format)).await,
+            _ => Ok(()),
+        };
+        match r {
+            Err(SessionError::Ended(reason)) => Err(reason),
+            Err(e) => {
+                tracing::debug!(target: "partnerit_rdp", "clipboard: {}", e.message());
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
+    }
+
+    async fn send_resize(&mut self, w: u32, h: u32) -> Result<(), SessionError> {
+        match self.stage.encode_resize(w, h, None, None) {
+            None => Err(SessionError::NotAvailable("the server's Display Control channel is not ready".into())),
+            Some(Err(e)) => Err(SessionError::Protocol(format!("resize: {}", e.report()))),
+            Some(Ok(frame)) => self.write(&frame).await.map_err(SessionError::Ended),
+        }
+    }
+
+    async fn on_tick(&mut self) -> Result<(), EndReason> {
+        if self.activated_at.elapsed() >= RESIZE_SETTLE {
+            if let Some((w, h)) = self.pending_resize.take() {
+                match self.send_resize(w, h).await {
+                    Err(SessionError::Ended(reason)) => return Err(reason),
+                    Err(e) => tracing::info!(target: "partnerit_rdp", session = self.shared.id, "held resize not sent: {}", e.message()),
+                    Ok(()) => {}
+                }
+            }
+        }
+        // The drive backend's deferred answers (the reference client pumps them every 50 ms).
+        let messages = match self.stage.get_svc_processor_mut::<Rdpdr>() {
+            Some(rdpdr) => rdpdr.poll_deferred_messages().map_err(|e| EndReason::Protocol(format!("drive: {e}")))?,
+            None => Vec::new(),
+        };
+        if !messages.is_empty() {
+            let frame = self
+                .stage
+                .process_svc_messages_by_name(&Rdpdr::NAME, messages)
+                .map_err(|e| EndReason::Protocol(format!("drive: {}", e.report())))?;
+            self.write(&frame).await?;
+        }
+        if !self.shared.display_control.load(Ordering::SeqCst) && self.stage.display_control_ready().unwrap_or(false) {
+            self.shared.display_control.store(true, Ordering::SeqCst);
+        }
+        if let Some(l) = self.liveness {
+            match self.probe_sent {
+                Some(at) if at.elapsed() >= l.answer => return Err(EndReason::NotAnswering(l.answer)),
+                Some(_) => {}
+                None if self.last_rx.elapsed() >= l.idle => {
+                    self.probe().await?;
+                    self.probe_sent = Some(Instant::now());
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// A small Refresh Rect (the top-left 16x16 pixels) a live server answers with a bitmap update; falls back to the
+    /// full redraw (Suppress Output) when the server does not take Refresh Rect.
+    async fn probe(&mut self) -> Result<(), EndReason> {
+        if !self.refresh_rect {
+            return self.redraw().await;
+        }
+        let mut buf = WriteBuf::new();
+        let pdu = ShareDataPdu::RefreshRectangle(RefreshRectanglePdu {
+            areas_to_refresh: vec![InclusiveRectangle { left: 0, top: 0, right: 15, bottom: 15 }],
+        });
+        self.stage.encode_static(&mut buf, pdu).map_err(|e| EndReason::Protocol(format!("probe: {}", e.report())))?;
+        let frame = buf.filled().to_vec();
+        self.write(&frame).await
+    }
+
+    /// Bumps the change counter when something waiters look at changed, and reports drive changes.
+    fn publish_status(&mut self) {
+        let clip_version = self.shared.clip.lock().version;
+        let drive = self.shared.drive.status();
+        if self.shared.drive.logged_on.load(Ordering::SeqCst) && !self.shared.logged_on.load(Ordering::SeqCst) {
+            self.shared.logged_on.store(true, Ordering::SeqCst);
+        }
+        let now = Status {
+            logged_on: self.shared.logged_on.load(Ordering::SeqCst),
+            drive: Some(drive.clone()),
+            clip_version,
+            painted: self.shared.painted.load(Ordering::SeqCst) as u64,
+            display_control: self.shared.display_control.load(Ordering::SeqCst),
+            size: self.desktop,
+        };
+        if now != self.status {
+            let drive_changed = self.status.drive.as_ref() != Some(&drive);
+            self.status = now;
+            if drive_changed
+                && matches!(drive, DriveStatus::Accepted | DriveStatus::Refused(_))
+                && self.shared.reported.load(Ordering::SeqCst)
+            {
+                self.shared.observer.event(self.shared.id, &Event::Drive(drive));
+            }
+            self.shared.bump();
+        }
+    }
+
+    /// Releases keys, sends the shutdown request and waits briefly for the server to end the connection.
+    async fn shutdown(&mut self) {
+        let _ = self.release_all().await;
+        if let Ok(outputs) = self.stage.graceful_shutdown() {
+            for out in outputs {
+                if let ActiveStageOutput::ResponseFrame(frame) = out {
+                    if self.write(&frame).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        self.shutdown_sent = true;
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_WAIT;
+        loop {
+            match tokio::time::timeout_at(deadline, self.framed.read_pdu()).await {
+                Ok(Ok((action, payload))) => {
+                    if self.on_pdu(action, &payload).await.is_err() {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(left: u16, top: u16, right: u16, bottom: u16) -> Rect {
+        Rect { left, top, right, bottom }
+    }
+
+    fn pending(q: &DamageQueue) -> Vec<Rect> {
+        q.state.lock().unwrap().rects.clone()
+    }
+
+    #[test]
+    fn damage_of_a_slow_consumer_coalesces() {
+        // Many small disjoint rectangles: kept up to the limit, then merged into their bounding box.
+        let q = DamageQueue::default();
+        for i in 0..100u16 {
+            q.push(rect(i * 10, 0, i * 10 + 1, 1));
+            assert!(pending(&q).len() <= MAX_PENDING_RECTS, "bounded at push {i}");
+        }
+        let all: u64 = pending(&q).iter().map(|r| r.area()).sum();
+        assert!(all <= rect(0, 0, 991, 1).area(), "never more pixels than the bounding box");
+
+        // Repeated whole-desktop damage: one rectangle, not one copy per update.
+        let q = DamageQueue::default();
+        for _ in 0..50 {
+            q.push(rect(0, 0, 1279, 799));
+        }
+        assert_eq!(pending(&q), vec![rect(0, 0, 1279, 799)]);
+
+        // Disjoint rectangles whose areas fit in their bounding box stay apart.
+        let q = DamageQueue::default();
+        q.push(rect(0, 0, 9, 9));
+        q.push(rect(100, 100, 109, 109));
+        assert_eq!(pending(&q).len(), 2);
+    }
+
+    #[test]
+    fn coverage_completes_once() {
+        let mut c = Coverage::new(100, 40);
+        assert!(!c.add(rect(0, 0, 63, 39)));
+        assert!(c.add(rect(64, 0, 99, 39)), "the whole desktop painted");
+        assert!(!c.add(rect(0, 0, 99, 39)), "reported once");
+    }
+}

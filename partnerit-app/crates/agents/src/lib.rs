@@ -1,0 +1,582 @@
+//! `partnerit-agents`: the private directory, the command line and the environment of one agent launch.
+//!
+//! For every launch the application generates a directory (mode 0700) with the MCP configuration, the hook settings,
+//! the instructions and the launch credentials, so that nothing is written into the user's own configuration and the
+//! user's own skills, plugins, instructions and MCP servers do not load. The options follow the recommended launch of
+//! spike 0.4 (`docs/spikes/hooks.md`), checked against Claude Code 2.1.337 and Copilot CLI 1.0.121:
+//!
+//! - **Claude Code:** `--setting-sources project`, `--strict-mcp-config`, `--mcp-config`, `--settings` with the hooks
+//!   (`"onFailure": "block"` on the hook entries, see [`claude_settings`]) and `claudeMdExcludes` for the user's
+//!   `CLAUDE.md`, `--disable-slash-commands`, `--append-system-prompt-file`, allow and deny rules.
+//! - **Copilot CLI:** an application-owned `COPILOT_HOME` with a copy of the user's `config.json` (login identity, no
+//!   token), `hooks/partnerit.json` and `copilot-instructions.md`; `COPILOT_PLUGIN_DIR_ONLY=true`, `COPILOT_AUTO_UPDATE=false`,
+//!   `--additional-mcp-config`, `--disable-builtin-mcps`, `--no-auto-update`, allow and deny rules.
+//!
+//! Reading the user's Copilot `config.json` is the only access to the user's configuration directories; nothing is
+//! written under `~/.claude`, `~/.copilot`, `~/.agents` or `~/.config`. The directory is removed when the
+//! [`PreparedLaunch`] is dropped.
+//!
+//! Before anything is written, [`prepare`] checks that `partnerit-hook-bridge` speaks the application's hook protocol
+//! ([`check_hook_bridge`]): a helper of another build is refused with an error naming both versions.
+
+use partnerit_identity::ConversationId;
+use partnerit_mcp::{CliKind, LaunchSecrets};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The instructions given to every agent (English), from one template. The placeholder `{{ISSUE_CONVENTIONS}}` is
+/// replaced by `partnerit_beads::ISSUE_CONVENTIONS`, so the conventions for issues have one source.
+pub static INSTRUCTIONS: LazyLock<String> = LazyLock::new(|| {
+    let text = include_str!("../templates/instructions.md").replace("{{ISSUE_CONVENTIONS}}", partnerit_beads::ISSUE_CONVENTIONS.trim_end());
+    debug_assert!(!text.contains("{{"), "an unreplaced placeholder in the instructions template");
+    text
+});
+
+/// Name of the MCP server in both CLIs' configuration. Tools appear as `mcp__partnerit__<tool>` (Claude Code) and
+/// `partnerit-<tool>` (Copilot CLI).
+pub const MCP_SERVER_NAME: &str = "partnerit";
+
+/// Hook timeout the CLIs are configured with, in seconds. The bridge's own deadline is well below it.
+pub const HOOK_TIMEOUT_S: u64 = 30;
+/// Deadline of `partnerit-hook-bridge`, in milliseconds.
+pub const HOOK_DEADLINE_MS: u64 = 5000;
+
+/// Shell commands denied by rule in the CLI as an extra layer; the pre-tool hook is what actually decides (the rules
+/// are bypassable, spike 0.4 section 6). The hook still sees calls the rules deny (it runs first: spike logs
+/// `claude-t9`, `copilot-c6`), so every refusal is in the audit log.
+const DENIED_PROGRAMS: &[&str] = &["ssh", "scp", "sftp", "sshpass", "partnerit-core", "bd"];
+
+/// Variables of the launching process that must not reach the agent: those of an enclosing agent session (the
+/// application may itself run inside one during development). (The variables of the terminal core the application
+/// bundled before were stripped here too; `partnerit-core` exports none.)
+const STRIP_PREFIXES: &[&str] = &["CLAUDE_CODE_", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT"];
+/// Credentials that stay even though they match a prefix above.
+const KEEP: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"];
+
+/// How the CLI runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    /// Non-interactive (`-p <prompt>`): the tool permissions the spike used are granted, because nobody can answer a
+    /// permission prompt; the pre-tool hook decides.
+    Print {
+        /// The prompt.
+        prompt: String,
+    },
+    /// Interactive, in a terminal of the application: only the application's MCP tools are pre-approved.
+    Interactive,
+}
+
+/// The helper executables and the application socket.
+#[derive(Debug, Clone)]
+pub struct Helpers {
+    /// Absolute path of `partnerit-mcp-bridge`.
+    pub mcp_bridge: PathBuf,
+    /// Absolute path of `partnerit-hook-bridge`.
+    pub hook_bridge: PathBuf,
+    /// The application socket.
+    pub socket: PathBuf,
+}
+
+/// What to launch.
+#[derive(Debug, Clone)]
+pub struct LaunchRequest {
+    /// Which CLI.
+    pub cli: CliKind,
+    /// The CLI executable (`claude` or `copilot`, absolute path or a name looked up in `PATH`).
+    pub program: PathBuf,
+    /// The user's project directory; the CLI runs there.
+    pub workdir: PathBuf,
+    /// The conversation identity the application assigned.
+    pub conversation: ConversationId,
+    /// Print or interactive.
+    pub mode: Mode,
+    /// Model, when not the CLI's default.
+    pub model: Option<String>,
+    /// Parent of the launch directories (created with mode 0700 if missing), e.g. `$XDG_RUNTIME_DIR/partnerit`.
+    pub runtime_dir: PathBuf,
+    /// The helpers and the socket.
+    pub helpers: Helpers,
+    /// The user's home directory.
+    pub home: PathBuf,
+    /// Where the user's Copilot `config.json` is read from; see [`default_copilot_config`].
+    pub copilot_config: Option<PathBuf>,
+    /// Arguments appended after the generated ones (output format and the like).
+    pub extra_args: Vec<String>,
+}
+
+/// `$COPILOT_HOME/config.json` when the variable is set, else `<home>/.copilot/config.json`.
+pub fn default_copilot_config(home: &Path) -> PathBuf {
+    match std::env::var_os("COPILOT_HOME") {
+        Some(h) if !h.is_empty() => PathBuf::from(h).join("config.json"),
+        _ => home.join(".copilot/config.json"),
+    }
+}
+
+/// A prepared launch. Dropping it removes the launch directory.
+#[derive(Debug)]
+pub struct PreparedLaunch {
+    dir: PathBuf,
+    program: PathBuf,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+    env_remove: Vec<String>,
+    workdir: PathBuf,
+    warnings: Vec<String>,
+    keep: bool,
+}
+
+impl PreparedLaunch {
+    /// The launch directory.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The CLI executable.
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// The arguments.
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+
+    /// Variables to set.
+    pub fn env(&self) -> &BTreeMap<String, String> {
+        &self.env
+    }
+
+    /// Variables of the current process to remove.
+    pub fn env_remove(&self) -> &[String] {
+        &self.env_remove
+    }
+
+    /// The working directory.
+    pub fn workdir(&self) -> &Path {
+        &self.workdir
+    }
+
+    /// Problems that did not stop the preparation (for example no Copilot `config.json` to copy).
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// A command ready to spawn: working directory, environment and arguments set. Standard streams are inherited.
+    pub fn command(&self) -> std::process::Command {
+        let mut c = std::process::Command::new(&self.program);
+        c.args(&self.args).current_dir(&self.workdir);
+        for k in &self.env_remove {
+            c.env_remove(k);
+        }
+        c.envs(&self.env);
+        c
+    }
+
+    /// The full argument vector (program first), for a terminal of the application.
+    pub fn argv(&self) -> Vec<OsString> {
+        std::iter::once(self.program.clone().into_os_string()).chain(self.args.iter().map(OsString::from)).collect()
+    }
+
+    /// The command as a shell line, for logs and reports. It contains no credentials (they are in files).
+    pub fn describe(&self) -> String {
+        let env: Vec<String> = self.env.iter().map(|(k, v)| format!("{k}={}", sq(v))).collect();
+        let unset: Vec<String> = self.env_remove.iter().map(|k| format!("-u {k}")).collect();
+        let args: Vec<String> = self.args.iter().map(|a| sq(a)).collect();
+        format!(
+            "cd {} && env {} {} {} {}",
+            sq(&self.workdir.to_string_lossy()),
+            unset.join(" "),
+            env.join(" "),
+            sq(&self.program.to_string_lossy()),
+            args.join(" ")
+        )
+    }
+
+    /// Test driver only: keeps the directory after the launch ends (for the "application stopped" test, where a
+    /// launch prepared earlier is started later). Returns its path; the caller removes it.
+    #[cfg(feature = "test-driver")]
+    pub fn keep(mut self) -> PathBuf {
+        self.keep = true;
+        self.dir.clone()
+    }
+}
+
+impl Drop for PreparedLaunch {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+/// Single-quotes a word for `sh`/`bash`.
+pub fn sq(s: &str) -> String {
+    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./=:@,+".contains(&b)) {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+fn private_dir(dir: &Path) -> io::Result<()> {
+    match std::fs::DirBuilder::new().recursive(false).mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(dir.parent().unwrap_or(dir))?;
+            std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+        }
+        Err(e) => return Err(e),
+    }
+    let m = std::fs::symlink_metadata(dir)?;
+    if !m.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a directory", dir.display())));
+    }
+    if m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    f.write_all(content)?;
+    f.sync_all()
+}
+
+fn new_launch_dir(parent: &Path, conversation: &ConversationId) -> io::Result<PathBuf> {
+    private_dir(parent)?;
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    for n in 0..100u32 {
+        let name = format!("launch-{}-{}-{:08x}", conversation.id8(), std::process::id(), nanos.wrapping_add(n));
+        let d = parent.join(name);
+        match std::fs::DirBuilder::new().mode(0o700).create(&d) {
+            Ok(()) => return Ok(d),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free launch directory name"))
+}
+
+/// The hook command for one event.
+fn hook_command(cli: CliKind, event: &str, helpers: &Helpers, key_file: &Path) -> String {
+    format!(
+        "{} --cli {} --event {} --socket {} --key-file {} --deadline-ms {HOOK_DEADLINE_MS}",
+        sq(&helpers.hook_bridge.to_string_lossy()),
+        cli.as_str(),
+        event,
+        sq(&helpers.socket.to_string_lossy()),
+        sq(&key_file.to_string_lossy()),
+    )
+}
+
+/// Claude Code hook events the launch registers.
+pub const CLAUDE_EVENTS: &[&str] = &[
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "UserPromptSubmit",
+    "SessionStart",
+    "SessionEnd",
+    "Stop",
+    "Notification",
+    "PermissionRequest",
+];
+
+/// Copilot CLI hook events the launch registers.
+pub const COPILOT_EVENTS: &[&str] = &[
+    "preToolUse",
+    "postToolUse",
+    "postToolUseFailure",
+    "userPromptSubmitted",
+    "sessionStart",
+    "sessionEnd",
+    "agentStop",
+    "notification",
+    "permissionRequest",
+    "errorOccurred",
+];
+
+/// The `--settings` JSON of a Claude Code launch.
+///
+/// Every hook entry has `"onFailure": "block"` except `Stop`. Deliberate difference from the spike's recipe ("on
+/// every hook entry"): for a `Stop` hook, "block" means "do not stop, keep working", so a broken bridge would keep the
+/// agent running in a loop. `Stop` guards nothing, and the bridge itself never fails on it (it prints nothing and
+/// exits 0 even when the application is unreachable).
+pub fn claude_settings(helpers: &Helpers, key_file: &Path, home: &Path) -> Value {
+    let mut hooks = serde_json::Map::new();
+    for ev in CLAUDE_EVENTS {
+        let mut entry = json!({"type": "command", "command": hook_command(CliKind::Claude, ev, helpers, key_file), "timeout": HOOK_TIMEOUT_S});
+        if *ev != "Stop" {
+            entry["onFailure"] = json!("block");
+        }
+        let group = if matches!(*ev, "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest") {
+            json!({"matcher": "*", "hooks": [entry]})
+        } else {
+            json!({"hooks": [entry]})
+        };
+        hooks.insert(ev.to_string(), json!([group]));
+    }
+    // The user's global CLAUDE.md. With `--setting-sources project` it still loads; only `claudeMdExcludes` drops it
+    // (spike 0.4, runs iso1 and iso5). An account wrapper may move the configuration with CLAUDE_CONFIG_DIR.
+    let mut excludes = vec![home.join(".claude/CLAUDE.md").to_string_lossy().into_owned()];
+    if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        excludes.push(PathBuf::from(d).join("CLAUDE.md").to_string_lossy().into_owned());
+    }
+    json!({"claudeMdExcludes": excludes, "hooks": hooks})
+}
+
+/// The `hooks/partnerit.json` of a Copilot CLI launch. Copilot fails closed on a crashed hook but lets the call run on a
+/// timeout; the bridge's own deadline covers that.
+pub fn copilot_hooks(helpers: &Helpers, key_file: &Path) -> Value {
+    let mut hooks = serde_json::Map::new();
+    for ev in COPILOT_EVENTS {
+        hooks.insert(
+            ev.to_string(),
+            json!([{"type": "command", "bash": hook_command(CliKind::Copilot, ev, helpers, key_file), "timeoutSec": HOOK_TIMEOUT_S}]),
+        );
+    }
+    json!({"version": 1, "hooks": hooks})
+}
+
+fn mcp_config(cli: CliKind, helpers: &Helpers, token_file: &Path) -> Value {
+    let args = json!(["--socket", helpers.socket, "--token-file", token_file]);
+    let server = match cli {
+        CliKind::Claude => json!({"type": "stdio", "command": helpers.mcp_bridge, "args": args}),
+        CliKind::Copilot => json!({"type": "local", "command": helpers.mcp_bridge, "args": args, "tools": ["*"]}),
+    };
+    json!({"mcpServers": {MCP_SERVER_NAME: server}})
+}
+
+fn stripped_env() -> Vec<String> {
+    let mut v: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .filter(|k| STRIP_PREFIXES.iter().any(|p| k.starts_with(p)) && !KEEP.contains(&k.as_str()))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Longest wait for a helper's `--version` line.
+const VERSION_WAIT: Duration = Duration::from_secs(5);
+
+/// Checks that `partnerit-hook-bridge` at `path` speaks the application's hook protocol ([`partnerit_mcp::HOOK_PROTOCOL`]): it runs
+/// `<path> --version` (bounded in time) and reads the `protocol <n>` part of the line. A bridge of another build would
+/// launch an agent whose every tool call is refused with an unclear message (an older bridge fails closed on an
+/// answer it does not know), so the launch is refused instead, with an error that names both versions.
+///
+/// `partnerit-mcp-bridge` is not checked: it presents the token and then copies bytes; the MCP protocol is spoken by the CLI
+/// and the application, and its own preamble has not changed since work package 1.3.
+pub fn check_hook_bridge(path: &Path) -> io::Result<()> {
+    let app = format!("protocol {} (application version {})", partnerit_mcp::HOOK_PROTOCOL, env!("CARGO_PKG_VERSION"));
+    let fix = "The helper and the application come from different builds: reinstall the application, or rebuild it so \
+               that its helpers are built with it, then start the agent again.";
+    let line = helper_version_line(path).map_err(|e| {
+        io::Error::other(format!("the hook helper {} could not report its version ({e}); this application speaks hook {app}. {fix}", path.display()))
+    })?;
+    let mut words = line.split_whitespace();
+    let found = words.by_ref().position(|w| w == "protocol").and_then(|_| words.next()).and_then(|n| n.parse::<u32>().ok());
+    match found {
+        Some(n) if n == partnerit_mcp::HOOK_PROTOCOL => Ok(()),
+        Some(n) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the hook helper {} speaks hook protocol {n} ({line}), but this application speaks hook {app}. {fix}", path.display()),
+        )),
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "the hook helper {} reports no hook protocol ({}): it is older than this application, which speaks hook {app}. {fix}",
+                path.display(),
+                if line.is_empty() { "its version line is empty".to_string() } else { line.clone() }
+            ),
+        )),
+    }
+}
+
+/// The first line `<path> --version` prints, waiting at most [`VERSION_WAIT`].
+fn helper_version_line(path: &Path) -> io::Result<String> {
+    use std::io::Read;
+    let mut child = std::process::Command::new(path)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let started = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if started.elapsed() >= VERSION_WAIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("no answer in {} s", VERSION_WAIT.as_secs())));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let mut out = String::new();
+    if let Some(mut o) = child.stdout.take() {
+        // A version line is short; the bound keeps a misbehaving program from filling memory.
+        o.by_ref().take(4096).read_to_string(&mut out)?;
+    }
+    if !status.success() {
+        return Err(io::Error::other(format!("--version exited with {status}")));
+    }
+    Ok(out.lines().next().unwrap_or("").trim().to_string())
+}
+
+/// Creates the launch directory and returns the launch. The credentials are written into it (mode 0600).
+///
+/// First checks that the hook helper speaks this application's hook protocol ([`check_hook_bridge`]); a mismatch is
+/// an error and nothing is created.
+pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<PreparedLaunch> {
+    check_hook_bridge(&req.helpers.hook_bridge)?;
+    // The CLI runs in the project directory, so every generated path must be absolute.
+    let dir = new_launch_dir(&std::path::absolute(&req.runtime_dir)?, &req.conversation)?;
+    let mut launch = PreparedLaunch {
+        dir: dir.clone(),
+        program: req.program.clone(),
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        env_remove: stripped_env(),
+        workdir: req.workdir.clone(),
+        warnings: Vec::new(),
+        keep: false,
+    };
+    // From here on, an error drops `launch`, which removes the directory.
+    let token_file = dir.join("mcp.token");
+    let key_file = dir.join("hook.key");
+    write_private(&token_file, secrets.mcp_token().as_bytes())?;
+    write_private(&key_file, secrets.hook_key().as_bytes())?;
+    let mcp = serde_json::to_vec_pretty(&mcp_config(req.cli, &req.helpers, &token_file))?;
+    write_private(&dir.join("mcp.json"), &mcp)?;
+
+    let print = match &req.mode {
+        Mode::Print { prompt } => Some(prompt.clone()),
+        Mode::Interactive => None,
+    };
+    let mut a: Vec<String> = Vec::new();
+    match req.cli {
+        CliKind::Claude => {
+            write_private(&dir.join("instructions.md"), INSTRUCTIONS.as_bytes())?;
+            let settings = claude_settings(&req.helpers, &key_file, &req.home);
+            write_private(&dir.join("settings.json"), &serde_json::to_vec_pretty(&settings)?)?;
+            if let Some(p) = &print {
+                // The prompt goes right after `-p`: the rule options below take several values each.
+                a.extend(["-p".into(), p.clone()]);
+            }
+            a.extend(["--setting-sources".into(), "project".into(), "--strict-mcp-config".into()]);
+            a.push("--allowedTools".into());
+            a.push(format!("mcp__{MCP_SERVER_NAME}"));
+            if print.is_some() {
+                a.extend(["Bash".into(), "Read".into(), "Write".into()]);
+            }
+            a.push("--disallowedTools".into());
+            a.extend(DENIED_PROGRAMS.iter().map(|p| format!("Bash({p} *)")));
+            a.extend(["Bash(*tmux.sh*)".into(), "Bash(*rdp.sh*)".into()]);
+            a.extend([
+                "--mcp-config".into(),
+                dir.join("mcp.json").to_string_lossy().into_owned(),
+                "--settings".into(),
+                dir.join("settings.json").to_string_lossy().into_owned(),
+                "--disable-slash-commands".into(),
+                // Not listed as its own option in `claude --help` 2.1.337 (only mentioned under another option), but
+                // accepted; spike 0.4 saw the model quote a marker from the file.
+                "--append-system-prompt-file".into(),
+                dir.join("instructions.md").to_string_lossy().into_owned(),
+            ]);
+            if print.is_some() {
+                // Keeps `-p` runs from writing session transcripts under ~/.claude/projects (print mode only).
+                a.push("--no-session-persistence".into());
+            }
+            // Set by spike 0.4; they showed no observable effect on the user's CLAUDE.md (claudeMdExcludes does that).
+            // Kept because they cost nothing and may cover auto memory in later versions.
+            launch.env.insert("CLAUDE_CODE_DISABLE_CLAUDE_MDS".into(), "1".into());
+            launch.env.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
+        }
+        CliKind::Copilot => {
+            let home = dir.join("copilot-home");
+            private_dir(&home)?;
+            private_dir(&home.join("hooks"))?;
+            write_private(&home.join("hooks/partnerit.json"), &serde_json::to_vec_pretty(&copilot_hooks(&req.helpers, &key_file))?)?;
+            write_private(&home.join("copilot-instructions.md"), INSTRUCTIONS.as_bytes())?;
+            let src = req.copilot_config.clone().unwrap_or_else(|| default_copilot_config(&req.home));
+            match std::fs::read(&src) {
+                // The login identity (host and account, no token: the token is in the system keyring). Without it
+                // Copilot reports "No authentication information found".
+                Ok(bytes) => write_private(&home.join("config.json"), &bytes)?,
+                Err(e) => launch
+                    .warnings
+                    .push(format!("no Copilot config.json to copy from {} ({}); Copilot will not be logged in", src.display(), e.kind())),
+            }
+            if let Some(p) = &print {
+                a.extend(["-p".into(), p.clone(), "--no-ask-user".into()]);
+            }
+            a.extend([
+                "--additional-mcp-config".into(),
+                format!("@{}", dir.join("mcp.json").to_string_lossy()),
+                "--disable-builtin-mcps".into(),
+                "--no-auto-update".into(),
+                format!("--allow-tool={MCP_SERVER_NAME}"),
+            ]);
+            if print.is_some() {
+                a.extend(["--allow-tool=shell".into(), "--allow-tool=read".into(), "--allow-tool=write".into()]);
+            }
+            // Copilot rules match the command name only (spike 0.4: `env`, `bash -c` and variables get through, and a
+            // `shell(tmux.sh:*)` rule matched no form, so it is left out).
+            a.extend(DENIED_PROGRAMS.iter().map(|p| format!("--deny-tool=shell({p}:*)")));
+            launch.env.insert("COPILOT_HOME".into(), home.to_string_lossy().into_owned());
+            launch.env.insert("COPILOT_PLUGIN_DIR_ONLY".into(), "true".into());
+            launch.env.insert("COPILOT_AUTO_UPDATE".into(), "false".into());
+        }
+    }
+    if let Some(m) = &req.model {
+        a.extend(["--model".into(), m.clone()]);
+    }
+    a.extend(req.extra_args.iter().cloned());
+    launch.args = a;
+    Ok(launch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoting() {
+        assert_eq!(sq("/a/b-c.d"), "/a/b-c.d");
+        assert_eq!(sq("a b"), "'a b'");
+        assert_eq!(sq("it's"), r"'it'\''s'");
+        assert_eq!(sq(""), "''");
+    }
+
+    #[test]
+    fn instructions_cover_the_required_points() {
+        // The redaction marker of work package 6.2: what it means, that the number identifies the value, and that the
+        // value must not be obtained another way.
+        for needle in ["`partnerit`", "partnerit_status", "`ssh`", "`tmux`", "`win-rdp`", "`bd`", "password", "Open issues", "[REDACTED:<type>:<n>]", "the same number", "Do not try to obtain the value another way",
+            // The RDP section of work package 2.2.
+            "tmux_rdp_exec", "tmux_rdp_screenshot", "grid", "Never type a password", "tmux_rdp_pause",
+            // The VNC section of work package 3.2.
+            "tmux_vnc_connect", "tmux_vnc_screenshot", "`via`", "loopback", "tmux_vnc_pause", "tmux_ssh_connect` is the better way",
+            // The knowledge-base section of work package 4.2.
+            "kb_system", "kb_search", "kb_collect", "kb_note", "`knowledge` field", "exist only when your tool list has them", "Never put a secret in a note",
+            // A host in several systems (job-1tm.2).
+            "knowledge.systems", "system_required", "not_in_system"] {
+            assert!(INSTRUCTIONS.contains(needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn the_issue_conventions_are_included_from_partnerit_beads_without_a_leftover_placeholder() {
+        assert!(INSTRUCTIONS.contains(partnerit_beads::ISSUE_CONVENTIONS.trim_end()));
+        assert!(!INSTRUCTIONS.contains("{{"));
+    }
+}

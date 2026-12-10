@@ -1,0 +1,242 @@
+// The authorization server: better-auth with the oauth-provider plugin. Built by a plain factory (no Nuxt auto-imports)
+// so the migration step, the administrator script, the test seeder and the `auth` CLI can load it too.
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { betterAuth } from 'better-auth'
+import { drizzleAdapter } from 'better-auth/adapters/drizzle'
+import { APIError, createAuthEndpoint, createAuthMiddleware } from 'better-auth/api'
+import { admin, jwt, twoFactor } from 'better-auth/plugins'
+import { oauthProvider } from '@better-auth/oauth-provider'
+import { z } from 'zod'
+import type { Db } from './db'
+import type { Env } from './env'
+import * as schema from '../db/schema'
+import {
+  CLIENT_IP_HEADER,
+  DEFAULT_REFRESH_REUSE_SECONDS,
+  DEFAULT_TICKET_SECONDS,
+  INVITATION_SECONDS,
+  MIN_PASSWORD_LENGTH,
+  REFRESH_TOKEN_SECONDS,
+  RESOURCE_ID,
+  SCOPES,
+} from './constants'
+import { canRegisterAnotherDevice, revokeDevicesOfUser, REVOKED_BY_USER_DELETION } from './devices'
+import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
+import { revokeRefreshTokens } from './revocation'
+
+/** Collects the password-reset token that better-auth hands to `sendResetPassword`; used to build invitation links. */
+export const invitationSink = new AsyncLocalStorage<{ token?: string }>()
+
+/** Better Auth routes that must not be reachable over HTTP. Internal `auth.api` calls from our own routes are not affected. */
+const DISABLED_PATHS = [
+  '/token', // the JWT plugin's session-token endpoint; the desktop application uses the OAuth token endpoint only
+  '/sign-up/email', // no public sign-up: administrators create users
+  '/request-password-reset', // no e-mail is sent; invitation links are issued by administrators
+  '/two-factor/disable', // TOTP is mandatory
+  '/oauth2/register', // dynamic registration is replaced by /device/register
+  '/oauth2/consent', // every device is created with skip_consent, and a consent POST would accept any fresher session
+  '/oauth2/continue', // the post-login page does not use it; it could only resume a flow with a session that already exists
+  '/admin/create-user',
+  '/admin/list-users',
+  '/admin/set-role',
+  '/admin/set-user-password',
+  '/admin/update-user',
+  '/admin/ban-user',
+  '/admin/unban-user',
+  '/admin/list-user-sessions',
+  '/admin/revoke-user-session',
+  '/admin/revoke-user-sessions',
+  '/admin/impersonate-user',
+  '/admin/stop-impersonating',
+  '/admin/remove-user',
+  '/admin/get-user',
+  '/admin/has-permission',
+]
+
+function deviceRegistrationPlugin(db: Db, env: Env) {
+  const requireResource = {
+    matcher: (ctx: { path?: string }) => ctx.path === '/oauth2/authorize' || ctx.path === '/oauth2/token',
+    handler: createAuthMiddleware(async (ctx) => {
+      // The access token is a JWT only when the request names the resource; without it the provider would issue an
+      // opaque token the desktop application cannot verify offline. Refuse the request instead.
+      // The authorization endpoint reads its parameters from the query (GET) or from the form body (POST); the provider's
+      // own resumption after a sign-in (authorizeSettings set) carries them in the query.
+      const authorizeFromBody = ctx.path === '/oauth2/authorize' && ctx.method === 'POST' && (ctx as { authorizeSettings?: unknown }).authorizeSettings === undefined
+      const source = (ctx.path === '/oauth2/authorize' && !authorizeFromBody ? ctx.query : ctx.body) as Record<string, unknown> | undefined
+      const resource = source?.resource as string | string[] | undefined
+      const asked = Array.isArray(resource) ? resource : resource ? [resource] : []
+      if (!asked.includes(RESOURCE_ID)) {
+        throw new APIError('BAD_REQUEST', { error: 'invalid_target', error_description: `the resource parameter is required and must be ${RESOURCE_ID}` })
+      }
+    }),
+  }
+  // Every authorization request must lead to the login page and a fresh password and TOTP code in that flow, whatever
+  // session the browser holds and whatever `prompt` or `max_age` the client sends. This runs on the route the library
+  // has resolved, so no spelling of the URL (trailing slash, encoding, case) or HTTP method (GET, or POST with a form
+  // body, where the endpoint reads its parameters from the body) can avoid it. The objects are changed in place as well
+  // as returned, because a hook can add or replace values but cannot delete one such as `max_age`.
+  const freshLoginOnly = {
+    // `authorizeSettings` is set only when the provider itself resumes an authorization after a sign-in that this very
+    // request completed (it is not a request field); that internal run must keep the query the login page returned.
+    matcher: (ctx: { path?: string; authorizeSettings?: unknown }) => ctx.path === '/oauth2/authorize' && ctx.authorizeSettings === undefined,
+    handler: createAuthMiddleware(async (ctx) => {
+      for (const source of [ctx.query, ctx.body] as Array<Record<string, unknown> | undefined>) {
+        if (source && typeof source === 'object') {
+          source.prompt = 'login'
+          delete source.max_age
+        }
+      }
+      return { context: { query: { prompt: 'login' }, ...(ctx.method === 'POST' ? { body: { prompt: 'login' } } : {}) } }
+    }),
+  }
+  // The "trust this device" option of the two-factor plugin would let a later sign-in skip the TOTP step; it is never
+  // granted (and a cookie of that kind is never honoured: server/lib/request-guard.ts).
+  const noTrustedDevices = {
+    matcher: (ctx: { path?: string }) => ['/two-factor/verify-totp', '/two-factor/verify-otp', '/two-factor/verify-backup-code'].includes(ctx.path ?? ''),
+    handler: createAuthMiddleware(async (ctx) => ({ context: { body: { ...(ctx.body as object), trustDevice: false } } })),
+  }
+  return {
+    id: 'partnerit-device',
+    hooks: { before: [requireResource, freshLoginOnly, noTrustedDevices] },
+    rateLimit: [{ pathMatcher: (path: string) => path === '/device/register', window: 60, max: 10 }],
+    endpoints: {
+      registerDevice: createAuthEndpoint(
+        '/device/register',
+        {
+          method: 'POST',
+          body: z.object({
+            name: z.string().trim().min(1).max(80).optional(),
+            redirect_uris: z.array(z.string().max(200)).min(1).max(4).optional(),
+          }),
+        },
+        async (ctx) => {
+          const redirectUris = normalizeLoopbackRedirects(ctx.body.redirect_uris ?? DEFAULT_REDIRECT_URIS)
+          if (!redirectUris) {
+            throw new APIError('BAD_REQUEST', {
+              error: 'invalid_redirect_uri',
+              error_description: 'redirect URIs must be http://127.0.0.1[:port]/path or http://[::1][:port]/path (RFC 8252 section 7.3)',
+              message: 'redirect URIs must be loopback addresses',
+            })
+          }
+          if (!(await canRegisterAnotherDevice(db))) {
+            throw new APIError('TOO_MANY_REQUESTS', { message: 'too many unfinished device registrations; try again later' })
+          }
+          const clientId = `partnerit_dev_${randomBytes(18).toString('base64url')}`
+          const now = new Date()
+          await db.transaction(async (tx) => {
+            await tx.insert(schema.oauthClient).values({
+              id: randomUUID(),
+              clientId,
+              name: ctx.body.name ?? 'partnerit-app',
+              redirectUris,
+              tokenEndpointAuthMethod: 'none',
+              applicationType: 'native',
+              grantTypes: ['authorization_code', 'refresh_token'],
+              responseTypes: ['code'],
+              scopes: SCOPES,
+              skipConsent: true,
+              requirePKCE: true,
+              disabled: false,
+              metadata: { device_id: clientId },
+              createdAt: now,
+              updatedAt: now,
+            })
+            await tx.insert(schema.device).values({ clientId, name: ctx.body.name ?? 'partnerit-app', createdAt: now })
+          })
+          return ctx.json({ device_id: clientId, redirect_uris: redirectUris })
+        },
+      ),
+    },
+  }
+}
+
+export interface AuthOptions {
+  /** Seconds a rotated refresh token may be presented again (see constants.ts). */
+  refreshReuseSeconds?: number
+}
+
+export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
+  const useSecureCookies = env.baseUrl.startsWith('https://')
+  return betterAuth({
+    database: drizzleAdapter(db, { provider: 'pg', schema }),
+    secret: env.authSecret,
+    baseURL: env.baseUrl,
+    disabledPaths: DISABLED_PATHS,
+    session: { expiresIn: 12 * 3600, updateAge: 3600 },
+    advanced: {
+      useSecureCookies,
+      // The client address comes from our own header, which server/api/auth/[...all].ts always overwrites (from the
+      // socket, or from X-Forwarded-For when TRUST_PROXY is on). Without it the limiter would see no address.
+      ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
+    },
+    // Switched on explicitly: the default depends on NODE_ENV, which the built server does not set by itself.
+    rateLimit: { enabled: true, window: 10, max: 100, storage: 'memory' },
+    emailAndPassword: {
+      enabled: true,
+      disableSignUp: true,
+      minPasswordLength: MIN_PASSWORD_LENGTH,
+      resetPasswordTokenExpiresIn: INVITATION_SECONDS,
+      revokeSessionsOnPasswordReset: true,
+      sendResetPassword: async ({ token }) => {
+        const sink = invitationSink.getStore()
+        if (sink) sink.token = token // nothing is sent anywhere: the administrator hands the link over
+      },
+    },
+    databaseHooks: {
+      user: {
+        update: {
+          // Banning only ends browser sessions; the refresh tokens of the OAuth provider would stay valid (see docs/spikes/oauth.md).
+          after: async (updated) => {
+            if ((updated as { banned?: boolean } | null)?.banned === true && updated) await revokeRefreshTokens(db, { userId: updated.id })
+          },
+        },
+        delete: {
+          before: async (deleted) => {
+            // The device rows stay (history, and the device list shows them as revoked with the user absent); nothing of a
+            // deleted account keeps working: no device, no refresh token.
+            await revokeDevicesOfUser(db, deleted.id, REVOKED_BY_USER_DELETION)
+            await revokeRefreshTokens(db, { userId: deleted.id })
+          },
+        },
+      },
+    },
+    plugins: [
+      admin({ adminRoles: ['admin'], defaultRole: 'operator' }),
+      twoFactor({ issuer: 'partnerit' }),
+      // Signing key: Ed25519, public keys at /api/auth/jwks; the private key is stored encrypted with AUTH_SECRET.
+      jwt({ disableSettingJwtHeader: true, jwks: { keyPairConfig: { alg: 'EdDSA', crv: 'Ed25519' } }, jwt: { issuer: env.baseUrl } }),
+      oauthProvider({
+        loginPage: '/login',
+        consentPage: '/consent',
+        scopes: SCOPES,
+        accessTokenExpiresIn: DEFAULT_TICKET_SECONDS,
+        refreshTokenExpiresIn: REFRESH_TOKEN_SECONDS,
+        refreshTokenReuseInterval: options.refreshReuseSeconds ?? DEFAULT_REFRESH_REUSE_SECONDS,
+        // The ticket lifetime is `access_token_ttl` of the resource row, which a manager changes at run time.
+        resources: [{ identifier: RESOURCE_ID, name: 'partnerit API', accessTokenTtl: DEFAULT_TICKET_SECONDS }],
+        resourceSeedMode: 'insertOnly',
+        enforcePerClientResources: false,
+        // Devices are created by /device/register only; no user may create or edit OAuth clients.
+        clientPrivileges: () => false,
+        // TOTP is mandatory: a user who has a password but no enrolled TOTP is sent to the setup page instead of getting a code.
+        postLogin: {
+          page: '/setup',
+          consentReferenceId: () => undefined,
+          shouldRedirect: ({ user }) => user.twoFactorEnabled !== true,
+        },
+        customAccessTokenClaims: ({ user, metadata }) => ({
+          // Roles are read from the user row at every issue, so a role change shows up at the next refresh.
+          roles: String((user as { role?: string } | null | undefined)?.role ?? 'operator')
+            .split(',')
+            .map((role) => role.trim())
+            .filter(Boolean),
+          device_id: metadata?.device_id,
+        }),
+      }),
+      deviceRegistrationPlugin(db, env),
+    ],
+  })
+}
+
+export type Auth = ReturnType<typeof createAuth>

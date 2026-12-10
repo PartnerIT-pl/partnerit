@@ -1,0 +1,164 @@
+//! The approval gate on the MCP host's side: the `approval_wait` tool and the hold of the agent's own shell commands
+//! in the pre-tool hook (the counterpart of blast-radius' `tool.call` handler for `Bash`, `blast-radius.mjs:64-138`).
+//!
+//! The hook must answer within the hook bridge's deadline (5 s), so it never waits for the user. For a risky command
+//! (`rm -r`, `git reset --hard`, `git push --force`, migrations: `partnerit_classify::guard::assess_local`) it registers a
+//! hold, starts the read-only measurement in the background and denies the call with the approval id. The agent waits
+//! with `approval_wait`; after an approval it repeats the identical command, and the hook lets exactly that call
+//! through once ([`partnerit_approvals::Approvals::redeem_matching`]).
+//!
+//! Deliberate differences from the original: the original blocked the `Bash` call until the decision and then ran it;
+//! here the agent repeats it (an MCP host cannot keep a CLI's hook waiting for ten minutes). The approval is bound to
+//! the command text and to the working directory the CLI reported, so the same text repeated in another directory is
+//! held again (the measurement was made in the first one). Unlike the SSH holds, which also require that nothing else was
+//! sent in the session since the hold (a send counter, `partnerit_ssh`'s `approval_gate`), a local approval has no such
+//! counter: the application does not see what the agent's shell ran between the hold and the repeat (commands that pass
+//! the hook unheld are not reported back, and a shell can change state without a tool call), so the binding to the
+//! working directory the CLI reports is the strongest check available here. A risky command with a secret on its line is refused, not
+//! held: a secret is never shown for approval (plan, secret leak table).
+
+use crate::registry::{CallContext, Registry, RegistryError, ToolError, ToolOutput, ToolSpec};
+use partnerit_approvals::{Approvals, HoldSpec, State, Status};
+use partnerit_gate::agent_text;
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The tool the agent waits with.
+pub const APPROVAL_WAIT_TOOL: &str = "approval_wait";
+/// How long one `approval_wait` call waits by default: well under the CLIs' tool time-outs and below the default of
+/// `tmux_ssh_wait` (100 s); the agent calls again while the hold is pending.
+pub const DEFAULT_WAIT: Duration = Duration::from_secs(30);
+/// The longest wait one call may ask for.
+pub const MAX_WAIT_SECS: i64 = 60;
+
+/// Registers `approval_wait`.
+pub(crate) fn register(registry: &Registry, approvals: Arc<Approvals>) -> Result<(), RegistryError> {
+    registry.register(
+        ToolSpec {
+            name: APPROVAL_WAIT_TOOL.into(),
+            description: "Wait for the user's decision on a command the application is holding for approval. Give the \
+                          approval id from the held result. Returns the state: pending (call again), approved (then \
+                          repeat the held call as the message says), cancelled or timed_out (the command will not run; \
+                          do not retry it in another form). Only the user decides, in the application's window; this \
+                          tool cannot approve anything."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "approval": {"type": "string", "description": "The approval id (ap-...) from the held result"},
+                    "timeout_s": {"type": "integer", "description": format!("Longest wait in this call, seconds (default {}, at most {MAX_WAIT_SECS})", DEFAULT_WAIT.as_secs())},
+                },
+                "required": ["approval"],
+                "additionalProperties": false,
+            }),
+        },
+        Arc::new(move |ctx: CallContext, args: Map<String, Value>| {
+            let approvals = approvals.clone();
+            Box::pin(async move { approval_wait(&approvals, &ctx, &args).await })
+        }),
+    )
+}
+
+async fn approval_wait(approvals: &Approvals, ctx: &CallContext, args: &Map<String, Value>) -> Result<ToolOutput, ToolError> {
+    let id = args.get("approval").and_then(Value::as_str).unwrap_or_default();
+    let wait = match args.get("timeout_s").and_then(Value::as_i64) {
+        None => DEFAULT_WAIT,
+        Some(n) if (1..=MAX_WAIT_SECS).contains(&n) => Duration::from_secs(n as u64),
+        Some(n) => return Err(ToolError::new("usage", format!("`timeout_s` must be 1..{MAX_WAIT_SECS} seconds (got {n})"))),
+    };
+    let Some(st) = approvals.wait(ctx.conversation.as_str(), id, wait).await else {
+        let shown: String = id.chars().take(40).map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '?' }).collect();
+        let msg = agent_text::not_valid(&partnerit_approvals::ApprovalId::from(shown.as_str()), &partnerit_gate::hold::RedeemError::NotFound);
+        return Err(ToolError::new("no_such_approval", json!({"error": "no_such_approval", "message": msg}).to_string()));
+    };
+    Ok(ToolOutput::text(serde_json::to_string_pretty(&wait_result(&st)).unwrap_or_default()))
+}
+
+fn wait_result(st: &Status) -> Value {
+    let message = if st.state == State::Approved && st.used {
+        format!("The approved command already ran (approval {} was used once); it cannot be used again.", st.id)
+    } else {
+        Approvals::agent_text(st)
+    };
+    json!({
+        "approval": st.id.as_str(),
+        "state": st.state,
+        "used": st.used,
+        "message": message,
+        "impact": st.summary,
+        "measuring": st.measuring,
+        "remaining_s": st.remaining.as_secs(),
+    })
+}
+
+/// What the local gate decided for one shell command of the agent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LocalGate {
+    /// Nothing risky: the other rules decide.
+    Pass,
+    /// The user approved exactly this command earlier; this call uses the approval.
+    Approved { approval: String },
+    /// Held for the user's decision (a new hold, or the one that already waits for this command).
+    Held { approval: String, risks: Vec<String>, message: String },
+    /// A risky command with a secret on its line: refused, not held.
+    Secret { rule: String },
+    /// The hold could not be recorded: refused (fail closed).
+    Failed { message: String },
+}
+
+/// The text the approval is bound to: what runs, where.
+fn local_exact(command: &str, cwd: Option<&str>) -> String {
+    format!("local shell\n{}\n{command}", cwd.unwrap_or(""))
+}
+
+/// The local gate for a shell command of the agent (`cwd` from the hook payload).
+pub fn local_gate(approvals: &Arc<Approvals>, conversation: &str, command: &str, cwd: Option<&str>) -> LocalGate {
+    let risks = partnerit_classify::guard::assess_local(command);
+    if risks.is_empty() {
+        return LocalGate::Pass;
+    }
+    if let Some(rule) = partnerit_classify::guard::assess_typed_text(command).secret {
+        return LocalGate::Secret { rule: rule.as_str().to_string() };
+    }
+    let exact = local_exact(command, cwd);
+    if let Some(id) = approvals.redeem_matching(&exact, conversation, None) {
+        return LocalGate::Approved { approval: id.as_str().to_string() };
+    }
+    let kinds: Vec<String> = risks.iter().map(|r| r.kind().to_string()).collect();
+    let held = |st: &Status| LocalGate::Held {
+        approval: st.id.as_str().to_string(),
+        risks: kinds.clone(),
+        message: format!(
+            "{} When approval_wait reports it approved, run exactly the same shell command again, unchanged, from the same directory.",
+            agent_text::held(&st.id, &st.summary)
+        ),
+    };
+    if let Some(st) = approvals.existing(&exact, conversation, None) {
+        return held(&st);
+    }
+    let spec = HoldSpec {
+        display: approvals.redact(command),
+        exact,
+        conversation: conversation.to_string(),
+        session: None,
+        origin: "local shell".into(),
+        forced: false,
+        rule: None,
+        risks: kinds.clone(),
+    };
+    match approvals.hold_local(&spec, command, risks, cwd.map(PathBuf::from)) {
+        Ok(st) => held(&st),
+        Err(e) => LocalGate::Failed { message: format!("Denied by the partnerit application: the command needs the user's approval, but {e}. Nothing ran.") },
+    }
+}
+
+/// The denial text for a risky local command with a secret.
+pub fn secret_message(rule: &str) -> String {
+    format!(
+        "Denied by the partnerit application: this command would change or delete data and it carries a secret on \
+         its command line (rule {rule}), so it is not shown to the user for approval. Do not put credentials on a command \
+         line; ask the user to run it themselves."
+    )
+}

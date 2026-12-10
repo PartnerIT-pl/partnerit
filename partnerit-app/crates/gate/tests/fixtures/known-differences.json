@@ -1,0 +1,17 @@
+{
+ "note": "Cases where partnerit-gate deliberately differs from blast-radius. Each must still differ (the test fails on a stale entry).",
+ "differences": [
+  {
+   "section": "ps_read",
+   "index": 22,
+   "field": "lines",
+   "reason": "A list of more than LIST_MAX lines from the worker (here 15 logged-on sessions) is cut to LIST_MAX so the window always gets a bounded list; the original listed every line. The session count in the summary is still the full count."
+  },
+  {
+   "section": "ps_read",
+   "index": 22,
+   "field": "more",
+   "reason": "The lines cut to LIST_MAX are counted in `more` (5 here); the original listed them all and had no `more` for this measurement."
+  }
+ ]
+}

@@ -1,0 +1,1164 @@
+//! The application's services in the window process: the audit writer, the MCP host with its tools and its socket, the
+//! approvals service with the approval panel, the password endpoint, the SSH layer, the registry of hosts and systems,
+//! the `bd` tool and the agent launches. [`Services`] owns them.
+//!
+//! Lifecycle (the plan: the login gates all work, and its end ends every session):
+//! - created only after a login, once the bundled core is ready ([`start_work`]); nothing listens before that;
+//! - stopped and dropped when the login ends (logout, revocation, end of the offline time: the gate's "end every
+//!   session" hook) and when the window closes ([`Services::stop_blocking`]), in this order: open password questions
+//!   are answered with a cancel and pending holds are withdrawn as cancelled by the application; the MCP socket stops
+//!   (its open connections are cut, so no agent can start a new call); every agent launch ends (its program is killed,
+//!   its credentials stop working, its directory is removed); every SSH session ends; the sockets' directories are
+//!   removed and the host with its tools, the registry and the Beads handle are dropped;
+//! - created again at the next login.
+//!
+//! The audit writer is the exception: it is kept for the life of the process (per device id), because it holds an
+//! exclusive lock on its file and a tool call still finishing after a logout could otherwise make the next login's
+//! open fail. Its records carry the user of each login. The incident store is kept the same way (it is the file of the
+//! incidents inbox, and an incident can arrive from a call that is still finishing).
+//!
+//! Synchronisation (work package 5.5, `sync.rs`): at the start, after the registry and the `bd` tool, the queue of the
+//! device is opened, the feeder is opened on it (before anything is uploaded), and the feeder's loop and the uploader
+//! start on their own threads; the sink chain `QueueSink(queue, store)` is set on the MCP host and the SSH manager. At
+//! the stop it comes after the SSH sessions ended (their closing records are then in the audit log): the feeder takes
+//! the last records, the uploader gets a few seconds to send what is waiting, both stop, and unsent items stay in the
+//! queue for the next login of the same device. The development build without login and the standalone work mode (no queue, no uploader, status
+//! `disabled`) do not synchronise.
+//!
+//! Data directory: the one of the work mode in force (`settings::data_dir_for`): the server mode keeps the directory it
+//! always had, the standalone mode records everything in its subdirectory `standalone/`.
+//!
+//! Every tool call first asks the login gate (the host's call check): without a valid ticket it is refused.
+//!
+//! The knowledge base (`partnerit-kb`, through `partnerit-feed`) is opened at `<data directory>/kb/` after the registry, like it
+//! released between logins; its change list and the registry's are sources of the feeder (`kb`, `registry`). The
+//! knowledge tools for agents (`partnerit-kb-tools`: `kb_collect`, `kb_system`, `kb_search`, `kb_note`, and the digest after a
+//! connect) are registered after the incident sink is set, with the window's knowledge base, registry, Beads handle,
+//! audit writer and sink; without the registry or the knowledge base they are absent (one log line). The layer is kept
+//! in [`Running::knowledge`] for the view's settings (`kb_view.rs`), which also sends `kb_changed` while the services
+//! run. A connect that records a new host asks the server about it and sends `registry_host_observed` (see
+//! `registry.rs`).
+//!
+//! Files: the audit log is `<data directory>/audit/<device id>.jsonl` (one file per device id, because a file's
+//! device must not change), the incident store `<data directory>/incidents/<device id>.json`, the queue
+//! `<data directory>/sync/<device id>/queue` and the feeder's cursors `<data directory>/sync/<device id>/feed`. The registry of hosts and systems is `<data directory>/systems/`, the Beads databases are
+//! below `<data directory>/beads/`. The password socket is `<runtime directory>/askpass/askpass.sock`, the MCP socket
+//! of the agents `<runtime directory>/mcp/app.sock`, the launch directories `<runtime directory>/launches/`, where the
+//! runtime directory is `$XDG_RUNTIME_DIR/partnerit` for the installed application and the private temporary
+//! directory of the bundled core otherwise.
+
+use crate::agents::{Agents, ProcessId};
+use crate::bundled_core::{Core, Manager};
+use crate::error::ApiError;
+use crate::gate::{refusal_for_agent, Gate};
+use crate::mode::{self, Isolation};
+use crate::prompts::{self, Choice, PromptsView, Typed, WindowPrompts};
+use crate::sync::{SyncParts, SyncRun, SyncView};
+use partnerit_approvals::{Approvals, ApprovalId, Config as ApprovalsConfig, Panel, PanelDecision, Status};
+use crate::settings::WorkMode;
+use partnerit_audit::{Context, Event, SystemClock, Writer, WriterConfig};
+use partnerit_mcp::{Host, HostConfig, HostEvent, PeerCheck, ServerHandle};
+use partnerit_ssh::askpass::{AskpassConfig, AskpassService};
+use partnerit_ssh::audit::AskpassAudit;
+use partnerit_secrets::{IncidentSink, IncidentStore};
+use partnerit_ssh::{SshManager, SshSettings};
+use partnerit_sync::Queue;
+use partnerit_feed::partnerit_kb::Kb;
+use partnerit_systems::Registry;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
+use tauri::{AppHandle, Manager as _, State};
+
+/// The event that carries the pending holds to the page.
+pub const APPROVALS_EVENT: &str = "approvals";
+/// Longest wait for the user on one question of `ssh` or `su`.
+const ASK_TIMEOUT: Duration = Duration::from_secs(120);
+/// Longest time the end of the SSH sessions may take when the login ends.
+const END_LIMIT: Duration = Duration::from_secs(20);
+/// Longest time the end of the agent launches may take when the login ends.
+const AGENTS_END_LIMIT: Duration = Duration::from_secs(15);
+/// How long the next login waits for the registry of the previous one to be released (its lock file is held until
+/// the last handle is gone; the connection tasks of the MCP socket drop theirs shortly after they are aborted).
+const REGISTRY_RELEASE: Duration = Duration::from_secs(3);
+/// The tool whose success makes the registry observe the session's host evidence.
+const CONNECT_TOOL: &str = "tmux_ssh_connect";
+/// The audit record kind of a change of the work mode.
+pub const WORK_MODE_CHANGED: &str = "work_mode_changed";
+/// Device id of the development build without login (it has no ticket).
+const DEV_DEVICE: &str = "device-development";
+/// Device id of the standalone work mode (it has no ticket either); its records live in their own data directory.
+const STANDALONE_DEVICE: &str = "device-standalone";
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The services of one login.
+pub struct Running {
+    /// Read by the self-test (direct tool call, the tools offered); the agents and the socket hold their own handles.
+    #[cfg_attr(not(feature = "ui-selftest"), allow(dead_code))]
+    pub host: Arc<Host>,
+    pub ssh: Arc<SshManager>,
+    pub agents: Arc<Agents>,
+    /// The registry of hosts and systems; `None` when it could not be opened (then the `bd` tool is absent too). Read
+    /// by the self-test now and by the naming dialog of the next work package.
+    pub systems: Option<Arc<Registry>>,
+    /// The knowledge base; `None` when it could not be opened. Used by the attach command (`registry.rs`).
+    pub kb: Option<Arc<Kb>>,
+    /// The knowledge layer of the agents' tools (settings of the collection); `None` when the registry or the knowledge
+    /// base is not open.
+    pub knowledge: Option<Arc<partnerit_kb_tools::KnowledgeLayer>>,
+    /// Sends the `kb_changed` event when the knowledge base changes.
+    kb_watcher: Option<tauri::async_runtime::JoinHandle<()>>,
+    /// The MCP socket; taken (and so stopped) first when the services stop.
+    server: Mutex<Option<ServerHandle>>,
+    pub mcp_dir: PathBuf,
+    panel: Arc<Panel>,
+    prompts: Arc<WindowPrompts>,
+    askpass_dir: PathBuf,
+    watcher: tauri::async_runtime::JoinHandle<()>,
+    /// Records the hosts of successful SSH connects in the registry.
+    observer: Option<tauri::async_runtime::JoinHandle<()>>,
+    /// Sends the `sessions` event when the list of sessions changes.
+    sessions_watcher: tauri::async_runtime::JoinHandle<()>,
+    audit: Arc<Writer>,
+    incidents: Arc<IncidentStore>,
+    /// The synchronisation, or why it did not start (shown in its status).
+    sync: Result<Arc<SyncRun>, String>,
+    /// Sends the `sync` event when the status changes.
+    sync_watcher: tauri::async_runtime::JoinHandle<()>,
+    /// The standalone work mode: the status of the synchronisation is `disabled`.
+    standalone: bool,
+}
+
+impl Running {
+    pub fn incident_store(&self) -> &Arc<IncidentStore> {
+        &self.incidents
+    }
+
+    pub fn audit(&self) -> &Arc<Writer> {
+        &self.audit
+    }
+
+    pub fn sync_run(&self) -> Option<&Arc<SyncRun>> {
+        self.sync.as_ref().ok()
+    }
+
+    /// The status of the synchronisation; without it (it did not start, or the development build) the reason.
+    pub fn sync_view(&self) -> SyncView {
+        sync_view_of(&self.sync, self.standalone)
+    }
+
+    /// The CLI of the agent launch of the window that runs the conversation with this identifier.
+    pub fn launch_cli(&self, conversation: &str) -> Option<&'static str> {
+        self.agents.cli_of_conversation(conversation)
+    }
+}
+
+fn sync_view_of(sync: &Result<Arc<SyncRun>, String>, standalone: bool) -> SyncView {
+    if standalone {
+        return SyncView::disabled();
+    }
+    match sync {
+        Ok(run) => run.view(),
+        Err(why) if why.is_empty() => SyncView::stopped(),
+        Err(why) => SyncView {
+            problems: vec![crate::sync::Problem { kind: "start", stream: None, detail: why.clone() }],
+            state: "problem",
+            ..SyncView::stopped()
+        },
+    }
+}
+
+/// The owner of the services (managed by Tauri as `Arc<Services>`).
+pub struct Services {
+    app: AppHandle,
+    gate: Arc<Gate>,
+    /// Everything the application records goes below it: the data directory of the work mode in force.
+    data_dir: PathBuf,
+    runtime_dir: PathBuf,
+    /// The standalone work mode: no login, no server, no synchronisation.
+    standalone: bool,
+    /// Set when the user may work, cleared when the login ends; a start that finds it cleared does nothing.
+    wanted: AtomicBool,
+    /// The application is ending ([`Services::close_blocking`]): nothing starts the services again.
+    closing: AtomicBool,
+    /// Serialises starting and stopping.
+    lifecycle: tokio::sync::Mutex<()>,
+    running: Mutex<Option<Arc<Running>>>,
+    /// The audit writer, kept for the process (see the module documentation).
+    audit: Mutex<Option<(String, Arc<Writer>)>>,
+    /// The incident store, kept for the process like the audit writer (per device id).
+    incidents: Mutex<Option<(String, Arc<IncidentStore>)>>,
+    /// The queue of the last login, to wait for its release before the next one opens it (its lock file is held
+    /// until the last handle is gone).
+    last_queue: Mutex<Weak<Queue>>,
+    /// The last password socket, for the self-test's check that nothing was left.
+    #[allow(dead_code)] // read only by the self-test build
+    last_socket: Mutex<Option<PathBuf>>,
+    /// The bundled `bd`, verified once per process (hashing it takes a while); the error text when it failed.
+    bd: tokio::sync::Mutex<Option<Result<partnerit_beads::VerifiedBd, String>>>,
+    /// Every agent program the window started, for the self-test's check that none is left.
+    started_agents: Arc<Mutex<Vec<ProcessId>>>,
+    /// The registry of the last login, to wait for its release before the next one opens it.
+    last_registry: Mutex<Weak<Registry>>,
+    /// The knowledge base of the last login, released like the registry.
+    last_kb: Mutex<Weak<Kb>>,
+}
+
+/// The runtime directory of this application: the password socket's directory and the core's socket (`core/`) go there.
+pub fn runtime_dir(iso: Isolation, user: &str) -> PathBuf {
+    let temp = std::env::temp_dir();
+    match iso {
+        Isolation::Private { selftest } => temp.join(mode::private_dir_name(selftest, user)),
+        Isolation::User => match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+            Some(d) => PathBuf::from(d).join("partnerit"),
+            None => temp.join(format!("partnerit-run-{}", mode::safe_user(user))),
+        },
+    }
+}
+
+/// The password helper next to the application's executable, where the bundle puts it (Tauri's `externalBin` lands
+/// beside the main binary; the self-test build puts it there with cargo). Never a helper from `PATH`: when it is
+/// missing, `tmux_ssh_connect` fails and says so.
+pub fn askpass_helper(exe: Option<&Path>) -> PathBuf {
+    let name = if cfg!(windows) { "partnerit-askpass.exe" } else { "partnerit-askpass" };
+    exe.and_then(Path::parent).map(|d| d.join(name)).unwrap_or_else(|| PathBuf::from("/nonexistent").join(name))
+}
+
+/// The stores whose change lists the feeder reads (each absent when it could not be opened).
+struct FeedStores {
+    beads: Option<partnerit_beads::Beads>,
+    kb: Option<Arc<Kb>>,
+    registry: Option<Arc<Registry>>,
+}
+
+/// A safe file name for a device id.
+fn file_name_of(device: &str) -> String {
+    let s: String = device.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(80).collect();
+    if s.is_empty() {
+        "device".into()
+    } else {
+        s
+    }
+}
+
+/// The text the agent gets for an `EndReason` in the SSH records ("session closed: ...").
+fn end_text(reason: partnerit_auth::EndReason) -> &'static str {
+    use partnerit_auth::EndReason as R;
+    match reason {
+        R::Logout => "the user logged out",
+        R::Revoked => "the user's access was revoked",
+        R::OfflineGrace => "the server could not be reached for too long",
+        R::ExpiredNoRefresh => "the login expired",
+    }
+}
+
+impl Services {
+    /// `data_dir` is the directory of the work mode in force (`settings::data_dir_for`).
+    pub fn new(app: AppHandle, gate: Arc<Gate>, data_dir: PathBuf, runtime_dir: PathBuf, standalone: bool) -> Arc<Services> {
+        Arc::new(Services {
+            app,
+            gate,
+            data_dir,
+            runtime_dir,
+            standalone,
+            wanted: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            lifecycle: tokio::sync::Mutex::new(()),
+            running: Mutex::new(None),
+            audit: Mutex::new(None),
+            incidents: Mutex::new(None),
+            last_queue: Mutex::new(Weak::new()),
+            last_socket: Mutex::new(None),
+            bd: tokio::sync::Mutex::new(None),
+            started_agents: Arc::new(Mutex::new(Vec::new())),
+            last_registry: Mutex::new(Weak::new()),
+            last_kb: Mutex::new(Weak::new()),
+        })
+    }
+
+    /// The agent programs the window started that are still running (the self-test's report).
+    pub fn agent_processes_alive(&self) -> Vec<u32> {
+        lock(&self.started_agents).iter().filter(|p| p.alive()).map(|p| p.pid).collect()
+    }
+
+    /// How many agent programs the window has started (self-test).
+    #[allow(dead_code)] // used only by the self-test build
+    pub fn agent_processes_started(&self) -> usize {
+        lock(&self.started_agents).len()
+    }
+
+    /// The runtime directory (sockets, launch directories).
+    #[allow(dead_code)] // used only by the self-test build
+    pub fn runtime_dir(&self) -> &Path {
+        &self.runtime_dir
+    }
+
+    /// The tab of `terminal` is closing: when it is an agent's, its launch ends first.
+    pub async fn close_agent_terminal(&self, terminal: &str) {
+        if let Some(r) = self.running() {
+            r.agents.close_terminal(terminal).await;
+        }
+    }
+
+    /// The bundled `bd`, located and verified on the first call (on a blocking thread: it hashes the file).
+    async fn verified_bd(&self) -> Result<partnerit_beads::VerifiedBd, String> {
+        let mut slot = self.bd.lock().await;
+        if let Some(r) = slot.as_ref() {
+            return r.clone();
+        }
+        let resource_dir = self.app.path().resource_dir().ok();
+        let r = tauri::async_runtime::spawn_blocking(move || partnerit_beads::VerifiedBd::locate(resource_dir.as_deref()).map_err(|e| e.to_string()))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        *slot = Some(r.clone());
+        r
+    }
+
+    /// Opens the registry of hosts and systems, waiting (bounded) for the previous login's handle to be released.
+    async fn open_registry(&self) -> Result<Arc<Registry>, String> {
+        let dir = self.data_dir.join("systems");
+        create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let deadline = tokio::time::Instant::now() + REGISTRY_RELEASE;
+        loop {
+            match Registry::open(&dir) {
+                Ok(r) => {
+                    let r = Arc::new(r);
+                    *lock(&self.last_registry) = Arc::downgrade(&r);
+                    return Ok(r);
+                }
+                Err(partnerit_systems::Error::Locked { .. }) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+
+    /// Opens the knowledge base, waiting (bounded) for the previous login's handle to be released.
+    async fn open_kb(&self) -> Result<Arc<Kb>, String> {
+        let dir = self.data_dir.join("kb");
+        create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let deadline = tokio::time::Instant::now() + REGISTRY_RELEASE;
+        loop {
+            match Kb::open(&dir) {
+                Ok(k) => {
+                    let k = Arc::new(k);
+                    *lock(&self.last_kb) = Arc::downgrade(&k);
+                    return Ok(k);
+                }
+                Err(partnerit_feed::partnerit_kb::Error::Locked { .. }) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+
+    /// The server address of the login, if known. None in the standalone work mode.
+    pub(crate) fn server_url(&self) -> Option<String> {
+        self.gate.server_url()
+    }
+
+    /// The standalone work mode: nothing may talk to the server.
+    pub(crate) fn is_standalone(&self) -> bool {
+        self.standalone
+    }
+
+    /// The device id of the records of a run without a ticket.
+    fn local_device(&self) -> String {
+        if self.standalone { STANDALONE_DEVICE } else { DEV_DEVICE }.to_string()
+    }
+
+    /// The data directory (the login's ticket file is there).
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// Opens the queue of the device, waiting (bounded) for the previous login's handle to be released.
+    async fn open_queue(&self, dir: &Path) -> Result<Arc<Queue>, String> {
+        create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let deadline = tokio::time::Instant::now() + REGISTRY_RELEASE;
+        loop {
+            match Queue::open(dir) {
+                Ok(q) => {
+                    let q = Arc::new(q);
+                    *lock(&self.last_queue) = Arc::downgrade(&q);
+                    return Ok(q);
+                }
+                Err(partnerit_sync::Error::Locked(_)) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(e) => return Err(format!("the queue {} could not be opened: {e}", dir.display())),
+            }
+        }
+    }
+
+    /// The incident store of the device (`<data directory>/incidents/<device id>.json`), opened once per process.
+    fn incident_store_for(&self, device: &str, audit: &Arc<Writer>) -> Result<Arc<IncidentStore>, String> {
+        let mut slot = lock(&self.incidents);
+        if let Some((d, s)) = slot.as_ref() {
+            if d == device {
+                return Ok(s.clone());
+            }
+        }
+        let dir = self.data_dir.join("incidents");
+        create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = dir.join(format!("{}.json", file_name_of(device)));
+        let store = Arc::new(IncidentStore::open(&path, Some(audit.clone())).map_err(|e| e.to_string())?);
+        let app = self.app.clone();
+        let weak = Arc::downgrade(&store);
+        store.set_listener(move || {
+            if let Some(store) = weak.upgrade() {
+                crate::inbox::emit(&app, &store);
+            }
+        });
+        *slot = Some((device.to_string(), store.clone()));
+        Ok(store)
+    }
+
+    /// The `bd` tool on the bundled `bd`, with the Beads root under the data directory. Its absence is one log line.
+    async fn register_beads(&self, host: &Host, systems: Option<&Arc<Registry>>, audit: &Arc<Writer>, user: Option<String>) -> Option<partnerit_beads::Beads> {
+        let Some(systems) = systems else {
+            eprintln!("[partnerit] the bd tool is not offered: the registry of hosts and systems is not open");
+            return None;
+        };
+        let bd = match self.verified_bd().await {
+            Ok(bd) => bd,
+            Err(e) => {
+                eprintln!("[partnerit] the bd tool is not offered: the bundled bd could not be verified ({e})");
+                return None;
+            }
+        };
+        let actor = user.clone().unwrap_or_else(|| "partnerit".to_string());
+        let beads = match partnerit_beads::Beads::new(partnerit_beads::Config::new(self.data_dir.join("beads"), actor), bd) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[partnerit] the bd tool is not offered: the Beads data root could not be prepared ({e})");
+                return None;
+            }
+        };
+        // The feeder reads the journals of the same databases (a clone shares them).
+        if let Err(e) = partnerit_beads::tool::register_tools(host.registry(), beads.clone(), systems.clone(), audit.clone(), user) {
+            eprintln!("[partnerit] the bd tool is not offered: {e}");
+            return None;
+        }
+        Some(beads)
+    }
+
+    /// The services of the current login, if they run.
+    pub fn running(&self) -> Option<Arc<Running>> {
+        lock(&self.running).clone()
+    }
+
+    /// Like [`Services::running`], as the page's error.
+    pub(crate) fn require(&self) -> Result<Arc<Running>, ApiError> {
+        self.running().ok_or_else(|| ApiError::new("services_stopped"))
+    }
+
+    /// Like [`Services::require`], after the login gate (the commands of the inbox and the synchronisation, like those
+    /// of the audit view, are refused without a valid login).
+    pub(crate) fn require_login(&self) -> Result<Arc<Running>, ApiError> {
+        self.gate.may_start_work()?;
+        self.require()
+    }
+
+    /// The window's handle, for the events of the commands in other modules.
+    pub fn app(&self) -> &AppHandle {
+        &self.app
+    }
+
+    /// Who the user is in the audit records of their own actions (the sessions panel's pause, resume, disconnect).
+    pub fn user_label(&self) -> String {
+        self.gate.account().map(|(user, _)| user).unwrap_or_else(|| "user".to_string())
+    }
+
+    /// The audit log of the logged-in user on this workstation (`<data directory>/audit/<device id>.jsonl`), for the
+    /// audit view. It asks the same gate as the other commands and does not need the services: the file is readable
+    /// between the login and the start of the services, and after they stop. The file may not exist yet.
+    pub(crate) fn audit_path(&self) -> Result<PathBuf, ApiError> {
+        self.gate.may_start_work()?;
+        let device = match self.gate.account() {
+            Some((_, device)) => device,
+            None if self.gate.allows_all() => self.local_device(),
+            None => return Err(ApiError::new("login_required")),
+        };
+        Ok(self.data_dir.join("audit").join(format!("{}.jsonl", file_name_of(&device))))
+    }
+
+    /// Writes the record `work_mode_changed` (`{"from":"server","to":"standalone"}`) to the audit log of the mode that is
+    /// being left, so that the manager sees in the log of the server mode that the workstation left it. The kind is
+    /// open (like every kind the models do not name); the server takes any kind. Without a login in the server mode
+    /// the device of the log is not known, and nothing is written.
+    pub(crate) fn record_work_mode_change(&self, from: WorkMode, to: WorkMode) -> Result<(), String> {
+        let (user, device) = match self.gate.account() {
+            Some((user, device)) => (Some(user), device),
+            None if self.gate.allows_all() => (None, self.local_device()),
+            None => return Err("nobody is logged in, so the device of the audit log is not known".into()),
+        };
+        let audit = self.audit_for(&device)?;
+        let ctx = Context { user_id: user, ..Context::default() };
+        let data = json!({ "from": from.as_str(), "to": to.as_str() });
+        audit.append(&ctx, Event::Unknown { kind: WORK_MODE_CHANGED.into(), data }).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// The sequence number of the last record the writer of `path` appended, when this process has that writer (so the
+    /// audit view can tell that nothing is new without reading the file).
+    pub(crate) fn audit_head(&self, path: &Path) -> Option<u64> {
+        lock(&self.audit).as_ref().filter(|(_, w)| w.path() == path).map(|(_, w)| w.head().last_seq)
+    }
+
+    /// The user may work: a start that follows will create the services.
+    pub fn want(&self) {
+        self.wanted.store(true, Ordering::SeqCst);
+    }
+
+    /// Creates the services when they are wanted, the login gate lets work start and the core is ready. Harmless to
+    /// call again (a renewal calls it every few minutes).
+    pub async fn start(&self) {
+        let _turn = self.lifecycle.lock().await;
+        if self.closing.load(Ordering::SeqCst) || !self.wanted.load(Ordering::SeqCst) || self.running().is_some() || self.gate.may_start_work().is_err() {
+            return;
+        }
+        let core = match self.app.state::<Manager>().core_now() {
+            Ok(core) => core,
+            Err(e) => {
+                eprintln!("[partnerit] the tools are not started: the terminal service is not ready ({})", e.code);
+                return;
+            }
+        };
+        match self.create(core).await {
+            Ok(running) => {
+                *lock(&self.running) = Some(running.clone());
+                emit_prompts(&self.app, running.prompts.view());
+                emit_approvals(&self.app, &running.panel, &running.ssh);
+                crate::sessions::emit(&self.app, crate::sessions::rows_of(&running));
+                crate::page::emit(&self.app, crate::sync::EVENT, running.sync_view());
+                crate::inbox::emit(&self.app, running.incident_store());
+            }
+            Err(e) => eprintln!("[partnerit] the tools could not be started: {e}"),
+        }
+    }
+
+    fn audit_for(&self, device: &str) -> Result<Arc<Writer>, String> {
+        let mut slot = lock(&self.audit);
+        if let Some((d, w)) = slot.as_ref() {
+            if d == device {
+                return Ok(w.clone());
+            }
+        }
+        let dir = self.data_dir.join("audit");
+        create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = dir.join(format!("{}.jsonl", file_name_of(device)));
+        let writer = Writer::open(&path, WriterConfig { device_id: device.to_string() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock))
+            .map_err(|e| format!("the audit log {} could not be opened: {e}", path.display()))?;
+        let writer = Arc::new(writer);
+        *slot = Some((device.to_string(), writer.clone()));
+        Ok(writer)
+    }
+
+    async fn create(&self, core: Arc<Core>) -> Result<Arc<Running>, String> {
+        let (user, device) = match self.gate.account() {
+            Some((user, device)) => (Some(user), device),
+            None if self.gate.allows_all() => (None, self.local_device()),
+            None => return Err("no login".into()),
+        };
+        let audit = self.audit_for(&device)?;
+        let incidents = self.incident_store_for(&device, &audit)?;
+
+        let host = Host::new(HostConfig { app_version: env!("CARGO_PKG_VERSION").into(), user_id: user.clone() }, audit.clone());
+        let check = self.gate.checker();
+        host.set_call_check(Arc::new(move || check().map_err(|e| refusal_for_agent(&e))));
+
+        let (approvals, panel) = Approvals::new(audit.clone(), ApprovalsConfig::new(Arc::new(partnerit_secrets::AuditRedactor), user.clone()));
+        host.enable_approvals(approvals.clone()).map_err(|e| format!("approval_wait: {e:?}"))?;
+        let panel = Arc::new(panel);
+
+        let app = self.app.clone();
+        let prompts = Arc::new(WindowPrompts::new(move |view| emit_prompts(&app, view)));
+        let askpass_dir = self.runtime_dir.join("askpass");
+        let helper = askpass_helper(std::env::current_exe().ok().as_deref());
+        if !helper.is_file() {
+            eprintln!("[partnerit] the password helper is missing at {}; SSH connections will be refused", helper.display());
+        }
+        let askpass = AskpassService::start(
+            AskpassConfig { dir: askpass_dir.clone(), helper, ask_timeout: ASK_TIMEOUT },
+            prompts.clone(),
+            Arc::new(AskpassAudit::new(audit.clone(), user.clone())),
+        )
+        .map_err(|e| format!("the password endpoint {}: {e}", askpass_dir.display()))?;
+        *lock(&self.last_socket) = Some(askpass.socket_path().to_path_buf());
+
+        #[allow(unused_mut)] // changed only by the self-test build
+        let mut settings = SshSettings::from_environment();
+        settings.user_id = user.clone();
+        #[cfg(feature = "ui-selftest")]
+        crate::selftest_tools::adjust_ssh(&mut settings);
+        let ssh = SshManager::new(core.client.clone(), askpass, audit.clone(), settings);
+        ssh.set_approvals(approvals);
+        partnerit_ssh::register_tools(host.registry(), &ssh).map_err(|e| format!("the SSH tools: {e:?}"))?;
+
+        // The registry of hosts and systems, and the `bd` tool on it. Either may be missing; the other tools still work.
+        let systems = match self.open_registry().await {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("[partnerit] the registry of hosts and systems could not be opened: {e}");
+                None
+            }
+        };
+        let beads = self.register_beads(&host, systems.as_ref(), &audit, user.clone()).await;
+        let kb = match self.open_kb().await {
+            Ok(k) => Some(k),
+            Err(e) => {
+                eprintln!("[partnerit] the knowledge base could not be opened: {e}");
+                None
+            }
+        };
+        let observer = systems.as_ref().map(|s| observe_connects(&self.app, &host, &ssh, s));
+        let kb_beads = beads.clone();
+
+        // The synchronisation, then the sink chain of the incident routes: the queue first, then the store with its audit
+        // record. Without a login (the development build) or when the synchronisation cannot start, the store alone.
+        let sync = match (&user, self.gate.server_url()) {
+            (Some(_), Some(server_url)) => self.start_sync(&device, server_url, &audit, FeedStores { beads, kb: kb.clone(), registry: systems.clone() }, incidents.clone()).await,
+            (Some(_), None) => Err("the server address is not known".to_string()),
+            (None, _) => Err(String::new()),
+        };
+        if let Err(why) = &sync {
+            if !why.is_empty() {
+                eprintln!("[partnerit] the synchronisation did not start: {why}");
+            }
+        }
+        let sink: Arc<dyn IncidentSink> = match &sync {
+            Ok(run) => run.sink.clone(),
+            Err(_) => incidents.clone(),
+        };
+        host.set_incident_sink(sink.clone());
+        ssh.set_incident_sink(sink.clone());
+
+        // The knowledge tools of the agents (and the digest after a connect). They need the registry and the knowledge
+        // base; the Beads handle is optional (the layer then says the issue databases are not available).
+        let knowledge = match (&kb, &systems) {
+            (Some(kb), Some(systems)) => {
+                match partnerit_kb_tools::register_tools(host.registry(), kb.clone(), &ssh, systems.clone(), kb_beads, audit.clone(), sink) {
+                    Ok(layer) => {
+                        // The layer records a new host while the connect runs (its `knowledge` field), before the
+                        // observer below sees the connect finish; it announces the host, the observer then finds it known.
+                        let app = self.app.clone();
+                        layer.on_new_host(Arc::new(move |host| announce_recorded(&app, host)));
+                        Some(layer)
+                    }
+                    Err(e) => {
+                        eprintln!("[partnerit] the knowledge tools are not offered: {e}");
+                        None
+                    }
+                }
+            }
+            _ => {
+                eprintln!("[partnerit] the knowledge tools are not offered: the registry of hosts and systems or the knowledge base is not open");
+                None
+            }
+        };
+        let kb_watcher = kb.as_ref().map(|kb| crate::kb_view::watch(self.app.clone(), kb));
+
+        // The MCP socket of the agents, in its own 0700 directory. Only the helpers next to this executable may connect
+        // (the peer check, as in the test driver); a missing helper makes every agent start fail with a clear error.
+        create_private_dir(&self.runtime_dir).map_err(|e| format!("{}: {e}", self.runtime_dir.display()))?;
+        let (mcp_exe, hook_exe) = crate::agents::bridges(std::env::current_exe().ok().as_deref());
+        for b in [&mcp_exe, &hook_exe] {
+            if !b.is_file() {
+                eprintln!("[partnerit] the helper {} is missing; agents cannot be started", b.display());
+            }
+        }
+        let mcp_dir = self.runtime_dir.join("mcp");
+        let server = partnerit_mcp::serve(host.clone(), &mcp_dir, PeerCheck { mcp_exe: Some(mcp_exe), hook_exe: Some(hook_exe) })
+            .map_err(|e| format!("the MCP socket in {}: {e}", mcp_dir.display()))?;
+        let agents = Agents::new(
+            self.app.clone(),
+            host.clone(),
+            core.client.clone(),
+            server.socket_path().to_path_buf(),
+            self.runtime_dir.clone(),
+            self.started_agents.clone(),
+        );
+
+        let watcher = {
+            let app = self.app.clone();
+            let panel = panel.clone();
+            let ssh = Arc::downgrade(&ssh);
+            let mut changes = panel.subscribe();
+            tauri::async_runtime::spawn(async move {
+                while changes.changed().await.is_ok() {
+                    let Some(ssh) = ssh.upgrade() else { return };
+                    emit_approvals(&app, &panel, &ssh);
+                }
+            })
+        };
+        let sessions_watcher = crate::sessions::watch(self.app.clone(), &host, &ssh, &agents, systems.as_ref());
+        let sync_watcher = {
+            let app = self.app.clone();
+            let sync = sync.clone();
+            let standalone = self.standalone;
+            tauri::async_runtime::spawn(async move {
+                let mut last: Option<SyncView> = None;
+                let mut tick = tokio::time::interval(Duration::from_millis(500));
+                loop {
+                    tick.tick().await;
+                    let view = sync_view_of(&sync, standalone);
+                    if last.as_ref() != Some(&view) {
+                        crate::page::emit(&app, crate::sync::EVENT, view.clone());
+                        last = Some(view);
+                    }
+                }
+            })
+        };
+        Ok(Arc::new(Running {
+            host,
+            ssh,
+            agents,
+            systems,
+            kb,
+            knowledge,
+            kb_watcher,
+            server: Mutex::new(Some(server)),
+            mcp_dir,
+            panel,
+            prompts,
+            askpass_dir,
+            watcher,
+            observer,
+            sessions_watcher,
+            audit,
+            incidents,
+            sync,
+            sync_watcher,
+            standalone: self.standalone,
+        }))
+    }
+
+    /// Opens the queue and the feeder and starts the two threads of the synchronisation (see `sync.rs`).
+    async fn start_sync(
+        &self,
+        device: &str,
+        server_url: String,
+        audit: &Arc<Writer>,
+        stores: FeedStores,
+        store: Arc<IncidentStore>,
+    ) -> Result<Arc<SyncRun>, String> {
+        let device_dir = file_name_of(device);
+        let queue = self.open_queue(&self.data_dir.join("sync").join(&device_dir).join("queue")).await?;
+        SyncRun::start(SyncParts {
+            data_dir: &self.data_dir,
+            device_dir,
+            device_id: device.to_string(),
+            server_url,
+            audit_path: audit.path().to_path_buf(),
+            beads: stores.beads,
+            kb: stores.kb,
+            registry: stores.registry,
+            inner_sink: store,
+            queue,
+        })
+    }
+
+    /// Ends the services (the end of the login, the window closing). Bounded; call it from a thread that is not a
+    /// runtime worker.
+    pub fn stop_blocking(&self, reason: &str) {
+        self.wanted.store(false, Ordering::SeqCst);
+        let stopped = tauri::async_runtime::block_on(async {
+            let _turn = self.lifecycle.lock().await;
+            let Some(r) = lock(&self.running).take() else { return false };
+            r.prompts.cancel_all();
+            let withdrawn = r.panel.cancel_all_pending();
+            // The agents first, before the SSH sessions: the socket stops (its open connections are cut), then every
+            // launch ends, so no agent can issue a new call while the sessions close.
+            lock(&r.server).take();
+            if tokio::time::timeout(AGENTS_END_LIMIT, r.agents.end_all()).await.is_err() {
+                eprintln!("[partnerit] ending the agent launches timed out");
+            }
+            if tokio::time::timeout(END_LIMIT, r.ssh.end_all(reason)).await.is_err() {
+                eprintln!("[partnerit] ending the SSH sessions timed out");
+            }
+            r.watcher.abort();
+            r.sessions_watcher.abort();
+            if let Some(w) = &r.kb_watcher {
+                w.abort();
+            }
+            if let Some(o) = &r.observer {
+                o.abort();
+            }
+            // After the SSH sessions: their closing records are in the audit log now, and the feeder takes them.
+            r.sync_watcher.abort();
+            if let Ok(sync) = &r.sync {
+                sync.stop();
+            }
+            let _ = std::fs::remove_dir_all(&r.askpass_dir);
+            let _ = std::fs::remove_dir_all(&r.mcp_dir);
+            let _ = std::fs::remove_dir_all(r.agents.launches_dir());
+            if withdrawn > 0 {
+                eprintln!("[partnerit] {withdrawn} held command(s) withdrawn: {reason}");
+            }
+            drop(r);
+            // The queue's lock file is released like the registry's, when its last handle goes.
+            let queue = lock(&self.last_queue).clone();
+            let deadline = tokio::time::Instant::now() + REGISTRY_RELEASE;
+            while queue.strong_count() > 0 && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if queue.strong_count() > 0 {
+                eprintln!("[partnerit] the synchronisation queue is still held after the services stopped");
+            }
+            // The registry's lock file is released when its last handle goes; the aborted tasks drop theirs shortly.
+            let registry = lock(&self.last_registry).clone();
+            let deadline = tokio::time::Instant::now() + REGISTRY_RELEASE;
+            while registry.strong_count() > 0 && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if registry.strong_count() > 0 {
+                eprintln!("[partnerit] the registry of hosts and systems is still held after the services stopped");
+            }
+            let kb = lock(&self.last_kb).clone();
+            let deadline = tokio::time::Instant::now() + REGISTRY_RELEASE;
+            while kb.strong_count() > 0 && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if kb.strong_count() > 0 {
+                eprintln!("[partnerit] the knowledge base is still held after the services stopped");
+            }
+            true
+        });
+        if stopped {
+            emit_prompts(&self.app, PromptsView::default());
+            crate::page::emit(&self.app, APPROVALS_EVENT, Vec::<HoldView>::new());
+            crate::page::emit(&self.app, crate::agents::AGENTS_EVENT, Vec::<crate::agents::AgentView>::new());
+            crate::page::emit(&self.app, crate::sessions::EVENT, Vec::<crate::sessions::SessionRow>::new());
+            crate::page::emit(&self.app, crate::sync::EVENT, if self.standalone { SyncView::disabled() } else { SyncView::stopped() });
+        }
+    }
+
+    /// The end of the application (the window closed): ends the services for good. The stop can take seconds (the last
+    /// flush of the synchronisation), and the login worker may ask for the services meanwhile (every renewal does);
+    /// without the mark, the start waiting for its turn would bring them back right after the end and leave a
+    /// password socket and sessions behind a closed window. A stop for the end of a login needs no such mark: there
+    /// the login gate refuses the start, and a new login during the stop must be able to start the services.
+    pub fn close_blocking(&self, reason: &str) {
+        self.closing.store(true, Ordering::SeqCst);
+        self.stop_blocking(reason);
+    }
+
+    /// The hook of the login gate.
+    pub fn on_end_all(&self, reason: partnerit_auth::EndReason) {
+        self.stop_blocking(end_text(reason));
+    }
+
+    /// The last password socket (self-test).
+    #[allow(dead_code)] // used only by the self-test build
+    pub fn last_socket(&self) -> Option<PathBuf> {
+        lock(&self.last_socket).clone()
+    }
+}
+
+/// A host the registry recorded for the first time: logged and announced to the page. Called by the knowledge layer
+/// (which records it while the connect runs) or, without the layer, by [`observe_connects`].
+fn announce_recorded(app: &AppHandle, host: partnerit_systems::Host) {
+    eprintln!("[partnerit] new host recorded: {}", host.short_id());
+    crate::registry::announce_new_host(app, host);
+}
+
+/// After every successful `tmux_ssh_connect`, the registry observes the host evidence of every session that has it
+/// (observing a known host again changes nothing), so the hosts the user connects to are recorded. No question is
+/// asked here: a new host is announced to the page with what the server knows about it (`registry.rs`), and the
+/// naming dialog is a separate interface package; a changed key or machine name is only logged.
+fn observe_connects(app: &AppHandle, host: &Host, ssh: &Arc<SshManager>, systems: &Arc<Registry>) -> tauri::async_runtime::JoinHandle<()> {
+    let app = app.clone();
+    let mut rx = host.subscribe();
+    let ssh = Arc::downgrade(ssh);
+    let systems = Arc::downgrade(systems);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(HostEvent::ToolFinished { tool: Some(tool), ok: true, .. }) if tool == CONNECT_TOOL => {}
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            }
+            let (Some(ssh), Some(systems)) = (ssh.upgrade(), systems.upgrade()) else { return };
+            for session in ssh.list() {
+                let Some(evidence) = ssh.host_evidence(&session.name) else { continue };
+                match systems.observe(&evidence) {
+                    Ok(partnerit_systems::Observation::New { host }) => announce_recorded(&app, host),
+                    Ok(partnerit_systems::Observation::KeyChanged { host }) => eprintln!(
+                        "[partnerit] the host key of {} changed (known host {}); nothing recorded",
+                        evidence.address,
+                        host.short_id()
+                    ),
+                    Ok(partnerit_systems::Observation::Known { name_changed: Some(_), host, .. }) => eprintln!(
+                        "[partnerit] host {} reports another machine name; nothing recorded",
+                        host.short_id()
+                    ),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("[partnerit] the host of {} could not be recorded: {e}", evidence.address),
+                }
+            }
+        }
+    })
+}
+
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+/// Starts the core and then the services. Called when the user may work.
+pub async fn start_work(app: AppHandle) {
+    app.state::<Manager>().start_core().await;
+    let services = app.state::<Arc<Services>>().inner().clone();
+    services.start().await;
+}
+
+// ---- what the page sees
+
+fn emit_prompts(app: &AppHandle, view: PromptsView) {
+    crate::page::emit(app, prompts::EVENT, view);
+}
+
+/// Where a hold came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OriginView {
+    /// An SSH session: its name and target (`user@host:port`), when it still exists.
+    Ssh { session: String, target: Option<String> },
+    /// The agent's own shell, in its working directory.
+    Local { directory: Option<String> },
+    Other { origin: String },
+}
+
+/// One section of the measured report.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SectionView {
+    pub title: String,
+    pub server: Option<String>,
+    /// The gate's typed outcome (`kind` plus its numbers), translated by the page.
+    pub outcome: Value,
+    /// The gate's English summary, shown when the page has no text for the outcome.
+    pub summary: String,
+    pub items: Vec<String>,
+    pub more: u64,
+    /// Each note's typed form plus `text`, its English text.
+    pub notes: Vec<Value>,
+}
+
+/// One pending hold as the panel shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HoldView {
+    pub id: String,
+    /// The command, redacted.
+    pub command: String,
+    pub origin: OriginView,
+    pub forced: bool,
+    pub measuring: bool,
+    pub summary: String,
+    /// Time left before the hold is refused, when this was sent; the page counts down.
+    pub remaining_ms: u64,
+    pub sections: Vec<SectionView>,
+}
+
+pub fn hold_view(s: &Status, origin: Option<partnerit_approvals::HoldOrigin>, sessions: &[partnerit_ssh::SessionInfo]) -> HoldView {
+    let origin = match (&s.session, origin) {
+        (Some(key), _) if key.starts_with("ssh-") => {
+            let id = key.trim_start_matches("ssh-").parse::<u64>().ok();
+            match sessions.iter().find(|i| Some(i.id) == id) {
+                Some(i) => OriginView::Ssh { session: i.name.clone(), target: Some(i.target.clone()) },
+                None => OriginView::Ssh { session: key.clone(), target: None },
+            }
+        }
+        (None, Some(o)) if o.origin == "local shell" => OriginView::Local { directory: o.cwd.map(|d| d.display().to_string()) },
+        (None, None) => OriginView::Local { directory: None },
+        (_, o) => OriginView::Other { origin: o.map(|o| o.origin).unwrap_or_default() },
+    };
+    HoldView {
+        id: s.id.as_str().to_string(),
+        command: s.command.clone(),
+        origin,
+        forced: s.forced,
+        measuring: s.measuring,
+        summary: s.summary.clone(),
+        remaining_ms: s.remaining.as_millis() as u64,
+        sections: s
+            .report
+            .sections
+            .iter()
+            .map(|sec| SectionView {
+                title: sec.title.clone(),
+                server: sec.server.clone(),
+                outcome: serde_json::to_value(&sec.outcome).unwrap_or(Value::Null),
+                summary: sec.summary_en(),
+                items: sec.items.clone(),
+                more: sec.more,
+                notes: sec
+                    .notes
+                    .iter()
+                    .map(|n| {
+                        let mut v = serde_json::to_value(n).unwrap_or_else(|_| json!({}));
+                        if let Value::Object(m) = &mut v {
+                            m.insert("text".into(), json!(n.en()));
+                        }
+                        v
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn holds(panel: &Panel, ssh: &SshManager) -> Vec<HoldView> {
+    let sessions = ssh.list();
+    panel.pending().iter().map(|s| hold_view(s, panel.origin(&s.id), &sessions)).collect()
+}
+
+fn emit_approvals(app: &AppHandle, panel: &Panel, ssh: &SshManager) {
+    crate::page::emit(app, APPROVALS_EVENT, holds(panel, ssh));
+}
+
+// ---- commands of the page
+
+/// The open questions of `ssh` and `su` (the page reads them once, then follows `ssh-prompts`).
+#[tauri::command]
+pub fn prompts_pending(services: State<'_, Arc<Services>>) -> PromptsView {
+    services.running().map(|r| r.prompts.view()).unwrap_or_default()
+}
+
+/// The answer to one question. `value` is the typed text, only with `choice: "text"`.
+#[tauri::command]
+pub fn prompt_answer(services: State<'_, Arc<Services>>, id: u64, choice: Choice, value: Option<Typed>) -> Result<(), ApiError> {
+    let r = services.require()?;
+    r.prompts.answer(id, choice, value).map_err(|e| ApiError::new(e.code()))
+}
+
+#[tauri::command]
+pub fn prompt_notice_dismiss(services: State<'_, Arc<Services>>, id: u64) {
+    if let Some(r) = services.running() {
+        r.prompts.dismiss_notice(id);
+    }
+}
+
+/// The pending holds (the page reads them once, then follows `approvals`).
+#[tauri::command]
+pub fn approvals_pending(services: State<'_, Arc<Services>>) -> Vec<HoldView> {
+    services.running().map(|r| holds(&r.panel, &r.ssh)).unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Approve,
+    Cancel,
+}
+
+/// The user's decision on one hold: the approval id and the choice, nothing else.
+#[tauri::command]
+pub fn approval_decide(services: State<'_, Arc<Services>>, id: String, decision: Decision) -> Result<(), ApiError> {
+    let r = services.require()?;
+    let d = match decision {
+        Decision::Approve => PanelDecision::Approve,
+        Decision::Cancel => PanelDecision::Cancel,
+    };
+    r.panel.decide(&ApprovalId::from(id.as_str()), d).map(|_| ()).map_err(|_| ApiError::new("approval_not_found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use partnerit_approvals::State as HoldState;
+    use partnerit_gate::report::{Note, Outcome, Report, Section};
+
+    fn status(session: Option<&str>) -> Status {
+        Status {
+            id: ApprovalId::from("ap-1-fake"),
+            state: HoldState::Pending,
+            used: false,
+            command: "rm -rf /tmp/x".into(),
+            conversation: "conv".into(),
+            session: session.map(str::to_string),
+            forced: false,
+            report: Report {
+                sections: vec![Section {
+                    title: "ssh run · rm -rf".into(),
+                    server: Some("host:/tmp".into()),
+                    command: "rm -rf /tmp/x".into(),
+                    outcome: Outcome::RemoveFiles { files: 12, bytes: 4096, capped_at: None },
+                    items: vec!["/tmp/x".into()],
+                    more: 0,
+                    notes: vec![Note::TimedOut { seconds: 5 }],
+                }],
+            },
+            summary: "delete 12 files (about 4.0 KB)".into(),
+            remaining: Duration::from_secs(90),
+            measuring: false,
+            limit: Duration::from_secs(600),
+        }
+    }
+
+    fn session(id: u64) -> partnerit_ssh::SessionInfo {
+        partnerit_ssh::SessionInfo {
+            name: "ai-127-0-0-1".into(),
+            id,
+            target: "tester@127.0.0.1:2222".into(),
+            phase: partnerit_ssh::Phase::Ready,
+            state: "READY",
+            holder: None,
+            idle_secs: 0,
+            identity: None,
+            terminal: "t".into(),
+            created_ms: 0,
+            paused: None,
+            last_command: None,
+        }
+    }
+
+    #[test]
+    fn a_hold_shows_its_origin_measurement_and_time_left() {
+        let v = hold_view(&status(Some("ssh-3")), None, &[session(3)]);
+        assert_eq!(v.origin, OriginView::Ssh { session: "ai-127-0-0-1".into(), target: Some("tester@127.0.0.1:2222".into()) });
+        assert_eq!(v.remaining_ms, 90_000);
+        let s = &v.sections[0];
+        assert_eq!(s.outcome["kind"], "remove_files");
+        assert_eq!(s.outcome["files"], 12);
+        assert_eq!(s.notes[0]["kind"], "timed_out");
+        assert!(s.notes[0]["text"].as_str().unwrap().contains("5 s"));
+
+        let gone = hold_view(&status(Some("ssh-9")), None, &[session(3)]);
+        assert_eq!(gone.origin, OriginView::Ssh { session: "ssh-9".into(), target: None });
+        let local = hold_view(&status(None), Some(partnerit_approvals::HoldOrigin { origin: "local shell".into(), cwd: Some("/w".into()) }), &[]);
+        assert_eq!(local.origin, OriginView::Local { directory: Some("/w".into()) });
+    }
+
+    #[test]
+    fn the_helper_is_looked_for_next_to_the_executable_only() {
+        assert_eq!(askpass_helper(Some(Path::new("/opt/app/partnerit-app"))), PathBuf::from("/opt/app/partnerit-askpass"));
+        assert!(!askpass_helper(None).is_file());
+    }
+
+    #[test]
+    fn device_ids_become_safe_file_names() {
+        assert_eq!(file_name_of("dev-1_a"), "dev-1_a");
+        assert_eq!(file_name_of("../x/y"), "___x_y");
+        assert_eq!(file_name_of(""), "device");
+    }
+
+    #[test]
+    fn the_password_socket_stays_in_private_or_runtime_directories() {
+        let p = runtime_dir(Isolation::Private { selftest: true }, "alice");
+        assert!(p.ends_with("partnerit-test-alice"));
+    }
+}

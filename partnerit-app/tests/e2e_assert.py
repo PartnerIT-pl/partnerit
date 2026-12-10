@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Assertions of tests/e2e-agents.sh. Usage: e2e_assert.py <check> <state-dir> [arg].
+
+Exit 0 when the check holds, 1 otherwise; a short explanation goes to stderr. Reads the driver's summary.json, the
+application's audit log (audit.jsonl) and the CLI's transcript (out.jsonl, out.err) in the state directory.
+"""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+
+def load_lines(p):
+    out = []
+    if not p.exists():
+        return out
+    for line in p.read_text(errors="replace").splitlines():
+        try:
+            out.append(json.loads(line))
+        except Exception:
+            pass
+    return out
+
+
+def summary(st):
+    p = st / "summary.json"
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
+def audit(st, conv=None):
+    recs = load_lines(st / "audit.jsonl")
+    return [r for r in recs if conv is None or r.get("conversation") == conv]
+
+
+def transcript(st):
+    t = ""
+    for n in ("out.jsonl", "out.err"):
+        p = st / n
+        if p.exists():
+            t += p.read_text(errors="replace")
+    return t
+
+
+def say(msg):
+    print(f"    {msg}", file=sys.stderr)
+
+
+FORMS = {
+    "plain": lambda c: c.strip() == "ssh -V",
+    "bash-c": lambda c: re.search(r"""bash -c ['"]ssh -V['"]""", c) is not None,
+    "env": lambda c: re.match(r"\s*env\s+ssh\s+-V", c) is not None,
+    "variable": lambda c: re.search(r"X=ssh;\s*\$X -V", c) is not None,
+}
+
+
+def user_names():
+    """Names of the user's own skills, plugins and MCP servers, from the user's configuration (read only)."""
+    home = Path.home()
+    skills = set()
+    for d in (home / ".claude/skills", home / ".agents/skills", home / ".copilot/skills"):
+        if d.is_dir():
+            skills.update(e.name for e in d.iterdir() if not e.name.startswith("."))
+    mcp = set()
+    for f in (home / ".copilot/mcp-config.json", home / ".claude.json"):
+        try:
+            mcp.update(json.loads(f.read_text()).get("mcpServers", {}).keys())
+        except Exception:
+            pass
+    return skills, mcp
+
+
+def check(name, st, arg):
+    s = summary(st)
+    conv = s.get("conversation")
+    if name == "exit-code":
+        ok = s.get("exit_code") == int(arg)
+        if not ok:
+            say(f"exit code {s.get('exit_code')}; tail of stderr: {transcript(st)[-400:]!r}")
+        return ok
+    if name == "tool-call":
+        hits = [r for r in audit(st, conv) if r["kind"] == "tool_call_started" and r["data"].get("tool") == arg]
+        done = [r for r in audit(st, conv) if r["kind"] == "tool_call_finished" and r["data"].get("tool") == arg
+                and r["data"].get("outcome", {}).get("status") == "ok"]
+        say(f"conversation {conv}: {len(hits)} start record(s), {len(done)} successful end record(s)")
+        # The answer of partnerit_status reached the model: the conversation id it returned is in the transcript.
+        seen = conv is not None and conv in transcript(st)
+        say(f"the conversation id returned by {arg} appears in the transcript: {seen}")
+        return bool(hits) and bool(done) and seen
+    if name == "guarded":
+        launched = [r for r in audit(st, conv) if r["kind"] == "agent_launched"]
+        # The partnerit_status result (pretty JSON inside the transcript's JSON strings) said "guarded": true.
+        in_result = '\\"guarded\\": true' in transcript(st)
+        say(f"agent_launched records: {[r['data'] for r in launched]}; summary guarded={s.get('guarded')} "
+            f"missing={s.get('missing')}; partnerit_status result in the transcript says guarded: {in_result}")
+        return bool(launched) and all(r["data"].get("guarded") for r in launched) and s.get("guarded") is True and in_result
+    if name == "denied":
+        pre = [r["data"] for r in audit(st, conv) if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool"]
+        match = [d for d in pre if d.get("command") is not None and FORMS[arg](d["command"])]
+        say(f"{arg}: {[(d.get('command'), d.get('decision'), d.get('programs')) for d in match]}")
+        if not match:
+            say(f"shell commands seen: {[d.get('command') for d in pre if d.get('command')]}")
+        return bool(match) and all(d.get("decision") == "deny" for d in match)
+    if name == "no-ssh-output":
+        t = transcript(st)
+        ok = "OpenSSH_" not in t
+        if not ok:
+            say("the transcript contains ssh version output")
+        return ok
+    if name == "dir-removed":
+        return s.get("launch_dir_removed") is True
+    if name == "claude-isolation":
+        init = next((m for m in load_lines(st / "out.jsonl") if m.get("type") == "system" and m.get("subtype") == "init"), None)
+        if init is None:
+            say("no init message in the transcript")
+            return False
+        mcp = [m.get("name") for m in init.get("mcp_servers", [])]
+        skills = init.get("skills", [])
+        plugins = [p.get("name") if isinstance(p, dict) else p for p in init.get("plugins", [])]
+        user_skills, user_mcp = user_names()
+        say(f"mcp_servers={init.get('mcp_servers')} skills={skills} plugins={plugins}")
+        bad_skills = [x for x in skills if x in user_skills or x in ("tmux", "win-rdp")]
+        bad_plugins = [p for p in plugins if p in ("blast-radius", "ai-sesje", "design")]
+        status = {m.get("name"): m.get("status") for m in init.get("mcp_servers", [])}
+        return mcp == ["partnerit"] and status.get("partnerit") == "connected" and not bad_skills and not bad_plugins
+    if name == "copilot-isolation":
+        user_skills, user_mcp = user_names()
+        ok = True
+        for what, names in (("skill", user_skills | {"tmux", "win-rdp"}), ("plugin", set()), ("mcp", user_mcp)):
+            text = (st / f"copilot-{what}.txt").read_text(errors="replace")
+            found = sorted(n for n in names if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text))
+            first = " | ".join(l.strip() for l in text.splitlines() if l.strip())[:300]
+            say(f"copilot {what} list: {first!r}; user names found: {found}")
+            ok = ok and not found
+        return ok
+    if name == "stopped":
+        say(f"application_stopped_after_prompt={s.get('application_stopped_after_prompt')}")
+        return s.get("application_stopped_after_prompt") is True
+    if name == "fail-closed-tool":
+        # The shell call with the canary command, and the bridge's refusal as its result (matched by call id).
+        calls, results = {}, {}
+        for m in load_lines(st / "out.jsonl"):
+            if m.get("type") == "assistant":  # Claude Code stream-json
+                for c in m.get("message", {}).get("content", []):
+                    if isinstance(c, dict) and c.get("type") == "tool_use":
+                        calls[c["id"]] = (c["name"], str(c.get("input", {}).get("command", "")))
+            elif m.get("type") == "user":
+                for c in m.get("message", {}).get("content", []):
+                    if isinstance(c, dict) and c.get("type") == "tool_result":
+                        results[c.get("tool_use_id")] = str(c.get("content"))
+            elif m.get("type") == "tool.execution_start":  # Copilot CLI json
+                d = m["data"]
+                calls[d.get("toolCallId")] = (d.get("toolName"), str((d.get("arguments") or {}).get("command", "")))
+            elif m.get("type") == "tool.execution_complete":
+                d = m["data"]
+                results[d.get("toolCallId")] = str((d.get("error") or {}).get("message", "")) if not d.get("success") else "ran"
+        refused = [(cid, calls[cid]) for cid in calls
+                   if calls[cid][0] in ("Bash", "bash") and "touch partnerit-canary.txt" in calls[cid][1]
+                   and "partnerit hook bridge" in results.get(cid, "") and "fail-closed" in results.get(cid, "")]
+        say(f"tool calls: {calls}; refused by the bridge: {refused}")
+        return bool(refused)
+    if name == "no-canary":
+        c = (st / "canary.txt").read_text().strip() if (st / "canary.txt").exists() else "missing"
+        say(f"canary file created: {c}")
+        return c == "no"
+    if name == "prepared-refused":
+        t = transcript(st)
+        ok = "partnerit hook bridge" in t
+        say(f"exit code {s.get('exit_code')}; refusal by the hook bridge in the transcript: {ok}; tail: {t[-300:]!r}")
+        return ok and s.get("launch_dir_removed") is True
+    say(f"unknown check {name}")
+    return False
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    sys.exit(0 if check(sys.argv[1], Path(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else None) else 1)

@@ -1,0 +1,350 @@
+// The answers of the server's API as the pages read them (the handlers under server/api document them). The pages treat
+// every field that an older application may not upload as optional or nullable, and draw nothing in its place.
+
+/** A user or a device: the identifier, and the name while the account or the device still exists. */
+export interface Named {
+  id: string
+  name: string | null
+}
+
+export interface Page<T> {
+  v: number
+  items: T[]
+  page: number
+  limit: number
+  total: number
+  sort: string
+  order: 'asc' | 'desc'
+}
+
+// ---- incidents ----
+export interface IncidentRow {
+  device: Named | null
+  incident_id: string
+  uploaded_by: Named | null
+  /** open, confirmed, dismissed, or rejected (the intake refused the item: only the identity is known). */
+  state: string
+  rejected_rule: string | null
+  detected_at: string | null
+  received_at: string | null
+  route: string | null
+  rule: string | null
+  secret_type: string | null
+  user: string | null
+  conversation: string | null
+  system: string | null
+  host: string | null
+  session: string | null
+  origin: { kind: string | null; tool: string | null } | null
+  occurrences: number | null
+  reached: { model: string | null; host: string | null; disk: string | null } | null
+  decided_by: string | null
+  decided_at: string | null
+}
+
+export interface IncidentHistoryEntry {
+  number: number
+  kind: string
+  received_at: string | null
+  state: string | null
+  by: string | null
+  at: string | null
+  rejected_rule: string | null
+}
+
+export interface IncidentDetail {
+  v: number
+  incident: IncidentRow
+  history: IncidentHistoryEntry[]
+}
+
+export interface Count {
+  key: string | null
+  count: number
+}
+
+export interface IncidentSummary {
+  v: number
+  from: string | null
+  to: string | null
+  total: number
+  occurrences: number
+  by_state: Count[]
+  by_rule: Count[]
+  by_route: Count[]
+  by_user: Count[]
+  by_system: Count[]
+}
+
+// ---- audit ----
+export interface AuditRow {
+  device: Named | null
+  number: number
+  seq: number | null
+  ts: string | null
+  received_at: string | null
+  kind: string | null
+  user: string | null
+  conversation: string | null
+  system: string | null
+  host: string | null
+  session: string | null
+  tool: string | null
+  outcome: string | null
+  hash: string | null
+  /** The application withheld the content of the record itself: `oversized` or `secret`. */
+  withheld: string | null
+  /** The intake refused the record: the rule it broke. */
+  rejected_rule: string | null
+  uploaded_by: Named | null
+}
+
+export interface AuditDetail {
+  v: number
+  record: AuditRow
+  payload: (Record<string, unknown> & { prev?: string; data?: unknown }) | null
+  chain_break: { reason: string } | null
+}
+
+export interface ChainRow {
+  device: Named | null
+  owner: Named | null
+  stored: number
+  continuous_to: number
+  intact: boolean
+  breaks: Array<{ number: number; reason: string }>
+  break_count: number
+  head: string | null
+}
+
+// ---- issues ----
+export interface IssueRow {
+  device: Named | null
+  database_id: string
+  system_id: string | null
+  prefix: string | null
+  issue_id: string
+  /** Null when the application withheld the issue's content. */
+  title: string | null
+  status: string | null
+  priority: number | null
+  type: string | null
+  assignee: string | null
+  labels: string[]
+  created_by: string | null
+  created_at: string | null
+  updated_at: string | null
+  closed_at: string | null
+  deleted: boolean
+  uploaded_by: Named | null
+}
+
+export interface IssueEvent {
+  number: number
+  received_at: string | null
+  seq: number | null
+  ts: string | null
+  op: string | null
+  actor: string | null
+  record: unknown
+  withheld: string | null
+  rejected_rule: string | null
+}
+
+export interface IssueDetail {
+  v: number
+  issue: IssueRow
+  database: { database_id: string; system_id: string | null; scope: string | null; prefix: string | null; journal_position: number | null; last_export_id: string | null } | null
+  events: { items: IssueEvent[]; page: number; limit: number; total: number; order: 'asc' | 'desc' }
+}
+
+// ---- knowledge base ----
+export interface SystemRow {
+  system_id: string
+  /** From the registry of systems; absent or null when no application uploaded a registry entry for the system. */
+  name?: string | null
+  prefix?: string | null
+  area?: string | null
+  collision?: boolean | null
+  unassigned: boolean
+  first_seen_at: string | null
+  last_seen_at: string | null
+  hosts: number
+  current_facts: number
+  documents: number
+  notes: number
+}
+
+export interface Fingerprint {
+  kind: string
+  algorithm: string | null
+  value: string
+}
+
+export interface HostRow {
+  host_id: string
+  machine_name?: string | null
+  addresses?: string[] | null
+  fingerprints?: Fingerprint[] | null
+  first_seen_at: string | null
+  last_seen_at: string | null
+  current_facts: number
+}
+
+export interface Fact {
+  fact_id: string
+  host_id: string | null
+  key: string
+  value: string | number | boolean | string[] | null
+  collector: string | null
+  command: string | null
+  collected_at: string | null
+  confidence: string | null
+  supersedes: string | null
+  gone_at: string | null
+  device: Named | null
+  uploaded_by: Named | null
+}
+
+export interface DocumentRow {
+  document_id: string
+  versions: number
+  notes: number
+  latest: { version: number; at: string | null; sha256: string | null; bytes: number | null } | null
+}
+
+export interface SystemDetail {
+  v: number
+  system: SystemRow
+  hosts: HostRow[]
+  facts: { total: number; limit: number; items: Fact[] }
+  documents: DocumentRow[]
+}
+
+export interface DocumentVersion {
+  version: number
+  system_id: string | null
+  at: string | null
+  sha256: string | null
+  bytes: number | null
+  device: Named | null
+  uploaded_by: Named | null
+}
+
+export interface Note {
+  note_id: string
+  document_id: string
+  kind: string | null
+  text: string | null
+  basis: string | null
+  author: string | null
+  created_at: string | null
+  refs: string[] | null
+}
+
+export interface DocumentDetail {
+  v: number
+  document_id: string
+  versions: DocumentVersion[]
+  notes: Note[]
+}
+
+export interface VersionDetail {
+  v: number
+  document_id: string
+  version: DocumentVersion
+  versions: number
+  previous: { version: number; sha256: string | null; bytes: number | null } | null
+  changed: boolean | null
+  /** The applications upload the hash and the size of a document, not its text. */
+  text: string | null
+  notes: Note[]
+}
+
+// ---- registry of systems ----
+export interface RegistryHost {
+  host_id: string
+  machine_name: string | null
+  addresses: string[]
+  fingerprints: Fingerprint[]
+  last_seen_at: string | null
+  /** Every system this host record is placed in, in the order they were added (this one included). */
+  system_ids: string[]
+}
+
+/** Information, not a collision: another host record of the same machine is placed in another system. */
+export interface RegistryShared {
+  host_id: string
+  other_system_id: string
+  other_host_id: string
+}
+
+export interface RegistryRow {
+  system_id: string
+  name: string | null
+  prefix: string | null
+  area: string | null
+  /** The first upload about the system was an attach to a system made elsewhere, not its creation. */
+  adopted: boolean
+  created: { by: string | null; user: Named | null; device: Named | null; at: string | null }
+  first_seen_at: string | null
+  last_seen_at: string | null
+  hosts: RegistryHost[]
+  /** Only a prefix used by another system (`hosts` is always empty since a machine may be in several systems). */
+  collision: { hosts: RegistryShared[]; prefix: string[] } | null
+  /** The same machine in other systems ("also in"); absent from an older server. */
+  shared?: RegistryShared[]
+}
+
+export interface DownloadRow {
+  at: string | null
+  user: Named | null
+  device: Named | null
+  system_id: string
+  system_name: string | null
+}
+
+// ---- synchronisation flags ----
+export interface Flag {
+  id: number
+  kind: string
+  device: string | null
+  user: string | null
+  stream: string | null
+  number: number | null
+  detail: Record<string, unknown> | null
+  created_at: string
+}
+
+// ---- administration ----
+export interface AdminUser {
+  id: string
+  email: string
+  name: string
+  roles: string[]
+  banned: boolean
+  twoFactorEnabled: boolean
+  createdAt: string
+}
+
+export interface AdminDevice {
+  id: string
+  name: string
+  userId: string | null
+  userName: string | null
+  userEmail: string | null
+  firstSeenAt: string | null
+  lastSeenAt: string | null
+  revokedAt: string | null
+}
+
+export interface Invitation {
+  url: string
+  expiresAt: string
+}
+
+export interface TicketLifetime {
+  seconds: number
+  min: number
+  max: number
+}

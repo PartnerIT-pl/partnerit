@@ -1,0 +1,15 @@
+[package]
+name = "partnerit-hook-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The command the agent CLIs' hooks run: forwards the event to the application and fails closed on its own"
+
+[[bin]]
+name = "partnerit-hook-bridge"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

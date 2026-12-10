@@ -1,0 +1,412 @@
+// The registry of systems and hosts as the devices and the managers read it. The models are folded from the `registry`
+// stream (server/lib/models/registry.ts); facts and notes come from the knowledge-base models.
+//
+// A host may be placed in several systems (the `registry_placement` table: one row per host record and system; a
+// placement is current when its latest change says "assigned"). Collisions are computed here, never merged in the models:
+//  - prefix: another system uses the same prefix. This is the only collision;
+//  - shared (information, not a collision): a fingerprint of a host placed in this system is also a fingerprint of a
+//    host record placed in another system, and the machine names are equal (case ignored) or one of them is unknown.
+//    Clones of one image (same key, different names) are not reported. Two host records with one fingerprint in the same
+//    system are not reported either: that is what an attach on a second station makes. Under the owner's decision of
+//    2026-12-10 one machine in several systems is the normal case, so the readers say "also in", not "collision".
+//
+// Device answers (lookup, download) are versioned (`v: 1`) and bounded. Stored payloads passed the intake's secret
+// check; nothing here adds text a client did not upload.
+import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
+import type { Db } from './db'
+import { kbFact, kbNote, kbSystem, kbSystemUser, registryAddress, registryDownload, registryFingerprint, registryHost, registryPlacement, registrySystem } from '../db/schema'
+import { FINGERPRINT_KINDS } from './models/registry'
+import { isRecord } from './models/util'
+import { namesOf, NotFound, type Scope } from './manager/common'
+import { contains, iso, known, listParams, pageOf, ParamError, text, type Query } from './manager/params'
+import type { PgColumn } from 'drizzle-orm/pg-core'
+
+/** The id the application uses for hosts without a system: not a system anybody can download. */
+export const UNASSIGNED = '00000000-0000-0000-0000-000000000000'
+export const LOOKUP_MAX_FINGERPRINTS = 20
+export const LOOKUP_MAX_SYSTEMS = 20
+export const DESCRIBE_MAX_HOSTS = 1000
+export const DESCRIBE_MAX_FACTS_PAGE = 500
+export const DESCRIBE_MAX_NOTES = 500
+const SYSTEM_ID = /^[0-9a-f-]{1,64}$/i
+
+export interface Shared {
+  host_id: string
+  other_system_id: string
+  other_host_id: string
+}
+
+export interface Collision {
+  /** Always empty since placements: a machine in several systems is no collision (see `shared`). The key stays for the pages that read it until the interface of package 1tm.5 replaces them. */
+  hosts: Shared[]
+  prefix: string[]
+  /** Information: the same machine (another host record) is placed in another system too. Filled when asked for. */
+  shared: Shared[]
+}
+
+/** The ids of the hosts with a current placement in any of the systems (a subquery). */
+export const placedIn = (db: Db, systemIds: string[]) =>
+  db.select({ id: registryPlacement.hostId }).from(registryPlacement).where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.systemId, systemIds)))
+
+/** The ids of the hosts with a current placement anywhere (a subquery). */
+export const placedAnywhere = (db: Db) => db.select({ id: registryPlacement.hostId }).from(registryPlacement).where(eq(registryPlacement.assigned, true))
+
+/** The condition "this host column holds a host of the system": a current placement in it, or, for the nil system, none at all. */
+export const hostInSystem = (db: Db, column: PgColumn, systemId: string): SQL =>
+  systemId === UNASSIGNED ? notInArray(column, placedAnywhere(db)) : inArray(column, placedIn(db, [systemId]))
+
+/** The collisions of the given systems (see the top of the file). Systems without one are absent from the map. */
+export async function collisionsOf(db: Db, systemIds: string[], options: { shared?: boolean } = {}): Promise<Map<string, Collision>> {
+  const out = new Map<string, Collision>()
+  if (systemIds.length === 0) return out
+  const of = (id: string) => out.get(id) ?? out.set(id, { hosts: [], prefix: [], shared: [] }).get(id)!
+  if (options.shared) {
+    const fa = alias(registryFingerprint, 'fa')
+    const fb = alias(registryFingerprint, 'fb')
+    const ha = alias(registryHost, 'ha')
+    const hb = alias(registryHost, 'hb')
+    const pa = alias(registryPlacement, 'pa')
+    const pb = alias(registryPlacement, 'pb')
+    const shared = await db
+      .selectDistinct({ systemId: pa.systemId, hostId: ha.hostId, otherSystemId: pb.systemId, otherHostId: hb.hostId })
+      .from(fa)
+      .innerJoin(ha, eq(ha.hostId, fa.hostId))
+      .innerJoin(pa, and(eq(pa.hostId, ha.hostId), eq(pa.assigned, true)))
+      .innerJoin(fb, and(eq(fb.kind, fa.kind), eq(fb.value, fa.value), ne(fb.hostId, fa.hostId)))
+      .innerJoin(hb, eq(hb.hostId, fb.hostId))
+      .innerJoin(pb, and(eq(pb.hostId, hb.hostId), eq(pb.assigned, true)))
+      .where(
+        and(
+          inArray(pa.systemId, systemIds), ne(pb.systemId, pa.systemId),
+          or(isNull(ha.machineName), isNull(hb.machineName), sql`lower(${ha.machineName}) = lower(${hb.machineName})`),
+        ),
+      )
+      .orderBy(pa.systemId, ha.hostId, pb.systemId, hb.hostId)
+      .limit(1000)
+    for (const r of shared) of(r.systemId).shared.push({ host_id: r.hostId, other_system_id: r.otherSystemId, other_host_id: r.otherHostId })
+  }
+  const sa = alias(registrySystem, 'sa')
+  const sb = alias(registrySystem, 'sb')
+  const prefixes = await db
+    .select({ systemId: sa.systemId, other: sb.systemId })
+    .from(sa)
+    .innerJoin(sb, and(eq(sb.prefix, sa.prefix), ne(sb.systemId, sa.systemId)))
+    .where(inArray(sa.systemId, systemIds))
+    .orderBy(sa.systemId, sb.systemId)
+    .limit(1000)
+  for (const r of prefixes) of(r.systemId).prefix.push(r.other)
+  return out
+}
+
+/** A collision is a prefix used by another system; a machine in several systems is information only. */
+const collided = (c: Collision | undefined) => !!c && c.prefix.length > 0
+
+/** The registry columns of systems, for the additive fields of the knowledge endpoints. */
+export async function registryOf(db: Db, systemIds: string[]) {
+  const rows = systemIds.length ? await db.select().from(registrySystem).where(inArray(registrySystem.systemId, systemIds)) : []
+  const collisions = await collisionsOf(db, systemIds)
+  const byId = new Map(rows.map((r) => [r.systemId, r]))
+  return (id: string) => {
+    const r = byId.get(id)
+    return { name: r?.name ?? null, prefix: r?.prefix ?? null, area: r?.area ?? null, collision: collided(collisions.get(id)) }
+  }
+}
+
+/** Machine name, addresses and fingerprints of hosts, for the additive fields of the knowledge endpoints and the download. */
+export async function hostsOf(db: Db, hostIds: string[]) {
+  const [rows, addresses, fingerprints] = hostIds.length
+    ? await Promise.all([
+      db.select().from(registryHost).where(inArray(registryHost.hostId, hostIds)),
+      db.select().from(registryAddress).where(inArray(registryAddress.hostId, hostIds)).orderBy(desc(registryAddress.lastSeenAt), asc(registryAddress.address)),
+      db.select().from(registryFingerprint).where(inArray(registryFingerprint.hostId, hostIds)).orderBy(asc(registryFingerprint.kind), asc(registryFingerprint.value)),
+    ])
+    : [[], [], []]
+  const byId = new Map(rows.map((r) => [r.hostId, r]))
+  return (id: string) => ({
+    machine_name: byId.get(id)?.machineName ?? null,
+    addresses: addresses.filter((a) => a.hostId === id).slice(0, 20).map((a) => a.address),
+    fingerprints: fingerprints.filter((f) => f.hostId === id).slice(0, 20).map((f) => ({ kind: f.kind, algorithm: f.algorithm, value: f.value })),
+    registry: byId.get(id) ?? null,
+  })
+}
+
+/** When and by whom a host was last seen: the later of its last registry change and its last uploaded fact. */
+async function lastSeen(db: Db, hostIds: string[]) {
+  const regs = hostIds.length ? await db.select().from(registryHost).where(inArray(registryHost.hostId, hostIds)) : []
+  const facts = hostIds.length
+    ? await db
+      .selectDistinctOn([kbFact.hostId], { hostId: kbFact.hostId, at: kbFact.collectedAt, deviceId: kbFact.deviceId, userId: kbFact.userId })
+      .from(kbFact)
+      .where(inArray(kbFact.hostId, hostIds))
+      .orderBy(kbFact.hostId, desc(kbFact.collectedAt), desc(kbFact.itemId))
+    : []
+  const out = new Map<string, { at: Date; userId: string; deviceId: string }>()
+  for (const r of regs) out.set(r.hostId, { at: r.lastSeenAt, userId: r.lastSeenUserId, deviceId: r.lastSeenDeviceId })
+  for (const f of facts) {
+    const known = out.get(f.hostId)
+    if (!known || f.at > known.at) out.set(f.hostId, { at: f.at, userId: f.userId, deviceId: f.deviceId })
+  }
+  return out
+}
+
+export class BadRequest extends Error {}
+
+/** The body of a lookup, checked. */
+export function parseLookup(body: unknown): { fingerprints: Array<{ kind: string; value: string }>; machineName: string | null } {
+  if (!isRecord(body) || body.v !== 1) throw new BadRequest('the body must be an object with "v": 1')
+  const list = body.fingerprints
+  if (!Array.isArray(list) || list.length === 0 || list.length > LOOKUP_MAX_FINGERPRINTS) throw new BadRequest(`"fingerprints" must list 1 to ${LOOKUP_MAX_FINGERPRINTS} fingerprints`)
+  const fingerprints = list.map((f, i) => {
+    if (!isRecord(f) || typeof f.kind !== 'string' || !FINGERPRINT_KINDS.includes(f.kind)) throw new BadRequest(`fingerprint ${i}: "kind" must be one of ${FINGERPRINT_KINDS.join(', ')}`)
+    if (typeof f.value !== 'string' || f.value.length === 0 || f.value.length > 200) throw new BadRequest(`fingerprint ${i}: "value" must be a string of 1 to 200 characters`)
+    return { kind: f.kind, value: f.value }
+  })
+  const name = body.machine_name
+  if (name !== undefined && name !== null && (typeof name !== 'string' || name.length > 255)) throw new BadRequest('"machine_name" must be a string of at most 255 characters')
+  return { fingerprints, machineName: typeof name === 'string' && name.length > 0 ? name : null }
+}
+
+/** The systems that hold a host with one of the fingerprints (POST /api/sync/registry/lookup). */
+export async function lookup(db: Db, request: ReturnType<typeof parseLookup>) {
+  const matches = await db
+    .select()
+    .from(registryFingerprint)
+    .where(or(...request.fingerprints.map((f) => and(eq(registryFingerprint.kind, f.kind), eq(registryFingerprint.value, f.value)))))
+    .limit(1000)
+  const hostIds = [...new Set(matches.map((m) => m.hostId))]
+  // A host record is listed under each system it is currently placed in.
+  const placements = hostIds.length
+    ? await db.select().from(registryPlacement).where(and(inArray(registryPlacement.hostId, hostIds), eq(registryPlacement.assigned, true)))
+    : []
+  const placedIds = [...new Set(placements.map((p) => p.hostId))]
+  const hosts = placedIds.length ? await db.select().from(registryHost).where(inArray(registryHost.hostId, placedIds)) : []
+  const byHost = new Map(hosts.map((h) => [h.hostId, h]))
+  const systemIds = [...new Set(placements.map((p) => p.systemId))].filter((id) => id !== UNASSIGNED)
+  if (systemIds.length === 0) return { v: 1, systems: [] }
+  const [systems, collisions, seen] = await Promise.all([
+    db.select().from(registrySystem).where(inArray(registrySystem.systemId, systemIds)),
+    collisionsOf(db, systemIds),
+    lastSeen(db, hosts.map((h) => h.hostId)),
+  ])
+  const who = await namesOf(db, [...seen.values()].map((s) => s.userId), [...seen.values()].map((s) => s.deviceId))
+  const sys = new Map(systems.map((s) => [s.systemId, s]))
+  const answer = systemIds.map((id) => {
+    const s = sys.get(id)
+    const mine = placements.filter((p) => p.systemId === id).map((p) => byHost.get(p.hostId)).filter((h): h is typeof hosts[number] => !!h)
+    const latest = Math.max(...mine.map((h) => seen.get(h.hostId)?.at.getTime() ?? 0))
+    return {
+      latest,
+      system: {
+        system_id: id,
+        name: s?.name ?? null,
+        prefix: s?.prefix ?? null,
+        area: s?.area ?? null,
+        collision: collided(collisions.get(id)),
+        hosts: mine.slice(0, 50).map((h) => {
+          const last = seen.get(h.hostId)
+          return {
+            host_id: h.hostId,
+            machine_name: h.machineName,
+            same_machine_name: request.machineName && h.machineName ? request.machineName.toLowerCase() === h.machineName.toLowerCase() : null,
+            matched: matches.filter((m) => m.hostId === h.hostId).map((m) => ({ kind: m.kind, value: m.value })),
+            last_seen_at: iso(last?.at),
+            last_seen_by: { user: who.user(last?.userId ?? null), device: who.device(last?.deviceId ?? null) },
+          }
+        }),
+      },
+    }
+  })
+  answer.sort((a, b) => b.latest - a.latest || a.system.system_id.localeCompare(b.system.system_id))
+  return { v: 1, systems: answer.slice(0, LOOKUP_MAX_SYSTEMS).map((a) => a.system) }
+}
+
+/** The ids of the hosts of a system: those with a current placement in it. */
+async function hostIdsOf(db: Db, systemId: string): Promise<string[]> {
+  const rows = await db.select({ id: registryPlacement.hostId }).from(registryPlacement)
+    .where(and(eq(registryPlacement.assigned, true), eq(registryPlacement.systemId, systemId))).orderBy(asc(registryPlacement.hostId)).limit(DESCRIBE_MAX_HOSTS)
+  return rows.map((r) => r.id)
+}
+
+/**
+ * The description of a system for a device (GET /api/sync/registry/systems/<id>): the registry entry with its hosts,
+ * the current facts (not gone) of those hosts, one page at a time, and the system's notes and the notes of its hosts in
+ * this system. The first page is recorded in registry_download.
+ */
+export async function describe(db: Db, who: { userId: string; deviceId: string }, systemIdParam: string, query: Query) {
+  const systemId = systemIdParam.toLowerCase()
+  if (!SYSTEM_ID.test(systemId)) throw new BadRequest('the system identifier is not valid')
+  const page = intParam(query.page, 1, 1_000_000, 'page') ?? 1
+  const limit = intParam(query.limit, 1, DESCRIBE_MAX_FACTS_PAGE, 'limit') ?? DESCRIBE_MAX_FACTS_PAGE
+  const [reg] = await db.select().from(registrySystem).where(eq(registrySystem.systemId, systemId))
+  const [kb] = reg ? [undefined] : await db.select().from(kbSystem).where(eq(kbSystem.systemId, systemId))
+  if (systemId === UNASSIGNED || (!reg && !kb)) throw new NotFound('system not found')
+  const ids = await hostIdsOf(db, systemId)
+  const [collisions, hostInfo] = await Promise.all([collisionsOf(db, [systemId]), hostsOf(db, ids)])
+  const seen = await lastSeen(db, ids)
+  const current = db
+    .selectDistinctOn([kbFact.hostId, kbFact.key], getTableColumns(kbFact))
+    .from(kbFact)
+    .where(ids.length ? inArray(kbFact.hostId, ids) : sql`false`)
+    .orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId))
+    .as('current_fact')
+  const [facts, [factTotal]] = await Promise.all([
+    db.select().from(current).where(isNull(current.goneAt)).orderBy(asc(current.hostId), asc(current.key)).limit(limit).offset((page - 1) * limit),
+    db.select({ n: count() }).from(current).where(isNull(current.goneAt)),
+  ])
+  // The notes of this system's document and the notes the hosts have in this system; never notes of another system.
+  const documents = [`system:${systemId}`, ...ids.map((id) => `host:${id}`)]
+  const notesWhere = and(inArray(kbNote.documentId, documents), eq(kbNote.systemId, systemId))
+  const [notes, [notesTotal]] = await Promise.all([
+    db.select().from(kbNote).where(notesWhere).orderBy(asc(kbNote.createdAt), asc(kbNote.itemId)).limit(DESCRIBE_MAX_NOTES),
+    db.select({ n: count() }).from(kbNote).where(notesWhere),
+  ])
+  const names = await namesOf(db, [], facts.map((f) => f.deviceId))
+  if (page === 1) await db.insert(registryDownload).values({ userId: who.userId, deviceId: who.deviceId, systemId })
+  return {
+    v: 1,
+    system: {
+      system_id: systemId,
+      name: reg?.name ?? null,
+      prefix: reg?.prefix ?? null,
+      area: reg?.area ?? null,
+      collision: collided(collisions.get(systemId)),
+      first_seen_at: iso(reg?.firstSeenAt ?? kb?.firstSeenAt),
+      last_seen_at: iso(reg?.lastSeenAt ?? kb?.lastSeenAt),
+    },
+    hosts: ids.map((id) => {
+      const h = hostInfo(id)
+      return { host_id: id, machine_name: h.machine_name, addresses: h.addresses, fingerprints: h.fingerprints, last_seen_at: iso(seen.get(id)?.at) }
+    }),
+    facts: {
+      items: facts.map((f) => ({
+        fact_id: f.factId, host_id: f.hostId, key: f.key, value: isRecord(f.value) ? (f.value.v ?? null) : null, collector: f.collector, command: f.command,
+        collected_at: iso(f.collectedAt), confidence: f.confidence, supersedes: f.supersedes, device: names.device(f.deviceId),
+      })),
+      page,
+      limit,
+      total: factTotal?.n ?? 0,
+    },
+    notes: notes.map((n) => ({
+      note_id: n.noteId, document_id: n.documentId, kind: n.kind, text: n.text, basis: n.basis, author: n.author, created_at: iso(n.createdAt),
+      refs: Array.isArray(n.refs) ? n.refs : [],
+    })),
+    notes_total: notesTotal?.n ?? 0,
+  }
+}
+
+function intParam(value: unknown, min: number, max: number, name: string): number | undefined {
+  if (value === undefined || value === '') return undefined
+  const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : Number.NaN
+  if (!Number.isSafeInteger(n) || n < min || n > max) throw new BadRequest(`${name} must be an integer from ${min} to ${max}`)
+  return n
+}
+
+// ---- manager views ----
+
+/** The systems an operator may see: those they created or uploaded knowledge about. */
+const registryVisible = (scope: Scope): SQL | undefined =>
+  scope.all
+    ? undefined
+    : or(
+      eq(registrySystem.createdUserId, scope.userId),
+      inArray(registrySystem.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId))),
+    )
+
+const REGISTRY_SORTS = ['last_seen_at', 'first_seen_at', 'name', 'prefix'] as const
+
+/**
+ * GET /api/manager/knowledge/registry: the registry of systems with names, prefixes, areas, who created them, their
+ * hosts (machine name, addresses, fingerprints) and the collisions with both identifiers.
+ */
+export async function listRegistry(scope: Scope, query: Query) {
+  known(query, ['q', 'collisions'])
+  const p = listParams(query, REGISTRY_SORTS, 'last_seen_at')
+  const q = text(query, 'q')
+  const onlyCollisions = query.collisions === undefined ? false : query.collisions === '1' ? true : query.collisions === '0' ? false : (() => { throw new ParamError('collisions must be 1 or 0') })()
+  const where = and(registryVisible(scope), q ? or(ilike(registrySystem.name, contains(q)), ilike(registrySystem.prefix, contains(q)), ilike(registrySystem.systemId, contains(q))) : undefined)
+  const column = { last_seen_at: registrySystem.lastSeenAt, first_seen_at: registrySystem.firstSeenAt, name: registrySystem.name, prefix: registrySystem.prefix }[p.sort]
+  const direction = p.order === 'asc' ? asc : desc
+  let rows: Array<typeof registrySystem.$inferSelect>
+  let total: number
+  if (onlyCollisions) {
+    // Collisions are computed, not stored: the candidates are filtered here (the registry of one organisation is small).
+    const all = await scope.db.select().from(registrySystem).where(where).orderBy(direction(column), asc(registrySystem.systemId)).limit(5000)
+    const c = await collisionsOf(scope.db, all.map((r) => r.systemId))
+    const hit = all.filter((r) => collided(c.get(r.systemId)))
+    rows = hit.slice(p.offset, p.offset + p.limit)
+    total = hit.length
+  } else {
+    ;[rows, total] = await Promise.all([
+      scope.db.select().from(registrySystem).where(where).orderBy(direction(column), asc(registrySystem.systemId)).limit(p.limit).offset(p.offset),
+      scope.db.select({ n: count() }).from(registrySystem).where(where).then((r) => r[0]?.n ?? 0),
+    ])
+  }
+  const ids = rows.map((r) => r.systemId)
+  const [collisions, placed] = await Promise.all([
+    collisionsOf(scope.db, ids, { shared: true }),
+    ids.length
+      ? scope.db.select({ systemId: registryPlacement.systemId, host: registryHost }).from(registryPlacement).innerJoin(registryHost, eq(registryHost.hostId, registryPlacement.hostId))
+        .where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.systemId, ids))).orderBy(asc(registryHost.hostId)).limit(5000)
+      : Promise.resolve([]),
+  ])
+  const hostIds = [...new Set(placed.map((r) => r.host.hostId))]
+  const info = await hostsOf(scope.db, hostIds)
+  // Every system of each host, in the order the placements were made.
+  const placementRows = hostIds.length
+    ? await scope.db.select().from(registryPlacement).where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.hostId, hostIds))).orderBy(asc(registryPlacement.at), asc(registryPlacement.item), asc(registryPlacement.systemId))
+    : []
+  const systemsOf = (hostId: string) => placementRows.filter((p) => p.hostId === hostId).map((p) => p.systemId)
+  const who = await namesOf(scope.db, rows.map((r) => r.createdUserId), rows.map((r) => r.createdDeviceId))
+  return pageOf(
+    rows.map((r) => {
+      const c = collisions.get(r.systemId) ?? { hosts: [], prefix: [], shared: [] }
+      return {
+        system_id: r.systemId,
+        name: r.name,
+        prefix: r.prefix,
+        area: r.area,
+        adopted: r.adopted,
+        created: { by: r.createdBy, user: who.user(r.createdUserId), device: who.device(r.createdDeviceId), at: r.createdRank < 9 ? iso(r.createdAt) : null },
+        first_seen_at: iso(r.firstSeenAt),
+        last_seen_at: iso(r.lastSeenAt),
+        hosts: placed.filter((x) => x.systemId === r.systemId).map(({ host: h }) => {
+          const x = info(h.hostId)
+          return { host_id: h.hostId, machine_name: x.machine_name, addresses: x.addresses, fingerprints: x.fingerprints, last_seen_at: iso(h.lastSeenAt), system_ids: systemsOf(h.hostId) }
+        }),
+        // `hosts` stays in the answer, always empty, for the pages that read it until package 1tm.5.
+        collision: collided(c) ? { hosts: [], prefix: c.prefix } : null,
+        shared: c.shared,
+      }
+    }),
+    total,
+    p,
+  )
+}
+
+/** GET /api/manager/knowledge/downloads: who downloaded which system's description, from which device, when. */
+export async function listDownloads(scope: Scope, query: Query) {
+  known(query, ['system', 'device'])
+  const p = listParams(query, ['at'] as const, 'at')
+  const system = text(query, 'system')
+  const device = text(query, 'device')
+  const where = and(
+    scope.all ? undefined : eq(registryDownload.userId, scope.userId),
+    system ? eq(registryDownload.systemId, system) : undefined,
+    device ? eq(registryDownload.deviceId, device) : undefined,
+  )
+  const direction = p.order === 'asc' ? asc : desc
+  const [rows, total] = await Promise.all([
+    scope.db.select().from(registryDownload).where(where).orderBy(direction(registryDownload.at), direction(registryDownload.id)).limit(p.limit).offset(p.offset),
+    scope.db.select({ n: count() }).from(registryDownload).where(where).then((r) => r[0]?.n ?? 0),
+  ])
+  const who = await namesOf(scope.db, rows.map((r) => r.userId), rows.map((r) => r.deviceId))
+  const names = await registryOf(scope.db, [...new Set(rows.map((r) => r.systemId))])
+  return pageOf(
+    rows.map((r) => ({ at: iso(r.at), user: who.user(r.userId), device: who.device(r.deviceId), system_id: r.systemId, system_name: names(r.systemId).name })),
+    total,
+    p,
+  )
+}
+
+export { NotFound }

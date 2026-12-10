@@ -1,0 +1,136 @@
+//! `partnerit-mcp-bridge`: the program an agent CLI starts as its stdio MCP server.
+//!
+//! It connects to the application socket, presents the launch's one-time token and then copies bytes both ways
+//! between its stdin/stdout and the socket. It holds no logic of its own: the MCP server is in the application.
+//!
+//! Usage: `partnerit-mcp-bridge --socket <path> --token-file <path>`
+//!
+//! The token file is read and then removed, so the token does not stay on disk after the CLI connected (the
+//! application accepts it only once anyway). When the application is unreachable or refuses the token, the bridge
+//! exits with code 1 and a message on stderr, so the CLI shows no application tools instead of hanging. The token is
+//! never printed.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+/// Time the application has to answer the preamble.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct Args {
+    socket: PathBuf,
+    token_file: PathBuf,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut socket = None;
+    let mut token_file = None;
+    let mut it = std::env::args_os().skip(1);
+    while let Some(a) = it.next() {
+        match a.to_str() {
+            Some("--socket") => socket = it.next().map(PathBuf::from),
+            Some("--token-file") => token_file = it.next().map(PathBuf::from),
+            Some("--version") => {
+                println!("partnerit-mcp-bridge {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            _ => return Err("usage: partnerit-mcp-bridge --socket <path> --token-file <path>".into()),
+        }
+    }
+    Ok(Args {
+        socket: socket.ok_or("missing --socket")?,
+        token_file: token_file.ok_or("missing --token-file")?,
+    })
+}
+
+fn fail(msg: &str) -> ExitCode {
+    eprintln!("partnerit-mcp-bridge: {msg}");
+    ExitCode::from(1)
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => return fail(&e),
+    };
+    let token = match std::fs::read_to_string(&args.token_file) {
+        Ok(t) => t.trim().to_string(),
+        Err(e) => {
+            return fail(&format!(
+                "cannot read the launch token ({}); the partnerit tools are not available in this session",
+                e.kind()
+            ))
+        }
+    };
+    let _ = std::fs::remove_file(&args.token_file);
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return fail("the launch token file is malformed; the partnerit tools are not available in this session");
+    }
+
+    let stream = match UnixStream::connect(&args.socket) {
+        Ok(s) => s,
+        Err(e) => {
+            return fail(&format!(
+                "cannot reach the partnerit application at {} ({}); its tools are not available in this session",
+                args.socket.display(),
+                e.kind()
+            ))
+        }
+    };
+    let preamble = format!("{{\"v\":1,\"role\":\"mcp\",\"token\":\"{token}\"}}\n");
+    drop(token);
+    let mut w = match stream.try_clone() {
+        Ok(w) => w,
+        Err(e) => return fail(&format!("socket error ({})", e.kind())),
+    };
+    if w.write_all(preamble.as_bytes()).and_then(|()| w.flush()).is_err() {
+        return fail("the partnerit application closed the connection during the handshake");
+    }
+    drop(preamble);
+
+    // The answer is one line; read it byte by byte so nothing of the MCP stream after it is consumed here.
+    let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
+    let mut reader = BufReader::with_capacity(1, &stream);
+    let mut line = String::new();
+    match (&mut reader).take(4096).read_line(&mut line) {
+        Ok(n) if n > 0 => {}
+        _ => return fail("the partnerit application did not answer the handshake"),
+    }
+    let answer: serde_json::Value = match serde_json::from_str(&line) {
+        Ok(v) => v,
+        Err(_) => return fail("the partnerit application answered the handshake with something unreadable"),
+    };
+    if answer.get("ok") != Some(&serde_json::Value::Bool(true)) {
+        let why = answer.get("error").and_then(|e| e.as_str()).unwrap_or("refused");
+        return fail(&format!("the partnerit application refused this session: {why}"));
+    }
+    let _ = stream.set_read_timeout(None);
+
+    // stdin -> socket in a thread; socket -> stdout here. When the CLI closes stdin, the write side is shut down;
+    // the application then ends the session and closes the socket, which ends this loop.
+    let mut to_app = w;
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let _ = std::io::copy(&mut stdin, &mut to_app);
+        let _ = to_app.shutdown(Shutdown::Write);
+    });
+    let mut from_app = reader.into_inner();
+    let mut stdout = std::io::stdout().lock();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match from_app.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if stdout.write_all(&buf[..n]).and_then(|()| stdout.flush()).is_err() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    ExitCode::SUCCESS
+}

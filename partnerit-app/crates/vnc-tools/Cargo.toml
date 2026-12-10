@@ -1,0 +1,26 @@
+[package]
+name = "partnerit-vnc-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The tmux_vnc_* MCP tools: VNC sessions for agents with leases, the guard, pause, and the SSH tunnel for a remote server"
+
+[dependencies]
+partnerit-approvals = { path = "../approvals" }
+partnerit-audit = { path = "../audit" }
+partnerit-desktop-tools = { path = "../desktop-tools" }
+partnerit-identity = { path = "../identity" }
+partnerit-lease = { path = "../lease" }
+partnerit-mcp = { path = "../mcp" }
+partnerit-secrets = { path = "../secrets" }
+partnerit-vnc = { path = "../vnc" }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+serde_json = "1"
+
+# The SSH tunnel (`via`) is opened by `partnerit-ssh`, which is Unix-only for now (its password window is a Unix socket).
+[target.'cfg(unix)'.dependencies]
+partnerit-ssh = { path = "../ssh" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

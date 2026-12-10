@@ -1,0 +1,377 @@
+//! The application socket: one Unix socket for both helpers.
+//!
+//! Wire format. The helper opens a connection and sends one preamble line (JSON, at most [`MAX_PREAMBLE`] bytes):
+//!
+//! - `partnerit-mcp-bridge`: `{"v":1,"role":"mcp","token":"<hex>"}`. The server answers `{"ok":true}` and the rest of the
+//!   connection is the MCP stream (newline-delimited JSON-RPC, as on stdio), bound to the launch of the token; or it
+//!   answers `{"ok":false,"error":"..."}` and closes.
+//! - `partnerit-hook-bridge`: `{"v":1,"role":"hook","key":"<hex>","cli":"claude","event":"PreToolUse","len":N}` followed by
+//!   exactly `N` bytes of the event JSON. The server answers one line `{"v":1,"decision":"allow|deny|block|replace",
+//!   "reason":"...","output":...}` and closes; `output` only with `replace` (a post-tool event whose output is
+//!   replaced, work package 6.2). With `"oversized":true` in the preamble (hook protocol 3, job-5d5.6) the `N` bytes
+//!   are the bridge's notice about a post-tool event over [`MAX_HOOK_EVENT`] that it withheld itself, never the event;
+//!   the server answers `allow` after recording it ([`Host::handle_oversized`]).
+//!
+//! Before reading anything the server checks the peer with `SO_PEERCRED`: it must run as the same user as the
+//! application. Optionally the peer's executable must be the expected helper (`/proc/<pid>/exe`); that is a
+//! hindrance against a confused agent, not a security boundary (plan, "Protection limits").
+//!
+//! The socket lives in a directory with mode 0700 and has mode 0600.
+
+use crate::host::Host;
+use crate::launch::CliKind;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, DiscoverResult, Implementation, InitializeRequestParams,
+    InitializeResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::task::JoinSet;
+
+/// Longest preamble line.
+pub const MAX_PREAMBLE: usize = 4096;
+/// Largest hook event accepted. Equal to the bridge's `MAX_EVENT`; a larger post-tool event is withheld by the bridge
+/// and announced with a notice (preamble `"oversized": true`, [`crate::Host::handle_oversized`]).
+pub const MAX_HOOK_EVENT: usize = 4 * 1024 * 1024;
+/// Version of the hook protocol between `partnerit-hook-bridge` and the application: the set of messages each side sends and
+/// understands. The `v` field of the wire lines stays 1 (the line format is unchanged); this number grows whenever a
+/// message is added, and a launch refuses a bridge that reports another one (`partnerit_agents::prepare`), because an
+/// older bridge fails closed on an answer it does not know and every tool call of the agent would be refused.
+///
+/// 1: `allow`, `deny`, `block` (work package 1.3). 2: `replace` answers (6.2). 3: the oversized post-tool notice
+/// (job-5d5.6). The bridge has its own copy of the number (it does not depend on this crate); `tests/bridges.rs`
+/// checks that the two agree.
+pub const HOOK_PROTOCOL: u32 = 3;
+/// Time a peer has to send its preamble and hook event.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Name of the socket file in the socket directory.
+pub const SOCKET_NAME: &str = "app.sock";
+
+/// What the server checks about a peer besides its user id.
+#[derive(Debug, Clone, Default)]
+pub struct PeerCheck {
+    /// When set, an MCP peer must run this executable.
+    pub mcp_exe: Option<PathBuf>,
+    /// When set, a hook peer must run this executable.
+    pub hook_exe: Option<PathBuf>,
+}
+
+/// A running server. Dropping it stops accepting connections and removes the socket file.
+pub struct ServerHandle {
+    socket: PathBuf,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl ServerHandle {
+    /// Path of the socket.
+    pub fn socket_path(&self) -> &Path {
+        &self.socket
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        // Aborting the accept task drops its `JoinSet`, which aborts every open connection.
+        self.accept.abort();
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+/// Creates `dir` with mode 0700 (checking an existing one is owned by this user and not open to others) and starts
+/// listening on `dir/app.sock`.
+pub fn serve(host: Arc<Host>, dir: &Path, check: PeerCheck) -> io::Result<ServerHandle> {
+    prepare_dir(dir)?;
+    let socket = dir.join(SOCKET_NAME);
+    match std::fs::remove_file(&socket) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let listener = UnixListener::bind(&socket)?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+    let check = Arc::new(check);
+    let accept = tokio::spawn(async move {
+        let mut conns = JoinSet::new();
+        loop {
+            tokio::select! {
+                r = listener.accept() => {
+                    let Ok((stream, _)) = r else { continue };
+                    let host = host.clone();
+                    let check = check.clone();
+                    conns.spawn(async move { connection(host, stream, &check).await });
+                }
+                Some(_) = conns.join_next(), if !conns.is_empty() => {}
+            }
+        }
+    });
+    Ok(ServerHandle { socket, accept })
+}
+
+fn prepare_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let m = std::fs::symlink_metadata(dir)?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if !m.is_dir() || m.uid() != me {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the socket directory is not a directory owned by this user"));
+    }
+    if m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preamble {
+    v: u32,
+    role: String,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    cli: Option<String>,
+    #[serde(default)]
+    event: Option<String>,
+    #[serde(default)]
+    len: Option<usize>,
+    /// Hook role only (hook protocol 3): the payload is the bridge's notice about a post-tool event too large to
+    /// forward, not the event.
+    #[serde(default)]
+    oversized: bool,
+}
+
+async fn reply(w: &mut (impl AsyncWriteExt + Unpin), v: Value) {
+    let mut line = v.to_string();
+    line.push('\n');
+    let _ = w.write_all(line.as_bytes()).await;
+    let _ = w.flush().await;
+}
+
+fn peer_exe(pid: Option<i32>) -> Option<PathBuf> {
+    let pid = pid?;
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+fn exe_matches(expected: &Option<PathBuf>, pid: Option<i32>) -> bool {
+    let Some(expected) = expected else { return true };
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    peer_exe(pid).is_some_and(|actual| canon(&actual) == canon(expected))
+}
+
+async fn connection(host: Arc<Host>, stream: UnixStream, check: &PeerCheck) {
+    let cred = match stream.peer_cred() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    let (read, mut write) = stream.into_split();
+    if cred.uid() != me {
+        host.record_refused("unknown", "the peer runs as another user");
+        reply(&mut write, json!({"ok": false, "error": "refused: the peer runs as another user"})).await;
+        return;
+    }
+    let mut reader = BufReader::new(read);
+    let mut line = Vec::new();
+    let read_line = async {
+        let mut limited = (&mut reader).take(MAX_PREAMBLE as u64 + 1);
+        limited.read_until(b'\n', &mut line).await
+    };
+    match tokio::time::timeout(READ_TIMEOUT, read_line).await {
+        Ok(Ok(n)) if n > 0 && n <= MAX_PREAMBLE && line.ends_with(b"\n") => {}
+        _ => {
+            host.record_refused("unknown", "no valid preamble");
+            reply(&mut write, json!({"ok": false, "error": "refused: no valid preamble"})).await;
+            return;
+        }
+    }
+    let Ok(pre) = serde_json::from_slice::<Preamble>(&line) else {
+        host.record_refused("unknown", "malformed preamble");
+        reply(&mut write, json!({"ok": false, "error": "refused: malformed preamble"})).await;
+        return;
+    };
+    if pre.v != 1 {
+        reply(&mut write, json!({"ok": false, "error": "refused: unsupported preamble version"})).await;
+        return;
+    }
+    match pre.role.as_str() {
+        "mcp" => {
+            if !exe_matches(&check.mcp_exe, cred.pid()) {
+                host.record_refused("mcp", "the peer is not the expected MCP bridge executable");
+                reply(&mut write, json!({"ok": false, "error": "refused: unexpected peer executable"})).await;
+                return;
+            }
+            let Some(token) = pre.token else {
+                host.record_refused("mcp", "no launch token");
+                reply(&mut write, json!({"ok": false, "error": "refused: no launch token"})).await;
+                return;
+            };
+            match host.launches().claim_token(&token) {
+                Err(refusal) => {
+                    host.record_refused("mcp", refusal.message());
+                    reply(&mut write, json!({"ok": false, "error": format!("refused: {}", refusal.message())})).await;
+                }
+                Ok((conversation, cli)) => {
+                    reply(&mut write, json!({"ok": true})).await;
+                    let handler = McpConnection { host: host.clone(), conversation, cli };
+                    if let Ok(running) = handler.serve((reader, write)).await {
+                        let _ = running.waiting().await;
+                    }
+                }
+            }
+        }
+        "hook" => {
+            let decision = hook(&host, &mut reader, pre, check, cred.pid()).await;
+            let answer = match decision {
+                crate::hooks::Decision::Allow => json!({"v": 1, "decision": "allow", "reason": null}),
+                crate::hooks::Decision::Deny { reason } => json!({"v": 1, "decision": "deny", "reason": reason}),
+                crate::hooks::Decision::Block { reason } => json!({"v": 1, "decision": "block", "reason": reason}),
+                // The replacement output in the CLI's shape; the bridge wraps it (work package 6.2).
+                crate::hooks::Decision::Replace { output } => json!({"v": 1, "decision": "replace", "reason": null, "output": output}),
+            };
+            reply(&mut write, answer).await;
+        }
+        _ => {
+            host.record_refused("unknown", "unknown role");
+            reply(&mut write, json!({"ok": false, "error": "refused: unknown role"})).await;
+        }
+    }
+}
+
+async fn hook(
+    host: &Host,
+    reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+    pre: Preamble,
+    check: &PeerCheck,
+    pid: Option<i32>,
+) -> crate::hooks::Decision {
+    use crate::hooks::{Decision, HookEventKind};
+    let kind = HookEventKind::from_name(pre.event.as_deref().unwrap_or(""));
+    let refuse = |why: &str| {
+        if kind.fails_closed() {
+            Decision::refuse(kind, format!("Denied by the partnerit application: {why}."))
+        } else {
+            Decision::Allow
+        }
+    };
+    if !exe_matches(&check.hook_exe, pid) {
+        host.record_refused("hook", "the peer is not the expected hook bridge executable");
+        return refuse("the hook was not delivered by the application's hook bridge");
+    }
+    let (Some(key), Some(cli), Some(event), Some(len)) = (pre.key, pre.cli.as_deref().and_then(CliKind::parse), pre.event, pre.len)
+    else {
+        host.record_refused("hook", "incomplete hook preamble");
+        return refuse("the hook event was incomplete");
+    };
+    if len > MAX_HOOK_EVENT {
+        host.record_refused("hook", "hook event too large");
+        return refuse("the hook event was too large");
+    }
+    let mut payload = vec![0u8; len];
+    match tokio::time::timeout(READ_TIMEOUT, reader.read_exact(&mut payload)).await {
+        Ok(Ok(_)) => {}
+        _ => {
+            host.record_refused("hook", "hook event not received");
+            return refuse("the hook event was not received");
+        }
+    }
+    if pre.oversized {
+        return host.handle_oversized(&key, cli, &event, &payload);
+    }
+    host.handle_hook(&key, cli, &event, &payload)
+}
+
+/// One MCP connection, bound to a launch.
+///
+/// "The MCP session of the launch started" (half of the guarded-launch check) is recorded on `initialize` and also
+/// on `discover`, `tools/list` and `tools/call`. Deliberate widening of the brief's "the MCP `initialize` arrived":
+/// Claude Code 2.1.337 speaks the 2026-07-28 MCP lifecycle, which has no `initialize`; the first request carries the
+/// protocol version inline (seen in the first end-to-end run: the tool call worked, `initialize` never came). What
+/// matters is unchanged: the request arrived on a connection that presented this launch's one-time token.
+struct McpConnection {
+    host: Arc<Host>,
+    conversation: partnerit_identity::ConversationId,
+    cli: CliKind,
+}
+
+impl ServerHandler for McpConnection {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(Implementation::new(
+            "partnerit",
+            self.host_version(),
+        ))
+    }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, McpError> {
+        context.peer.set_peer_info(request.clone());
+        let result = self.negotiate_initialize(&request)?;
+        self.host.on_initialized(&self.conversation);
+        Ok(result)
+    }
+
+    async fn discover(&self, _context: RequestContext<RoleServer>) -> Result<DiscoverResult, McpError> {
+        self.host.on_initialized(&self.conversation);
+        Ok(DiscoverResult::from_server_info(self.supported_protocol_versions().into_owned(), self.get_info()))
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        self.host.on_initialized(&self.conversation);
+        let tools = self
+            .host
+            .registry()
+            .specs()
+            .into_iter()
+            .map(|s| {
+                let schema = s.input_schema.as_object().cloned().unwrap_or_default();
+                Tool::new(s.name, s.description, Arc::new(schema))
+            })
+            .collect();
+        Ok(ListToolsResult::with_all_items(tools))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        self.host.on_initialized(&self.conversation);
+        // Images a handler attached go after the text block of a successful result (work package 2.2, crate::images).
+        let ((text, is_error), images) =
+            crate::images::collect_images(self.host.call_tool(&self.conversation, self.cli, &request.name, request.arguments)).await;
+        let mut content = vec![ContentBlock::text(text)];
+        if !is_error {
+            content.extend(images.into_iter().map(|i| ContentBlock::image(crate::images::base64(&i.data), i.mime_type)));
+        }
+        Ok(if is_error { CallToolResult::error(content) } else { CallToolResult::success(content) }.into())
+    }
+}
+
+impl McpConnection {
+    fn host_version(&self) -> String {
+        self.host.app_version().to_string()
+    }
+}

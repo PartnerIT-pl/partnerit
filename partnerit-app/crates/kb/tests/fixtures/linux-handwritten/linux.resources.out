@@ -1,0 +1,21 @@
+== nproc
+2
+== meminfo
+MemTotal:        4021836 kB
+SwapTotal:       1048572 kB
+== cpu
+model name	: Example Virtual CPU @ 2.00GHz
+== df
+Filesystem     Type  1024-blocks    Used Available Capacity Mounted on
+udev           devtmpfs  1983292       0   1983292       0% /dev
+tmpfs          tmpfs      402184     568    401616       1% /run
+/dev/vda1      ext4     20509264 6100212  13343940      32% /
+/dev/vdb1      xfs      52403200 9437184  42965016      19% /srv/data
+tank/backup    zfs     100663296 1048576  99614720       2% /backup
+== lsblk
+vda 21474836480 disk
+vdb 53687091200 disk
+sr0 1073741312 rom
+== zpool
+tank	107374182400	1073741824	106300440576	ONLINE
+== end

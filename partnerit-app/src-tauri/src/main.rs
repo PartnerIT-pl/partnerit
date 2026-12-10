@@ -1,0 +1,183 @@
+// No console window in release builds on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod agents;
+mod audit_view;
+mod auth;
+mod browser;
+mod bundled_core;
+mod error;
+mod gate;
+mod inbox;
+mod kb_view;
+mod mode;
+mod page;
+mod prompts;
+mod registry;
+mod screen;
+mod selftest;
+// Test-only login parts (browser opener, token store, timers). Not compiled without the feature.
+#[cfg(feature = "ui-selftest")]
+mod selftest_login;
+// Test-only direct tool calls and SSH isolation of the self-test. Not compiled without the feature.
+#[cfg(feature = "ui-selftest")]
+mod selftest_tools;
+mod services;
+mod sessions;
+mod settings;
+mod sidecar;
+mod sync;
+mod terminals;
+
+use bundled_core::Manager;
+use gate::Gate;
+use services::Services;
+use tauri::{Manager as _, RunEvent};
+
+/// Interface language of the operating system, as `"en"` or `"pl"`.
+#[tauri::command]
+fn get_locale() -> &'static str {
+    partnerit_i18n::detect().as_tag()
+}
+
+/// The test replacements of the login, or none (always none without the `ui-selftest` feature).
+#[cfg(feature = "ui-selftest")]
+fn test_replacements() -> Option<(auth::Replacements, std::path::PathBuf)> {
+    let o = selftest_login::overrides()?;
+    let tuning = o.tuning;
+    Some((
+        auth::Replacements { opener: o.opener, store: o.store, tune: std::sync::Arc::new(move |c| tuning.apply(c)), tick: o.tick },
+        o.dir,
+    ))
+}
+
+#[cfg(not(feature = "ui-selftest"))]
+fn test_replacements() -> Option<(auth::Replacements, std::path::PathBuf)> {
+    None
+}
+
+/// The commands of the page; the self-test build adds its test-only ones.
+macro_rules! commands {
+    ($($extra:path),*) => {
+        tauri::generate_handler![
+            get_locale,
+            auth::app_state,
+            auth::login_start,
+            auth::login_cancel,
+            auth::logout,
+            auth::server_url_set,
+            auth::work_mode_set,
+            terminals::core_ready,
+            terminals::terminal_open,
+            terminals::terminal_subscribe,
+            terminals::terminal_ack,
+            terminals::terminal_input,
+            terminals::terminal_resize,
+            terminals::terminal_close,
+            terminals::terminal_list,
+            selftest::selftest_config,
+            selftest::selftest_report,
+            selftest::selftest_progress,
+            selftest::selftest_leftovers,
+            selftest::selftest_browser_calls,
+            selftest::selftest_signal,
+            services::prompts_pending,
+            services::prompt_answer,
+            services::prompt_notice_dismiss,
+            services::approvals_pending,
+            services::approval_decide,
+            agents::agent_start,
+            agents::agents_list,
+            sessions::sessions_list,
+            sessions::session_pause,
+            sessions::session_resume,
+            sessions::session_disconnect,
+            sessions::session_view,
+            audit_view::audit_page,
+            audit_view::audit_facets,
+            audit_view::audit_verify,
+            sync::sync_status,
+            sync::sync_send_now,
+            registry::registry_lookup_host,
+            registry::registry_attach_host,
+            registry::registry_systems_list,
+            registry::registry_hosts_unassigned,
+            registry::registry_system_create,
+            registry::registry_host_assign,
+            registry::registry_host_unassign,
+            kb_view::kb_overview,
+            kb_view::kb_document,
+            kb_view::kb_notes,
+            kb_view::kb_settings_get,
+            kb_view::kb_settings_set,
+            inbox::incidents_list,
+            inbox::incidents_counts,
+            inbox::incident_confirm,
+            inbox::incident_dismiss
+            $(, $extra)*
+        ]
+    };
+}
+
+fn main() {
+    let gate = Gate::new(cfg!(feature = "dev-no-login"));
+    let builder = tauri::Builder::default().manage(Manager::new()).manage(gate.clone()).manage(std::sync::Arc::new(audit_view::FacetCache::default()));
+    // The test-only commands of the self-test; the list is kept on one line because the release check looks for the
+    // cfg line just before every line that names the module.
+    #[cfg(feature = "ui-selftest")]
+    let builder = builder.invoke_handler(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_ssh_state, selftest_tools::selftest_agent_start, selftest_tools::selftest_agent_state));
+    #[cfg(not(feature = "ui-selftest"))]
+    let builder = builder.invoke_handler(commands!());
+    let app = builder
+        .setup(move |app| {
+            let user = std::env::var("USER").unwrap_or_default();
+            let platform = app.path().app_config_dir().ok().zip(app.path().app_data_dir().ok());
+            let (replacements, selftest_dir) = match test_replacements() {
+                Some((r, dir)) => (Some(r), Some(dir)),
+                None => (None, None),
+            };
+            let paths = auth::app_dirs(mode::current_isolation(), selftest_dir, platform, std::env::temp_dir(), &user)
+                .ok_or("the application's configuration directory is not known")?;
+
+            // The work mode of this process: the environment, else the settings file (a change restarts the application,
+            // so it is read once). The development build without login ignores it. The standalone mode records
+            // everything in its own subdirectory of the data directory and asks for no login.
+            let work = settings::resolve_work_mode(std::env::var(settings::WORK_MODE_ENV_VAR).ok().as_deref(), &settings::load(&paths.config_dir));
+            let standalone = !cfg!(feature = "dev-no-login") && work.mode == Some(settings::WorkMode::Standalone);
+            if standalone {
+                gate.set_standalone();
+            }
+            let work_dir = if cfg!(feature = "dev-no-login") { paths.data_dir.clone() } else { settings::data_dir_for(work.mode, &paths.data_dir) };
+
+            // Everything ends with the login (the owner's decision: logout, revocation and the end of the offline
+            // time end every session). The hooks run in this order: the services first, because they end their SSH
+            // sessions in the core, then the terminals, which stop the core.
+            let services = Services::new(
+                app.handle().clone(),
+                gate.clone(),
+                work_dir,
+                services::runtime_dir(mode::current_isolation(), &user),
+                standalone,
+            );
+            app.manage(services.clone());
+            gate.on_end_all(move |reason| services.on_end_all(reason));
+            let handle = app.handle().clone();
+            gate.on_end_all(move |_reason| handle.state::<Manager>().end_all_blocking());
+
+            let controller = auth::Controller::new(app.handle().clone(), gate.clone(), paths, replacements, work);
+            app.manage(controller.clone());
+            controller.start();
+            selftest::setup(app);
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("failed to start the partnerit application");
+
+    app.run(|handle, event| {
+        // Closing the window ends the application, and ending the application ends every session. The stored
+        // login stays: the next start renews it without the browser (only a logout deletes it).
+        if let RunEvent::Exit = event {
+            selftest::on_exit(handle);
+        }
+    });
+}

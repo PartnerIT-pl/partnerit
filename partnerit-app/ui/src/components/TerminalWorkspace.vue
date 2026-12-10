@@ -1,0 +1,478 @@
+<script setup lang="ts">
+// The workspace: one thin top bar, the work area and a status bar.
+//   Top bar: the terminal tabs (a tablist); one toolbar in two groups, "New terminal" and "Start agent" next to the
+//   tabs and, at the end, what opens beside or over the terminals (Approvals, Sessions, Audit, Incidents); the account
+//   menu. The tools stay where they are when tabs open or close: the tab strip gives way, not the tools.
+//   Work area: the terminals, or the audit or incidents view over them, with one side panel at its end.
+//   Status bar: a failed login renewal, the synchronisation indicator, the shortcut list.
+// In the standalone work mode nothing of the synchronisation exists: no indicator, no panel, no notification.
+// The keyboard model is in keyboard.ts.
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { activate, closeTab, openTab, tabOfTerminal, workspace, type Tab } from '../workspace'
+import { audit } from '../audit'
+import { agentOf, endedCleanly, endedOf, forgetEnded, services, syncShown } from '../services'
+import { inbox } from '../inbox'
+import { agentEndText } from '../text'
+import { notify, announce, toasts, withdraw } from '../notify'
+import { openSide, showView, side, toggleSide, toggleView, ui } from '../panels'
+import { installShortcuts, withKeys } from '../keyboard'
+import { useRoving } from '../roving'
+import AccountBar from './AccountBar.vue'
+import AgentStart from './AgentStart.vue'
+import ApprovalPanel from './ApprovalPanel.vue'
+import AuditView from './AuditView.vue'
+import IncidentsView from './IncidentsView.vue'
+import SessionsPanel from './SessionsPanel.vue'
+import ShortcutsDialog from './ShortcutsDialog.vue'
+import StatusBar from './StatusBar.vue'
+import SyncPanel from './SyncPanel.vue'
+import TerminalPanel from './TerminalPanel.vue'
+import EmptyState from './ui/EmptyState.vue'
+import Icon, { type IconName } from './ui/Icon.vue'
+import ToastRegion from './ui/ToastRegion.vue'
+// The systems and the knowledge base (a separate block, so the imports above stay as they were).
+import { kb } from '../kb'
+import { view } from '../panels'
+import { registry } from '../registry'
+import KbView from './KbView.vue'
+
+const { t } = useI18n()
+const tablist = ref<HTMLElement | null>(null)
+const toolbar = ref<HTMLElement | null>(null)
+let uninstall: (() => void) | null = null
+
+// The first terminal opens by itself; the panel waits for the bundled core to be ready.
+onMounted(() => {
+  if (workspace.tabs.length === 0) openTab()
+  uninstall = installShortcuts()
+})
+onBeforeUnmount(() => uninstall?.())
+
+const title = (tab: Tab) =>
+  tab.view ? t('sessions.view.title', { name: tab.view }) : tab.agent ? t(`agent.cli.${tab.agent}`) : t('terminal.tabTitle', { n: tab.number })
+const iconOf = (tab: Tab): IconName => (tab.view ? 'eye' : tab.agent ? 'agent' : 'terminal')
+// The launch and the end of an agent's tab. The terminal's id is not reactive: it is set while the tab starts, so
+// both are asked only once the tab's state (which is reactive) says it has started.
+const started = (tab: Tab) => Boolean(tab.agent) && tab.session.state.status !== 'starting'
+const guardOf = (tab: Tab) => (started(tab) ? agentOf(tab.session.id)?.guard : undefined)
+const endOf = (tab: Tab) => (started(tab) ? endedOf(tab.session.id) : undefined)
+/** The tab's tooltip: an agent's tab also says where the agent works now, or how it ended. */
+function tip(tab: Tab): string {
+  const end = endOf(tab)
+  if (end) return agentEndText(t, title(tab), end)
+  const a = started(tab) ? agentOf(tab.session.id) : undefined
+  return a ? t('agent.tabTip', { cli: title(tab), directory: a.current_directory }) : title(tab)
+}
+const tabOf = (el: HTMLElement) => workspace.tabs.find((x) => String(x.key) === el.dataset.key)
+
+// ---- tabs: arrows select (selection follows focus) and keep the keyboard in the strip; a click or Enter gives the
+// keyboard to the terminal; Delete closes the focused tab.
+useRoving(tablist, {
+  items: '[role=tab]',
+  focusgroup: 'tablist',
+  current: () => tablist.value?.querySelector<HTMLElement>('[aria-selected=true]') ?? null,
+  onMove: (el) => {
+    const tab = tabOf(el)
+    if (tab) activate(tab.key)
+  },
+})
+useRoving(toolbar, { items: 'button', focusgroup: 'toolbar wrap' })
+
+function select(tab: Tab): void {
+  activate(tab.key)
+  requestAnimationFrame(() => tab.session.focus())
+}
+
+function onTabKey(e: KeyboardEvent): void {
+  if (e.key !== 'Delete' || e.ctrlKey || e.altKey || e.metaKey) return
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[role=tab]')
+  const tab = el && tabOf(el)
+  if (!tab) return
+  e.preventDefault()
+  void closeTab(tab.key).then(() => {
+    tablist.value?.querySelector<HTMLElement>('[aria-selected=true]')?.focus()
+  })
+}
+
+/** The wheel moves the strip sideways (its scrollbar is not drawn); a sideways wheel or touchpad already does. */
+function onTabWheel(e: WheelEvent): void {
+  const strip = tablist.value
+  if (!strip || e.deltaX !== 0 || e.deltaY === 0 || strip.scrollWidth <= strip.clientWidth) return
+  e.preventDefault()
+  strip.scrollLeft += e.deltaY
+}
+
+/** The middle button closes a tab, as in other tabbed tools. */
+function onTabAux(e: MouseEvent, tab: Tab): void {
+  if (e.button !== 1) return
+  e.preventDefault()
+  void closeTab(tab.key)
+}
+
+// More tabs than fit: the strip is marked, so its end is drawn as an edge (components.css), and the selected tab is
+// kept whole in view, with its close button. That is settled again whenever the strip's layout changes: another tab
+// is selected, a tab opens or closes, the window or the text size changes.
+const overflowing = ref(false)
+let stripObserver: ResizeObserver | null = null
+function settleStrip(): void {
+  const strip = tablist.value
+  if (!strip) return
+  overflowing.value = strip.scrollWidth > strip.clientWidth + 1
+  const selected = strip.querySelector<HTMLElement>('[data-selected=true]')
+  if (!selected || !overflowing.value) return
+  // By hand, not scrollIntoView: only the strip moves, never the page around it.
+  const start = selected.offsetLeft
+  const end = start + selected.offsetWidth
+  if (start < strip.scrollLeft) strip.scrollLeft = start
+  else if (end > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = end - strip.clientWidth
+}
+const settleSoon = () => requestAnimationFrame(() => requestAnimationFrame(settleStrip))
+onMounted(() => {
+  settleSoon()
+  if (typeof ResizeObserver !== 'function' || !tablist.value) return
+  stripObserver = new ResizeObserver(settleSoon)
+  stripObserver.observe(tablist.value)
+})
+onBeforeUnmount(() => stripObserver?.disconnect())
+// A mark that appears on a tab (its agent ended) widens it as well.
+watch(() => [workspace.activeKey, workspace.tabs.length, services.ended.length], settleSoon)
+
+const holds = computed(() => services.holds.length)
+
+// ---- notifications for what happens while the user looks elsewhere
+
+watch(
+  () => services.holds.map((h) => h.view.id),
+  (ids, before) => {
+    const old = new Set(before ?? [])
+    for (const id of before ?? []) if (!ids.includes(id)) withdraw(`hold-${id}`)
+    for (const h of services.holds) {
+      if (old.has(h.view.id)) continue
+      const title = t('toast.hold.title')
+      const text = h.view.command.length > 160 ? `${h.view.command.slice(0, 160)}…` : h.view.command
+      // A new hold is announced assertively. The toast offers "Review", never "Approve": the decision is made in the
+      // panel, where Cancel has the keyboard.
+      if (side() === 'approvals') announce(title, 'assertive')
+      else
+        notify(
+          { key: `hold-${h.view.id}`, tone: 'danger', icon: 'shield', title, text, code: true, testid: 'toast-hold', action: { label: t('toast.hold.review'), run: () => openSide('approvals'), testid: 'toast-hold-review' } },
+          'assertive',
+        )
+    }
+  },
+  { immediate: true },
+)
+
+// ---- an agent's program ended by itself (job-4ga)
+// A clean end (the user typed `/exit`: exit code 0) closes the tab, as the user would have. Any other end keeps the
+// tab with the agent's last screen, and the bar above its terminal says how it ended and offers to close it
+// (TerminalPanel.vue). What the user is told depends on whether they were looking at that terminal: if they were, the
+// change is on screen and only announced for a screen reader; if not (another tab, or a view over the terminals), a
+// notification says it (ui-components/persistent-toast-notifications: a short one that goes by itself for the clean
+// end, whose record stays in the audit log; one that stays, with "Show the tab", for the other, until the tab is
+// looked at or closed). Nothing here takes the keyboard from where it is.
+const lookedAt = (tab: Tab) => tab.key === workspace.activeKey && !audit.open && !inbox.open
+const endToast = (terminal: string) => `agent-ended-${terminal}`
+const settled = new Set<string>()
+
+/** Closes the tab of an agent that ended cleanly; the keyboard goes where it goes when the user closes a tab. */
+async function closeEnded(tab: Tab): Promise<void> {
+  const holder = document.activeElement as HTMLElement | null
+  const onItsTab = holder?.id === `tabbtn-${tab.key}`
+  const inItsPanel = Boolean(holder?.closest(`[data-testid=panel-${tab.key}]`))
+  const closing = closeTab(tab.key)
+  await nextTick()
+  // The keyboard was choosing tabs on this one: it stays in the strip, on the tab that is selected now (as after Delete).
+  if (onItsTab) tablist.value?.querySelector<HTMLElement>('[aria-selected=true]')?.focus()
+  // The keyboard was in its terminal: the terminal shown next takes it (TerminalPanel.vue). It was somewhere else (a
+  // view, a side panel, another tab's button): the user did nothing, so it stays there.
+  else if (!inItsPanel && holder && holder !== document.body) {
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (holder.isConnected && document.activeElement !== holder) holder.focus()
+      }),
+    )
+  }
+  await closing
+}
+
+function showTab(tab: Tab): void {
+  showView(null)
+  select(tab)
+}
+
+watch(
+  () => services.ended.map((e) => e.conversation),
+  () => {
+    for (const e of [...services.ended]) {
+      if (settled.has(e.conversation)) continue
+      settled.add(e.conversation)
+      const tab = tabOfTerminal(e.terminal)
+      if (!tab) {
+        forgetEnded(e.terminal)
+        continue
+      }
+      const cli = t(`agent.cli.${e.cli}`)
+      const how = agentEndText(t, cli, e)
+      const seen = lookedAt(tab)
+      if (endedCleanly(e)) {
+        const closed = e.directory ? t('agent.ended.tabClosedIn', { directory: e.directory }) : t('agent.ended.tabClosed')
+        if (seen) announce(`${how} ${t('agent.ended.tabClosed')}`)
+        else notify({ key: endToast(e.terminal), tone: 'info', icon: 'agent', title: t('agent.ended.toastClean', { cli }), text: closed, timeout: 12000, testid: 'toast-agent-ended' })
+        void closeEnded(tab)
+      } else if (seen) {
+        announce(`${how} ${t('agent.ended.kept')}`)
+      } else {
+        notify({
+          key: endToast(e.terminal),
+          tone: 'warning',
+          icon: 'alert',
+          title: t('agent.ended.toastFailed', { cli }),
+          text: `${how} ${t('agent.ended.keptToast')}`,
+          testid: 'toast-agent-failed',
+          action: { label: t('agent.ended.show'), run: () => showTab(tab), testid: 'toast-agent-show' },
+        })
+      }
+    }
+  },
+  { immediate: true },
+)
+
+// The notification of an agent that did not end cleanly goes once its tab is looked at or closed.
+watch(
+  () => [workspace.activeKey, workspace.tabs.length, audit.open, inbox.open],
+  () => {
+    for (const e of services.ended) {
+      const tab = tabOfTerminal(e.terminal)
+      if (tab && lookedAt(tab)) withdraw(endToast(e.terminal))
+    }
+    for (const toast of [...toasts]) {
+      if (toast.testid === 'toast-agent-failed' && toast.key && !services.ended.some((e) => endToast(e.terminal) === toast.key)) withdraw(toast.key)
+    }
+  },
+)
+
+// A new incident: the count grows after the first reading (the count found at the login is not news).
+let knownOpen: number | null = services.inboxRead ? services.incidents.open : null
+watch(
+  () => services.incidents.open,
+  (n) => {
+    if (n === 0) withdraw('incident')
+    const before = knownOpen
+    knownOpen = services.inboxRead ? n : null
+    if (before === null || n <= before) return
+    notify(
+      { key: 'incident', tone: 'warning', icon: 'alert', title: t('toast.incident.title'), text: t('toast.incident.text', { n }), timeout: 12000, action: { label: t('toast.incident.open'), run: () => showView('incidents') } },
+      'polite',
+    )
+  },
+)
+
+// The approval panel shows the holds itself: their notifications go when it opens.
+watch(
+  () => services.panelOpen,
+  (open) => {
+    if (open) for (const h of services.holds) withdraw(`hold-${h.view.id}`)
+  },
+)
+
+watch(
+  () => services.sync?.state,
+  (s, before) => {
+    if (!s || !syncShown() || s === 'up_to_date' || s === 'sending' || s === 'stopped') {
+      withdraw('sync')
+      return
+    }
+    if (before === undefined || s === before) return
+    const v = services.sync!
+    const text = s === 'halted' && v.halt ? t(`sync.halt.${v.halt}`) : t(`sync.say.${s}`)
+    notify(
+      { key: 'sync', tone: s === 'offline' ? 'warning' : 'danger', icon: s === 'offline' ? 'cloudOff' : 'ban', title: t('toast.sync.title', { state: t(`sync.state.${s}`) }), text, timeout: 12000, action: { label: t('toast.sync.open'), run: () => openSide('sync') } },
+      'polite',
+    )
+  },
+)
+</script>
+
+<template>
+  <div class="shell" :data-side="side() ?? undefined">
+    <header class="topbar">
+      <h1 class="visually-hidden">{{ t('app.title') }}</h1>
+      <div
+        ref="tablist"
+        class="tabstrip"
+        role="tablist"
+        :aria-label="t('shell.tabs')"
+        data-testid="tabs"
+        data-region="tabs"
+        :data-overflow="overflowing"
+        @keydown="onTabKey"
+        @wheel="onTabWheel"
+      >
+        <div
+          v-for="tab in workspace.tabs"
+          :key="tab.key"
+          class="tab"
+          :data-selected="tab.key === workspace.activeKey"
+          :data-ended="tab.session.state.status === 'ended'"
+          :data-flagged="guardOf(tab) === 'not_guarded' || Boolean(endOf(tab))"
+          :data-testid="`tab-${tab.key}`"
+          :title="tip(tab)"
+          @auxclick="onTabAux($event, tab)"
+        >
+          <button
+            :id="`tabbtn-${tab.key}`"
+            type="button"
+            role="tab"
+            class="tab-button"
+            :data-key="tab.key"
+            :aria-selected="tab.key === workspace.activeKey"
+            aria-keyshortcuts="Delete"
+            @click="select(tab)"
+          >
+            <Icon :name="iconOf(tab)" />
+            <span class="tab-title" data-testid="tab-title">{{ title(tab) }}</span>
+            <span
+              v-if="guardOf(tab) === 'not_guarded'"
+              class="badge tab-flag"
+              data-tone="danger"
+              :data-testid="`tab-unguarded-${tab.key}`"
+            ><Icon name="shieldOff" /><span class="tab-flag-label">{{ t('agent.guard.notGuardedShort') }}</span></span>
+            <span
+              v-else-if="endOf(tab)"
+              class="badge tab-flag"
+              data-tone="warning"
+              :data-testid="`tab-ended-${tab.key}`"
+            ><Icon name="alert" /><span class="tab-flag-label">{{ t('agent.ended.short') }}</span></span>
+          </button>
+          <!-- Pointer only: the keyboard closes the focused tab with Delete, or the shown one with Ctrl+Shift+W. -->
+          <span
+            class="tab-close"
+            aria-hidden="true"
+            :title="withKeys(t('terminal.close'), 'closeTab')"
+            :data-testid="`close-${tab.key}`"
+            @click.stop="closeTab(tab.key)"
+          ><Icon name="x" /></span>
+        </div>
+      </div>
+      <div ref="toolbar" class="toolbar" role="toolbar" :aria-label="t('shell.toolbar')" data-region="toolbar">
+        <div class="toolbar-group" role="group" :aria-label="t('shell.create')">
+          <button
+            v-tip="withKeys(t('terminal.new'), 'newTerminal')"
+            type="button"
+            class="btn tool btn-icon"
+            data-testid="new-terminal"
+            aria-keyshortcuts="Control+Shift+T"
+            @click="openTab()"
+          ><Icon name="plus" /><span class="visually-hidden">{{ t('terminal.new') }}</span></button>
+          <button
+            v-tip="withKeys(t('agent.start.entry'), 'startAgent')"
+            type="button"
+            class="btn tool"
+            data-testid="start-agent"
+            aria-keyshortcuts="Control+Shift+N"
+            aria-haspopup="dialog"
+            @click="ui.agentStartOpen = true"
+          >
+            <Icon name="agent" /><span class="tool-label">{{ t('agent.start.entry') }}</span>
+          </button>
+        </div>
+        <div class="toolbar-group toolbar-end" role="group" :aria-label="t('shell.panels')">
+          <button
+            v-tip="withKeys(t('approvals.entry'), 'approvals')"
+            type="button"
+            class="btn tool"
+            :data-attention="holds > 0"
+            :aria-expanded="services.panelOpen"
+            aria-controls="approvals-panel"
+            aria-keyshortcuts="Control+Shift+A"
+            data-testid="approvals-entry"
+            @click="toggleSide('approvals')"
+          >
+            <Icon :name="holds > 0 ? 'alert' : 'shield'" /><span class="tool-label">{{ t('approvals.entry') }}</span>
+            <span v-if="holds" class="count" data-testid="approvals-count">{{ holds }}</span>
+          </button>
+          <button
+            v-tip="withKeys(t('sessions.entry'), 'sessions')"
+            type="button"
+            class="btn tool"
+            :aria-expanded="services.sessionsOpen"
+            aria-controls="sessions-panel"
+            aria-keyshortcuts="Control+Shift+S"
+            data-testid="sessions-entry"
+            @click="toggleSide('sessions')"
+          >
+            <Icon name="sessions" /><span class="tool-label">{{ t('sessions.entry') }}</span>
+            <span v-if="services.sessions.length" class="count" data-testid="sessions-count">{{ services.sessions.length }}</span>
+          </button>
+          <button
+            v-tip="withKeys(t('audit.entry'), 'audit')"
+            type="button"
+            class="btn tool"
+            :aria-expanded="audit.open"
+            aria-controls="audit-view"
+            aria-keyshortcuts="Control+Shift+L"
+            data-testid="audit-entry"
+            @click="toggleView('audit')"
+          >
+            <Icon name="list" /><span class="tool-label">{{ t('audit.entry') }}</span>
+          </button>
+          <button
+            v-tip="withKeys(t('incidents.entry'), 'incidents')"
+            type="button"
+            class="btn tool"
+            :data-attention="services.incidents.open > 0"
+            :aria-expanded="inbox.open"
+            aria-controls="incidents-view"
+            aria-keyshortcuts="Control+Shift+X"
+            data-testid="incidents-entry"
+            @click="toggleView('incidents')"
+          >
+            <Icon name="key" /><span class="tool-label">{{ t('incidents.entry') }}</span>
+            <span v-if="services.incidents.open" class="count" data-testid="incidents-count">{{ services.incidents.open }}</span>
+          </button>
+          <!-- The systems and the knowledge base; the count is the new hosts that wait for a system. -->
+          <button
+            v-tip="withKeys(t('kb.entry'), 'knowledge')"
+            type="button"
+            class="btn tool"
+            :data-attention="registry.waiting.length > 0"
+            :aria-expanded="kb.open"
+            aria-controls="kb-view"
+            aria-keyshortcuts="Control+Shift+K"
+            data-testid="kb-entry"
+            @click="toggleView('kb')"
+          >
+            <Icon name="layers" /><span class="tool-label">{{ t('kb.entry') }}</span>
+            <span v-if="registry.waiting.length" class="count" data-testid="kb-count">{{ registry.waiting.length }}</span>
+          </button>
+        </div>
+      </div>
+      <AccountBar />
+    </header>
+
+    <div class="workarea">
+      <main class="deck" data-region="main" :data-view="view() ?? 'terminals'">
+        <TerminalPanel v-for="tab in workspace.tabs" :key="tab.key" :tab="tab" :active="tab.key === workspace.activeKey" />
+        <EmptyState v-if="workspace.tabs.length === 0" icon="terminal" class="deck-empty">
+          {{ t('terminal.none') }}
+          <template #action>
+            <button type="button" class="btn btn-primary" @click="openTab()"><Icon name="plus" />{{ t('terminal.new') }}</button>
+          </template>
+        </EmptyState>
+        <AuditView />
+        <IncidentsView />
+        <KbView />
+      </main>
+      <ApprovalPanel />
+      <SessionsPanel />
+      <SyncPanel v-if="syncShown()" />
+    </div>
+
+    <StatusBar />
+    <ToastRegion />
+    <AgentStart v-if="ui.agentStartOpen" @close="ui.agentStartOpen = false" />
+    <ShortcutsDialog v-if="ui.shortcutsOpen" @close="ui.shortcutsOpen = false" />
+  </div>
+</template>

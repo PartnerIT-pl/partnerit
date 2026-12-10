@@ -1,0 +1,183 @@
+// New hosts and the question "which system is this?" (src-tauri/src/registry.rs). A connect that records a host the
+// registry did not know sends `registry_host_observed`, usually while an agent is working. Nothing opens by itself:
+// the host is put on a short list of hosts that wait for a decision (a notification and a count on the knowledge-base
+// tool say so), and the question is asked in a dialog only when the user opens it. Closing the dialog without a choice
+// is "decide later": the host leaves the waiting list and stays in the knowledge-base view under "Hosts without a
+// system", from where the same dialog opens at any time. The same dialog adds a host that already has systems to
+// one more (a host may be in several systems); a placement is taken back one system at a time.
+//
+// In the standalone work mode there is no server: the lookup is `not_known_now`, no question is sent, and the dialog
+// offers only the local choices.
+import { listen } from '@tauri-apps/api/event'
+import { reactive } from 'vue'
+import { asApiError, type ApiError } from './api'
+import { kb, reloadKb, selectTarget } from './kb'
+import { kbApi, OBSERVED_EVENT, type AttachReport, type Lookup, type LookupView, type Placement, type SystemRow, type Target } from './kb-api'
+import { showView } from './panels'
+import { isStandalone } from './state'
+
+/** What identifies a host to the user: its machine name, the address it was reached at, and its identifier. */
+export interface HostIdent {
+  host_id: string
+  machine_name: string | null
+  address: string | null
+}
+
+export interface HostDialog {
+  /** A new number for every opening: the dialog is keyed by it. */
+  key: number
+  host: HostIdent
+  /** What the server knows; null before the first answer and in the standalone work mode. */
+  lookup: Lookup | null
+  /** The server is being asked now. */
+  looking: boolean
+  /** The systems of this workstation, for "assign to an existing system"; null until read. */
+  systems: SystemRow[] | null
+}
+
+export const registry = reactive({
+  /** Hosts observed in this login that still wait for a decision, oldest first. */
+  waiting: [] as LookupView[],
+  /** Every host observed in this login, decided or not (the "New" mark in the lists). */
+  recent: [] as string[],
+  dialog: null as HostDialog | null,
+  /** What a finished placement says to the user (a notification): filled by the dialog, shown by the workspace. */
+  placed: null as { key: number; host: HostIdent; placement: Placement } | null,
+})
+
+let nextKey = 0
+
+/** The server exists in this work mode, so asking it makes sense. */
+export const serverMode = () => !isStandalone()
+
+/** The name a host is shown with: its machine name, else its address, else the start of its identifier. */
+export const hostName = (h: HostIdent) => h.machine_name ?? h.address ?? h.host_id.slice(0, 8)
+
+function drop(hostId: string): void {
+  const i = registry.waiting.findIndex((w) => w.host_id === hostId)
+  if (i >= 0) registry.waiting.splice(i, 1)
+}
+
+/** Hosts that got a system by another way (an agent's work, another window) no longer wait. */
+export function pruneWaiting(): void {
+  if (!kb.loaded || kb.problem) return
+  for (const w of [...registry.waiting]) if (!kb.unassigned.some((h) => h.host_id === w.host_id)) drop(w.host_id)
+}
+
+/** Opens the question for a host. With no lookup at hand (or one that failed) the server is asked in the background. */
+export function openHostDialog(host: HostIdent, lookup?: Lookup | null): void {
+  const known = lookup ?? registry.waiting.find((w) => w.host_id === host.host_id)?.lookup ?? null
+  const dialog: HostDialog = {
+    key: ++nextKey,
+    host: { host_id: host.host_id, machine_name: host.machine_name, address: host.address },
+    lookup: serverMode() ? known : null,
+    looking: false,
+    systems: null,
+  }
+  registry.dialog = dialog
+  void kbApi
+    .systemsList()
+    .then((rows) => {
+      if (registry.dialog?.key === dialog.key) registry.dialog.systems = rows
+    })
+    .catch(() => {
+      if (registry.dialog?.key === dialog.key) registry.dialog.systems = []
+    })
+  if (serverMode() && (!known || known.state === 'not_known_now')) void askServer()
+}
+
+/** Asks the server about the host of the open dialog (again). The local choices stay usable meanwhile. */
+export async function askServer(): Promise<void> {
+  const dialog = registry.dialog
+  if (!dialog || dialog.looking || !serverMode()) return
+  dialog.looking = true
+  let lookup: Lookup
+  try {
+    lookup = (await kbApi.lookupHost(dialog.host.host_id)).lookup
+  } catch (e) {
+    const error = asApiError(e)
+    lookup = { state: 'not_known_now', reason: typeof error.data?.detail === 'string' ? error.data.detail : error.code }
+  }
+  if (registry.dialog?.key !== dialog.key) return
+  registry.dialog.lookup = lookup
+  registry.dialog.looking = false
+}
+
+/** Closes the question. The host no longer waits: it was decided, or the user decides later. */
+export function closeHostDialog(): void {
+  const dialog = registry.dialog
+  if (!dialog) return
+  drop(dialog.host.host_id)
+  registry.dialog = null
+}
+
+async function finish(): Promise<void> {
+  const dialog = registry.dialog
+  if (dialog) drop(dialog.host.host_id)
+  if (kb.open) await reloadKb()
+}
+
+/** Names a new system for the host of the open dialog. Throws the application's error. */
+export async function createSystem(name: string, prefix: string, area: string | null): Promise<Placement> {
+  const placement = await kbApi.systemCreate(registry.dialog!.host.host_id, name, prefix, area)
+  await finish()
+  return placement
+}
+
+/** Assigns the host of the open dialog to a system of this workstation. */
+export async function assignHost(systemId: string): Promise<Placement> {
+  const placement = await kbApi.hostAssign(registry.dialog!.host.host_id, systemId)
+  await finish()
+  return placement
+}
+
+/** Attaches the host of the open dialog to a system of the organisation and imports its description. */
+export async function attachHost(systemId: string): Promise<AttachReport> {
+  const report = await kbApi.attachHost(registry.dialog!.host.host_id, systemId)
+  await finish()
+  return report
+}
+
+/** Tells the user what a placement did, once the dialog has closed. */
+export function announcePlacement(host: HostIdent, placement: Placement): void {
+  registry.placed = { key: ++nextKey, host, placement }
+}
+
+/** Takes a host out of one of its systems; its other placements stay. Its notes in that system stay stored, hidden
+ *  while it is out. The answer says whether the documents could be regenerated. */
+export async function unassignHost(hostId: string, systemId: string): Promise<{ placement: Placement | null; problem: ApiError | null }> {
+  try {
+    const placement = await kbApi.hostUnassign(hostId, systemId)
+    await reloadKb()
+    return { placement, problem: null }
+  } catch (e) {
+    await reloadKb()
+    return { placement: null, problem: asApiError(e) }
+  }
+}
+
+/** Opens the knowledge-base view on a system or a host (or on the lists). */
+export function showInKb(target?: Target): void {
+  showView('kb')
+  if (target) selectTarget(target)
+  else kb.pane = 'list'
+}
+
+/** The login ended. */
+export function resetRegistry(): void {
+  registry.waiting = []
+  registry.recent = []
+  registry.dialog = null
+  registry.placed = null
+}
+
+/** Subscribes to the hosts a connect records. */
+export async function initRegistry(): Promise<void> {
+  await listen<LookupView>(OBSERVED_EVENT, (e) => {
+    const view = e.payload
+    drop(view.host_id)
+    registry.waiting.push(view)
+    if (!registry.recent.includes(view.host_id)) registry.recent.push(view.host_id)
+    if (kb.open) void reloadKb()
+  })
+}

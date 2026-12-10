@@ -1,0 +1,8 @@
+== sockstat
+USER     COMMAND    PID   FD  PROTO  LOCAL ADDRESS         FOREIGN ADDRESS
+root     sshd        812   4  tcp6   *:22                  *:*
+root     sshd        812   5  tcp4   *:22                  *:*
+www      nginx      1020   6  tcp4   *:80                  *:*
+postgres postgres    950   7  tcp4   127.0.0.1:5432        *:*
+unbound  unbound     700   3  udp4   192.0.2.20:53         *:*
+== end

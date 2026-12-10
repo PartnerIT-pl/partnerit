@@ -1,0 +1,27 @@
+[package]
+name = "partnerit-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "OAuth 2.0 login with PKCE, the offline ticket and its background renewal for the desktop application"
+
+[dependencies]
+partnerit-i18n = { path = "../i18n" }
+base64 = "0.23"
+ed25519-dalek = "3"
+getrandom = "0.3"
+# TLS: rustls with the `ring` provider (lighter to build than aws-lc), roots from the operating system. The provider is
+# installed once by this crate (see api.rs). Plain `http` is accepted for local test servers.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+url = "2"
+# Key store: Secret Service on Linux, Credential Manager on Windows, Keychain on macOS (the default `v1` feature).
+keyring = "4"
+
+[dev-dependencies]
+tempfile = "3"

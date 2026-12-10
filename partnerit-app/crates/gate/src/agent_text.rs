@@ -1,0 +1,139 @@
+//! What the agent is told in each outcome. English texts ported from the meaning of the original's
+//! messages: the `deny` texts and reasons of blast-radius' `register` (`blast-radius.mjs:72`,
+//! `127-137`) and the refusals of the drivers' guards (`guard` in `tmux.sh`, `guard_ps`,
+//! `guard_label` and the key check in `rdp.sh`). These texts go to the agent, not to the window, so
+//! they are not translated.
+//!
+//! The "held", "still pending" and "approved" texts are new: the original blocked the call until
+//! the decision, so it never told the agent that a command was waiting.
+
+use std::time::Duration;
+
+use partnerit_classify::Refusal;
+
+use crate::hold::{ApprovalId, State, Status};
+
+/// The first phase: the tool that hit the gate returns at once. `{id}`, `{summary}`.
+pub const HELD: &str = "The application is holding this command for the user's approval (approval {id}); it has NOT run. The user sees what it would affect: {summary}. Call approval_wait with this id to learn the decision. Do not run the command another way.";
+
+/// `wait` returned while the approval is still pending. `{id}`, `{remaining}`.
+pub const STILL_PENDING: &str = "The user has not decided yet (approval {id}; refused automatically in {remaining}). Call approval_wait again. Do not run the command another way.";
+
+/// Approved (the original's toast "Blast Radius: wykonuję"). `{id}`, `{where}`.
+pub const APPROVED: &str = "The user approved the command{where}. Repeat the same call with approval {id} to run it. The approval is valid once, only for this exact command, conversation and session.";
+
+/// Approved, for a command of the agent's own shell (no session): the shell tool has no parameter for
+/// the approval, so the agent repeats the identical command and the application recognises it.
+pub const APPROVED_LOCAL: &str = "The user approved the command (approval {id}). Run exactly the same shell command again, unchanged, as one call; the application lets it through once. Any other command, or a changed one, is held again.";
+
+/// The held text's stand-in for the summary while the measurement still runs.
+pub const MEASURING: &str = "the impact is still being measured";
+
+/// The original's `deny` text. `{where}`, `{why}`, `{summary}`.
+pub const DENIED: &str = "The approval gate held this command and did NOT run it{where}: {why}. The effect would have been: {summary}. Do not retry unless the user asks for it.";
+
+/// The reasons of [`DENIED`] (the original's `why`).
+pub const WHY_CANCELLED: &str = "the user pressed Cancel";
+/// `{limit}`: the configured hold limit (10 minutes by default).
+pub const WHY_TIMED_OUT: &str = "no answer within {limit}";
+/// The approval was withdrawn because the session changed after the hold (work package 1.7b).
+pub const WHY_SESSION_CHANGED: &str = "something was run in the session, or its working directory changed, after the approval was asked for, so the approval no longer describes what the command would do. To run it, send the call again without approval: it is held and measured anew";
+pub const WHY_INTERRUPTED: &str = "the turn was interrupted";
+pub const WHY_ERROR: &str = "the approval gate hit an error while holding it";
+pub const WHY_UNKNOWN: &str = "no answer was recorded";
+
+/// The original's `.catch` text: the guard itself failed, so nothing ran.
+pub const GUARD_FAILED: &str = "Approval gate: the guard failed, so the command was held and not run. Ask the user for a decision.";
+
+/// A redemption that does not match its approval.
+pub const APPROVAL_NOT_VALID: &str = "Approval {id} is not valid for this call: {why}. The command was NOT run. Do not retry unless the user asks for it.";
+
+/// Refusals outright (the drivers' guard messages). `{rule}` is the rule identifier: the rule's
+/// expression is not shown, as in the audit log.
+pub const REFUSED_LOGIN_SHELL: &str = "BLOCKED: this command would end the login shell and so disconnect the SSH session (rule {rule}). To end a script, run it as a background job instead.";
+pub const REFUSED_SECRET: &str = "BLOCKED (secret on the command line, rule {rule}): the command would end up in the terminal scrollback and the shell history on the server. Ask the user to type the credentials in the session themselves. (If this is not a secret but a sed/grep pattern for masking, write the value as a regular expression, for example password=[^ ]* ; a literal after '=' always blocks.)";
+pub const REFUSED_DESTRUCTIVE: &str = "BLOCKED (irreversible operation, rule {rule}). If the user deliberately wants this, repeat the call with force; it will then wait for the user's approval.";
+pub const REFUSED_LABEL: &str = "BLOCKED: the label of the element looks irreversible (rule {rule}). If the user deliberately wants this, repeat the call with force; it will then wait for the user's approval.";
+pub const REFUSED_KEYS: &str = "BLOCKED: this key combination closes a window or opens the security screen (rule {rule}). Repeat with force if the user deliberately wants it; it will then wait for the user's approval.";
+
+/// The original's `where`: ` (server1, server2)` or nothing.
+pub fn where_suffix(servers: &[String]) -> String {
+    if servers.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", servers.join(", "))
+    }
+}
+
+/// `10 minutes`, `1 minute`, `45 s`: the hold limit in the agent's texts.
+pub fn limit_text(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        60 => "1 minute".into(),
+        s if s >= 60 && s % 60 == 0 => format!("{} minutes", s / 60),
+        _ => duration_text(d),
+    }
+}
+
+/// `4 min 5 s`, `30 s`.
+pub fn duration_text(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 60 {
+        format!("{} min {} s", s / 60, s % 60)
+    } else {
+        format!("{s} s")
+    }
+}
+
+pub fn held(id: &ApprovalId, summary: &str) -> String {
+    HELD.replace("{id}", id.as_str()).replace("{summary}", summary)
+}
+
+/// [`DENIED`] with a reason.
+pub fn denied(servers: &[String], why: &str, summary: &str) -> String {
+    DENIED.replace("{where}", &where_suffix(servers)).replace("{why}", why).replace("{summary}", summary)
+}
+
+/// The text for the state `wait` returned.
+pub fn for_status(status: &Status) -> String {
+    let servers = status.report.servers();
+    match status.state {
+        State::Pending => STILL_PENDING.replace("{id}", status.id.as_str()).replace("{remaining}", &duration_text(status.remaining)),
+        State::Approved if status.session.is_none() => APPROVED_LOCAL.replace("{id}", status.id.as_str()),
+        State::Approved => APPROVED.replace("{id}", status.id.as_str()).replace("{where}", &where_suffix(&servers)),
+        State::Cancelled => denied(&servers, WHY_CANCELLED, &status.summary),
+        State::TimedOut => denied(&servers, &WHY_TIMED_OUT.replace("{limit}", &limit_text(status.limit)), &status.summary),
+        State::Withdrawn => denied(&servers, WHY_SESSION_CHANGED, &status.summary),
+    }
+}
+
+/// The text for a command the guard refuses outright.
+pub fn refused(refusal: Refusal) -> String {
+    let template = match refusal {
+        Refusal::LoginShellExit(_) => REFUSED_LOGIN_SHELL,
+        Refusal::Secret(_) => REFUSED_SECRET,
+        Refusal::Destructive(_) => REFUSED_DESTRUCTIVE,
+        Refusal::DestructiveLabel(_) => REFUSED_LABEL,
+        Refusal::DangerousKeys(_) => REFUSED_KEYS,
+    };
+    template.replace("{rule}", refusal.rule().as_str())
+}
+
+/// The text for a redemption the gate refused.
+pub fn not_valid(id: &ApprovalId, error: &crate::hold::RedeemError) -> String {
+    use crate::hold::{Binding, RedeemError};
+    let why = match error {
+        RedeemError::NotFound => "there is no such approval",
+        RedeemError::NotApproved(State::Pending) => "the user has not decided yet",
+        RedeemError::NotApproved(State::Cancelled) => "the user cancelled it",
+        RedeemError::NotApproved(State::TimedOut) => "it timed out without an answer",
+        RedeemError::NotApproved(State::Approved) => "it is not approved",
+        RedeemError::NotApproved(State::Withdrawn) => WHY_SESSION_CHANGED,
+        RedeemError::Mismatch(Binding::Command) => "it was given for a different command",
+        RedeemError::Mismatch(Binding::Conversation) => "it was given in a different conversation",
+        RedeemError::Mismatch(Binding::Session) => "it was given for a different session",
+        RedeemError::AlreadyUsed => "it was already used once",
+        RedeemError::Expired => "it was not used in time after the approval",
+    };
+    APPROVAL_NOT_VALID.replace("{id}", id.as_str()).replace("{why}", why)
+}

@@ -1,0 +1,36 @@
+[package]
+name = "partnerit-test-driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Headless test driver: the libraries the window uses, wired without a window, for end-to-end tests with agent CLIs"
+
+[[bin]]
+name = "partnerit-test-driver"
+path = "src/main.rs"
+
+[dependencies]
+partnerit-agents = { path = "../../crates/agents", features = ["test-driver"] }
+partnerit-mcp = { path = "../../crates/mcp", features = ["test-driver"] }
+partnerit-approvals = { path = "../../crates/approvals", features = ["test-driver"] }
+partnerit-ssh = { path = "../../crates/ssh" }
+partnerit-rdp = { path = "../../crates/rdp" }
+partnerit-rdp-tools = { path = "../../crates/rdp-tools" }
+partnerit-desktop-tools = { path = "../../crates/desktop-tools" }
+partnerit-vnc = { path = "../../crates/vnc" }
+partnerit-vnc-tools = { path = "../../crates/vnc-tools" }
+partnerit-lease = { path = "../../crates/lease" }
+partnerit-beads = { path = "../../crates/beads" }
+partnerit-kb = { path = "../../crates/kb" }
+partnerit-kb-tools = { path = "../../crates/kb-tools" }
+partnerit-systems = { path = "../../crates/systems" }
+partnerit-audit = { path = "../../crates/audit" }
+partnerit-secrets = { path = "../../crates/secrets" }
+partnerit-identity = { path = "../../crates/identity" }
+partnerit-core-client = { path = "../../crates/core-client" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "fs", "io-util"] }
+serde_json = "1"
+tempfile = "3"
+# Decodes the screenshots of the RDP cases (the version already in the lock file).
+png = "0.18"

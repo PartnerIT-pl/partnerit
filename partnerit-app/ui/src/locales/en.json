@@ -1,0 +1,1026 @@
+{
+  "app": {
+    "title": "partnerit"
+  },
+  "login": {
+    "starting": "Starting…",
+    "server": "Server address",
+    "serverFromEnvironment": "The address is set by the PARTNERIT_SERVER_URL environment variable.",
+    "submit": "Log in",
+    "cancel": "Cancel",
+    "waiting": "Waiting for the browser. Finish the login there.",
+    "logout": "Log out",
+    "storeMemory": "No system key store is available. The login is kept in memory only, so you will have to log in every time the application starts.",
+    "notice": {
+      "logout": "You have been logged out.",
+      "revoked": "An administrator has ended your access. Log in again.",
+      "offline_grace": "The server could not be reached for too long, so the session ended. Log in again when the server is available.",
+      "expired_no_refresh": "Your login has expired. Log in again.",
+      "server_needed": "Your login has expired and the server cannot be reached. The server is needed to continue."
+    },
+    "error": {
+      "unreachable": "The server cannot be reached.",
+      "cancelled": "The login was cancelled.",
+      "timeout": "The login did not finish in time.",
+      "device_refused": "The server refused this device. Ask an administrator.",
+      "refused": "The server refused the login.",
+      "browser": "The browser could not be opened.",
+      "storage": "The login could not be saved in the system key store.",
+      "in_progress": "A login is already in progress.",
+      "listener": "The application could not listen for the browser's answer.",
+      "protocol": "The answer of the server was not accepted.",
+      "unavailable": "The login could not be set up."
+    },
+    "status": {
+      "network": "The server cannot be reached. Trying again.",
+      "server_status": "The server reports a problem. Trying again.",
+      "storage": "The key store refused the new token. Trying again.",
+      "failed": "Renewing the login failed. Trying again.",
+      "paused": "Your login is being renewed. New terminals cannot be opened until it is."
+    },
+    "intro": "Log in with your organisation account to open terminals and start agents.",
+    "serverHint": "The address your administrator gave you, for example https://partnerit.example.test",
+    "standaloneHint": "No server? The application can also work standalone. Change the work mode in the settings."
+  },
+  "terminal": {
+    "new": "New terminal",
+    "close": "Close terminal",
+    "tabTitle": "Terminal {n}",
+    "starting": "Starting the terminal…",
+    "none": "No terminals are open.",
+    "closed": {
+      "exited": "Exited (code {code})",
+      "signaled": "Ended by signal {signal}",
+      "killed": "The terminal was killed",
+      "server_stop": "The terminal service was stopped",
+      "connection_lost": "The connection to the terminal service was lost",
+      "unknown": "The terminal ended ({reason})"
+    }
+  },
+  "errors": {
+    "sidecar_missing": "The bundled terminal service was not found.",
+    "sidecar_unsupported": "The bundled terminal service is not available for this platform ({platform}).",
+    "core_start_failed": "The terminal service could not be started: {detail}",
+    "core_starting": "The terminal service is still starting.",
+    "core_stopped": "The terminal service has been stopped.",
+    "core_disconnected": "The connection to the terminal service was lost.",
+    "core_error": "The terminal service reported an error: {detail}",
+    "terminal_not_found": "This terminal no longer exists.",
+    "not_available": "This function is not available in this build.",
+    "unknown": "Unexpected error ({detail}).",
+    "login_required": "Login required.",
+    "not_logged_in": "Login required.",
+    "ticket_expired": "Your login has expired and is being renewed. New work cannot start until it is.",
+    "login_in_progress": "A login is already in progress.",
+    "server_url_empty": "Enter the server address.",
+    "server_url_invalid": "This is not a valid server address.",
+    "server_url_scheme": "The server address must start with https://.",
+    "server_url_insecure": "Use https. Plain http is allowed only for localhost.",
+    "server_url_extra": "The server address must not contain a user name, password, query or fragment.",
+    "server_url_from_environment": "The address is set by the PARTNERIT_SERVER_URL environment variable and cannot be changed here.",
+    "server_url_locked": "The address can be changed only while logged out.",
+    "settings_not_saved": "The setting could not be saved: {detail}",
+    "services_stopped": "The application's tools are not running. Log in first.",
+    "prompt_not_found": "This question is no longer open.",
+    "prompt_answer_kind": "This question needs a different kind of answer.",
+    "approval_not_found": "This command no longer waits for a decision.",
+    "agent_cli_missing": "{name} is not installed: the command {command} was not found.",
+    "agent_cli_unknown": "Unknown agent ({detail}).",
+    "agent_directory_invalid": "The working directory does not exist or is not a directory: {detail}",
+    "agent_bridge_missing": "A helper program of the application is missing, so agents cannot be started: {detail}",
+    "agent_start_failed": "The agent could not be started: {detail}",
+    "session_failed": "The session action failed: {detail}",
+    "session_not_paused": "Keys reach this session only while you have paused the agents on it.",
+    "audit_unreadable": "The audit log could not be read. {detail}",
+    "incident_not_found": "This incident no longer exists.",
+    "incident_decided": "This incident was already decided.",
+    "login_unavailable": "Logging in is possible only in the multi-user mode.",
+    "work_mode_from_environment": "The work mode is set by the PARTNERIT_WORK_MODE environment variable and cannot be changed here.",
+    "work_mode_invalid": "This is not a work mode. Choose standalone or multi-user.",
+    "work_mode_env_invalid": "The PARTNERIT_WORK_MODE environment variable holds a value that is not a work mode (standalone or server), so it was ignored."
+  },
+  "account": {
+    "signedIn": "Signed in as {id}",
+    "menu": "Account",
+    "standalone": "Standalone",
+    "standaloneTip": "Works standalone: no account, no server",
+    "standaloneTitle": "Standalone mode",
+    "standaloneNote": "No account and no server. Everything stays on this computer and nothing is synchronised."
+  },
+  "role": {
+    "admin": "administrator",
+    "manager": "manager",
+    "operator": "operator"
+  },
+  "mode": {
+    "name": {
+      "standalone": "Standalone",
+      "server": "Multi-user (server)"
+    },
+    "choice": {
+      "title": "How should the application work?",
+      "intro": "Choose one. You can change it later in the settings.",
+      "legend": "Work mode",
+      "standalone": {
+        "title": "Standalone",
+        "account": "No account and no login",
+        "server": "No server: nothing is synchronised",
+        "data": "The audit log, incidents and issues stay on this computer"
+      },
+      "server": {
+        "title": "Multi-user (server)",
+        "account": "You log in with your organisation's server",
+        "server": "Your work is synchronised with the server",
+        "data": "The manager sees incidents, the audit log and issues"
+      },
+      "missing": "Choose one of the two modes.",
+      "continue": "Continue",
+      "restartHint": "The application restarts in the chosen mode."
+    },
+    "restarting": {
+      "title": "Restarting the application…",
+      "mode": "New work mode: {mode}"
+    },
+    "confirm": {
+      "title": "Change the work mode to “{mode}”?",
+      "ends": "Every terminal, session and agent ends now, and the application restarts.",
+      "data": "Each mode keeps its own data: the audit log, incidents, the knowledge base and issues. Nothing recorded in the standalone mode is ever sent to the server.",
+      "next": {
+        "standalone": "After the restart the application opens without a login.",
+        "server": "After the restart the application asks you to log in with your organisation's server."
+      },
+      "cancel": "Cancel",
+      "ok": "Change and restart"
+    }
+  },
+  "settings": {
+    "entry": "Settings",
+    "title": "Settings",
+    "close": "Close",
+    "mode": {
+      "legend": "Work mode",
+      "inUse": "in use",
+      "hint": {
+        "standalone": "No account and no server. Everything stays on this computer.",
+        "server": "You log in with your organisation's server, and your work is synchronised with it."
+      },
+      "same": "To change the mode, choose the other one.",
+      "willRestart": "The change ends every terminal, session and agent and restarts the application. You confirm it in the next step.",
+      "change": "Change the mode…",
+      "pinned": "The work mode of this installation is set by the PARTNERIT_WORK_MODE environment variable and cannot be changed here."
+    }
+  },
+  "prompt": {
+    "kind": {
+      "host_key_unknown": "Unknown host key",
+      "host_key_retry": "Unknown host key",
+      "password": "Account password",
+      "passphrase": "Key passphrase",
+      "keyboard_interactive": "Question from the server",
+      "confirm": "Confirmation",
+      "su_password": "Password for su",
+      "other": "Question from ssh",
+      "code": "One-time code"
+    },
+    "session": "Session: {session}",
+    "fingerprint": "Fingerprint of the key",
+    "hostKeyHelp": "Accept only if the fingerprint is the one the server's administrator gave you.",
+    "accept": "Accept the host key",
+    "refuse": "Refuse",
+    "allow": "Allow",
+    "deny": "Deny",
+    "answer": "Answer",
+    "submit": "Send",
+    "cancel": "Cancel",
+    "waiting": "More questions after this one: {n}",
+    "notice": "Security key",
+    "dismiss": "Close",
+    "field": {
+      "password": "Password",
+      "passphrase": "Passphrase of the key",
+      "keyboard_interactive": "Your answer",
+      "su_password": "Password for su",
+      "code": "One-time code",
+      "passwordFor": "Password for {account}"
+    },
+    "neverStored": "Typed characters are hidden. The answer goes only to ssh and is never stored.",
+    "label": {
+      "session": "Session",
+      "account": "Account",
+      "purpose": "For"
+    },
+    "asks": {
+      "ssh": "ssh asks:",
+      "server": "The server asks:",
+      "su": "su asks:"
+    },
+    "suHelp": "su runs in this session. Enter the password of the account that su switches to.",
+    "again": "Asked again after your answer. If the last answer was mistyped, enter it once more.",
+    "details": "What the question is about"
+  },
+  "approvals": {
+    "entry": "Approvals",
+    "title": "Commands waiting for your approval",
+    "close": "Close",
+    "none": "No command is waiting for approval.",
+    "approve": "Approve",
+    "cancel": "Cancel",
+    "timeLeft": "Refused automatically in {time}",
+    "measuring": "Measuring the impact…",
+    "forced": "Held because it was forced, without a measurement rule.",
+    "server": "server {server}",
+    "more": "and {n} more",
+    "origin": {
+      "sshEnded": "SSH session {session} (ended)",
+      "localUnknown": "The agent's own shell",
+      "other": "{origin}",
+      "sshSession": "SSH session {session}",
+      "localIn": "The agent's own shell, in the directory"
+    },
+    "outcome": {
+      "remove_files": "Files to delete: {files}, about {size}",
+      "remove_files_capped": "Files to delete: more than {limit}",
+      "remove_nothing": "Deletes nothing: no file matches {targets}",
+      "remove_empty_paths": "Paths with no files inside: {paths}",
+      "remove_no_paths": "rm without paths",
+      "remove_dynamic_path": "{label}: cannot be measured",
+      "directory_not_found": "{label}: directory {dir} not found",
+      "forced": "A command the guard lets through only with force",
+      "failed": "{title}: could not be measured",
+      "too_many_fragments": "{title}: not measured, too many fragments in one command",
+      "unmeasured": "Not measured: {what} {labels}"
+    },
+    "action": {
+      "type_into_terminal": "text typed into the terminal session",
+      "type_into_desktop": "text typed into the remote desktop",
+      "click_element": "a click on the remote desktop",
+      "send_keys": "a key combination on the remote desktop",
+      "other": "a command without a measurement rule"
+    },
+    "note": {
+      "timed_out": "The measurement was stopped after {seconds} s; the result may be incomplete.",
+      "count_capped": "Counting stopped after {limit} files.",
+      "measurement_failed": "Measurement failed: {reason}",
+      "paths_missing": "The paths do not exist, so nothing would be deleted.",
+      "typed_without_guard": "The text is typed into the session as it is, so it is not measured.",
+      "no_rule": "No measurement rule: read the command and decide.",
+      "no_rule_forced": "No measurement rule for this command: read it above and approve only if you mean it.",
+      "directory_not_found": "Directory {dir} not found, so the effect cannot be measured.",
+      "paths": "Paths: {targets}"
+    },
+    "held": "Held",
+    "what": "Command",
+    "where": "Where it runs",
+    "impact": "Measured impact"
+  },
+  "agent": {
+    "cli": {
+      "claude": "Claude Code",
+      "copilot": "Copilot CLI"
+    },
+    "start": {
+      "entry": "Start agent",
+      "title": "Start an agent",
+      "cli": "Agent",
+      "directory": "Working directory",
+      "directoryHelp": "The agent works in this directory. ~ is your home directory.",
+      "guardHelp": "The agent runs in a new tab with the application's tools and guards, without your own skills, plugins and instructions.",
+      "submit": "Start",
+      "cancel": "Cancel",
+      "options": "Agent and directory"
+    },
+    "starting": "Starting the agent…",
+    "guard": {
+      "guarded": "Guarded: the application's hooks and tools are active.",
+      "checking": "Checking that the application guards this agent…",
+      "notGuarded": "Not guarded.",
+      "notGuardedShort": "not guarded",
+      "noHooks": "The agent's hooks did not report to the application.",
+      "noTools": "The agent did not connect to the application's tools."
+    },
+    "directoryLabel": "Directory:",
+    "startedIn": "Started in {directory}",
+    "tabTip": "{cli} in {directory}",
+    "ended": {
+      "clean": "{cli} ended.",
+      "failed": "{cli} ended with an error (exit code {code}).",
+      "signal": "{cli} was stopped by signal {signal}.",
+      "killed": "{cli} was stopped from outside.",
+      "connectionLost": "{cli} ended: the connection to the terminal service was lost.",
+      "unknown": "{cli} ended, and the terminal service did not say how.",
+      "kept": "Its last screen stays here until you close the tab.",
+      "close": "Close tab",
+      "short": "ended",
+      "tabClosed": "Its tab was closed.",
+      "tabClosedIn": "Its tab was closed. It worked in {directory}.",
+      "toastClean": "{cli} ended",
+      "toastFailed": "{cli} ended unexpectedly",
+      "keptToast": "Its tab stays open with the last screen.",
+      "show": "Show the tab"
+    }
+  },
+  "sessions": {
+    "entry": "Sessions",
+    "title": "Sessions and agents",
+    "close": "Close",
+    "none": "No remote session is open.",
+    "system": "System {system}",
+    "systemNone": "No system assigned",
+    "account": "Account {account}",
+    "state": {
+      "READY": "Ready",
+      "BUSY": "Busy: not at a free prompt",
+      "BLOCKED": "Blocked after an error",
+      "CONNECTING": "Connecting",
+      "CLOSED": "Closed"
+    },
+    "paused": "Paused: you have the keyboard, the agents cannot send anything",
+    "holder": {
+      "free": "Free: no agent holds it",
+      "agent": "Held by {cli}, tab {tab}",
+      "agentClosed": "Held by {cli} (its tab is closed)",
+      "selftest": "Held by the window self-test ({id})",
+      "other": "Held by another conversation ({id})"
+    },
+    "lease": "released after {time} of idle time",
+    "jobs": "Background jobs",
+    "jobSince": "since {time}",
+    "last": {
+      "title": "Last command",
+      "ok": "finished, exit code 0",
+      "failed": "failed, exit code {code}",
+      "running": "still running",
+      "sent": "sent"
+    },
+    "watch": "Watch",
+    "pause": "Pause agents",
+    "handBack": "Hand back to the agent",
+    "disconnect": "Disconnect",
+    "confirm": {
+      "title": "Disconnect {name}?",
+      "text": "This ends the SSH connection. An agent that is using the session loses it. Background jobs on the server keep running.",
+      "ok": "Disconnect",
+      "cancel": "Cancel"
+    },
+    "agents": "Agents",
+    "agentsNone": "No agent is running.",
+    "agentEnded": "Ended",
+    "agentUsed": "tools used: {tools}",
+    "view": {
+      "title": "{name} (view)",
+      "readonly": "Read-only: agents may be using {name}, so the keys you type are not sent. Pause the agents to take the keyboard.",
+      "writable": "You have the keyboard on {name}: the agents are paused. Hand it back when you are done.",
+      "gone": "The session {name} has ended."
+    },
+    "audit": "Audit",
+    "systems": "Systems {systems}"
+  },
+  "audit": {
+    "entry": "Audit",
+    "title": "Audit: what the agents and the application did",
+    "close": "Close",
+    "verifyAgain": "Verify again",
+    "integrity": {
+      "running": "Verifying the log...",
+      "ok": "Verified: {count} records, head {head}",
+      "grown": " (the log has grown since; verify again)",
+      "problem": "Problem at record {record}: {kind}",
+      "failed": "The log could not be verified ({detail})"
+    },
+    "problem": {
+      "broken_hash": "the record was changed",
+      "broken_link": "the record does not follow the one before it",
+      "sequence_gap": "a record is missing before it",
+      "reordered": "the records are out of order",
+      "unparseable": "the line is not a record",
+      "torn_tail": "the log ends in an unfinished line",
+      "unsupported_version": "unknown record version",
+      "line_too_long": "the line is too long",
+      "device_changed": "the device changed inside the log",
+      "bad_recovery": "a recovery record does not match",
+      "truncated": "records are missing at the end",
+      "head_mismatch": "the log differs from the expected head"
+    },
+    "filter": {
+      "agent": "Agent",
+      "session": "Session",
+      "kind": "Kinds",
+      "outcome": "Outcome",
+      "text": "Text in the summary",
+      "from": "From",
+      "to": "To",
+      "all": "All",
+      "reset": "Clear filters",
+      "title": "Filters",
+      "kindsChosen": "Chosen: {n}",
+      "apply": "Apply filters",
+      "active": "Applied: {n}",
+      "none": "No filter is applied.",
+      "changed": "Changed; not applied yet."
+    },
+    "col": {
+      "time": "Time",
+      "who": "Who",
+      "session": "Session",
+      "kind": "Kind",
+      "summary": "Summary",
+      "outcome": "Outcome"
+    },
+    "who": {
+      "user": "User",
+      "application": "Application",
+      "agent": "{cli} {id}",
+      "agentUnknown": "Agent {id}"
+    },
+    "outcome": {
+      "ok": "OK",
+      "failed": "Failed",
+      "refused": "Refused",
+      "held": "Held"
+    },
+    "kind": {
+      "tool_call_started": "Tool call started",
+      "tool_call_finished": "Tool call finished",
+      "approval_requested": "Command held for approval",
+      "approval_hold": "Hold: origin and rule",
+      "approval_approved": "Approved",
+      "approval_cancelled": "Cancelled",
+      "approval_timed_out": "Approval timed out",
+      "approval_decision": "Decision of the user",
+      "approval_used": "Approval used",
+      "lease_acquired": "Session taken by an agent",
+      "lease_released": "Session released",
+      "lease_taken_over": "Session taken over",
+      "session_opened": "Session opened",
+      "session_closed": "Session closed",
+      "agent_launched": "Agent started",
+      "agent_launch_not_guarded": "Agent started without the guard",
+      "agent_stopped": "Agent stopped",
+      "agent_stop_reason": "How the agent ended",
+      "agent_directory_changed": "Agent changed directory",
+      "agent_hook": "Hook of the agent",
+      "login": "Login",
+      "logout": "Logout",
+      "ticket_renewal_failed": "Login renewal failed",
+      "secret_detected": "Secret detected",
+      "log_recovered": "Log tail recovered",
+      "ssh_connect": "SSH connect",
+      "ssh_connect_waiting": "SSH connect waiting",
+      "ssh_connected": "SSH connected",
+      "ssh_connect_failed": "SSH connect failed",
+      "ssh_connection_ended": "SSH connection ended",
+      "ssh_command_sent": "Command sent",
+      "ssh_command_result": "Command result",
+      "ssh_command_blocked": "Command blocked",
+      "ssh_refused": "Refused",
+      "ssh_terminal_dirty": "Terminal not at a prompt",
+      "ssh_terminal_clean": "Terminal at a prompt",
+      "ssh_shell": "Shell note",
+      "ssh_su": "Switch of account",
+      "askpass_prompt": "Password question",
+      "ssh_lease_refused": "Refused: session held by another agent",
+      "ssh_session_paused": "Agents paused by the user",
+      "ssh_session_resumed": "Handed back to the agents",
+      "ssh_session_disconnected_by_user": "Disconnected by the user",
+      "ssh_paused_refused": "Refused: session paused",
+      "ssh_session_renamed": "Session renamed",
+      "ssh_job_result": "Background job result",
+      "incident_confirmed": "Incident confirmed",
+      "incident_dismissed": "Incident dismissed",
+      "work_mode_changed": "Work mode changed"
+    },
+    "route": {
+      "tool_result": "result of a tool",
+      "command": "command",
+      "agent_tool": "tool of the agent",
+      "claude_code_tool": "tool of Claude Code",
+      "copilot_tool": "tool of Copilot CLI",
+      "user_prompt": "prompt of the user",
+      "audit_field": "text for the log"
+    },
+    "reach": {
+      "yes": "yes",
+      "no": "no",
+      "unknown": "unknown"
+    },
+    "secret": {
+      "badge": "Secret",
+      "summary": "Rule {rule}, found in: {route}. Reached: model {model}, host {host}, disk {disk}. The text is not recorded.",
+      "unchecked": "Not checked",
+      "uncheckedSummary": "Not checked: the output was too large ({rule}), route: {route}. Reached: model {model}, host {host}, disk {disk}."
+    },
+    "summary": {
+      "exitCode": "exit code {code}",
+      "connectFailed": "Connection to {target} failed: {reason}",
+      "questions": "Questions asked: {n}",
+      "su": "su to {account} on {host}: {outcome}",
+      "workMode": "From “{from}” to “{to}”",
+      "agentDirectory": "From {previous} to {directory}",
+      "agentStop": {
+        "exited": "The program ended by itself, exit code {code}",
+        "signal": "The program was stopped by signal {signal}",
+        "program": "The program ended by itself ({reason})",
+        "tab_closed": "Ended by the application: its tab was closed",
+        "session_ended": "Ended by the application: the login ended or the window was closed",
+        "start_failed": "The start failed"
+      }
+    },
+    "copy": "Copy JSON",
+    "copied": "Copied",
+    "waiting": "New records: {n}. Show them",
+    "count": "Records shown: {n}",
+    "older": "Load older",
+    "partial": "Searched a part of the log; load older goes on.",
+    "end": "This is the start of the log.",
+    "none": "No record matches.",
+    "noneYet": "The audit log has no records yet.",
+    "reason": {
+      "cancelled_by_user": "cancelled by the user",
+      "host_key_changed": "the host key has changed",
+      "host_key_not_accepted": "the host key was not accepted",
+      "authentication_failed": "authentication failed",
+      "password_change_required": "the server requires a new password",
+      "connection_refused": "connection refused",
+      "connection_timed_out": "the connection timed out",
+      "host_unreachable": "the host cannot be reached",
+      "connection_closed": "the server closed the connection",
+      "ssh_ended": "ssh ended"
+    },
+    "suOutcome": {
+      "started": "started",
+      "no_password_prompt": "no password question appeared",
+      "timeout": "no answer in time",
+      "cancelled": "cancelled",
+      "prompt_gone": "the question was withdrawn",
+      "authentication_failed": "wrong password",
+      "no_shell": "the account has no login shell",
+      "ok": "succeeded"
+    },
+    "tableLabel": "Audit records"
+  },
+  "sync": {
+    "entry": "Synchronisation",
+    "title": "Synchronisation with the server",
+    "close": "Close",
+    "state": {
+      "up_to_date": "Up to date",
+      "sending": "Sending",
+      "offline": "Offline",
+      "halted": "Stopped",
+      "problem": "Problem",
+      "stopped": "Not running"
+    },
+    "waiting": "{n} waiting",
+    "lastSuccess": "Last sent: {time}",
+    "never": "Nothing has been sent yet in this session.",
+    "sendNow": "Send now",
+    "sending": "Sending...",
+    "streams": "Waiting per stream",
+    "stream": {
+      "audit": "Audit log",
+      "beads": "Issues",
+      "incidents": "Incidents",
+      "kb": "Knowledge base",
+      "registry": "Hosts and systems"
+    },
+    "streamLine": "{n} waiting, sent up to number {acked} of {queued}",
+    "streamBlocked": "blocked",
+    "say": {
+      "up_to_date": "Everything this workstation recorded has been sent to the server.",
+      "sending": "Items are waiting to be sent to the server.",
+      "offline": "The server cannot be reached. Items wait on this workstation and are sent when it answers.",
+      "problem": "Something stops part of the synchronisation. The rest goes on.",
+      "stopped": "The synchronisation is not running."
+    },
+    "halt": {
+      "device_revoked": "The server revoked this device. Nothing is sent until you log in again.",
+      "user_disabled": "The server disabled your account. Nothing is sent until it is enabled and you log in again.",
+      "unauthorized": "The server did not accept the login. Log in again."
+    },
+    "problem": {
+      "source": "{stream}: the source stopped ({detail})",
+      "blocked": "{stream}: sending is blocked ({detail})",
+      "conflict": "The server holds different content under a number that was sent again ({detail})",
+      "rejected": "The server refused an item's content ({detail})",
+      "chain_break": "The server reports a break in the audit chain ({detail})",
+      "unrepairable": "The server and this workstation disagree and cannot be reconciled ({detail})",
+      "too_large": "An item is too large for the server ({detail})",
+      "refused": "The server refused a batch ({detail})",
+      "token": "There is no valid login to send with yet ({detail})",
+      "incident_queue": "Incidents could not be queued ({detail})",
+      "start": "The synchronisation did not start ({detail})",
+      "queue": "The local queue could not be read ({detail})"
+    },
+    "warnings": "Notes"
+  },
+  "incidents": {
+    "entry": "Incidents",
+    "title": "Incidents",
+    "close": "Close",
+    "intro": "Secrets found on a route of an agent or of you, and outputs that were too large to check. The text of a secret is never kept; only the rule, the place and what it reached are.",
+    "filter": {
+      "label": "Show",
+      "open": "Open",
+      "all": "All"
+    },
+    "none": {
+      "open": "No incident is waiting for a decision.",
+      "all": "No incident has been recorded on this workstation."
+    },
+    "count": "{n} shown",
+    "col": {
+      "time": "Time",
+      "who": "Who",
+      "where": "Where",
+      "rule": "Rule",
+      "reached": "Reached",
+      "times": "Times",
+      "state": "State"
+    },
+    "who": {
+      "user": "You ({id})",
+      "agent": "{cli} {id}",
+      "agentUnknown": "Agent {id}",
+      "application": "Application"
+    },
+    "where": {
+      "tool": "tool {tool}",
+      "stream": "terminal output {stream}",
+      "hook": "hook {event} of {cli}",
+      "route": "route: {route}",
+      "session": "session {session}",
+      "system": "system {system}",
+      "host": "host {host}",
+      "unknown": "not known"
+    },
+    "position": "line {line}",
+    "reached": "model: {model}; host: {host}; disk: {disk}",
+    "state": {
+      "open": "Open",
+      "confirmed": "Confirmed by {by}, {at}",
+      "dismissed": "Dismissed by {by}, {at}"
+    },
+    "confirm": "Confirm",
+    "dismiss": "Dismiss",
+    "confirmHint": "Confirm: a real secret leaked, rotate it.",
+    "dismissHint": "Dismiss: this is not a secret or not a leak.",
+    "problem": "The incident could not be updated.",
+    "tableLabel": "Incidents",
+    "ruleName": {
+      "unchecked_too_large": "Not checked: the output was too large",
+      "unchecked": "Not checked"
+    }
+  },
+  "common": {
+    "loading": "Loading…"
+  },
+  "shell": {
+    "tabs": "Terminals",
+    "toolbar": "Tools",
+    "notifications": "Notifications",
+    "create": "New terminal or agent",
+    "panels": "Panels and views"
+  },
+  "keys": {
+    "title": "Keyboard shortcuts",
+    "entry": "Shortcuts",
+    "intro": "A terminal keeps its own keys. The window uses only Ctrl+Shift with a letter, Ctrl+Page Up or Page Down and Ctrl+F6, which terminal programs leave free.",
+    "or": "or",
+    "close": "Close",
+    "newTerminal": "New terminal",
+    "startAgent": "Start an agent",
+    "closeTab": "Close the shown tab",
+    "nextTab": "Next tab",
+    "previousTab": "Previous tab",
+    "approvals": "Open or close the approvals",
+    "sessions": "Open or close the sessions",
+    "audit": "Open or close the audit",
+    "incidents": "Open or close the incidents",
+    "sync": "Open or close the synchronisation",
+    "nextRegion": "Next part of the window",
+    "previousRegion": "Previous part of the window",
+    "shortcuts": "This list",
+    "regionOutside": "Next or previous part of the window, outside a terminal",
+    "deleteTab": "Close the focused tab in the tab strip",
+    "escape": "Close a panel, view, menu or dialog",
+    "list": "Shortcuts",
+    "copy": "Copy the selection in a terminal",
+    "paste": "Paste into a terminal",
+    "knowledge": "Open or close the systems"
+  },
+  "toast": {
+    "close": "Close the notification",
+    "hold": {
+      "title": "A command is waiting for your approval",
+      "review": "Review"
+    },
+    "incident": {
+      "title": "New incident",
+      "text": "Open incidents: {n}",
+      "open": "Show the incidents"
+    },
+    "sync": {
+      "title": "Synchronisation: {state}",
+      "open": "Show the details"
+    }
+  },
+  "registry": {
+    "toast": {
+      "title": "New host: {host}",
+      "text": "Which system does it belong to? The question waits until you answer it.",
+      "choose": "Choose a system…"
+    },
+    "placed": {
+      "title": "{host} is in {system} now",
+      "show": "Show"
+    },
+    "host": {
+      "address": "Address",
+      "id": "Identifier",
+      "seen": "Seen",
+      "seenSpan": "first {first}, last {last}"
+    },
+    "system": {
+      "prefix": "Prefix",
+      "area": "Area",
+      "noArea": "none",
+      "created": "Named",
+      "createdBy": "{time} by {user}"
+    },
+    "dialog": {
+      "title": "Which system is {host}?",
+      "choices": "What this host can be",
+      "legend": "This host is",
+      "attach": "Attach to {system}",
+      "new": "Name a new system",
+      "newOnly": "Name the system this host belongs to.",
+      "existing": "Assign to a system of this workstation",
+      "later": "Decide later",
+      "laterHint": "Decide later: the host waits under “Hosts without a system” in Systems (Ctrl+Shift+K).",
+      "lookup": {
+        "asking": "Asking the organisation's server about this machine…",
+        "known": "The organisation's server knows this machine from another workstation. Attaching takes over that system and the description of the machine.",
+        "unknown": "The organisation's server does not know this machine yet.",
+        "notNow": "The organisation's server cannot be asked now. You can still name a system or assign the host here, or ask again.",
+        "again": "Ask again"
+      },
+      "candidate": {
+        "unnamed": "System {id}",
+        "hostUnnamed": "Host {id}",
+        "local": "Already on this workstation",
+        "collision": "Another system uses the prefix {prefix}. Check before you attach.",
+        "hosts": "Hosts of this system that the server takes for this machine:",
+        "otherName": "reported another machine name",
+        "seenNever": "not seen yet",
+        "seen": "last seen {time}",
+        "seenBy": "last seen {time} by {user}",
+        "seenByOn": "last seen {time} by {user} on device {device}",
+        "placed": "This host is in it already",
+        "placedHint": "Attaching again only imports what the server has received since."
+      },
+      "field": {
+        "name": "System name",
+        "nameHint": "For people, for example “Shop” or “Billing”. Up to 100 characters.",
+        "prefix": "Prefix",
+        "prefixHint": "Starts the identifiers of the system's issues: 2 to 12 lower-case letters and digits, for example shop.",
+        "area": "Area (optional)",
+        "areaHint": "Groups systems, for example retail: lower-case letters, digits, - and _.",
+        "system": "System",
+        "systemChoose": "Choose a system",
+        "systemOption": "{name} ({prefix})"
+      },
+      "submit": {
+        "attach": "Attach",
+        "create": "Name the system",
+        "assign": "Assign",
+        "attaching": "Attaching…",
+        "saving": "Saving…"
+      },
+      "error": {
+        "choice": "Choose what this host is.",
+        "nameRequired": "Enter a name for the system.",
+        "nameLong": "The name can have at most 100 characters.",
+        "nameSecret": "The name looks like a secret, so it was not stored. Choose another name.",
+        "nameRefused": "This name was not accepted. Use 1 to 100 characters without control characters.",
+        "prefix": "The prefix has 2 to 12 characters: lower-case letters a to z and digits, starting with a letter.",
+        "prefixTaken": "Another system of this workstation uses the prefix {prefix}.",
+        "area": "The area has up to 63 characters: lower-case letters, digits, - and _, starting with a letter or a digit.",
+        "system": "Choose a system."
+      },
+      "titleMore": "Add {host} to a system",
+      "inSystems": "Already in",
+      "cancel": "Cancel"
+    },
+    "report": {
+      "title": "{host} is attached to {system}",
+      "label": "What the attach did",
+      "created": "The system was added to this workstation with the name, prefix and area the server knows.",
+      "existing": "This workstation already had this system; the host was added to it.",
+      "differs": "Kept as on this workstation, different on the server: {fields}.",
+      "field": {
+        "name": "name",
+        "prefix": "prefix",
+        "area": "area"
+      },
+      "imported": "Taken from the server",
+      "factsAdded": "Facts added",
+      "factsKnown": "Facts already here",
+      "factsOlder": "Facts older than the ones here (kept)",
+      "factsRejected": "Facts not taken",
+      "notesAdded": "Notes added",
+      "notesKnown": "Notes already here",
+      "notesRejected": "Notes not taken",
+      "truncated": "Values shortened to the size limit",
+      "matched": "Matching hosts on the server",
+      "secrets": {
+        "title": "Secrets in the imported description: {n}",
+        "text": "Each was replaced by a marker before it was stored; no value reached this workstation's files or this window. The table says which rule found it and in which fact.",
+        "label": "Secrets found in the imported description",
+        "rule": "Rule",
+        "kind": "Type",
+        "key": "Fact",
+        "noKey": "not in a fact"
+      },
+      "rejected": "Why items were not taken: {n}",
+      "documents": "Documents written",
+      "documentSystem": "System:",
+      "documentSystemSame": "System (unchanged):",
+      "documentHost": "Host:",
+      "documentHostSame": "Host (unchanged):",
+      "close": "Close",
+      "open": "Show the system"
+    },
+    "errors": {
+      "registry_unavailable": "The registry of systems is not open now. Log in again or restart the application.",
+      "registry_offline": "The organisation's server cannot be asked now. Nothing was changed; try again later.",
+      "registry_unknown_system": "The server no longer knows this system. Ask the server again.",
+      "registry_unknown_host": "This host is no longer in the registry.",
+      "registry_invalid": "The server's description of this system did not pass a check, for example because it holds a secret. Nothing was changed.",
+      "registry_prefix_taken": "Another system of this workstation uses the prefix {prefix}.",
+      "registry_error": "The registry could not be changed. Nothing was lost; try again."
+    }
+  },
+  "kb": {
+    "entry": "Systems",
+    "title": "Systems",
+    "close": "Close",
+    "intro": "The systems and hosts of this workstation, what the knowledge base knows about them, and what may be collected from them.",
+    "overviewProblem": "The descriptions cannot be read now: {reason} The systems and hosts are listed without them.",
+    "none": {
+      "title": "No system and no host yet.",
+      "hint": "A host is recorded the first time a connection to it succeeds. You then say which system it belongs to, and its description grows here as facts are collected and notes are added."
+    },
+    "list": {
+      "label": "Systems and hosts",
+      "systems": "Systems",
+      "unassigned": "Hosts without a system",
+      "noSystems": "No system yet.",
+      "noUnassigned": "Every host has a system.",
+      "hosts": "Hosts: {n}",
+      "facts": "Facts: {n}",
+      "notes": "Notes: {n}",
+      "notDescribed": "not described yet",
+      "new": "New",
+      "alsoIn": "also in {systems}"
+    },
+    "detail": {
+      "back": "All systems and hosts",
+      "none": "Choose a system or a host.",
+      "lastCollected": "Last collection",
+      "choose": "Choose a system…",
+      "unassign": "Take out of {system}",
+      "noSystem": "This host has no system yet. Choose one now or later: its facts and notes stay with the host.",
+      "unassigned": "{host} was taken out of {system}. Its notes there are kept and show again if it returns.",
+      "documentsLater": "The documents will be written again at the next connect or collection.",
+      "add": "Add to a system…",
+      "unassignedLast": "{host} was taken out of {system} and waits under “Hosts without a system”. Its notes there are kept and show again if it returns."
+    },
+    "tabs": {
+      "label": "Description",
+      "document": "Document",
+      "notes": "Notes",
+      "collection": "Collection"
+    },
+    "document": {
+      "generated": "Written {time} · {size}",
+      "file": "File",
+      "showAs": "Show as",
+      "formatted": "Formatted",
+      "plain": "Plain text",
+      "table": "Facts",
+      "redacted": "Detected secrets in this document are shown as markers: {n}. Their values are not in this window.",
+      "none": "No document yet.",
+      "noneHint": "It is written when facts are collected or a note is added, to"
+    },
+    "notes": {
+      "agent": "{cli}, conversation {id}",
+      "imported": "Imported from the server {time}",
+      "importedFrom": "Imported from the server (device {device}) {time}",
+      "none": "No notes yet.",
+      "noneHint": "People and agents add observations and conclusions; agents with the kb_note tool.",
+      "refs": "Refers to:",
+      "redacted": "Detected secrets shown as markers: {n}",
+      "kind": {
+        "observation": "Observation",
+        "conclusion": "Conclusion"
+      },
+      "basis": {
+        "observation": "How it was seen:",
+        "conclusion": "Based on:"
+      },
+      "inSystem": "In {system}",
+      "unplaced": "Written before it had a system",
+      "noneHintHost": "People and agents add observations and conclusions; agents with the kb_note tool. Notes in a system this host was taken out of stay there and show again when it returns."
+    },
+    "collection": {
+      "legend": "Collection",
+      "onSystem": "Collect facts about {name}",
+      "onHost": "Collect facts about {name}",
+      "hint": "Collection only reads. Its commands run in the host's guarded session, show in the terminal and are recorded in the audit. A change applies at the next collection.",
+      "off": "Collection is off: none of the collectors below runs.",
+      "onCount": "{on} of {total} on",
+      "needsRoot": "Needs root",
+      "needsAdmin": "Needs an administrator",
+      "unknownOff": "Also switched off, unknown to this version:",
+      "save": "Save settings",
+      "discard": "Discard changes",
+      "changed": "Changes not saved.",
+      "saved": "Saved. Applies at the next collection.",
+      "ownTitle": "Switches of {host}",
+      "offIn": "Off in {systems}"
+    },
+    "platform": {
+      "linux": "Linux",
+      "freebsd": "FreeBSD",
+      "windows": "Windows"
+    },
+    "topic": {
+      "identity": "System and version",
+      "resources": "Processors, memory and disks",
+      "lvm": "LVM volumes",
+      "network": "Network",
+      "listening": "Listening ports",
+      "packages": "Packages",
+      "software": "Installed programs",
+      "features": "Roles and features",
+      "services": "Services",
+      "containers": "Containers",
+      "updates": "Updates",
+      "accounts": "Accounts",
+      "firewall": "Firewall",
+      "firewall_rules": "Firewall rules"
+    },
+    "purpose": {
+      "linux_identity": "Reads the operating system name and version, the kernel, the host name, the virtualisation, the boot time and the time zone.",
+      "linux_resources": "Reads the number of processors, the memory, the file systems with their sizes and use, the disks and the ZFS pools.",
+      "linux_lvm": "Reads the LVM volume groups and logical volumes with their sizes.",
+      "linux_network": "Reads the network interfaces with their addresses, the default route and the DNS servers.",
+      "linux_listening": "Reads the listening TCP and UDP ports and, where visible without root, the name of the program that owns each (never its arguments).",
+      "linux_packages": "Reads the package manager, the number of installed packages and the versions of notable packages (web servers, databases, container runtimes, the SSH server).",
+      "linux_services": "Reads the names of the running and of the enabled systemd services (not their definitions).",
+      "linux_containers": "Reads the Docker and Podman containers as names, images and states, and the number of images (never their configuration or environment).",
+      "linux_accounts": "Counts the accounts with a login shell and the members of the sudo, wheel and admin groups (counts only, no names).",
+      "linux_updates": "Counts the pending package updates from the local package cache (no download; the cache may be old).",
+      "linux_firewall": "Reads which firewall tools are installed and which firewall services are active.",
+      "linux_firewall_rules": "Counts the nftables and iptables rules.",
+      "freebsd_identity": "Reads the FreeBSD kernel and userland versions, the host name, the virtualisation, the boot time and the time zone.",
+      "freebsd_resources": "Reads the number of processors, the memory, the file systems with their sizes and use, and the ZFS pools.",
+      "freebsd_network": "Reads the network interfaces with their addresses, the default route and the DNS servers.",
+      "freebsd_listening": "Reads the listening TCP and UDP ports with the name of the program that owns each (never its arguments).",
+      "freebsd_packages": "Reads the number of installed packages and the versions of notable packages (web servers, databases, the SSH server).",
+      "freebsd_services": "Reads the names of the enabled rc services (not their settings).",
+      "freebsd_accounts": "Counts the accounts with a login shell and the members of the wheel and operator groups (counts only, no names).",
+      "freebsd_firewall": "Reads which firewall modules (pf, ipfw, ipfilter) are loaded in the kernel.",
+      "windows_identity": "Reads the Windows edition and version, the computer name and domain, the virtualisation, the boot time and the time zone.",
+      "windows_resources": "Reads the number of processors, the processor model, the memory and the local disks with their sizes and use.",
+      "windows_network": "Reads the IP addresses per interface, the default route and the DNS servers.",
+      "windows_listening": "Reads the listening TCP ports and UDP endpoints with the name of the owning process (never its command line).",
+      "windows_software": "Counts the installed programs and reads the versions of notable ones (web servers, databases, container runtimes, the SSH server), from their display names only.",
+      "windows_features": "Reads the installed Windows Server roles and features (Windows Server only).",
+      "windows_services": "Reads the names of the running services and of those that start automatically (not their command lines).",
+      "windows_updates": "Counts the installed updates (hotfixes) and reads the date of the newest one.",
+      "windows_accounts": "Counts the enabled local accounts and the members of the local Administrators group (counts only, no names).",
+      "windows_firewall": "Reads whether each Windows Firewall profile is enabled."
+    },
+    "errors": {
+      "kb_unavailable": "The knowledge base is not open now. Log in again or restart the application.",
+      "kb_invalid": "The application did not accept the request.",
+      "kb_unknown_system": "This system is no longer in the registry.",
+      "kb_unknown_host": "This host is no longer in the registry.",
+      "kb_error": "The knowledge base could not be read or written. Try again."
+    },
+    "placements": {
+      "title": "Systems of this host",
+      "hint": "Taking the host out of a system keeps its notes there: they are hidden while it is out and show again when it returns. Its facts stay with the host."
+    },
+    "effective": {
+      "title": "In effect on this host",
+      "hint": "A collection uses the host’s own switches and those of each of its systems together: what any of them switches off does not run. A system’s switches are changed on the system.",
+      "thisHost": "this host",
+      "collectionOff": "No collection runs on this host. Switched off by:",
+      "allRun": "Every collector runs on this host.",
+      "skipped": "Collectors left out: {n}",
+      "offBy": "switched off by"
+    }
+  }
+}

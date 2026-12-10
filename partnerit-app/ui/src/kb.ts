@@ -1,0 +1,280 @@
+// The state of the knowledge-base view (src-tauri/src/kb_view.rs and the lists of src-tauri/src/registry.rs): the
+// systems of this workstation with their hosts, the hosts without a system, and for the one that is shown its
+// generated document, its notes and the settings of the collection. A host may be in several systems: it is listed
+// under each of them (the same host, one target). The registry lists everything it knows; the
+// knowledge base adds what is described (facts, notes, a document). While the view is open it follows the `kb_changed`
+// event, which carries no text: the page asks again for what it shows.
+import { listen } from '@tauri-apps/api/event'
+import { reactive } from 'vue'
+import { asApiError, type ApiError } from './api'
+import {
+  KB_CHANGED_EVENT,
+  kbApi,
+  type DocumentView,
+  type HostEntry,
+  type HostRow,
+  type NotesView,
+  type Overview,
+  type SettingsView,
+  type SystemEntry,
+  type SystemRow,
+  type Target,
+} from './kb-api'
+
+export type KbTab = 'document' | 'notes' | 'collection'
+export const KB_TABS: readonly KbTab[] = ['document', 'notes', 'collection']
+
+/** Collection settings the user changed and has not saved: the whole list of switched-off collectors. */
+export interface Draft {
+  disabled: string[]
+  collectionDisabled: boolean
+}
+
+export const kb = reactive({
+  open: false,
+  /** The lists were read at least once since the login. */
+  loaded: false,
+  loading: false,
+  /** The registry's lists could not be read: nothing can be shown. */
+  problem: null as ApiError | null,
+  /** The knowledge base could not be read; the registry's lists are still shown. */
+  overviewProblem: null as ApiError | null,
+  systems: [] as SystemRow[],
+  unassigned: [] as HostRow[],
+  overview: null as Overview | null,
+  selected: null as Target | null,
+  /** For a host shown from the list, the system it was listed under (the row that is marked); null otherwise. */
+  via: null as string | null,
+  tab: 'document' as KbTab,
+  /** Which of the two panes a narrow window shows; a wide one shows both. */
+  pane: 'list' as 'list' | 'detail',
+  detailLoading: false,
+  doc: null as DocumentView | null,
+  docProblem: null as ApiError | null,
+  notes: null as NotesView | null,
+  notesProblem: null as ApiError | null,
+  settings: null as SettingsView | null,
+  settingsProblem: null as ApiError | null,
+  /** By document id (`system:<uuid>`, `host:<uuid>`). */
+  drafts: {} as Record<string, Draft>,
+  saving: false,
+  saveProblem: null as ApiError | null,
+  /** The document id whose settings were saved last (the status line under the form). */
+  saved: null as string | null,
+})
+
+export const docId = (t: Target) => `${t.kind}:${t.id}`
+export const sameTarget = (a: Target | null, b: Target | null) => Boolean(a && b && a.kind === b.kind && a.id === b.id)
+
+export function systemRow(id: string | null): SystemRow | undefined {
+  return id ? kb.systems.find((s) => s.id === id) : undefined
+}
+
+export function hostRow(id: string): HostRow | undefined {
+  for (const s of kb.systems) {
+    const h = s.hosts.find((x) => x.host_id === id)
+    if (h) return h
+  }
+  return kb.unassigned.find((x) => x.host_id === id)
+}
+
+/** What the knowledge base holds about a system; undefined while it has no description. */
+export function systemEntry(id: string): SystemEntry | undefined {
+  return kb.overview?.systems.find((s) => s.id === id)
+}
+
+/** The entry of a host under one system (its notes count there), or among the hosts without a system for null. */
+export function hostEntryIn(id: string, systemId: string | null): HostEntry | undefined {
+  if (!kb.overview) return undefined
+  const hosts = systemId ? kb.overview.systems.find((s) => s.id === systemId)?.hosts : kb.overview.unassigned_hosts
+  return hosts?.find((x) => x.host_id === id)
+}
+
+export function hostEntry(id: string): HostEntry | undefined {
+  if (!kb.overview) return undefined
+  for (const s of kb.overview.systems) {
+    const h = s.hosts.find((x) => x.host_id === id)
+    if (h) return h
+  }
+  return kb.overview.unassigned_hosts.find((x) => x.host_id === id)
+}
+
+const exists = (t: Target) => (t.kind === 'system' ? Boolean(systemRow(t.id)) : Boolean(hostRow(t.id)))
+
+export function openKb(): void {
+  kb.open = true
+}
+
+export function closeKb(): void {
+  kb.open = false
+}
+
+/** The login ended: nothing of the registry or the knowledge base stays in the page. */
+export function resetKb(): void {
+  listGeneration++
+  detailGeneration++
+  Object.assign(kb, {
+    open: false,
+    loaded: false,
+    loading: false,
+    problem: null,
+    overviewProblem: null,
+    systems: [],
+    unassigned: [],
+    overview: null,
+    selected: null,
+    via: null,
+    tab: 'document',
+    pane: 'list',
+    detailLoading: false,
+    doc: null,
+    docProblem: null,
+    notes: null,
+    notesProblem: null,
+    settings: null,
+    settingsProblem: null,
+    drafts: {},
+    saving: false,
+    saveProblem: null,
+    saved: null,
+  })
+}
+
+let listGeneration = 0
+let detailGeneration = 0
+
+function clearDetail(): void {
+  detailGeneration++
+  kb.detailLoading = false
+  kb.doc = null
+  kb.notes = null
+  kb.settings = null
+  kb.docProblem = null
+  kb.notesProblem = null
+  kb.settingsProblem = null
+}
+
+/** Reads the lists again, then what is shown of the selected system or host. A slower older answer is dropped. */
+export async function reloadKb(): Promise<void> {
+  const mine = ++listGeneration
+  kb.loading = true
+  const [systems, unassigned, overview] = await Promise.allSettled([kbApi.systemsList(), kbApi.hostsUnassigned(), kbApi.overview()])
+  if (mine !== listGeneration) return
+  kb.loading = false
+  kb.loaded = true
+  if (systems.status === 'fulfilled' && unassigned.status === 'fulfilled') {
+    kb.systems = systems.value
+    kb.unassigned = unassigned.value
+    kb.problem = null
+  } else {
+    kb.problem = asApiError(systems.status === 'rejected' ? systems.reason : (unassigned as PromiseRejectedResult).reason)
+  }
+  if (overview.status === 'fulfilled') {
+    kb.overview = overview.value
+    kb.overviewProblem = null
+  } else {
+    kb.overview = null
+    kb.overviewProblem = asApiError(overview.reason)
+  }
+  if (kb.selected && !exists(kb.selected)) {
+    kb.selected = null
+    kb.pane = 'list'
+    clearDetail()
+  }
+  // Something is shown from the start: the first system, else the first host without one.
+  if (!kb.selected) {
+    const first: Target | null = kb.systems[0] ? { kind: 'system', id: kb.systems[0].id } : kb.unassigned[0] ? { kind: 'host', id: kb.unassigned[0].host_id } : null
+    if (first) kb.selected = first
+  }
+  if (kb.selected) await loadDetail()
+}
+
+/** Reads the document, the notes and the settings of the selected target; each may fail by itself. */
+export async function loadDetail(): Promise<void> {
+  const target = kb.selected
+  if (!target) return
+  const mine = ++detailGeneration
+  kb.detailLoading = true
+  const [doc, notes, settings] = await Promise.allSettled([kbApi.document(target), kbApi.notes(target), kbApi.settingsGet(target)])
+  if (mine !== detailGeneration) return
+  kb.detailLoading = false
+  kb.doc = doc.status === 'fulfilled' ? doc.value : null
+  kb.docProblem = doc.status === 'rejected' ? asApiError(doc.reason) : null
+  kb.notes = notes.status === 'fulfilled' ? notes.value : null
+  kb.notesProblem = notes.status === 'rejected' ? asApiError(notes.reason) : null
+  kb.settings = settings.status === 'fulfilled' ? settings.value : null
+  kb.settingsProblem = settings.status === 'rejected' ? asApiError(settings.reason) : null
+}
+
+/** Shows a system or a host; `tab` chooses what of it, `via` the system row of the list a host was chosen in. */
+export function selectTarget(target: Target, tab?: KbTab, via: string | null = null): void {
+  const changed = !sameTarget(kb.selected, target)
+  kb.selected = { ...target }
+  kb.via = target.kind === 'host' ? via : null
+  kb.pane = 'detail'
+  if (tab) kb.tab = tab
+  if (!changed) return
+  kb.saveProblem = null
+  kb.saved = null
+  clearDetail()
+  void loadDetail()
+}
+
+// ---- the settings of the collection
+
+export function draftOf(target: Target): Draft | undefined {
+  return kb.drafts[docId(target)]
+}
+
+/** The switches as the form shows them: the draft when there is one, else what the application holds. */
+export function switchesShown(): Draft | null {
+  if (!kb.selected || !kb.settings) return null
+  return draftOf(kb.selected) ?? { disabled: [...kb.settings.switches.disabled], collectionDisabled: kb.settings.switches.collection_disabled }
+}
+
+const sameSet = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n')
+
+/** Keeps a changed form as a draft; a draft equal to what is stored is no draft. */
+export function setDraft(draft: Draft): void {
+  if (!kb.selected || !kb.settings) return
+  const stored = kb.settings.switches
+  const id = docId(kb.selected)
+  kb.saved = null
+  if (draft.collectionDisabled === stored.collection_disabled && sameSet(draft.disabled, stored.disabled)) delete kb.drafts[id]
+  else kb.drafts[id] = { disabled: [...draft.disabled], collectionDisabled: draft.collectionDisabled }
+}
+
+export function discardDraft(): void {
+  if (kb.selected) delete kb.drafts[docId(kb.selected)]
+  kb.saveProblem = null
+}
+
+/** Stores the draft of the selected target. True when it was stored. */
+export async function saveSettings(): Promise<boolean> {
+  const target = kb.selected
+  const draft = target && draftOf(target)
+  if (!target || !draft || kb.saving) return false
+  kb.saving = true
+  kb.saveProblem = null
+  try {
+    const view = await kbApi.settingsSet(target, draft.disabled, draft.collectionDisabled)
+    delete kb.drafts[docId(target)]
+    if (sameTarget(kb.selected, target)) {
+      kb.settings = view
+      kb.saved = docId(target)
+    }
+    return true
+  } catch (e) {
+    kb.saveProblem = asApiError(e)
+    return false
+  } finally {
+    kb.saving = false
+  }
+}
+
+/** Subscribes to the changes of the knowledge base. While the view is closed nothing is read: opening it reads. */
+export async function initKb(): Promise<void> {
+  await listen(KB_CHANGED_EVENT, () => {
+    if (kb.open) void reloadKb()
+  })
+}

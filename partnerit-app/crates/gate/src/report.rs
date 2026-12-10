@@ -1,0 +1,401 @@
+//! The structured result of a measurement and its one-line English summary.
+//!
+//! The original builds Polish sentences (`summary`, `note`) in each measurement function. Here a
+//! section carries typed data ([`Outcome`], [`Note`]); the window renders it through its
+//! translation layer, and [`Report::summary_en`] gives the plain English line for the audit log and
+//! the agent (the original's `report.summary`: section summaries joined with `; `).
+
+use serde::Serialize;
+
+use crate::format::{count, size};
+
+/// The report of one hold: one section per measured (or deliberately unmeasured) fragment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Report {
+    pub sections: Vec<Section>,
+}
+
+impl Report {
+    /// The original's `summary`: every section's summary, joined with `; `.
+    pub fn summary_en(&self) -> String {
+        self.sections.iter().map(Section::summary_en).collect::<Vec<_>>().join("; ")
+    }
+
+    /// Distinct servers of the sections (the original's `where` in its messages).
+    pub fn servers(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for s in &self.sections {
+            if let Some(server) = &s.server {
+                if !out.contains(server) {
+                    out.push(server.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// One fragment of the held command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Section {
+    /// What is risky: the risk label (`rm -rf`, `git reset --hard`), with the origin in front for a
+    /// remote command (`ssh run --force · rm -rf`).
+    pub title: String,
+    /// `host:directory` for a remote POSIX measurement, the host for a remote desktop.
+    pub server: Option<String>,
+    /// The command as the caller gave it (already redacted).
+    pub command: String,
+    pub outcome: Outcome,
+    /// At most `LIST_MAX` items (paths, commits, migrations, lines of the PowerShell measurement).
+    pub items: Vec<String>,
+    /// How many more items there are beyond `items` (0 when unknown or none).
+    pub more: u64,
+    pub notes: Vec<Note>,
+}
+
+impl Section {
+    pub fn summary_en(&self) -> String {
+        self.outcome.summary_en()
+    }
+
+    /// The notes as one English text (the original had one note per section).
+    pub fn notes_en(&self) -> String {
+        self.notes.iter().map(Note::en).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// A Windows service as the PowerShell measurement reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PsService {
+    pub name: String,
+    pub display_name: String,
+    pub status: String,
+    pub start_type: String,
+    /// Running services that depend on this one.
+    pub running_dependents: Vec<String>,
+}
+
+/// What the fragment would do, as far as the measurement found out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Outcome {
+    // ---- rm ----
+    /// `rm` with no path arguments.
+    RemoveNoPaths,
+    /// A path with a variable or substitution: not measured.
+    RemoveDynamicPath { label: String },
+    /// No path exists.
+    RemoveNothing { targets: Vec<String> },
+    /// The paths exist but contain no files.
+    RemoveEmptyPaths { paths: u64 },
+    /// Files (and symbolic links) that would be deleted. `capped_at` is set when counting stopped.
+    RemoveFiles { files: u64, bytes: u64, capped_at: Option<u64> },
+    // ---- git ----
+    /// `git clean -n` failed.
+    CleanDryRunFailed,
+    /// Untracked paths `git clean` would delete.
+    CleanPaths { paths: u64 },
+    /// `git status` failed.
+    NotARepository { label: String },
+    /// Files whose uncommitted changes would be discarded.
+    DiscardChanges { files: u64 },
+    /// No local copy of the remote branch.
+    ForcePushUnknownRef { reference: String },
+    /// Commits on the remote branch the push would drop.
+    ForcePush { reference: String, dropped: u64 },
+    // ---- migrations ----
+    MigrationsUnknownTool,
+    MigrationsListFailed { label: String },
+    Migrations { label: String, pending: u64 },
+    // ---- PowerShell ----
+    /// The risk itself, without a result (not measured, or nothing to count).
+    PsRisk { label: String },
+    PsNoResult { label: String },
+    PsFailed { label: String },
+    PsRemoveNothing,
+    PsRemove { files: u64, bytes: u64, directories: u64, capped_at: Option<u64> },
+    PsRegistryValues { values: u64 },
+    PsServiceNotFound,
+    PsServices { label: String, services: Vec<PsService> },
+    PsComputer { label: String, name: String, boot: Option<String>, sessions: u64 },
+    // ---- general ----
+    /// The directory of the command does not exist.
+    DirectoryNotFound { label: String, dir: String },
+    /// `cd -`: unknown directory.
+    CdDash { label: String },
+    /// A command held only because it was forced, without a measurement rule.
+    Forced,
+    /// Over the `MEASURE_MAX` budget.
+    TooManyFragments { title: String },
+    /// The measurement could not run (the note says why).
+    Failed { title: String },
+    /// Text typed into a session or a desktop action: no measurement exists.
+    Unmeasured { action: UnmeasuredAction, labels: Vec<String> },
+}
+
+/// What an unmeasured fragment does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnmeasuredAction {
+    /// Text typed into a terminal session as it is.
+    TypeIntoTerminal,
+    /// Text typed into the active window of a remote desktop.
+    TypeIntoDesktop,
+    ClickElement,
+    SendKeys,
+    /// Any other forced action.
+    Other,
+}
+
+impl Outcome {
+    /// The English summary (the original's `summary`, translated).
+    pub fn summary_en(&self) -> String {
+        match self {
+            Outcome::RemoveNoPaths => "rm without paths".into(),
+            Outcome::RemoveDynamicPath { label } => format!("{label}: cannot be measured"),
+            Outcome::RemoveNothing { targets } => format!("delete nothing: no file matches {}", targets.join(" ")),
+            Outcome::RemoveEmptyPaths { paths } => format!("delete {} with no files inside", count(*paths, "path", "paths")),
+            Outcome::RemoveFiles { files, bytes, capped_at } => {
+                let n = match capped_at {
+                    Some(limit) => format!("more than {limit} files"),
+                    None => count(*files, "file", "files"),
+                };
+                format!("delete {n} (about {})", size(*bytes))
+            }
+            Outcome::CleanDryRunFailed => "git clean (dry run failed)".into(),
+            Outcome::CleanPaths { paths: 0 } => "delete nothing: no matching untracked files".into(),
+            Outcome::CleanPaths { paths } => format!("delete {}", count(*paths, "untracked path", "untracked paths")),
+            Outcome::NotARepository { label } => format!("{label} (not a git repository?)"),
+            Outcome::DiscardChanges { files: 0 } => "discard nothing: no uncommitted changes".into(),
+            Outcome::DiscardChanges { files } => format!("discard uncommitted changes in {}", count(*files, "file", "files")),
+            Outcome::ForcePushUnknownRef { reference } => format!("force-push to {reference}"),
+            Outcome::ForcePush { reference, dropped: 0 } => format!("force-push to {reference}: drops no commits"),
+            Outcome::ForcePush { reference, dropped } => format!("force-push to {reference}: drops {}", count(*dropped, "commit", "commits")),
+            Outcome::MigrationsUnknownTool => "run migrations".into(),
+            Outcome::MigrationsListFailed { label } => format!("run {label}"),
+            Outcome::Migrations { label, pending: 0 } => format!("run {label}: nothing pending"),
+            Outcome::Migrations { pending, .. } => format!("apply {}", count(*pending, "pending migration", "pending migrations")),
+            Outcome::PsRisk { label } => label.clone(),
+            Outcome::PsNoResult { label } => format!("{label} (measurement returned nothing)"),
+            Outcome::PsFailed { label } => format!("{label} (measurement failed)"),
+            Outcome::PsRemoveNothing => "delete nothing: the path does not exist".into(),
+            Outcome::PsRemove { files, bytes, directories, capped_at } => {
+                let n = match capped_at {
+                    Some(limit) => format!("more than {limit} items"),
+                    None if *files > 0 => {
+                        let dirs = if *directories > 0 { format!(" and {}", count(*directories, "directory", "directories")) } else { String::new() };
+                        format!("{} (about {}){dirs}", count(*files, "file", "files"), size(*bytes))
+                    }
+                    None => format!("{} (keys/directories)", count(*directories, "item", "items")),
+                };
+                format!("delete {n}")
+            }
+            Outcome::PsRegistryValues { values: 0 } => "delete nothing: the value does not exist".into(),
+            Outcome::PsRegistryValues { values } => format!("delete {}", count(*values, "registry value", "registry values")),
+            Outcome::PsServiceNotFound => "service not found".into(),
+            Outcome::PsServices { label, services } => {
+                let list = services.iter().map(|s| format!("{} ({})", s.name, s.status)).collect::<Vec<_>>().join(", ");
+                let deps: usize = services.iter().map(|s| s.running_dependents.len()).sum();
+                let deps = if deps > 0 { format!("; running dependent services: {deps}") } else { String::new() };
+                format!("{label}: {list}{deps}")
+            }
+            Outcome::PsComputer { label, name, sessions, .. } => {
+                let s = if *sessions > 0 { format!(", logged-on sessions: {sessions}") } else { ", no logged-on sessions".into() };
+                format!("{label}: {name}{s}")
+            }
+            Outcome::DirectoryNotFound { label, dir } => format!("{label} in {dir}"),
+            Outcome::CdDash { label } => label.clone(),
+            Outcome::Forced => "run a command the guard lets through only with force".into(),
+            Outcome::TooManyFragments { title } => format!("{title} (not measured: too many fragments in one command)"),
+            Outcome::Failed { title } => format!("{title} (could not be measured)"),
+            Outcome::Unmeasured { action, labels } => {
+                let what = match action {
+                    UnmeasuredAction::TypeIntoTerminal => "type text into the terminal session",
+                    UnmeasuredAction::TypeIntoDesktop => "type text into the active window on the remote desktop",
+                    UnmeasuredAction::ClickElement => "click an element on the remote desktop",
+                    UnmeasuredAction::SendKeys => "send a key combination to the remote desktop",
+                    UnmeasuredAction::Other => "run a command without a measurement rule",
+                };
+                if labels.is_empty() {
+                    what.into()
+                } else {
+                    format!("{what}: {}", labels.join(", "))
+                }
+            }
+        }
+    }
+}
+
+/// Why a PowerShell fragment is not measured (`psMeasureFor`'s `skip`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum PsSkip {
+    /// Removal behind a pipe from something that is not `Get-ChildItem`/`Get-Item`
+    /// (`command` is empty for an expression).
+    PipedFrom { command: String },
+    LeftSideExpression,
+    PathExpression,
+    ServiceNameExpression,
+    OtherComputer { computers: Vec<String> },
+    RegistryKeyUnknown,
+    RegistryValueNameUnknown,
+    PathOrNameExpression,
+    IdentityExpression,
+    NoDiskGiven,
+    NoRule,
+}
+
+impl PsSkip {
+    pub fn en(&self) -> String {
+        match self {
+            PsSkip::PipedFrom { command } => {
+                format!("removal behind a pipe from {}: the left side is not reproduced", if command.is_empty() { "an expression" } else { command })
+            }
+            PsSkip::LeftSideExpression => "the left side of the pipe contains an expression".into(),
+            PsSkip::PathExpression => "the path contains an expression or is missing".into(),
+            PsSkip::ServiceNameExpression => "the service name contains an expression or is missing".into(),
+            PsSkip::OtherComputer { computers } => format!("the command concerns another computer (-ComputerName {})", computers.join(",")),
+            PsSkip::RegistryKeyUnknown => "registry key not recognised".into(),
+            PsSkip::RegistryValueNameUnknown => "value name not recognised".into(),
+            PsSkip::PathOrNameExpression => "the path or the name contains an expression".into(),
+            PsSkip::IdentityExpression => "the identity contains an expression or is missing".into(),
+            PsSkip::NoDiskGiven => "no disk or drive letter given".into(),
+            PsSkip::NoRule => "no measurement rule for this command".into(),
+        }
+    }
+}
+
+/// Why a PowerShell measurement that could run did not (`measureRdpExec`'s `blocked`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum Unavailable {
+    TooManyFragments,
+    /// The caller has no session state (the original: no session, several sessions, or the state
+    /// could not be read).
+    NoSession,
+    SessionStateUnknown,
+    /// A person has control of the desktop (pause).
+    HumanInControl,
+    WorkerNotRunning,
+}
+
+impl Unavailable {
+    pub fn en(&self) -> &'static str {
+        match self {
+            Unavailable::TooManyFragments => "too many fragments in one command",
+            Unavailable::NoSession => "no remote desktop session",
+            Unavailable::SessionStateUnknown => "could not read the state of the remote desktop session",
+            Unavailable::HumanInControl => "a person has control (pause)",
+            Unavailable::WorkerNotRunning => "the PowerShell worker is not running",
+        }
+    }
+}
+
+/// A remark under a section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Note {
+    NoPaths,
+    DynamicPath { paths: Vec<String> },
+    PathsMissing,
+    Paths { targets: Vec<String> },
+    CountCapped { limit: u64 },
+    CleanUnrecoverable,
+    /// Standard error of the measuring command (cut to 200 characters).
+    CommandError { text: String },
+    Shortstat { text: String },
+    FromGitStatus,
+    NoLocalCopy { reference: String },
+    PushBasis { reference: String, source: String },
+    UnknownMigrationTool,
+    ListerFailed { command: String },
+    FromLister { command: String },
+    DirectoryNotFound { dir: String },
+    CdDash,
+    TimedOut { seconds: u64 },
+    TooManyFragments,
+    MeasurementFailed { reason: String },
+    NoRuleForced,
+    NoRule,
+    PsSkip { skip: PsSkip },
+    PsFilterIgnored { filters: Vec<String> },
+    PsUnavailable { why: Unavailable },
+    PsRunFailed { code: i32, reason: String },
+    PsNoResult,
+    PsError { error: String },
+    PsNoAdModule,
+    TypedWithoutGuard,
+    LastScreenshot { path: Option<String>, age_secs: Option<u64> },
+    GuiLabel { label: String },
+    GuiUnmeasured,
+}
+
+impl Note {
+    pub fn en(&self) -> String {
+        match self {
+            Note::NoPaths => "No paths to expand.".into(),
+            Note::DynamicPath { paths } => {
+                format!("The path contains a variable or a substitution ({}); only the shell that runs the command knows its value.", paths.join(" "))
+            }
+            Note::PathsMissing => "The paths do not exist, so rm has nothing to delete.".into(),
+            Note::Paths { targets } => format!("Paths: {}", targets.join(" ")),
+            Note::CountCapped { limit } => format!("Counting stopped after {limit} files."),
+            Note::CleanUnrecoverable => "From git clean -n. Untracked files are not in git and cannot be recovered.".into(),
+            Note::CommandError { text } => text.clone(),
+            Note::Shortstat { text } => format!("{text}. Uncommitted changes cannot be recovered."),
+            Note::FromGitStatus => "From git status --porcelain.".into(),
+            Note::NoLocalCopy { reference } => {
+                format!("There is no local copy of {reference}, so it is unknown which commits the push would drop. Run git fetch first.")
+            }
+            Note::PushBasis { reference, source } => format!("Commits on {reference} that {source} does not have, as of the last fetch."),
+            Note::UnknownMigrationTool => "Cannot list pending migrations for this tool.".into(),
+            Note::ListerFailed { command } => format!("Could not list migrations ({command} returned an error)."),
+            Note::FromLister { command } => format!("From {command}."),
+            Note::DirectoryNotFound { dir } => format!("Directory {dir} not found, so the effect cannot be measured."),
+            Note::CdDash => "`cd -` depends on the shell history on the server; it cannot be measured.".into(),
+            Note::TimedOut { seconds } => format!("The measurement was stopped after {seconds} s (limit); the result may be incomplete."),
+            Note::TooManyFragments => "The first fragments of the command are measured; read this one yourself.".into(),
+            Note::MeasurementFailed { reason } => format!("Measurement failed: {reason}"),
+            Note::NoRuleForced => "No measurement rule for this command; read its text above. Run it only if you mean to.".into(),
+            Note::NoRule => "No measurement rule; read the command and decide.".into(),
+            Note::PsSkip { skip } => format!("Not measuring: {}.", skip.en()),
+            Note::PsFilterIgnored { filters } => {
+                format!("Filter -{} ignored in the measurement; the count may be too high.", filters.join("/-"))
+            }
+            Note::PsUnavailable { why } => format!("Not measured: {}.", why.en()),
+            Note::PsRunFailed { code, reason } => format!("Measurement failed (code {code}): {reason}"),
+            Note::PsNoResult => "The worker returned no measurement result.".into(),
+            Note::PsError { error } => format!("A PowerShell error stopped the measurement ({error})."),
+            Note::PsNoAdModule => "No ActiveDirectory module on the server; cannot be measured.".into(),
+            Note::TypedWithoutGuard => {
+                "The text is typed into the session as it is, without the guard and without checking what is on the screen, so it is not measured.".into()
+            }
+            Note::LastScreenshot { path: Some(p), age_secs: Some(a) } => format!("Last screenshot: {p} ({a} s ago)."),
+            Note::LastScreenshot { path: Some(p), age_secs: None } => format!("Last screenshot: {p}."),
+            Note::LastScreenshot { path: None, .. } => "No screenshot.".into(),
+            Note::GuiLabel { label } => format!("Label: {label}."),
+            Note::GuiUnmeasured => "Not measured: the effect depends on what is on the screen; look at the last screenshot.".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summaries() {
+        assert_eq!(Outcome::RemoveFiles { files: 3, bytes: 3072, capped_at: None }.summary_en(), "delete 3 files (about 3.0 KB)");
+        assert_eq!(Outcome::RemoveFiles { files: 20_001, bytes: 0, capped_at: Some(20_000) }.summary_en(), "delete more than 20000 files (about 0 B)");
+        assert_eq!(Outcome::DiscardChanges { files: 1 }.summary_en(), "discard uncommitted changes in 1 file");
+        assert_eq!(Outcome::ForcePush { reference: "origin/main".into(), dropped: 2 }.summary_en(), "force-push to origin/main: drops 2 commits");
+        let r = Report {
+            sections: vec![
+                Section { title: "rm -rf".into(), server: None, command: "rm -rf a".into(), outcome: Outcome::RemoveNoPaths, items: vec![], more: 0, notes: vec![] },
+                Section { title: "git clean".into(), server: Some("h:/x".into()), command: "git clean -fd".into(), outcome: Outcome::CleanPaths { paths: 0 }, items: vec![], more: 0, notes: vec![] },
+            ],
+        };
+        assert_eq!(r.summary_en(), "rm without paths; delete nothing: no matching untracked files");
+        assert_eq!(r.servers(), ["h:/x"]);
+    }
+}

@@ -1,0 +1,467 @@
+//! `partnerit-hook-bridge`: the command the agent CLIs' hooks run.
+//!
+//! Usage: `partnerit-hook-bridge --cli claude|copilot --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]`
+//! and `partnerit-hook-bridge --version`, which prints `partnerit-hook-bridge <version> protocol <n>`: the hook protocol the bridge
+//! speaks ([`HOOK_PROTOCOL`]), which the application checks before it launches an agent.
+//!
+//! It reads the hook event from stdin, forwards it to the application with the launch's hook key, and prints the
+//! application's decision in the format of the calling CLI. The CLI kind and the event name come from the command
+//! line, because Copilot payloads do not name their event.
+//!
+//! Failing closed happens here. Copilot CLI lets a call run when a hook times out (spike 0.4), and Claude Code
+//! fails open unless `onFailure` is `block`. So a watchdog started before anything else prints a deny for pre-tool
+//! events and a block for prompt events once `--deadline-ms` (default 5000, well under the 30 s hook timeout the
+//! launch configures) has passed, and the same answer is printed when the application is unreachable, refuses, or
+//! answers anything that does not parse strictly. Other events cannot be refused and print nothing.
+//!
+//! Post-tool events (work package 6.2): when the application answers `replace` with an `output`, the bridge prints
+//! it as the CLI's replacement of the tool output: Claude Code `{"hookSpecificOutput":{"hookEventName":"PostToolUse",
+//! "updatedToolOutput":<output>}}`, Copilot CLI `{"modifiedResult":<output>}` (the forms spike 0.4 verified). A
+//! post-tool event cannot be refused, so when the application does not answer, the output passes unchanged (fail
+//! open): the application's own tool results are redacted before they are returned, and the CLI's own tools'
+//! results are then only missing their redaction.
+//!
+//! Oversized post-tool events (job-5d5.6). An event over [`MAX_EVENT`] is not forwarded, so the application cannot
+//! check the output for secrets; a refusal after the tool ran would withhold nothing. Instead the bridge withholds the
+//! output itself: it prints a replacement in the tool's own structure (the output as read, every string except the
+//! structural ones replaced by a notice that says why and how to get the output in smaller parts; see [`withhold`])
+//! and sends the application a small notice without any of the output (tool name, call id, sizes, whether it was
+//! withheld), from which the application records an incident. The replacement is printed on every path from then on,
+//! also when the application is unreachable or the deadline passes. Up to [`HARD_CAP`] the event is read whole and
+//! parsed, so the replacement keeps the tool's structure (Claude Code drops a replacement in a wrong structure
+//! silently); beyond it the rest is only counted and the replacement is a best-effort form. A post-tool failure
+//! event cannot be replaced: it is only announced. Oversized pre-tool and prompt events are refused, as before.
+//!
+//! Only JSON built here is printed; no byte of the application's answer is passed through, and the event content
+//! is never written to stderr or to a log.
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const DEFAULT_DEADLINE_MS: u64 = 5000;
+/// Largest event forwarded (the application refuses larger ones too: `partnerit_mcp::MAX_HOOK_EVENT`).
+///
+/// Not raised in job-5d5.6: every event seen in the spike and the end-to-end runs was far below it, a cap is needed
+/// whatever its value (so the withholding path exists either way), and the application's work and memory per event
+/// grow with it. The answer limit [`MAX_ANSWER`] is derived from it.
+const MAX_EVENT: usize = 4 * 1024 * 1024;
+/// Largest oversized post-tool event read whole and parsed to build the replacement in the tool's structure. Beyond
+/// it the rest of the event is counted and dropped, and the replacement is a best-effort form.
+const HARD_CAP: usize = 32 * 1024 * 1024;
+/// Largest replacement printed in the tool's own structure. A withheld output is a notice in a small frame; one that
+/// is still larger after [`withhold`] is a large structure of its own (a map with thousands of keys, say), whose keys
+/// would be output too, so it becomes the best-effort form instead.
+const MAX_REPLACEMENT: u64 = 16 * 1024;
+/// The hook protocol this bridge speaks. Must equal `partnerit_mcp::HOOK_PROTOCOL` (a separate copy: the bridge does not
+/// depend on that crate; `crates/mcp/tests/bridges.rs` checks that they agree). 3: the oversized post-tool notice.
+const HOOK_PROTOCOL: u32 = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cli {
+    Claude,
+    Copilot,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    PreTool,
+    Prompt,
+    /// A successful tool call (`PostToolUse`, `postToolUse`): its output may be replaced.
+    PostTool,
+    /// A failed tool call (`PostToolUseFailure`, `postToolUseFailure`): announced when oversized, never replaced.
+    PostToolFailure,
+    Other,
+}
+
+fn kind_of(event: &str) -> Kind {
+    match event {
+        "PreToolUse" | "preToolUse" => Kind::PreTool,
+        "UserPromptSubmit" | "userPromptSubmitted" => Kind::Prompt,
+        "PostToolUse" | "postToolUse" => Kind::PostTool,
+        "PostToolUseFailure" | "postToolUseFailure" => Kind::PostToolFailure,
+        _ => Kind::Other,
+    }
+}
+
+/// Longest answer line: a replaced output is about as large as the event it came from.
+const MAX_ANSWER: usize = 2 * MAX_EVENT + 64 * 1024;
+
+struct Args {
+    cli: Cli,
+    event: String,
+    socket: PathBuf,
+    key_file: PathBuf,
+    deadline: Duration,
+}
+
+const USAGE: &str =
+    "usage: partnerit-hook-bridge --cli claude|copilot --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]";
+
+fn parse_args() -> Result<Args, String> {
+    let (mut cli, mut event, mut socket, mut key_file, mut deadline) = (None, None, None, None, DEFAULT_DEADLINE_MS);
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--cli" => {
+                cli = match it.next().as_deref() {
+                    Some("claude") => Some(Cli::Claude),
+                    Some("copilot") => Some(Cli::Copilot),
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            "--event" => event = it.next(),
+            "--socket" => socket = it.next().map(PathBuf::from),
+            "--key-file" => key_file = it.next().map(PathBuf::from),
+            "--deadline-ms" => deadline = it.next().and_then(|v| v.parse().ok()).ok_or(USAGE)?,
+            "--version" => {
+                // The first two words are what this printed before job-5d5.6; the protocol is appended.
+                println!("partnerit-hook-bridge {} protocol {HOOK_PROTOCOL}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok(Args {
+        cli: cli.ok_or(USAGE)?,
+        event: event.ok_or(USAGE)?,
+        socket: socket.ok_or(USAGE)?,
+        key_file: key_file.ok_or(USAGE)?,
+        deadline: Duration::from_millis(deadline),
+    })
+}
+
+/// The refusal in the format of the CLI, or `None` for events that cannot be refused.
+fn refusal(cli: Cli, kind: Kind, reason: &str) -> Option<String> {
+    let v = match (kind, cli) {
+        (Kind::PreTool, Cli::Claude) => json!({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}),
+        (Kind::PreTool, Cli::Copilot) => json!({"permissionDecision": "deny", "permissionDecisionReason": reason}),
+        (Kind::Prompt, _) => json!({"decision": "block", "reason": reason}),
+        (Kind::PostTool | Kind::PostToolFailure | Kind::Other, _) => return None,
+    };
+    Some(v.to_string())
+}
+
+/// Prints at most once per process, then exits. The watchdog and the main path race for it.
+static DONE: Mutex<bool> = Mutex::new(false);
+/// Once an oversized post-tool output is being withheld: the replacement, printed by every later path (the
+/// watchdog, an unreachable application, any answer).
+static WITHHELD: Mutex<Option<String>> = Mutex::new(None);
+
+fn withheld() -> Option<String> {
+    WITHHELD.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+fn finish(output: Option<String>, diagnostic: Option<&str>) -> ! {
+    let mut done = DONE.lock().unwrap_or_else(|p| p.into_inner());
+    if !*done {
+        *done = true;
+        if let Some(d) = diagnostic {
+            eprintln!("partnerit-hook-bridge: {d}");
+        }
+        if let Some(o) = output {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{o}");
+            let _ = out.flush();
+        }
+        std::process::exit(0);
+    }
+    // The other path is printing and exiting; wait for it.
+    drop(done);
+    loop {
+        std::thread::park();
+    }
+}
+
+fn fail_closed(cli: Cli, kind: Kind, why: &str) -> ! {
+    let reason = format!(
+        "Denied by the partnerit hook bridge: {why}, so the application's guards cannot check this \
+         (fail-closed). Ask the user to start or restore the partnerit application; do not try to work around it."
+    );
+    finish(withheld().or_else(|| refusal(cli, kind, &reason)), Some(why))
+}
+
+/// The application's answer. Anything else is treated as garbage.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    v: u32,
+    decision: String,
+    #[serde(default)]
+    reason: Option<String>,
+    /// The replacement output (`decision` `replace` only).
+    #[serde(default)]
+    output: Option<serde_json::Value>,
+}
+
+/// The replacement of a tool output in the format of the CLI.
+fn replacement(cli: Cli, output: serde_json::Value) -> String {
+    match cli {
+        Cli::Claude => json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": output}}),
+        Cli::Copilot => json!({"modifiedResult": output}),
+    }
+    .to_string()
+}
+
+fn cli_name(cli: Cli) -> &'static str {
+    match cli {
+        Cli::Claude => "claude",
+        Cli::Copilot => "copilot",
+    }
+}
+
+/// Sends one hook message to the application and reads its answer. `oversized`: `payload` is the bridge's notice
+/// about an event too large to forward, not the event.
+fn exchange(args: &Args, started: Instant, payload: &[u8], oversized: bool) -> Result<Answer, &'static str> {
+    let key = match std::fs::read_to_string(&args.key_file) {
+        Ok(k) if !k.trim().is_empty() && k.trim().bytes().all(|b| b.is_ascii_hexdigit()) => k.trim().to_string(),
+        _ => return Err("the launch key is missing"),
+    };
+    let mut stream = UnixStream::connect(&args.socket).map_err(|_| "the application is not reachable")?;
+    let remaining = args.deadline.saturating_sub(started.elapsed()).max(Duration::from_millis(1));
+    let _ = stream.set_read_timeout(Some(remaining));
+    let _ = stream.set_write_timeout(Some(remaining));
+    let mut preamble = json!({"v": 1, "role": "hook", "key": key, "cli": cli_name(args.cli), "event": args.event, "len": payload.len()});
+    if oversized {
+        preamble["oversized"] = json!(true);
+    }
+    let preamble = preamble.to_string();
+    drop(key);
+    let sent = stream
+        .write_all(preamble.as_bytes())
+        .and_then(|()| stream.write_all(b"\n"))
+        .and_then(|()| stream.write_all(payload))
+        .and_then(|()| stream.flush());
+    drop(preamble);
+    if sent.is_err() {
+        return Err("the application closed the connection");
+    }
+    let mut line = String::new();
+    match BufReader::new(&stream).take(MAX_ANSWER as u64).read_line(&mut line) {
+        Ok(n) if n > 0 && line.ends_with('\n') => {}
+        _ => return Err("the application gave no answer"),
+    }
+    let answer: Answer = serde_json::from_str(&line).map_err(|_| "the application's answer is unreadable")?;
+    if answer.v != 1 {
+        return Err("the application's answer has an unknown version");
+    }
+    Ok(answer)
+}
+
+/// Reads the rest of stdin and drops it, so the CLI's write of a large event does not end in a broken pipe; returns
+/// how many bytes were read and whether the end was reached. Bounded by the watchdog's deadline.
+fn drain_stdin() -> (u64, bool) {
+    let mut n = 0u64;
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut input = std::io::stdin().lock();
+    loop {
+        match input.read(&mut buf) {
+            Ok(0) => return (n, true),
+            Ok(k) => n += k as u64,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return (n, false),
+        }
+    }
+}
+
+/// The notice the model reads in place of a withheld output (English).
+fn notice(event_bytes: u64, exact: bool) -> String {
+    format!(
+        "[Output withheld by the partnerit application: this tool call's hook event was {}{event_bytes} bytes, more \
+         than the {MAX_EVENT} bytes the application can check for secrets, so the output was not given to you \
+         unchecked. Get what you need in smaller parts: read a file in ranges (offset and limit), page or filter command \
+         output (head, tail, sed -n, grep, wc), or ask the tool for less at a time. Do not try to obtain the whole \
+         output another way.]",
+        if exact { "" } else { "at least " }
+    )
+}
+
+/// Keys whose string values are structure, not output, and stay in a withheld output: content types and result
+/// kinds (a replacement without them is not in the tool's structure) and the path the model itself asked to read.
+const KEEP_KEYS: &[&str] = &["type", "resultType", "filePath", "file_path", "mimeType"];
+
+/// The withheld form of a tool output read whole, in the CLI's shape. The structure is kept (Claude Code ignores a
+/// replacement whose structure differs, silently; seen for `Read` with Claude Code 2.1.339), every string except
+/// those under [`KEEP_KEYS`] becomes `text`, a list keeps only its first element (the elements of a list are output,
+/// not structure: a list of a hundred thousand file names would otherwise come back as as many notices, larger than
+/// the output it replaces), and an image block becomes a text block (its data cannot be replaced by text in place).
+/// Copilot CLI: `{"resultType", "textResultForLlm"}`, the form spike 0.4 verified.
+fn withhold(cli: Cli, output: &Value, text: &str) -> Value {
+    match cli {
+        Cli::Copilot => {
+            let kind = output.get("resultType").filter(|v| v.is_string()).cloned().unwrap_or(json!("success"));
+            json!({"resultType": kind, "textResultForLlm": text})
+        }
+        Cli::Claude => replace_strings(output, text, false),
+    }
+}
+
+fn replace_strings(v: &Value, text: &str, keep: bool) -> Value {
+    match v {
+        Value::String(s) if keep => Value::String(s.clone()),
+        Value::String(_) => Value::String(text.to_string()),
+        Value::Array(a) => Value::Array(a.iter().take(1).map(|x| replace_strings(x, text, false)).collect()),
+        Value::Object(m) if m.get("type").and_then(Value::as_str) == Some("image") => json!({"type": "text", "text": text}),
+        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), replace_strings(x, text, KEEP_KEYS.contains(&k.as_str())))).collect()),
+        other => other.clone(),
+    }
+}
+
+/// A best-effort withheld output when the event could not be read whole (beyond [`HARD_CAP`] or not JSON): the
+/// structures the CLIs' tools were seen with, by tool name. Never verified as such; the application records the
+/// reach as unknown.
+fn best_effort(cli: Cli, tool: &str, text: &str) -> Value {
+    match cli {
+        Cli::Copilot => json!({"resultType": "success", "textResultForLlm": text}),
+        Cli::Claude if tool.starts_with("mcp__") => json!([{"type": "text", "text": text}]),
+        Cli::Claude if tool == "Read" => {
+            json!({"type": "text", "file": {"filePath": "", "content": text, "numLines": 1, "startLine": 1, "totalLines": 1}})
+        }
+        Cli::Claude if tool == "Bash" => {
+            json!({"stdout": text, "stderr": "", "interrupted": false, "isImage": false, "noOutputExpected": false})
+        }
+        Cli::Claude => Value::String(text.to_string()),
+    }
+}
+
+/// The value of the first `"<key>":"<string>"` in `head`, for an event that could not be parsed. A quote inside a
+/// JSON string is escaped, so the sequence can only be a key; the first one is taken (best effort).
+fn scan_string(head: &[u8], keys: &[&str]) -> Option<String> {
+    for k in keys {
+        let pat = format!("\"{k}\":\"");
+        if let Some(i) = head.windows(pat.len()).position(|w| w == pat.as_bytes()) {
+            let rest = &head[i + pat.len()..];
+            let end = rest.iter().position(|&b| b == b'"' || b == b'\\')?;
+            return std::str::from_utf8(&rest[..end]).ok().map(|s| s.chars().take(200).collect());
+        }
+    }
+    None
+}
+
+/// Counts the bytes a value serialises to, without building the text.
+fn json_len(v: &Value) -> u64 {
+    struct Count(u64);
+    impl Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len() as u64;
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut c = Count(0);
+    let _ = serde_json::to_writer(&mut c, v);
+    c.0
+}
+
+/// An oversized post-tool event (or post-tool failure): withholds the output (post-tool only) and announces the event
+/// to the application. Never returns.
+fn oversized(args: &Args, started: Instant, mut payload: Vec<u8>, kind: Kind) -> ! {
+    let cli = args.cli;
+    let head = &payload[..payload.len().min(64 * 1024)];
+    let head_tool = scan_string(head, &["tool_name", "toolName"]).unwrap_or_default();
+    // From here on the withholding answer is printed whatever happens.
+    if kind == Kind::PostTool {
+        let provisional = best_effort(cli, &head_tool, &notice(payload.len() as u64, false));
+        *WITHHELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(replacement(cli, provisional));
+    }
+    let (event_bytes, exact) = if payload.len() > HARD_CAP {
+        let (rest, end) = drain_stdin();
+        (payload.len() as u64 + rest, end)
+    } else {
+        (payload.len() as u64, true)
+    };
+    let parsed: Option<Value> = if payload.len() <= HARD_CAP { serde_json::from_slice(&payload).ok().filter(Value::is_object) } else { None };
+    let field = |v: &Value, keys: &[&str]| keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str)).map(|s| s.chars().take(200).collect::<String>());
+    let (tool, call_id) = match &parsed {
+        Some(p) => (field(p, &["tool_name", "toolName"]).unwrap_or_default(), field(p, &["tool_use_id", "toolCallId"])),
+        None => (head_tool, scan_string(&payload[..payload.len().min(64 * 1024)], &["tool_use_id", "toolCallId"])),
+    };
+    let output = parsed.as_ref().and_then(|p| p.get("tool_response").or_else(|| p.get("toolResult")).or_else(|| p.get("error")));
+    let output_bytes = output.map(json_len);
+    let text = notice(event_bytes, exact);
+    let mut structure = false;
+    if kind == Kind::PostTool {
+        let kept = output.map(|o| withhold(cli, o, &text)).filter(|w| json_len(w) <= MAX_REPLACEMENT);
+        structure = kept.is_some();
+        let out = kept.unwrap_or_else(|| best_effort(cli, &tool, &text));
+        *WITHHELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(replacement(cli, out));
+    }
+    drop(parsed);
+    payload.clear();
+    payload.shrink_to_fit();
+    let replaced = kind == Kind::PostTool;
+    let notice_msg = json!({
+        "tool": tool,
+        "call_id": call_id,
+        "event_bytes": event_bytes,
+        "event_bytes_exact": exact,
+        "output_bytes": output_bytes,
+        "limit": MAX_EVENT,
+        "withheld": replaced,
+        "replacement": if !replaced { "none" } else if structure { "structure" } else { "best_effort" },
+    })
+    .to_string();
+    match exchange(args, started, notice_msg.as_bytes(), true) {
+        // Whatever the application answered, the output is withheld: it never had the content to decide otherwise.
+        Ok(_) => finish(withheld(), None),
+        Err(why) => fail_closed(cli, kind, why),
+    }
+}
+
+fn main() {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            // Without the CLI kind the refusal format is unknown: exit non-zero, which both CLIs treat as a failed
+            // hook (Copilot denies; Claude Code blocks with `onFailure: "block"`).
+            eprintln!("partnerit-hook-bridge: {e}");
+            std::process::exit(2);
+        }
+    };
+    let (cli, kind) = (args.cli, kind_of(&args.event));
+    let started = Instant::now();
+    let deadline = args.deadline;
+    std::thread::spawn(move || {
+        std::thread::sleep(deadline);
+        fail_closed(cli, kind, "the application did not answer in time");
+    });
+
+    let mut payload = Vec::new();
+    if std::io::stdin().lock().take(HARD_CAP as u64 + 1).read_to_end(&mut payload).is_err() {
+        fail_closed(cli, kind, "the hook event could not be read");
+    }
+    if payload.len() > MAX_EVENT {
+        if matches!(kind, Kind::PostTool | Kind::PostToolFailure) {
+            oversized(&args, started, payload, kind);
+        }
+        drop(payload);
+        drain_stdin();
+        fail_closed(cli, kind, "the hook event is too large");
+    }
+    let answer = match exchange(&args, started, &payload, false) {
+        Ok(a) => a,
+        Err(why) => fail_closed(cli, kind, why),
+    };
+    let reason = answer.reason.unwrap_or_default();
+    match (answer.decision.as_str(), kind) {
+        ("allow", _) => finish(None, None),
+        ("deny", Kind::PreTool) | ("block", Kind::Prompt) => {
+            let reason = if reason.is_empty() { "Denied by the partnerit application.".to_string() } else { reason };
+            finish(refusal(cli, kind, &reason), None)
+        }
+        ("replace", Kind::PostTool) => match answer.output {
+            Some(o) => finish(Some(replacement(cli, o)), None),
+            None => fail_closed(cli, kind, "the application's answer has no replacement output"),
+        },
+        // A refusal for an event that cannot be refused: nothing to print.
+        ("deny" | "block", Kind::PostTool | Kind::PostToolFailure | Kind::Other) => finish(None, None),
+        _ => fail_closed(cli, kind, "the application's answer does not fit the event"),
+    }
+}

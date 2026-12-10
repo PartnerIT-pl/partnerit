@@ -1,0 +1,20 @@
+[package]
+name = "partnerit-systems"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Identity of hosts and systems: evidence (host-key and certificate fingerprints), matching, naming, assignment and the local registry file"
+
+# Every dependency is a version already in the workspace lock file, pinned exactly (no new crate in the build).
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+thiserror = "=2.0.21"
+getrandom = "=0.3.4"
+time = { version = "=0.3.55", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+# Only to check that the prefix and system-identifier rules here do not drift from the ones `partnerit-beads` enforces.
+partnerit-beads = { path = "../beads" }

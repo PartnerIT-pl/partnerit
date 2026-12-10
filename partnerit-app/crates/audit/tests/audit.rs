@@ -1,0 +1,726 @@
+//! Integration tests of partnerit-audit. All data is visibly fake.
+
+use partnerit_audit::chain;
+use partnerit_audit::*;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Instant;
+use time::OffsetDateTime;
+
+const FAKE_TOKEN: &str = "FAKE-SECRET-abc123XYZ";
+
+/// Replaces every `FAKE-SECRET-<alphanumerics>` with `[REDACTED:fake-secret:<n>]`.
+struct FakeRedactor;
+
+impl Redactor for FakeRedactor {
+    fn redact(&self, text: &str) -> Redacted {
+        let mut out = String::new();
+        let mut hits = Vec::new();
+        let mut rest = text;
+        let mut base = 0usize;
+        while let Some(i) = rest.find("FAKE-SECRET-") {
+            let tail = &rest[i + "FAKE-SECRET-".len()..];
+            let n = tail.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(tail.len());
+            let len = "FAKE-SECRET-".len() + n;
+            out.push_str(&rest[..i]);
+            out.push_str(&format!("[REDACTED:fake-secret:{}]", hits.len() + 1));
+            hits.push(Hit { rule: "fake-secret".into(), position: base + i, length: len });
+            rest = &rest[i + len..];
+            base += i + len;
+        }
+        out.push_str(rest);
+        Redacted { text: out, hits }
+    }
+}
+
+struct FixedClock(OffsetDateTime);
+impl Clock for FixedClock {
+    fn now(&self) -> OffsetDateTime {
+        self.0
+    }
+}
+
+fn clock() -> Arc<dyn Clock> {
+    Arc::new(FixedClock(OffsetDateTime::from_unix_timestamp(1_796_000_000).unwrap()))
+}
+
+fn cfg() -> WriterConfig {
+    WriterConfig { device_id: "device-fake-1".into() }
+}
+
+/// Retries for a short time on `Locked`: the node test forks a child, and between `fork` and `exec` the child holds a
+/// copy of every open descriptor of the test process, including the one that carries the lock of a writer that was
+/// just dropped. The refusal tests still see `Locked` after the retries run out.
+fn open(path: &Path) -> Result<Writer, AuditError> {
+    let mut tries = 0;
+    loop {
+        match Writer::open(path, cfg(), Arc::new(FakeRedactor), clock()) {
+            Err(AuditError::Locked(_)) if tries < 20 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            r => return r,
+        }
+    }
+}
+
+fn ctx(conv: &str, session: &str) -> Context {
+    Context {
+        user_id: Some("user-fake".into()),
+        conversation: Some(ConversationId::new(conv)),
+        system_id: Some("system-fake".into()),
+        host_id: Some("host-fake".into()),
+        session_key: Some(session.into()),
+    }
+}
+
+fn started(n: usize) -> Event {
+    Event::ToolCallStarted { tool: "tmux_ssh_run".into(), call_id: format!("call-{n}"), arguments_summary: format!("uptime #{n}") }
+}
+
+fn write_log(dir: &Path, name: &str, n: usize) -> PathBuf {
+    let path = dir.join(name);
+    let w = open(&path).unwrap();
+    for i in 0..n {
+        w.append(&ctx("conv-a", "sess-1"), started(i)).unwrap();
+    }
+    path
+}
+
+fn lines(path: &Path) -> Vec<Vec<u8>> {
+    let bytes = std::fs::read(path).unwrap();
+    bytes.split_inclusive(|b| *b == b'\n').map(<[u8]>::to_vec).collect()
+}
+
+fn write_lines(path: &Path, lines: &[Vec<u8>]) {
+    std::fs::write(path, lines.concat()).unwrap();
+}
+
+fn problem(path: &Path) -> Problem {
+    match verify(path) {
+        Err(VerifyError::Problem(p)) => p,
+        other => panic!("expected a problem, got {other:?}"),
+    }
+}
+
+#[test]
+fn chain_verifies_after_1000_appends() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.log");
+    let w = open(&path).unwrap();
+    for i in 0..1000 {
+        let a = w.append(&ctx("conv-a", "sess-1"), started(i)).unwrap();
+        assert_eq!(a.seq, i as u64 + 1);
+    }
+    let head = verify(&path).unwrap();
+    assert_eq!(head.count, 1000);
+    assert_eq!(head.last_seq, 1000);
+    assert_eq!(head, w.head());
+    // the first record chains from the genesis value of the device
+    let first: Record = serde_json::from_slice(lines(&path)[0].strip_suffix(b"\n").unwrap()).unwrap();
+    assert_eq!(first.prev, chain::genesis_hash("device-fake-1"));
+    assert_eq!(first.ts, "2026-11-30T00:53:20.000Z");
+}
+
+#[test]
+fn reopening_continues_the_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_log(dir.path(), "a.log", 5);
+    let w = open(&path).unwrap();
+    assert_eq!(w.head().last_seq, 5);
+    w.append(&ctx("conv-a", "sess-1"), started(5)).unwrap();
+    assert_eq!(verify(&path).unwrap().count, 6);
+    drop(w);
+    let other = Writer::open(&path, WriterConfig { device_id: "other".into() }, Arc::new(FakeRedactor), clock());
+    assert!(matches!(other, Err(AuditError::DeviceMismatch { .. })));
+}
+
+#[test]
+fn tamper_one_byte_is_a_broken_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_log(dir.path(), "a.log", 10);
+    let mut l = lines(&path);
+    let pos = l[3].windows(5).position(|w| w == b"uptim").unwrap();
+    l[3][pos] = b'U';
+    write_lines(&path, &l);
+    let p = problem(&path);
+    assert_eq!((p.kind, p.line), (ProblemKind::BrokenHash, 4));
+}
+
+#[test]
+fn tamper_forged_link_is_a_broken_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_log(dir.path(), "a.log", 6);
+    let mut l = lines(&path);
+    // rewrite record 3 with a wrong prev and a correct hash
+    let text = String::from_utf8(l[2].clone()).unwrap();
+    let rec: Record = serde_json::from_str(text.trim_end()).unwrap();
+    let body_end = text.len() - 1 - chain::SUFFIX_LEN;
+    let body = text[..body_end].replace(&rec.prev, &"0".repeat(64));
+    l[2] = format!("{}\n", chain::seal(&body).0).into_bytes();
+    write_lines(&path, &l);
+    let p = problem(&path);
+    assert_eq!((p.kind, p.line), (ProblemKind::BrokenLink, 3));
+}
+
+#[test]
+fn tamper_deleted_line_is_a_sequence_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_log(dir.path(), "a.log", 10);
+    let mut l = lines(&path);
+    l.remove(4);
+    write_lines(&path, &l);
+    let p = problem(&path);
+    assert_eq!((p.kind, p.line), (ProblemKind::SequenceGap, 5));
+}
+
+#[test]
+fn tamper_swapped_lines_are_reordered() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_log(dir.path(), "a.log", 10);
+    let mut l = lines(&path);
+    l.swap(4, 5);
+    write_lines(&path, &l);
+    let p = problem(&path);
+    assert_eq!((p.kind, p.line), (ProblemKind::Reordered, 5));
+    // a repeated line is reported as reordered too
+    let mut l = lines(&path);
+    l.swap(4, 5);
+    let dup = l[2].clone();
+    l.insert(3, dup);
+    write_lines(&path, &l);
+    assert_eq!(problem(&path).kind, ProblemKind::Reordered);
+}
+
+#[test]
+fn tamper_appended_garbage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_log(dir.path(), "a.log", 4);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"garbage line\n");
+    std::fs::write(&path, &bytes).unwrap();
+    let p = problem(&path);
+    assert_eq!((p.kind, p.line), (ProblemKind::Unparseable, 5));
+    // garbage in the middle
+    let mut l = lines(&path);
+    l.truncate(4);
+    l.insert(2, b"{not json}\n".to_vec());
+    write_lines(&path, &l);
+    assert_eq!(problem(&path).kind, ProblemKind::Unparseable);
+    // garbage without a newline looks like a torn tail
+    let path2 = write_log(dir.path(), "b.log", 4);
+    let mut bytes2 = std::fs::read(&path2).unwrap();
+    bytes2.extend_from_slice(b"garbage");
+    std::fs::write(&path2, &bytes2).unwrap();
+    assert_eq!(problem(&path2).kind, ProblemKind::TornTail);
+}
+
+#[test]
+fn removing_the_last_line_needs_the_expected_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_log(dir.path(), "a.log", 10);
+    let before = verify(&path).unwrap();
+    let mut l = lines(&path);
+    l.pop();
+    write_lines(&path, &l);
+    // undetectable from the file alone
+    assert_eq!(verify(&path).unwrap().count, 9);
+    // detected against the head the server holds
+    match verify_against(&path, Some(&before)) {
+        Err(VerifyError::Problem(p)) => assert_eq!(p.kind, ProblemKind::Truncated),
+        other => panic!("{other:?}"),
+    }
+    // a different record at the expected position is detected too
+    let other = write_log(dir.path(), "b.log", 9);
+    let w = open(&other).unwrap();
+    w.append(&ctx("conv-b", "sess-2"), started(99)).unwrap();
+    match verify_against(&other, Some(&before)) {
+        Err(VerifyError::Problem(p)) => assert_eq!(p.kind, ProblemKind::HeadMismatch),
+        other => panic!("{other:?}"),
+    }
+    // a log that is longer than the expected head, with the same history, passes
+    let c = write_log(dir.path(), "c.log", 12);
+    assert!(verify_against(&c, Some(&before)).is_ok());
+}
+
+#[test]
+fn torn_tail_sweep_at_every_byte_of_the_last_record() {
+    let dir = tempfile::tempdir().unwrap();
+    // a last record that is long enough and contains multi-byte text
+    let path = dir.path().join("full.log");
+    {
+        let w = open(&path).unwrap();
+        for i in 0..4 {
+            w.append(&ctx("conv-a", "sess-1"), started(i)).unwrap();
+        }
+        w.append(
+            &ctx("conv-a", "sess-1"),
+            Event::ApprovalRequested {
+                approval_id: "appr-1".into(),
+                command: "rm -rf /srv/fake-żółć".into(),
+                impact_summary: "3 files".into(),
+            },
+        )
+        .unwrap();
+    }
+    let full = std::fs::read(&path).unwrap();
+    let all = lines(&path);
+    let last_len = all.last().unwrap().len();
+    let prefix_len = full.len() - last_len;
+    for k in 1..last_len {
+        let torn = &full[..prefix_len + k];
+        // one scratch file, reused: the sweep keeps no copies of the truncated logs
+        let p = dir.path().join("torn.log");
+        std::fs::write(&p, torn).unwrap();
+
+        // without recovery the tail is reported, and verification does not claim success
+        let found = problem(&p);
+        assert_eq!(found.kind, ProblemKind::TornTail, "k={k}");
+        assert_eq!(found.line, 5, "k={k}");
+
+        // opening keeps every earlier byte and the fragment, adds a recovery record, and the chain verifies
+        let w = open(&p).unwrap_or_else(|e| panic!("k={k}: {e}"));
+        let after = std::fs::read(&p).unwrap();
+        assert_eq!(&after[..torn.len()], torn, "k={k}: earlier bytes changed");
+        let head = verify(&p).unwrap_or_else(|e| panic!("k={k}: {e}"));
+        assert_eq!(head.count, 5, "k={k}");
+        w.append(&ctx("conv-a", "sess-1"), started(100)).unwrap();
+        assert_eq!(verify(&p).unwrap().count, 6, "k={k}");
+        let rec = RecordReader::collect_records(&p, Filter::default()).unwrap();
+        match &rec[4].event {
+            Event::LogRecovered { offset, length, sha256 } => {
+                assert_eq!(*offset, prefix_len as u64);
+                let region = &after[prefix_len..prefix_len + *length as usize];
+                assert_eq!(&region[..k], &full[prefix_len..prefix_len + k]);
+                assert_eq!(*sha256, chain::sha256_hex(region));
+            }
+            e => panic!("k={k}: {e:?}"),
+        }
+        // a second open of the repaired file changes nothing
+        drop(w);
+        let before = std::fs::read(&p).unwrap();
+        drop(open(&p).unwrap());
+        assert_eq!(std::fs::read(&p).unwrap(), before, "k={k}");
+        std::fs::remove_file(&p).unwrap();
+    }
+    // a log torn inside its very first record
+    let first_len = all[0].len();
+    for k in [1, first_len / 2, first_len - 1] {
+        let p = dir.path().join(format!("first-{k}.log"));
+        std::fs::write(&p, &full[..k]).unwrap();
+        drop(open(&p).unwrap());
+        assert_eq!(verify(&p).unwrap().count, 1);
+    }
+}
+
+#[test]
+fn a_crash_during_recovery_is_recovered_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_log(dir.path(), "a.log", 3);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let keep = bytes.len();
+    bytes.extend_from_slice(b"{\"v\":1,\"seq\":4,\"pre");
+    std::fs::write(&path, &bytes).unwrap();
+    drop(open(&path).unwrap());
+    // second crash: the recovery record itself is torn off after the first newline
+    let repaired = std::fs::read(&path).unwrap();
+    let cut = repaired[keep..].iter().position(|b| *b == b'\n').unwrap() + keep + 1 + 10;
+    std::fs::write(&path, &repaired[..cut]).unwrap();
+    drop(open(&path).unwrap());
+    let head = verify(&path).unwrap();
+    assert_eq!(head.count, 4);
+    assert_eq!(&std::fs::read(&path).unwrap()[..cut], &repaired[..cut]);
+}
+
+#[test]
+fn damage_in_the_middle_refuses_to_open_and_leaves_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_log(dir.path(), "a.log", 6);
+    let mut l = lines(&path);
+    l.remove(2);
+    write_lines(&path, &l);
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(open(&path), Err(AuditError::Corrupt(p)) if p.kind == ProblemKind::SequenceGap));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn no_secret_bytes_reach_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.log");
+    let w = open(&path).unwrap();
+    let c = ctx("conv-a", "sess-1");
+    w.append(&c, Event::ToolCallStarted {
+        tool: "tmux_ssh_run".into(),
+        call_id: "c1".into(),
+        arguments_summary: format!("curl -H 'token: {FAKE_TOKEN}' https://example.invalid"),
+    })
+    .unwrap();
+    w.append(&c, Event::ApprovalRequested {
+        approval_id: "a1".into(),
+        command: format!("export X={FAKE_TOKEN}"),
+        impact_summary: format!("writes {FAKE_TOKEN} to a file"),
+    })
+    .unwrap();
+    w.append(&c, Event::ToolCallFinished {
+        tool: "tmux_ssh_run".into(),
+        call_id: "c1".into(),
+        outcome: Outcome::Refused { reason: format!("secret {FAKE_TOKEN} in command") },
+        duration_ms: 3,
+        output_bytes: 0,
+    })
+    .unwrap();
+    drop(w);
+    let bytes = std::fs::read(&path).unwrap();
+    let hay = String::from_utf8_lossy(&bytes);
+    assert!(!hay.contains(FAKE_TOKEN));
+    assert!(!hay.contains("abc123XYZ"));
+    assert!(hay.contains("[REDACTED:fake-secret:1]"));
+    assert_eq!(verify(&path).unwrap().count, 3 + 4); // 3 events + one secret record per hit (1 + 2 + 1)
+    let recs = RecordReader::collect_records(&path, Filter::default()).unwrap();
+    let secrets: Vec<_> = recs.iter().filter(|r| matches!(r.event, Event::SecretDetected { .. })).collect();
+    assert_eq!(secrets.len(), 4);
+    match &secrets[0].event {
+        Event::SecretDetected { rule, route, field, position, length, reached } => {
+            assert_eq!(rule, "fake-secret");
+            assert_eq!(*route, SecretRoute::AuditField);
+            assert_eq!(field.as_deref(), Some("arguments_summary"));
+            assert_eq!(*length as usize, FAKE_TOKEN.len());
+            assert_eq!(*position, "curl -H 'token: ".len() as u64);
+            assert_eq!(reached.disk, Reach::No);
+        }
+        e => panic!("{e:?}"),
+    }
+    // the secret record carries the same context as the event that triggered it
+    assert_eq!(secrets[0].conversation, Some(ConversationId::new("conv-a")));
+}
+
+#[test]
+fn a_second_writer_on_the_same_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.log");
+    let first = open(&path).unwrap();
+    assert!(matches!(open(&path), Err(AuditError::Locked(_))));
+    first.append(&ctx("c", "s"), started(0)).unwrap();
+    assert_eq!(verify(&path).unwrap().count, 1);
+    drop(first);
+    assert!(open(&path).is_ok());
+}
+
+#[test]
+fn concurrent_appends_produce_a_valid_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.log");
+    let w = Arc::new(open(&path).unwrap());
+    let handles: Vec<_> = (0..8)
+        .map(|t| {
+            let w = Arc::clone(&w);
+            std::thread::spawn(move || {
+                for i in 0..100 {
+                    w.append(&ctx(&format!("conv-{t}"), "sess-1"), started(i)).unwrap();
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let head = verify(&path).unwrap();
+    assert_eq!(head.count, 800);
+    for t in 0..8 {
+        let f = Filter { conversation: Some(ConversationId::new(format!("conv-{t}"))), session: None };
+        assert_eq!(RecordReader::collect_records(&path, f).unwrap().len(), 100);
+    }
+}
+
+#[test]
+fn unknown_kinds_still_verify_and_read_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_log(dir.path(), "a.log", 2);
+    let head = verify(&path).unwrap();
+    let body = format!(
+        "{{\"v\":1,\"seq\":3,\"prev\":\"{}\",\"ts\":\"2026-12-06T10:00:00.000Z\",\"device\":\"device-fake-1\",\"user\":null,\
+         \"conversation\":null,\"system\":null,\"host\":null,\"session\":null,\"kind\":\"future_kind\",\"data\":{{\"x\":1}}",
+        head.last_hash
+    );
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend_from_slice(format!("{}\n", chain::seal(&body).0).as_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+    assert_eq!(verify(&path).unwrap().count, 3);
+    let recs = RecordReader::collect_records(&path, Filter::default()).unwrap();
+    assert!(matches!(&recs[2].event, Event::Unknown { kind, .. } if kind == "future_kind"));
+    // and a writer can continue after it
+    drop(open(&path).unwrap().append(&Context::default(), Event::Login {}).unwrap());
+    assert_eq!(verify(&path).unwrap().count, 4);
+}
+
+#[test]
+fn every_event_kind_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.log");
+    let w = open(&path).unwrap();
+    let c = ctx("conv-a", "sess-1");
+    let events = vec![
+        started(1),
+        Event::ToolCallFinished { tool: "t".into(), call_id: "c".into(), outcome: Outcome::Ok, duration_ms: 5, output_bytes: 42 },
+        Event::ToolCallFinished { tool: "t".into(), call_id: "c".into(), outcome: Outcome::Error { code: "E_X".into() }, duration_ms: 5, output_bytes: 0 },
+        Event::ApprovalRequested { approval_id: "a".into(), command: "ls".into(), impact_summary: "none".into() },
+        Event::ApprovalApproved { approval_id: "a".into(), impact_summary: "none".into() },
+        Event::ApprovalCancelled { approval_id: "a".into(), impact_summary: "none".into() },
+        Event::ApprovalTimedOut { approval_id: "a".into(), impact_summary: "none".into() },
+        Event::LeaseAcquired {},
+        Event::LeaseReleased {},
+        Event::LeaseTakenOver { from: Some(ConversationId::new("conv-old")) },
+        Event::SessionOpened { transport: "ssh".into() },
+        Event::SessionClosed { reason: "done".into() },
+        Event::AgentLaunched { cli: "claude".into(), guarded: true },
+        Event::AgentStopped { cli: "claude".into(), guarded: true },
+        Event::Login {},
+        Event::Logout {},
+        Event::TicketRenewalFailed { reason: "offline".into() },
+        Event::SecretDetected {
+            rule: "r".into(),
+            route: SecretRoute::ToolResult,
+            field: None,
+            position: 1,
+            length: 2,
+            reached: Reached { model: Reach::No, host: Reach::Unknown, disk: Reach::Yes },
+        },
+    ];
+    for e in &events {
+        w.append(&c, e.clone()).unwrap();
+    }
+    let recs = RecordReader::collect_records(&path, Filter::default()).unwrap();
+    assert_eq!(recs.len(), events.len());
+    for (r, e) in recs.iter().zip(&events) {
+        assert_eq!(&r.event, e);
+    }
+}
+
+#[test]
+fn reader_filters_and_tolerates_a_growing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.log");
+    let w = open(&path).unwrap();
+    w.append(&ctx("conv-a", "sess-1"), started(0)).unwrap();
+    w.append(&ctx("conv-b", "sess-2"), started(1)).unwrap();
+    w.append(&ctx("conv-a", "sess-2"), started(2)).unwrap();
+
+    let by_conv = Filter { conversation: Some(ConversationId::new("conv-a")), session: None };
+    assert_eq!(RecordReader::collect_records(&path, by_conv).unwrap().len(), 2);
+    let by_session = Filter { conversation: None, session: Some("sess-2".into()) };
+    assert_eq!(RecordReader::collect_records(&path, by_session).unwrap().len(), 2);
+    let both = Filter { conversation: Some(ConversationId::new("conv-a")), session: Some("sess-2".into()) };
+    assert_eq!(RecordReader::collect_records(&path, both).unwrap().len(), 1);
+
+    // a reader that is open while the writer keeps appending, and a half-written last line
+    let mut reader = RecordReader::open(&path).unwrap();
+    assert_eq!(reader.by_ref().count(), 3);
+    assert!(reader.next().is_none());
+    w.append(&ctx("conv-a", "sess-1"), started(3)).unwrap();
+    let next = reader.next().unwrap().unwrap();
+    assert_eq!(next.seq, 4);
+    let full = std::fs::read(&path).unwrap();
+    let mut raw = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    use std::io::Write;
+    raw.write_all(b"{\"v\":1,\"seq\":5").unwrap();
+    assert!(reader.next().is_none());
+    drop(raw);
+    let _ = full;
+}
+
+#[cfg(unix)]
+#[test]
+fn the_file_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.log");
+    drop(open(&path).unwrap());
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn cost_of_a_synced_append() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.log");
+    let w = open(&path).unwrap();
+    let n = 300;
+    let t = Instant::now();
+    for i in 0..n {
+        w.append(&ctx("conv-a", "sess-1"), started(i)).unwrap();
+    }
+    let per = t.elapsed() / n as u32;
+    eprintln!("synced append (fdatasync) in {}: {per:?} per record over {n} records", dir.path().display());
+}
+
+fn node_available() -> bool {
+    Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+#[test]
+fn node_verifier_agrees_with_the_rust_verifier() {
+    if !node_available() {
+        eprintln!("SKIPPED: node is not installed");
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/verify_chain.mjs");
+    let run = |path: &Path, head: Option<&Path>| {
+        let mut cmd = Command::new("node");
+        cmd.arg(&script).arg(path);
+        if let Some(h) = head {
+            cmd.arg(h);
+        }
+        let out = cmd.output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.log");
+    let w = open(&path).unwrap();
+    for i in 0..300 {
+        let summary = if i % 50 == 0 { format!("echo {FAKE_TOKEN} żółć \"quoted\" \\ back") } else { format!("uptime #{i}") };
+        w.append(&ctx("conv-a", "sess-1"), Event::ToolCallStarted {
+            tool: "tmux_ssh_run".into(),
+            call_id: format!("c{i}"),
+            arguments_summary: summary,
+        })
+        .unwrap();
+    }
+    drop(w);
+    let head = verify(&path).unwrap();
+    let (ok, out) = run(&path, None);
+    println!("node: {out}");
+    assert!(ok, "{out}");
+    assert_eq!(out, format!("OK count={} last_seq={} last_hash={}", head.count, head.last_seq, head.last_hash));
+
+    // the same with a recovered torn tail inside
+    let bytes = std::fs::read(&path).unwrap();
+    let torn = dir.path().join("torn.log");
+    std::fs::write(&torn, &bytes[..bytes.len() - 50]).unwrap();
+    drop(open(&torn).unwrap().append(&Context::default(), Event::Logout {}).unwrap());
+    let head = verify(&torn).unwrap();
+    let (ok, out) = run(&torn, None);
+    println!("node (recovered): {out}");
+    assert!(ok, "{out}");
+    assert_eq!(out, format!("OK count={} last_seq={} last_hash={}", head.count, head.last_seq, head.last_hash));
+
+    // tampering is found by the Node implementation too
+    let mut l = lines(&path);
+    l.swap(10, 11);
+    let swapped = dir.path().join("swapped.log");
+    write_lines(&swapped, &l);
+    let (ok, out) = run(&swapped, None);
+    assert!(!ok);
+    assert_eq!(out, "FAIL line=11 kind=reordered");
+
+    // and truncation against the expected head
+    let mut l = lines(&path);
+    l.pop();
+    let cut = dir.path().join("cut.log");
+    write_lines(&cut, &l);
+    let expected = dir.path().join("head.json");
+    std::fs::write(&expected, serde_json::to_string(&verify(&path).unwrap()).unwrap()).unwrap();
+    let (ok, out) = run(&cut, Some(&expected));
+    assert!(!ok);
+    assert!(out.ends_with("kind=truncated"), "{out}");
+}
+
+#[test]
+fn the_worked_example_of_the_crate_docs_is_correct() {
+    const LINE: &str = r#"{"v":1,"seq":1,"prev":"8e34e6bcc32ee21dedb3b71f25a325d66c01bf083a7eebc7d89b1a34d8ddfa8c","ts":"2026-11-30T00:53:20.000Z","device":"device-fake-1","user":"user-fake","conversation":"conv-fake","system":"system-fake","host":"host-fake","session":"sess-fake","kind":"tool_call_started","data":{"arguments_summary":"uptime","call_id":"call-1","tool":"tmux_ssh_run"},"hash":"1530c8fb815fd4d0e6ac0c870fa77ab870ad69e18bfb5190f95df3fc267ee53d"}"#;
+    let docs = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
+    assert!(docs.contains(LINE), "the example line in src/lib.rs differs from the tested one");
+    assert_eq!(chain::check_line(LINE.as_bytes()).unwrap(), "1530c8fb815fd4d0e6ac0c870fa77ab870ad69e18bfb5190f95df3fc267ee53d");
+    assert_eq!(chain::genesis_hash("device-fake-1"), "8e34e6bcc32ee21dedb3b71f25a325d66c01bf083a7eebc7d89b1a34d8ddfa8c");
+
+    // and the writer produces exactly this line
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.log");
+    let w = open(&path).unwrap();
+    let c = Context {
+        user_id: Some("user-fake".into()),
+        conversation: Some(ConversationId::new("conv-fake")),
+        system_id: Some("system-fake".into()),
+        host_id: Some("host-fake".into()),
+        session_key: Some("sess-fake".into()),
+    };
+    w.append(&c, Event::ToolCallStarted { tool: "tmux_ssh_run".into(), call_id: "call-1".into(), arguments_summary: "uptime".into() })
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{LINE}\n"));
+}
+
+/// Appends `n` bytes without a newline, in small chunks.
+fn append_without_newline(path: &Path, n: usize) {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    let chunk = vec![b'x'; 64 * 1024];
+    let mut left = n;
+    while left > 0 {
+        let k = left.min(chunk.len());
+        f.write_all(&chunk[..k]).unwrap();
+        left -= k;
+    }
+}
+
+#[test]
+fn an_over_long_line_is_reported_and_refuses_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_log(dir.path(), "a.log", 5);
+    let valid_len = std::fs::metadata(&path).unwrap().len();
+    append_without_newline(&path, MAX_LINE_LEN + 10);
+    let before_len = std::fs::metadata(&path).unwrap().len();
+
+    let p = problem(&path);
+    assert_eq!((p.kind, p.line, p.offset), (ProblemKind::LineTooLong, 6, valid_len));
+
+    assert!(matches!(open(&path), Err(AuditError::Corrupt(p)) if p.kind == ProblemKind::LineTooLong));
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), before_len, "the file must be left alone");
+
+    // the reader returns the valid records, then one error, then stops
+    let mut r = RecordReader::open(&path).unwrap();
+    for _ in 0..5 {
+        assert!(r.next().unwrap().is_ok());
+    }
+    let e = r.next().unwrap().unwrap_err();
+    assert_eq!((e.kind, e.line, e.offset), (ReadErrorKind::LineTooLong, 6, valid_len));
+    assert!(r.next().is_none());
+
+    // a very long run of short garbage lines is bounded too
+    let path = write_log(dir.path(), "b.log", 2);
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let junk = vec![b'\n'; 64 * 1024];
+        for _ in 0..(2 * MAX_LINE_LEN / junk.len() + 2) {
+            f.write_all(&junk).unwrap();
+        }
+    }
+    assert_eq!(problem(&path).kind, ProblemKind::LineTooLong);
+}
+
+#[test]
+fn a_record_that_would_exceed_the_line_limit_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_log(dir.path(), "a.log", 3);
+    let before = std::fs::read(&path).unwrap();
+    let w = open(&path).unwrap();
+    let big = Event::ToolCallStarted {
+        tool: "t".into(),
+        call_id: "c".into(),
+        arguments_summary: "a".repeat(MAX_LINE_LEN),
+    };
+    assert!(matches!(w.append(&ctx("c", "s"), big), Err(AuditError::RecordTooLong { .. })));
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing may be written");
+    // the writer is still usable and the chain verifies
+    w.append(&ctx("c", "s"), started(9)).unwrap();
+    assert_eq!(verify(&path).unwrap().count, 4);
+    // a record just under the limit is accepted
+    let fits = Event::ToolCallStarted {
+        tool: "t".into(),
+        call_id: "c".into(),
+        arguments_summary: "a".repeat(MAX_LINE_LEN - 1000),
+    };
+    w.append(&ctx("c", "s"), fits).unwrap();
+    assert_eq!(verify(&path).unwrap().count, 5);
+}

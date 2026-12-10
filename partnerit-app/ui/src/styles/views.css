@@ -1,0 +1,1329 @@
+/* Views: the shell and what is particular to each screen. Built on tokens.css and components.css.
+ *
+ * One number decides the window's two layouts: 70em of the default text size (1120 px at the usual size, 2240 px at
+ * 200 % text). Wider: tool labels are shown and the side panel is docked beside the terminals. Narrower ("compact"):
+ * labels give way to icons (components.css) and the side panel lies over the end of the work area. The rules are plain
+ * media queries, so they need no newer feature.
+ */
+
+/* ---- screens before the workspace (start, failure, login) */
+
+/* As tall as the window, and it scrolls inside itself when its content does not fit (a small window, large text):
+   what is at its end (the settings under the login form, the button under the tiles) is always reachable. */
+.center-screen {
+  display: grid;
+  place-items: safe center;
+  block-size: 100%;
+  padding: var(--space-5);
+  box-sizing: border-box;
+  overflow: auto;
+}
+
+.center-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  inline-size: min(100%, 28rem);
+}
+
+/* A screen of a few words (the start): the column takes their width, so the block sits in the middle of the window,
+   where the "restarting" state of the first-start screen sits too, and not at the start of a wide, empty column. */
+.center-column-brief {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+}
+
+.center-column-brief > .loading {
+  padding: 0;
+}
+
+.login-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.login-head .icon {
+  inline-size: 1.5em;
+  block-size: 1.5em;
+  color: var(--text-muted);
+}
+
+.login-head h1 {
+  font-size: var(--text-xl);
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.login-waiting {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* The way into the settings, under everything else on the login screen. */
+.login-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  padding-block-start: var(--space-3);
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+.login-foot > p {
+  flex: 1 1 14rem;
+}
+
+/* A note that explains without asking for attention (an ignored environment variable). */
+.quiet-note {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.quiet-note > .icon {
+  margin-block-start: 0.1em;
+}
+
+/* ---- the first-start choice of the work mode (ui-components/card, choice cards): two tiles that are the labels of
+   two radio buttons. Selection changes colour only, so nothing moves; the radio button itself is the mark that does
+   not depend on colour. */
+
+.mode-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  inline-size: min(100%, 46rem);
+}
+
+/* The "restarting" state is a few words: the column takes their width, so the block sits in the middle of the window
+   instead of at the start of a wide, empty column. */
+.mode-column[data-restarting] {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+}
+
+.mode-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.mode-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.mode-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.mode-set,
+.setting-set {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Side by side while each tile keeps a readable width, one under the other otherwise (a small window, large text). */
+.mode-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: var(--space-4);
+}
+
+.mode-tile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: start;
+  align-items: center;
+  gap: var(--space-3) var(--space-2);
+  padding: var(--space-4);
+  border: 2px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .mode-tile:hover {
+    border-color: var(--border-strong);
+  }
+}
+
+.mode-tile[data-checked='true'] {
+  border-color: var(--accent);
+}
+
+.mode-tile > .mode-art {
+  grid-column: 1 / -1;
+}
+
+.mode-tile > h2 {
+  font-size: var(--text-lg);
+}
+
+.mode-facts {
+  display: flex;
+  grid-column: 2;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: 1.1em;
+}
+
+.mode-facts li::marker {
+  color: var(--text-muted);
+}
+
+/* The rows of the two tiles (drawing, title, facts) line up where subgrid works; elsewhere each tile lays out its own
+   rows, which differ only when one title wraps. */
+@supports (grid-template-rows: subgrid) {
+  :root:not(.no-enhance) .mode-tile {
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+  }
+
+  :root:not(.no-enhance) .mode-facts {
+    align-self: start;
+  }
+}
+
+/* The keyboard's place is drawn on the whole tile where the engine can ask a tile about its radio button; elsewhere
+   the radio button shows the ring itself (base.css). */
+@supports selector(:has(a)) {
+  :root:not(.no-enhance) .mode-tile:has(input:focus-visible) {
+    outline: var(--focus-width) solid var(--focus);
+    outline-offset: var(--focus-offset);
+  }
+
+  :root:not(.no-enhance) .mode-tile input:focus-visible {
+    outline: none;
+  }
+}
+
+.mode-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+/* The drawings (ModeIllustration.vue): a quiet panel, lines in the colours of the interface. Their height follows the
+   window, not the text size: a drawing does not need to grow with the text. */
+.mode-art {
+  display: block;
+  inline-size: 100%;
+  block-size: min(8rem, 18vh);
+  min-block-size: 4.5rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* A window that is short for its text (a small window, large text): the drawings go, so the two choices and the
+   button under them stay together. */
+@media (max-height: 32rem) {
+  .mode-art {
+    display: none;
+  }
+}
+
+/* A window that is short for its text (a small window, large text): the screens before the workspace give up part of
+   their margins and gaps, so less of them has to be scrolled to. Nothing is hidden by this rule. */
+@media (max-height: 32rem) {
+  .center-screen {
+    padding: var(--space-3);
+  }
+
+  .center-column,
+  .mode-column,
+  .mode-form {
+    gap: var(--space-3);
+  }
+
+  .mode-tile {
+    padding: var(--space-3);
+  }
+
+  .login-form {
+    padding: var(--space-3);
+  }
+
+  /* The ring keeps its place under the start of the form's fields. */
+  .login-waiting > .loading {
+    padding: 0 var(--space-3);
+  }
+}
+
+.art-frame {
+  fill: var(--surface);
+  stroke: var(--border-strong);
+}
+
+.art-base {
+  fill: var(--surface-3);
+  stroke: var(--border-strong);
+}
+
+.art-line {
+  stroke: var(--border-strong);
+}
+
+.art-ground {
+  stroke: var(--border);
+}
+
+.art-mark {
+  fill: var(--border-strong);
+}
+
+.art-accent {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+
+.art-accent-thin {
+  stroke: var(--accent);
+}
+
+.art-store {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+}
+
+.art-dot {
+  fill: var(--accent);
+}
+
+/* ---- the state between a change of the work mode and the restart */
+.restarting {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.restarting > .loading {
+  padding: 0;
+}
+
+.restarting-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+/* ---- the settings dialog: one block per setting */
+.setting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.setting-set > legend {
+  margin-block-end: var(--space-1);
+  padding: 0;
+  font-weight: var(--weight-strong);
+}
+
+.setting-choice + .setting-choice {
+  margin-block-start: var(--space-2);
+}
+
+.setting-choice > .choice {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.setting-choice > .field-hint {
+  /* Under the label's text: past the radio button and the gap of `.choice`. */
+  margin-inline-start: calc(1em + var(--space-2));
+}
+
+/* ---- the workspace shell: top bar, work area, status bar */
+
+.shell {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  block-size: 100%;
+  min-inline-size: 0;
+}
+
+.topbar {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  padding-inline-end: var(--space-1);
+  border-block-end: var(--border-width) solid var(--border);
+  background: var(--bg);
+}
+
+/* The strip reaches one pixel over the bar's lower border, so the selected tab can cover the border and join the
+   terminal under it. */
+.topbar .tabstrip {
+  margin-block-end: calc(-1 * var(--border-width));
+  padding-block-end: var(--border-width);
+}
+
+.topbar .tab[data-selected='true'] {
+  margin-block-end: calc(-1 * var(--border-width));
+  padding-block-end: var(--border-width);
+}
+
+.topbar .toolbar {
+  flex: 1 0 auto;
+  align-self: center;
+  padding-block: var(--space-1);
+}
+
+.topbar .toolbar-end {
+  margin-inline-start: auto;
+  padding-inline-start: var(--space-3);
+}
+
+.account {
+  flex: none;
+  align-self: center;
+}
+
+.account-trigger {
+  max-inline-size: 14rem;
+}
+
+.account-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.workarea {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-block-size: 0;
+}
+
+.deck {
+  position: relative;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+.deck > * {
+  grid-area: 1 / 1;
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+.deck-empty {
+  align-self: center;
+}
+
+.workarea > .side-panel {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+/* Compact window: the side panel lies over the end of the work area instead of narrowing the terminals below use. It
+   is positioned inside the work area (absolute, not fixed and not in the top layer), so it never covers the bars or a
+   dialog. The grid area is set to the whole work area: an absolutely positioned grid item is laid out against its
+   grid area, and the empty second column is zero wide. */
+@media (max-width: 70em) {
+  .workarea > .side-panel {
+    position: absolute;
+    grid-area: 1 / 1 / -1 / -1;
+    inset-block: 0;
+    inset-inline-end: 0;
+    z-index: 3;
+    inline-size: min(var(--side-panel-size), 100%);
+    border-inline-start-color: var(--border-strong);
+    box-shadow: -0.25rem 0 0.75rem var(--shadow);
+  }
+}
+
+/* ---- a terminal panel */
+
+.term-panel {
+  display: flex;
+  flex-direction: column;
+  background: var(--term-bg);
+}
+
+/* A line above the terminal that says what the tab is (a guarded agent, a view of a session). Neutral surface; the
+   tone is a mark on its start edge and the colour of its icon. */
+.term-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-block-end: var(--border-width) solid var(--border);
+  border-inline-start: var(--mark-width) solid transparent;
+  background: var(--surface);
+  font-size: var(--text-sm);
+}
+
+.term-bar > .icon {
+  color: var(--text-muted);
+}
+
+.term-bar-text {
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+}
+
+.term-bar[data-tone='success'] > .icon {
+  color: var(--success);
+}
+
+.term-bar[data-tone='warning'] {
+  border-inline-start-color: var(--warning);
+}
+
+.term-bar[data-tone='warning'] > .icon {
+  color: var(--warning);
+}
+
+.term-bar[data-tone='danger'] {
+  border-inline-start-color: var(--danger);
+}
+
+.term-bar[data-tone='danger'] > .icon {
+  color: var(--danger);
+}
+
+.term-bar-strong {
+  color: var(--danger);
+  font-weight: var(--weight-strong);
+}
+
+.term-bar-end {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  margin-inline-start: auto;
+}
+
+.term-bar-label {
+  flex: none;
+}
+
+.term-host {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  padding: var(--space-1) 0 0 var(--space-2);
+  background: var(--term-bg);
+  overflow: hidden;
+}
+
+.term-host.fixed {
+  overflow: auto;
+}
+
+/* The line under a terminal: starting, an error of the start (which can be several sentences from the application,
+   so it wraps and is never clipped), or how the terminal ended. */
+.term-status {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  max-block-size: 40%;
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-block-start: var(--border-width) solid var(--border);
+  border-inline-start: var(--mark-width) solid transparent;
+  background: var(--surface);
+  font-size: var(--text-sm);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.term-status > .icon {
+  flex: none;
+  margin-block-start: 0.15em;
+}
+
+.term-status .loading {
+  padding: 0;
+}
+
+.term-status[data-tone='danger'] {
+  border-inline-start-color: var(--danger);
+}
+
+.term-status[data-tone='danger'] > .icon {
+  color: var(--danger);
+}
+
+/* ---- the audit and incidents views: over the terminals, full width */
+
+.main-view {
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4) 0;
+  background: var(--bg);
+  /* Normally nothing scrolls here: the list takes the room that is left and scrolls in itself. When the head and the
+     open filters leave the list less than its smallest height (a small window at a large text size), the view scrolls
+     as a whole, so the list is never squeezed out of reach. */
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.view-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.view-head h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.view-head h2 > .icon {
+  color: var(--text-muted);
+}
+
+.view-head .actions {
+  margin-inline-start: auto;
+}
+
+.view-intro {
+  margin: 0;
+  max-inline-size: var(--measure);
+  font-size: var(--text-sm);
+}
+
+.integrity {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  flex: 1 1 18rem;
+  min-inline-size: 0;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.integrity > .icon {
+  align-self: center;
+}
+
+.integrity[data-tone='success'] > .icon {
+  color: var(--success);
+}
+
+.integrity[data-tone='danger'] {
+  color: var(--danger);
+}
+
+/* The filters: a form inside a search landmark. Its bar (the disclosure button and what is applied) is always shown;
+   the fields can be folded away so that the table keeps the room in a compact window. */
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.filter-bar .muted {
+  font-size: var(--text-sm);
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2) var(--space-3);
+  margin-block-start: var(--space-2);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.filters .field {
+  flex: 1 1 9rem;
+  min-inline-size: 8rem;
+  max-inline-size: 16rem;
+}
+
+.filters .field-wide {
+  flex-basis: 13rem;
+}
+
+.filters .field > label,
+.filters .field-label {
+  font-size: var(--text-sm);
+}
+
+/* Date and time fields are taller than the others by default in some engines: every field of the row has one height. */
+.filters .input {
+  block-size: calc(var(--target-size) + var(--space-1));
+}
+
+.filters-end {
+  display: flex;
+  gap: var(--space-2);
+}
+
+/* The button of the row is as tall as its fields, so the row has one top and one bottom edge. */
+.filters-end .btn {
+  min-block-size: calc(var(--target-size) + var(--space-1));
+}
+
+.main-view .table-region {
+  flex: 1 1 auto;
+  min-block-size: 10rem;
+  margin-inline: calc(-1 * var(--space-4));
+  border-block-start: var(--border-width) solid var(--border);
+  background: var(--surface);
+}
+
+.main-view .data-table {
+  --table-start: var(--space-4);
+}
+
+.waiting {
+  position: sticky;
+  inset-block-start: calc(var(--target-size) + var(--space-3));
+  z-index: 2;
+  display: flex;
+  margin: var(--space-2) auto;
+}
+
+.kind-cell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+/* In a card the column's label stands on the same line, before the kind: the two share their middle. */
+@supports (container-type: inline-size) {
+  @container table (width < 50em) {
+    :root:not(.no-enhance) .kind-cell {
+      vertical-align: middle;
+    }
+
+    /* A value in several parts starts on its label's line, like the values of one line. */
+    :root:not(.no-enhance) .rule-cell {
+      display: inline-flex;
+    }
+
+    :root:not(.no-enhance) .incident-state {
+      display: inline-flex;
+      vertical-align: middle;
+    }
+  }
+}
+
+.summary-cell {
+  overflow-wrap: anywhere;
+}
+
+.summary-cell code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.data-table tr[data-open='true'] > td {
+  background: var(--surface-2);
+}
+
+.record-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  /* A name and its value are set in different fonts and sizes: they share the line they stand on. */
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  margin: 0 0 var(--space-3);
+}
+
+/* Field names of a record are identifiers of the log, so they are set in the code font. */
+.record-fields dt {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.record-fields dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.record-raw {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.record-raw pre {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  max-block-size: 20rem;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow: auto;
+  font-size: var(--text-sm);
+}
+
+.copy-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.table-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+}
+
+/* The state cell of an incident: the state on one line, its two decisions on the next. */
+.incident-state {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.incident-state[data-tone='danger'] {
+  color: var(--danger);
+  font-weight: var(--weight-strong);
+}
+
+.incident-actions {
+  margin-block-start: var(--space-1);
+}
+
+.rule-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 8rem;
+}
+
+.rule-cell code {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+/* Two or three exclusive choices as buttons in a group; the chosen one is pressed. */
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.segmented-buttons {
+  display: inline-flex;
+}
+
+.segmented-buttons .btn {
+  border-radius: 0;
+}
+
+.segmented-buttons .btn + .btn {
+  margin-inline-start: calc(-1 * var(--border-width));
+}
+
+.segmented-buttons .btn:first-child {
+  border-start-start-radius: var(--radius-md);
+  border-end-start-radius: var(--radius-md);
+}
+
+.segmented-buttons .btn:last-child {
+  border-start-end-radius: var(--radius-md);
+  border-end-end-radius: var(--radius-md);
+}
+
+.segmented-buttons .btn[aria-pressed='true'] {
+  position: relative;
+  z-index: 1;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+
+.segmented-buttons .btn .icon {
+  display: none;
+}
+
+.segmented-buttons .btn[aria-pressed='true'] .icon {
+  display: inline;
+}
+
+/* The kinds filter: a button that looks like the other fields and a panel of checkboxes under it. */
+
+.select-like {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  inline-size: 100%;
+  cursor: pointer;
+  text-align: start;
+}
+
+.popover-anchor {
+  display: block;
+}
+
+.popover-panel {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 20;
+  box-sizing: border-box;
+  min-inline-size: 14rem;
+  max-inline-size: min(28rem, calc(100% - 1rem));
+  max-block-size: min(24rem, calc(100% - 6rem));
+  padding: var(--space-2);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 0.375rem 1rem var(--shadow);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.popover-panel[hidden] {
+  display: none;
+}
+
+@supports (position-area: block-end) {
+  :root:not(.no-enhance) .popover-panel[popover] {
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    margin-block: var(--space-1);
+  }
+}
+
+.kind-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.kind-list .choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--space-2);
+}
+
+/* ---- the approval panel */
+
+.hold {
+  border-inline-start: var(--mark-width) solid var(--warning);
+}
+
+.hold-label {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+
+.hold-title {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.command {
+  margin: 0;
+  max-block-size: 12rem;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.hold-where {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.hold-where > .icon {
+  margin-block-start: 0.2em;
+  color: var(--text-muted);
+}
+
+/* What it is, and under it the address or the directory, which breaks only where it must. */
+.hold-origin {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.hold-origin code {
+  overflow-wrap: anywhere;
+}
+
+.hold-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.hold-outcome {
+  margin: 0;
+  font-weight: var(--weight-strong);
+}
+
+.hold-items {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* The decision stays in view while the rest of a long hold scrolls under it: the command at the top and Cancel at
+   the bottom are seen together, also in a small window or at a large text size. */
+.hold-actions {
+  position: sticky;
+  inset-block-end: 0;
+  margin-block-end: calc(-1 * var(--space-3));
+  padding-block: var(--space-2) var(--space-3);
+  border-block-start: var(--border-width) solid var(--border);
+  background: var(--surface);
+}
+
+.entry p {
+  margin: 0;
+}
+
+/* ---- the sessions panel */
+
+.session.paused {
+  border-inline-start: var(--mark-width) solid var(--warning);
+}
+
+/* Where an agent works: the whole path, broken anywhere rather than cut. */
+.agent-directory {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.agent-directory > .icon {
+  flex: none;
+  margin-block-start: 0.15em;
+  color: var(--text-muted);
+}
+
+.agent-started {
+  overflow-wrap: anywhere;
+}
+
+.session-host {
+  overflow-wrap: anywhere;
+}
+
+.session-note {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.session-note > .icon {
+  align-self: flex-start;
+  margin-block-start: 0.15em;
+  color: var(--warning);
+}
+
+.holder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+}
+
+.holder .lease {
+  flex-basis: 100%;
+  font-size: var(--text-sm);
+}
+
+/* A command with what is known about it underneath. */
+.job,
+.last {
+  display: flex;
+  flex-direction: column;
+}
+
+.job .muted,
+.last .muted {
+  font-size: var(--text-sm);
+}
+
+.holder > .icon {
+  align-self: center;
+  color: var(--text-muted);
+}
+
+.job-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.job code,
+.last code {
+  overflow-wrap: anywhere;
+}
+
+.last {
+  font-size: var(--text-sm);
+}
+
+/* ---- the synchronisation panel */
+
+.stream-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Every stream reads the same way, however long its numbers are: the name, with "blocked" at the end of its line when
+   the server stopped it, and the counts under it. */
+.stream-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  padding-block: var(--space-2);
+  border-block-end: var(--border-width) solid var(--border);
+}
+
+.stream-name {
+  grid-area: 1 / 1;
+  font-weight: 500;
+}
+
+.stream-list .muted {
+  grid-area: 2 / 1 / auto / -1;
+  font-size: var(--text-sm);
+}
+
+.stream-list .badge {
+  grid-area: 1 / 2;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* ---- dialogs */
+
+/* What a question is about: a short list of facts (session, account, purpose). */
+.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.facts dt {
+  color: var(--text-muted);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The words of ssh or of the server, quoted as they came. */
+.quoted {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--mark-width) solid var(--border-strong);
+}
+
+.quoted-label {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.prompt-text {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.prompt-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.prompt-fingerprint {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+}
+
+.fingerprint {
+  display: block;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+/* The shortcut list: action and keys side by side, in two columns when the dialog is wide enough. */
+.keys-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: 0 var(--space-5);
+  margin: 0;
+}
+
+.keys-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-1);
+  border-block-end: var(--border-width) solid var(--border);
+}
+
+.keys-row dt {
+  min-inline-size: 0;
+}
+
+.keys-row dd {
+  flex: none;
+  margin: 0;
+  text-align: end;
+}
+
+.keys-or {
+  margin-inline: var(--space-2);
+}
+
+.keys-combo {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+
+/* The colours of terminal output carry meaning, so the terminal keeps its own colours under forced colours; its
+   theme is then built on the system's Canvas and CanvasText (terminal-session.ts). */
+@media (forced-colors: active) {
+  .term-host,
+  .term-host .xterm {
+    forced-color-adjust: none;
+  }
+
+  .term-panel,
+  .term-host {
+    background: Canvas;
+  }
+}
+
+@media (forced-colors: active) {
+  .hold,
+  .session.paused,
+  .quoted,
+  .term-bar[data-tone='warning'],
+  .term-bar[data-tone='danger'],
+  .term-status[data-tone='danger'] {
+    border-inline-start-color: CanvasText;
+  }
+
+  .popover-panel,
+  .fingerprint {
+    border-color: CanvasText;
+  }
+
+  .segmented-buttons .btn[aria-pressed='true'] {
+    border-color: Highlight;
+    outline: 1px solid Highlight;
+    outline-offset: -3px;
+  }
+
+  /* The chosen tile: the system's selection colour on its edge; its radio button is checked as well. */
+  .mode-tile[data-checked='true'] {
+    border-color: Highlight;
+  }
+}
+
+/* Notifications keep clear of a docked side panel (when the window is wide enough to dock it). */
+@media (min-width: 70.01em) {
+  .shell[data-side] .toasts {
+    inset-inline-end: calc(var(--side-panel-size) + var(--space-3));
+  }
+}

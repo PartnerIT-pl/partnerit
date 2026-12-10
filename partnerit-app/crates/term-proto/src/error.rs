@@ -1,0 +1,185 @@
+//! Refusals and failures, with the exit codes of the original driver (`tmux.sh:83-93`).
+//!
+//! The messages are for the agent (English) and keep the original's guidance: what happened, why nothing was
+//! typed, and how to recover. Leases (code 10 for a session held by another conversation) and the SSH checks of
+//! `require_ready` belong to the layer above; the codes are defined here so every layer uses the same numbers.
+
+use crate::detect::{PaneReport, PaneState};
+
+/// Exit codes of `tmux.sh`, with the same meanings.
+pub mod exit_code {
+    /// Success; for `run` and `wait` the command's own exit code is returned instead.
+    pub const OK: i32 = 0;
+    /// A background job could not be started (`cmd_start` exited with 1).
+    pub const JOB_START_FAILED: i32 = 1;
+    /// The terminal does not exist (any more).
+    pub const NO_TERMINAL: i32 = 3;
+    /// The terminal is not ready: busy with a prompt, a full-screen program, in an unknown ("dirty") state, or an
+    /// unsupported shell. Ask the user to act.
+    pub const NOT_READY: i32 = 4;
+    /// Timed out.
+    pub const TIMEOUT: i32 = 5;
+    /// Blocked by a guard (the pre-send check).
+    pub const BLOCKED: i32 = 6;
+    /// Usage error.
+    pub const USAGE: i32 = 7;
+    /// The marker protocol broke: the output is not trustworthy.
+    pub const PROTOCOL: i32 = 8;
+    /// The terminal's lock could not be taken (another operation holds it).
+    pub const LOCKED: i32 = 9;
+    /// Held by another conversation, or the background job belongs to another conversation. Nothing was sent.
+    pub const NOT_OWNER: i32 = 10;
+}
+
+/// Everything that stops an operation. [`TermError::exit_code`] gives the original's code.
+#[derive(Debug, thiserror::Error)]
+pub enum TermError {
+    #[error("STATE: the terminal does not exist any more ({reason}).")]
+    TerminalGone { reason: String },
+
+    #[error("{}", not_ready_message(.report))]
+    NotReady { report: PaneReport },
+
+    #[error("{}", dirty_message(.reason))]
+    Dirty { reason: String },
+
+    #[error("STATE: the terminal's screen is not known yet (waiting for a repaint after the stream fell behind). Nothing was sent; try again.")]
+    ScreenUnknown,
+
+    #[error("ERROR: the shell did not answer the protocol probe. Supported are bash, zsh and POSIX sh. fish, csh and tcsh do not understand the driver's syntax: ask the user to switch to bash (for example the command: bash). The terminal is blocked; check it: capture, then keys C-c.")]
+    UnsupportedShell,
+
+    #[error("{}", timeout_message(.what))]
+    Timeout { what: String },
+
+    #[error("BLOCKED: {reason}")]
+    Blocked { reason: String },
+
+    #[error("USAGE: {0}")]
+    Usage(String),
+
+    #[error("{}", protocol_message(.reason))]
+    Protocol { reason: String },
+
+    #[error("ERROR: could not take the terminal's lock within {secs} s. Another operation (for example follow) holds the terminal; check the jobs.")]
+    Locked { secs: u64 },
+
+    #[error("Job {job} does not belong to this conversation (or does not exist); refusing. Jobs of other conversations are invisible to this one: their results must not reach its context.")]
+    NotOwner { job: String },
+
+    #[error("ERROR: the background job could not be started (code {rc}):\n{output}")]
+    JobStartFailed { rc: i32, output: String },
+}
+
+impl TermError {
+    pub fn exit_code(&self) -> i32 {
+        use exit_code::*;
+        match self {
+            TermError::TerminalGone { .. } => NO_TERMINAL,
+            TermError::NotReady { .. } | TermError::Dirty { .. } | TermError::ScreenUnknown | TermError::UnsupportedShell => NOT_READY,
+            TermError::Timeout { .. } => TIMEOUT,
+            TermError::Blocked { .. } => BLOCKED,
+            TermError::Usage(_) => USAGE,
+            TermError::Protocol { .. } => PROTOCOL,
+            TermError::Locked { .. } => LOCKED,
+            TermError::NotOwner { .. } => NOT_OWNER,
+            TermError::JobStartFailed { .. } => JOB_START_FAILED,
+        }
+    }
+}
+
+fn not_ready_message(r: &PaneReport) -> String {
+    let what = match r.state {
+        PaneState::AlternateScreen => "a full-screen program (alternate screen: less, vim, top) is active",
+        PaneState::InteractivePrompt => "the terminal is waiting for an interactive answer, not for a new command",
+        PaneState::NotAtPrompt => "the last line is not a shell prompt: a program is still running in the foreground",
+        PaneState::Free => "the terminal is free",
+    };
+    format!(
+        "REFUSED: {what}.\nLast line of the terminal: {}\nSending a command now would type it into that prompt (for example into a password field).\nIf it is a password or MFA prompt, ask the USER to answer it in their terminal.\nIf it is a pager or something left by an earlier command: keys q / keys C-c",
+        r.last_line
+    )
+}
+
+fn dirty_message(reason: &str) -> String {
+    format!(
+        "REFUSED: the terminal is in an UNKNOWN STATE after an earlier failure.\nReason: {reason}\nThe earlier command did not return to the prompt, so something may still be waiting for an answer; sending another command now would type it into someone else's input field (that is how commands land in login and password prompts).\n\n1) Look at the screen: capture\n2a) If it is a credentials prompt, ASK THE USER to answer it themselves.\n2b) If it is a pager or a hung command: keys q or keys C-c (they lift the block once the terminal is back at a shell prompt)."
+    )
+}
+
+fn timeout_message(what: &str) -> String {
+    format!(
+        "TIMEOUT: {what}\nTHE TERMINAL IS BLOCKED until it is checked.\nCauses: an interactive command or pager, an unclosed quote, a long operation.\nLook at the terminal: capture\nInterrupt: keys C-c (a pager: keys q)\nRun long work in the background: start, then follow."
+    )
+}
+
+fn protocol_message(reason: &str) -> String {
+    format!(
+        "PROTOCOL ERROR: {reason} The output is not trustworthy; do not trust the result.\nUsually there were stray characters in the terminal's input buffer. Check the terminal (capture), clear it (keys C-c) and repeat."
+    )
+}
+
+/// What is about to be typed, for the pre-send check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendKind {
+    /// `run`: an interactive command in the terminal's shell.
+    Run,
+    /// `start`: a background job (its own bash, detached).
+    Start,
+    /// `keys`: named keys.
+    Keys,
+    /// `send-raw`: text and Enter without markers.
+    Raw,
+}
+
+/// The text the agent asked to send. Internal protocol commands (probes, job templates) are not checked.
+#[derive(Debug, Clone, Copy)]
+pub struct SendRequest<'a> {
+    pub kind: SendKind,
+    pub text: &'a str,
+    /// The agent asked to override the destructive-operation block (`--force`).
+    pub force: bool,
+}
+
+/// The hook for the guards of the layer above (destructive operations, secrets, ending the login shell, the
+/// approval gate): called before anything is typed. `Err(reason)` refuses with [`TermError::Blocked`] (code 6).
+pub trait PreSendCheck: Send + Sync {
+    fn check(&self, req: &SendRequest<'_>) -> Result<(), String>;
+}
+
+/// Lets everything through (no guards).
+pub struct AllowAll;
+
+impl PreSendCheck for AllowAll {
+    fn check(&self, _req: &SendRequest<'_>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Events the original wrote to its audit log (`log_event`), for the audit layer above. Contents are the agent's
+/// own texts; the layer above decides what is recorded (secrets are its concern).
+#[derive(Debug, Clone)]
+pub enum SessionEvent<'a> {
+    /// About to type: a command, keys or raw text (`RUN`, `KEYS`, `RAW`, `JOB-START`, ...).
+    Sent { kind: SendKind, text: &'a str },
+    /// A command finished (`RESULT rc=<n> lines=<n>`).
+    Result { exit_code: i32, lines: usize },
+    /// Refused before sending (`REFUSED`).
+    Refused { reason: &'a str },
+    /// The terminal was marked dirty (`PANEL-DIRTY`).
+    Dirty { reason: &'a str },
+    /// The dirty mark was lifted (`PANEL-CLEAN`).
+    Clean,
+    /// The shell was detected, or changed during the session (`SHELL`).
+    Shell { message: &'a str },
+}
+
+/// Receives [`SessionEvent`]s. The default does nothing.
+pub trait Observer: Send + Sync {
+    fn event(&self, _ev: &SessionEvent<'_>) {}
+}
+
+/// Ignores every event.
+pub struct NoObserver;
+
+impl Observer for NoObserver {}

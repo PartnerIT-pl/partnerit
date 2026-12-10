@@ -1,0 +1,36 @@
+[package]
+name = "partnerit-ssh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# SSH sessions in the application's terminals: the `tmux_ssh_*` tools, the askpass endpoint, leases, guards and audit.
+# Unix only for now: the askpass endpoint is a Unix socket (a Windows named pipe comes with the Windows build).
+
+[dependencies]
+partnerit-approvals = { path = "../approvals" }
+partnerit-audit = { path = "../audit" }
+partnerit-classify = { path = "../classify" }
+partnerit-gate = { path = "../gate" }
+partnerit-core-client = { path = "../core-client" }
+partnerit-identity = { path = "../identity" }
+partnerit-lease = { path = "../lease" }
+partnerit-mcp = { path = "../mcp" }
+partnerit-secrets = { path = "../secrets" }
+partnerit-systems = { path = "../systems" }
+partnerit-term-proto = { path = "../term-proto" }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
+serde_json = "1"
+regex = "1"
+getrandom = "0.3"
+libc = "0.2"
+time = { version = "0.3", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "net", "io-util"] }
+tempfile = "3"
+# The tests call tools through the host as the test driver does; dev-dependency only, absent from the application.
+partnerit-mcp = { path = "../mcp", features = ["test-driver"] }
+# Scripted decisions in place of the window's approval panel; dev-dependency only.
+partnerit-approvals = { path = "../approvals", features = ["test-driver"] }

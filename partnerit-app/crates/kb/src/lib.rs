@@ -1,0 +1,51 @@
+//! Knowledge base about the systems an administrator works on: area → system → host.
+//!
+//! - [`collect`]: read-only collectors as data for Linux, FreeBSD and Windows ([`collectors`], [`plan`]) and the
+//!   parsers from raw output to facts ([`parse`]). The library runs nothing: the caller sends each command through
+//!   the application's guarded channel and hands the output back.
+//! - [`Kb`]: the store under a data root given by the caller. Facts per host in `facts.jsonl` (append-only; the
+//!   current state is the newest fact per key, and a key a later complete run of the same collector no longer
+//!   reports is marked gone), notes per document and system in `notes.jsonl`, the generated `ARCHITECTURE.md`, and
+//!   the change list `changes.jsonl` for the synchronisation ([`Change`]). A host may belong to several systems: its
+//!   facts belong to the host, its notes to the host within one system. Layout and its migration: see [`Kb`].
+//! - Secrets: every output passes `partnerit-secrets` before parsing, and every key and value again before it is written;
+//!   a hit is stored as the `[REDACTED:<type>:<n>]` marker and returned to the caller by rule and key, never with
+//!   its text. A note with a secret is refused. Nothing unredacted is written by this library.
+//! - [`Kb::render`] / [`Kb::write_document`]: the document, in the shape of the owner's knowledge base (header with
+//!   name, role, "State as of" and sources; sections with exact values and a source reference per value; "to be
+//!   confirmed"; sources with the exact commands), then the notes below [`NOTES_MARKER`].
+//! - [`Kb::search`], [`Kb::system_digest`] and the three tool functions in [`tools`] (`kb_search`, `kb_system`,
+//!   `kb_note`).
+//!
+//! Limits: a text value is at most [`MAX_TEXT_BYTES`] bytes, a list [`MAX_LIST_ITEMS`] items of
+//! [`MAX_LIST_ITEM_BYTES`] bytes, a key [`MAX_KEY_BYTES`] bytes (longer ones are cut and the cut is reported); a host
+//! keeps at most [`MAX_CURRENT_FACTS_PER_HOST`] current facts; a note is at most [`MAX_NOTE_BYTES`] bytes. The
+//! history in `facts.jsonl` is not compacted: it grows by the facts that change.
+//!
+//! Names and roles of systems and hosts, and the systems each host is placed in, are not owned here: the caller passes
+//! a [`Catalog`] built from its registry (`partnerit-systems`).
+
+mod changes;
+pub mod collect;
+mod error;
+mod import;
+mod kb;
+mod layout;
+mod model;
+mod render;
+mod search;
+mod store;
+pub mod tools;
+
+pub use changes::{Change, ChangeEvent, UNASSIGNED_SYSTEM_ID};
+pub use collect::{collector, collectors, parse, plan, Collector, CollectorCommand, ParseResult, ParsedFact, PlanOptions, Platform, SecretHit, Shell, Unparsed};
+pub use error::{Error, Result};
+pub use import::{ImportReport, ImportSet, ImportedFact, ImportedNote, NoteDocument, Rejected, MAX_IMPORTED_COMMAND_BYTES, MAX_IMPORT_ITEMS};
+pub use kb::{CollectorRun, DocumentWrite, Kb, NoteInput, RunOutcome, StoredDocument};
+pub use model::{
+    short_id, Catalog, Confidence, Fact, Gone, HostInfo, Note, NoteKind, Origin, Record, Run, SystemInfo, Target, Value, MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES,
+    MAX_LIST_ITEMS, MAX_LIST_ITEM_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS, MAX_TEXT_BYTES, TRUNCATED_MARK,
+};
+pub use render::NOTES_MARKER;
+pub use search::{HitKind, Scope, SearchHit, SystemRef, DEFAULT_SEARCH_LIMIT, EXCERPT_CHARS, MAX_SEARCH_LIMIT};
+pub use tools::{kb_note, kb_search, kb_system, KbNoteArgs, KbNoteResult, KbSearchArgs, KbSearchResult, KbSystemArgs, KbSystemResult};

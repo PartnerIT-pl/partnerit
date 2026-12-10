@@ -1,0 +1,17 @@
+[package]
+name = "partnerit-vnc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The VNC client compiled into the application (vnc-rs): connection, image, input, clipboard"
+
+[dependencies]
+vnc-rs = "=0.6.1"
+tokio = { version = "=1.54.1", features = ["rt", "sync", "time", "net", "macros", "io-util"] }
+socket2 = { version = "=0.6.5", features = ["all"] }
+tracing = "=0.1.44"
+
+[dev-dependencies]
+tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "sync", "time", "net", "macros", "io-util", "process"] }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std"] }

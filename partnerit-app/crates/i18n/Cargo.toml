@@ -1,0 +1,11 @@
+[package]
+name = "partnerit-i18n"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Interface language detection and message catalogue for the desktop application"
+
+[dependencies]
+sys-locale = "0.3.2"
+serde_json = "1"

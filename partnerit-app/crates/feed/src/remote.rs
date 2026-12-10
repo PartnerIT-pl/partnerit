@@ -1,0 +1,335 @@
+//! The download side of the registry: asking the server about a host just observed ([`lookup_host`]) and attaching
+//! the local host to a system another station made ([`attach_host`]). Blocking; call it from a worker thread.
+//!
+//! [`lookup_host`] never blocks the work: without a token, without the server, or with any refusal it answers
+//! [`Lookup::NotKnownNow`] with the reason, and the caller goes on as if nothing were known.
+//!
+//! [`attach_host`], in this order, so that a refusal leaves nothing half done:
+//! 1. downloads the system's description (every page of facts, at most [`MAX_FACT_PAGES`]);
+//! 2. checks it: the identifier is the one asked for and a UUID, the name has no secret (else nothing is stored), and
+//!    the prefix/area/name rules of `partnerit-systems`. A host that is in other systems is not refused: it gets one more
+//!    placement (a host belongs to any number of systems);
+//! 3. adopts the system with the same UUID, name, prefix and area (`Registry::adopt_system`: an existing local system
+//!    of that UUID is kept as it is; a local prefix used by another system refuses the attach);
+//! 4. adds the placement (the host keeps its other systems; one it has already changes nothing);
+//! 5. imports into the knowledge base the facts of the remote hosts that share a fingerprint with the local host (the
+//!    same machine as the other station knows it) and the notes of the system's document and of those hosts'
+//!    documents (`Kb::import`: every value checked like local input, secrets become markers, a note with a secret
+//!    is refused, each item marked with its origin). The facts go to the host, the system's notes to the system and the
+//!    hosts' notes to the placement (host, system); the server sends only the notes of this system. Facts of the system's other hosts are not imported: this station
+//!    has no host record for machines it never reached, and it would make one when it does (matching by fingerprint);
+//! 6. regenerates the system's and the host's documents from the facts and notes. The server holds no document
+//!    text (only hashes), and the document is a function of facts, notes and names, so it is rebuilt here.
+//!
+//! Repeating an attach, also to a system the host is in already, repeats the import and changes nothing (the adoption
+//! finds the system, the placement is in place, the import skips known ids, the documents have the same bytes).
+
+use std::time::Duration;
+
+use partnerit_kb::{Catalog, Confidence, DocumentWrite, HostInfo, ImportReport, ImportSet, ImportedFact, ImportedNote, Kb, NoteDocument, NoteKind, SystemInfo, Target, Value};
+use partnerit_sync::{LookupRequest, RegistryClient, RemoteSystem, SystemDescription, TokenSource, TransportError, WireFingerprint, FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS};
+use partnerit_systems::{Adoption, FingerprintKind, Host, Registry, System};
+use serde::Serialize;
+
+/// Timeout of one request of the download side.
+pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Pages of facts an attach downloads at most ([`FACTS_MAX_PAGE`] each).
+pub const MAX_FACT_PAGES: u32 = 40;
+
+/// What the server knows about a host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Lookup {
+    /// Systems of the organisation that hold a host with one of the fingerprints (checked: identifiers are UUIDs,
+    /// names are free of secrets).
+    Known { systems: Vec<Candidate> },
+    /// The server knows no system with such a host (or the host has no fingerprint to ask with).
+    Unknown,
+    /// No answer now (offline, no token, refused, an unreadable answer); `reason` is English text for a log or a hint.
+    NotKnownNow { reason: String },
+}
+
+/// One system the server proposes, with what makes a choice possible.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Candidate {
+    pub system_id: String,
+    pub name: Option<String>,
+    pub prefix: Option<String>,
+    pub area: Option<String>,
+    /// Another system of the organisation uses the same prefix (the same machine in several systems is not a collision).
+    pub collision: bool,
+    /// The local host has this system already: attaching repeats the import, so a host can be offered "add to a
+    /// second system" for the others.
+    pub placed: bool,
+    /// The system exists in the local registry already.
+    pub local: bool,
+    pub hosts: Vec<CandidateHost>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CandidateHost {
+    pub host_id: String,
+    pub machine_name: Option<String>,
+    pub same_machine_name: Option<bool>,
+    pub last_seen_at: Option<String>,
+    pub last_seen_by_user: Option<String>,
+    pub last_seen_by_device: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AttachError {
+    /// No answer from the server now; nothing was changed.
+    #[error("the server cannot be asked now: {0}")]
+    NotKnownNow(String),
+    #[error("the server knows no system {0}")]
+    UnknownSystem(String),
+    /// What the server sent failed a check; nothing was changed. The reason never repeats the offending text.
+    #[error("the server's description was not accepted: {0}")]
+    Invalid(String),
+    #[error("unknown local host {0}")]
+    UnknownHost(String),
+    /// A refusal of the local registry (a prefix used by another local system).
+    #[error(transparent)]
+    Registry(#[from] partnerit_systems::Error),
+    #[error(transparent)]
+    Kb(#[from] partnerit_kb::Error),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AttachReport {
+    pub system: System,
+    /// The system was added to the local registry now (false: it was there already).
+    pub created: bool,
+    /// Fields of an existing local system that differ from the server's (`name`, `prefix`, `area`); kept local.
+    pub differs: Vec<&'static str>,
+    /// The remote hosts taken as this machine (they share a fingerprint with it).
+    pub matched_hosts: Vec<String>,
+    /// Facts whose value has a shape the knowledge base does not hold (not imported).
+    pub unreadable_values: usize,
+    pub import: ImportReport,
+    pub system_document: DocumentWrite,
+    pub host_document: DocumentWrite,
+}
+
+fn kind_name(k: FingerprintKind) -> &'static str {
+    match k {
+        FingerprintKind::SshHostKey => "ssh-host-key",
+        FingerprintKind::RdpCertificate => "rdp-certificate",
+    }
+}
+
+fn is_uuid(s: &str) -> bool {
+    let groups: Vec<&str> = s.split('-').collect();
+    groups.len() == 5 && groups.iter().zip([8usize, 4, 4, 4, 12]).all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A name for display: short, without control characters, a secret replaced by its marker.
+fn clean_name(s: Option<&str>) -> Option<String> {
+    let t: String = s?.trim().chars().filter(|c| !c.is_control()).take(200).collect();
+    if t.is_empty() {
+        return None;
+    }
+    Some(if partnerit_secrets::scan(&t).is_empty() { t } else { partnerit_secrets::redact(&t).text })
+}
+
+/// Calls the server with the current token, and once more with a renewed one when it is refused as invalid.
+fn with_token<T>(tokens: &dyn TokenSource, call: impl Fn(&str) -> Result<T, TransportError>) -> Result<T, String> {
+    let token = tokens.access_token(false)?;
+    match call(&token) {
+        Err(TransportError::Unauthorized { code }) if code == "invalid_token" => {
+            let token = tokens.access_token(true)?;
+            call(&token).map_err(|e| e.to_string())
+        }
+        r => r.map_err(|e| e.to_string()),
+    }
+}
+
+/// The names of the local registry, for rendering a document (each checked for secrets).
+pub fn catalog_of(registry: &Registry) -> Catalog {
+    Catalog {
+        systems: registry
+            .systems()
+            .into_iter()
+            .map(|s| SystemInfo { id: s.id, name: clean_name(Some(&s.name)).unwrap_or_default(), role: None, area: s.area })
+            .collect(),
+        hosts: registry.hosts().into_iter().map(|h| HostInfo { id: h.id, name: clean_name(h.machine_name.as_deref()), systems: h.systems }).collect(),
+    }
+}
+
+/// Asks the server which systems hold a host with one of the fingerprints of `host`. See [`Lookup`].
+pub fn lookup_host(client: &RegistryClient, tokens: &dyn TokenSource, registry: &Registry, host: &Host) -> Lookup {
+    if host.fingerprints.is_empty() {
+        return Lookup::Unknown;
+    }
+    let request = LookupRequest {
+        v: 1,
+        fingerprints: host.fingerprints.iter().take(LOOKUP_MAX_FINGERPRINTS).map(|f| WireFingerprint { kind: kind_name(f.kind).into(), value: f.value.clone(), algorithm: None }).collect(),
+        machine_name: host.machine_name.clone(),
+    };
+    let answer = match with_token(tokens, |t| client.lookup(t, &request)) {
+        Ok(a) => a,
+        Err(reason) => return Lookup::NotKnownNow { reason },
+    };
+    // The placements now, not those of the snapshot the caller holds.
+    let placed: Vec<String> = registry.host(&host.id).map_or_else(|| host.systems.clone(), |h| h.systems);
+    let systems: Vec<Candidate> = answer.systems.into_iter().filter_map(|s| candidate(s, registry, &placed)).collect();
+    if systems.is_empty() {
+        Lookup::Unknown
+    } else {
+        Lookup::Known { systems }
+    }
+}
+
+fn candidate(s: RemoteSystem, registry: &Registry, placed: &[String]) -> Option<Candidate> {
+    let id = s.system_id.to_ascii_lowercase();
+    if !is_uuid(&id) {
+        return None;
+    }
+    Some(Candidate {
+        local: registry.system(&id).is_some(),
+        placed: placed.iter().any(|p| p.eq_ignore_ascii_case(&id)),
+        system_id: id,
+        name: clean_name(s.name.as_deref()),
+        prefix: s.prefix.filter(|p| partnerit_systems::validate_prefix(p).is_ok()),
+        area: s.area.filter(|a| partnerit_systems::validate_area(a).is_ok()),
+        collision: s.collision,
+        hosts: s
+            .hosts
+            .into_iter()
+            .filter(|h| is_uuid(&h.host_id.to_ascii_lowercase()))
+            .map(|h| CandidateHost {
+                host_id: h.host_id.to_ascii_lowercase(),
+                machine_name: clean_name(h.machine_name.as_deref()),
+                same_machine_name: h.same_machine_name,
+                last_seen_at: clean_name(h.last_seen_at.as_deref()),
+                last_seen_by_user: h.last_seen_by.user.as_ref().and_then(|u| clean_name(u.name.as_deref().or(Some(&u.id)))),
+                last_seen_by_device: h.last_seen_by.device.as_ref().and_then(|d| clean_name(d.name.as_deref().or(Some(&d.id)))),
+            })
+            .take(50)
+            .collect(),
+    })
+}
+
+/// Downloads every page of the description of `system_id`.
+pub fn download_system(client: &RegistryClient, tokens: &dyn TokenSource, system_id: &str) -> Result<SystemDescription, AttachError> {
+    let mut first: Option<SystemDescription> = None;
+    for page in 1..=MAX_FACT_PAGES {
+        let d = match with_token(tokens, |t| client.system(t, system_id, page, FACTS_MAX_PAGE)) {
+            Ok(d) => d,
+            Err(reason) if reason.contains("(404 ") => return Err(AttachError::UnknownSystem(system_id.to_string())),
+            Err(reason) => return Err(AttachError::NotKnownNow(reason)),
+        };
+        let got = d.facts.items.len();
+        let total = d.facts.total;
+        match &mut first {
+            None => first = Some(d),
+            Some(f) => f.facts.items.extend(d.facts.items),
+        }
+        let have = first.as_ref().map_or(0, |f| f.facts.items.len() as u64);
+        if got == 0 || have >= total {
+            break;
+        }
+    }
+    first.ok_or_else(|| AttachError::NotKnownNow("no page was downloaded".into()))
+}
+
+/// Attaches the local `host_id` to the server's system `system_id`; `by` is the local user identifier. See the
+/// module documentation for the steps and the outcomes.
+pub fn attach_host(client: &RegistryClient, tokens: &dyn TokenSource, registry: &Registry, kb: &Kb, host_id: &str, system_id: &str, by: &str) -> Result<AttachReport, AttachError> {
+    let system_id = system_id.trim().to_ascii_lowercase();
+    if !is_uuid(&system_id) {
+        return Err(AttachError::Invalid("the system identifier is not a UUID".into()));
+    }
+    let host = registry.host(host_id).ok_or_else(|| AttachError::UnknownHost(host_id.chars().take(80).collect()))?;
+    let description = download_system(client, tokens, &system_id)?;
+    attach_described(registry, kb, &host, &system_id, by, &description)
+}
+
+/// [`attach_host`] with the description already downloaded (tests and callers that show it first).
+pub fn attach_described(registry: &Registry, kb: &Kb, host: &Host, system_id: &str, by: &str, d: &SystemDescription) -> Result<AttachReport, AttachError> {
+    let header = &d.system;
+    if header.system_id.to_ascii_lowercase() != system_id {
+        return Err(AttachError::Invalid("the description is of another system".into()));
+    }
+    let name = header.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| AttachError::Invalid("the system has no name on the server".into()))?;
+    if let Some(hit) = partnerit_secrets::scan(name).first() {
+        return Err(AttachError::Invalid(format!("the system's name holds what looks like a secret (rule {})", hit.rule().id())));
+    }
+    let prefix = header.prefix.as_deref().ok_or_else(|| AttachError::Invalid("the system has no prefix on the server".into()))?;
+    let (system, created, differs) = match registry.adopt_system(system_id, name, prefix, header.area.as_deref(), by)? {
+        Adoption::Created(s) => (s, true, Vec::new()),
+        Adoption::Existing { system, differs } => (system, false, differs),
+    };
+    // Whether this is the host's first placement is read before it is added: only then do its unplaced notes (written
+    // while it had no system) move into the system.
+    let first_placement = registry.systems_of(&host.id)?.is_empty();
+    registry.assign(&host.id, &system.id)?;
+    if first_placement {
+        kb.assign_host(&host.id, &system.id)?;
+    }
+
+    // The remote hosts that are this machine: they share a fingerprint with it.
+    let matched: Vec<String> = d
+        .hosts
+        .iter()
+        .filter(|h| h.fingerprints.iter().any(|f| host.fingerprints.iter().any(|l| kind_name(l.kind) == f.kind && l.value == f.value)))
+        .map(|h| h.host_id.to_ascii_lowercase())
+        .filter(|h| is_uuid(h))
+        .collect();
+    let mut unreadable_values = 0;
+    let facts = d
+        .facts
+        .items
+        .iter()
+        .filter(|f| matched.contains(&f.host_id.to_ascii_lowercase()))
+        .filter_map(|f| match serde_json::from_value::<Value>(f.value.clone()) {
+            Ok(v) => Some((f, v)),
+            Err(_) => {
+                // A value of another shape than the knowledge base's (an object, null) is not a fact here.
+                unreadable_values += 1;
+                None
+            }
+        })
+        .map(|(f, value)| ImportedFact {
+            id: f.fact_id.clone(),
+            key: f.key.clone(),
+            value,
+            collector: f.collector.clone().unwrap_or_default(),
+            command: f.command.clone().unwrap_or_default(),
+            collected_at: f.collected_at.clone().unwrap_or_default(),
+            confidence: if f.confidence.as_deref() == Some("to_confirm") { Confidence::ToConfirm } else { Confidence::Read },
+            device: f.device.as_ref().map(|d| d.id.clone()),
+            remote_host: Some(f.host_id.clone()),
+        })
+        .collect();
+    let system_doc = format!("system:{system_id}");
+    let notes = d
+        .notes
+        .iter()
+        .filter_map(|n| {
+            let document = if n.document_id == system_doc {
+                NoteDocument::System
+            } else if n.document_id.strip_prefix("host:").is_some_and(|h| matched.contains(&h.to_ascii_lowercase())) {
+                NoteDocument::Host
+            } else {
+                return None;
+            };
+            Some(ImportedNote {
+                id: n.note_id.clone(),
+                document,
+                kind: if n.kind.as_deref() == Some("conclusion") { NoteKind::Conclusion } else { NoteKind::Observation },
+                text: n.text.clone().unwrap_or_default(),
+                basis: n.basis.clone().unwrap_or_default(),
+                author: n.author.clone().unwrap_or_default(),
+                created_at: n.created_at.clone().unwrap_or_default(),
+                refs: n.refs.clone(),
+                device: None,
+            })
+        })
+        .collect();
+    let import = kb.import(&host.id, &system.id, &ImportSet { from: "server".into(), facts, notes })?;
+    let catalog = catalog_of(registry);
+    let system_document = kb.write_document(&Target::system(&system.id)?, &catalog)?;
+    let host_document = kb.write_document(&Target::host(&host.id)?, &catalog)?;
+    Ok(AttachReport { system, created, differs, matched_hosts: matched, unreadable_values, import, system_document, host_document })
+}

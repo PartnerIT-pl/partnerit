@@ -1,0 +1,241 @@
+// End-to-end scenario of the registry of systems (the `registry` stream, the device lookup and download, and the
+// manager's registry views) against a running production build (started by tests/e2e.sh, after e2e-sync.mjs).
+// Station A names a system, records a host with its fingerprint and uploads facts and notes; station B looks the host up
+// by fingerprint and downloads the description. One PASS/FAIL line per assertion. Every name, host and fingerprint is
+// visibly fake, and the secret-shaped strings are assembled at run time and appear only in uploads the intake refuses.
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD } from './lib/fake.mjs'
+import { makeClient } from './lib/client.mjs'
+
+const B = process.env.E2E_BASE_URL
+const ADMIN_SECRET = readFileSync(process.env.E2E_ADMIN_TOTP_FILE, 'utf8').trim()
+let fails = 0
+const check = (ok, message, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}: ${message}${!ok && detail ? ` (${String(detail).slice(0, 300)})` : ''}`); if (!ok) fails++ }
+const sha = (value) => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex')
+const { http, signIn, createUser, registerDevice, login } = makeClient(B)
+
+const BEARER = `Bearer ${'Rg7q'.repeat(7)}`
+const answers = [] // the text of every answer, scanned at the end
+
+// ---- accounts and devices ----
+const adminJar = await signIn(ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_SECRET)
+const mgr = await createUser(adminJar, 'mgr-registry@example.invalid', ['manager'])
+const opA = await createUser(adminJar, 'op-a-registry@example.invalid', ['operator'])
+const opB = await createUser(adminJar, 'op-b-registry@example.invalid', ['operator'])
+const jars = { mgr: await signIn(mgr.email, USER_PASSWORD, mgr.secret), a: await signIn(opA.email, USER_PASSWORD, opA.secret) }
+const enrol = async (name, user) => {
+  const deviceId = await registerDevice(name)
+  return { deviceId, name, token: (await login({ deviceId, email: user.email, secret: user.secret })).access_token, next: { kb: 1, registry: 1 } }
+}
+const devA = await enrol('registry-laptop-a', opA)
+const devB = await enrol('registry-laptop-b', opB)
+const devC = await enrol('registry-laptop-c', opB)
+
+async function send(dev, stream, payloads) {
+  const items = payloads.map((payload, i) => ({ number: dev.next[stream] + i, sha256: sha(payload), payload }))
+  const res = await http('POST', '/api/sync/batch', { headers: { authorization: `Bearer ${dev.token}` }, json: { v: 1, stream, items } })
+  if (res.status === 200) dev.next[stream] += payloads.length
+  return { res, items, stream, dev }
+}
+const stored = (up) => up.res.status === 200 && up.res.data.results.every((r) => r.status === 'stored')
+const device = async (dev, method, path, json) => {
+  const res = await http(method, path, { headers: dev ? { authorization: `Bearer ${dev.token}` } : {}, json })
+  answers.push(res.text)
+  return res
+}
+const lookup = (dev, fingerprints, machineName) => device(dev, 'POST', '/api/sync/registry/lookup', { v: 1, fingerprints, ...(machineName ? { machine_name: machineName } : {}) })
+const download = (dev, system, q = '') => device(dev, 'GET', `/api/sync/registry/systems/${system}${q}`)
+const get = async (who, path) => {
+  const res = await http('GET', path, { jar: jars[who] })
+  answers.push(res.text)
+  return res
+}
+
+// ---- the data (shapes of crates/feed/src/registry.rs and crates/kb/src/changes.rs) ----
+const S = '5e5e5e5e-0000-4000-8000-0000000000a1'
+const S3 = '5e5e5e5e-0000-4000-8000-0000000000a3'
+const S4 = '5e5e5e5e-0000-4000-8000-0000000000b4'
+const S5 = '5e5e5e5e-0000-4000-8000-0000000000b5'
+const HA = 'a0a0a0a0-0000-4000-8000-0000000000a1'
+const HX = 'a0a0a0a0-0000-4000-8000-0000000000a3'
+const HB = 'b0b0b0b0-0000-4000-8000-0000000000b1'
+const HY = 'b0b0b0b0-0000-4000-8000-0000000000b4'
+const HZ = 'b0b0b0b0-0000-4000-8000-0000000000b5'
+const FP1 = 'SHA256:ZmFrZWZpbmdlcnByaW50LW9uZS1mb3ItdGVzdHMtMDAx'
+const FP3 = 'SHA256:ZmFrZWZpbmdlcnByaW50LXRocmVlLWZvci10ZXN0cy0z'
+const FP_UNKNOWN = 'SHA256:bm9ib2R5LWtub3dzLXRoaXMtZmluZ2VycHJpbnQtMDA'
+const fp = (value) => ({ kind: 'ssh-host-key', algorithm: 'ED25519', value })
+let seq = 0
+const reg = (kind, body, at) => ({ seq: ++seq, at: at ?? `2026-12-05T10:${String(seq).padStart(2, '0')}:00.000Z`, kind, ...body })
+const regA = [
+  reg('system_created', { system_id: S, name: 'Billing', prefix: 'bil', area: 'finance', created_by: 'user-a' }),
+  reg('host_created', { host_id: HA, machine_name: 'web01', address: 'web01.example.test:22', fingerprints: [fp(FP1)] }),
+  reg('host_assigned', { host_id: HA, system_id: S }),
+  reg('host_address_added', { host_id: HA, address: '192.0.2.10:22' }),
+  reg('system_created', { system_id: S3, name: 'Operations', prefix: 'ops', area: null, created_by: 'user-a' }),
+  reg('host_created', { host_id: HX, machine_name: 'app01', address: 'app01.example.test:22', fingerprints: [fp(FP3)] }),
+  reg('host_assigned', { host_id: HX, system_id: S3 }),
+  // A stub the application withheld, and an item with a secret-shaped name that the intake must refuse.
+  reg('system_renamed', { system_id: S3, withheld: { reason: 'secret', rule: 'text.secret.token' } }),
+  reg('system_renamed', { system_id: S3, name: `Ops ${BEARER}` }),
+]
+const fact = (id, host, key, value, at) => ({ id, host_id: host, key, value, collector: 'linux.identity', command: `read ${key}`, collected_at: at, confidence: 'read' })
+const F = (n) => `ffffffff-0000-4000-8000-0000000000${n}`
+const kbA = [
+  { seq: 1, at: '2026-12-05T11:01:00Z', system_id: S, kind: 'fact_added', fact_id: F('a1'), host_id: HA, fact: fact(F('a1'), HA, 'os.release.pretty_name', 'Debian GNU/Linux 12 (bookworm)', '2026-12-05T11:01:00Z') },
+  { seq: 2, at: '2026-12-05T11:02:00Z', system_id: S, kind: 'fact_added', fact_id: F('a2'), host_id: HA, fact: fact(F('a2'), HA, 'net.hostname', 'web01', '2026-12-05T11:02:00Z') },
+  { seq: 3, at: '2026-12-05T11:03:00Z', system_id: S, kind: 'fact_added', fact_id: F('a3'), host_id: HA, fact: fact(F('a3'), HA, 'svc.old', 'yes', '2026-12-05T11:03:00Z') },
+  { seq: 4, at: '2026-12-05T11:04:00Z', system_id: S, kind: 'fact_gone', fact_id: F('a3'), host_id: HA, gone_at: '2026-12-05T11:04:00Z' },
+  { seq: 5, at: '2026-12-05T11:05:00Z', system_id: S, kind: 'note_added', document_id: `system:${S}`, note_id: F('n1'), note: { id: F('n1'), document_id: `system:${S}`, kind: 'observation', text: 'Invoices are printed at night', basis: 'crontab', author: 'user-a', created_at: '2026-12-05T11:05:00Z', refs: [] } },
+  { seq: 6, at: '2026-12-05T11:06:00Z', system_id: S, kind: 'note_added', document_id: `host:${HA}`, note_id: F('n2'), note: { id: F('n2'), document_id: `host:${HA}`, kind: 'conclusion', text: 'Front web server', basis: 'facts', author: 'user-a', created_at: '2026-12-05T11:06:00Z', refs: [] } },
+]
+
+// ---- A uploads ----
+const upRegA = await send(devA, 'registry', regA)
+check(upRegA.res.status === 200 && upRegA.res.data.results.filter((r) => r.status === 'stored').length === regA.length - 1 && upRegA.res.data.results.at(-1).status === 'rejected',
+  'station A uploads its registry; the item with a secret-shaped name is refused, the others are stored', upRegA.res.text)
+const upKbA = await send(devA, 'kb', kbA)
+check(stored(upKbA), 'station A uploads facts and notes of the host', upKbA.res.text)
+const state = await http('GET', '/api/sync/state', { headers: { authorization: `Bearer ${devA.token}` } })
+check(state.data?.streams?.registry?.acked === regA.length, 'the state answer lists the registry stream with what was acknowledged', state.text)
+
+// ---- B looks the host up by fingerprint ----
+const found = await lookup(devB, [fp(FP1), { kind: 'rdp-certificate', value: 'SHA256:bm90aGluZw' }], 'WEB01')
+const sys = found.data?.systems?.[0]
+check(found.status === 200 && found.data.v === 1 && found.data.systems.length === 1 && sys.system_id === S && sys.name === 'Billing' && sys.prefix === 'bil' && sys.area === 'finance' && sys.collision === false,
+  'a lookup by fingerprint answers the system with its name, prefix and area', found.text)
+const host = sys?.hosts?.[0]
+check(host?.host_id === HA && host.machine_name === 'web01' && host.same_machine_name === true && host.matched.length === 1 && host.matched[0].value === FP1,
+  'the answer names the matching host, the matched fingerprint, and that the machine names agree (case ignored)', JSON.stringify(host))
+// The latest fact read on the host (11:03, later reported gone: it was still read then) is later than its last registry change.
+check(host?.last_seen_at === '2026-12-05T11:03:00.000Z' && host.last_seen_by.device?.name === 'registry-laptop-a' && host.last_seen_by.user?.id === opA.id,
+  'the host was last seen through the latest fact, by station A and its user', JSON.stringify(host))
+const none = await lookup(devB, [fp(FP_UNKNOWN)])
+check(none.status === 200 && none.data.v === 1 && none.data.systems.length === 0, 'a lookup with an unknown fingerprint returns no system', none.text)
+check((await lookup(null, [fp(FP1)])).status === 401, 'a lookup without a token is refused with 401')
+check((await device(devB, 'POST', '/api/sync/registry/lookup', { v: 1, fingerprints: [] })).status === 400, 'a lookup without fingerprints is refused with 400')
+check((await device(devB, 'POST', '/api/sync/registry/lookup', { v: 1, fingerprints: Array.from({ length: 21 }, (_, i) => fp(`SHA256:x${i}`)) })).status === 400, 'a lookup with more than 20 fingerprints is refused with 400')
+check((await device(devB, 'POST', '/api/sync/registry/lookup', { v: 1, fingerprints: [{ kind: 'password', value: 'x' }] })).status === 400, 'a lookup with an unknown fingerprint kind is refused with 400')
+
+// ---- B downloads the description ----
+const desc = await download(devB, S)
+const d = desc.data
+check(desc.status === 200 && d.v === 1 && d.system.name === 'Billing' && d.system.prefix === 'bil' && d.system.area === 'finance',
+  'the download answers the registry entry of the system', desc.text)
+check(d.hosts?.length === 1 && d.hosts[0].host_id === HA && d.hosts[0].machine_name === 'web01' && d.hosts[0].fingerprints[0].value === FP1 && d.hosts[0].addresses.includes('192.0.2.10:22'),
+  'the download lists the host with its machine name, addresses and fingerprints', JSON.stringify(d.hosts))
+check(d.facts?.total === 2 && d.facts.items.map((f) => f.key).join() === 'net.hostname,os.release.pretty_name' && d.facts.items.every((f) => f.command && f.collected_at && f.device?.name === 'registry-laptop-a'),
+  'the download holds the current facts with command, date and device; the gone fact is not among them', JSON.stringify(d.facts))
+check(d.notes_total === 2 && d.notes.map((n) => n.text).join('|') === 'Invoices are printed at night|Front web server' && !('text' in d.system) && !JSON.stringify(d).includes('"sha256"'),
+  'the download holds the notes of the system\'s and the host\'s documents and no document text', JSON.stringify(d.notes))
+const page2 = await download(devB, S, '?page=2&limit=1')
+check(page2.status === 200 && page2.data.facts.items.length === 1 && page2.data.facts.items[0].key === 'os.release.pretty_name' && page2.data.facts.page === 2 && page2.data.facts.total === 2,
+  'the facts are paged', page2.text)
+check((await download(devB, S, '?limit=501')).status === 400, 'a page larger than 500 facts is refused with 400')
+check((await download(devB, '5e5e5e5e-0000-4000-8000-0000000000ff')).status === 404, 'a system the server does not know is answered 404')
+check((await download(devB, '00000000-0000-0000-0000-000000000000')).status === 404, 'the identifier of hosts without a system is not downloadable')
+check((await download(devB, 'not%20an%20id')).status === 400, 'a malformed system identifier is refused with 400')
+check((await download(null, S)).status === 401, 'a download without a token is refused with 401')
+const downloads = await get('mgr', '/api/manager/knowledge/downloads')
+const firstDownload = downloads.data?.items?.find((r) => r.system_id === S)
+check(downloads.status === 200 && downloads.data.items.filter((r) => r.system_id === S).length === 1 && firstDownload?.device?.name === 'registry-laptop-b' && firstDownload.user?.id === opB.id && firstDownload.system_name === 'Billing' && firstDownload.at,
+  'the manager sees the download (first page only): who, which device, which system, when', downloads.text)
+check((await get('a', '/api/manager/knowledge/downloads')).data?.total === 0, 'an operator sees only their own downloads')
+
+// ---- revocation ----
+check((await lookup(devC, [fp(FP1)])).status === 200, 'before revocation a second device of B may look up')
+const revoke = await http('POST', `/api/admin/devices/${devC.deviceId}/revoke`, { jar: adminJar, ip: '10.0.0.1', json: {} })
+const afterLookup = await lookup(devC, [fp(FP1)])
+const afterDownload = await download(devC, S)
+check(revoke.status === 200 && afterLookup.status === 401 && afterLookup.data?.error === 'device_revoked' && afterDownload.status === 401 && afterDownload.data?.error === 'device_revoked',
+  'a revoked device is refused on the lookup and the download with 401 device_revoked', `${afterLookup.text} ${afterDownload.text}`)
+
+// ---- B attaches its host, and makes systems that collide ----
+seq = 0
+const regB = [
+  reg('system_adopted', { system_id: S, name: 'Billing', prefix: 'bil', area: 'finance', created_by: 'user-b' }, '2026-12-06T09:01:00.000Z'),
+  reg('host_created', { host_id: HB, machine_name: 'web01', address: 'web01.example.test:22', fingerprints: [fp(FP1)] }, '2026-12-06T09:00:00.000Z'),
+  reg('host_assigned', { host_id: HB, system_id: S }, '2026-12-06T09:02:00.000Z'),
+  // the same prefix as S, and the machine app01 of S3 (same fingerprint and name) placed here too
+  reg('system_created', { system_id: S4, name: 'Billing (station B)', prefix: 'bil', area: null, created_by: 'user-b' }, '2026-12-06T09:03:00.000Z'),
+  reg('host_created', { host_id: HY, machine_name: 'APP01', address: 'app01.example.test:22', fingerprints: [fp(FP3)] }, '2026-12-06T09:04:00.000Z'),
+  reg('host_assigned', { host_id: HY, system_id: S4 }, '2026-12-06T09:05:00.000Z'),
+  // a clone: the same key under another machine name, in a system of its own
+  reg('system_created', { system_id: S5, name: 'Clones', prefix: 'cln', area: null, created_by: 'user-b' }, '2026-12-06T09:06:00.000Z'),
+  reg('host_created', { host_id: HZ, machine_name: 'app99', address: 'app99.example.test:22', fingerprints: [fp(FP3)] }, '2026-12-06T09:07:00.000Z'),
+  reg('host_assigned', { host_id: HZ, system_id: S5 }, '2026-12-06T09:08:00.000Z'),
+]
+const upRegB = await send(devB, 'registry', regB)
+check(stored(upRegB), 'station B uploads the adoption, its host and two more systems', upRegB.res.text)
+const registry = await get('mgr', '/api/manager/knowledge/registry?limit=200')
+const row = (id) => registry.data?.items?.find((r) => r.system_id === id)
+check(registry.status === 200 && row(S)?.name === 'Billing' && row(S).adopted === false && row(S).created.by === 'user-a' && row(S).created.device?.name === 'registry-laptop-a' && row(S).hosts.map((h) => h.host_id).sort().join() === [HA, HB].sort().join(),
+  'the adoption by B keeps A as the creator of the system and adds B\'s host to it', JSON.stringify(row(S)))
+check(row(S)?.collision?.prefix?.join() === S4 && row(S4)?.collision?.prefix?.join() === S && row(S).collision.hosts.length === 0,
+  'the same prefix on two systems is flagged on both, with the other identifier; two host records of one machine in one system are not a collision', JSON.stringify([row(S)?.collision, row(S4)?.collision]))
+check(row(S3)?.collision === null && row(S3)?.shared?.some((c) => c.host_id === HX && c.other_system_id === S4 && c.other_host_id === HY) && row(S4)?.shared?.some((c) => c.host_id === HY && c.other_system_id === S3 && c.other_host_id === HX),
+  'one machine (same fingerprint, same name) placed in two systems by two stations is no collision; each system lists the other as information ("also in"), with both identifiers', JSON.stringify([row(S3), row(S4)?.shared]))
+check(row(S5)?.collision === null && !row(S3)?.shared?.some((c) => c.other_system_id === S5), 'a clone (same key, another machine name) is not reported at all', JSON.stringify(row(S5)?.shared))
+check(row(S3)?.name === 'Operations', 'a withheld rename and a refused rename leave the name as it was', row(S3)?.name)
+const only = await get('mgr', '/api/manager/knowledge/registry?collisions=1&limit=200')
+check(only.data?.items?.map((r) => r.system_id).sort().join() === [S, S4].sort().join(), 'the manager can list only the systems with a collision: a prefix used twice, not a machine in two systems', only.text)
+const collided = await lookup(devB, [fp(FP3)], 'app01')
+check(collided.data?.systems?.length === 3 && collided.data.systems.filter((s) => s.collision).map((s) => s.system_id).join() === S4,
+  'a lookup of a machine in two systems answers both and the clone, and flags only the system whose prefix is used twice', collided.text)
+const opView = await get('a', '/api/manager/knowledge/registry?limit=200')
+check(opView.data?.items?.map((r) => r.system_id).sort().join() === [S, S3].sort().join(), 'an operator sees the systems they created', opView.text)
+
+// ---- one host record in two systems, then taken out of one ----
+const regB2 = [reg('host_assigned', { host_id: HB, system_id: S4 }, '2026-12-06T10:00:00.000Z')]
+check(stored(await send(devB, 'registry', regB2)), 'station B places its host record in a second system as well (nothing is refused because of the first placement)')
+const twice = await get('mgr', '/api/manager/knowledge/registry?limit=200')
+const hostRow = (system, host) => twice.data?.items?.find((r) => r.system_id === system)?.hosts?.find((h) => h.host_id === host)
+check(hostRow(S, HB)?.system_ids?.join() === [S, S4].join() && hostRow(S4, HB)?.system_ids?.join() === [S, S4].join() && hostRow(S4, HY)?.system_ids?.join() === S4,
+  'the registry shows the host under both systems, each with all of its systems (system_ids) in the order they were added', JSON.stringify([hostRow(S, HB), hostRow(S4, HB)]))
+const lookedUp = await lookup(devB, [fp(FP1)])
+check(lookedUp.data?.systems?.map((s) => s.system_id).sort().join() === [S, S4].sort().join() && lookedUp.data.systems.find((s) => s.system_id === S4)?.hosts.map((h) => h.host_id).join() === HB &&
+  lookedUp.data.systems.find((s) => s.system_id === S)?.hosts.map((h) => h.host_id).sort().join() === [HA, HB].sort().join(), 'a lookup lists the host record under each of its systems', lookedUp.text)
+const regB3 = [reg('host_unassigned', { host_id: HB, system_id: S4 }, '2026-12-06T10:05:00.000Z')]
+check(stored(await send(devB, 'registry', regB3)), 'station B takes the host out of the second system')
+const once = await get('mgr', '/api/manager/knowledge/registry?limit=200')
+const hostOnce = (system, host) => once.data?.items?.find((r) => r.system_id === system)?.hosts?.find((h) => h.host_id === host)
+check(hostOnce(S, HB)?.system_ids?.join() === S && hostOnce(S4, HB) === undefined && hostOnce(S4, HY) !== undefined,
+  'an unassign removes only that placement: the host stays in the first system and the other hosts of the second system stay', JSON.stringify([hostOnce(S, HB), hostOnce(S4, HB)]))
+
+// ---- the knowledge endpoints show names ----
+const list = await get('mgr', '/api/manager/knowledge/systems?limit=200')
+const kbRow = list.data?.items?.find((r) => r.system_id === S)
+check(kbRow?.name === 'Billing' && kbRow.prefix === 'bil' && kbRow.area === 'finance' && kbRow.collision === true && kbRow.current_facts === 2,
+  'the knowledge list shows the name, prefix and area of a system next to the fields it had', JSON.stringify(kbRow))
+const detail = await get('mgr', `/api/manager/knowledge/systems/${S}`)
+const dHost = detail.data?.hosts?.find((h) => h.host_id === HA)
+check(detail.data?.system?.name === 'Billing' && dHost?.machine_name === 'web01' && dHost.fingerprints[0].value === FP1 && dHost.addresses.length === 2 && dHost.current_facts === 2,
+  'the knowledge detail shows the machine name, addresses and fingerprints of a host', JSON.stringify(detail.data?.hosts))
+
+// ---- a repeated upload changes nothing ----
+const snapshotRoutes = ['/api/manager/knowledge/registry?limit=200', `/api/manager/knowledge/systems/${S}`, '/api/manager/knowledge/systems?limit=200']
+const before = await Promise.all(snapshotRoutes.map(async (r) => (await get('mgr', r)).text))
+const beforeLookup = (await lookup(devB, [fp(FP1), fp(FP3)])).text
+const repeats = []
+for (const up of [upRegA, upKbA, upRegB]) {
+  const res = await http('POST', '/api/sync/batch', { headers: { authorization: `Bearer ${up.dev.token}` }, json: { v: 1, stream: up.stream, items: up.items } })
+  repeats.push(res.status === 200 && res.data.results.every((r) => r.status === 'duplicate' || r.status === 'rejected'))
+}
+const after = await Promise.all(snapshotRoutes.map(async (r) => (await get('mgr', r)).text))
+check(repeats.every(Boolean) && before.every((t, i) => t === after[i]) && (await lookup(devB, [fp(FP1), fp(FP3)])).text === beforeLookup,
+  'a repeated upload is answered duplicate and changes no answer', snapshotRoutes.filter((_, i) => before[i] !== after[i]).join())
+
+// ---- a rebuild from sync_item equals the state the intake built ----
+execFileSync('npx', ['tsx', 'scripts/rebuild-models.ts'], { env: process.env, stdio: ['ignore', 'ignore', 'inherit'] })
+const rebuilt = await Promise.all(snapshotRoutes.map(async (r) => (await get('mgr', r)).text))
+check(before.every((t, i) => t === rebuilt[i]) && (await lookup(devB, [fp(FP1), fp(FP3)])).text === beforeLookup,
+  'after a rebuild of the models from the stored items every answer is the same', snapshotRoutes.filter((_, i) => before[i] !== rebuilt[i]).join())
+
+// ---- nothing secret-shaped in any answer ----
+const all = answers.join('\n')
+check(!all.includes(BEARER) && !all.includes('Rg7qRg7q') && !/Bearer\s+[A-Za-z0-9._~+/=-]{20,}/.test(all) && !/eyJ[A-Za-z0-9_-]{8,}\.eyJ/.test(all) && !/PRIVATE KEY/.test(all),
+  `none of the ${answers.length} answers holds a refused payload or secret-shaped text`)
+
+process.exit(fails > 0 ? 1 : 0)

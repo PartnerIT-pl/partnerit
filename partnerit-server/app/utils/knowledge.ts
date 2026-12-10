@@ -1,0 +1,45 @@
+// The views of the knowledge-base section, and the addresses of its records. The identifier of a document holds a
+// colon (`system:<uuid>`, `host:<uuid>`, `area:<id>`): it travels percent-encoded, in the page's address and in the API's.
+import type { RegistryHost, RegistryRow } from './api-types'
+
+export const KNOWLEDGE_VIEWS = [
+  { to: '/knowledge', label: 'knowledge.systems' },
+  { to: '/knowledge/registry', label: 'knowledge.registry' },
+  { to: '/knowledge/downloads', label: 'knowledge.downloads' },
+] as const
+
+export const systemPage = (id: string): string => `/knowledge/${segment(id)}`
+export const documentPage = (id: string): string => `/knowledge/documents/${segment(id)}`
+export const versionPage = (id: string, version: number): string => `/knowledge/documents/${segment(id)}/versions/${version}`
+
+/** What a document describes, from its identifier: a system, a host or an area, and that thing's own identifier. */
+export function documentSubject(id: string): { kind: 'system' | 'host' | 'area' | 'other'; id: string } {
+  const at = id.indexOf(':')
+  const kind = at === -1 ? '' : id.slice(0, at)
+  return kind === 'system' || kind === 'host' || kind === 'area' ? { kind, id: id.slice(at + 1) } : { kind: 'other', id }
+}
+
+/** A size in bytes as people read it; the exact number of bytes stays next to it where it matters. */
+export function byteSize(bytes: number, format: (value: number) => string): string {
+  if (bytes < 1024) return `${format(bytes)} B`
+  if (bytes < 1024 * 1024) return `${format(Math.round((bytes / 1024) * 10) / 10)} KiB`
+  return `${format(Math.round((bytes / (1024 * 1024)) * 10) / 10)} MiB`
+}
+
+/** One other system a host of a registry row is in: the same host record (`other_host_id` null), or another station's
+ *  record of the same machine. Information, not a collision (owner's decision, 2026-12-10). */
+export interface AlsoIn {
+  system_id: string
+  other_host_id: string | null
+}
+
+/** The other systems of a host of a registry row: its own record's other placements first, then the systems other
+ *  records of the same machine are placed in (`shared`). Each system once per record. */
+export function alsoIn(row: RegistryRow, host: RegistryHost): AlsoIn[] {
+  const out: AlsoIn[] = (host.system_ids ?? []).filter((id) => id !== row.system_id).map((id) => ({ system_id: id, other_host_id: null }))
+  for (const s of row.shared ?? []) {
+    if (s.host_id !== host.host_id || out.some((o) => o.system_id === s.other_system_id && o.other_host_id === s.other_host_id)) continue
+    out.push({ system_id: s.other_system_id, other_host_id: s.other_host_id })
+  }
+  return out
+}

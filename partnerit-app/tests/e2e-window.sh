@@ -1,0 +1,746 @@
+#!/usr/bin/env bash
+# End-to-end test of the login in the application window against the real server: the server fixture (a PostgreSQL
+# container partnerit-test-auth-pg and the production build on 127.0.0.1), a release build of the window with the `ui-selftest`
+# feature, and one self-test process per case (ui/src/selftest.ts). The window opens on the desktop for a few seconds
+# per case; nothing takes screenshots. A scripted browser (tests/window/browser.sh -> tests/auth/helper.mjs) completes
+# the login with the fake test account; the key store is a file in a temporary directory, the application's configuration
+# is in the same directory, so the owner's key store and configuration are not touched.
+#
+# Cases (see the head of ui/src/selftest.ts): login, seed, stored, ssh (below), revoke (the script revokes the user's
+# tokens on the server while a terminal is open), leave, offline (server stopped, valid ticket), expired (server stopped,
+# ticket past its term; takes about 70 s because the shortest ticket the server allows is 60 s).
+#
+# The ssh case runs the application's tools in the window against a local sshd container (tests/sshd; named
+# partnerit-e2e-window-sshd-<pid>, published on 127.0.0.1 only, the visibly fake passwords of its Dockerfile, removed at the
+# end): the password window, the approval panel, logout and a second login, through the test-only direct tool call (no
+# agent). Afterwards the script checks the audit log, that the typed password is in no file of the run (the
+# application's data, logs, the copy of every event sent to the page, the core's private directory), and that no ssh
+# process, no password socket and no session on the container is left. The fake password reaches the application only
+# through the environment of that one run (PARTNERIT_SELFTEST_SSH_PASSWORD).
+#
+# The agent case (work package 1.3b) starts agents from the window with "Start agent". Free part: the stand-in Claude
+# Code of tests/window/stand-in, put first on PATH for that one run (no model call): the tools it lists through the
+# real partnerit-mcp-bridge, a guarded and a not-guarded launch, closing a tab and logging out end the launches and their
+# processes; the audit log holds the launch records. Paid part, only after the free part passed: one run per CLI of
+# PARTNERIT_E2E_CLIS (default "claude copilot"; empty: free only) starts the real CLI from the window with a first prompt to
+# connect to the sshd container and run uptime; the page answers the host key and types the fake password. The
+# assertions read the window's audit log (the records of that run), never the agent's answer. Outputs of a paid run are
+# kept in partnerit-app/tmp/e2e-window/<cli>-agent/ (git-ignored) and reused: PARTNERIT_E2E_FRESH=1 runs every paid
+# case again, PARTNERIT_E2E_FRESH="claude-agent" only that one; paid runs are logged in tmp/e2e-window/paid-runs.log.
+#
+# The sessions case (work package 1.9) runs the sessions panel against the same kind of container, free (no agent, no
+# model call): two conversations through the test-only direct tool call, the panel's Watch, Pause, Hand back and
+# Disconnect, text typed in the view of the session. Afterwards the script checks the audit log (the pause, the resume,
+# the refused calls, the disconnect by the user) and the container (the file the user typed arrived, the files of the
+# refused or unpaused attempts did not; nothing is left).
+#
+# The audit case (work package 1.8b) runs the audit view against the same kind of container, free: a connect, a command,
+# a destructive command held and cancelled, and a command with a fake secret (assembled at run time from parts) that is
+# refused; then the view's list, filters, expanded row, secret row, live update, the sessions panel's Audit action and
+# the integrity line. Afterwards the script checks what the page counted against the log file (the rows of the session
+# filter and of the kind filter, the secret rule), that the fake secret is in no file of the run, and that the head the
+# integrity line showed is the head of the file's chain as the independent Node verifier of crates/audit computes it.
+#
+# The incidents case (work package 5.5) runs the incidents inbox against the same kind of container, free: a command with a
+# fake secret (assembled at run time from parts) is refused and a command whose output holds another one is redacted; the
+# inbox lists both, a new one appears while the view is open, Confirm and Dismiss decide them with the user's name; a new
+# process of the window (incidents-after) still has both, refuses a second decision, and after the logout refuses every
+# command of the inbox and of the synchronisation. Afterwards the script checks the store file (states, who decided, mode
+# 0600), the audit log (the decisions, the user) and that neither fake secret is in any file of the run.
+#
+# The sync case (work package 5.5) runs the synchronisation against the same container and the server fixture, free: after
+# real activity the indicator says "up to date" with nothing waiting; the script stops the server on the window's signal,
+# the indicator says offline and the waiting count grows, then the script starts it and the queue drains; a second outage
+# ends the window with items waiting, and sync-after (a new process) sends them. Afterwards the script compares the
+# server's database with the local audit log (the same number of records, each record once, the same newest record, no
+# chain break flagged), looks for the incident with its decided state, and for the fake secret in every row received.
+#
+# The work-mode cases (work package job-px2) run first, each in a configuration directory of its own and without the
+# server: mode-choice (a first start: PARTNERIT_WORK_MODE unset, nothing stored; the two tiles, choosing standalone), standalone
+# (a start with the stored standalone mode: no login, a terminal, nothing of the synchronisation, the settings, a change
+# to the server mode cancelled and then confirmed) and mode-pinned (PARTNERIT_WORK_MODE=standalone: the settings are read-only).
+# After each the script reads the mode from settings.json; after standalone also the record of the change in the
+# standalone audit log, and that the run wrote nothing into the data directories of the server mode. The restart itself
+# is not covered here (a build with ui-selftest answers the command instead of restarting); see tests/e2e-mode.sh.
+#
+# The kb case (job-q45.6, job-q45.4) runs the question about a new host and the Systems view against the same kind of
+# container, free, in a data directory of its own (so the container's host is new to its registry): a connect records
+# the host without asking, the Systems view opens its question, which names a new system, the view lists it, shows its
+# document and saves a switched-off collector; last, the connect must have been announced by a notification. Afterwards
+# the script reads the registry file and the settings file.
+#
+# PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login stored ssh
+# sessions audit incidents sync agent kb revoke offline expired) runs only those cases; the stored login is made first when
+# a case of the server mode is among them. Without it every case runs.
+#
+# Prints one PASS:/FAIL: line per assertion; exits 0 only when all pass. The container, the server and the work
+# directory are removed at the end, also after a failure.
+# Environment: PARTNERIT_SELFTEST_TARGET (cargo target directory of the release build, default ~/.cache/partnerit-selftest-target; a
+# separate one, because the shared target/release has crashed the compiler), PARTNERIT_E2E_SKIP_BUILD=1 to reuse the build.
+set -uo pipefail
+APP=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$APP/.." && pwd)
+SERVER="$ROOT/partnerit-server"
+LIM=()
+[ -x "$ROOT/scripts/run-limited.sh" ] && LIM=("$ROOT/scripts/run-limited.sh")
+TARGET=${PARTNERIT_SELFTEST_TARGET:-$HOME/.cache/partnerit-selftest-target}
+BIN="$TARGET/release/partnerit-app"
+OUT="$APP/tmp/e2e-window"
+CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"  # empty: the free agent part only
+FRESH="${PARTNERIT_E2E_FRESH:-}"
+ONLY="${PARTNERIT_E2E_ONLY:-}"
+SEEDED=""
+want() { [ -z "$ONLY" ] || [[ " $ONLY " == *" $1 "* ]]; }
+mkdir -p "$OUT"
+
+# shellcheck source=/dev/null
+source "$SERVER/tests/fixture.sh"
+WORK=$(mktemp -d)
+SSHD="partnerit-e2e-window-sshd-$$"
+SSHD_PORT=""
+cleanup() {
+  fixture_down
+  [ -n "$SSHD_PORT" ] && docker stop -t 1 "$SSHD" >/dev/null 2>&1
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+export E2E_WORK="$WORK" PARTNERIT_E2E_HELPER="$APP/tests/auth/helper.mjs"
+EMAIL=alice@example.invalid
+FAILS=0
+helper() { node "$PARTNERIT_E2E_HELPER" "$@"; }
+
+if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
+  echo "# building the page"
+  (cd "$APP/ui" && "${LIM[@]}" npm run build >"$WORK/ui-build.log" 2>&1) || { echo "FAIL: the page did not build"; tail -20 "$WORK/ui-build.log"; exit 1; }
+  echo "# building the terminal core (sidecars/build-core.sh)"
+  "${LIM[@]}" "$APP/sidecars/build-core.sh" >>"$WORK/cargo-build.log" 2>&1 || { echo "FAIL: the terminal core did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
+  echo "# building the window (release, feature ui-selftest, target $TARGET)"
+  (cd "$APP" && CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" -m 6G cargo build --release -p partnerit-app --features ui-selftest >"$WORK/cargo-build.log" 2>&1) \
+    || { echo "FAIL: the window did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
+  # The helpers go next to the executable, where the window looks for them (the password helper and the two bridges of
+  # the agent launches).
+  (cd "$APP" && CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" cargo build --release -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge >>"$WORK/cargo-build.log" 2>&1) \
+    || { echo "FAIL: the helpers did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
+fi
+[ -x "$BIN" ] || { echo "FAIL: $BIN does not exist"; exit 1; }
+for h in partnerit-askpass partnerit-mcp-bridge partnerit-hook-bridge; do
+  [ -x "$TARGET/release/$h" ] || { echo "FAIL: $TARGET/release/$h does not exist"; exit 1; }
+done
+
+fixture_up || { echo "FAIL: the server fixture did not start"; exit 1; }
+helper ensure-user "$EMAIL" manager,operator >/dev/null || { echo "FAIL: could not create the test user"; exit 1; }
+USER_ID=$(tr -d '\n' <"$WORK/$EMAIL.id")
+
+# The application's side of the test: all of it is read only by a build with the ui-selftest feature.
+# PARTNERIT_SIDECAR_DIR: the verified bd of the source tree (a build with ui-selftest does not search the source tree).
+# The terminal core needs nothing: the build copied it next to the window's executable.
+export PARTNERIT_SIDECAR_DIR="$APP/sidecars/bin"
+export PARTNERIT_UI_SELFTEST=1 PARTNERIT_SELFTEST_DIR="$WORK/app" PARTNERIT_SELFTEST_BROWSER="$APP/tests/window/browser.sh"
+export PARTNERIT_SELFTEST_EMAIL="$EMAIL" PARTNERIT_SERVER_URL="$E2E_BASE_URL"
+# The cases below test the server mode (the login). Without a work mode the window would show the choice and start no work.
+export PARTNERIT_WORK_MODE=server
+export PARTNERIT_SELFTEST_TUNING="tick=1,renew=3,retry=2,leeway=0"
+mkdir -p "$PARTNERIT_SELFTEST_DIR"
+
+# run_case <case> <LANG> [background-script-function]: one process, one JSON object, PASS/FAIL lines.
+run_case() {
+  local name=$1 lang=$2 driver=${3:-}
+  if [ -n "$ONLY" ] && ! want "${name%-after}"; then
+    # The stored login is the one thing the other cases need; make it once (the work-mode cases do not need it).
+    if [ "$name" = seed ] && [ -z "$SEEDED" ] && needs_login; then SEEDED=1; else echo "# case $name skipped (PARTNERIT_E2E_ONLY)"; return; fi
+  fi
+  local out="$WORK/$name.json"
+  echo "# case $name (LANG=$lang)"
+  rm -f "$PARTNERIT_SELFTEST_DIR"/signal-*
+  LANG=$lang PARTNERIT_SELFTEST_CASE=$name "${LIM[@]}" "$BIN" >"$out" 2>"$WORK/$name.err" &
+  local pid=$!
+  [ -n "$driver" ] && "$driver" "$pid"
+  wait "$pid"
+  local code=$?
+  RUN_CODE=$code
+  node "$APP/tests/window/report.mjs" "$name" "$out" "$code" || { FAILS=$((FAILS+1)); echo "--- stderr of the run"; tail -15 "$WORK/$name.err"; }
+}
+
+# PARTNERIT_E2E_ONLY names a case of the server mode (anything but the three work-mode cases).
+needs_login() {
+  local c
+  for c in $ONLY; do
+    case $c in mode-choice | standalone | mode-pinned) ;; *) return 0 ;; esac
+  done
+  return 1
+}
+
+# While the revoke case runs: wait until its terminal is open, then revoke the user's refresh tokens on the server.
+revoke_when_ready() {
+  local pid=$1
+  for _ in $(seq 1 240); do
+    [ -e "$PARTNERIT_SELFTEST_DIR/signal-ready" ] && break
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.25
+  done
+  helper revoke-sessions "$USER_ID" >/dev/null || echo "FAIL: revoke: the server did not accept the revocation"
+}
+
+pass() { echo "PASS: $*"; }
+fail() { echo "FAIL: $*"; FAILS=$((FAILS+1)); }
+
+# The sshd container of the ssh case, with a directory of 7 files for the held rm -rf.
+start_sshd() {
+  "${LIM[@]}" docker build -q -t partnerit-test-sshd:local "$APP/tests/sshd" >/dev/null || { echo "FAIL: docker build of the test sshd"; return 1; }
+  docker run --rm -d --name "$SSHD" --hostname partnerit-e2e-window -p 127.0.0.1::22 partnerit-test-sshd:local >/dev/null || { echo "FAIL: docker run of the test sshd"; return 1; }
+  SSHD_PORT=$(docker port "$SSHD" 22/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
+  for _ in $(seq 50); do
+    (exec 3<>/dev/tcp/127.0.0.1/"$SSHD_PORT" && head -c4 <&3 | grep -q SSH-) 2>/dev/null && break
+    sleep 0.2
+  done
+  docker exec "$SSHD" sh -c 'mkdir -p /tmp/partnerit-win/build/sub && for i in 1 2 3 4 5 6 7; do echo x > /tmp/partnerit-win/build/sub/f$i; done; chown -R tester:tester /tmp/partnerit-win'
+  echo "# container $SSHD on 127.0.0.1:$SSHD_PORT"
+}
+
+# What the ssh case left and recorded.
+check_ssh_case() {
+  local password=$1 private
+  private="${TMPDIR:-/tmp}/partnerit-test-$(printf '%s' "$USER" | tr -cd '[:alnum:]' | cut -c1-16)"
+  python3 - "$PARTNERIT_SELFTEST_DIR/data/audit" <<'PY' && pass "ssh: the audit log holds the tool calls and the approval records" || fail "ssh: the audit log holds the tool calls and the approval records"
+import json, pathlib, sys
+recs = [json.loads(l) for f in pathlib.Path(sys.argv[1]).glob("*.jsonl") for l in f.read_text().splitlines() if l.strip()]
+kinds = [r["kind"] for r in recs]
+def has(pred, what):
+    if not any(pred(r) for r in recs):
+        print(f"  missing: {what}"); return False
+    return True
+ok = all([
+    has(lambda r: r["kind"] == "tool_call_started" and r["data"].get("tool") == "tmux_ssh_run" and "uptime" in r["data"].get("arguments_summary", ""), "tmux_ssh_run uptime"),
+    has(lambda r: r["kind"] == "tool_call_started" and r["data"].get("tool") == "tmux_ssh_connect", "tmux_ssh_connect"),
+    has(lambda r: r["kind"] == "approval_requested", "approval_requested"),
+    has(lambda r: r["kind"] == "approval_cancelled", "approval_cancelled"),
+    has(lambda r: r["kind"] == "approval_approved", "approval_approved"),
+    has(lambda r: r["kind"] == "approval_used", "approval_used"),
+    has(lambda r: r["kind"] == "approval_decision" and r["data"].get("via") == "panel" and r["data"].get("decided_by") == "user", "approval_decision via the panel"),
+    has(lambda r: r["kind"] == "tool_call_finished" and r["data"].get("outcome", {}).get("code") == "held_for_approval" if isinstance(r["data"].get("outcome"), dict) else False, "a held tool call"),
+])
+print(f"  {len(recs)} records")
+sys.exit(0 if ok else 1)
+PY
+  if grep -q '"ssh-prompts"' "$PARTNERIT_SELFTEST_DIR/events.jsonl" 2>/dev/null && grep -q 'host_key_unknown' "$PARTNERIT_SELFTEST_DIR/events.jsonl" \
+    && grep -rqF uptime "$PARTNERIT_SELFTEST_DIR/data/audit"; then
+    pass "ssh: the copy of the page's events and the audit log hold the known positives"
+  else
+    fail "ssh: the copy of the page's events and the audit log hold the known positives"
+  fi
+  local found
+  found=$(grep -rlF -- "$password" "$WORK" "$private" 2>/dev/null)
+  if [ -z "$found" ]; then pass "ssh: the typed password is in no file of the run, no audit record and no event sent to the page"
+  else fail "ssh: the typed password was found in: $found"; fi
+  if pgrep -f -- "-p $SSHD_PORT " >/dev/null; then fail "ssh: an ssh process of the application is left"; else pass "ssh: no ssh process is left"; fi
+  if [ -e "$private/askpass" ]; then fail "ssh: the password socket's directory is left ($private/askpass)"; else pass "ssh: no password socket is left"; fi
+  if docker exec "$SSHD" pgrep -u tester >/dev/null; then fail "ssh: a session of the test account is left on the container"; else pass "ssh: no session is left on the container"; fi
+  if docker exec "$SSHD" test -e /tmp/partnerit-win/build; then fail "ssh: the approved rm -rf did not remove the directory"; else pass "ssh: the approved rm -rf removed the directory"; fi
+  if grep -qF "127.0.0.1:$SSHD_PORT" "$PARTNERIT_SELFTEST_DIR/data/systems/systems.json" 2>/dev/null; then
+    pass "ssh: the registry of hosts recorded the container's host after the connect"
+  else fail "ssh: the registry of hosts did not record the container's host ($PARTNERIT_SELFTEST_DIR/data/systems/systems.json)"; fi
+}
+
+# What the sessions case left and recorded.
+check_sessions_case() {
+  local password=$1 private
+  private="${TMPDIR:-/tmp}/partnerit-test-$(printf '%s' "$USER" | tr -cd '[:alnum:]' | cut -c1-16)"
+  python3 - "$PARTNERIT_SELFTEST_DIR/data/audit" <<'PY' && pass "sessions: the audit log holds the pause, the resume, the refused calls and the disconnect by the user" || fail "sessions: the audit log holds the pause, the resume, the refused calls and the disconnect by the user"
+import json, pathlib, sys
+recs = [json.loads(l) for f in pathlib.Path(sys.argv[1]).glob("*.jsonl") for l in f.read_text().splitlines() if l.strip()]
+def has(pred, what):
+    if not any(pred(r) for r in recs):
+        print(f"  missing: {what}"); return False
+    return True
+d = lambda r: r.get("data", {})
+ok = all([
+    has(lambda r: r["kind"] == "ssh_session_paused" and d(r).get("by"), "ssh_session_paused with the user"),
+    has(lambda r: r["kind"] == "ssh_session_resumed" and d(r).get("by"), "ssh_session_resumed with the user"),
+    has(lambda r: r["kind"] == "ssh_paused_refused" and d(r).get("tool") == "tmux_ssh_run", "ssh_paused_refused of tmux_ssh_run"),
+    has(lambda r: r["kind"] == "ssh_lease_refused", "ssh_lease_refused (conversation B)"),
+    has(lambda r: r["kind"] == "ssh_session_disconnected_by_user" and d(r).get("by"), "ssh_session_disconnected_by_user"),
+    has(lambda r: r["kind"] == "tool_call_finished" and "second-window-selftest" in json.dumps(r), "a tool call of the second conversation"),
+])
+# The pause and the resume are the user's: they name no conversation.
+for r in recs:
+    if r["kind"] in ("ssh_session_paused", "ssh_session_resumed", "ssh_session_disconnected_by_user") and "conv-window-selftest" in json.dumps(r):
+        print(f"  {r['kind']} names a conversation"); ok = False
+print(f"  {len(recs)} records")
+sys.exit(0 if ok else 1)
+PY
+  if docker exec "$SSHD" test -e /tmp/partnerit-sessions-user; then pass "sessions: the text typed in the view while the agents were paused reached the session"
+  else fail "sessions: the text typed in the view while the agents were paused did not reach the session"; fi
+  for f in nopause paused b; do
+    if docker exec "$SSHD" test -e "/tmp/partnerit-sessions-$f"; then fail "sessions: /tmp/partnerit-sessions-$f exists (text or a command that must not arrive did)"
+    else pass "sessions: /tmp/partnerit-sessions-$f does not exist"; fi
+  done
+  local found
+  found=$(grep -rlF -- "$password" "$WORK" "$private" 2>/dev/null)
+  if [ -z "$found" ]; then pass "sessions: the typed password is in no file of the run and no event sent to the page"
+  else fail "sessions: the typed password was found in: $found"; fi
+  if pgrep -f -- "-p $SSHD_PORT " >/dev/null; then fail "sessions: an ssh process of the application is left"; else pass "sessions: no ssh process is left"; fi
+  if docker exec "$SSHD" pgrep -u tester >/dev/null; then fail "sessions: a session of the test account is left on the container"; else pass "sessions: no session is left on the container"; fi
+}
+
+# What the audit case counted in the page and what the log file says.
+check_audit_case() {
+  local password=$1 private stem="FaKe0ExAmPlE1q7W""9z2X" file prefix verifier
+  private="${TMPDIR:-/tmp}/partnerit-test-$(printf '%s' "$USER" | tr -cd '[:alnum:]' | cut -c1-16)"
+  file=$(audit_file)
+  verifier="$ROOT/partnerit-app/crates/audit/tests/verify_chain.mjs"
+  python3 - "$WORK/audit.json" "$file" <<'PY' && pass "audit: the counts of the page match the log file (session filter, kind filter, the secret rule)" || fail "audit: the counts of the page match the log file (session filter, kind filter, the secret rule)"
+import json, sys
+text = [l for l in open(sys.argv[1]).read().splitlines() if l.startswith("{")][-1]
+a = json.loads(text)["audit"]
+recs = [json.loads(l) for l in open(sys.argv[2]).read().splitlines() if l.strip()]
+ok = True
+def check(cond, what):
+    global ok
+    print(f"  {'ok' if cond else 'WRONG'}: {what}")
+    ok = ok and cond
+in_range = lambda r: any(r.get("session") == g["key"] and r["seq"] >= g["from"] and (g["to"] is None or r["seq"] <= g["to"]) for g in a["session_ranges"])
+in_session = lambda r: (r.get("data") or {}).get("session") == a["session"] or in_range(r)
+n = sum(1 for r in recs if r["seq"] <= a["session_max_seq"] and in_session(r))
+check(n == a["session_rows"] and n > 0, f"session {a['session']}: the page listed {a['session_rows']} rows, the log has {n} up to record {a['session_max_seq']} (of {len(recs)} records; the page's unfiltered list had {a['unfiltered_rows']})")
+check(a["session_rows"] < a["unfiltered_rows"], "the session filter narrowed the list")
+k = sum(1 for r in recs if r["seq"] <= a["kinds_max_seq"] and r["kind"] in a["kinds"])
+check(k == a["kinds_rows"] and k > 0, f"kinds {', '.join(a['kinds'])}: the page listed {a['kinds_rows']} rows, the log has {k}")
+secret = [r for r in recs if r["kind"] == "secret_detected" and r["data"].get("route") == "command"]
+blocked = [r for r in recs if r["kind"] == "ssh_command_blocked" and r["data"].get("rule") == a["secret_rule"]]
+check(any(r["data"].get("rule") == a["secret_rule"] for r in secret) and a["secret_route"] == "command", f"a secret_detected record of route command with the rule {a['secret_rule']} is in the log")
+check(len(blocked) >= 1, "the refused command is recorded as blocked with the same rule")
+check(not any("text" in r["data"] or "command" in r["data"] for r in blocked), "the blocked record carries no command text")
+sys.exit(0 if ok else 1)
+PY
+  prefix="$WORK/audit-prefix.jsonl"
+  python3 - "$WORK/audit.json" "$file" "$prefix" <<'PY'
+import json, sys
+text = [l for l in open(sys.argv[1]).read().splitlines() if l.startswith("{")][-1]
+v = json.loads(text)["audit"]["verify"]
+open(sys.argv[3], "w").write("".join(open(sys.argv[2]).read().splitlines(True)[: v["last_seq"]]))
+print(json.dumps(v))
+PY
+  local head count hash want_count want_hash
+  head=$(node "$verifier" "$prefix" 2>&1)
+  count=$(sed -n 's/.*count=\([0-9]*\).*/\1/p' <<<"$head")
+  hash=$(sed -n 's/.*last_hash=\([0-9a-f]*\).*/\1/p' <<<"$head")
+  want_count=$(python3 -c "import json,sys;print(json.loads([l for l in open(sys.argv[1]).read().splitlines() if l.startswith('{')][-1])['audit']['verify']['count'])" "$WORK/audit.json")
+  want_hash=$(python3 -c "import json,sys;print(json.loads([l for l in open(sys.argv[1]).read().splitlines() if l.startswith('{')][-1])['audit']['verify']['last_hash'])" "$WORK/audit.json")
+  if [ -n "$count" ] && [ "$count" = "$want_count" ] && [ -n "$want_hash" ] && [[ "$hash" == "$want_hash"* ]]; then
+    pass "audit: the integrity line (count $want_count, head $want_hash) is the head of the file's chain by the independent verifier"
+  else fail "audit: the integrity line says count $want_count head $want_hash; the verifier says: $head"; fi
+  if node "$verifier" "$file" | grep -q '^OK'; then pass "audit: the whole log verifies after the run"; else fail "audit: the whole log does not verify"; fi
+  local found
+  found=$(grep -rlF -- "$stem" "$WORK" "$private" 2>/dev/null)
+  if [ -z "$found" ]; then pass "audit: the fake secret is in no file of the run: not the log, not the copy of the page's events"
+  else fail "audit: the fake secret was found in: $found"; fi
+  found=$(grep -rlF -- "$password" "$WORK" "$private" 2>/dev/null)
+  if [ -z "$found" ]; then pass "audit: the typed password is in no file of the run"; else fail "audit: the typed password was found in: $found"; fi
+  if docker exec "$SSHD" test -d /tmp/partnerit-audit-dir; then pass "audit: the cancelled rm -rf left the directory"; else fail "audit: the cancelled rm -rf removed the directory"; fi
+  if pgrep -f -- "-p $SSHD_PORT " >/dev/null; then fail "audit: an ssh process of the application is left"; else pass "audit: no ssh process is left"; fi
+  if docker exec "$SSHD" pgrep -u tester >/dev/null; then fail "audit: a session of the test account is left on the container"; else pass "audit: no session is left on the container"; fi
+}
+
+# What the incidents cases left and recorded.
+check_incidents_case() {
+  local stem="FaKe0ExAmPlE1q7W""9z2X" token2 private store file
+  token2="gh""p_IncFake0Xq7ZpL2mN8vB4cR6tY1wQ9eD5kS3"
+  private="${TMPDIR:-/tmp}/partnerit-test-$(printf '%s' "$USER" | tr -cd '[:alnum:]' | cut -c1-16)"
+  store=$(ls "$PARTNERIT_SELFTEST_DIR"/data/incidents/*.json 2>/dev/null | head -1)
+  file=$(audit_file)
+  python3 - "$WORK/incidents.json" "$WORK/incidents-after.json" "$store" "$file" "$USER_ID" <<'PY' && pass "incidents: the store file holds both incidents with their states and the user who decided, the audit log holds the decisions" || fail "incidents: the store file holds both incidents with their states and the user who decided, the audit log holds the decisions"
+import json, os, stat, sys
+def report(path):
+    return json.loads([l for l in open(path).read().splitlines() if l.startswith("{")][-1])
+first = report(sys.argv[1])["incidents"]
+after = report(sys.argv[2])["incidents_after"]
+store = json.load(open(sys.argv[3]))
+recs = [json.loads(l) for l in open(sys.argv[4]).read().splitlines() if l.strip()]
+user = sys.argv[5]
+ok = True
+def check(cond, what):
+    global ok
+    print(f"  {'ok' if cond else 'WRONG'}: {what}")
+    ok = ok and cond
+by_id = {i["id"]: i for i in store["incidents"]}
+a, b = first["first"]["id"], first["second"]["id"]
+check(set(by_id) == {a, b}, f"the store holds exactly the two incidents the page listed ({len(by_id)} in the file)")
+check(by_id[a]["state"]["state"] == "confirmed" and by_id[a]["state"]["by"] == user, "the first is confirmed by the logged-in user")
+check(by_id[b]["state"]["state"] == "dismissed" and by_id[b]["state"]["by"] == user, "the second is dismissed by the logged-in user")
+check(by_id[a]["route"] == "command" and by_id[b]["route"] == "tool_result", f"the routes are command and tool_result ({by_id[a]['route']}, {by_id[b]['route']})")
+check(all(i["rule"].startswith("text.secret.") or ".secret." in i["rule"] for i in by_id.values()), "every incident names a rule")
+check(set(after["ids"]) == {a, b}, "the restarted window listed the same two incidents")
+check(stat.S_IMODE(os.stat(sys.argv[3]).st_mode) == 0o600, "the store file is private (0600)")
+decisions = {r["data"].get("incident_id"): r for r in recs if r["kind"] in ("incident_confirmed", "incident_dismissed")}
+check(decisions.get(a, {}).get("kind") == "incident_confirmed" and decisions.get(b, {}).get("kind") == "incident_dismissed", "the audit log holds incident_confirmed and incident_dismissed")
+check(all(r.get("user") == user and not r.get("conversation") for r in decisions.values()), "the decisions carry the user and no conversation")
+check(sum(1 for r in recs if r["kind"] == "secret_detected" and r["data"].get("route") in ("command", "tool_result")) >= 2, "the audit log holds a secret_detected record for each route")
+sys.exit(0 if ok else 1)
+PY
+  local found
+  found=$(grep -rlaF -e "$stem" -e "$token2" "$WORK" "$private" 2>/dev/null)
+  if [ -z "$found" ]; then pass "incidents: neither fake secret is in any file of the run (page events, store, queue, audit log, reports)"
+  else fail "incidents: a fake secret was found in: $found"; fi
+  local password=$1
+  found=$(grep -rlF -- "$password" "$WORK" "$private" 2>/dev/null)
+  if [ -z "$found" ]; then pass "incidents: the typed password is in no file of the run"; else fail "incidents: the typed password was found in: $found"; fi
+  if pgrep -f -- "-p $SSHD_PORT " >/dev/null; then fail "incidents: an ssh process of the application is left"; else pass "incidents: no ssh process is left"; fi
+}
+
+# While the sync case runs: the window signals, the script stops and starts the server.
+sync_driver() {
+  local pid=$1
+  waits() { for _ in $(seq 1 1800); do [ -e "$PARTNERIT_SELFTEST_DIR/signal-$1" ] && return 0; kill -0 "$pid" 2>/dev/null || return 1; sleep 0.25; done; return 1; }
+  waits stop-server && { fixture_stop_server || echo "FAIL: sync: the server did not stop"; }
+  waits start-server && { fixture_start_server || echo "FAIL: sync: the server did not start"; }
+  waits stop-server-2 && { fixture_stop_server || echo "FAIL: sync: the server did not stop (second time)"; }
+  while kill -0 "$pid" 2>/dev/null; do sleep 0.25; done   # the window ends with items waiting
+  curl -s "$E2E_BASE_URL/api/health" 2>/dev/null | grep -q '"status":"ok"' || fixture_start_server || echo "FAIL: sync: the server did not start for the next run"
+}
+
+psql_q() { docker exec "$E2E_PG_CONTAINER" psql -U postgres -d partnerit_test -Atc "$1"; }
+
+# The server's database against the local audit log, after the window was restarted in the middle of the sending.
+check_sync_case() {
+  local stem="FaKe0ExAmPlE1q7W""9z2X" token2="gh""p_IncFake0Xq7ZpL2mN8vB4cR6tY1wQ9eD5kS3" file device lines last got sid
+  file=$(audit_file)
+  device=$(basename "$file" .jsonl)
+  lines=$(grep -c . "$file")
+  last=$(python3 -c "import json,sys;print(json.loads([l for l in open(sys.argv[1]).read().splitlines() if l.strip()][-1])['seq'])" "$file")
+  got=$(psql_q "select count(*) || ',' || count(distinct object) || ',' || coalesce(min(number),0) || ',' || coalesce(max(number),0) || ',' || coalesce(max(object::int),0) from sync_item where device_id='$device' and stream='audit'")
+  [ "$got" = "$lines,$lines,1,$lines,$last" ]
+  if [ $? = 0 ]; then pass "sync: the server holds this device's $lines audit records, each once, numbers 1..$lines, the newest record $last: the local log"
+  else fail "sync: the server's audit stream is count,distinct,min,max,newest=$got; the local log has $lines records, the newest $last"; fi
+  got=$(psql_q "select coalesce(string_agg(kind || ':' || stream, ','), '') from sync_flag where device_id='$device'")
+  [ -z "$got" ] && pass "sync: the audit chain is unbroken and the server flagged nothing" || fail "sync: the server flagged: $got"
+  got=$(psql_q "select count(*) from sync_item where device_id='$device' and rejected_rule is not null")
+  [ "$got" = "0" ] && pass "sync: the server refused no item" || fail "sync: the server refused $got item(s)"
+  got=$(psql_q "select count(*) from sync_item where device_id='$device' and (payload::text like '%$stem%' or payload::text like '%$token2%')")
+  [ "$got" = "0" ] && pass "sync: the fake secret is in no row the server received" || fail "sync: the fake secret is in $got row(s) of the server"
+  sid=$(python3 -c "import json,sys;print(json.loads([l for l in open(sys.argv[1]).read().splitlines() if l.startswith('{')][-1])['sync']['incident_id'])" "$WORK/sync.json")
+  got=$(psql_q "select string_agg(kind || ':' || coalesce(payload->'state'->>'state', ''), ',' order by number) from sync_item where device_id='$device' and stream='incidents' and subject='$sid'")
+  [ "$got" = "incident:open,incident_state:confirmed" ] && pass "sync: the server holds the incident with its decided state (confirmed)" || fail "sync: the server holds for the incident: $got"
+  if [ -f "$WORK/incidents.json" ] && want incidents; then
+    got=$(psql_q "select string_agg(subject || '=' || coalesce(payload->'state'->>'state', ''), ',' order by number) from sync_item where device_id='$device' and stream='incidents' and kind='incident_state'")
+    python3 - "$WORK/incidents.json" "$got" <<'PY' && pass "sync: the server holds the decisions of the incidents case too (confirmed and dismissed)" || fail "sync: the decisions of the incidents case: $got"
+import json, sys
+r = json.loads([l for l in open(sys.argv[1]).read().splitlines() if l.startswith("{")][-1])["incidents"]
+have = dict(x.split("=", 1) for x in sys.argv[2].split(",") if "=" in x)
+sys.exit(0 if have.get(r["first"]["id"]) == "confirmed" and have.get(r["second"]["id"]) == "dismissed" else 1)
+PY
+  fi
+  python3 - "$WORK/sync.json" "$WORK/sync-after.json" <<'PY' && pass "sync: the page saw offline with a growing count, the drain, and the restart sending what was waiting" || fail "sync: the page's counts do not show the outage and the restart"
+import json, sys
+def report(path):
+    return json.loads([l for l in open(path).read().splitlines() if l.startswith("{")][-1])
+a, b = report(sys.argv[1])["sync"], report(sys.argv[2])["sync_after"]
+ok = True
+def check(cond, what):
+    global ok
+    print(f"  {'ok' if cond else 'WRONG'}: {what}")
+    ok = ok and cond
+check(a["offline"]["grown"] > a["offline"]["first"] > 0, f"the waiting count grew while offline ({a['offline']})")
+check(a["drained"]["pending"] == 0 and a["drained"]["state"] == "up_to_date", "the queue drained after the server returned")
+check(a["at_exit"]["pending"] > 0, f"the window ended with {a['at_exit']['pending']} item(s) waiting")
+check(b["first"]["audit_queued"] >= a["at_exit"]["audit_queued"], "the restarted window's queue still held what was waiting")
+check(b["done"]["pending"] == 0 and b["done"]["audit_acked"] == b["done"]["head"], "the restarted window sent everything")
+sys.exit(0 if ok else 1)
+PY
+}
+
+# What the kb case stored: the files of the registry and of the collection settings must hold what the page reported.
+check_kb_case() {
+  local password=$1 private found
+  private="${TMPDIR:-/tmp}/partnerit-test-$(printf '%s' "$USER" | tr -cd '[:alnum:]' | cut -c1-16)"
+  python3 - "$WORK/kb.json" "$PARTNERIT_SELFTEST_DIR/data/systems/systems.json" "$PARTNERIT_SELFTEST_DIR/data/kb/collection-settings.json" "$SSHD_PORT" <<'PY' && pass "kb: the registry file holds both named systems with the container's host in the second only, and the settings file the switched-off collector" || fail "kb: the registry file holds both named systems with the container's host in the second only, and the settings file the switched-off collector"
+import json, sys
+text = [l for l in open(sys.argv[1]).read().splitlines() if l.startswith("{")][-1]
+k = json.loads(text).get("kb") or {}
+ok = True
+def check(cond, what):
+    global ok
+    print(f"  {'ok' if cond else 'WRONG'}: {what}")
+    ok = ok and cond
+check(bool(k), "the page reported the system and the host")
+reg = json.dumps(json.load(open(sys.argv[2])))
+none = "\u0000not reported"   # a value no file holds, so a missing report fails every check below
+check(f'"{k.get("system_id", none)}"' in reg and f'"{k.get("name", none)}"' in reg and f'"{k.get("prefix", none)}"' in reg, f"systems.json holds system {k.get('system_id')} \"{k.get('name')}\" ({k.get('prefix')})")
+check(f'"{k.get("host_id", none)}"' in reg and f"127.0.0.1:{sys.argv[4]}" in reg, f"systems.json holds host {k.get('host_id')} at 127.0.0.1:{sys.argv[4]}")
+# job-1tm.5: the host was added to a second system, then taken out of the first one: only the second placement is left.
+regj = json.load(open(sys.argv[2]))
+host = next((h for h in regj.get("hosts", []) if h.get("id") == k.get("host_id", none)), {})
+check(f'"{k.get("second_system_id", none)}"' in reg and f'"{k.get("second_name", none)}"' in reg, f"systems.json holds the second system {k.get('second_system_id')} \"{k.get('second_name')}\"")
+check(host.get("systems") == [k.get("second_system_id", none)] and k.get("systems_after") == host.get("systems"), f"the host is in the second system only, as the page reported: {host.get('systems')}")
+try:
+    st = json.load(open(sys.argv[3]))
+except FileNotFoundError:
+    st = {}
+sw = (st.get("systems") or {}).get(k.get("system_id", none)) or {}
+check("linux.listening" in sw.get("disabled", []), f"collection-settings.json switches linux.listening off for the system: {sw}")
+check(bool(k) and not (st.get("hosts") or {}).get(k.get("host_id", none)), "the host has no switches of its own (the self-test changed only the system's)")
+sys.exit(0 if ok else 1)
+PY
+  found=$(grep -rlF -- "$password" "$WORK" "$private" 2>/dev/null)
+  if [ -z "$found" ]; then pass "kb: the typed password is in no file of the run and no event sent to the page"
+  else fail "kb: the typed password was found in: $found"; fi
+  if docker exec "$SSHD" pgrep -u tester >/dev/null; then fail "kb: a session of the test account is left on the container"; else pass "kb: no session is left on the container"; fi
+}
+
+audit_file() { ls "$PARTNERIT_SELFTEST_DIR"/data/audit/*.jsonl 2>/dev/null | head -1; }
+# `grep -c` prints 0 and fails on an empty file, so `|| echo 0` alone would print two lines.
+audit_lines() { local f; f=$(audit_file); if [ -n "$f" ]; then grep -c . "$f" || true; else echo 0; fi; }
+fresh() { [ "$FRESH" = 1 ] || [[ " $FRESH " == *" $1 "* ]]; }
+needs() { [ ! -f "$OUT/$1/run.json" ] || fresh "$1"; }
+fresh_state() { [ -e "$1" ] && mv "$1" "$1.old-$(date +%s%N)"; mkdir -p "$1"; }
+
+# The free agent case: the stand-in first on PATH, two work directories (one tells the stand-in to skip its hook), and
+# a third one a launch moves to with `/cd` (job-gpf), holding `victim` with two fake files for the measurement of a held
+# `rm -r victim`.
+run_agent_free() {
+  local wd="$WORK/agent-work" first events_first
+  mkdir -p "$wd/guarded" "$wd/unguarded" "$wd/moved/victim"
+  touch "$wd/unguarded/partnerit-stand-in-no-hooks"
+  echo fake-content-1 > "$wd/moved/victim/a.txt"
+  echo fake-content-2 > "$wd/moved/victim/b.txt"
+  first=$(audit_lines)
+  events_first=$(cat "$PARTNERIT_SELFTEST_DIR/events.jsonl" 2>/dev/null | wc -l)
+  local before=$FAILS
+  PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent en_US.UTF-8
+  if python3 "$APP/tests/window/agent_assert.py" free "$(audit_file)" "$first"; then
+    pass "agent: the audit log holds the launch records (guarded, not guarded with its reason, stopped)"
+  else fail "agent: the audit log holds the launch records (guarded, not guarded with its reason, stopped)"; fi
+  # job-gpf and job-4ga: the launch that moved and then ended by itself, in the audit log and in the events to the page.
+  if python3 - "$(audit_file)" "$first" "$PARTNERIT_SELFTEST_DIR/events.jsonl" "$events_first" <<'PY'
+import json, sys
+path, first, events_path, events_first = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+recs = [json.loads(l) for l in open(path).read().splitlines() if l.strip()][first:]
+def say(ok, text):
+    print(f"  {'ok' if ok else 'missing'}: {text}")
+    return ok
+moves = [r for r in recs if r["kind"] == "agent_directory_changed"]
+moved = [r for r in moves if r["data"].get("directory", "").endswith("/moved") and r["data"].get("previous", "").endswith("/guarded")]
+conv = moved[0]["conversation"] if moved else None
+mine = [r for r in recs if conv and r.get("conversation") == conv]
+kinds = [r["kind"] for r in mine]
+held = [r for r in mine if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool" and r["data"].get("gate") == "held"]
+how = [r["data"] for r in mine if r["kind"] == "agent_stop_reason"]
+stopped_then_how = "agent_stopped" in kinds and kinds[kinds.index("agent_stopped") + 1:kinds.index("agent_stopped") + 2] == ["agent_stop_reason"]
+all_how = [r["data"].get("ended_by") for r in recs if r["kind"] == "agent_stop_reason"]
+events = [json.loads(l) for l in open(events_path).read().splitlines() if l.strip()][events_first:]
+ended = [e["payload"] for e in events if e.get("event") == "agent_ended"]
+ok = all([
+    say(len(moved) == 1, f"agent_directory_changed from .../guarded to .../moved ({len(moves)} directory records)"),
+    say(len(held) == 1, "the pre-tool hook of rm -r victim was held for this launch"),
+    say(stopped_then_how, "agent_stopped of this launch is followed by agent_stop_reason"),
+    say(how == [{"cli": "claude", "ended_by": "program_ended", "reason": "exited", "exit_code": 3, "signal": None}],
+        f"the launch ended by itself with exit code 3: {how}"),
+    say("tab_closed" in all_how and "session_ended" in all_how, f"the other launches ended by tab and by logout: {all_how}"),
+    say([(e.get("exit_code"), e.get("reason")) for e in ended if e.get("conversation") == conv] == [(3, "exited")],
+        f"one agent_ended event to the page for this launch: {ended}"),
+    # The launch the page closes by itself (the self-test's next step): its program exited with code 0.
+    say([(e.get("exit_code"), e.get("reason")) for e in ended if e.get("conversation") != conv] == [(0, "exited")],
+        "one more agent_ended event to the page, for the launch that exited with code 0"),
+    say(sorted(r["data"].get("exit_code") for r in recs if r["kind"] == "agent_stop_reason" and r["data"].get("ended_by") == "program_ended") == [0, 3],
+        "agent_stop_reason program_ended is recorded for exactly those two launches (exit codes 0 and 3)"),
+])
+sys.exit(0 if ok else 1)
+PY
+  then pass "agent: a launch that moved with /cd and ended with /exit is recorded with its directory and how it ended"
+  else fail "agent: a launch that moved with /cd and ended with /exit is recorded with its directory and how it ended"; fi
+  if [ -f "$wd/moved/victim/a.txt" ]; then pass "agent: the held rm -r did not run"; else fail "agent: the held rm -r ran"; fi
+  if pgrep -f -- "$APP/tests/window/stand-in/claude" >/dev/null; then fail "agent: a stand-in process is left"; else pass "agent: no stand-in process is left"; fi
+  [ "$FAILS" = "$before" ]
+}
+
+# One paid agent case: the real CLI from the window. Outputs are saved in $OUT/<cli>-agent and reused.
+run_agent_paid() {
+  local cli=$1 st="$OUT/$1-agent" model=""
+  [ "$cli" = claude ] && model=haiku   # the cheapest option the driver scripts use; Copilot keeps its default
+  if needs "$cli-agent"; then
+    fresh_state "$st"
+    echo "$(date -Is) $cli agent" >> "$OUT/paid-runs.log"
+    rm -f "$PARTNERIT_SELFTEST_DIR/ssh-home/known_hosts"     # so the CLI's connect meets the host-key question
+    local wd first
+    wd=$(mktemp -d "$WORK/agent-$cli-XXXXXX")
+    first=$(audit_lines)
+    PARTNERIT_SELFTEST_AGENT_CLI=$cli PARTNERIT_SELFTEST_AGENT_MODEL=$model PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent-paid en_US.UTF-8
+    cp "$WORK/agent-paid.json" "$st/run.json"; cp "$WORK/agent-paid.err" "$st/run.err"; echo "$RUN_CODE" > "$st/run.code"
+    cp "$(audit_file)" "$st/audit.jsonl"; echo "$first" > "$st/audit-first-line"
+    cp "$PARTNERIT_SELFTEST_DIR/events.jsonl" "$st/events.jsonl" 2>/dev/null
+  else
+    echo "# $cli-agent: reusing saved outputs ($st)"
+    node "$APP/tests/window/report.mjs" "$cli-agent" "$st/run.json" "$(cat "$st/run.code")" || FAILS=$((FAILS+1))
+  fi
+  if python3 "$APP/tests/window/agent_assert.py" paid "$st/audit.jsonl" "$(cat "$st/audit-first-line")" "$cli"; then
+    pass "$cli-agent: the audit log holds tmux_ssh_connect and tmux_ssh_run of the guarded $cli launch, and its end"
+  else fail "$cli-agent: the audit log holds tmux_ssh_connect and tmux_ssh_run of the guarded $cli launch, and its end"; fi
+  local found
+  found=$(grep -rlF -- "$SSH_PASSWORD" "$st" "$WORK" 2>/dev/null)
+  if [ -z "$found" ]; then pass "$cli-agent: the typed password is in no file of the run and no event sent to the page"
+  else fail "$cli-agent: the typed password was found in: $found"; fi
+}
+
+# The mode stored in the settings file of the current run directory ("-" when there is none).
+stored_mode() {
+  python3 - "$PARTNERIT_SELFTEST_DIR/config/settings.json" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("work_mode") or "-")
+except FileNotFoundError:
+    print("-")
+PY
+}
+# How often the scripted browser was opened so far.
+browser_calls() { if [ -f "$WORK/browser.log" ]; then wc -l <"$WORK/browser.log"; else echo 0; fi; }
+# The files of the server mode (everything under the data directory outside data/standalone) written since <marker>.
+server_mode_files_since() { find "$PARTNERIT_SELFTEST_DIR/data" -path "$PARTNERIT_SELFTEST_DIR/data/standalone" -prune -o -type f -newer "$1" -print 2>/dev/null; }
+
+# job-px2: the work mode. Its cases run without PARTNERIT_WORK_MODE (or with their own) and in their own directory, so the
+# stored login and the data of the cases below are not theirs; the server address stays set and must not be used.
+if want mode-choice || want standalone || want mode-pinned; then
+  MAIN_DIR=$PARTNERIT_SELFTEST_DIR
+  export PARTNERIT_SELFTEST_DIR="$WORK/app-mode"
+  mkdir -p "$PARTNERIT_SELFTEST_DIR"
+  unset PARTNERIT_WORK_MODE
+  BROWSER_BEFORE=$(browser_calls)
+  if want mode-choice; then
+    run_case mode-choice pl_PL.UTF-8             # the first start: two tiles, standalone chosen
+    if [ "$(stored_mode)" = standalone ]; then pass "mode-choice: settings.json holds the chosen mode (standalone)"
+    else fail "mode-choice: settings.json holds work_mode $(stored_mode), expected standalone"; fi
+    if [ -z "$(find "$PARTNERIT_SELFTEST_DIR/data" -name '*.jsonl' -path '*audit*' 2>/dev/null)" ]; then pass "mode-choice: the first choice left no audit record (no mode was in force before it)"
+    else fail "mode-choice: an audit log exists after the first choice: $(find "$PARTNERIT_SELFTEST_DIR/data" -name '*.jsonl' -path '*audit*')"; fi
+  fi
+  if want standalone; then
+    # Run alone, the case starts from the state the first-start case leaves: the standalone mode in the settings file.
+    if [ "$(stored_mode)" != standalone ]; then mkdir -p "$PARTNERIT_SELFTEST_DIR/config"; printf '{"work_mode":"standalone"}\n' >"$PARTNERIT_SELFTEST_DIR/config/settings.json"; fi
+    : >"$WORK/standalone-start"
+    run_case standalone en_US.UTF-8              # no login, no synchronisation, the settings, the change confirmed
+    if [ "$(stored_mode)" = server ]; then pass "standalone: settings.json holds the confirmed mode (server)"
+    else fail "standalone: settings.json holds work_mode $(stored_mode), expected server"; fi
+    python3 - "$PARTNERIT_SELFTEST_DIR/data/standalone/audit/device-standalone.jsonl" <<'PY' && pass "standalone: the standalone audit log holds the record of the change (work_mode_changed, standalone to server), once" || fail "standalone: the standalone audit log holds the record of the change (work_mode_changed, standalone to server), once"
+import json, sys
+try:
+    recs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+except FileNotFoundError:
+    print(f"  {sys.argv[1]} does not exist"); sys.exit(1)
+changes = [r for r in recs if r["kind"] == "work_mode_changed"]
+ok = len(changes) == 1 and changes[0]["data"].get("from") == "standalone" and changes[0]["data"].get("to") == "server"
+print(f"  {len(recs)} records, {len(changes)} of the change: {[c['data'] for c in changes]}")
+sys.exit(0 if ok else 1)
+PY
+    WRITTEN=$(server_mode_files_since "$WORK/standalone-start")
+    if [ -d "$PARTNERIT_SELFTEST_DIR/data/standalone/audit" ] && [ -z "$WRITTEN" ]; then pass "standalone: the run wrote its data under data/standalone and nothing into the data directories of the server mode"
+    else fail "standalone: files of the server mode written by the run: ${WRITTEN:-none, but data/standalone/audit is missing}"; fi
+  fi
+  if want mode-pinned; then
+    BEFORE=$(stored_mode)
+    PARTNERIT_WORK_MODE=standalone run_case mode-pinned en_US.UTF-8   # the environment sets the mode: read-only settings
+    if [ "$(stored_mode)" = "$BEFORE" ]; then pass "mode-pinned: settings.json is unchanged (work_mode $BEFORE)"
+    else fail "mode-pinned: settings.json changed from $BEFORE to $(stored_mode)"; fi
+  fi
+  BROWSER_AFTER=$(browser_calls)
+  if [ "$BROWSER_BEFORE" = "$BROWSER_AFTER" ]; then pass "work mode: no case opened the browser for a login"
+  else fail "work mode: the browser was opened $((BROWSER_AFTER - BROWSER_BEFORE)) time(s)"; fi
+  export PARTNERIT_SELFTEST_DIR=$MAIN_DIR PARTNERIT_WORK_MODE=server
+fi
+
+helper ttl 300 >/dev/null || { echo "FAIL: could not set the ticket lifetime"; exit 1; }
+run_case login pl_PL.UTF-8                      # 1, 2, 6: logged-out start, real login, terminals, nine steps, logout
+run_case seed en_US.UTF-8                       # leaves a stored login
+run_case stored en_US.UTF-8                     # 3: start with the stored refresh token, no browser
+# A second login after the logout that the incidents case ends with: the cases that follow need a stored login.
+reseed() { local saved=$ONLY; ONLY=""; run_case seed en_US.UTF-8; ONLY=$saved; }
+if want ssh || want sessions || want audit || want incidents || want sync || want agent || want kb; then
+if start_sshd; then
+  rm -f "$PARTNERIT_SELFTEST_DIR/events.jsonl"
+  SSH_PASSWORD=fake-ssh-password-0001             # visibly fake, from tests/sshd/Dockerfile
+  if want incidents || want sync; then
+    # 5.5: the incidents inbox and the synchronisation (free). They run in a data directory of their own with its own
+    # login: the store then holds no incident of the other cases, and the host key of the container stays unknown for
+    # the ssh case.
+    MAIN_DIR=$PARTNERIT_SELFTEST_DIR
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-sync"
+    mkdir -p "$PARTNERIT_SELFTEST_DIR"
+    reseed
+    if want incidents; then
+      export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$SSH_PASSWORD
+      run_case incidents en_US.UTF-8
+      unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
+      run_case incidents-after en_US.UTF-8
+      check_incidents_case "$SSH_PASSWORD"
+      want sync && reseed
+    fi
+    if want sync; then
+      export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$SSH_PASSWORD
+      run_case sync en_US.UTF-8 sync_driver
+      unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
+      curl -s "$E2E_BASE_URL/api/health" 2>/dev/null | grep -q '"status":"ok"' || fixture_start_server || { echo "FAIL: the server did not start again"; exit 1; }
+      run_case sync-after en_US.UTF-8
+      check_sync_case
+    fi
+    export PARTNERIT_SELFTEST_DIR=$MAIN_DIR
+  fi
+  export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$SSH_PASSWORD
+  run_case ssh en_US.UTF-8                       # 1.6c/1.7c: the tools, the password window and the approval panel
+  unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
+  want ssh && check_ssh_case "$SSH_PASSWORD"
+  if want sessions; then                        # 1.9: the sessions panel, the pause and the view (free)
+    export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$SSH_PASSWORD
+    run_case sessions en_US.UTF-8
+    unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
+    check_sessions_case "$SSH_PASSWORD"
+  fi
+  if want audit; then                           # 1.8b: the audit view (free)
+    export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$SSH_PASSWORD
+    run_case audit en_US.UTF-8
+    unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
+    check_audit_case "$SSH_PASSWORD"
+  fi
+  if want kb; then                              # job-q45.6, job-q45.4: the question about a new host and the Systems view (free)
+    MAIN_DIR=$PARTNERIT_SELFTEST_DIR
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-kb"        # a registry of its own: the container's host must be new to it
+    mkdir -p "$PARTNERIT_SELFTEST_DIR"
+    reseed
+    export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$SSH_PASSWORD
+    run_case kb en_US.UTF-8
+    unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
+    check_kb_case "$SSH_PASSWORD"
+    export PARTNERIT_SELFTEST_DIR=$MAIN_DIR
+  fi
+  if ! want agent; then :
+  elif run_agent_free; then                     # 1.3b: "Start agent" with the stand-in (free)
+    export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$SSH_PASSWORD
+    for cli in $CLIS; do run_agent_paid "$cli"; done   # 1.3b: the real CLIs (paid, outputs reused)
+    unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
+  elif [ -n "$CLIS" ]; then
+    echo "# the paid agent cases are skipped: the free agent case failed"
+  fi
+  docker stop -t 1 "$SSHD" >/dev/null 2>&1 && SSHD_PORT=""
+else
+  FAILS=$((FAILS+1))
+fi
+fi
+run_case revoke en_US.UTF-8 revoke_when_ready   # 4: revocation on the server while a terminal is open
+run_case seed en_US.UTF-8
+if want offline; then
+  fixture_stop_server || FAILS=$((FAILS+1))
+  run_case offline en_US.UTF-8                    # 5: server stopped, valid ticket: works offline
+  fixture_start_server || { echo "FAIL: the server did not start again"; exit 1; }
+fi
+if want expired; then
+  helper ttl 60 >/dev/null || { echo "FAIL: could not set the ticket lifetime"; exit 1; }
+  run_case leave en_US.UTF-8                      # logout from a stored login (a clean start for the next case)
+  run_case seed en_US.UTF-8                       # a ticket of 60 s
+  fixture_stop_server || FAILS=$((FAILS+1))
+  echo "# waiting for the 60 s ticket to run out"
+  sleep 66
+  run_case expired en_US.UTF-8                    # 5: server stopped, ticket past its term: the server is needed
+fi
+
+if grep -q . "$WORK/browser.log" 2>/dev/null; then echo "# the scripted browser was used $(wc -l <"$WORK/browser.log") times"; fi
+echo "# paid agent runs recorded so far: $(cat "$OUT/paid-runs.log" 2>/dev/null | wc -l) ($OUT/paid-runs.log)"
+echo "# $FAILS case(s) with failures"
+[ $FAILS -ne 0 ] && { echo "--- last lines of the server log"; tail -10 "$FIXTURE_TMP/server.log"; }
+exit $((FAILS>0))

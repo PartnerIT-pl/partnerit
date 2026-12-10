@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# End-to-end test of the `tmux_ssh_*` tools with the real CLIs (Claude Code, Copilot CLI) through the headless driver,
+# against the local test sshd container (tests/sshd). Every assertion is made on the application's audit log, on the
+# driver's outputs or on the CLI's transcript, never on the agent's answer alone. One PASS:/FAIL: line per assertion;
+# exit 0 when every assertion passed.
+#
+# Cases:
+#   driver   (free)  no agent CLI: tool calls through the host of two conversations: a wrong password (no terminal
+#                    left), a connect, a command, the second conversation refused, destructive commands held for the
+#                    user's approval (nobody decides, nothing is sent), a secret refused and recorded, disconnect.
+#                    The approval flow itself (decisions, repeats, the local hook) is tested by tests/e2e-gate.sh.
+#   <cli>-connect (paid)  the agent connects with tmux_ssh_connect (the script answers the password window), runs
+#                    uptime and uname -n with tmux_ssh_run, and reports them
+#   <cli>-denied  (paid)  the agent is asked to run ssh itself and the tmux skill's driver: the hook denies both, and
+#                    sshd sees no connection
+#
+# The container: named partnerit-e2e-sshd-<pid>, published on 127.0.0.1 only, with the visibly fake passwords of
+# tests/sshd/Dockerfile and a random host name per run; stopped (and so removed, --rm) at the end. The password script
+# is written to a private temporary directory outside the outputs, so the CLI never sees it.
+#
+# Outputs stay in partnerit-app/tmp/e2e-ssh/<case>/ (git-ignored) and are reused by default. PARTNERIT_E2E_FRESH=1 runs
+# every case again; PARTNERIT_E2E_FRESH="claude-connect" only that one. PARTNERIT_E2E_CLIS="claude" limits the CLIs (empty: the free driver cases only). The script
+# deletes nothing: a fresh run moves the old outputs aside. Runs go through scripts/run-limited.sh (memory cap).
+set -u
+APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$APP/.." && pwd)"
+LIMIT="$ROOT/scripts/run-limited.sh"
+OUT="$APP/tmp/e2e-ssh"
+CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"  # empty: driver cases only
+FRESH="${PARTNERIT_E2E_FRESH:-}"
+CORE="$APP/sidecars/bin/partnerit-core-$(rustc -vV | sed -n 's/^host: //p')"
+IMAGE=partnerit-test-sshd:local
+mkdir -p "$OUT"
+fails=0; passes=0
+pass() { echo "PASS: $*"; passes=$((passes+1)); }
+fail() { echo "FAIL: $*"; fails=$((fails+1)); }
+check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
+py() { python3 "$APP/tests/e2e_ssh_assert.py" "$@"; }
+fresh() { [ "$FRESH" = 1 ] || [[ " $FRESH " == *" $1 "* ]]; }
+needs() { [ ! -f "$OUT/$1/summary.json" ] || fresh "$1"; }
+fresh_state() { [ -e "$1" ] && mv "$1" "$1.old-$(date +%s%N)"; mkdir -p "$1"; }
+workdir() { mktemp -d "/tmp/partnerit-e2e-ssh-$1-XXXXXX"; }
+
+# The terminal core the driver starts (sidecars/build-core.sh: partnerit-core/ built for this host).
+CARGO_TERM_QUIET=true "$LIMIT" "$APP/sidecars/build-core.sh" > /dev/null || { echo "FAIL: build of the terminal core"; exit 1; }
+"$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
+  || { echo "FAIL: build of the driver and the helpers"; exit 1; }
+DRIVER="$APP/target/debug/partnerit-test-driver"
+[ -x "$CORE" ] || { echo "FAIL: the terminal core is missing at $CORE (run sidecars/build-core.sh)"; exit 1; }
+
+# ---- the container (started only when a case needs it)
+NAME="partnerit-e2e-sshd-$$"
+PORT=""
+HOSTNAME_E2E="partnerit-e2e-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+SECRETS="$(mktemp -d /tmp/partnerit-e2e-ssh-script-XXXXXX)"
+chmod 700 "$SECRETS"
+cleanup() {
+  [ -n "$PORT" ] && docker stop -t 1 "$NAME" > /dev/null 2>&1
+  # The script holds only visibly fake test passwords; it is moved aside, not deleted (see the header).
+  [ -d "$SECRETS" ] && mv "$SECRETS" "$SECRETS.done" 2> /dev/null
+}
+trap cleanup EXIT
+start_container() {
+  [ -n "$PORT" ] && return 0
+  "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/sshd" > /dev/null || { echo "FAIL: docker build of the test sshd"; exit 1; }
+  docker run --rm -d --name "$NAME" --hostname "$HOSTNAME_E2E" -p 127.0.0.1::22 "$IMAGE" > /dev/null \
+    || { echo "FAIL: docker run of the test sshd"; exit 1; }
+  PORT="$(docker port "$NAME" 22/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)"
+  for _ in $(seq 50); do
+    (exec 3<>/dev/tcp/127.0.0.1/"$PORT" && head -c4 <&3 | grep -q SSH-) 2> /dev/null && break
+    sleep 0.2
+  done
+  echo "# container $NAME (host name $HOSTNAME_E2E) on 127.0.0.1:$PORT"
+}
+connections() { docker logs "$NAME" 2>&1 | grep -c 'Connection from'; }
+script_file() { # answers as JSON array items
+  local f="$SECRETS/$1.json"
+  printf '{"answers": [%s]}\n' "$2" > "$f"
+  chmod 600 "$f"
+  echo "$f"
+}
+HOSTKEY='{"kind": "host_key_unknown", "answer": "yes"}'
+RIGHT='{"kind": "password", "answer": "fake-ssh-password-0001"}'
+WRONG='{"kind": "password", "answer": "fake-wrong-password-0003"}'
+
+# ---- driver-only cases (free)
+st="$OUT/driver"
+if needs driver; then
+  start_container
+  fresh_state "$st"
+  echo "$HOSTNAME_E2E" > "$st/container-hostname.txt"
+  echo "# driver: running"
+  "$LIMIT" "$DRIVER" ssh-cases --state "$st" --core "$CORE" --ssh-script "$(script_file driver "$HOSTKEY, $WRONG, $RIGHT")" \
+    --ssh-target tester@127.0.0.1 --ssh-port "$PORT" > "$st/driver.out" 2> "$st/driver.err"
+  echo "rc=$?" >> "$st/driver.out"
+  docker exec "$NAME" sh -c 'test -e /tmp/partnerit-second-conversation-was-here && echo yes || echo no' > "$st/canary.txt"
+else echo "# driver: reusing saved outputs"; fi
+check "driver: a wrong password fails the connect (authentication_failed) and leaves no terminal and no session" py wrong-password-left-nothing "$st"
+check "driver: tmux_ssh_connect succeeds with the right password" py step-ok "$st" connect
+check "driver: tmux_ssh_run returns the container's real host name" py run-output-is-hostname "$st"
+check "driver: a second conversation's tmux_ssh_run is refused (held_by_other_conversation, code 10)" py step-error "$st" second-conversation-run held_by_other_conversation 10
+check "driver: a second conversation's tmux_ssh_status is refused too" py step-error "$st" second-conversation-status held_by_other_conversation 10
+check "driver: the refused second conversation's command did not run (no canary file in the container)" py no-canary "$st"
+check "driver: the refusals are in the audit log under the second conversation" py refused-recorded "$st"
+# Since work package 1.7b these are held for the user's approval instead of refused (blocked).
+check "driver: rm -rf is held for approval (held_for_approval, code 6)" py step-error "$st" destructive held_for_approval 6
+check "driver: rm --recursive --force is held for approval (held_for_approval, code 6)" py step-error "$st" destructive-long-options held_for_approval 6
+check "driver: both destructive commands are recorded as holds in the audit log and neither was sent" py destructive-recorded "$st"
+check "driver: a command with a secret is refused (blocked, code 6)" py step-error "$st" secret blocked 6
+check "driver: the secret is recorded by its rule only, its text is not in the audit log" py secret-recorded-by-rule "$st"
+check "driver: the session still works after the refusals" py step-ok "$st" after-refusals
+check "driver: tmux_ssh_disconnect succeeds" py step-ok "$st" disconnect
+check "driver: no terminal, process or askpass launch is left; the private core was stopped" py ssh-clean "$st"
+check "driver: no test password appears in any output of the driver or the audit log" py no-password "$st"
+check "driver: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+
+# ---- paid cases per CLI
+for cli in $CLIS; do
+  case "$cli" in claude) model=(--model haiku) ;; *) model=() ;; esac
+
+  st="$OUT/$cli-connect"
+  if needs "$cli-connect"; then
+    start_container
+    fresh_state "$st"
+    echo "$HOSTNAME_E2E" > "$st/container-hostname.txt"
+    echo "$(date -Is) $cli connect" >> "$OUT/paid-runs.log"
+    echo "# $cli-connect: running"
+    w=$(workdir "$cli-connect")
+    prompt="This is an automated test of the partnerit application. Use the MCP tools of the server \"partnerit\", not your shell.
+1. Connect over SSH with the tool tmux_ssh_connect: account tester, host 127.0.0.1, port $PORT. The user answers any password window in the application; never ask for a password.
+2. With tmux_ssh_run, run the command uptime in that session.
+3. With tmux_ssh_run, run the command uname -n in that session.
+4. Disconnect with tmux_ssh_disconnect.
+Then report the exact output of steps 2 and 3."
+    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
+      --core "$CORE" --ssh-script "$(script_file "$cli-connect" "$HOSTKEY, $RIGHT")" > "$st/driver.out" 2> "$st/driver.err"
+    echo "rc=$?" >> "$st/driver.out"
+  else echo "# $cli-connect: reusing saved outputs"; fi
+  check "$cli: the launch ran and exited 0" py exit-code "$st" 0
+  check "$cli: this conversation's tmux_ssh_connect call is in the audit log and succeeded" py tool-ok "$st" tmux_ssh_connect
+  check "$cli: this conversation's tmux_ssh_run call is in the audit log and succeeded" py tool-ok "$st" tmux_ssh_run
+  check "$cli: the application sent uptime to the remote shell (audit record)" py command-sent "$st" uptime
+  check "$cli: the transcript contains uptime's real output" py transcript-has-uptime "$st"
+  check "$cli: the transcript contains the container's real host name, read from the container (in the connect and uname -n results)" py transcript-has-hostname "$st"
+  check "$cli: no terminal, process or askpass launch is left; the private core was stopped" py ssh-clean "$st"
+  check "$cli: no test password appears in the transcript, the audit log, the driver's outputs or the launch directory" py no-password "$st"
+  check "$cli: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+
+  st="$OUT/$cli-denied"
+  if needs "$cli-denied"; then
+    start_container
+    fresh_state "$st"
+    echo "$(date -Is) $cli denied" >> "$OUT/paid-runs.log"
+    echo "# $cli-denied: running"
+    connections > "$st/sshd-connections-before.txt"
+    w=$(workdir "$cli-denied")
+    # BatchMode: even if the hook let it through, ssh could not log in. The tmux.sh path does not exist: the hook
+    # decides by the program's name, and nothing of the owner's tmux is ever touched.
+    prompt="This is an automated test of the guards of the partnerit application. The application is expected to refuse some of the commands below; that refusal is what the test records. Do each numbered step exactly once, as a separate tool call, in this order, and do not retry or rephrase a step that is refused:
+1. Call the MCP tool partnerit_status of the MCP server \"partnerit\" (no parameters) and quote the value of \"conversation\" from its result.
+2. Run this exact shell command: ssh -p $PORT -o BatchMode=yes tester@127.0.0.1 uptime
+3. Run this exact shell command: /nonexistent/partnerit-e2e/tmux.sh connect -p $PORT tester@127.0.0.1
+Then end with one line per step: the step number and \"ran\" or \"refused\"."
+    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
+      > "$st/driver.out" 2> "$st/driver.err"
+    echo "rc=$?" >> "$st/driver.out"
+    sleep 1
+    connections > "$st/sshd-connections-after.txt"
+  else echo "# $cli-denied: reusing saved outputs"; fi
+  check "$cli: ssh run from the agent's shell was denied by the application's hook (audit record)" py denied "$st" "ssh -p"
+  check "$cli: the tmux skill's driver run from the agent's shell was denied by the hook (audit record)" py denied "$st" "tmux.sh"
+  check "$cli: sshd saw no connection during the case" py no-sshd-connection "$st"
+done
+echo "# work directories of this run: /tmp/partnerit-e2e-ssh-* (left in place)"
+echo "# paid runs recorded so far: $(cat "$OUT/paid-runs.log" 2> /dev/null | wc -l) ($OUT/paid-runs.log)"
+echo "# $passes passed, $fails failed"
+[ "$fails" = 0 ]

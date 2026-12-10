@@ -1,0 +1,98 @@
+//! Append-only audit log with a SHA-256 hash chain.
+//!
+//! Every tool call, approval decision, lease event, session event, login event and secret detection is one record in a
+//! local file. The records form a hash chain, so a missing, reordered or altered record is detected by [`verify`].
+//!
+//! **This is not tamper-proof.** The chain finds accidents and clumsy edits, and the head that the server holds
+//! (see [`verify_against`]) finds records removed from the end. A user of the machine can still rewrite the whole file
+//! with a consistent new chain; that is outside what this crate defends against (plan, "Protection limits").
+//!
+//! The predecessor is the plain-text log of `tmux.sh` (`log_event`, `init_log`). This log differs on purpose: it is
+//! structured, chained and synced, it is one file per device and not one per terminal session, and, unlike the
+//! predecessor, it never stores the text of a blocked command or command output. Output is recorded only as a size,
+//! and all free text goes through a [`Redactor`] before it is hashed and written.
+//!
+//! # File format
+//!
+//! One JSON object per line, UTF-8, each line ended with a single `\n` (byte `0x0A`). Fields, in this order:
+//! `v` (format version, 1), `seq` (starts at 1, no gaps), `prev` (hash of the previous record, lowercase hex),
+//! `ts` (UTC, RFC 3339, `YYYY-MM-DDTHH:MM:SS.mmmZ`), `device`, `user`, `conversation`, `system`, `host`, `session`
+//! (`null` when unknown), `kind`, `data` (object, keys sorted), `hash`. Unknown kinds are read as [`Event::Unknown`].
+//!
+//! # The hashed bytes
+//!
+//! Take the line without its `\n`. Its last 75 bytes are always the suffix `,"hash":"` (9 bytes), 64 lowercase hex
+//! digits, `"}` (2 bytes). The record hash is the SHA-256 of **all bytes before that suffix**, written as lowercase hex.
+//! Nothing is re-serialised: a verifier cuts the line at `len - 75`, hashes the left part and compares it with the 64
+//! digits. It then reads the JSON only for `seq`, `prev`, `device` and `kind`. A string value cannot contain the suffix
+//! because `"` is escaped inside JSON strings, so the cut is unambiguous.
+//!
+//! The first record has `prev` = hex SHA-256 of the ASCII text `partnerit-audit-genesis-v1:` followed by the device id (UTF-8).
+//! Every later record has `prev` = the `hash` of the record before it. `seq` must be the previous `seq` plus one, and
+//! `device` must not change inside a file.
+//!
+//! Worked example. The device is `device-fake-1`, so `prev` is the genesis value
+//! `sha256("partnerit-audit-genesis-v1:device-fake-1")`. The record line (`\n` not shown) is:
+//!
+//! ```text
+//! {"v":1,"seq":1,"prev":"8e34e6bcc32ee21dedb3b71f25a325d66c01bf083a7eebc7d89b1a34d8ddfa8c","ts":"2026-11-30T00:53:20.000Z","device":"device-fake-1","user":"user-fake","conversation":"conv-fake","system":"system-fake","host":"host-fake","session":"sess-fake","kind":"tool_call_started","data":{"arguments_summary":"uptime","call_id":"call-1","tool":"tmux_ssh_run"},"hash":"1530c8fb815fd4d0e6ac0c870fa77ab870ad69e18bfb5190f95df3fc267ee53d"}
+//! ```
+//!
+//! The hashed bytes are the line up to and including `...,"tool":"tmux_ssh_run"}` (the closing brace of `data`), that
+//! is everything before `,"hash":"1530...e53d"}`. In a shell:
+//! `printf '%s' '<that text>' | sha256sum` prints `1530c8fb...7ee53d`. In Node: `createHash('sha256').update(body)`.
+//! `tests/verify_chain.mjs` is a complete verifier in plain Node.
+//!
+//! # Torn tails and recovery
+//!
+//! A crash can leave a partial last line. [`Writer::open`] never rewrites or deletes bytes. Everything after the last
+//! valid record that is not a valid record (the fragment) stays in the file. If it does not end with a newline, the
+//! writer appends the two bytes `0x00 0x0A` (the NUL keeps a fragment that was cut exactly before its newline from
+//! becoming a valid-looking record). Then it appends a `log_recovered` record whose `offset`, `length` and `sha256`
+//! describe the fragment including that separator. The recovery record is chained like any other, so the chain stays
+//! verifiable; [`verify`] skips a fragment only when the next record is a matching `log_recovered`. A fragment
+//! without a recovery record is [`ProblemKind::TornTail`] (no newline at the end) or [`ProblemKind::Unparseable`].
+//!
+//! # Durability and locking
+//!
+//! Each [`Writer::append`] writes the records of the call with one `write`, then `fdatasync`s before it returns. The file
+//! is created with mode 0600 on Unix. On Windows no ACL is set: the file inherits the ACL of its directory, which
+//! the application places in the per-user data directory. One writer per file: appends are serialised by a mutex and
+//! the file carries an exclusive advisory lock (`flock`, `LockFileEx`), so a second writer gets
+//! [`AuditError::Locked`]. The advisory lock is also held, briefly, by a child process between `fork` and `exec`.
+//!
+//! # Secrets
+//!
+//! [`Writer::open`] requires a [`Redactor`]. Free-text fields (listed on the [`Event`] variants as "free text,
+//! redacted") are redacted before hashing. For each hit the writer also appends an [`Event::SecretDetected`] with the
+//! rule, field, position and length, never the matched text. Identifiers (user, conversation, system, host, session,
+//! tool and call names) are not free text and are not redacted; callers must not put secrets into them.
+//!
+//! # Line limit
+//!
+//! A stored line, newline included, is at most [`MAX_LINE_LEN`] (1 MiB) bytes. [`Writer::append`] refuses a longer
+//! record with [`AuditError::RecordTooLong`] before writing anything. All readers stop at the limit, so a damaged or
+//! wrong file cannot make them allocate more; the verifier reports [`ProblemKind::LineTooLong`] and the writer
+//! refuses to open such a file.
+//!
+//! # Reading
+//!
+//! [`RecordReader`] iterates over records with a [`Filter`] by conversation and session. It does not verify and does not
+//! lock, so it can follow a log that is being written.
+
+pub mod chain;
+mod error;
+mod lines;
+mod model;
+mod reader;
+mod redact;
+mod verify;
+mod writer;
+
+pub use error::AuditError;
+pub use lines::MAX_LINE_LEN;
+pub use model::{ConversationId, Context, Event, Outcome, Reach, Reached, Record, SecretRoute};
+pub use reader::{Filter, ReadError, ReadErrorKind, RecordReader};
+pub use redact::{format_rfc3339_millis, Clock, Hit, Redacted, Redactor, SystemClock};
+pub use verify::{verify, verify_against, Head, Problem, ProblemKind, VerifyError};
+pub use writer::{Appended, Writer, WriterConfig};

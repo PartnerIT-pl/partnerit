@@ -1,0 +1,123 @@
+//! The registry source: the change list of `partnerit-systems` (`Registry::changes_since`), one item of the `registry`
+//! stream each.
+//!
+//! Why a stream of its own and not part of `kb`: the `kb` stream's index rule needs a system and a fact or document,
+//! which a host without a system does not have; the server folds `kb` items into the knowledge-base tables (every
+//! item counts as a sighting of its system); and the feeder's restart fold moves a cursor by the `seq` of the items it
+//! finds, so two change lists numbered independently cannot share one stream. An older server refuses the unknown
+//! stream (400), which blocks only this stream in the uploader; an older application simply does not send it.
+//!
+//! The item is mapped explicitly from the registry's change (whose file format names the variant `type` and uses
+//! `host` / `system`), so the wire does not follow the file:
+//!
+//! ```text
+//! {"seq":1,"at":"…","kind":"system_created","system_id":"<uuid>","name":"Billing","prefix":"bil","area":null,"created_by":"user-a"}
+//! {"seq":2,"at":"…","kind":"system_adopted",…same fields…}            a system taken from the server's registry
+//! {"seq":3,"at":"…","kind":"system_renamed","system_id":"<uuid>","name":"…"}
+//! {"seq":4,"at":"…","kind":"host_created","host_id":"<uuid>","machine_name":"web01"|null,"address":"web01.example.test:22",
+//!   "fingerprints":[{"kind":"ssh-host-key","algorithm":"ED25519","value":"SHA256:…"}]}
+//! {"seq":5,"at":"…","kind":"host_address_added","host_id":"<uuid>","address":"…"}
+//! {"seq":6,"at":"…","kind":"host_fingerprints_added","host_id":"<uuid>","fingerprints":[…]}
+//! {"seq":7,"at":"…","kind":"host_name_set","host_id":"<uuid>","machine_name":"…"}
+//! {"seq":8,"at":"…","kind":"host_assigned"|"host_unassigned","host_id":"<uuid>","system_id":"<uuid>"}
+//! ```
+//!
+//! Secrets: every string passes the last check as in the `kb` source. A hit is replaced by its marker and reported
+//! (a name that held a secret reaches the server as the marker); if the check still finds something, the item becomes
+//! a stub with `seq, at, kind, system_id, host_id` and `withheld`. Fingerprints are public (`SHA256:<base64>`), and a
+//! test makes sure the detector leaves them alone. An item larger than [`ITEM_LIMIT`] (thousands of fingerprints) is
+//! sent as a stub too.
+
+use std::sync::Arc;
+
+use partnerit_sync::{Queue, Stream};
+use partnerit_systems::{Change, ChangeKind, Fingerprint, Registry};
+use serde_json::{json, Map, Value};
+
+use crate::{
+    cursor::RegistryCursor,
+    error::{SecretAction, Warning},
+    feeder::SourceReport,
+    guard::{admit, find_secret, redact, size_of, ITEM_LIMIT},
+};
+
+fn fingerprints(list: &[Fingerprint]) -> Value {
+    Value::Array(list.iter().map(|f| serde_json::to_value(f).expect("a fingerprint serialises")).collect())
+}
+
+/// The wire item of one registry change (see the module documentation).
+pub fn registry_item(change: &Change) -> Value {
+    let mut v = match &change.kind {
+        ChangeKind::SystemCreated { system, name, prefix, area, created_by, adopted } => json!({
+            "kind": if *adopted { "system_adopted" } else { "system_created" },
+            "system_id": system, "name": name, "prefix": prefix, "area": area, "created_by": created_by,
+        }),
+        ChangeKind::SystemRenamed { system, name } => json!({"kind": "system_renamed", "system_id": system, "name": name}),
+        ChangeKind::HostCreated { host, machine_name, address, fingerprints: f } => json!({
+            "kind": "host_created", "host_id": host, "machine_name": machine_name, "address": address, "fingerprints": fingerprints(f),
+        }),
+        ChangeKind::HostAddressAdded { host, address } => json!({"kind": "host_address_added", "host_id": host, "address": address}),
+        ChangeKind::HostFingerprintsAdded { host, fingerprints: f } => json!({"kind": "host_fingerprints_added", "host_id": host, "fingerprints": fingerprints(f)}),
+        ChangeKind::HostNameSet { host, machine_name } => json!({"kind": "host_name_set", "host_id": host, "machine_name": machine_name}),
+        ChangeKind::HostAssigned { host, system } => json!({"kind": "host_assigned", "host_id": host, "system_id": system}),
+        ChangeKind::HostUnassigned { host, system } => json!({"kind": "host_unassigned", "host_id": host, "system_id": system}),
+    };
+    let o = v.as_object_mut().expect("an object");
+    o.insert("seq".into(), json!(change.seq));
+    o.insert("at".into(), json!(change.at));
+    v
+}
+
+pub(crate) fn pump(queue: &Queue, registry: &Arc<Registry>, cur: &mut RegistryCursor, limit: usize, rep: &mut SourceReport) {
+    if registry.last_change() <= cur.seq {
+        return;
+    }
+    let changes = registry.changes_since(cur.seq);
+    rep.more = changes.len() > limit;
+    for change in changes.into_iter().take(limit) {
+        let id = format!("seq {}", change.seq);
+        let mut payload = registry_item(&change);
+        let redacted = redact(&mut payload);
+        if let Some(first) = redacted.first() {
+            rep.warnings.push(Warning::Secret { stream: "registry", id: id.clone(), rule: first.rule.to_string(), action: SecretAction::Redacted });
+        }
+        if let Some(rule) = find_secret(&payload) {
+            payload = stub(&payload, json!({"reason": "secret", "rule": rule}));
+            rep.warnings.push(Warning::Secret { stream: "registry", id: id.clone(), rule: rule.to_string(), action: SecretAction::Withheld });
+        }
+        let bytes = size_of(&payload);
+        if bytes > ITEM_LIMIT {
+            payload = stub(&payload, json!({"reason": "oversized", "bytes": bytes}));
+            rep.warnings.push(Warning::Oversized { stream: "registry", id: id.clone(), bytes });
+        }
+        if let Err(e) = admit(Stream::Registry, &id, &payload) {
+            rep.error = Some(e);
+            rep.more = false;
+            return;
+        }
+        match queue.enqueue(Stream::Registry, &payload) {
+            Ok(n) => {
+                cur.seq = change.seq;
+                cur.queued = n;
+                rep.last_number = n;
+                rep.enqueued += 1;
+            }
+            Err(e) => {
+                rep.error = Some(e.into());
+                rep.more = false;
+                return;
+            }
+        }
+    }
+}
+
+fn stub(full: &Value, withheld: Value) -> Value {
+    let mut out = Map::new();
+    for key in ["seq", "at", "kind", "system_id", "host_id"] {
+        if let Some(v) = full.get(key) {
+            out.insert(key.to_string(), v.clone());
+        }
+    }
+    out.insert("withheld".into(), withheld);
+    Value::Object(out)
+}

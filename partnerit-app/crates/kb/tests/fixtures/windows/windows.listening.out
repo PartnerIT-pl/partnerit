@@ -1,0 +1,1 @@
+{"tcp":[{"address":"0.0.0.0","port":3389,"process":"svchost"},{"address":"::","port":3389,"process":"svchost"},{"address":"0.0.0.0","port":443,"process":"System"},{"address":"0.0.0.0","port":135,"process":"svchost"}],"udp":[{"address":"0.0.0.0","port":123,"process":"svchost"},{"address":"0.0.0.0","port":55123,"process":"svchost"}]}

@@ -1,0 +1,283 @@
+//! The MCP tool `bd` with the real bundled `bd` 1.3.4, called through the host as the test driver does (same checks,
+//! same audit records). Every test works in a temporary directory outside the repository; the project's own `.beads` is
+//! compared before and after. All values are visibly fake.
+//!
+//! When the executable has not been fetched, the tests fail with a message that says so; set
+//! `PARTNERIT_BEADS_SKIP_WITHOUT_BD=1` to skip them instead.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+    time::SystemTime,
+};
+
+use partnerit_audit::{SystemClock, Writer, WriterConfig};
+use partnerit_beads::{
+    tool::{register_tools, register_tools_with, Options},
+    Beads, Config, VerifiedBd,
+};
+use partnerit_identity::ConversationId;
+use partnerit_mcp::{CliKind, Host, HostConfig, PassThroughRedactor};
+use partnerit_systems::{Evidence, Fingerprint, FingerprintKind, Registry};
+use serde_json::{json, Value};
+
+/// One `bd` at a time: each run of the embedded database needs a few hundred MiB.
+static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+type Snapshot = BTreeMap<String, (bool, u64, Option<SystemTime>)>;
+static BASELINE: OnceLock<Snapshot> = OnceLock::new();
+
+fn project_beads() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.beads")
+}
+
+/// Names of everything below the project's `.beads`, with size and modification time of everything that is not
+/// volatile (the owner's own `bd` writes the Dolt storage files at any time; for those only the names are compared).
+fn snapshot(dir: &Path, out: &mut Snapshot) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let Ok(meta) = fs::symlink_metadata(e.path()) else { continue };
+        let path = e.path().display().to_string();
+        let volatile = path.contains("/noms/") && !path.ends_with("/LOCK")
+            || path.ends_with("/last-touched")
+            || path.ends_with("/embeddeddolt.gate.lock")
+            || path.contains("/temptf");
+        let stat = if meta.is_dir() || volatile { (meta.is_dir(), 0, None) } else { (false, meta.len(), meta.modified().ok()) };
+        out.insert(path, stat);
+        if meta.is_dir() {
+            snapshot(&e.path(), out);
+        }
+    }
+}
+
+fn project_state() -> Snapshot {
+    let mut s = Snapshot::new();
+    snapshot(&project_beads(), &mut s);
+    s
+}
+
+struct Fixture {
+    _root: tempfile::TempDir,
+    audit_path: PathBuf,
+    host: Arc<Host>,
+    systems: Arc<Registry>,
+    beads: Beads,
+    data: PathBuf,
+}
+
+fn fixture(options: Option<Options>) -> Option<Fixture> {
+    let bd = match VerifiedBd::locate(None) {
+        Ok(bd) => bd,
+        Err(e) if std::env::var_os("PARTNERIT_BEADS_SKIP_WITHOUT_BD").is_some() => {
+            eprintln!("SKIPPED: the bundled bd is not available ({e}); run partnerit-app/sidecars/fetch.sh");
+            return None;
+        }
+        Err(e) => panic!("the bundled bd is not available: {e}. Run partnerit-app/sidecars/fetch.sh (or set PARTNERIT_BEADS_SKIP_WITHOUT_BD=1 to skip)"),
+    };
+    BASELINE.get_or_init(project_state);
+    let root = tempfile::tempdir().unwrap();
+    assert!(!root.path().starts_with(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")), "the root must be outside the repository");
+    let audit_path = root.path().join("audit.jsonl");
+    let audit = Arc::new(
+        Writer::open(&audit_path, WriterConfig { device_id: "device-test-bd-tool".into() }, Arc::new(PassThroughRedactor), Arc::new(SystemClock)).unwrap(),
+    );
+    let host = Host::new(HostConfig { app_version: "0".into(), user_id: Some("user-test".into()) }, audit.clone());
+    let data = root.path().join("data");
+    let beads = Beads::new(Config::new(&data, "app-test"), bd).unwrap();
+    let reg_dir = root.path().join("registry");
+    fs::create_dir_all(&reg_dir).unwrap();
+    let systems = Arc::new(Registry::open(&reg_dir).unwrap());
+    match options {
+        None => register_tools(host.registry(), beads.clone(), systems.clone(), audit, Some("user-test".into())),
+        Some(o) => register_tools_with(host.registry(), beads.clone(), systems.clone(), audit, Some("user-test".into()), o),
+    }
+    .unwrap();
+    Some(Fixture { _root: root, audit_path, host, systems, beads, data })
+}
+
+impl Fixture {
+    async fn call(&self, conv: &ConversationId, cli: CliKind, args: Value) -> (String, bool) {
+        self.host.call_tool_direct(conv, cli, "bd", args.as_object().cloned()).await
+    }
+
+    fn audit(&self) -> Vec<Value> {
+        fs::read_to_string(&self.audit_path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    fn audit_text(&self) -> String {
+        fs::read_to_string(&self.audit_path).unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            assert_eq!(&project_state(), BASELINE.get().unwrap(), "the project's .beads changed during the tests");
+        }
+    }
+}
+
+fn conv(n: &str) -> ConversationId {
+    ConversationId::native(&format!("conv-bd-tool-{n}")).unwrap()
+}
+
+fn fake_host(reg: &Registry, name: &str) -> partnerit_systems::Host {
+    let fp = Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", &format!("SHA256:fake{name}")).unwrap();
+    reg.create_host(&Evidence::new(&format!("{name}.example"), 22, Some(name), vec![fp])).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_tool_serialises_writes_records_the_actor_and_refuses_what_it_must() {
+    let _gate = GATE.lock().await;
+    let Some(fx) = fixture(None) else { return };
+    let system = fx.systems.create_system("Web shop", "web1", None, "user-test").unwrap();
+    let (a, b, c) = (conv("a"), conv("b"), conv("c"));
+
+    // An unknown system lists the known ones; a disallowed subcommand lists the allowed ones.
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "nope", "args": ["list"]})).await;
+    assert!(err && text.contains("web1 (Web shop)") && text.contains("`general`"), "{text}");
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "web1", "args": ["sql", "select 1"]})).await;
+    assert!(err && text.contains("not allowed") && text.contains("Allowed subcommands: show"), "{text}");
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "web1", "args": ["list", "--db=/tmp/x"]})).await;
+    assert!(err && text.contains("--db"), "{text}");
+    // A wrong parameter name is answered with the expected one (the registry's check).
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"System": "web1", "args": ["list"]})).await;
+    assert!(err && text.contains("Did you mean `system`?"), "{text}");
+    // A read before the first write: no database, and none is created by it.
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "web1", "args": ["list"]})).await;
+    assert!(err && text.contains("created by the first write"), "{text}");
+    assert!(!fx.data.join("systems").join(&system.id).exists(), "a read must not create the database");
+
+    // A secret is refused before anything runs: the rule and the place are named, the text is not.
+    let secret = ["API", "_TOKEN", "=fake-not-secret-", "bd-tool-0001"].concat();
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "web1", "args": ["create", "--title=ok", format!("--description={secret}")]})).await;
+    assert!(err && text.contains("secret") && text.contains("rule text.secret.") && text.contains("`args` item 2 (option --description)"), "{text}");
+    assert!(!text.contains("fake-not-secret"), "{text}");
+    assert!(!fx.data.join("systems").join(&system.id).exists(), "a refused call must not create the database");
+    let log = fx.audit_text();
+    assert!(!log.contains("fake-not-secret"), "the secret text is in the audit log");
+    let secrets: Vec<Value> = fx.audit().into_iter().filter(|r| r["kind"] == "secret_detected").collect();
+    assert_eq!(secrets.len(), 1, "{secrets:?}");
+    assert!(secrets[0]["data"]["rule"].as_str().unwrap().starts_with("text.secret."));
+    assert_eq!(secrets[0]["data"]["route"], "command");
+    assert_eq!(secrets[0]["data"]["field"], "args[2]");
+    assert_eq!(secrets[0]["conversation"], a.as_str());
+
+    // The first write creates the database with the system's prefix.
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "web1", "args": ["create", "--title=first issue", "--type=task"]})).await;
+    assert!(!err, "{text}");
+    let first: Value = serde_json::from_str(&text).unwrap();
+    assert!(first["id"].as_str().unwrap().starts_with("web1-"), "{text}");
+    let meta: Value = serde_json::from_slice(&fs::read(fx.data.join("systems").join(&system.id).join("partnerit-beads.json")).unwrap()).unwrap();
+    assert_eq!(meta["prefix"], "web1");
+
+    // Two conversations (two CLIs) create ten issues each at the same time: no error, twenty more issues.
+    let mut tasks = Vec::new();
+    for (who, cli) in [(a.clone(), CliKind::Claude), (b.clone(), CliKind::Copilot)] {
+        let host = fx.host.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut results = Vec::new();
+            for i in 0..10 {
+                let args = json!({"system": system_prefix(), "args": ["create", format!("--title={} issue {i}", who.as_str())]});
+                results.push(host.call_tool_direct(&who, cli, "bd", args.as_object().cloned()).await);
+            }
+            results
+        }));
+    }
+    for t in tasks {
+        for (text, err) in t.await.unwrap() {
+            assert!(!err, "no writer may fail: {text}");
+        }
+    }
+    // A third conversation reads them.
+    let (text, err) = fx.call(&c, CliKind::Claude, json!({"system": "web1", "args": ["list", "--limit=0"]})).await;
+    assert!(!err, "{text}");
+    let issues: Vec<Value> = serde_json::from_str(&text).unwrap();
+    assert_eq!(issues.len(), 21, "{text}");
+    let actor_a = format!("claude:{}", a.as_str());
+    let actor_b = format!("copilot:{}", b.as_str());
+    let by = |actor: &str| issues.iter().filter(|i| i["created_by"] == actor).count();
+    assert_eq!(by(&actor_a), 11, "ten of conversation a and the first issue");
+    assert_eq!(by(&actor_b), 10);
+
+    // `general` with `host` labels the issue; the database is created with the derived prefix.
+    let h = fake_host(&fx.systems, "web1host");
+    let (text, err) = fx.call(&b, CliKind::Copilot, json!({"system": "general", "host": h.short_id(), "args": ["create", "--title=unassigned", "--labels=network"]})).await;
+    assert!(!err, "{text}");
+    let g: Value = serde_json::from_str(&text).unwrap();
+    assert!(g["id"].as_str().unwrap().starts_with("general-"), "{text}");
+    let (text, _) = fx.call(&c, CliKind::Claude, json!({"system": "general", "args": ["show", g["id"].as_str().unwrap()]})).await;
+    let shown: Value = serde_json::from_str(&text).unwrap();
+    let labels = shown[0]["labels"].to_string();
+    assert!(labels.contains(&format!("host:{}", h.short_id())) && labels.contains("network"), "{labels}");
+    // `host` is refused for a system, for another subcommand and when unknown.
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "web1", "host": h.short_id(), "args": ["create", "--title=x"]})).await;
+    assert!(err && text.contains("only with system `general`"), "{text}");
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "general", "host": h.short_id(), "args": ["list"]})).await;
+    assert!(err && text.contains("only with `create`"), "{text}");
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "general", "host": "00000000", "args": ["create", "--title=x"]})).await;
+    assert!(err && text.contains("Known hosts"), "{text}");
+    // An area database.
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "area:prod", "args": ["create", "--title=shared by the systems of an area"]})).await;
+    assert!(!err && text.contains("areaprod-"), "{text}");
+
+    // The audit: one started and one finished record per call, summaries without text, the secret record by rule only.
+    let log = fx.audit();
+    let started: Vec<&Value> = log.iter().filter(|r| r["kind"] == "tool_call_started" && r["data"]["tool"] == "bd").collect();
+    assert!(started.len() >= 30, "{}", started.len());
+    let summaries: String = started.iter().map(|r| r["data"]["arguments_summary"].as_str().unwrap()).collect::<Vec<_>>().join("\n");
+    assert!(summaries.contains("\"command\":\"create\"") && summaries.contains("\"text_lengths\""), "{summaries}");
+    assert!(!summaries.contains("first issue") && !summaries.contains("fake-not-secret") && !summaries.contains("issue 3"), "{summaries}");
+    let finished = |code: &str| log.iter().filter(|r| r["kind"] == "tool_call_finished" && r["data"]["outcome"]["code"] == code).count();
+    assert_eq!((finished("unknown_system"), finished("not_allowed"), finished("secret_refused"), finished("no_database")), (1, 2, 1, 1));
+    let ok = log.iter().filter(|r| r["kind"] == "tool_call_finished" && r["data"]["outcome"]["status"] == "ok").count();
+    assert!(ok >= 24, "{ok}");
+    assert!(!fx.audit_text().contains("fake-not-secret"));
+    let _ = &fx.beads;
+}
+
+fn system_prefix() -> &'static str {
+    "web1"
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_that_waits_too_long_is_busy_and_changes_nothing() {
+    let _gate = GATE.lock().await;
+    let options = Options { write_wait: std::time::Duration::from_millis(1), max_output: 64 * 1024 };
+    let Some(fx) = fixture(Some(options)) else { return };
+    fx.systems.create_system("Busy system", "busy1", None, "user-test").unwrap();
+    let mut tasks = Vec::new();
+    for i in 0..4 {
+        let host = fx.host.clone();
+        tasks.push(tokio::spawn(async move {
+            let who = conv(&format!("busy{i}"));
+            let args = json!({"system": "busy1", "args": ["create", format!("--title=issue {i}")]});
+            host.call_tool_direct(&who, CliKind::Claude, "bd", args.as_object().cloned()).await
+        }));
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let mut ok = 0;
+    let mut busy = 0;
+    for t in tasks {
+        let (text, err) = t.await.unwrap();
+        if err {
+            assert!(text.contains("Try again") && text.contains("nothing was changed"), "{text}");
+            busy += 1;
+        } else {
+            ok += 1;
+        }
+    }
+    assert!(ok >= 1 && busy >= 1, "ok {ok}, busy {busy}");
+    // What was reported as done is in the database, nothing else.
+    let who = conv("reader");
+    let (text, err) = fx.call(&who, CliKind::Claude, json!({"system": "busy1", "args": ["list", "--limit=0", "--json"]})).await;
+    // `--json` is not an allowed flag: the library adds it itself.
+    assert!(err && text.contains("not allowed"), "{text}");
+    let (text, err) = fx.call(&who, CliKind::Claude, json!({"system": "busy1", "args": ["list", "--limit=0"]})).await;
+    assert!(!err, "{text}");
+    let listed: Vec<Value> = serde_json::from_str(&text).unwrap_or_else(|_| panic!("the list is cut or not JSON: {text}"));
+    assert_eq!(listed.len(), ok);
+    let finished_busy = fx.audit().iter().filter(|r| r["data"]["outcome"]["code"] == "busy").count();
+    assert_eq!(finished_busy, busy);
+}

@@ -1,0 +1,24 @@
+== os-release
+PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+NAME="Debian GNU/Linux"
+VERSION_ID="12"
+VERSION="12 (bookworm)"
+VERSION_CODENAME=bookworm
+ID=debian
+== uname
+Linux 6.1.0-99-amd64 x86_64
+== hostname
+web-example-1
+== fqdn
+web-example-1.example.net
+== virt
+kvm
+== dmi
+QEMU
+Standard PC (i440FX + PIIX, 1996)
+== container
+== btime
+btime 1796000000
+== timezone
+Europe/Example
+== end

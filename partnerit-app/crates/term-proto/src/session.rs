@@ -1,0 +1,844 @@
+//! One guarded terminal: port of the flow of `cmd_run` (`tmux.sh:1119-1140`) with `pane_exec` (888-965),
+//! `read_meta_or_die` (975-1007), the dirty mark (720-762), `require_free_prompt` (764-773), shell detection
+//! (1009-1101), `screen_tail`/`cmd_capture` (1639-1709), `cmd_keys` (1711) and `cmd_send_raw` (1725).
+//!
+//! A [`TermSession`] owns one [`Subscription`] of the terminal's single attach and a task that feeds every byte
+//! into the [`ScreenModel`]. tmux kept that state for the original (`capture-pane`, `#{alternate_on}`, the line
+//! counter); here the model does. Everything typed goes through [`AttachedTerminal::send_input`].
+//!
+//! When the model has no screen (a late subscription, or the stream lagged) the session asks for a paint for its
+//! own subscription only ([`partnerit_core_client::Subscription::repaint`]), never for a re-attach of the shared channel:
+//! another viewer of the terminal must not be disturbed by it, nor disturb a command running here (job-8vg.52).
+//!
+//! Deliberate differences from the original, each also noted where it happens:
+//! * the lock is taken for the whole operation, not only around `pane_exec`, so checks and typing cannot interleave
+//!   with another operation of this process;
+//! * there are no sleeps: `sleep 0.1` after `C-u` is not needed because input arrives in order on one stream, and
+//!   the fixed waits after `keys` (1 s) and `send-raw` (0.8 s) become "until the shell shows a free prompt, at most
+//!   that long";
+//! * after the end marker the session waits, briefly and without failing, for the shell's prompt, so that the next
+//!   call does not see the prompt still being drawn (the original's next call was a new process, which took
+//!   longer than that);
+//! * the end marker counts only once its line is complete (the cursor has moved past it);
+//! * every internal exchange (job templates, probes) is checked for the dirty mark and a free prompt, not only
+//!   `run`; the original's `wait`, `follow` and the job-ownership check typed without those checks;
+//! * a timeout or protocol failure while silencing the shell history marks the terminal dirty like every other
+//!   one (the original only warned there, against its own rule);
+//! * `keys` and `send-raw` wait for the screen to change from what it showed before the input, not for any byte
+//!   of the stream, and a `send-raw` whose input the terminal has not shown yet holds back the next command (see
+//!   [`TermSession::send_raw`]; job-8vg.33).
+
+use crate::detect::{classify_screen, ForegroundInfo, PaneReport, PaneState, PromptPatterns};
+use crate::error::{NoObserver, Observer, PreSendCheck, SendKind, SendRequest, SessionEvent, TermError, AllowAll};
+use crate::keys::keys_bytes;
+use crate::protocol::{extract, new_id, wrap_command, Markers, Parsed, ProtoError};
+use crate::screen::{ModelStatus, ScreenModel, ScreenOptions};
+use crate::shell::{parse_version, shell_key, ShellInfo, ShellKind, PROBE, SILENCE_HISTORY};
+use partnerit_core_client::{AttachedTerminal, Client, Output, Repainter, Subscription};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
+
+/// Settings of one session. The defaults are the original's.
+#[derive(Clone)]
+pub struct SessionConfig {
+    /// Replaces the free-prompt expression (`AI_TMUX_PROMPT_RE`).
+    pub prompt_re: Option<String>,
+    /// Time limit of `run` (`AI_TMUX_TIMEOUT`, 100 s).
+    pub default_timeout: Duration,
+    /// Longest wait for the terminal's lock (`AI_TMUX_LOCK_WAIT`, 300 s).
+    pub lock_wait: Duration,
+    /// Time limit of the shell probe and of `unset HISTFILE` (15 s).
+    pub probe_timeout: Duration,
+    /// Time limit of the job templates (30 s or 60 s in the original; one value here: 60 s).
+    pub job_timeout: Duration,
+    /// After the end marker: longest wait for the shell's prompt (not an error when it does not come).
+    pub prompt_wait: Duration,
+    /// Grace before refusing a terminal that is not at a free prompt, for a prompt still being drawn.
+    pub free_prompt_grace: Duration,
+    /// After `keys` (the original slept 1 s).
+    pub keys_wait: Duration,
+    /// After `send-raw` (the original slept 0.8 s).
+    pub raw_wait: Duration,
+    /// Longest wait, before a command is typed, for the terminal to show a reaction to the last `send-raw` (see
+    /// [`TermSession::send_raw`]).
+    pub raw_echo_wait: Duration,
+    /// Longest wait for the first repaint.
+    pub ready_wait: Duration,
+    pub screen: ScreenOptions,
+    /// Directory of background jobs on the far side, expanded there (`AI_TMUX_REMOTE_JOBS_DIR`, `$HOME/.ai-jobs`).
+    pub jobs_dir: String,
+    /// Poll interval of `wait` and `follow` (`AI_TMUX_POLL`, 10 s).
+    pub poll: Duration,
+    pub pre_send: Arc<dyn PreSendCheck>,
+    pub observer: Arc<dyn Observer>,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        SessionConfig {
+            prompt_re: None,
+            default_timeout: Duration::from_secs(100),
+            lock_wait: Duration::from_secs(300),
+            probe_timeout: Duration::from_secs(15),
+            job_timeout: Duration::from_secs(60),
+            prompt_wait: Duration::from_secs(2),
+            free_prompt_grace: Duration::from_millis(250),
+            keys_wait: Duration::from_secs(1),
+            raw_wait: Duration::from_millis(800),
+            raw_echo_wait: Duration::from_secs(5),
+            ready_wait: Duration::from_secs(10),
+            screen: ScreenOptions::default(),
+            jobs_dir: "$HOME/.ai-jobs".into(),
+            poll: Duration::from_secs(10),
+            pre_send: Arc::new(AllowAll),
+            observer: Arc::new(NoObserver),
+        }
+    }
+}
+
+/// A point in the terminal's output (the lease's "baseline line" in the original).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Baseline {
+    pub generation: u64,
+    pub line: u64,
+}
+
+/// Options of one `run`.
+#[derive(Debug, Clone, Default)]
+pub struct RunOptions {
+    /// `-t`: time limit; the session's default when `None`.
+    pub timeout: Option<Duration>,
+    /// `--force`: passed to the pre-send check.
+    pub force: bool,
+}
+
+/// What a command returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOutput {
+    /// Only the command's output: each line followed by `\n`.
+    pub output: String,
+    pub lines: usize,
+    /// The command's own exit code.
+    pub exit_code: i32,
+    /// The shell that ran it.
+    pub shell: ShellKind,
+    /// `<uid>:<user>@<host>` read in the shell after the command.
+    pub identity: String,
+    /// Remarks for the agent that the original wrote to stderr (detected shell, shell changed).
+    pub notes: Vec<String>,
+}
+
+/// Result of [`TermSession::clear_dirty_if_clean`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirtyClear {
+    /// There was no mark.
+    NotDirty,
+    /// The terminal is back at a shell prompt: the mark was lifted.
+    Cleared,
+    /// The terminal still looks busy: the mark stays.
+    StillBusy,
+}
+
+impl DirtyClear {
+    pub fn message(self) -> Option<&'static str> {
+        match self {
+            DirtyClear::NotDirty => None,
+            DirtyClear::Cleared => Some("The terminal is unblocked: commands will pass again."),
+            DirtyClear::StillBusy => Some("NOTE: the terminal still looks busy; the block stays."),
+        }
+    }
+}
+
+/// What `keys` and `send-raw` return: the screen after the input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputOutput {
+    pub alternate_screen: bool,
+    /// The last lines of the terminal (15 after keys, 20 after raw text), as `capture`.
+    pub screen: String,
+    pub dirty: DirtyClear,
+}
+
+impl InputOutput {
+    /// The text the original printed after `keys`: `(alternate_screen=0|1)` and the screen.
+    pub fn keys_text(&self) -> String {
+        format!("(alternate_screen={})\n{}", self.alternate_screen as u8, self.screen)
+    }
+}
+
+pub(crate) struct Shared {
+    model: Mutex<ScreenModel>,
+    changed: watch::Sender<u64>,
+}
+
+struct State {
+    /// `<time> | <reason>` as the original's dirty file.
+    dirty: Option<String>,
+    /// (shell key, detected shell).
+    shell: Option<(String, ShellInfo)>,
+    /// The screen just before the last `send-raw`, while the terminal has not shown any change since.
+    pending_raw: Option<Snapshot>,
+}
+
+/// What the screen showed at one moment: its visible text and the cursor. A repaint that shows the same is the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Snapshot {
+    lines: Vec<String>,
+    cursor: (u16, u16),
+}
+
+impl Snapshot {
+    fn of(m: &ScreenModel) -> Snapshot {
+        Snapshot { lines: m.visible_lines(), cursor: m.cursor() }
+    }
+
+    /// The screen is no longer the one recorded: the terminal has reacted to something since.
+    fn differs(&self, m: &ScreenModel) -> bool {
+        m.cursor() != self.cursor || m.visible_lines() != self.lines
+    }
+}
+
+/// How an exchange failed, before it is turned into a [`TermError`].
+enum ExecFail {
+    Timeout,
+    Proto(String),
+    Gone(String),
+}
+
+/// See the module documentation.
+pub struct TermSession {
+    client: Client,
+    attached: AttachedTerminal,
+    address: String,
+    shared: Arc<Shared>,
+    state: Mutex<State>,
+    lock: tokio::sync::Mutex<()>,
+    patterns: PromptPatterns,
+    pub(crate) cfg: SessionConfig,
+    pump: tokio::task::JoinHandle<()>,
+    repainter: Repainter,
+}
+
+impl Drop for TermSession {
+    fn drop(&mut self) {
+        self.pump.abort();
+    }
+}
+
+/// Holds the terminal's lock for one operation.
+pub(crate) struct Locked<'a>(#[allow(dead_code)] tokio::sync::MutexGuard<'a, ()>);
+
+/// The terminal's lock held by the layer above; see [`TermSession::exclusive`]. Released when dropped.
+pub struct Exclusive<'a>(#[allow(dead_code)] Locked<'a>);
+
+fn utc_now() -> String {
+    let s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (days, rem) = (s / 86_400, s % 86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+async fn pump(shared: Arc<Shared>, repainter: Repainter, mut sub: Subscription) {
+    let mut asked = false;
+    loop {
+        let item = sub.recv().await;
+        let mut ask = false;
+        let mut end = false;
+        {
+            let mut m = shared.model.lock().unwrap();
+            match item {
+                Some(Output::Repaint(p)) => {
+                    m.repaint(&p);
+                    asked = false;
+                }
+                Some(Output::Data(b)) => {
+                    // Bytes without a known screen are useless: ask for a repaint once.
+                    if !m.feed(&b) {
+                        ask = !asked;
+                    }
+                }
+                Some(Output::Lagged) => {
+                    m.mark_lagged();
+                    ask = !asked;
+                }
+                Some(Output::Closed(r)) => {
+                    m.mark_closed(r.reason);
+                    end = true;
+                }
+                None => {
+                    m.mark_closed("subscription_ended");
+                    end = true;
+                }
+            }
+        }
+        if ask {
+            asked = true;
+            // This subscription's own paint (a private channel): the other subscribers are not affected.
+            let r = repainter.clone();
+            tokio::spawn(async move {
+                let _ = r.repaint().await;
+            });
+        }
+        shared.changed.send_modify(|g| *g = g.wrapping_add(1));
+        if end {
+            return;
+        }
+    }
+}
+
+impl TermSession {
+    /// Takes over one subscription of `attached` (the first one, which starts with the paint, or a later one, for
+    /// which a paint of its own is requested). `cols` x `rows` is the terminal's size as attached.
+    pub async fn open(client: Client, attached: AttachedTerminal, sub: Subscription, cols: u16, rows: u16, cfg: SessionConfig) -> Result<TermSession, TermError> {
+        let patterns = PromptPatterns::new(cfg.prompt_re.as_deref()).map_err(|e| TermError::Usage(format!("the prompt expression does not compile: {e}")))?;
+        let (changed, _) = watch::channel(0u64);
+        let shared = Arc::new(Shared { model: Mutex::new(ScreenModel::new(cols, rows, cfg.screen.clone())), changed });
+        let repainter = sub.repainter();
+        let pump = tokio::spawn(pump(shared.clone(), repainter.clone(), sub));
+        let s = TermSession {
+            client,
+            address: attached.terminal().to_string(),
+            attached,
+            shared,
+            state: Mutex::new(State { dirty: None, shell: None, pending_raw: None }),
+            lock: tokio::sync::Mutex::new(()),
+            patterns,
+            cfg,
+            pump,
+            repainter,
+        };
+        let settled = |m: &ScreenModel| (!matches!(m.status(), ModelStatus::Unknown)).then_some(());
+        if s.wait_model(Duration::from_millis(200), settled).await.is_none() {
+            let _ = s.repainter.repaint().await;
+            s.wait_model(s.cfg.ready_wait, settled).await;
+        }
+        Ok(s)
+    }
+
+    /// The terminal's address on the core (`t7`).
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn attached(&self) -> &AttachedTerminal {
+        &self.attached
+    }
+
+    /// Read access to the screen model.
+    pub fn with_model<R>(&self, f: impl FnOnce(&ScreenModel) -> R) -> R {
+        f(&self.shared.model.lock().unwrap())
+    }
+
+    /// The current point in the output, for [`TermSession::capture`].
+    pub fn baseline(&self) -> Baseline {
+        self.with_model(|m| Baseline { generation: m.generation(), line: m.line_now() })
+    }
+
+    /// Resizes the terminal and the model together.
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<(), TermError> {
+        self.attached.resize(cols, rows).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
+        self.shared.model.lock().unwrap().resize(cols, rows);
+        Ok(())
+    }
+
+    /// Waits until `f` gives a value or the time is up (then `f` is asked one last time).
+    pub(crate) async fn wait_model<T>(&self, timeout: Duration, mut f: impl FnMut(&ScreenModel) -> Option<T>) -> Option<T> {
+        let mut rx = self.shared.changed.subscribe();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if let Some(v) = f(&self.shared.model.lock().unwrap()) {
+                return Some(v);
+            }
+            match tokio::time::timeout_at(deadline, rx.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) | Err(_) => return f(&self.shared.model.lock().unwrap()),
+            }
+        }
+    }
+
+    // ---- state of the screen
+
+    /// Port of `pane_awaiting_input`, on the current screen.
+    pub fn pane_state(&self) -> PaneReport {
+        self.with_model(|m| {
+            let last_line = m.last_nonblank_line();
+            PaneReport { state: classify_screen(m, &self.patterns), alternate_screen: m.alternate_screen(), last_line, foreground: None }
+        })
+    }
+
+    /// [`TermSession::pane_state`] with the foreground process from `terminal.get` added as data.
+    pub async fn pane_report(&self) -> Result<PaneReport, TermError> {
+        let t = self.client.get(&self.address).await.map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
+        let mut r = self.pane_state();
+        r.foreground = t.foreground.map(|f| ForegroundInfo { pid: f.pid, name: f.name, argv: f.argv });
+        Ok(r)
+    }
+
+    fn is_free(&self, m: &ScreenModel) -> bool {
+        m.is_live() && classify_screen(m, &self.patterns) == PaneState::Free
+    }
+
+    /// The dirty mark, `<time> | <reason>`, if set.
+    pub fn dirty(&self) -> Option<String> {
+        self.state.lock().unwrap().dirty.clone()
+    }
+
+    /// Port of `mark_dirty`: after a timeout or a protocol failure nothing more is typed until the terminal is
+    /// checked. A list of prompt patterns can never be complete; this mark covers every prompt it misses.
+    pub fn mark_dirty(&self, reason: &str) {
+        self.state.lock().unwrap().dirty = Some(format!("{} | {reason}", utc_now()));
+        self.cfg.observer.event(&SessionEvent::Dirty { reason });
+    }
+
+    /// Port of `clear_dirty_if_clean`: lifts the mark only when the terminal is back at a free prompt.
+    pub fn clear_dirty_if_clean(&self) -> DirtyClear {
+        if self.dirty().is_none() {
+            return DirtyClear::NotDirty;
+        }
+        if self.pane_state().state != PaneState::Free {
+            return DirtyClear::StillBusy;
+        }
+        {
+            // The lift is the deliberate re-check of the terminal, so it also ends the wait for a reaction to the last
+            // `send-raw`. Without this a raw input that leaves the screen identical (Enter on a screen full of empty
+            // prompts) would mark the terminal dirty again before every command, with no way out through `C-u`.
+            let mut st = self.state.lock().unwrap();
+            st.dirty = None;
+            st.pending_raw = None;
+        }
+        self.cfg.observer.event(&SessionEvent::Clean);
+        DirtyClear::Cleared
+    }
+
+    // ---- checks (require_*)
+
+    pub(crate) async fn lock(&self) -> Result<Locked<'_>, TermError> {
+        match tokio::time::timeout(self.cfg.lock_wait, self.lock.lock()).await {
+            Ok(g) => Ok(Locked(g)),
+            Err(_) => Err(TermError::Locked { secs: self.cfg.lock_wait.as_secs() }),
+        }
+    }
+
+    /// The terminal exists and its screen is known (`session_exists` of `require_ready`).
+    pub(crate) async fn require_live(&self) -> Result<(), TermError> {
+        let st = self.wait_model(self.cfg.ready_wait, |m| (!matches!(m.status(), ModelStatus::Unknown)).then(|| m.status().clone())).await;
+        match st {
+            Some(ModelStatus::Live) => Ok(()),
+            Some(ModelStatus::Closed(r)) => Err(TermError::TerminalGone { reason: r }),
+            _ => Err(TermError::ScreenUnknown),
+        }
+    }
+
+    /// Port of `require_clean_pane`.
+    pub(crate) fn require_clean(&self) -> Result<(), TermError> {
+        match self.dirty() {
+            Some(reason) => {
+                self.cfg.observer.event(&SessionEvent::Refused { reason: "terminal in an unknown state" });
+                Err(TermError::Dirty { reason })
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Drops the record of the last `send-raw` once the screen shows any change since it.
+    fn settle_pending_raw(&self, m: &ScreenModel) {
+        let mut st = self.state.lock().unwrap();
+        if st.pending_raw.as_ref().is_some_and(|p| p.differs(m)) {
+            st.pending_raw = None;
+        }
+    }
+
+    /// Port of `require_free_prompt`, with a short grace for a prompt still being drawn.
+    ///
+    /// Difference (job-8vg.33): when the last `send-raw` has not changed the screen yet, the free prompt on it may be the
+    /// one from before that input: the echo of `read x` has not arrived, and a command typed now would go to `read`.
+    /// The check then waits for any reaction, at most [`SessionConfig::raw_echo_wait`], and looks again; a terminal
+    /// that shows none is marked dirty (unknown state) and nothing is typed. The original had the same race after its
+    /// fixed 0.8 s sleep; it only had a new process start in between.
+    pub(crate) async fn require_free_prompt(&self) -> Result<(), TermError> {
+        if self.wait_model(self.cfg.free_prompt_grace, |m| self.is_free(m).then_some(())).await.is_some() {
+            let pending = self.state.lock().unwrap().pending_raw.clone();
+            let Some(p) = pending else { return Ok(()) };
+            if self.with_model(|m| p.differs(m)) {
+                self.with_model(|m| self.settle_pending_raw(m));
+                return Ok(());
+            }
+            if self.wait_model(self.cfg.raw_echo_wait, |m| p.differs(m).then_some(())).await.is_none() {
+                self.mark_dirty("send-raw: the terminal showed no reaction to the last raw input");
+                let reason = self.dirty().unwrap_or_default();
+                self.cfg.observer.event(&SessionEvent::Refused { reason: "the terminal has not shown the last raw input yet" });
+                return Err(TermError::Dirty { reason });
+            }
+            self.with_model(|m| self.settle_pending_raw(m));
+            // The terminal has reacted: judge the screen as it is now.
+            if self.wait_model(self.cfg.free_prompt_grace, |m| self.is_free(m).then_some(())).await.is_some() {
+                return Ok(());
+            }
+        }
+        let report = self.pane_state();
+        self.cfg.observer.event(&SessionEvent::Refused { reason: &format!("terminal busy with a prompt: {}", report.last_line) });
+        Err(TermError::NotReady { report })
+    }
+
+    fn check_send(&self, kind: SendKind, text: &str, force: bool) -> Result<(), TermError> {
+        self.cfg.pre_send.check(&SendRequest { kind, text, force }).map_err(|reason| {
+            self.cfg.observer.event(&SessionEvent::Refused { reason: &reason });
+            TermError::Blocked { reason }
+        })
+    }
+
+    // ---- the protocol
+
+    /// Port of `pane_exec`: one round of the marker protocol. The caller holds the lock and has checked the
+    /// terminal.
+    async fn pane_exec(&self, _lock: &Locked<'_>, cmd: &str, timeout: Duration) -> Result<Parsed, ExecFail> {
+        let markers = Markers::new(&new_id());
+        let (generation, base) = self.with_model(|m| (m.generation(), m.line_now()));
+        let send = |b: &[u8]| self.attached.send_input(b).map_err(|e| ExecFail::Gone(e.to_string()));
+        // Clear the line buffer: a stray character (a `keys q` sent after the pager had already closed) would
+        // stick to our text and quietly break the protocol.
+        send(b"\x15")?;
+        let mut text = wrap_command(cmd, &markers.id).into_bytes();
+        text.push(b'\r');
+        send(&text)?;
+
+        // Lines on the screen are always scanned again: a command may clear the screen or move the cursor up, so
+        // the cursor's line number can go back below `base`. Only lines that left the screen are final.
+        let mut scan_from = base.min(self.with_model(|m| m.log_total()));
+        let found = self
+            .wait_model(timeout, |m| {
+                if m.generation() != generation || !m.is_live() {
+                    return Some(Err(match m.status() {
+                        ModelStatus::Closed(r) => ExecFail::Gone(r.clone()),
+                        _ => ExecFail::Proto("the screen model lost track of the output (the stream fell behind or was repainted).".into()),
+                    }));
+                }
+                let now = m.line_now();
+                let (lines, first) = m.lines_from(scan_from);
+                for (i, l) in lines.iter().enumerate() {
+                    let abs = first + i as u64;
+                    if abs >= now {
+                        break; // only complete lines: the cursor has moved past the marker line
+                    }
+                    if markers.is_end(l) {
+                        return Some(Ok(abs));
+                    }
+                }
+                // Lines that have left the screen do not change any more.
+                scan_from = scan_from.max(m.log_total().min(now));
+                None
+            })
+            .await;
+        let end = match found {
+            None => return Err(ExecFail::Timeout),
+            Some(Err(e)) => return Err(e),
+            Some(Ok(end)) => end,
+        };
+        // The start marker is searched from the line where typing began, or from the end marker's line when the
+        // screen was cleared in between (then it is gone, as it is from tmux's history after `clear`).
+        let (mut lines, first) = self.with_model(|m| m.lines_from(base.min(end)));
+        lines.truncate((end + 1).saturating_sub(first) as usize);
+        let parsed = match extract(&lines, &markers) {
+            Ok(p) => p,
+            Err(ProtoError::NoBegin) => return Err(ExecFail::Proto("the start marker did not arrive.".into())),
+            Err(ProtoError::NoEnd) => return Err(ExecFail::Proto("the end marker disappeared.".into())),
+        };
+        // Give the shell a moment to draw its prompt, so the next call does not refuse a prompt in progress.
+        self.wait_model(self.cfg.prompt_wait, |m| self.is_free(m).then_some(())).await;
+        Ok(parsed)
+    }
+
+    /// Port of `read_meta_or_die`'s failure branches: what a failed exchange means for the terminal.
+    fn exec_error(&self, f: ExecFail, what: &str) -> TermError {
+        match f {
+            ExecFail::Timeout => {
+                self.mark_dirty("timeout: the command did not return to the prompt");
+                TermError::Timeout { what: what.to_string() }
+            }
+            ExecFail::Proto(reason) => {
+                self.mark_dirty("broken marker protocol: unknown content in the input buffer");
+                TermError::Protocol { reason }
+            }
+            // `*)` of read_meta_or_die: no status (the session disappeared during the command), code 8.
+            ExecFail::Gone(reason) => TermError::Protocol { reason: format!("no result: the terminal ended during the command ({reason}).") },
+        }
+    }
+
+    /// The checks of every exchange, then the exchange.
+    pub(crate) async fn exec_checked(&self, lock: &Locked<'_>, cmd: &str, timeout: Duration) -> Result<Parsed, TermError> {
+        self.require_live().await?;
+        self.require_clean()?;
+        self.require_free_prompt().await?;
+        let p = self.pane_exec(lock, cmd, timeout).await.map_err(|f| self.exec_error(f, "the command did not return to the prompt."))?;
+        Ok(p)
+    }
+
+    // ---- the shell
+
+    async fn current_shell_key(&self) -> Result<String, TermError> {
+        let t = self.client.get(&self.address).await.map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
+        if !t.is_live() {
+            return Err(TermError::TerminalGone { reason: t.reason.unwrap_or_else(|| "finished".into()) });
+        }
+        Ok(shell_key(&t.address, t.created_ms, t.pid))
+    }
+
+    /// Port of `require_shell` with `detect_shell` and `silence_history`. Returns notes for the agent.
+    pub(crate) async fn require_shell(&self, lock: &Locked<'_>) -> Result<Vec<String>, TermError> {
+        let key = self.current_shell_key().await?;
+        if matches!(&self.state.lock().unwrap().shell, Some((k, _)) if *k == key) {
+            return Ok(Vec::new());
+        }
+        self.require_live().await?;
+        self.require_clean()?;
+        self.require_free_prompt().await?;
+        let parsed = match self.pane_exec(lock, PROBE, self.cfg.probe_timeout).await {
+            Ok(p) => p,
+            Err(ExecFail::Gone(r)) => return Err(TermError::TerminalGone { reason: r }),
+            Err(_) => {
+                self.mark_dirty("shell detection failed: probably fish/csh/tcsh");
+                return Err(TermError::UnsupportedShell);
+            }
+        };
+        let info = ShellInfo { kind: ShellKind::from_marker(&parsed.shell), version: parse_version(&parsed.output) };
+        let mut notes = vec![format!("Shell of the session: {} {}", info.kind.name(), info.version)];
+        self.cfg.observer.event(&SessionEvent::Shell { message: &format!("detected: {} {}", info.kind.name(), info.version) });
+        let kind = info.kind.clone();
+        self.state.lock().unwrap().shell = Some((key, info));
+        if kind.has_histfile() {
+            match self.pane_exec(lock, SILENCE_HISTORY, self.cfg.probe_timeout).await {
+                Ok(_) => self.cfg.observer.event(&SessionEvent::Shell { message: "silenced the session history (unset HISTFILE)" }),
+                Err(f) => {
+                    notes.push("NOTE: could not silence the session history (unset HISTFILE); skipping.".into());
+                    return Err(self.exec_error(f, "unset HISTFILE did not return to the prompt."));
+                }
+            }
+        }
+        Ok(notes)
+    }
+
+    /// Port of `note_shell_change`: did the same shell run the command as the one detected at the start?
+    fn note_shell_change(&self, now: &str) -> Option<String> {
+        if now.is_empty() {
+            return None;
+        }
+        let kind = ShellKind::from_marker(now);
+        let mut st = self.state.lock().unwrap();
+        let (key, prev) = match &st.shell {
+            Some((k, i)) => (k.clone(), Some(i.kind.clone())),
+            None => (String::new(), None),
+        };
+        if prev.as_ref() == Some(&kind) {
+            return None;
+        }
+        st.shell = Some((key, ShellInfo { kind: kind.clone(), version: "-".into() }));
+        drop(st);
+        let prev = prev?;
+        let msg = format!("NOTE: the shell changed during the session: {} -> {} (sudo -i / su / ssh hop?).", prev.name(), kind.name());
+        self.cfg.observer.event(&SessionEvent::Shell { message: &msg });
+        Some(msg)
+    }
+
+    /// The shell of this terminal, detecting it first if needed (as before the first command).
+    pub async fn shell(&self) -> Result<ShellInfo, TermError> {
+        let lock = self.lock().await?;
+        self.require_live().await?;
+        self.require_shell(&lock).await?;
+        Ok(self.state.lock().unwrap().shell.as_ref().map(|(_, i)| i.clone()).expect("detected"))
+    }
+
+    /// The cached detection, without probing.
+    pub fn cached_shell(&self) -> Option<ShellInfo> {
+        self.state.lock().unwrap().shell.as_ref().map(|(_, i)| i.clone())
+    }
+
+    // ---- hooks for the layer above (added in 1.6b for `su` in `partnerit-ssh`)
+
+    /// Exclusive use of the terminal for a sequence the layer above types itself (the `su` password exchange of
+    /// `cmd_su`, which the original ran under the panel's `flock`): holds the lock every typing operation of this
+    /// session takes, so no `run`, job command or probe interleaves with it. `keys` and `send_raw` do not take the
+    /// lock (as in the original), so they stay usable as rescue tools.
+    pub async fn exclusive(&self) -> Result<Exclusive<'_>, TermError> {
+        Ok(Exclusive(self.lock().await?))
+    }
+
+    /// Forgets the detected shell: the next command detects it again and silences its history. For a new shell in the
+    /// same terminal that the shell key cannot see (after `su -` the `ssh` process is the same; `cmd_su` silenced the
+    /// new shell's history itself).
+    pub fn forget_shell(&self) {
+        self.state.lock().unwrap().shell = None;
+    }
+
+    /// Waits until `f` gives a value for the screen model, at most `timeout`; `None` when it never did.
+    pub async fn wait_screen<T>(&self, timeout: Duration, f: impl FnMut(&ScreenModel) -> Option<T>) -> Option<T> {
+        self.wait_model(timeout, f).await
+    }
+
+    /// Whether the screen shows a free shell prompt (the negation of `pane_awaiting_input` on a live screen).
+    pub fn is_free_now(&self, m: &ScreenModel) -> bool {
+        self.is_free(m)
+    }
+
+    // ---- commands
+
+    /// Port of `cmd_run`: refuses unless the terminal is at a free prompt and clean, then types `cmd` with the
+    /// marker protocol and returns its output and exit code.
+    pub async fn run(&self, cmd: &str, opts: RunOptions) -> Result<RunOutput, TermError> {
+        if cmd.trim().is_empty() {
+            return Err(TermError::Usage("run needs a command".into()));
+        }
+        self.check_send(SendKind::Run, cmd, opts.force)?;
+        let lock = self.lock().await?;
+        self.require_live().await?;
+        self.require_clean()?;
+        self.require_free_prompt().await?;
+        let mut notes = self.require_shell(&lock).await?;
+        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Run, text: cmd });
+        let p = self.exec_checked(&lock, cmd, opts.timeout.unwrap_or(self.cfg.default_timeout)).await?;
+        notes.extend(self.note_shell_change(&p.shell));
+        self.cfg.observer.event(&SessionEvent::Result { exit_code: p.exit_code, lines: p.lines });
+        Ok(RunOutput { output: p.output, lines: p.lines, exit_code: p.exit_code, shell: ShellKind::from_marker(&p.shell), identity: p.identity, notes })
+    }
+
+    /// An internal exchange with the session's checks, shell detection and shell-change notes (job templates).
+    pub(crate) async fn exec_internal(&self, lock: &Locked<'_>, cmd: &str) -> Result<Parsed, TermError> {
+        self.require_shell(lock).await?;
+        let p = self.exec_checked(lock, cmd, self.cfg.job_timeout).await?;
+        self.note_shell_change(&p.shell);
+        Ok(p)
+    }
+
+    /// Port of `screen_tail` (`cmd_capture`): the last `n` lines of the terminal, only those after `baseline` when
+    /// one is given (the lease's baseline line in the original). Nothing is typed.
+    ///
+    /// Difference: trailing blank lines are dropped also without a baseline (the original printed the bottom of
+    /// the screen as it was, blank rows included).
+    pub fn capture(&self, n: usize, baseline: Option<Baseline>) -> Result<String, TermError> {
+        self.with_model(|m| match m.status() {
+            ModelStatus::Closed(r) => Err(TermError::TerminalGone { reason: r.clone() }),
+            ModelStatus::Unknown => Err(TermError::ScreenUnknown),
+            ModelStatus::Live => Ok(screen_tail(m, n, baseline)),
+        })
+    }
+
+    async fn after_input(&self, before: &Snapshot, wait: Duration, n: usize, baseline: Option<Baseline>) -> InputOutput {
+        // Until the screen has changed from what it showed before the input and shows a free prompt, at most `wait`
+        // (the original slept that long). Not "until any byte arrives": late bytes of the previous prompt (a redraw, a
+        // mode switch) would end the wait on the old screen, before the input's echo (job-8vg.33).
+        self.wait_model(wait, |m| (before.differs(m) && self.is_free(m)).then_some(())).await;
+        let (alternate_screen, screen) = self.with_model(|m| {
+            self.settle_pending_raw(m);
+            (m.alternate_screen(), screen_tail(m, n, baseline))
+        });
+        InputOutput { alternate_screen, screen, dirty: self.clear_dirty_if_clean() }
+    }
+
+    /// Port of `cmd_keys`: named keys (`C-c`, `q`, `Enter`, ...), then the screen. The rescue tool: it does not
+    /// check the prompt and does not take the lock, and it lifts the dirty mark once the terminal is back at a
+    /// shell prompt.
+    pub async fn keys<S: AsRef<str>>(&self, names: &[S], baseline: Option<Baseline>) -> Result<InputOutput, TermError> {
+        if names.is_empty() {
+            return Err(TermError::Usage("keys needs at least one key (for example C-c, q, Enter)".into()));
+        }
+        let text = names.iter().map(|s| s.as_ref()).collect::<Vec<_>>().join(" ");
+        self.check_send(SendKind::Keys, &text, false)?;
+        self.require_live().await?;
+        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Keys, text: &text });
+        let (bytes, before) = self.with_model(|m| (keys_bytes(names, m.application_cursor()), Snapshot::of(m)));
+        self.attached.send_input(&bytes).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
+        Ok(self.after_input(&before, self.cfg.keys_wait, 15, baseline).await)
+    }
+
+    /// Port of `cmd_send_raw`: `text` and Enter without markers, deliberately without the free-prompt check: it
+    /// answers prompts (`y`, `yes`). Never for credentials: those the user types.
+    ///
+    /// It returns once the screen has changed and shows a free prompt, or after [`SessionConfig::raw_wait`] (the
+    /// original slept 0.8 s and returned the screen as it was). It does not wait longer for the echo: input that
+    /// shows nothing (a key a program ignores) would make every call wait for nothing, and the returned screen is only
+    /// a view. What must not race is the next command, so the screen before the input is remembered and
+    /// [`TermSession::run`] (every exchange) waits for the terminal to show a reaction before it trusts a free prompt
+    /// (job-8vg.33). `keys` is not remembered that way: `C-u` at an empty prompt changes nothing on the screen and is
+    /// the documented way to lift the dirty mark before the next command.
+    pub async fn send_raw(&self, text: &str, baseline: Option<Baseline>) -> Result<InputOutput, TermError> {
+        self.check_send(SendKind::Raw, text, false)?;
+        self.require_live().await?;
+        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Raw, text });
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(b'\r');
+        let before = self.with_model(Snapshot::of);
+        self.state.lock().unwrap().pending_raw = Some(before.clone());
+        self.attached.send_input(&bytes).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
+        Ok(self.after_input(&before, self.cfg.raw_wait, 20, baseline).await)
+    }
+}
+
+fn is_blank(l: &str) -> bool {
+    l.trim().is_empty()
+}
+
+fn tail(lines: &[String], n: usize) -> String {
+    let end = lines.iter().rposition(|l| !is_blank(l)).map(|i| i + 1).unwrap_or(0);
+    let start = end.saturating_sub(n);
+    lines[start..end].iter().map(|l| format!("{l}\n")).collect()
+}
+
+fn screen_tail(m: &ScreenModel, n: usize, baseline: Option<Baseline>) -> String {
+    match baseline {
+        Some(b) if b.generation == m.generation() && b.line >= m.oldest_line() => {
+            let (lines, _) = m.lines_from(b.line);
+            let kept = lines.iter().rposition(|l| !is_blank(l)).map(|i| i + 1).unwrap_or(0);
+            let mut out = String::new();
+            if kept < n && b.line > 0 {
+                out.push_str("(earlier lines of the terminal predate the baseline; omitted)\n");
+            }
+            out.push_str(&tail(&lines, n));
+            out
+        }
+        Some(b) if b.generation == m.generation() => {
+            let (lines, _) = m.lines_from(m.log_total().saturating_sub(n as u64));
+            format!("(note: the terminal history reached its limit; some lines may predate the baseline)\n{}", tail(&lines, n))
+        }
+        // Another generation: the screen was repainted since the baseline, so only the current screen is known
+        // to be later (the original's "history cleared" case).
+        Some(_) => tail(&m.visible_lines(), n),
+        None => {
+            let (lines, _) = m.lines_from(m.log_total().saturating_sub(n as u64));
+            tail(&lines, n)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screen_tail_with_and_without_baseline() {
+        let mut m = ScreenModel::new(20, 4, ScreenOptions::default());
+        m.repaint(b"old1\r\nold2\r\n$ ");
+        let b = Baseline { generation: m.generation(), line: m.line_now() };
+        m.feed(b"run\r\nout1\r\nout2\r\n$ ");
+        assert_eq!(screen_tail(&m, 30, Some(b)), "(earlier lines of the terminal predate the baseline; omitted)\n$ run\nout1\nout2\n$ \n");
+        assert_eq!(screen_tail(&m, 2, Some(b)), "out2\n$ \n");
+        assert_eq!(screen_tail(&m, 30, None), "old1\nold2\n$ run\nout1\nout2\n$ \n");
+        // A repaint since the baseline: only the screen.
+        let old = Baseline { generation: m.generation() - 1, line: 0 };
+        assert_eq!(screen_tail(&m, 30, Some(old)), "$ run\nout1\nout2\n$ \n");
+    }
+
+    #[test]
+    fn utc_format() {
+        let s = utc_now();
+        assert_eq!(s.len(), 20);
+        assert!(s.ends_with('Z') && s.as_bytes()[10] == b'T');
+    }
+}

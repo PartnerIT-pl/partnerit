@@ -1,0 +1,510 @@
+/* Reset, element defaults and the page skeleton. Colours and sizes come from tokens.css. */
+
+@layer reset {
+  *,
+  ::before,
+  ::after {
+    box-sizing: border-box;
+  }
+
+  :where(body, h1, h2, h3, h4, p, figure, dl, dd, pre, fieldset, legend) {
+    margin: 0;
+  }
+
+  /* Lists used for structure (classed lists, and the lists of a navigation) carry no markers. */
+  :where(ul, ol)[class],
+  :where(nav) :where(ul, ol) {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  :where(fieldset) {
+    padding: 0;
+    border: 0;
+    min-inline-size: 0;
+  }
+
+  :where(legend) {
+    padding: 0;
+  }
+
+  :where(button, input, select, textarea) {
+    font: inherit;
+    color: inherit;
+    margin: 0;
+  }
+
+  :where(table) {
+    border-collapse: collapse;
+    border-spacing: 0;
+  }
+
+  :where(svg) {
+    display: block;
+  }
+
+  :where(search) {
+    display: block;
+  }
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    scroll-padding-block: var(--space-5);
+    scrollbar-color: var(--border-strong) transparent;
+  }
+
+  body {
+    min-block-size: 100dvh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: var(--text-md);
+    line-height: var(--leading);
+    accent-color: var(--accent);
+  }
+
+  h1 {
+    font-size: var(--text-xl);
+    font-weight: 600;
+    line-height: var(--leading-tight);
+    text-wrap: balance;
+    overflow-wrap: break-word;
+  }
+
+  h2 {
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: var(--leading-tight);
+    text-wrap: balance;
+  }
+
+  h3 {
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: var(--leading-tight);
+  }
+
+  p {
+    max-inline-size: 72ch;
+    text-wrap: pretty;
+  }
+
+  a {
+    color: var(--accent);
+    text-decoration-thickness: 0.0625em;
+    text-underline-offset: 0.18em;
+  }
+
+  a:hover {
+    text-decoration-thickness: 0.125em;
+  }
+
+  :focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 0.125rem;
+  }
+
+  /* A heading that receives the focus after a navigation or at the end of a flow is not a control: no ring around it. */
+  :where(h1, h2, main)[tabindex='-1']:focus {
+    outline: none;
+  }
+
+  ::selection {
+    background: var(--accent-fill);
+    color: var(--on-accent);
+  }
+
+  code,
+  kbd,
+  samp,
+  pre {
+    font-family: var(--font-mono);
+    font-size: 0.93em;
+  }
+
+  pre {
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  hr {
+    border: 0;
+    border-block-start: 1px solid var(--border);
+    margin-block: var(--space-4);
+  }
+}
+
+@layer layout {
+  .app {
+    display: grid;
+    grid-template-rows: auto 1fr;
+    min-block-size: 100dvh;
+  }
+
+  /* The bar above the content: one row, not sticky, so the content keeps the whole window. */
+  .app-header {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    min-block-size: 2.75rem;
+    padding-inline: max(var(--page-inline), env(safe-area-inset-left)) max(var(--page-inline), env(safe-area-inset-right));
+    background: var(--surface);
+    border-block-end: 1px solid var(--border);
+  }
+
+  .app-name {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--space-2);
+    padding-block: var(--space-2);
+    color: var(--text);
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .app-name small {
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+    font-weight: 400;
+  }
+
+  .primary-nav {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .nav-list {
+    display: flex;
+    align-items: stretch;
+    gap: var(--space-1);
+  }
+
+  .nav-link {
+    display: flex;
+    align-items: center;
+    min-block-size: 2.75rem;
+    padding-inline: var(--space-3);
+    border-block: 0.125rem solid transparent;
+    color: var(--text-muted);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .nav-link:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  /* The current section: a bar under the link (a shape, not only a colour) and the full text colour. */
+  .nav-link[aria-current] {
+    border-block-end-color: var(--accent);
+    color: var(--text);
+  }
+
+  /*
+   * Forced colours paint every border, also a transparent one: the bars of the other sections are given the colour
+   * of the page, and the bar of the current section the colour of a selection.
+   */
+  @media (forced-colors: active) {
+    .nav-link {
+      border-color: Canvas;
+    }
+
+    .nav-link[aria-current] {
+      border-block-end-color: Highlight;
+    }
+  }
+
+  .nav-group-start {
+    margin-inline-start: var(--space-3);
+    padding-inline-start: var(--space-3);
+    border-inline-start: 1px solid var(--border);
+  }
+
+  .nav-toggle {
+    display: none;
+  }
+
+  .account {
+    display: flex;
+    align-items: center;
+    margin-inline-start: auto;
+  }
+
+  .account-panel {
+    inline-size: min(20rem, calc(100vi - 2 * var(--space-3)));
+    padding: var(--space-3);
+  }
+
+  /* Who is signed in: each label above its value, so a long address has the whole width of the panel. */
+  .account-facts {
+    display: grid;
+    gap: 0.125rem;
+    margin-block-end: var(--space-3);
+  }
+
+  .account-facts dt {
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+  }
+
+  .account-facts dd {
+    margin-block-end: var(--space-2);
+    overflow-wrap: anywhere;
+  }
+
+  /* Panels that open from the bar (the collapsed navigation, the account). In the top layer, so nothing clips them. */
+  .popover {
+    position: fixed;
+    inset: auto;
+    inset-block-start: 3rem;
+    margin: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-2);
+    background: var(--surface);
+    color: var(--text);
+    overflow: auto;
+    max-block-size: calc(100dvh - 4rem);
+    overscroll-behavior: contain;
+  }
+
+  .account-panel.popover {
+    inset-inline-end: var(--page-inline);
+  }
+
+  /* Where the browser can anchor a panel to its button, it sits under the button and flips when there is no room. */
+  @supports (position-area: block-end) {
+    .account-toggle {
+      anchor-name: --account;
+    }
+
+    .account-panel.popover {
+      position-anchor: --account;
+      inset: auto;
+      position-area: block-end span-inline-start;
+      position-try-fallbacks: flip-block;
+      margin-block-start: var(--space-1);
+    }
+  }
+
+  /*
+   * A narrow window, or large text: the links move into a panel under a "Menu" button. The breakpoint is in em, so it
+   * follows the reader's text size, not only the window's width.
+   */
+  @media (max-width: 68em) {
+    .nav-toggle {
+      display: inline-flex;
+    }
+
+    .nav-list.popover {
+      inset-inline: var(--space-3);
+      flex-direction: column;
+      gap: 0;
+      padding: var(--space-2);
+    }
+
+    .nav-list.popover:not(:popover-open) {
+      display: none;
+    }
+
+    .nav-list .nav-link {
+      min-block-size: max(2.25rem, var(--target));
+      border-block: 0;
+      border-inline-start: 0.1875rem solid transparent;
+      border-radius: var(--radius-1);
+      white-space: normal;
+    }
+
+    .nav-list .nav-link[aria-current] {
+      border-inline-start-color: var(--accent);
+      background: var(--surface-2);
+    }
+
+    @media (forced-colors: active) {
+      .nav-list .nav-link {
+        border-inline-start-color: Canvas;
+      }
+
+      .nav-list .nav-link[aria-current] {
+        border-inline-start-color: Highlight;
+      }
+    }
+
+    .nav-group-start {
+      margin-inline-start: 0;
+      margin-block-start: var(--space-2);
+      padding-inline-start: 0;
+      padding-block-start: var(--space-2);
+      border-inline-start: 0;
+      border-block-start: 1px solid var(--border);
+    }
+  }
+
+  /*
+   * A very narrow window: the bar keeps the product name, the menu and the account button. The name of the account
+   * stays the button's name for a screen reader and is in the panel the button opens.
+   */
+  @media (max-width: 34em) {
+    .app-header {
+      gap: var(--space-2);
+    }
+
+    .app-name small {
+      display: none;
+    }
+
+    .account-name {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+
+  /* A wide window: the same list is laid out in the bar. The popover attribute stays, its closed state is overridden. */
+  @media (min-width: 68.0625em) {
+    .nav-list.popover {
+      display: flex;
+      position: static;
+      inset: auto;
+      border: 0;
+      border-radius: 0;
+      background: none;
+      overflow: visible;
+      max-block-size: none;
+    }
+  }
+
+  /* A browser without the popover attribute shows the list as it is (it wraps), and needs no button. */
+  @supports not selector(:popover-open) {
+    .nav-toggle {
+      display: none;
+    }
+
+    .app-header {
+      flex-wrap: wrap;
+    }
+
+    .nav-list.popover {
+      display: flex;
+      flex-direction: row;
+      flex-wrap: wrap;
+      position: static;
+      border: 0;
+      background: none;
+      max-block-size: none;
+    }
+
+    .account-panel.popover {
+      position: static;
+      border: 0;
+      padding: 0;
+    }
+  }
+
+  .app-main {
+    min-inline-size: 0;
+    padding-block: var(--space-4) var(--space-6);
+    padding-inline: max(var(--page-inline), env(safe-area-inset-left)) max(var(--page-inline), env(safe-area-inset-right));
+  }
+
+  .page {
+    display: grid;
+    gap: var(--space-4);
+    min-inline-size: 0;
+  }
+
+  /* Detail views are read, not scanned: a measure keeps the lines short on a wide window. */
+  .page-narrow {
+    max-inline-size: 76rem;
+  }
+
+  .page-head {
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .page-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .page-title > :where(h1) {
+    min-inline-size: 0;
+  }
+
+  .page-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-inline-start: auto;
+  }
+
+  .page-lead {
+    color: var(--text-muted);
+  }
+
+  .section {
+    display: grid;
+    gap: var(--space-3);
+    min-inline-size: 0;
+  }
+
+  .section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-1) var(--space-3);
+  }
+
+  .section-head .count {
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+  }
+
+  /* The page of the sign-in and of the first-login setup: one narrow column. */
+  .bare {
+    display: grid;
+    align-content: start;
+    justify-items: center;
+    min-block-size: 100dvh;
+    padding: clamp(1rem, 8dvh, 5rem) var(--page-inline) var(--space-6);
+  }
+
+  .bare-column {
+    display: grid;
+    gap: var(--space-4);
+    inline-size: 100%;
+    max-inline-size: 28rem;
+  }
+
+  /* The form is the one thing on these pages: a plain surface with a hairline holds it together. */
+  .bare-column > main {
+    padding: var(--space-5);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-2);
+    background: var(--surface);
+  }
+
+  @media (max-width: 30em) {
+    .bare-column > main {
+      padding: var(--space-4);
+    }
+  }
+
+  .bare-name {
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+}

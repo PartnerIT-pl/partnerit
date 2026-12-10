@@ -1,0 +1,210 @@
+//! Inputs built to make a careless matcher slow: long runs of one character, deep quotes, a megabyte of base64,
+//! and every rule trigger repeated many times. The time must stay linear: each input is timed at N and 2N bytes, and
+//! 2N may take at most about 2.5 times what N takes, for the whole-text scan and for the stream redactor.
+
+use std::time::Duration;
+
+use partnerit_secrets::{scan_bytes, RedactionContext, StreamRedactor};
+
+fn repeat_to(unit: &str, n: usize) -> Vec<u8> {
+    unit.as_bytes().iter().copied().cycle().take(n).collect()
+}
+
+fn inputs(n: usize) -> Vec<(&'static str, Vec<u8>)> {
+    let b64: Vec<u8> = (0..n).map(|i| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(i * 7 + i / 3) % 64]).collect();
+    let mut b64_lines = b64.clone();
+    for i in (64..n).step_by(65) {
+        b64_lines[i] = b'\n';
+    }
+    vec![
+        ("one character", vec![b'a'; n]),
+        ("spaces", vec![b' '; n]),
+        ("newlines", vec![b'\n'; n]),
+        ("double quotes", vec![b'"'; n]),
+        ("nested quotes", repeat_to("\"'", n)),
+        ("base64 one line", b64),
+        ("base64 lines", b64_lines),
+        ("pem begin", repeat_to("-----BEGIN ", n)),
+        ("pem header", repeat_to("-----BEGIN RSA PRIVATE KEY-----\n", n)),
+        ("pem without end", [b"-----BEGIN PRIVATE KEY-----\n".to_vec(), repeat_to("QUJD\n", n)].concat()),
+        ("dashes", vec![b'-'; n]),
+        ("password assignments one line", repeat_to("password=", n)),
+        ("password assignments lines", repeat_to("password=x9Q7\n", n)),
+        ("keyword then spaces", [b"token".to_vec(), vec![b' '; n]].concat()),
+        ("machine", repeat_to("machine ", n)),
+        ("netrc chain", [b"machine h".to_vec(), repeat_to(" login u", n)].concat()),
+        ("unattend", repeat_to("<Password>", n)),
+        ("unattend open", [b"<Password> <Value>".to_vec(), vec![b'x'; n]].concat()),
+        ("jwt start", repeat_to("eyJ", n)),
+        ("jwt dots", repeat_to("eyJhbGciOi.", n)),
+        ("url", repeat_to("https://", n)),
+        ("url user", repeat_to("a://b:", n)),
+        ("shadow", repeat_to("root:$6$", n)),
+        ("pgpass", repeat_to("h:1:d:u:", n)),
+        ("aws", repeat_to("AKIAAAAAAAAAAAAAAAAA ", n)),
+        ("bearer", repeat_to("Bearer ", n)),
+        ("sk dashes", repeat_to("sk-", n)),
+        ("ppk", repeat_to("Private-Lines: 1\n", n)),
+        ("kubernetes keys", repeat_to("apiVersion: v1\ndata:\n  k: v\nkind: Secret\n", n)),
+        ("kubernetes nested", repeat_to("  - data:\n", n)),
+        ("kubernetes two levels", repeat_to("kind: Secret\na:\n  kind: Secret\n", n)),
+        ("connection string", repeat_to(";pwd=", n)),
+        ("net use", repeat_to("net use /user:", n)),
+        ("mysql", repeat_to("mysql -p", n)),
+        ("curl", repeat_to("curl -u a:", n)),
+    ]
+}
+
+// How the time is measured (job-5d5.6). The first version compared the best of three wall-clock runs of N and of 2N
+// bytes, with 5 ms of absolute slack. Under machine load (parallel builds, the three tests of this file on parallel
+// threads) a preempted run made 2N look slow, and the slack hid every input that takes under about 3 ms. Now:
+// - the time is the CPU time of the measuring thread, so time spent preempted does not count;
+// - each measurement repeats the work until it takes at least `FLOOR`, so the timer's resolution and the fixed costs
+//   do not decide the ratio, and no absolute slack is needed;
+// - N and 2N are measured in alternation, `ROUNDS` times, and the minimum of each is kept, so a slow phase of the
+//   machine (cache contention, frequency) hits both sizes alike;
+// - a failed comparison is measured again, at most `ATTEMPTS` times in all. Noise does not repeat, a quadratic cost
+//   does: twice the input takes four times as long on every attempt, which no retry brings under `RATIO`
+//   (`a_quadratic_routine_fails_the_check` shows it).
+
+/// Twice the input may take at most this many times as long.
+const RATIO: f64 = 2.5;
+/// The least CPU time of one measurement of the smaller input.
+const FLOOR: Duration = Duration::from_millis(5);
+/// The most repetitions of the work in one measurement.
+const MAX_REPS: u32 = 1000;
+const ROUNDS: usize = 3;
+const ATTEMPTS: usize = 3;
+
+/// The CPU time this thread has used.
+#[cfg(unix)]
+fn cpu_now() -> Duration {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `ts` is a valid, writable timespec; the call only writes to it.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    assert_eq!(rc, 0, "clock_gettime(CLOCK_THREAD_CPUTIME_ID)");
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+/// Without a thread CPU clock: wall-clock time (the alternation, the floor and the retries still apply).
+#[cfg(not(unix))]
+fn cpu_now() -> Duration {
+    use std::sync::OnceLock;
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
+}
+
+fn cpu_time(reps: u32, f: &mut dyn FnMut()) -> Duration {
+    let t = cpu_now();
+    for _ in 0..reps {
+        f();
+    }
+    cpu_now() - t
+}
+
+/// Whether `large` (twice the input of `small`) stays within [`RATIO`] times the CPU time of `small`; on success the
+/// two times, else the last measurement.
+fn linear(small: &mut dyn FnMut(), large: &mut dyn FnMut()) -> Result<(Duration, Duration), String> {
+    let probe = cpu_time(1, small);
+    let reps = if probe >= FLOOR { 1 } else { (FLOOR.as_nanos() / probe.as_nanos().max(1)).min(u128::from(MAX_REPS)) as u32 + 1 };
+    let mut last = String::new();
+    for attempt in 1..=ATTEMPTS {
+        let (mut t1, mut t2) = (Duration::MAX, Duration::MAX);
+        for _ in 0..ROUNDS {
+            t1 = t1.min(cpu_time(reps, small));
+            t2 = t2.min(cpu_time(reps, large));
+        }
+        if t2.as_secs_f64() <= t1.as_secs_f64() * RATIO {
+            return Ok((t1, t2));
+        }
+        last = format!("attempt {attempt}: {t1:?} and {t2:?} for {reps} repetitions ({:.2} times)", t2.as_secs_f64() / t1.as_secs_f64());
+    }
+    Err(last)
+}
+
+fn scan(text: &[u8]) -> impl FnMut() + '_ {
+    move || {
+        std::hint::black_box(scan_bytes(text));
+    }
+}
+
+/// Redacts `text` as a stream in chunks of 4 KiB; `held` keeps the most the redactor held.
+fn stream<'a>(text: &'a [u8], held: &'a mut usize) -> impl FnMut() + 'a {
+    move || {
+        let mut s = StreamRedactor::new(RedactionContext::new());
+        let mut out = 0usize;
+        for chunk in text.chunks(4096) {
+            out += s.push(chunk).bytes.len();
+            *held = (*held).max(s.held());
+        }
+        out += s.finish().bytes.len();
+        assert_eq!(out > 0, !text.is_empty());
+    }
+}
+
+/// Input size for the scaling check. Small enough for a debug build; the check is the ratio between N and 2N, not
+/// an absolute bound, so it catches a quadratic rule or stream path in any build.
+const N: usize = 64 * 1024;
+
+/// Input size for the stream's scaling check. Above [`partnerit_secrets::MAX_HOLD`], so that both sizes run in the same
+/// regime: below it a line without `\n` is held whole and redacted once by `finish`, above it the forced cuts start,
+/// which is a one-time step in cost rather than growth (measured: 64, 128, 256, 512 KiB of `eyJ` took 11, 33, 67,
+/// 146 ms in a debug build).
+const N_STREAM: usize = 2 * partnerit_secrets::MAX_HOLD;
+
+#[test]
+fn pathological_inputs_stay_linear() {
+    let small = inputs(N);
+    let large = inputs(2 * N);
+    for ((name, s), (_, l)) in small.iter().zip(large.iter()) {
+        match linear(&mut scan(s), &mut scan(l)) {
+            Ok((t1, t2)) => eprintln!("scan   {name:32} {N:>7} B {t1:>10.2?}  {:>7} B {t2:>10.2?}", 2 * N),
+            Err(e) => panic!("scan {name}: {N} and {} bytes, more than {RATIO} times: {e}", 2 * N),
+        }
+    }
+}
+
+#[test]
+fn pathological_inputs_stream_linear_in_bounded_memory() {
+    let small = inputs(N_STREAM);
+    let large = inputs(2 * N_STREAM);
+    for ((name, s), (_, l)) in small.iter().zip(large.iter()) {
+        let (mut h1, mut h2) = (0, 0);
+        let r = linear(&mut stream(s, &mut h1), &mut stream(l, &mut h2));
+        assert!(h1.max(h2) <= partnerit_secrets::MAX_HOLD + 4096, "{name}: held {}", h1.max(h2));
+        match r {
+            Ok((t1, t2)) => eprintln!("stream {name:32} {N_STREAM:>7} B {t1:>10.2?}  {:>7} B {t2:>10.2?}  held {}", 2 * N_STREAM, h1.max(h2)),
+            Err(e) => panic!("stream {name}: {N_STREAM} and {} bytes, more than {RATIO} times: {e}", 2 * N_STREAM),
+        }
+    }
+}
+
+/// The size bound of the stream holds on inputs larger than [`partnerit_secrets::MAX_HOLD`] several times over.
+#[test]
+fn pathological_inputs_stream_hold_stays_bounded_on_large_inputs() {
+    for (name, text) in inputs(512 * 1024) {
+        let mut held = 0;
+        stream(&text, &mut held)();
+        assert!(held <= partnerit_secrets::MAX_HOLD + 4096, "{name}: held {held}");
+    }
+}
+
+/// The check still bites: a routine with a quadratic cost (the scan repeated over every prefix in steps of 2 KiB, so
+/// twice the input is twice the scans of twice the length) fails it on every attempt.
+#[test]
+fn a_quadratic_routine_fails_the_check() {
+    let quadratic = |text: &[u8]| {
+        let text = text.to_vec();
+        move || {
+            for end in (2048..=text.len()).step_by(2048) {
+                std::hint::black_box(scan_bytes(&text[..end]));
+            }
+        }
+    };
+    let (s, l) = (vec![b'a'; N], vec![b'a'; 2 * N]);
+    let r = linear(&mut quadratic(&s), &mut quadratic(&l));
+    assert!(r.is_err(), "a quadratic routine passed the check: {r:?}");
+    eprintln!("quadratic: {}", r.unwrap_err());
+    // And the same scan once per input passes it.
+    linear(&mut scan(&s), &mut scan(&l)).expect("one scan is linear");
+}

@@ -1,0 +1,320 @@
+// Read models of the manager's views. They are folded from `sync_item` by server/lib/models (at intake, in the same
+// transaction as the items, and by the rebuild that replays every stored item in the order of `sync_item.id`). Nothing
+// here is a source of truth: any table of this file can be emptied and rebuilt. No foreign keys, like the intake tables.
+// Strings that come from a payload are cut to a bounded length before they are stored (see server/lib/models/util.ts).
+import { bigint, boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp } from 'drizzle-orm/pg-core'
+
+/** Which version of the folding rules built the models; `ensureModels` rebuilds when it differs (see server/lib/models/rebuild.ts). */
+export const readModelState = pgTable('read_model_state', {
+  name: text('name').primaryKey(),
+  version: integer('version').notNull(),
+  rebuiltAt: timestamp('rebuilt_at').notNull().defaultNow(),
+})
+
+/** One incident of one device with its latest state. The history of states is read from `sync_item`. */
+export const incident = pgTable(
+  'incident',
+  {
+    deviceId: text('device_id').notNull(),
+    incidentId: text('incident_id').notNull(),
+    /** The user of the access token that uploaded it. */
+    userId: text('user_id').notNull(),
+    /** Number of the `incident` item (0 while only a decision of it is known). */
+    number: bigint('number', { mode: 'number' }).notNull().default(0),
+    receivedAt: timestamp('received_at').notNull(),
+    detectedAt: timestamp('detected_at'),
+    route: text('route'),
+    rule: text('rule'),
+    secretType: text('secret_type'),
+    /** The application's own user, conversation, system, host and session of the occurrence. */
+    whoUser: text('who_user'),
+    conversation: text('conversation'),
+    systemRef: text('system_ref'),
+    hostRef: text('host_ref'),
+    sessionRef: text('session_ref'),
+    originKind: text('origin_kind'),
+    tool: text('tool'),
+    occurrences: integer('occurrences').notNull().default(1),
+    reachModel: text('reach_model'),
+    reachHost: text('reach_host'),
+    reachDisk: text('reach_disk'),
+    /** `open`, `confirmed` or `dismissed`. */
+    state: text('state').notNull().default('open'),
+    decidedBy: text('decided_by'),
+    decidedAt: timestamp('decided_at'),
+    /** Number of the item that set `state` (a later number wins). */
+    stateNumber: bigint('state_number', { mode: 'number' }).notNull().default(0),
+    /** The intake refused the incident item (secret check); every other column except the identity is empty. */
+    rejectedRule: text('rejected_rule'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.deviceId, t.incidentId] }),
+    index('incident_detected_idx').on(t.detectedAt),
+    index('incident_state_idx').on(t.state),
+    index('incident_rule_idx').on(t.rule),
+    index('incident_route_idx').on(t.route),
+    index('incident_who_idx').on(t.whoUser),
+    index('incident_system_idx').on(t.systemRef),
+    index('incident_user_idx').on(t.userId),
+  ],
+)
+
+/** One audit record (or the stub of a refused one) with the fields a manager filters by. The full record is in `sync_item`. */
+export const auditRecord = pgTable(
+  'audit_record',
+  {
+    deviceId: text('device_id').notNull(),
+    /** The number of the item in the device's `audit` stream. */
+    number: bigint('number', { mode: 'number' }).notNull(),
+    userId: text('user_id').notNull(),
+    receivedAt: timestamp('received_at').notNull(),
+    seq: bigint('seq', { mode: 'number' }),
+    ts: timestamp('ts'),
+    kind: text('kind'),
+    whoUser: text('who_user'),
+    conversation: text('conversation'),
+    systemRef: text('system_ref'),
+    hostRef: text('host_ref'),
+    sessionRef: text('session_ref'),
+    tool: text('tool'),
+    /** `ok`, `error`, `refused` (tool_call_finished) or `approved`, `cancelled`, `timed_out` (approvals). */
+    outcome: text('outcome'),
+    hash: text('hash'),
+    /** The reason of the application's own stub (`oversized`, `secret`). */
+    withheld: text('withheld'),
+    rejectedRule: text('rejected_rule'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.deviceId, t.number] }),
+    index('audit_ts_idx').on(t.ts),
+    index('audit_kind_idx').on(t.kind),
+    index('audit_who_idx').on(t.whoUser),
+    index('audit_conversation_idx').on(t.conversation),
+    index('audit_system_idx').on(t.systemRef),
+    index('audit_host_idx').on(t.hostRef),
+    index('audit_session_idx').on(t.sessionRef),
+    index('audit_outcome_idx').on(t.outcome),
+    index('audit_user_idx').on(t.userId),
+  ],
+)
+
+/** One Beads database of one device and where its journal stands. */
+export const beadsDatabase = pgTable(
+  'beads_database',
+  {
+    deviceId: text('device_id').notNull(),
+    /** `system:<uuid>`, `area:<id>` or `general`. */
+    databaseId: text('database_id').notNull(),
+    userId: text('user_id').notNull(),
+    systemId: text('system_id'),
+    scope: text('scope'),
+    prefix: text('prefix'),
+    projectId: text('project_id'),
+    /** The journal position the copy is at; events at or below it are ignored. */
+    lastSeq: bigint('last_seq', { mode: 'number' }),
+    lastExportId: text('last_export_id'),
+    updatedAt: timestamp('updated_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.deviceId, t.databaseId] }), index('beads_database_system_idx').on(t.systemId)],
+)
+
+/** One issue of one database of one device, folded from events and full exports. */
+export const beadsIssue = pgTable(
+  'beads_issue',
+  {
+    deviceId: text('device_id').notNull(),
+    databaseId: text('database_id').notNull(),
+    issueId: text('issue_id').notNull(),
+    userId: text('user_id').notNull(),
+    /** The system the database belongs to; empty for an area database and the general one. */
+    systemId: text('system_id'),
+    prefix: text('prefix'),
+    title: text('title'),
+    status: text('status'),
+    priority: integer('priority'),
+    issueType: text('issue_type'),
+    assignee: text('assignee'),
+    labels: jsonb('labels').notNull().default([]),
+    createdBy: text('created_by'),
+    createdAt: timestamp('created_at'),
+    updatedAt: timestamp('updated_at'),
+    closedAt: timestamp('closed_at'),
+    deleted: boolean('deleted').notNull().default(false),
+    lastSeq: bigint('last_seq', { mode: 'number' }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.deviceId, t.databaseId, t.issueId] }),
+    index('beads_issue_system_idx').on(t.systemId),
+    index('beads_issue_status_idx').on(t.status),
+    index('beads_issue_priority_idx').on(t.priority),
+    index('beads_issue_assignee_idx').on(t.assignee),
+    index('beads_issue_updated_idx').on(t.updatedAt),
+    index('beads_issue_user_idx').on(t.userId),
+  ],
+)
+
+/** A system id seen in the knowledge-base stream, and who uploaded about it (for the operator's own view). */
+export const kbSystem = pgTable('kb_system', {
+  systemId: text('system_id').primaryKey(),
+  firstSeenAt: timestamp('first_seen_at').notNull(),
+  lastSeenAt: timestamp('last_seen_at').notNull(),
+})
+
+export const kbSystemUser = pgTable('kb_system_user', { systemId: text('system_id').notNull(), userId: text('user_id').notNull() }, (t) => [
+  primaryKey({ columns: [t.systemId, t.userId] }),
+])
+
+/** A host seen in the knowledge-base stream and when. Where it is placed is in `registry_placement` (a host may be in several systems). */
+export const kbHost = pgTable('kb_host', {
+  hostId: text('host_id').primaryKey(),
+  firstSeenAt: timestamp('first_seen_at').notNull(),
+  lastSeenAt: timestamp('last_seen_at').notNull(),
+})
+
+/** Every version of every fact. The current value of a key is its latest version that is not gone. */
+export const kbFact = pgTable(
+  'kb_fact',
+  {
+    factId: text('fact_id').primaryKey(),
+    itemId: bigint('item_id', { mode: 'number' }).notNull(),
+    deviceId: text('device_id').notNull(),
+    userId: text('user_id').notNull(),
+    systemId: text('system_id').notNull(),
+    hostId: text('host_id').notNull(),
+    key: text('key').notNull(),
+    /** `{"v": <the value>}`: a bare JSON string would be parsed a second time when drizzle reads it back. */
+    value: jsonb('value'),
+    collector: text('collector'),
+    command: text('command'),
+    collectedAt: timestamp('collected_at').notNull(),
+    confidence: text('confidence'),
+    supersedes: text('supersedes'),
+    goneAt: timestamp('gone_at'),
+  },
+  (t) => [index('kb_fact_host_key_idx').on(t.hostId, t.key), index('kb_fact_system_idx').on(t.systemId), index('kb_fact_user_idx').on(t.userId)],
+)
+
+export const kbNote = pgTable(
+  'kb_note',
+  {
+    noteId: text('note_id').primaryKey(),
+    itemId: bigint('item_id', { mode: 'number' }).notNull(),
+    deviceId: text('device_id').notNull(),
+    userId: text('user_id').notNull(),
+    systemId: text('system_id').notNull(),
+    documentId: text('document_id').notNull(),
+    kind: text('kind'),
+    text: text('text'),
+    basis: text('basis'),
+    author: text('author'),
+    createdAt: timestamp('created_at').notNull(),
+    refs: jsonb('refs').notNull().default([]),
+  },
+  (t) => [index('kb_note_document_idx').on(t.documentId), index('kb_note_system_idx').on(t.systemId)],
+)
+
+/** A regeneration of a document: its hash and size. The application does not upload the text of a document. */
+export const kbDocumentVersion = pgTable(
+  'kb_document_version',
+  {
+    deviceId: text('device_id').notNull(),
+    number: bigint('number', { mode: 'number' }).notNull(),
+    itemId: bigint('item_id', { mode: 'number' }).notNull(),
+    userId: text('user_id').notNull(),
+    systemId: text('system_id').notNull(),
+    documentId: text('document_id').notNull(),
+    at: timestamp('at').notNull(),
+    sha256: text('sha256'),
+    bytes: bigint('bytes', { mode: 'number' }),
+  },
+  (t) => [primaryKey({ columns: [t.deviceId, t.number] }), index('kb_document_version_doc_idx').on(t.documentId, t.at), index('kb_document_version_system_idx').on(t.systemId)],
+)
+
+// ---- registry of systems and hosts (the `registry` stream, crates/feed/src/registry.rs) ----
+// Shared between devices, so every column is chosen by an order-independent rule (see server/lib/models/registry.ts).
+
+/**
+ * A system of the organisation. The creation is the earliest (rank, time, item) of its `system_created` (rank 0) and
+ * `system_adopted` (rank 1) items, and gives prefix, area and the creator; rank 9 marks a system known only from an
+ * assignment. The name is the latest (rank, time, item) of creations and renames (rank 2) and adoptions (rank 1).
+ */
+export const registrySystem = pgTable(
+  'registry_system',
+  {
+    systemId: text('system_id').primaryKey(),
+    name: text('name'),
+    nameRank: integer('name_rank').notNull(),
+    nameAt: timestamp('name_at').notNull(),
+    nameItem: bigint('name_item', { mode: 'number' }).notNull(),
+    prefix: text('prefix'),
+    area: text('area'),
+    /** `created_by` of the application (its local user label) and the user and device that uploaded the creation. */
+    createdBy: text('created_by'),
+    createdUserId: text('created_user_id'),
+    createdDeviceId: text('created_device_id'),
+    adopted: boolean('adopted').notNull().default(false),
+    createdRank: integer('created_rank').notNull(),
+    createdAt: timestamp('created_at').notNull(),
+    createdItem: bigint('created_item', { mode: 'number' }).notNull(),
+    firstSeenAt: timestamp('first_seen_at').notNull(),
+    lastSeenAt: timestamp('last_seen_at').notNull(),
+  },
+  (t) => [index('registry_system_prefix_idx').on(t.prefix)],
+)
+
+/** A host record of one station (each station has its own host identifiers; fingerprints tie them together). */
+export const registryHost = pgTable(
+  'registry_host',
+  {
+    hostId: text('host_id').primaryKey(),
+    machineName: text('machine_name'),
+    nameAt: timestamp('name_at').notNull(),
+    nameItem: bigint('name_item', { mode: 'number' }).notNull(),
+    firstSeenAt: timestamp('first_seen_at').notNull(),
+    lastSeenAt: timestamp('last_seen_at').notNull(),
+    lastSeenItem: bigint('last_seen_item', { mode: 'number' }).notNull(),
+    lastSeenUserId: text('last_seen_user_id').notNull(),
+    lastSeenDeviceId: text('last_seen_device_id').notNull(),
+  },
+)
+
+/**
+ * One placement: a host record in a system. A host has zero or more. Per pair the latest (`at`, `item`) wins, and the
+ * placement is current when `assigned` is true. The sources are `host_assigned` / `host_unassigned` of the registry
+ * stream and, for stations that predate placements, `kb` items (see server/lib/models/apply.ts): a fact of a system
+ * writes "assigned" at the epoch, so that any registry item for the pair beats it.
+ */
+export const registryPlacement = pgTable(
+  'registry_placement',
+  {
+    hostId: text('host_id').notNull(),
+    systemId: text('system_id').notNull(),
+    assigned: boolean('assigned').notNull(),
+    at: timestamp('at').notNull(),
+    item: bigint('item', { mode: 'number' }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.hostId, t.systemId] }), index('registry_placement_system_idx').on(t.systemId)],
+)
+
+/** A public fingerprint of a host (an SSH host key's SHA256, an RDP certificate's). */
+export const registryFingerprint = pgTable(
+  'registry_fingerprint',
+  {
+    hostId: text('host_id').notNull(),
+    kind: text('kind').notNull(),
+    value: text('value').notNull(),
+    algorithm: text('algorithm'),
+  },
+  (t) => [primaryKey({ columns: [t.hostId, t.kind, t.value] }), index('registry_fingerprint_value_idx').on(t.kind, t.value)],
+)
+
+export const registryAddress = pgTable(
+  'registry_address',
+  {
+    hostId: text('host_id').notNull(),
+    address: text('address').notNull(),
+    firstSeenAt: timestamp('first_seen_at').notNull(),
+    lastSeenAt: timestamp('last_seen_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.hostId, t.address] })],
+)

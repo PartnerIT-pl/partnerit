@@ -1,0 +1,591 @@
+//! The approvals service: joins the approval gate (`partnerit-gate`), the audit log (`partnerit-audit`) and the approval panel.
+//!
+//! Counterpart of the hold loop of blast-radius (`blast-radius.mjs:64-138`), split in two because an MCP tool call
+//! and a pre-tool hook must answer quickly:
+//!
+//! 1. A tool or the local hook finds a command that needs the user's decision and registers a hold
+//!    ([`Approvals::hold`] after measuring it, or [`Approvals::hold_local`], which measures in the background). The
+//!    agent is told the command is held, with the approval id; nothing ran.
+//! 2. The agent waits with the MCP tool `approval_wait` ([`Approvals::wait`]), bounded per call.
+//! 3. The user decides in the window's approval panel ([`Panel::decide`]): Approve or Cancel. Nobody deciding within
+//!    the hold limit (10 minutes by default, `Config::hold_limit`) is a refusal.
+//! 4. After an approval the agent repeats the same call; the tool redeems it ([`Approvals::redeem`], or
+//!    [`Approvals::redeem_matching`] for a shell command of the agent, which carries no id) and only then runs it, once.
+//!
+//! # Who can decide
+//!
+//! [`Approvals::new`] returns two handles. [`Approvals`] (shared with `Arc`) can hold, wait, redeem and read, and is
+//! what the MCP host, the tools and the hook get; it has no method that decides. The [`Panel`] is the only way to
+//! decide; it is not `Clone`, there is one per service, and it goes to the window (in tests: to the test driver's
+//! script, [`script`], behind the `test-driver` feature). The gate inside the service is private. So no MCP tool, no
+//! hook and nothing else an agent reaches can approve its own command:
+//!
+//! ```compile_fail
+//! fn agent_side(a: &partnerit_approvals::Approvals, id: &partnerit_approvals::ApprovalId) {
+//!     a.decide(id, partnerit_approvals::PanelDecision::Approve);
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! fn copy(p: &partnerit_approvals::Panel) -> partnerit_approvals::Panel {
+//!     p.clone()
+//! }
+//! ```
+//!
+//! # Audit records
+//!
+//! The gate reports its events while its lock is held, so its observer only queues them; the service writes them
+//! after each gate call ([`Approvals::flush`]) and before it acts on the result: a redemption whose record cannot be
+//! written is refused, so nothing runs without its record. Typed `partnerit-audit` events where they exist, custom kinds for
+//! the rest:
+//!
+//! | kind | when | data |
+//! |---|---|---|
+//! | `approval_requested` + `approval_hold` | a hold is registered | id, command (redacted), impact; origin, rule, risks, forced |
+//! | `approval_measured` | a background measurement finished | id, impact |
+//! | `approval_approved` / `approval_cancelled` + `approval_decision` | the user decided | id, impact; decided by `user`, via `panel` or `test_script` |
+//! | `approval_timed_out` | nobody decided within the limit | id, impact |
+//! | `approval_used` | an approved command was redeemed for running | id, command |
+//! | `approval_redeem_refused` | a call named an approval that is not valid for it | id, reason |
+//!
+//! A secret never reaches a hold: the callers refuse a command with a secret before they hold anything, and every
+//! free-text field goes through the audit writer's redactor.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use partnerit_audit::{Context, Event, Redactor, Writer};
+use partnerit_classify::posix::PosixRisk;
+use partnerit_gate::hold::{DecideError, RedeemError};
+use partnerit_gate::report::Report;
+use partnerit_gate::{agent_text, Decision, Executors, Gate, GateEvent, GateEventKind, HoldItem, HoldRequest, Limits, LocalExecutor, Observer, PosixExecutor, PowerShellExecutor, SystemClock};
+use serde_json::{json, Value};
+use tokio::sync::watch;
+
+pub use partnerit_gate::{ApprovalId, State, Status};
+
+#[cfg(feature = "test-driver")]
+pub mod script;
+
+/// Settings of the service.
+#[derive(Clone)]
+pub struct Config {
+    /// A hold nobody decides within this time is refused; an approval not used within it after the decision
+    /// expires. The original's ten minutes ([`partnerit_gate::limits::HOLD_LIMIT`]); tests shorten it.
+    pub hold_limit: Duration,
+    /// The measurement limits.
+    pub limits: Limits,
+    /// The logged-in user, for the audit records.
+    pub user_id: Option<String>,
+    /// Redacts the command text shown in the panel (the audit writer redacts what it writes by itself).
+    pub redactor: Arc<dyn Redactor>,
+}
+
+impl Config {
+    /// The original's limits.
+    pub fn new(redactor: Arc<dyn Redactor>, user_id: Option<String>) -> Config {
+        Config { hold_limit: partnerit_gate::limits::HOLD_LIMIT, limits: Limits::default(), user_id, redactor }
+    }
+}
+
+/// What the caller knows about a hold besides its report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldSpec {
+    /// The command as the person reads it (redact it with [`Approvals::redact`] first).
+    pub display: String,
+    /// The exact text the approval is bound to (only its keyed digest is kept). Callers put what is sent and how into
+    /// it (for example the send kind), so an approval for one kind of call is not valid for another.
+    pub exact: String,
+    pub conversation: String,
+    /// The session key (`ssh-<n>`), `None` for the agent's own shell.
+    pub session: Option<String>,
+    /// Where it came from, for the audit log: `ssh run`, `ssh send_raw`, `local shell`.
+    pub origin: String,
+    /// Held because a destructive pattern matched (the original's `--force` holds).
+    pub forced: bool,
+    /// The destructive pattern's rule, when one matched (never a secret rule).
+    pub rule: Option<String>,
+    /// The risk kinds the classifier found (`remove`, `git-reset`, ...).
+    pub risks: Vec<String>,
+}
+
+/// Where a hold came from ([`Panel::origin`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldOrigin {
+    /// `ssh run`, `ssh send_raw`, `local shell`, ...
+    pub origin: String,
+    /// The agent's working directory, for a hold of its own shell.
+    pub cwd: Option<PathBuf>,
+}
+
+/// The user's choice in the approval panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelDecision {
+    Approve,
+    Cancel,
+}
+
+/// How a decision reached the service, for the audit log. The decision is always the user's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionSource {
+    /// The window's approval panel.
+    Panel,
+    /// The application withdrew the hold because the login ended (logout, revocation, window closed): recorded as a
+    /// cancel that no person made (`decided_by: application`). Added in work package 1.7c.
+    EndOfLogin,
+    /// The test driver's scripted decisions (test builds only).
+    #[cfg(feature = "test-driver")]
+    TestScript,
+}
+
+impl DecisionSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DecisionSource::Panel => "panel",
+            DecisionSource::EndOfLogin => "end_of_login",
+            #[cfg(feature = "test-driver")]
+            DecisionSource::TestScript => "test_script",
+        }
+    }
+}
+
+/// The audit log could not be written, so the service refused to go on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditFailed(pub String);
+
+impl std::fmt::Display for AuditFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the audit log could not be written: {}", self.0)
+    }
+}
+
+/// Queues the gate's events (it calls this under its lock).
+#[derive(Default)]
+struct Queue(Mutex<Vec<GateEvent>>);
+
+impl Observer for Queue {
+    fn event(&self, event: &GateEvent) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(event.clone());
+    }
+}
+
+/// What the audit records of a hold need that the gate does not keep.
+#[derive(Debug, Clone)]
+struct Meta {
+    origin: String,
+    forced: bool,
+    rule: Option<String>,
+    risks: Vec<String>,
+    /// Set by the panel just before it decides.
+    via: Option<DecisionSource>,
+    /// The agent's working directory of a local hold (shown in the panel).
+    cwd: Option<PathBuf>,
+}
+
+/// The agent-side handle of the service. See the crate documentation for what it cannot do.
+pub struct Approvals {
+    gate: Gate<SystemClock>,
+    queue: Arc<Queue>,
+    audit: Arc<Writer>,
+    cfg: Config,
+    meta: Mutex<HashMap<ApprovalId, Meta>>,
+    /// Serialises the writing of queued events, so they reach the log in the order the gate produced them.
+    flushing: Mutex<()>,
+    /// Bumped after every flush that wrote something: the panel's notification.
+    changed: watch::Sender<u64>,
+}
+
+/// The decision handle of the service: the window's approval panel (and, in test builds, the driver's script).
+pub struct Panel {
+    svc: Arc<Approvals>,
+    source: DecisionSource,
+}
+
+/// How long decided approvals are kept for `approval_wait` and the panel's history.
+const KEEP_DECIDED: Duration = Duration::from_secs(3600);
+
+impl Approvals {
+    /// The service and its only panel handle. When called inside a tokio runtime it starts the timer that times out
+    /// undecided holds (so the time-out reaches the audit log even when nobody asks); otherwise call
+    /// [`Approvals::start_timer`] from one.
+    pub fn new(audit: Arc<Writer>, cfg: Config) -> (Arc<Approvals>, Panel) {
+        let queue = Arc::new(Queue::default());
+        let gate = Gate::new(SystemClock::new(), queue.clone()).with_limit(cfg.hold_limit);
+        let svc = Arc::new(Approvals {
+            gate,
+            queue,
+            audit,
+            cfg,
+            meta: Mutex::new(HashMap::new()),
+            flushing: Mutex::new(()),
+            changed: watch::Sender::new(0),
+        });
+        if tokio::runtime::Handle::try_current().is_ok() {
+            svc.start_timer();
+        }
+        let panel = Panel { svc: svc.clone(), source: DecisionSource::Panel };
+        (svc, panel)
+    }
+
+    /// Starts the timer (inside a tokio runtime). It stops when the service is dropped. The tick is a quarter of the
+    /// hold limit, at most one second, so a short limit in a test is honoured too.
+    pub fn start_timer(self: &Arc<Self>) {
+        let weak: Weak<Approvals> = Arc::downgrade(self);
+        let tick = (self.cfg.hold_limit / 4).clamp(Duration::from_millis(20), Duration::from_secs(1));
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(tick).await;
+                let Some(svc) = weak.upgrade() else { return };
+                svc.gate.expire_due();
+                svc.gate.prune(KEEP_DECIDED.max(svc.cfg.hold_limit));
+                let _ = svc.flush();
+            }
+        });
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.cfg.limits
+    }
+
+    pub fn hold_limit(&self) -> Duration {
+        self.cfg.hold_limit
+    }
+
+    /// The text with secrets replaced, for the panel.
+    pub fn redact(&self, text: &str) -> String {
+        self.cfg.redactor.redact(text).text
+    }
+
+    fn ctx(&self, conversation: &str, session: Option<&str>) -> Context {
+        Context {
+            user_id: self.cfg.user_id.clone(),
+            conversation: Some(partnerit_audit::ConversationId::new(conversation)),
+            session_key: session.map(str::to_string),
+            ..Context::default()
+        }
+    }
+
+    fn meta_of(&self, id: &ApprovalId) -> Option<Meta> {
+        self.meta.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned()
+    }
+
+    /// Writes the queued gate events to the audit log, in order, and notifies the panel. Callers flush after every
+    /// gate call; the timer flushes time-outs.
+    pub fn flush(&self) -> Result<(), AuditFailed> {
+        let _order = self.flushing.lock().unwrap_or_else(|p| p.into_inner());
+        let events: Vec<GateEvent> = std::mem::take(&mut *self.queue.0.lock().unwrap_or_else(|p| p.into_inner()));
+        if events.is_empty() {
+            return Ok(());
+        }
+        let mut failed = None;
+        for e in &events {
+            if let Err(err) = self.write_event(e) {
+                failed.get_or_insert(err);
+            }
+        }
+        self.changed.send_modify(|v| *v = v.wrapping_add(1));
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    fn append(&self, ctx: &Context, event: Event) -> Result<(), AuditFailed> {
+        self.audit.append(ctx, event).map(|_| ()).map_err(|e| AuditFailed(e.to_string()))
+    }
+
+    fn custom(&self, ctx: &Context, kind: &str, data: Value) -> Result<(), AuditFailed> {
+        self.append(ctx, Event::Unknown { kind: kind.into(), data })
+    }
+
+    fn write_event(&self, e: &GateEvent) -> Result<(), AuditFailed> {
+        let ctx = self.ctx(&e.conversation, e.session.as_deref());
+        let id = e.id.as_str().to_string();
+        let meta = self.meta_of(&e.id);
+        match e.kind {
+            GateEventKind::Requested => {
+                self.append(&ctx, Event::ApprovalRequested { approval_id: id.clone(), command: e.command.clone(), impact_summary: e.summary.clone() })?;
+                let m = meta.unwrap_or(Meta { origin: String::new(), forced: false, rule: None, risks: Vec::new(), via: None, cwd: None });
+                self.custom(&ctx, "approval_hold", json!({"approval_id": id, "origin": m.origin, "forced": m.forced, "rule": m.rule, "risks": m.risks}))
+            }
+            GateEventKind::Measured => self.custom(&ctx, "approval_measured", json!({"approval_id": id, "impact_summary": e.summary})),
+            GateEventKind::Approved | GateEventKind::Cancelled => {
+                let (event, decision) = if e.kind == GateEventKind::Approved {
+                    (Event::ApprovalApproved { approval_id: id.clone(), impact_summary: e.summary.clone() }, "approve")
+                } else {
+                    (Event::ApprovalCancelled { approval_id: id.clone(), impact_summary: e.summary.clone() }, "cancel")
+                };
+                self.append(&ctx, event)?;
+                let via = meta.and_then(|m| m.via);
+                let by = if via == Some(DecisionSource::EndOfLogin) { "application" } else { "user" };
+                let via = via.map(DecisionSource::as_str).unwrap_or("unknown");
+                self.custom(&ctx, "approval_decision", json!({"approval_id": id, "decision": decision, "decided_by": by, "via": via}))
+            }
+            GateEventKind::TimedOut => self.append(&ctx, Event::ApprovalTimedOut { approval_id: id, impact_summary: e.summary.clone() }),
+            GateEventKind::Used => self.custom(&ctx, "approval_used", json!({"approval_id": id, "command": e.command})),
+            // Ended because the session changed: recorded as the refused redemption it ends.
+            GateEventKind::Withdrawn => self.custom(&ctx, "approval_redeem_refused", json!({"approval_id": id, "reason": "session_changed"})),
+        }
+    }
+
+    fn request(&self, spec: &HoldSpec, report: Report) -> HoldRequest {
+        debug_assert!(report.sections.iter().all(|s| s.command == spec.display), "a report shows the redacted text only");
+        HoldRequest { command: spec.display.clone(), conversation: spec.conversation.clone(), session: spec.session.clone(), forced: spec.forced, report }
+    }
+
+    fn remember(&self, id: &ApprovalId, spec: &HoldSpec, cwd: Option<PathBuf>) {
+        let m = Meta { origin: spec.origin.clone(), forced: spec.forced, rule: spec.rule.clone(), risks: spec.risks.clone(), via: None, cwd };
+        self.meta.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), m);
+    }
+
+    /// Registers a hold with its measured report. The report is measured on the real command (what runs after an
+    /// approval); its sections show `spec.display`, the redacted text, as everything the panel and the audit log get
+    /// does. The hold exists (and the panel is notified) even when the audit record could not be written; the error is
+    /// returned so the caller can say so.
+    pub fn hold(&self, spec: &HoldSpec, report: Report) -> Result<Status, AuditFailed> {
+        // The gate only queues its event; the metadata is stored before the flush writes the record that needs it.
+        let id = self.gate.hold(self.request(spec, shown(report, &spec.display)), &spec.exact);
+        self.remember(&id, spec, None);
+        self.flush()?;
+        Ok(self.gate.status(&id).expect("just registered"))
+    }
+
+    /// The hold of a shell command of the agent itself (the local pre-tool hook): registered at once, measured in the
+    /// background by [`LocalExecutor`] in `cwd` (the agent's working directory), the report attached when it is
+    /// ready. `command` is the real command (measured); the report shows `spec.display`. Without `cwd`, or outside a
+    /// tokio runtime, the hold says the command was not measured.
+    pub fn hold_local(self: &Arc<Self>, spec: &HoldSpec, command: &str, risks: Vec<PosixRisk>, cwd: Option<PathBuf>) -> Result<Status, AuditFailed> {
+        let id = self.gate.hold_measuring(self.request(spec, Report::default()), &spec.exact, agent_text::MEASURING);
+        self.remember(&id, spec, cwd.clone());
+        let flushed = self.flush();
+        let item = HoldItem::Local { command: command.to_string(), risks };
+        let display = spec.display.clone();
+        match (cwd, tokio::runtime::Handle::try_current()) {
+            (Some(dir), Ok(rt)) => {
+                let svc = self.clone();
+                let id2 = id.clone();
+                rt.spawn(async move {
+                    let exec = LocalOnly(LocalExecutor::new(dir));
+                    let report = partnerit_gate::measure_all(std::slice::from_ref(&item), &exec, &svc.cfg.limits).await;
+                    svc.gate.set_report(&id2, shown(report, &display));
+                    let _ = svc.flush();
+                });
+            }
+            (cwd, _) => {
+                let why = if cwd.is_none() { "the agent's working directory is not known" } else { "no runtime to measure in" };
+                let report = partnerit_gate::report::Report {
+                    sections: vec![partnerit_gate::report::Section {
+                        title: "local shell".into(),
+                        server: None,
+                        command: spec.display.clone(),
+                        outcome: partnerit_gate::report::Outcome::Failed { title: "local shell".into() },
+                        items: Vec::new(),
+                        more: 0,
+                        notes: vec![partnerit_gate::report::Note::MeasurementFailed { reason: why.into() }],
+                    }],
+                };
+                self.gate.set_report(&id, report);
+                let _ = self.flush();
+            }
+        }
+        flushed?;
+        Ok(self.gate.status(&id).expect("just registered"))
+    }
+
+    /// The newest hold bound to exactly this text, conversation and session that is still pending or approved and not
+    /// used: a repeated call gets the hold that already waits for it instead of a second one.
+    pub fn existing(&self, exact: &str, conversation: &str, session: Option<&str>) -> Option<Status> {
+        let found = self.gate.matching(exact, conversation, session).into_iter().find(|s| s.state == State::Pending || (s.state == State::Approved && !s.used));
+        let _ = self.flush();
+        found
+    }
+
+    /// Redeems the approval `id` for this exact text, conversation and session. `Ok` once; anything else is refused
+    /// with the text for the agent, and the refusal is recorded. `Ok` only after the record of the use is written.
+    pub fn redeem(&self, id: &str, exact: &str, conversation: &str, session: Option<&str>) -> Result<(), String> {
+        let aid = ApprovalId::from(id);
+        let r = self.gate.redeem(&aid, exact, conversation, session);
+        let flushed = self.flush();
+        match r {
+            Ok(()) => flushed.map_err(|e| format!("Approval {id} could not be used: {e}. The command was NOT run.")),
+            Err(err) => Err(self.refused(id, conversation, session, &err)),
+        }
+    }
+
+    /// Records a refused redemption and returns the text for the agent.
+    fn refused(&self, id: &str, conversation: &str, session: Option<&str>, err: &RedeemError) -> String {
+        let ctx = self.ctx(conversation, session);
+        let _ = self.custom(&ctx, "approval_redeem_refused", json!({"approval_id": shown_id(id), "reason": redeem_reason(err)}));
+        // The agent is told "given in a different conversation", as the gate's text says; the approval's command and
+        // state are not revealed.
+        agent_text::not_valid(&ApprovalId::from(shown_id(id).as_str()), err)
+    }
+
+    /// [`Approvals::redeem`] with one more condition checked first: `still_same` says whether what the approval was
+    /// measured on still holds (the SSH tools: nothing else was sent in the session and its working directory is the
+    /// same). It runs only for an approval that is otherwise valid, before it is used up. When it answers `false`, the
+    /// approval is withdrawn ([`State::Withdrawn`], recorded as `approval_redeem_refused` with reason
+    /// `session_changed`), so it cannot be retried, and the agent is told to ask again.
+    pub async fn redeem_checked<F, Fut>(&self, id: &str, exact: &str, conversation: &str, session: Option<&str>, still_same: F) -> Result<(), String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        let aid = ApprovalId::from(id);
+        if let Err(err) = self.gate.check_redeem(&aid, exact, conversation, session) {
+            let _ = self.flush();
+            return Err(self.refused(id, conversation, session, &err));
+        }
+        if !still_same().await {
+            self.gate.withdraw(&aid);
+            let _ = self.flush();
+            return Err(agent_text::not_valid(&aid, &RedeemError::NotApproved(State::Withdrawn)));
+        }
+        self.redeem(id, exact, conversation, session)
+    }
+
+    /// Redeems an approved, unused approval bound to exactly this text, conversation and session, if there is one
+    /// (the local hook: a shell command carries no approval id). Returns its id.
+    pub fn redeem_matching(&self, exact: &str, conversation: &str, session: Option<&str>) -> Option<ApprovalId> {
+        let candidates = self.gate.matching(exact, conversation, session);
+        for s in candidates.into_iter().filter(|s| s.state == State::Approved && !s.used) {
+            if self.gate.redeem(&s.id, exact, conversation, session).is_ok() {
+                // No record, no run.
+                return self.flush().ok().map(|_| s.id);
+            }
+        }
+        let _ = self.flush();
+        None
+    }
+
+    /// The state of the approval `id` for the conversation `conversation` (`None` when it does not exist or belongs
+    /// to another conversation).
+    pub fn status(&self, conversation: &str, id: &str) -> Option<Status> {
+        let s = self.gate.status(&ApprovalId::from(id)).filter(|s| s.conversation == conversation);
+        let _ = self.flush();
+        s
+    }
+
+    /// The second phase (`approval_wait`): waits at most `max` for the decision of the caller's own approval.
+    pub async fn wait(&self, conversation: &str, id: &str, max: Duration) -> Option<Status> {
+        self.status(conversation, id)?;
+        let s = self.gate.wait(&ApprovalId::from(id), max).await;
+        let _ = self.flush();
+        s
+    }
+
+    /// The text for the agent for a state `wait` returned.
+    pub fn agent_text(status: &Status) -> String {
+        agent_text::for_status(status)
+    }
+}
+
+/// An approval id as the agent sent it, limited before it is echoed or recorded.
+fn shown_id(id: &str) -> String {
+    id.chars().take(40).map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '?' }).collect()
+}
+
+fn redeem_reason(e: &RedeemError) -> &'static str {
+    use partnerit_gate::hold::Binding;
+    match e {
+        RedeemError::NotFound => "not_found",
+        RedeemError::NotApproved(State::Pending) => "pending",
+        RedeemError::NotApproved(State::Cancelled) => "cancelled",
+        RedeemError::NotApproved(State::TimedOut) => "timed_out",
+        RedeemError::NotApproved(State::Approved) => "not_approved",
+        RedeemError::NotApproved(State::Withdrawn) => "session_changed",
+        RedeemError::Mismatch(Binding::Command) => "other_command",
+        RedeemError::Mismatch(Binding::Conversation) => "other_conversation",
+        RedeemError::Mismatch(Binding::Session) => "other_session",
+        RedeemError::AlreadyUsed => "already_used",
+        RedeemError::Expired => "expired",
+    }
+}
+
+/// The executors of a local measurement: only the local one.
+struct LocalOnly(LocalExecutor);
+
+impl Executors for LocalOnly {
+    fn local(&self) -> Option<&dyn PosixExecutor> {
+        Some(&self.0)
+    }
+    fn remote_posix(&self, _: &str) -> Option<&dyn PosixExecutor> {
+        None
+    }
+    fn remote_powershell(&self, _: &str) -> Option<&dyn PowerShellExecutor> {
+        None
+    }
+}
+
+impl Panel {
+    /// Pending holds, oldest first, with their reports (a hold whose `measuring` is set has no report yet).
+    pub fn pending(&self) -> Vec<Status> {
+        let v = self.svc.gate.pending();
+        let _ = self.svc.flush();
+        v
+    }
+
+    /// The notification: the value changes when a hold appears, gets its report, is decided, times out or is used.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.svc.changed.subscribe()
+    }
+
+    /// The user's decision. Refused for an unknown id and for a hold that is no longer pending (decided or timed
+    /// out). The decision is recorded before this returns.
+    pub fn decide(&self, id: &ApprovalId, decision: PanelDecision) -> Result<State, DecideError> {
+        if let Some(m) = self.svc.meta.lock().unwrap_or_else(|p| p.into_inner()).get_mut(id) {
+            m.via = Some(self.source);
+        }
+        let d = match decision {
+            PanelDecision::Approve => Decision::Proceed,
+            PanelDecision::Cancel => Decision::Cancel,
+        };
+        let r = self.svc.gate.decide(id, d);
+        let _ = self.svc.flush();
+        r
+    }
+
+    /// The text the agent will get for this hold's current state (for a preview in the panel).
+    pub fn agent_text(&self, status: &Status) -> String {
+        agent_text::for_status(status)
+    }
+
+    /// Where a hold came from, for the panel: the caller's origin (`ssh run`, `local shell`, ...) and, for a hold of
+    /// the agent's own shell, its working directory. Added in work package 1.7c.
+    pub fn origin(&self, id: &ApprovalId) -> Option<HoldOrigin> {
+        self.svc.meta_of(id).map(|m| HoldOrigin { origin: m.origin, cwd: m.cwd })
+    }
+
+    /// The login ended: every pending hold is cancelled, recorded as decided by the application
+    /// ([`DecisionSource::EndOfLogin`]), not by the user. Returns how many were cancelled. Added in work package 1.7c.
+    pub fn cancel_all_pending(&self) -> usize {
+        let mut n = 0;
+        for s in self.svc.gate.pending() {
+            if let Some(m) = self.svc.meta.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&s.id) {
+                m.via = Some(DecisionSource::EndOfLogin);
+            }
+            if self.svc.gate.decide(&s.id, Decision::Cancel).is_ok() {
+                n += 1;
+            }
+        }
+        let _ = self.svc.flush();
+        n
+    }
+
+    /// Test builds only: the same handle, its decisions recorded as the test script's.
+    #[cfg(feature = "test-driver")]
+    pub fn into_test_script(self) -> Panel {
+        Panel { svc: self.svc, source: DecisionSource::TestScript }
+    }
+}
+
+/// The report as the panel and the audit log get it: every section shows the redacted command text, not the real text
+/// it was measured on (one hold is one command).
+fn shown(mut report: Report, display: &str) -> Report {
+    for s in &mut report.sections {
+        s.command = display.to_string();
+    }
+    report
+}

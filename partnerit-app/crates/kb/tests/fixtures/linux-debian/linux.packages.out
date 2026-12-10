@@ -1,0 +1,9 @@
+== dpkg
+pkg	bash	5.2.37-2+b10
+pkg	coreutils	9.7-3
+pkg	libc6	2.41-12+deb13u5
+count	78
+== rpm
+== apk
+== pacman
+== end

@@ -1,0 +1,129 @@
+// Translated texts for things that come from Rust as codes plus data.
+import type { AgentEnded, ApiError, HoldOrigin, HoldSection } from './api'
+import type { CloseInfo } from './terminal-session'
+
+type T = (key: string, named?: Record<string, unknown>) => string
+type Te = (key: string) => boolean
+
+/** `errors.<code>` with the error's data as named values; an unknown code falls back to a generic text. */
+export function errorText(t: T, te: Te, e: ApiError): string {
+  const key = `errors.${e.code}`
+  const data = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>
+  return te(key) ? t(key, { detail: '', reason: '', platform: '', ...data }) : t('errors.unknown', { detail: e.code })
+}
+
+/** Why a terminal ended: "exited (code)", "killed", and so on. */
+export function closeText(t: T, c: CloseInfo): string {
+  switch (c.reason) {
+    case 'exited':
+      return c.signal != null ? t('terminal.closed.signaled', { signal: c.signal }) : t('terminal.closed.exited', { code: c.exit_code ?? 0 })
+    case 'killed':
+    case 'server_stop':
+    case 'connection_lost':
+      return t(`terminal.closed.${c.reason}`)
+    default:
+      return t('terminal.closed.unknown', { reason: c.reason })
+  }
+}
+
+/**
+ * How an agent's program ended by itself, as a sentence: "Claude Code ended with an error (exit code 3)." `cli` is the
+ * translated name of the CLI.
+ */
+export function agentEndText(t: T, cli: string, e: Pick<AgentEnded, 'reason' | 'exit_code' | 'signal'>): string {
+  if (e.signal != null && (e.reason === 'killed' || e.reason === 'exited')) return t('agent.ended.signal', { cli, signal: e.signal })
+  if (e.reason === 'exited' && e.exit_code === 0) return t('agent.ended.clean', { cli })
+  if (e.reason === 'exited' && e.exit_code != null) return t('agent.ended.failed', { cli, code: e.exit_code })
+  if (e.reason === 'killed') return t('agent.ended.killed', { cli })
+  if (e.reason === 'connection_lost') return t('agent.ended.connectionLost', { cli })
+  return t('agent.ended.unknown', { cli })
+}
+
+/** A size in bytes as the gate writes it (`4.0 KB`); units are not translated. */
+export function formatSize(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let n = bytes
+  let i = 0
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024
+    i++
+  }
+  return i === 0 ? `${n} B` : `${n.toFixed(1)} ${units[i]}`
+}
+
+/** `m:ss`. */
+export function formatTime(ms: number): string {
+  const s = Math.ceil(ms / 1000)
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+/** Where a held command runs: what it is in words, and the address or directory as a literal of its own. */
+export function originParts(t: T, o: HoldOrigin): { label: string; detail: string | null } {
+  switch (o.kind) {
+    case 'ssh':
+      return o.target
+        ? { label: t('approvals.origin.sshSession', { session: o.session }), detail: o.target }
+        : { label: t('approvals.origin.sshEnded', { session: o.session }), detail: null }
+    case 'local':
+      return o.directory ? { label: t('approvals.origin.localIn'), detail: o.directory } : { label: t('approvals.origin.localUnknown'), detail: null }
+    default:
+      return { label: t('approvals.origin.other', { origin: o.origin }), detail: null }
+  }
+}
+
+const str = (v: unknown) => (v == null ? '' : String(v))
+const list = (v: unknown) => (Array.isArray(v) ? v.map(String).join(' ') : '')
+
+/** The measured outcome of one section, translated where the page knows the kind; else the gate's English summary. */
+export function outcomeText(t: T, s: HoldSection): string {
+  const o = s.outcome
+  switch (o.kind) {
+    case 'remove_files':
+      return o.capped_at != null
+        ? t('approvals.outcome.remove_files_capped', { limit: str(o.capped_at) })
+        : t('approvals.outcome.remove_files', { files: str(o.files), size: formatSize(Number(o.bytes ?? 0)) })
+    case 'remove_nothing':
+      return t('approvals.outcome.remove_nothing', { targets: list(o.targets) })
+    case 'remove_empty_paths':
+      return t('approvals.outcome.remove_empty_paths', { paths: str(o.paths) })
+    case 'remove_no_paths':
+      return t('approvals.outcome.remove_no_paths')
+    case 'remove_dynamic_path':
+      return t('approvals.outcome.remove_dynamic_path', { label: str(o.label) })
+    case 'directory_not_found':
+      return t('approvals.outcome.directory_not_found', { label: str(o.label), dir: str(o.dir) })
+    case 'forced':
+      return t('approvals.outcome.forced')
+    case 'failed':
+      return t('approvals.outcome.failed', { title: str(o.title) })
+    case 'too_many_fragments':
+      return t('approvals.outcome.too_many_fragments', { title: str(o.title) })
+    case 'unmeasured':
+      return t('approvals.outcome.unmeasured', { what: t(`approvals.action.${str(o.action)}`), labels: list(o.labels) })
+    default:
+      return s.summary
+  }
+}
+
+/** A note under a section, translated where the page knows the kind; else the gate's English text. */
+export function noteText(t: T, n: { kind: string; text: string } & Record<string, unknown>): string {
+  switch (n.kind) {
+    case 'timed_out':
+      return t('approvals.note.timed_out', { seconds: str(n.seconds) })
+    case 'count_capped':
+      return t('approvals.note.count_capped', { limit: str(n.limit) })
+    case 'measurement_failed':
+      return t('approvals.note.measurement_failed', { reason: str(n.reason) })
+    case 'paths_missing':
+    case 'typed_without_guard':
+    case 'no_rule':
+    case 'no_rule_forced':
+      return t(`approvals.note.${n.kind}`)
+    case 'directory_not_found':
+      return t('approvals.note.directory_not_found', { dir: str(n.dir) })
+    case 'paths':
+      return t('approvals.note.paths', { targets: list(n.targets) })
+    default:
+      return n.text
+  }
+}

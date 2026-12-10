@@ -1,0 +1,1224 @@
+//! One source of the guard patterns: what is destructive, what ends a login shell, what looks like
+//! a secret — for POSIX shells (the `tmux` driver), PowerShell (the `win-rdp` driver) and GUI
+//! actions on a remote desktop (button labels, key combinations).
+//!
+//! The expressions are the harness drivers' own strings, recorded verbatim in
+//! `data/upstream-patterns.tsv` (with the harness commit they come from) and matched by [`ere`],
+//! which gives them the semantics of `grep -E` / `grep -Ei` that the drivers apply. Port of
+//! `skills/tmux/tmux.sh` (`DESTRUCTIVE_PATTERNS`, `LOGIN_SHELL_PATTERNS`, `SECRET_PATTERNS`,
+//! `guard`) and `skills/win-rdp/rdp.sh` (`SECRET_PATTERNS`, `DESTRUCTIVE_PATTERNS`,
+//! `DESTRUCTIVE_ALLOW`, `REMOVE_*_RE`, `remove_destructive`, `LABEL_DESTRUCTIVE`, `guard_ps`,
+//! `guard_label`, the key check of `cmd_key`).
+//!
+//! Two deliberate differences from the drivers, both only ever refusing more: the port's own
+//! expressions in `data/port-patterns.tsv` ([`additions`]: destructive commands whose options,
+//! operands or command name are spelled differently from what the driver's expressions expect),
+//! kept apart from the imported table; and the PowerShell check run per command as well
+//! ([`powershell::destructive_hit`]: the allow list releases only the command that carries it).
+//! Both are listed, text by text, in `tests/fixtures/known-differences.json`, which the
+//! conformance tests check against grep.
+//!
+//! A secret hit returns only a stable rule identifier, never the matched text.
+
+pub mod ere;
+
+use std::fmt;
+use std::sync::OnceLock;
+
+use ere::{Case, Ere};
+
+/// Stable identifier of one expression, safe to log and to show (it never contains the text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RuleId(&'static str);
+
+impl RuleId {
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl fmt::Display for RuleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// The recorded harness expressions.
+pub mod upstream {
+    use super::Case;
+
+    /// The data file: `<set><TAB><expression>` lines after a `#` header.
+    pub const DATA: &str = include_str!("../data/upstream-patterns.tsv");
+
+    /// A set of expressions of one driver, in the driver's order.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum PatternSet {
+        TmuxDestructive,
+        TmuxLoginShell,
+        TmuxSecret,
+        RdpSecret,
+        RdpDestructive,
+        RdpAllow,
+        RdpRemoveCmd,
+        RdpRemoveFlag,
+        RdpRemoveTarget,
+        RdpRemovePipe,
+        RdpLabel,
+        RdpKeys,
+    }
+
+    impl PatternSet {
+        pub const ALL: [PatternSet; 12] = [
+            PatternSet::TmuxDestructive,
+            PatternSet::TmuxLoginShell,
+            PatternSet::TmuxSecret,
+            PatternSet::RdpSecret,
+            PatternSet::RdpDestructive,
+            PatternSet::RdpAllow,
+            PatternSet::RdpRemoveCmd,
+            PatternSet::RdpRemoveFlag,
+            PatternSet::RdpRemoveTarget,
+            PatternSet::RdpRemovePipe,
+            PatternSet::RdpLabel,
+            PatternSet::RdpKeys,
+        ];
+
+        /// Name used in the data file.
+        pub fn name(self) -> &'static str {
+            match self {
+                PatternSet::TmuxDestructive => "tmux.destructive",
+                PatternSet::TmuxLoginShell => "tmux.login_shell",
+                PatternSet::TmuxSecret => "tmux.secret",
+                PatternSet::RdpSecret => "rdp.secret",
+                PatternSet::RdpDestructive => "rdp.destructive",
+                PatternSet::RdpAllow => "rdp.allow",
+                PatternSet::RdpRemoveCmd => "rdp.remove_cmd",
+                PatternSet::RdpRemoveFlag => "rdp.remove_flag",
+                PatternSet::RdpRemoveTarget => "rdp.remove_target",
+                PatternSet::RdpRemovePipe => "rdp.remove_pipe",
+                PatternSet::RdpLabel => "rdp.label",
+                PatternSet::RdpKeys => "rdp.keys",
+            }
+        }
+
+        pub fn from_name(name: &str) -> Option<PatternSet> {
+            PatternSet::ALL.into_iter().find(|s| s.name() == name)
+        }
+
+        /// How the driver calls grep: `tmux.sh` uses `grep -Eq` for the destructive and
+        /// login-shell sets and `grep -Eqi` for secrets; `rdp.sh` uses `grep -Eqi` everywhere.
+        pub fn case(self) -> Case {
+            match self {
+                PatternSet::TmuxDestructive | PatternSet::TmuxLoginShell => Case::Sensitive,
+                _ => Case::Insensitive,
+            }
+        }
+    }
+
+    /// The harness commit the expressions were taken from.
+    pub fn harness_commit() -> &'static str {
+        DATA.lines()
+            .find_map(|l| l.strip_prefix("# harness-commit: "))
+            .map(|c| c.split_whitespace().next().unwrap_or(c))
+            .unwrap_or("unknown")
+    }
+
+    /// Parses a data file in this format into `(set name, expression)` pairs in file order.
+    pub fn parse(data: &str) -> Vec<(&str, &str)> {
+        data.lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .map(|l| l.split_once('\t').expect("data line: <set><TAB><expression>"))
+            .collect()
+    }
+
+    /// The recorded expressions of one set, in order.
+    pub fn expressions(set: PatternSet) -> Vec<&'static str> {
+        parse(DATA).into_iter().filter(|(s, _)| *s == set.name()).map(|(_, e)| e).collect()
+    }
+}
+
+/// The port's own expressions (`data/port-patterns.tsv`), kept apart from the imported table so a
+/// re-import from the harness does not lose them and the per-expression conformance with grep stays
+/// a comparison of the original expressions only.
+///
+/// Deliberate difference from the original: the drivers have no such expressions. They close gaps
+/// of the original table (option order, grouping and long forms, quoted operands, other names of
+/// the same command); each one, and every corpus text whose verdict it changes, is listed in
+/// `tests/fixtures/known-differences.json`.
+pub mod additions {
+    use super::upstream::{parse, PatternSet};
+
+    /// The data file, in the format of [`super::upstream::DATA`].
+    pub const DATA: &str = include_str!("../data/port-patterns.tsv");
+
+    /// The port's expressions added to one set, in order (empty for sets without additions).
+    pub fn expressions(set: PatternSet) -> Vec<&'static str> {
+        parse(DATA).into_iter().filter(|(s, _)| *s == set.name()).map(|(_, e)| e).collect()
+    }
+}
+
+use upstream::PatternSet;
+
+/// Rule identifiers of the port's additions, position by position (see [`additions`]).
+fn addition_rule_ids(set: PatternSet) -> &'static [&'static str] {
+    match set {
+        PatternSet::TmuxDestructive => &[
+            "posix.destructive.port.rm-option-before-root",
+            "posix.destructive.port.rm-option-after-root",
+            "posix.destructive.port.chmod-recursive-777-root",
+            "posix.destructive.port.chown-recursive-root",
+            "posix.destructive.port.iptables-flush",
+            "posix.destructive.port.truncate-size-zero",
+            "posix.destructive.port.systemctl-stop",
+            "posix.destructive.port.pfctl-flush",
+            "posix.destructive.port.dd-to-device",
+            "posix.destructive.port.redirect-to-disk",
+            "posix.destructive.port.sql-drop",
+            "posix.destructive.port.mkfs-alias",
+            "posix.destructive.port.user-group-delete-alias",
+        ],
+        PatternSet::RdpDestructive => &[
+            "ps.destructive.port.service-stop-alias",
+            "ps.destructive.port.set-service-value",
+            "ps.destructive.port.firewall-off-value",
+            "ps.destructive.port.execution-policy-value",
+        ],
+        PatternSet::RdpRemoveFlag => &["ps.destructive.port.remove-subdirectories"],
+        _ => &[],
+    }
+}
+
+/// Rule identifiers, position by position, for each recorded set.
+fn rule_ids(set: PatternSet) -> &'static [&'static str] {
+    match set {
+        PatternSet::TmuxDestructive => &[
+            "posix.destructive.rm-recursive-root",
+            "posix.destructive.rm-force-root",
+            "posix.destructive.mkfs",
+            "posix.destructive.dd-to-device",
+            "posix.destructive.redirect-to-disk",
+            "posix.destructive.fork-bomb",
+            "posix.destructive.shutdown",
+            "posix.destructive.chmod-777-root",
+            "posix.destructive.chown-root",
+            "posix.destructive.iptables-flush",
+            "posix.destructive.sql-drop",
+            "posix.destructive.truncate-zero",
+            "posix.destructive.user-group-delete",
+            "posix.destructive.systemctl-stop",
+            "posix.destructive.service-stop",
+            "posix.destructive.ipfw-flush",
+            "posix.destructive.pfctl-flush",
+            "posix.destructive.newfs",
+            "posix.destructive.zfs-destroy",
+            "posix.destructive.gpart-destroy",
+        ],
+        PatternSet::TmuxLoginShell => &["posix.login-shell.exit"],
+        PatternSet::TmuxSecret => &[
+            "posix.secret.sshpass",
+            "posix.secret.password-option",
+            "posix.secret.credential-assignment",
+            "posix.secret.mysql-password",
+            "posix.secret.curl-user-password",
+        ],
+        PatternSet::RdpSecret => &[
+            "ps.secret.sshpass",
+            "ps.secret.password-option",
+            "ps.secret.securestring-literal-before",
+            "ps.secret.securestring-literal-after",
+            "ps.secret.credential-parameter",
+            "ps.secret.env-credential",
+            "ps.secret.password-assignment",
+            "ps.secret.net-use-password",
+            "ps.secret.net-user-password",
+            "ps.secret.tool-password-option",
+            "ps.secret.http-authorization",
+        ],
+        PatternSet::RdpDestructive => &[
+            "ps.destructive.disk",
+            "ps.destructive.computer-shutdown",
+            "ps.destructive.service-stop",
+            "ps.destructive.account-delete",
+            "ps.destructive.vm-remove",
+            "ps.destructive.remoting-network-off",
+            "ps.destructive.log-registry-delete",
+            "ps.destructive.feature-uninstall",
+            "ps.destructive.backup-boot-delete",
+            "ps.destructive.defender-policy-weaken",
+            "ps.destructive.sql-drop",
+        ],
+        PatternSet::RdpAllow => &["ps.allow.shutdown-abort", "ps.allow.whatif"],
+        PatternSet::RdpRemoveCmd => &["ps.remove.command"],
+        PatternSet::RdpRemoveFlag => &["ps.remove.flag"],
+        PatternSet::RdpRemoveTarget => &["ps.remove.target"],
+        PatternSet::RdpRemovePipe => &["ps.remove.pipe"],
+        PatternSet::RdpLabel => &["gui.label.destructive"],
+        PatternSet::RdpKeys => &["gui.keys.dangerous"],
+    }
+}
+
+/// Rule reported for `remove_destructive` of `rdp.sh` (recursive or forced removal).
+pub const PS_REMOVE_RULE: RuleId = RuleId("ps.destructive.remove-recursive");
+
+struct Compiled {
+    rules: Vec<(RuleId, Ere)>,
+}
+
+impl Compiled {
+    fn first(&self, text: &str) -> Option<RuleId> {
+        self.rules.iter().find(|(_, e)| e.is_match(text)).map(|(id, _)| *id)
+    }
+
+    fn any(&self, text: &str) -> bool {
+        self.first(text).is_some()
+    }
+}
+
+fn compiled(set: PatternSet) -> &'static Compiled {
+    static SETS: OnceLock<Vec<Compiled>> = OnceLock::new();
+    let all = SETS.get_or_init(|| {
+        PatternSet::ALL
+            .iter()
+            .map(|&s| {
+                let exprs = upstream::expressions(s);
+                let ids = rule_ids(s);
+                assert_eq!(exprs.len(), ids.len(), "rule identifiers of {} do not match the recorded expressions", s.name());
+                let rules = exprs
+                    .iter()
+                    .zip(ids)
+                    .map(|(e, id)| (RuleId(id), Ere::new(e, s.case()).unwrap_or_else(|err| panic!("{}: {err}", s.name()))))
+                    .collect();
+                Compiled { rules }
+            })
+            .collect()
+    });
+    &all[PatternSet::ALL.iter().position(|&s| s == set).expect("set")]
+}
+
+/// The port's additions to a set, compiled with the set's case rule.
+fn compiled_additions(set: PatternSet) -> &'static Compiled {
+    static SETS: OnceLock<Vec<Compiled>> = OnceLock::new();
+    let all = SETS.get_or_init(|| {
+        PatternSet::ALL
+            .iter()
+            .map(|&s| {
+                let exprs = additions::expressions(s);
+                let ids = addition_rule_ids(s);
+                assert_eq!(exprs.len(), ids.len(), "rule identifiers of the port's additions to {} do not match data/port-patterns.tsv", s.name());
+                let rules = exprs
+                    .iter()
+                    .zip(ids)
+                    .map(|(e, id)| (RuleId(id), Ere::new(e, s.case()).unwrap_or_else(|err| panic!("port addition to {}: {err}", s.name()))))
+                    .collect();
+                Compiled { rules }
+            })
+            .collect()
+    });
+    &all[PatternSet::ALL.iter().position(|&s| s == set).expect("set")]
+}
+
+/// The rule identifiers of the port's additions to a set, in order.
+pub fn addition_rules(set: PatternSet) -> Vec<RuleId> {
+    compiled_additions(set).rules.iter().map(|(id, _)| *id).collect()
+}
+
+/// Which expressions of a set match `text`, in the set's order (for conformance tests).
+pub fn expression_matches(set: PatternSet, text: &str) -> Vec<bool> {
+    compiled(set).rules.iter().map(|(_, e)| e.is_match(text)).collect()
+}
+
+/// The rule identifiers of a set, in the set's order.
+pub fn rules(set: PatternSet) -> Vec<RuleId> {
+    compiled(set).rules.iter().map(|(id, _)| *id).collect()
+}
+
+/// POSIX shell commands sent to a remote session (`tmux.sh run|start`).
+pub mod posix {
+    use super::*;
+
+    /// First destructive expression (`DESTRUCTIVE_PATTERNS`, `grep -Eq`) that matches; when none
+    /// does, the first of the port's additions that matches.
+    ///
+    /// Deliberate difference: the additions (`data/port-patterns.tsv`) catch the destructive
+    /// commands of the driver's list in the spellings its expressions miss: options in another
+    /// order, grouping or long form (`rm -r -f /x`, `rm /x -rf`, `rm --force /x`,
+    /// `iptables -t nat -F`, `chmod 777 -R /`), quoted operands (`rm -rf "/x"`) and other names of
+    /// the same program (`ip6tables`, `mke2fs`, `deluser`). They are checked after the original
+    /// ones, so a text the driver refuses reports the same rule as before.
+    pub fn destructive_rule(text: &str) -> Option<RuleId> {
+        compiled(PatternSet::TmuxDestructive).first(text).or_else(|| compiled_additions(PatternSet::TmuxDestructive).first(text))
+    }
+
+    /// Irreversible without `--force`.
+    pub fn is_destructive(text: &str) -> bool {
+        destructive_rule(text).is_some()
+    }
+
+    /// `exit`/`logout` that would end the login shell of an interactive SSH session
+    /// (`LOGIN_SHELL_PATTERNS`; the driver checks it only for `run`, not for background jobs).
+    pub fn is_login_shell_exit(text: &str) -> bool {
+        compiled(PatternSet::TmuxLoginShell).any(text)
+    }
+
+    /// First secret expression (`SECRET_PATTERNS`, `grep -Eqi`) that matches.
+    pub fn secret_hit(text: &str) -> Option<RuleId> {
+        compiled(PatternSet::TmuxSecret).first(text)
+    }
+}
+
+/// PowerShell text sent to a remote desktop (`rdp.sh exec|type`).
+pub mod powershell {
+    use super::*;
+
+    /// What a destructive expression is about (the `kind` of `RDP_DESTRUCTIVE` in blast-radius).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum DestructiveKind {
+        Disk,
+        Computer,
+        Service,
+        Ad,
+        Registry,
+        Other,
+    }
+
+    impl DestructiveKind {
+        /// The name blast-radius uses (`ps-<name>` is the risk kind).
+        pub fn name(self) -> &'static str {
+            match self {
+                DestructiveKind::Disk => "disk",
+                DestructiveKind::Computer => "computer",
+                DestructiveKind::Service => "service",
+                DestructiveKind::Ad => "ad",
+                DestructiveKind::Registry => "reg",
+                DestructiveKind::Other => "other",
+            }
+        }
+    }
+
+    const KINDS: [DestructiveKind; 11] = [
+        DestructiveKind::Disk,
+        DestructiveKind::Computer,
+        DestructiveKind::Service,
+        DestructiveKind::Ad,
+        DestructiveKind::Other,
+        DestructiveKind::Other,
+        DestructiveKind::Registry,
+        DestructiveKind::Other,
+        DestructiveKind::Other,
+        DestructiveKind::Other,
+        DestructiveKind::Other,
+    ];
+
+    /// First secret expression that matches (`SECRET_PATTERNS` of `rdp.sh`).
+    pub fn secret_hit(text: &str) -> Option<RuleId> {
+        compiled(PatternSet::RdpSecret).first(text)
+    }
+
+    /// `DESTRUCTIVE_ALLOW`: whether `shutdown /a` or `-WhatIf` occurs in `text`. In the driver a
+    /// match releases the whole text from the destructive check; [`destructive_hit`] applies it per
+    /// statement instead.
+    pub fn is_allowed_exception(text: &str) -> bool {
+        compiled(PatternSet::RdpAllow).any(text)
+    }
+
+    /// PowerShell's whitespace as the classifier's scanner sees it (JavaScript `\s`).
+    fn is_ps_space(c: char) -> bool {
+        matches!(
+            c,
+            '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+        )
+    }
+
+    /// The statements of a PowerShell text as raw text, split where `psScan`/`psStatements` of
+    /// blast-radius (`partnerit_classify::powershell::ps_statements`) split them: at a newline (`\n`,
+    /// `\r`), `;`, `&&`, `||`, `{` and `}` outside quotes. A pipeline is one statement (`|` stays
+    /// inside it). Quotes (`'…'` with `''`, `"…"` with backtick escapes) are kept as written;
+    /// comments (`#` at the start of a word, to the end of the line) are left out; leading and
+    /// trailing whitespace is trimmed; statements without a word are dropped, as there.
+    pub fn statements(text: &str) -> Vec<String> {
+        let t: Vec<char> = text.chars().collect();
+        let n = t.len();
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        // The statement has a word or a comma (what keeps it in psStatements).
+        let mut has_word = false;
+        // Inside a word: `#` there is an ordinary character, not a comment.
+        let mut in_word = false;
+        let finish = |cur: &mut String, has_word: &mut bool, out: &mut Vec<String>| {
+            if *has_word {
+                out.push(cur.trim_matches(is_ps_space).to_string());
+            }
+            cur.clear();
+            *has_word = false;
+        };
+        let mut i = 0;
+        while i < n {
+            let c = t[i];
+            if c == '\'' {
+                (in_word, has_word) = (true, true);
+                cur.push(c);
+                i += 1;
+                while i < n {
+                    if t[i] == '\'' && t.get(i + 1) == Some(&'\'') {
+                        cur.push_str("''");
+                        i += 2;
+                    } else if t[i] == '\'' {
+                        cur.push('\'');
+                        break;
+                    } else {
+                        cur.push(t[i]);
+                        i += 1;
+                    }
+                }
+            } else if c == '"' {
+                (in_word, has_word) = (true, true);
+                cur.push(c);
+                i += 1;
+                while i < n && t[i] != '"' {
+                    if t[i] == '`' && i + 1 < n {
+                        cur.push(t[i]);
+                        cur.push(t[i + 1]);
+                        i += 2;
+                    } else {
+                        cur.push(t[i]);
+                        i += 1;
+                    }
+                }
+                if i < n {
+                    cur.push('"');
+                }
+            } else if c == '#' && !in_word {
+                while i + 1 < n && t[i + 1] != '\n' {
+                    i += 1;
+                }
+            } else if matches!(c, '\n' | '\r' | ';' | '{' | '}') {
+                in_word = false;
+                finish(&mut cur, &mut has_word, &mut out);
+            } else if (c == '&' && t.get(i + 1) == Some(&'&')) || (c == '|' && t.get(i + 1) == Some(&'|')) {
+                in_word = false;
+                finish(&mut cur, &mut has_word, &mut out);
+                i += 1;
+            } else if c == '|' || is_ps_space(c) {
+                in_word = false;
+                cur.push(c);
+            } else if c == ',' {
+                in_word = false;
+                has_word = true;
+                cur.push(c);
+            } else {
+                (in_word, has_word) = (true, true);
+                cur.push(c);
+            }
+            i += 1;
+        }
+        finish(&mut cur, &mut has_word, &mut out);
+        out
+    }
+
+    /// `remove_destructive`: a removal behind a pipe, or a removal command together with
+    /// `-Recurse`/`-Force` and an absolute target (drive, UNC, registry, `cert:`, `$env:`, glob).
+    /// The four expressions are checked over the whole text independently, as the driver does.
+    pub fn remove_is_destructive(text: &str) -> bool {
+        if compiled(PatternSet::RdpRemovePipe).any(text) {
+            return true;
+        }
+        compiled(PatternSet::RdpRemoveCmd).any(text) && compiled(PatternSet::RdpRemoveFlag).any(text) && compiled(PatternSet::RdpRemoveTarget).any(text)
+    }
+
+    /// First expression of `DESTRUCTIVE_PATTERNS` that matches, with its kind.
+    pub fn destructive_pattern(text: &str) -> Option<(RuleId, DestructiveKind)> {
+        let c = compiled(PatternSet::RdpDestructive);
+        c.rules.iter().position(|(_, e)| e.is_match(text)).map(|i| (c.rules[i].0, KINDS[i]))
+    }
+
+    /// First expression of `DESTRUCTIVE_PATTERNS` (in order) that matches any of `texts` — the
+    /// `RDP_DESTRUCTIVE.find(p => p.re.test(" " + t) || p.re.test(t))` of blast-radius' psClassify.
+    pub fn destructive_pattern_any(texts: &[&str]) -> Option<(RuleId, DestructiveKind)> {
+        let c = compiled(PatternSet::RdpDestructive);
+        c.rules.iter().position(|(_, e)| texts.iter().any(|t| e.is_match(t))).map(|i| (c.rules[i].0, KINDS[i]))
+    }
+
+    /// One command of a PowerShell (or `cmd.exe`) text, as [`commands`] cuts it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Command {
+        /// The command as written, without comments, with line continuations (backtick and
+        /// newline) joined and backtick escapes outside quotes resolved; trimmed.
+        pub text: String,
+        /// The same with the contents of quoted strings and of parentheses left out: only the
+        /// command's own words, the ones that can be its parameters.
+        pub bare: String,
+        /// The command reads the output of the one before it (it follows a `|`).
+        pub piped: bool,
+    }
+
+    /// The commands of a PowerShell text: [`statements`] cut further into pipeline stages (`|`)
+    /// and at a single `&` after a command word (PowerShell 7's background operator; in `cmd.exe`
+    /// a command separator). A `&` before the command word is the call operator and stays; a `&`
+    /// after `>` is part of a redirection (`2>&1`). Also cuts at newlines, `;`, `&&`, `||`, `{`
+    /// and `}` outside quotes, like [`statements`]; skips `#` line comments and `<# … #>` block
+    /// comments at the start of a word.
+    ///
+    /// Port addition: the drivers and the classifier have no such split (see
+    /// [`destructive_hit`]). It cuts at least wherever [`statements`] cuts, never less, so a
+    /// command never spans two of the classifier's statements.
+    pub fn commands(text: &str) -> Vec<Command> {
+        /// The command being read.
+        #[derive(Default)]
+        struct Cut {
+            text: String,
+            bare: String,
+            piped: bool,
+            has_word: bool,
+            in_word: bool,
+            /// Parentheses open in this command: their contents are not the command's own words.
+            depth: usize,
+            out: Vec<Command>,
+        }
+        impl Cut {
+            fn own(&mut self, s: &str) {
+                self.text.push_str(s);
+                if self.depth == 0 {
+                    self.bare.push_str(s);
+                }
+            }
+            /// A quoted string: kept in `text`, an empty pair of quotes in `bare`.
+            fn quoted(&mut self, s: &str, quote: char) {
+                self.text.push_str(s);
+                if self.depth == 0 {
+                    self.bare.push(quote);
+                    self.bare.push(quote);
+                }
+                (self.in_word, self.has_word) = (true, true);
+            }
+            fn finish(&mut self, next_piped: bool) {
+                if self.has_word {
+                    self.out.push(Command { text: self.text.trim_matches(is_ps_space).to_string(), bare: self.bare.trim_matches(is_ps_space).to_string(), piped: self.piped });
+                }
+                self.text.clear();
+                self.bare.clear();
+                (self.has_word, self.in_word, self.depth, self.piped) = (false, false, 0, next_piped);
+            }
+        }
+        let t: Vec<char> = text.chars().collect();
+        let n = t.len();
+        let mut cut = Cut::default();
+        let mut i = 0;
+        while i < n {
+            let c = t[i];
+            if c == '\'' {
+                let start = i;
+                i += 1;
+                while i < n {
+                    if t[i] == '\'' && t.get(i + 1) == Some(&'\'') {
+                        i += 2;
+                    } else if t[i] == '\'' {
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                cut.quoted(&t[start..(i + 1).min(n)].iter().collect::<String>(), '\'');
+            } else if c == '"' {
+                let start = i;
+                i += 1;
+                while i < n && t[i] != '"' {
+                    i += if t[i] == '`' && i + 1 < n { 2 } else { 1 };
+                }
+                cut.quoted(&t[start..(i + 1).min(n)].iter().collect::<String>(), '"');
+            } else if c == '`' {
+                // Outside quotes a backtick escapes the next character; before a line end it
+                // continues the command on the next line.
+                match (t.get(i + 1), t.get(i + 2)) {
+                    (Some('\r'), Some('\n')) => {
+                        cut.own(" ");
+                        cut.in_word = false;
+                        i += 2;
+                    }
+                    (Some('\n' | '\r'), _) => {
+                        cut.own(" ");
+                        cut.in_word = false;
+                        i += 1;
+                    }
+                    (Some(&next), _) => {
+                        (cut.in_word, cut.has_word) = (true, true);
+                        cut.own(&next.to_string());
+                        i += 1;
+                    }
+                    (None, _) => {}
+                }
+            } else if c == '<' && t.get(i + 1) == Some(&'#') && !cut.in_word {
+                // `<# … #>`: a block comment, possibly over several lines.
+                i += 2;
+                while i < n && !(t[i] == '#' && t.get(i + 1) == Some(&'>')) {
+                    i += 1;
+                }
+                i += 1;
+                cut.own(" ");
+            } else if c == '#' && !cut.in_word {
+                while i + 1 < n && t[i + 1] != '\n' {
+                    i += 1;
+                }
+            } else if matches!(c, '\n' | '\r' | ';' | '{' | '}') {
+                cut.finish(false);
+            } else if (c == '&' && t.get(i + 1) == Some(&'&')) || (c == '|' && t.get(i + 1) == Some(&'|')) {
+                cut.finish(false);
+                i += 1;
+            } else if c == '|' {
+                cut.finish(true);
+            } else if c == '&' && (!cut.has_word || cut.text.ends_with('>')) {
+                // The call operator (`& 'C:\x.exe'`, `& { … }`) or a redirection (`2>&1`).
+                cut.in_word = cut.text.ends_with('>');
+                cut.own("&");
+            } else if c == '&' {
+                // After a command word: PowerShell 7 runs the pipeline before it as a background
+                // job and goes on with the next one; `cmd.exe` runs the next command.
+                cut.finish(false);
+            } else if c == '(' {
+                cut.in_word = false;
+                cut.has_word = true;
+                cut.own("(");
+                cut.depth += 1;
+            } else if c == ')' {
+                cut.in_word = false;
+                cut.depth = cut.depth.saturating_sub(1);
+                cut.own(")");
+            } else if is_ps_space(c) || c == ',' {
+                cut.in_word = false;
+                cut.has_word |= c == ',';
+                cut.own(&c.to_string());
+            } else {
+                (cut.in_word, cut.has_word) = (true, true);
+                cut.own(&c.to_string());
+            }
+            i += 1;
+        }
+        cut.finish(false);
+        cut.out
+    }
+
+    /// The command's text with its command word in a plain form: without a call operator, quotes,
+    /// a path (`C:\Windows\System32\shutdown.exe`), a module name (`Microsoft.PowerShell.Management\Remove-Item`)
+    /// and `.exe`; after a `|`, with `| ` in front (what the driver's pipe expression looks for).
+    fn canonical(command: &Command) -> String {
+        let mut rest = command.text.as_str();
+        // The call operator `&` and dot-sourcing `.`, each a word of its own.
+        loop {
+            let trimmed = rest.trim_start_matches(is_ps_space);
+            match trimmed.strip_prefix(['&', '.']) {
+                Some(after) if after.starts_with(is_ps_space) => rest = after,
+                _ => {
+                    rest = trimmed;
+                    break;
+                }
+            }
+        }
+        let (word, tail) = split_word(rest);
+        let word = word.trim_matches(['\'', '"']);
+        let word = word.rsplit(['\\', '/']).next().unwrap_or(word);
+        let word = match word.len().checked_sub(4).and_then(|cut| word.get(cut..).map(|ext| (cut, ext))) {
+            Some((cut, ext)) if cut > 0 && ext.eq_ignore_ascii_case(".exe") => &word[..cut],
+            _ => word,
+        };
+        format!("{}{word}{tail}", if command.piped { "| " } else { "" })
+    }
+
+    /// The first word (up to whitespace outside quotes) and the rest.
+    fn split_word(s: &str) -> (&str, &str) {
+        let mut quote: Option<char> = None;
+        for (i, c) in s.char_indices() {
+            match quote {
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None if c == '\'' || c == '"' => quote = Some(c),
+                None if is_ps_space(c) => return (&s[..i], &s[i..]),
+                None => {}
+            }
+        }
+        (s, "")
+    }
+
+    /// A text that a command hands to another interpreter: `cmd /c <text>` (also `/k`, after other
+    /// switches) and `powershell`/`pwsh` `-Command <text>` (also `-c` and other abbreviations).
+    /// One pair of quotes around the whole text is removed.
+    fn inner_text(canonical: &str) -> Option<String> {
+        let (cmd, mut rest) = split_word(canonical.trim_start_matches("| "));
+        let cmd = cmd.to_ascii_lowercase();
+        loop {
+            let (w, tail) = split_word(rest.trim_start_matches(is_ps_space));
+            if w.is_empty() {
+                return None;
+            }
+            let lw = w.to_ascii_lowercase();
+            let found = match cmd.as_str() {
+                "cmd" if lw == "/c" || lw == "/k" => true,
+                "cmd" if lw.starts_with('/') => false,
+                "powershell" | "pwsh" if lw.len() >= 2 && "-command".starts_with(&lw) => true,
+                "powershell" | "pwsh" if lw.starts_with('-') => false,
+                _ => return None,
+            };
+            rest = tail;
+            if found {
+                // A quoted first word is the command text; what follows it is appended, as both
+                // interpreters join their remaining arguments.
+                let (first, after) = split_word(rest.trim_start_matches(is_ps_space));
+                let unquoted = [('"', '"'), ('\'', '\'')]
+                    .iter()
+                    .find_map(|&(a, b)| first.strip_prefix(a).and_then(|s| s.strip_suffix(b)).filter(|_| first.len() >= 2));
+                return Some(match unquoted {
+                    Some(inner) => format!("{inner}{after}"),
+                    None => rest.trim_matches(is_ps_space).to_string(),
+                });
+            }
+        }
+    }
+
+    /// The destructive part of `guard_ps` (blocked without `--force`).
+    ///
+    /// First the driver's own check, unchanged: when the allow list (`shutdown /a`, `-WhatIf`)
+    /// matches nowhere in the text, removal, then the expressions, over the whole text. Whatever
+    /// the driver refuses is refused, with the same rule.
+    ///
+    /// Deliberate difference: then every command ([`commands`]) is checked on its own, and the
+    /// allow list releases only the command whose own words carry it. In the driver one allow-list
+    /// match anywhere releases the whole text, and its expressions read the text as written. That
+    /// let through
+    /// - another statement or a neighbouring pipeline stage: `shutdown /r; shutdown /a`,
+    ///   `Remove-Item C:\x -Recurse -Force | Out-Null -WhatIf`;
+    /// - a `-WhatIf` inside a quoted string or a comment of the same statement, or of a command in
+    ///   parentheses (`Stop-Service x "-WhatIf"`);
+    /// - commands joined by a single `&` (`shutdown /r & shutdown /a`);
+    /// - `-Recurse`/`-Force` directly followed by `;` or `|` (`Remove-Item C:\x -Recurse; Get-Item y`),
+    ///   which the driver's flag expression does not accept;
+    /// - a command word that is quoted, called with `&`, given with its path or module, or with
+    ///   `.exe` (`& 'Remove-Item' C:\x -Recurse`, `C:\Windows\System32\shutdown.exe /r`), or
+    ///   written with backtick escapes;
+    /// - the commands of `cmd /c …` and `powershell -Command …`;
+    /// - the forms of the port's own expressions (`data/port-patterns.tsv`: `spsv`,
+    ///   `-StartupType:Disabled`, `rd /s`, …).
+    ///
+    /// A command after a `|` is checked with the `|` in front, so a removal fed by a pipe is still
+    /// one. Each command is checked with the driver's removal check and expressions, then the
+    /// port's.
+    pub fn destructive_hit(text: &str) -> Option<RuleId> {
+        if !is_allowed_exception(text) {
+            if let Some(rule) = driver_destructive_hit(text) {
+                return Some(rule);
+            }
+        }
+        commands_hit(text, 0)
+    }
+
+    fn commands_hit(text: &str, nesting: usize) -> Option<RuleId> {
+        for command in commands(text) {
+            if is_allowed_exception(&command.bare) {
+                continue;
+            }
+            let canon = canonical(&command);
+            if let Some(rule) = driver_destructive_hit(&canon).or_else(|| addition_hit(&canon)) {
+                return Some(rule);
+            }
+            // Text for another interpreter, checked as its own commands (a bounded depth).
+            if nesting < 4 {
+                if let Some(rule) = inner_text(&canon).and_then(|inner| commands_hit(&inner, nesting + 1)) {
+                    return Some(rule);
+                }
+            }
+        }
+        None
+    }
+
+    /// The port's additions on one command: removal with the `cmd.exe` flag `/s`, then the
+    /// destructive expressions.
+    fn addition_hit(command: &str) -> Option<RuleId> {
+        if compiled(PatternSet::RdpRemoveCmd).any(command) && compiled(PatternSet::RdpRemoveTarget).any(command) {
+            if let Some(rule) = compiled_additions(PatternSet::RdpRemoveFlag).first(command) {
+                return Some(rule);
+            }
+        }
+        compiled_additions(PatternSet::RdpDestructive).first(command)
+    }
+
+    /// `guard_ps` after its allow list: removal, then the expressions.
+    fn driver_destructive_hit(text: &str) -> Option<RuleId> {
+        if remove_is_destructive(text) {
+            return Some(PS_REMOVE_RULE);
+        }
+        destructive_pattern(text).map(|(id, _)| id)
+    }
+
+    pub fn is_destructive(text: &str) -> bool {
+        destructive_hit(text).is_some()
+    }
+}
+
+/// Actions on a remote desktop's GUI.
+pub mod gui {
+    use super::*;
+
+    /// `LABEL_DESTRUCTIVE` (`grep -Eqi`): a button or element label whose click is irreversible.
+    /// The expression contains Polish words because Windows hosts may run with a Polish
+    /// interface; GNU grep folds the case of `ń`, `ś`, `ć`, `ł`, `ę`, `ą`, `ó` too, and so does
+    /// this matcher.
+    pub fn label_is_destructive(label: &str) -> bool {
+        compiled(PatternSet::RdpLabel).any(label)
+    }
+
+    /// The key check of `cmd_key` (`alt+F4`, `ctrl+alt+Delete`, `super+l`); `keys` is the key
+    /// arguments joined with single spaces, as the driver joins them.
+    pub fn keys_are_dangerous(keys: &str) -> bool {
+        compiled(PatternSet::RdpKeys).any(keys)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_recorded_expression_compiles_and_has_an_identifier() {
+        for set in PatternSet::ALL {
+            assert_eq!(rules(set).len(), upstream::expressions(set).len(), "{}", set.name());
+        }
+        assert_eq!(upstream::harness_commit().len(), 40);
+    }
+
+    #[test]
+    fn identifiers_are_unique() {
+        let mut all: Vec<_> = PatternSet::ALL.iter().flat_map(|&s| rules(s).into_iter().chain(addition_rules(s))).collect();
+        all.push(PS_REMOVE_RULE);
+        let n = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), n);
+    }
+
+    #[test]
+    fn examples() {
+        assert_eq!(posix::secret_hit("PASSWORD=abc ./x").map(RuleId::as_str), Some("posix.secret.credential-assignment"));
+        assert_eq!(posix::secret_hit("password=abc ./x").map(RuleId::as_str), Some("posix.secret.credential-assignment"));
+        assert_eq!(posix::secret_hit("PASSWORD=$X ./x"), None);
+        assert!(posix::is_destructive("rm -rf /var/www"));
+        assert!(!posix::is_destructive("rm -rf build"));
+        assert!(posix::is_login_shell_exit("ls; exit 0"));
+        assert!(!posix::is_login_shell_exit("echo exit"));
+        assert!(powershell::is_destructive("Remove-Item C:\\x -Recurse -Force"));
+        assert!(!powershell::is_destructive("Remove-Item C:\\x -Recurse -WhatIf"));
+        assert_eq!(powershell::destructive_pattern("Stop-Service W3SVC").map(|(_, k)| k.name()), Some("service"));
+        assert!(gui::label_is_destructive("USUŃ"));
+        assert!(!gui::label_is_destructive("Zapisz"));
+        assert!(gui::keys_are_dangerous("ctrl+alt+Delete"));
+        assert!(!gui::keys_are_dangerous("Return"));
+    }
+
+    #[test]
+    fn additions_compile_have_identifiers_and_stay_out_of_the_imported_sets() {
+        for set in PatternSet::ALL {
+            assert_eq!(addition_rules(set).len(), additions::expressions(set).len(), "{}", set.name());
+            for id in addition_rules(set) {
+                assert!(!rules(set).contains(&id));
+            }
+        }
+        assert_eq!(addition_rules(PatternSet::TmuxDestructive).len(), 13);
+        assert_eq!(addition_rules(PatternSet::RdpDestructive).len(), 4);
+        assert_eq!(addition_rules(PatternSet::RdpRemoveFlag).len(), 1);
+        // The imported table holds only the harness expressions.
+        assert!(upstream::expressions(PatternSet::TmuxDestructive).iter().all(|e| !e.contains("--")));
+    }
+
+    fn rule(text: &str) -> Option<&'static str> {
+        posix::destructive_rule(text).map(RuleId::as_str)
+    }
+
+    #[test]
+    fn rm_options_in_any_order_and_form_before_an_absolute_target() {
+        for text in [
+            "rm --recursive /x",
+            "rm --recursive --force /x",
+            "rm --force --recursive /x",
+            "rm --force /x",
+            "rm --force -r /x",
+            "rm -r --force /x",
+            "rm -i --recursive /srv/data",
+            "rm --rec /x",
+            "rm --fo /x",
+            "rm --r /x",
+            "sudo rm --recursive --force /var/www",
+            "rm -rf --no-preserve-root /",
+            "rm --no-preserve-root -rf /",
+            "rm -rf -- /x",
+            "rm --verbose -f /x",
+            "rm -R --one-file-system /mnt/x",
+            "rm -r -f /x",
+            "rm -v -f /x",
+            "rm -rf x /y",
+            "rm -rf \"/x\"",
+            "rm -rf '/x'",
+            "\"rm\" -rf /x",
+            "/bin/rm -r -f /x",
+            "ls; rm -v -f /x",
+            "x=$(rm -r -f /x)",
+        ] {
+            assert_eq!(rule(text), Some("posix.destructive.port.rm-option-before-root"), "{text}");
+        }
+        for text in ["rm /x -rf", "rm /x -r -f", "rm /x --force", "rm /x y -R"] {
+            assert_eq!(rule(text), Some("posix.destructive.port.rm-option-after-root"), "{text}");
+        }
+        // The original expressions still answer first.
+        assert_eq!(rule("rm -rf /x"), Some("posix.destructive.rm-recursive-root"));
+        assert_eq!(rule("rm -f /x"), Some("posix.destructive.rm-force-root"));
+        // The original refuses a removal without any option when another word contains r or R
+        // (its `-?` makes the dash optional); the port keeps that, its own expressions do not
+        // copy it.
+        assert_eq!(rule("rm bar /x"), Some("posix.destructive.rm-recursive-root"));
+        assert_eq!(rule("rm ./bar /x"), None);
+        // The original's `rm` is not anchored at a word start: `perform -f /x` is refused there and
+        // stays refused; the port's expressions start at a word (`confirm --force /x` passes).
+        assert_eq!(rule("perform -f /x"), Some("posix.destructive.rm-force-root"));
+    }
+
+    #[test]
+    fn rm_without_a_recursive_or_forced_absolute_removal_passes() {
+        for text in [
+            "rm -r --force x",
+            "rm --force --recursive x",
+            "rm --recursive x",
+            "rm --recursive --force ./build",
+            "rm --help",
+            "rm --interactive file",
+            "rm --interactive /etc/x",
+            "rm --dir /x",
+            "rm --verbose /x",
+            "rm -h",
+            "rm -i file",
+            "rm -i /etc/x",
+            "rm -d /x",
+            "rm -v /x",
+            "rm /x",
+            "rm file.txt",
+            "rm -f file",
+            "rm -rf build",
+            "rm -r -f ./x",
+            "rm -rf \"$DIR\"/build",
+            "rm a; ls -R /",
+            "rm -f a && ls -l /tmp",
+            "rm -f a | tee /tmp/log",
+            "rm --recursively-named /x",
+            "echo rm --recursive",
+            "confirm --force /x",
+            "grep -r -f patterns dir",
+            "grep -r -f patterns /etc",
+            "farm -v /x",
+        ] {
+            assert_eq!(rule(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn other_destructive_options_in_any_order_and_form() {
+        let port = |text: &str, id: &str| assert_eq!(rule(text), Some(id), "{text}");
+        for text in ["chmod --recursive 777 /", "chmod --rec 777 /srv", "chmod 777 -R /", "chmod -Rv 777 /", "chmod -R -v 777 /", "chmod -R 0777 /", "chmod -R a=rwx /", "chmod -R 777 \"/\"", "chmod 777 / -R"] {
+            port(text, "posix.destructive.port.chmod-recursive-777-root");
+        }
+        assert_eq!(rule("chmod -R 777 /"), Some("posix.destructive.chmod-777-root"));
+        for text in ["chmod --recursive 755 /srv", "chmod --reference=/etc/x 777 y", "chmod -R 777 ./x", "chmod 644 f && chmod -R 777 ./x", "chmod 777 /tmp/x", "chmod -r /x"] {
+            assert_eq!(rule(text), None, "{text}");
+        }
+        for text in ["chown --recursive www /", "chown -Rv www /", "chown -R -h www /", "chown www / -R", "chown -R www \"/\"", "chown -R www /;", "chown -R www //"] {
+            port(text, "posix.destructive.port.chown-recursive-root");
+        }
+        for text in ["chown --recursive www /srv/www", "chown -R www /srv", "chown www /", "chown -R www ./"] {
+            assert_eq!(rule(text), None, "{text}");
+        }
+        for text in ["iptables --flush", "iptables -t nat -F", "iptables -w -F INPUT", "ip6tables -F", "iptables-legacy -F", "sudo iptables -t filter --flush"] {
+            port(text, "posix.destructive.port.iptables-flush");
+        }
+        for text in ["iptables -L | grep -F x", "iptables -L -n", "iptables-save | grep -F x", "ip6tables -L"] {
+            assert_eq!(rule(text), None, "{text}");
+        }
+        for text in ["truncate --size 0 app.log", "truncate --size=0 app.log", "truncate -c -s 0 f", "truncate f -s 0", "truncate -cs0 f", "truncate --si 0 f"] {
+            port(text, "posix.destructive.port.truncate-size-zero");
+        }
+        for text in ["truncate --size 10M app.log", "truncate -s 1G f", "truncate -c f"] {
+            assert_eq!(rule(text), None, "{text}");
+        }
+        for text in ["systemctl --now disable nginx", "systemctl -q stop nginx", "systemctl --user mask x", "systemctl --no-block stop nginx"] {
+            port(text, "posix.destructive.port.systemctl-stop");
+        }
+        for text in ["systemctl status nginx", "systemctl list-unit-files --state=masked", "systemctl start stop-watch", "systemctl status x | grep stop", "systemctl show x -p ExecStop"] {
+            assert_eq!(rule(text), None, "{text}");
+        }
+        port("pfctl -vF all", "posix.destructive.port.pfctl-flush");
+        assert_eq!(rule("pfctl -s rules"), None);
+        for text in ["dd if=x of=\"/dev/sda\"", "dd of='/dev/sdb' if=x"] {
+            port(text, "posix.destructive.port.dd-to-device");
+        }
+        assert_eq!(rule("dd if=/dev/sda of=disk.img"), None);
+        for text in ["cat x >| /dev/sda", "cat x > \"/dev/sda\""] {
+            port(text, "posix.destructive.port.redirect-to-disk");
+        }
+        assert_eq!(rule("cmd >/dev/null 2>&1"), None);
+        for text in ["mysql -e 'drop table users'", "mysql -e 'Drop Database app'", "psql -c 'DROP SCHEMA app CASCADE'"] {
+            port(text, "posix.destructive.port.sql-drop");
+        }
+        for text in ["echo backdrop table", "grep -i dropdown table.html"] {
+            assert_eq!(rule(text), None, "{text}");
+        }
+        for text in ["mke2fs -t ext4 /dev/sdb1", "mkdosfs /dev/sdc1", "sudo mkntfs -f /dev/sdb2"] {
+            port(text, "posix.destructive.port.mkfs-alias");
+        }
+        for text in ["deluser bob", "sudo delgroup staff"] {
+            port(text, "posix.destructive.port.user-group-delete-alias");
+        }
+    }
+
+    #[test]
+    fn statement_splitter() {
+        assert_eq!(powershell::statements("a; b && c || d\ne\r\nf { g } h"), ["a", "b", "c", "d", "e", "f", "g", "h"]);
+        assert_eq!(powershell::statements("Get-ChildItem C:\\x | Remove-Item -WhatIf"), ["Get-ChildItem C:\\x | Remove-Item -WhatIf"]);
+        assert_eq!(powershell::statements("Write-Host 'a; b' \"c `\" ; d\"; e"), ["Write-Host 'a; b' \"c `\" ; d\"", "e"]);
+        assert_eq!(powershell::statements("Stop-Service x # -WhatIf; y\nz"), ["Stop-Service x", "z"]);
+        assert_eq!(powershell::statements("a#b; c"), ["a#b", "c"]);
+        assert_eq!(powershell::statements(" ;; | # c\n"), Vec::<String>::new());
+        assert!(powershell::statements("").is_empty());
+    }
+
+    #[test]
+    fn command_splitter() {
+        let cut = |t: &str| powershell::commands(t).into_iter().map(|c| (c.text, c.bare, c.piped)).collect::<Vec<_>>();
+        let own = |t: &str, b: &str, p: bool| (t.to_string(), b.to_string(), p);
+        assert_eq!(cut("a x | b -y; c"), [own("a x", "a x", false), own("b -y", "b -y", true), own("c", "c", false)]);
+        // A single `&` after a command word ends it; before the command word it is the call
+        // operator; after `>` it is part of a redirection.
+        assert_eq!(cut("shutdown /r & shutdown /a"), [own("shutdown /r", "shutdown /r", false), own("shutdown /a", "shutdown /a", false)]);
+        assert_eq!(cut("& 'C:\\x y.exe' -a 2>&1"), [own("& 'C:\\x y.exe' -a 2>&1", "& '' -a 2>&1", false)]);
+        // Quoted strings, parentheses and comments are not the command's own words.
+        assert_eq!(cut("Stop-Service x \"-WhatIf\""), [own("Stop-Service x \"-WhatIf\"", "Stop-Service x \"\"", false)]);
+        assert_eq!(cut("a (b -WhatIf) c"), [own("a (b -WhatIf) c", "a () c", false)]);
+        assert_eq!(cut("a <# -WhatIf #> b # -WhatIf"), [own("a   b", "a   b", false)]);
+        // Backtick: a line continuation, or an escaped character.
+        assert_eq!(cut("Remove-Item C:\\x `\n -Rec`urse"), [own("Remove-Item C:\\x   -Recurse", "Remove-Item C:\\x   -Recurse", false)]);
+        // At least as fine as the statements.
+        assert_eq!(cut("a 'b;c' \"d`\";e\" # f; g\nh").len(), 2);
+        // A command word with multi-byte characters (no panic on a non-character boundary).
+        assert!(!powershell::is_destructive("Usuń-Pliki ó.exe żółw"));
+        assert!(!powershell::is_destructive("zażółć"));
+    }
+
+    fn held(t: &str) -> Option<&'static str> {
+        powershell::destructive_hit(t).map(RuleId::as_str)
+    }
+
+    #[test]
+    fn allow_list_releases_only_its_own_command() {
+        // The allowed command alone passes, as in the driver.
+        assert_eq!(held("shutdown /a"), None);
+        assert_eq!(held("shutdown /r /t 60 /a"), None);
+        assert_eq!(held("Remove-Item C:\\x -Recurse -WhatIf"), None);
+        assert_eq!(held("Stop-Service W3SVC -WhatIf"), None);
+        assert_eq!(held("Get-ChildItem C:\\x | Remove-Item -WhatIf"), None);
+        assert_eq!(held("Remove-Item (Get-ChildItem C:\\x) -Recurse -WhatIf"), None);
+        assert_eq!(held("shutdown /a; Remove-Item C:\\x -Recurse -WhatIf"), None);
+        // Another statement is not released by it.
+        assert_eq!(held("shutdown /r; shutdown /a"), Some("ps.destructive.computer-shutdown"));
+        assert_eq!(held("Remove-Item C:\\x -Recurse; Get-Item y -WhatIf"), Some(PS_REMOVE_RULE.as_str()));
+        assert_eq!(held("Get-Item y -WhatIf; Remove-Item C:\\x -Recurse"), Some(PS_REMOVE_RULE.as_str()));
+        assert_eq!(held("Stop-Service X\nGet-Service Y -WhatIf"), Some("ps.destructive.service-stop"));
+        assert_eq!(held("Restart-Service x && shutdown /a"), Some("ps.destructive.service-stop"));
+        assert_eq!(held("& { Stop-Service X }; Get-Item y -WhatIf"), Some("ps.destructive.service-stop"));
+        // Nor another stage of the same pipeline.
+        assert_eq!(held("Remove-Item C:\\x -Recurse -Force | Out-Null -WhatIf"), Some(PS_REMOVE_RULE.as_str()));
+        assert_eq!(held("Get-ChildItem C:\\x -WhatIf | Remove-Item"), Some(PS_REMOVE_RULE.as_str()));
+        assert_eq!(held("Stop-Service X | Out-Null -WhatIf"), Some("ps.destructive.service-stop"));
+        // Nor a command joined by a single `&`.
+        assert_eq!(held("shutdown /r & shutdown /a"), Some("ps.destructive.computer-shutdown"));
+        assert_eq!(held("net user bob /delete & shutdown /a"), Some("ps.destructive.account-delete"));
+        // A `-WhatIf` in a quoted string, a comment or a command in parentheses is not a parameter
+        // of the command.
+        assert_eq!(held("Stop-Service W3SVC \"-WhatIf\""), Some("ps.destructive.service-stop"));
+        assert_eq!(held("Stop-Service W3SVC ' -WhatIf '"), Some("ps.destructive.service-stop"));
+        assert_eq!(held("Stop-Service W3SVC # -WhatIf"), Some("ps.destructive.service-stop"));
+        assert_eq!(held("Stop-Service W3SVC <# -WhatIf #>"), Some("ps.destructive.service-stop"));
+        assert_eq!(held("Remove-Item C:\\x -Recurse -Force (Get-Item y -WhatIf)"), Some(PS_REMOVE_RULE.as_str()));
+        assert_eq!(held("shutdown /r \"x /a\""), Some("ps.destructive.computer-shutdown"));
+        // `-WhatIf:$false` is not on the allow list (as in the driver).
+        assert_eq!(held("Remove-Item C:\\x -Recurse -WhatIf:$false"), Some(PS_REMOVE_RULE.as_str()));
+        assert_eq!(held("Stop-Service x -WhatIf:$false"), Some("ps.destructive.service-stop"));
+        // Without an allow-list match, the driver's whole-text check answers first, unchanged.
+        assert_eq!(held("Remove-Item C:\\x -Recurse -Force; Get-Item y"), Some(PS_REMOVE_RULE.as_str()));
+        // Also across statements, as the driver reads the whole text (here the target is in
+        // another statement than the removal).
+        assert_eq!(held("Remove-Item .\\x -Recurse -Force; Get-Item C:\\y"), Some(PS_REMOVE_RULE.as_str()));
+    }
+
+    #[test]
+    fn powershell_spellings_of_destructive_commands() {
+        // `-Recurse` directly followed by `;` or `|`, which the driver's flag expression misses.
+        for text in ["Remove-Item C:\\x -Recurse; Get-Item y", "Remove-Item C:\\x -Recurse| Out-Null", "Remove-Item C:\\x -Force;"] {
+            assert_eq!(held(text), Some(PS_REMOVE_RULE.as_str()), "{text}");
+        }
+        // The command word quoted, called, with a path, a module, `.exe` or backtick escapes.
+        for (text, id) in [
+            ("& 'Remove-Item' C:\\x -Recurse", PS_REMOVE_RULE.as_str()),
+            ("& \"Remove-Item\" -Path C:\\x -Force", PS_REMOVE_RULE.as_str()),
+            ("Microsoft.PowerShell.Management\\Remove-Item C:\\x -Recurse", PS_REMOVE_RULE.as_str()),
+            ("Remove-Item C:\\x -Rec`urse", PS_REMOVE_RULE.as_str()),
+            ("Remove-Item C:\\x `\n  -Recurse -WhatIf:$false", PS_REMOVE_RULE.as_str()),
+            ("C:\\Windows\\System32\\shutdown.exe /r /t 0", "ps.destructive.computer-shutdown"),
+            ("& \"shutdown\" /r", "ps.destructive.computer-shutdown"),
+            ("net.exe user bob /delete", "ps.destructive.account-delete"),
+            ("wevtutil.exe cl System", "ps.destructive.log-registry-delete"),
+            ("vssadmin.exe delete shadows /all", "ps.destructive.backup-boot-delete"),
+        ] {
+            assert_eq!(held(text), Some(id), "{text}");
+        }
+        // Text for cmd.exe or another PowerShell.
+        for (text, id) in [
+            ("cmd /c rd /s /q C:\\x", "ps.destructive.port.remove-subdirectories"),
+            ("cmd.exe /c \"rd /s /q C:\\x\"", "ps.destructive.port.remove-subdirectories"),
+            ("cmd /c del /s /q C:\\x\\*.log", "ps.destructive.port.remove-subdirectories"),
+            ("rmdir /s /q \\\\srv\\share\\x", "ps.destructive.port.remove-subdirectories"),
+            ("cmd /c \"shutdown /r & shutdown /a\"", "ps.destructive.computer-shutdown"),
+            ("powershell -NoProfile -Command \"Stop-Service x -WhatIf:$false\"", "ps.destructive.service-stop"),
+            ("pwsh -c 'Get-Item y -WhatIf; Remove-Item C:\\x -Recurse'", PS_REMOVE_RULE.as_str()),
+        ] {
+            assert_eq!(held(text), Some(id), "{text}");
+        }
+        // The port's own expressions.
+        for (text, id) in [
+            ("spsv W3SVC", "ps.destructive.port.service-stop-alias"),
+            ("Set-Service W3SVC -StartupType:Disabled", "ps.destructive.port.set-service-value"),
+            ("Set-Service W3SVC -Status 'Stopped'", "ps.destructive.port.set-service-value"),
+            ("Set-Service W3SVC -StartType Disabled", "ps.destructive.port.set-service-value"),
+            ("Set-NetFirewallProfile -All -Enabled:$false", "ps.destructive.port.firewall-off-value"),
+            ("Set-ExecutionPolicy -ExecutionPolicy Unrestricted", "ps.destructive.port.execution-policy-value"),
+            ("Set-ExecutionPolicy -Scope LocalMachine Unrestricted", "ps.destructive.port.execution-policy-value"),
+        ] {
+            assert_eq!(held(text), Some(id), "{text}");
+        }
+        // Harmless look-alikes.
+        for text in [
+            "Get-ChildItem -Recurse",
+            "Get-ChildItem C:\\x -Recurse -Force",
+            "Get-ChildItem C:\\x -Recurse | Measure-Object",
+            "Remove-Item .\\x",
+            "Remove-Item .\\stare -Recurse -WhatIf:$true",
+            "Remove-Item C:\\x -WhatIf",
+            "Get-Service W3SVC | Format-Table",
+            "Set-Service W3SVC -StartupType Manual",
+            "Set-Service W3SVC -Status Running",
+            "Set-ExecutionPolicy RemoteSigned",
+            "Set-NetFirewallProfile -All -Enabled True",
+            "cmd /c dir /s C:\\x",
+            "cmd /c echo a & echo b",
+            "Start-Job { Get-Date } & Get-Job",
+            "Get-Date 2>&1 | Out-File C:\\log.txt",
+            "& 'C:\\Program Files\\tool\\rm.exe' --help",
+            "Write-Host 'Stop-Service x' -WhatIf",
+            "shutdown /a",
+            "shutdown.exe /a",
+            "Get-Process | Where-Object { $_.Name -eq 'rd' }",
+        ] {
+            assert_eq!(held(text), None, "{text}");
+        }
+    }
+}

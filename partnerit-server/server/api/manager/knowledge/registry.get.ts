@@ -1,0 +1,16 @@
+import { listRegistry } from '../../../lib/registry'
+
+// GET /api/manager/knowledge/registry: the registry of systems the applications upload (the `registry` stream).
+// Roles: admin and manager (all), operator (systems they created or uploaded knowledge about).
+// Query (all optional): q (part of the name, prefix or id), collisions=1 (only systems whose prefix another system uses), sort
+//   (last_seen_at, first_seen_at, name, prefix; default last_seen_at), order (default desc), page, limit (1 to 200).
+// Answer: {"v":1, "items":[{system_id, name, prefix, area, adopted (the first upload was an attach, not a creation),
+//   created:{by (the application's user label), user, device, at}, first_seen_at, last_seen_at,
+//   hosts:[{host_id, machine_name, addresses, fingerprints:[{kind, algorithm, value}], last_seen_at, system_ids}] (the host
+//   records placed in this system now; `system_ids` are all the systems a record is placed in, in the order they were added),
+//   collision: null | {hosts: [] (always empty, kept for older pages: a machine in several systems is no collision),
+//   prefix:[other system ids with the same prefix]},
+//   shared:[{host_id, other_system_id, other_host_id}] (information, "also in": another host record of the same machine, with
+//   the same fingerprint and machine name, is placed in another system)}], page, limit, total, sort, order}. Nothing is
+//   merged: both identifiers are shown.
+export default defineEventHandler((event) => manage(event, (scope) => listRegistry(scope, getQuery(event))))

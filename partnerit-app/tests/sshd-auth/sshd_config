@@ -1,0 +1,12 @@
+PasswordAuthentication yes
+KbdInteractiveAuthentication yes
+PubkeyAuthentication yes
+PermitRootLogin no
+UsePAM yes
+PerSourcePenalties no
+LogLevel VERBOSE
+
+Match User mfa
+    AuthenticationMethods keyboard-interactive
+Match User keyuser
+    AuthenticationMethods publickey

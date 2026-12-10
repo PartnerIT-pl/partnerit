@@ -1,0 +1,385 @@
+// PREVIEW-ONLY: the development preview of the window (preview.html, `npm run preview:ui`). It mounts the real page
+// with Tauri's IPC mocked and fake data, so every view can be looked at and screenshotted in a browser without the
+// application. Not part of the production build (Vite builds index.html only; scripts/check-no-preview.mjs checks).
+//
+// Query parameters:
+//   lang=en|pl            the interface language
+//   fallback=1            behave as a WebView with none of the newer platform features
+//   missing=a,b           behave as a WebView without the named features of features.ts (the mix of a real WebView)
+//   screen=login|login-waiting|login-error|starting|mode-choice|workspace (default workspace)
+//   mode=server|standalone the work mode in force (default server); standalone has no account and no synchronisation
+//   pinned=1              the environment variable PARTNERIT_WORK_MODE sets the mode: the settings show it read-only
+//   modeerror=1           PARTNERIT_WORK_MODE held something that is not a mode and was ignored
+//   modefail=1            the application refuses a change of the mode (the settings file cannot be written)
+//   choice=standalone|server|none  on screen=mode-choice: a tile chosen, or the form sent with nothing chosen
+//   submit=1              on screen=mode-choice: the choice sent, so the "restarting" state is shown
+//   scroll=end            on screen=mode-choice: scrolled to the end (what is under the tiles in a short window)
+//   scroll=agents         with panel=sessions: the panel scrolled to its list of agents
+//   tab=1..4              the tab shown (1 shell, 2 Claude Code, 3 Copilot not guarded, 4 view of session ssh-2)
+//   panel=approvals|sessions|sync
+//   view=audit|incidents|kb  (kb-mock.ts lists the parameters of the Systems view and of the question about a new host)
+//   dialog=password|passphrase|code|su|hostkey|agent|shortcuts|disconnect|again (a password asked again after an answer)
+//   dialog=settings|mode-confirm|mode-restarting  the settings, the question before a change of the work mode, and
+//                         what is shown after the confirmation (also with screen=login)
+//   menu=account
+//   toast=hold|incident|sync|notice
+//   sync=up_to_date|sending|offline|halted|problem
+//   holds=0|1|2           how many commands are held (default 1 with panel=approvals or toast=hold)
+//   tabs=many             eight more terminals, to see the tab strip overflow
+//   agenterror=1          the Copilot tab (tab=3) fails to start with a long error
+//   cd=1                  the agent of the Claude Code tab (tab=2) moved to another, long directory with its CLI's `/cd`
+//   agentend=clean|failed|signal|lost|gone  the program of the Claude Code tab ended by itself: cleanly (the tab
+//                         closes) or not (the tab stays and says how). With tab=2 the user was looking at it; with
+//                         another tab, or a view over the terminals, a notification says it
+//   filters=open|closed   the audit filter fields shown or folded, whatever the window's width
+//   outcome=ok|failed|refused|held  with view=audit: that outcome chosen in the filter and applied
+//   empty=1               no session, no agent, no incident, an empty audit log
+//   status=network        a failed login renewal in the status bar
+import { emit } from '@tauri-apps/api/event'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { createApp, nextTick } from 'vue'
+import App from '../App.vue'
+import { outcomeOf } from '../audit'
+import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, SessionRow, SyncView, WorkModeState } from '../api'
+import { forceFallback, forceMissing, type Feature } from '../features'
+import { setupI18n } from '../i18n'
+import { openAgentTab, openSessionTab, workspace, activate } from '../workspace'
+import { openSide, showView, ui } from '../panels'
+import { openTab } from '../workspace'
+import { vTip } from '../tooltip'
+import '../style.css'
+import * as F from './fixtures'
+import { kbPreview } from './kb-mock'
+
+const q = new URLSearchParams(location.search)
+if (q.get('fallback') === '1') forceFallback()
+if (q.get('missing')) forceMissing(q.get('missing')!.split(',') as Feature[])
+
+const screen = q.get('screen') ?? 'workspace'
+const dialog = q.get('dialog')
+const toast = q.get('toast')
+const empty = q.get('empty') === '1'
+let holds: HoldView[] =
+  q.get('holds') === '2' ? [F.hold, F.hold2] : q.get('holds') === '1' || ((q.get('panel') === 'approvals' || toast === 'hold') && q.get('holds') !== '0') ? [F.hold] : []
+let sessions: SessionRow[] = empty ? [] : structuredClone(F.sessions)
+let incidents: Incident[] = empty ? [] : structuredClone(F.incidents)
+let agents: AgentView[] = empty ? [] : F.agents.map((a) => (a.cli === 'claude' && q.get('cd') === '1' ? { ...a, current_directory: F.MOVED_DIRECTORY } : a))
+/** How many more times the next answered text question is asked again (what ssh does after a wrong password). */
+let askAgain = dialog === 'again' ? 1 : 0
+const standalone = q.get('mode') === 'standalone'
+const pinned = q.get('pinned') === '1'
+const syncState = (standalone ? 'disabled' : (q.get('sync') ?? 'up_to_date')) as SyncView['state']
+const workMode: WorkModeState = {
+  value: screen === 'mode-choice' ? null : standalone ? 'standalone' : 'server',
+  source: screen === 'mode-choice' ? 'none' : pinned ? 'environment' : 'file',
+  editable: !pinned,
+  error: q.get('modeerror') === '1' ? 'work_mode_env_invalid' : null,
+}
+/** The state of the application in the chosen work mode: the standalone mode has no account. */
+const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppState =>
+  F.appState(name, { work_mode: workMode, ...(standalone ? { account: null } : {}), ...extra })
+/** The Systems view and the question about a new host: their commands and parameters are in kb-mock.ts. */
+const kbMock = kbPreview(q, standalone)
+let prompts = F.prompts(dialog === 'again' ? 'password' : dialog && dialog in F.questions ? dialog : null)
+
+/** What the page asked for, for the keyboard checks of the screenshot script (never a typed value). */
+const calls: { cmd: string; args: Record<string, unknown> }[] = []
+let terminals = 0
+
+const counts = () => ({ open: incidents.filter((i) => i.state.state === 'open').length, total: incidents.length, revision: incidents.length })
+
+function auditPage(filter: AuditFilter, before: number | null, limit: number) {
+  const rows = (empty ? [] : F.auditRecords).filter(
+    (r) =>
+      (before === null || r.seq < before) &&
+      (!filter.kinds.length || filter.kinds.includes(r.kind)) &&
+      (!filter.sessions.length || filter.sessions.includes(String(r.data.session))) &&
+      // The window filters by the outcome it derives itself (`outcome_of`); the preview uses the page's twin of it.
+      (!filter.outcomes.length || filter.outcomes.includes(outcomeOf(r) ?? '')) &&
+      (!filter.text || JSON.stringify(r).includes(filter.text)),
+  )
+  const page = rows.slice(0, limit)
+  return { records: page, next_before: rows.length > limit ? page[page.length - 1].seq : null, head_seq: empty ? 0 : 160, partial: false }
+}
+
+function writeLater(id: string): void {
+  setTimeout(() => {
+    const tab = workspace.tabs.find((t) => t.session.id === id)
+    tab?.session.term.write(tab.view ? F.VIEW_OUTPUT : F.SHELL_OUTPUT)
+  }, 50)
+}
+
+mockIPC(
+  async (cmd, raw) => {
+    const args = (raw ?? {}) as Record<string, unknown>
+    if (cmd !== 'prompt_answer') calls.push({ cmd, args: cmd.startsWith('terminal_') ? {} : args })
+    // The registry of systems and the knowledge base (kb-mock.ts).
+    const kbAnswer = kbMock.handle(cmd, args)
+    if (kbAnswer) return kbAnswer.value
+    switch (cmd) {
+      case 'get_locale':
+        return q.get('lang') ?? 'en'
+      case 'app_state':
+        if (screen === 'mode-choice') return state('mode_choice')
+        if (screen === 'login') return state('login', { notice: q.get('notice') })
+        if (screen === 'login-waiting') return state('login', { login_waiting: true })
+        if (screen === 'login-error') return state('login', { login_error: 'refused' })
+        if (screen === 'starting') return state('starting')
+        return state('workspace', { status: q.get('status') })
+      case 'work_mode_set':
+        // The application would end all work and restart; the preview answers, so the page keeps its "restarting" state.
+        if (pinned) throw { code: 'work_mode_from_environment' }
+        if (q.get('modefail') === '1') throw { code: 'settings_not_saved', data: { detail: 'Permission denied (os error 13)' } }
+        return null
+      case 'core_ready':
+      case 'terminal_ack':
+      case 'terminal_input':
+      case 'terminal_resize':
+      case 'terminal_close':
+      case 'login_start':
+      case 'login_cancel':
+      case 'logout':
+      case 'server_url_set':
+        return null
+      case 'terminal_open':
+        return { id: `term-shell-${++terminals}` }
+      case 'agent_start': {
+        const r = args.request as { cli: string }
+        if (r.cli === 'copilot' && q.get('agenterror') === '1') throw { code: 'agent_start_failed', data: { detail: F.AGENT_START_ERROR } }
+        return agents.find((a) => a.cli === r.cli) ?? F.agents[0]
+      }
+      case 'session_view':
+        return { terminal: `term-view-${String(args.name)}`, cols: 100, rows: 24 }
+      case 'terminal_subscribe':
+        writeLater(String(args.id))
+        return { subscription: 1 }
+      case 'terminal_list':
+        return []
+      case 'prompts_pending':
+        return prompts
+      case 'prompt_answer':
+        // Only which question and which choice: never the value.
+        calls.push({ cmd, args: { id: args.id, choice: args.choice } })
+        if (askAgain > 0 && args.choice === 'text' && prompts.questions[0]) {
+          // The server asks again at once, as after a wrong password: the same question under a new id.
+          askAgain -= 1
+          prompts = { questions: [{ ...prompts.questions[0], id: prompts.questions[0].id + 100, text: `Permission denied, please try again.\n${prompts.questions[0].text}` }], notices: prompts.notices }
+        } else {
+          prompts = { questions: [], notices: prompts.notices }
+        }
+        void emit('ssh-prompts', prompts)
+        return null
+      case 'prompt_notice_dismiss':
+        prompts = { questions: prompts.questions, notices: [] }
+        void emit('ssh-prompts', prompts)
+        return null
+      case 'approvals_pending':
+        return holds
+      case 'approval_decide':
+        holds = holds.filter((h) => h.id !== args.id)
+        void emit('approvals', holds)
+        return null
+      case 'agents_list':
+        return agents
+      case 'sessions_list':
+        return sessions
+      case 'session_pause':
+      case 'session_resume':
+        sessions = sessions.map((s) => (s.name === args.name ? { ...s, paused: cmd === 'session_pause' ? { by: F.ACCOUNT, since_ms: Date.now() } : null } : s))
+        void emit('sessions', sessions)
+        return null
+      case 'session_disconnect':
+        sessions = sessions.filter((s) => s.name !== args.name)
+        void emit('sessions', sessions)
+        return null
+      case 'audit_page':
+        return auditPage(args.filter as AuditFilter, args.before as number | null, Number(args.limit))
+      case 'audit_facets':
+        return F.auditFacets
+      case 'audit_verify':
+        // An empty log verifies as empty, so the integrity line and the empty list say the same.
+        return empty
+          ? { ok: true, count: 0, last_seq: 0, last_hash: '', record: null, kind: null, error: null }
+          : { ok: true, count: 160, last_seq: 160, last_hash: 'fakehash0160', record: null, kind: null, error: null }
+      case 'sync_status':
+      case 'sync_send_now':
+        return F.sync(syncState)
+      case 'incidents_list':
+        return { ...counts(), incidents: args.filter === 'open' ? incidents.filter((i) => i.state.state === 'open') : incidents }
+      case 'incidents_counts':
+        return counts()
+      case 'incident_confirm':
+      case 'incident_dismiss': {
+        const state = cmd === 'incident_confirm' ? 'confirmed' : 'dismissed'
+        incidents = incidents.map((i) => (i.id === args.id ? { ...i, state: { state, by: F.ACCOUNT, at: new Date().toISOString() } } : i))
+        void emit('incidents', counts())
+        return incidents.find((i) => i.id === args.id)
+      }
+      default:
+        console.warn(`preview: no mock for ${cmd}`)
+        return null
+    }
+  },
+  { shouldMockEvents: true },
+)
+
+const until = async (fn: () => unknown, ms = 5000) => {
+  const end = performance.now() + ms
+  while (!fn() && performance.now() < end) await new Promise((r) => setTimeout(r, 30))
+}
+
+const click = (testid: string) => document.querySelector<HTMLElement>(`[data-testid=${testid}]`)?.click()
+
+/** The states of the work mode: the first-start choice, the settings, the confirmation, the restart. */
+async function modeScenario(): Promise<void> {
+  if (screen === 'mode-choice') {
+    await until(() => document.querySelector('[data-testid=mode-choice]'))
+    const choice = q.get('choice')
+    if (choice === 'standalone' || choice === 'server') click(`mode-radio-${choice}`)
+    await nextTick()
+    if (choice === 'none' || q.get('submit') === '1') click('mode-continue')
+    if (q.get('scroll') === 'end') {
+      await nextTick()
+      const main = document.querySelector('main')
+      main?.scrollTo(0, main.scrollHeight)
+    }
+    return
+  }
+  if (dialog !== 'settings' && dialog !== 'mode-confirm' && dialog !== 'mode-restarting') return
+  ui.settingsOpen = true
+  await until(() => document.querySelector('[data-testid=settings-dialog]'))
+  if (dialog === 'settings') return
+  click(`work-mode-${standalone ? 'server' : 'standalone'}`)
+  await nextTick()
+  click('work-mode-change')
+  await until(() => document.querySelector('[data-testid=mode-confirm]'))
+  if (dialog === 'mode-restarting') click('mode-confirm-ok')
+}
+
+/**
+ * The program of the Claude Code tab ends by itself, as the application reports it: the terminal's stream closes,
+ * then `agent_ended`, then `agents` without the launch.
+ */
+async function endAgent(kind: string): Promise<void> {
+  const end = F.agentEnds[kind]
+  const ending = agents.find((a) => a.cli === 'claude')
+  if (!end || !ending) return
+  await until(() => workspace.tabs.some((t) => t.session.id === ending.terminal && t.session.state.status === 'running'))
+  const session = workspace.tabs.find((t) => t.session.id === ending.terminal)?.session
+  if (session) {
+    session.term.write(F.AGENT_LAST_SCREEN)
+    session.state.close = { reason: end.reason, exit_code: end.exit_code, signal: end.signal }
+    session.state.status = 'ended'
+  }
+  const payload: AgentEnded = { terminal: ending.terminal, conversation: ending.conversation, cli: ending.cli, ...end }
+  await emit('agent_ended', payload)
+  agents = agents.filter((a) => a !== ending)
+  await emit('agents', agents)
+}
+
+async function workspaceScenario(): Promise<void> {
+  await until(() => workspace.tabs.length > 0)
+  openAgentTab('claude', '~/projects/demo-site')
+  openAgentTab('copilot', '~/projects/demo-infra')
+  openSessionTab('ssh-2')
+  if (q.get('tabs') === 'many') for (let i = 0; i < 8; i++) openTab()
+  await nextTick()
+  const tab = workspace.tabs[Number(q.get('tab') ?? 1) - 1]
+  if (tab) activate(tab.key)
+  await new Promise((r) => setTimeout(r, 200))
+
+  const panel = q.get('panel')
+  if (panel === 'approvals' || panel === 'sessions' || panel === 'sync') openSide(panel)
+  const view = q.get('view')
+  if (view === 'audit' || view === 'incidents') showView(view)
+  const filters = q.get('filters')
+  if (view === 'audit' && filters) {
+    await until(() => document.querySelector('[data-testid=audit-filters-toggle]'))
+    const toggle = document.querySelector<HTMLButtonElement>('[data-testid=audit-filters-toggle]')
+    if (toggle && (toggle.getAttribute('aria-expanded') === 'true') !== (filters === 'open')) toggle.click()
+  }
+  const outcome = q.get('outcome')
+  if (view === 'audit' && outcome) {
+    await until(() => document.querySelector('[data-testid=audit-row]'))
+    const select = document.querySelector<HTMLSelectElement>('[data-testid=audit-filter-outcome]')
+    if (select) {
+      select.value = outcome
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      select.form?.requestSubmit()
+      await new Promise((r) => setTimeout(r, 200))
+    }
+  }
+  if (dialog === 'again') {
+    // Answer the first question with a visibly fake value; the mock asks again.
+    await until(() => document.querySelector('[data-testid=prompt-field]'))
+    const field = document.querySelector<HTMLInputElement>('[data-testid=prompt-field]')
+    if (field) field.value = 'fake-wrong-password'
+    document.querySelector<HTMLButtonElement>('[data-testid=prompt-submit]')?.click()
+  }
+  if (dialog === 'agent') ui.agentStartOpen = true
+  if (dialog === 'shortcuts') ui.shortcutsOpen = true
+  if (dialog === 'disconnect') {
+    openSide('sessions')
+    await until(() => document.querySelector('[data-testid=session-disconnect]'))
+    document.querySelector<HTMLButtonElement>('[data-testid=session-disconnect]')?.click()
+  }
+  if (q.get('menu') === 'account') {
+    await until(() => document.getElementById('account-trigger'))
+    document.getElementById('account-trigger')?.click()
+  }
+  if (toast === 'incident') {
+    incidents = [{ ...incidents[0], id: 'inc-demo-0003', detected_at: new Date().toISOString() }, ...incidents]
+    void emit('incidents', counts())
+  }
+  await endAgent(q.get('agentend') ?? '')
+  if (panel === 'sessions' && q.get('scroll') === 'agents') {
+    await until(() => document.querySelector('[data-testid=sessions-agent]'))
+    // Only the panel's own scroller moves (scrollIntoView would also move the clipped page around it).
+    for (let p = document.querySelector('[data-testid=sessions-agent]')?.parentElement; p; p = p.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight) {
+        p.scrollTop = p.scrollHeight
+        break
+      }
+    }
+  }
+  if (toast === 'sync') void emit('sync', F.sync('offline'))
+  if (toast === 'notice') {
+    prompts = F.notices
+    void emit('ssh-prompts', prompts)
+  }
+}
+
+async function scenario(): Promise<void> {
+  if (screen === 'workspace') await workspaceScenario()
+  else if (screen.startsWith('login')) await until(() => document.querySelector('[data-testid=login-screen]'))
+  else await until(() => document.querySelector('main'))
+  await modeScenario()
+  if (screen === 'workspace') await kbMock.scenario()
+  ;(window as unknown as { __preview: unknown }).__preview = {
+    calls,
+    ready: true,
+    hold: (n = 1) => {
+      holds = [{ ...F.hold, id: `hold-demo-${calls.length}` }, ...(n > 1 ? [{ ...F.hold2, id: `hold-demo-${calls.length}-b` }] : [])]
+      void emit('approvals', holds)
+    },
+    ask: (kind: string, again = 0) => {
+      askAgain = again
+      prompts = F.prompts(kind)
+      void emit('ssh-prompts', prompts)
+    },
+    /** The application withdraws the pending question (ssh ended). */
+    withdraw: () => {
+      prompts = { questions: [], notices: [] }
+      void emit('ssh-prompts', prompts)
+    },
+    /** The synchronisation reports a state (in the standalone mode the page must show nothing of it). */
+    sync: (name: SyncView['state']) => void emit('sync', F.sync(name)),
+    /** The program of the Claude Code tab ends by itself (`clean`, `failed`, `signal`, `lost`, `gone`). */
+    endAgent,
+  }
+}
+
+setupI18n().then((i18n) => {
+  createApp(App).use(i18n).directive('tip', vTip).mount('#app')
+  void scenario()
+})

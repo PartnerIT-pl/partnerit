@@ -1,0 +1,78 @@
+//! The SSH tunnel of `tmux_vnc_connect`'s `via`: an interface the manager uses, implemented by `partnerit-ssh`'s
+//! `SshManager::open_forward` on Unix. The VNC tools do not start `ssh` themselves: the forward is started by the SSH
+//! layer exactly as `tmux_ssh_connect` starts `ssh` (a visible terminal, the password window, the host-key evidence).
+
+use partnerit_desktop_tools::Fail;
+use partnerit_identity::ConversationId;
+use std::future::Future;
+use std::pin::Pin;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Opens tunnels.
+pub trait Tunnels: Send + Sync {
+    /// A local forward from 127.0.0.1 through `ssh_target` (`account@host`, port `ssh_port` or 22) to
+    /// `remote_host:remote_port` as seen from the SSH host. `name` names it (the VNC session's name).
+    fn open<'a>(&'a self, who: &'a ConversationId, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+}
+
+/// One open tunnel.
+pub trait Tunnel: Send + Sync {
+    /// The local end's port on 127.0.0.1.
+    fn local_port(&self) -> u16;
+    /// `account@host:port` of the SSH end.
+    fn ssh_target(&self) -> String;
+    /// `host:port` as seen from the SSH host.
+    fn remote(&self) -> String;
+    /// The host-key fingerprints `ssh` accepted.
+    fn host_fingerprints(&self) -> Vec<String>;
+    /// Why it ended, once it has.
+    fn ended(&self) -> Option<String>;
+    fn wait_ended(&self) -> BoxFuture<'_, String>;
+    fn close<'a>(&'a self, reason: &'a str) -> BoxFuture<'a, ()>;
+}
+
+#[cfg(unix)]
+mod ssh {
+    use super::*;
+    use partnerit_ssh::{Forward, SshManager, Target};
+    use serde_json::Value;
+
+    fn fail(f: partnerit_ssh::Fail) -> Fail {
+        Fail { code: f.code, kind: f.kind, message: f.message, data: if f.data.is_object() { f.data } else { Value::Null } }
+    }
+
+    impl Tunnels for SshManager {
+        fn open<'a>(&'a self, who: &'a ConversationId, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
+            Box::pin(async move {
+                let target = Target::parse(ssh_target, ssh_port).map_err(fail)?;
+                let f = self.open_forward(who, target, remote_host, remote_port, name).await.map_err(fail)?;
+                Ok(Box::new(f) as Box<dyn Tunnel>)
+            })
+        }
+    }
+
+    impl Tunnel for Forward {
+        fn local_port(&self) -> u16 {
+            Forward::local_port(self)
+        }
+        fn ssh_target(&self) -> String {
+            self.target().label()
+        }
+        fn remote(&self) -> String {
+            Forward::remote(self)
+        }
+        fn host_fingerprints(&self) -> Vec<String> {
+            Forward::host_fingerprints(self).to_vec()
+        }
+        fn ended(&self) -> Option<String> {
+            Forward::ended(self)
+        }
+        fn wait_ended(&self) -> BoxFuture<'_, String> {
+            Box::pin(Forward::wait_ended(self))
+        }
+        fn close<'a>(&'a self, reason: &'a str) -> BoxFuture<'a, ()> {
+            Box::pin(Forward::close(self, reason))
+        }
+    }
+}
