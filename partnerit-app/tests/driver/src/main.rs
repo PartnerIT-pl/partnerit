@@ -54,6 +54,10 @@
 //! certificates, the password and one-time code, HTTP authentication, `tmux_web_ask_user`, downloads. At the end every
 //! web session is ended (`end_all`); `summary.json` has `web` with the kinds asked and the profiles left.
 //!
+//! - `web-cases --web-script FILE --web-http-port N --web-https-port N`: driver-only cases of the web tools with two
+//!   conversations against the test-page container (`tests/web`: plain HTTP on port N, HTTPS with a self-signed certificate
+//!   on the other, both published on 127.0.0.1). Writes `<state>/web-cases.json`.
+//!
 //! Beads (the `bd` tool): `run` with `--beads` registers the tool with a registry that holds the test system `bill1` and a data
 //! root in a temporary directory, and writes what the database holds into `summary.json` (`beads`).
 //! - `beads-cases --state DIR`: driver-only cases of the tool without an agent CLI (see `beads.rs`). Writes
@@ -140,6 +144,8 @@ struct Opts {
     kb_data: Option<PathBuf>,
     vnc_script: Option<PathBuf>,
     web_script: Option<PathBuf>,
+    web_http_port: Option<u16>,
+    web_https_port: Option<u16>,
     vnc_port: Option<u16>,
     vnc_none_port: Option<u16>,
     vnc_container: Option<String>,
@@ -147,7 +153,7 @@ struct Opts {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|rdp-cases|kb-cases|vnc-cases> --state DIR [options]; see the source header");
+    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|rdp-cases|kb-cases|vnc-cases|web-cases> --state DIR [options]; see the source header");
     std::process::exit(2)
 }
 
@@ -182,6 +188,8 @@ fn parse() -> Opts {
         kb_data: None,
         vnc_script: None,
         web_script: None,
+        web_http_port: None,
+        web_https_port: None,
         vnc_port: None,
         vnc_none_port: None,
         vnc_container: None,
@@ -218,6 +226,8 @@ fn parse() -> Opts {
             "--rdp-standin" => o.rdp_standin = Some(PathBuf::from(v())),
             "--vnc-script" => o.vnc_script = Some(PathBuf::from(v())),
             "--web-script" => o.web_script = Some(PathBuf::from(v())),
+            "--web-http-port" => o.web_http_port = Some(v().parse().unwrap_or_else(|_| usage())),
+            "--web-https-port" => o.web_https_port = Some(v().parse().unwrap_or_else(|_| usage())),
             "--vnc-port" => o.vnc_port = Some(v().parse().unwrap_or_else(|_| usage())),
             "--vnc-none-port" => o.vnc_none_port = Some(v().parse().unwrap_or_else(|_| usage())),
             "--vnc-container" => o.vnc_container = Some(v()),
@@ -667,6 +677,7 @@ async fn main() {
         "rdp-cases" => rdp::cmd_rdp_cases(o).await,
         "kb-cases" => kb::cmd_kb_cases(o).await,
         "vnc-cases" => vnc::cmd_vnc_cases(o).await,
+        "web-cases" => web::cmd_web_cases(o).await,
         _ => usage(),
     };
     if let Err(e) = r {

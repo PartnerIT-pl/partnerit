@@ -696,7 +696,7 @@ the first process, nothing recorded outside `<data>/standalone/`) and server to 
 </details>
 
 <details>
-<summary><b>Agents and tools through the headless test driver</b>: <code>e2e-agents</code>, <code>e2e-ssh</code>, <code>e2e-rdp</code>, <code>e2e-vnc</code>, <code>e2e-gate</code>, <code>e2e-beads</code>, <code>e2e-kb</code>, <code>e2e-secrets</code></summary>
+<summary><b>Agents and tools through the headless test driver</b>: <code>e2e-agents</code>, <code>e2e-ssh</code>, <code>e2e-rdp</code>, <code>e2e-vnc</code>, <code>e2e-web</code>, <code>e2e-gate</code>, <code>e2e-beads</code>, <code>e2e-kb</code>, <code>e2e-secrets</code></summary>
 
 `partnerit-app/tests/e2e-agents.sh` starts Claude Code and Copilot CLI through the headless test driver and
 asserts on the application's audit log. It needs both CLIs installed and logged in, and it costs six short model
@@ -724,6 +724,12 @@ conversations runs first, then one short agent run per CLI that connects, takes 
 `partnerit-app/tests/e2e-vnc.sh` tests the `tmux_vnc_*` tools the same way against TigerVNC containers
 (`tests/vnc`, and `tests/vnc-ssh` for the SSH tunnel): a free driver case with two conversations, directly and through
 the tunnel, then one short agent run per CLI that connects, takes a screenshot and types a marker.
+
+`partnerit-app/tests/e2e-web.sh` tests the `tmux_web_*` tools the same way against the test-page container
+(`tests/web`, needs Docker and an installed Chromium-family browser): a free driver case with two conversations (new
+origins, references, the login with the password given by the user's side, a held Delete, redacted secrets, password
+fields in frames and shadow DOM, certificates, the lease, pause and resume, the audit records), then one short agent run
+per CLI that opens the container's page. The driver's `web-cases` command runs the free case.
 
 `partnerit-app/tests/e2e-gate.sh` tests the approval gate the same way: a free driver case (hold, measured
 impact, Cancel, Approve, single use, a changed session, time-out) and one short agent run per CLI in which a local

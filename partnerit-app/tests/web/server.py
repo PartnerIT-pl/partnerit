@@ -257,7 +257,9 @@ def main():
     ctx.options |= ssl.OP_NO_TICKET
     Certs.ctx = ctx
     ctx.load_cert_chain(*Certs.paths())
-    tls.socket = ctx.wrap_socket(tls.socket, server_side=True)
+    # The handshake happens in the request's own thread, not in accept(): a client that connects and never speaks TLS (a plain
+    # HTTP request to this port, a browser's idle preconnect) must not block every other connection.
+    tls.socket = ctx.wrap_socket(tls.socket, server_side=True, do_handshake_on_connect=False)
     print(json.dumps({"http": 8701, "https": 8702, "sha256": Certs.fingerprint()}), flush=True)
     threading.Thread(target=tls.serve_forever, daemon=True).start()
     plain.serve_forever()
