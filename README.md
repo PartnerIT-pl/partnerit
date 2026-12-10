@@ -106,6 +106,13 @@ directory you choose, with the application's MCP server on a private socket (the
 each agent tab shows whether the launch is guarded and says plainly when it is not; closing the tab, logging out and
 closing the window end the launch and its process.
 
+Copilot CLI starts without its "Do you trust the files in this folder?" question: the launch trusts the working directory
+you chose in its own copy of Copilot's `config.json` (your own file is not changed). Copilot then loads that folder's
+configuration (its skills, agents, hooks and instructions) as it would after you answered "Yes"; answering "No" would
+end Copilot. Copilot runs its session-start hook only with your first prompt, so the guard check of a Copilot tab waits
+for that prompt and then gives the launch 30 seconds, as it gives Claude Code from the start; until the first prompt the
+tab shows the check as still running.
+
 The agent's own shell may not reach around the application's browser (stage 8): the pre-tool hook refuses a browser
 (Chromium, Chrome, Edge, Brave, Firefox, ...), browser automation (Playwright, Puppeteer, Selenium, a WebDriver,
 `agent-browser`, `browser-use`, also through `npx` or `python -m`), any command with a debugging port, a request to a

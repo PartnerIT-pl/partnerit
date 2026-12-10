@@ -24,3 +24,6 @@ libc = "=0.2.191"
 tempfile = "3"
 # The instructions name only web tools that exist (work package 8.5).
 partnerit-web-tools = { path = "../web-tools" }
+# The interactive launch's own hook command against the real bridge and host (job-8vg.24, tests/interactive_denial.rs).
+partnerit-audit = { path = "../audit" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

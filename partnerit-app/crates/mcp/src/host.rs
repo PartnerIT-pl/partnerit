@@ -19,6 +19,8 @@ use tokio::sync::broadcast;
 
 /// Kind of the audit record of a hook event ([`Event::AgentHook`]; every string in it goes through the redactor).
 pub const AUDIT_KIND_HOOK: &str = "agent_hook";
+/// How often [`Host::wait_first_prompt`] asks its hook-independent signal when no host event arrives.
+const PROMPT_POLL: Duration = Duration::from_millis(250);
 /// Kind of the audit record that gives the reasons of a launch that was not guarded (`AgentLaunched` has no field
 /// for them).
 pub const AUDIT_KIND_NOT_GUARDED: &str = "agent_launch_not_guarded";
@@ -281,6 +283,25 @@ impl Host {
     /// The guard state of an active launch.
     pub fn guard_state(&self, conversation: &ConversationId) -> Option<GuardState> {
         self.launches.guard_state(conversation)
+    }
+
+    /// Waits for the first prompt of a launch whose guard deadline counts from it (job-8vg.24: Copilot CLI runs its
+    /// session-start hook only with the first prompt). The first prompt is there when the session-start hook arrived
+    /// or when `prompted` says so; `prompted` is the signal that does not depend on the hooks, and it is asked again
+    /// at every host event and at least every 250 ms. Returns `false` when the launch ended first (or there is
+    /// no such launch). Writes nothing: the caller then calls [`Host::wait_guarded`].
+    pub async fn wait_first_prompt(&self, conversation: &ConversationId, prompted: impl Fn() -> bool) -> bool {
+        let mut rx = self.subscribe();
+        loop {
+            let Some(state) = self.guard_state(conversation) else { return false };
+            if state.session_start || prompted() {
+                return true;
+            }
+            // A closed channel would return at once; the poll interval keeps the loop from spinning.
+            if let Ok(Err(broadcast::error::RecvError::Closed)) = tokio::time::timeout(PROMPT_POLL, rx.recv()).await {
+                tokio::time::sleep(PROMPT_POLL).await;
+            }
+        }
     }
 
     /// Waits until the launch is guarded or `timeout` passes. When it is still not guarded, writes `AgentLaunched`

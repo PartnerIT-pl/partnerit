@@ -3771,12 +3771,14 @@ name = "partnerit-agents"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "partnerit-audit",
  "partnerit-beads",
  "partnerit-identity",
  "partnerit-mcp",
  "partnerit-web-tools",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

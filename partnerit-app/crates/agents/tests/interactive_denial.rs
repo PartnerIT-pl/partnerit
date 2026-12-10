@@ -1,0 +1,159 @@
+//! job-8vg.24: the pre-tool denial of `ssh` in an interactive launch, forced without a model.
+//!
+//! In the interactive runs of work package 1.3 both models refused to run `ssh` by themselves, so the hook's denial was
+//! never exercised there. This test plays the CLI's part: it prepares an interactive launch of each CLI, takes the
+//! pre-tool hook command exactly as the launch wrote it (`settings.json` for Claude Code, `hooks/partnerit.json` for
+//! Copilot CLI), runs it with `sh -c` the way the CLI does, feeds it a shell call of `ssh`, and checks the denial the
+//! CLI would read and the audit record the application wrote. The helper is the real `partnerit-hook-bridge` and the
+//! application side is the real host on its socket. No agent CLI and no model call.
+
+use partnerit_agents::{prepare, Helpers, LaunchRequest, Mode};
+use partnerit_audit::{Event, Filter, Record, RecordReader, SystemClock, Writer, WriterConfig};
+use partnerit_identity::ConversationId;
+use partnerit_mcp::{serve, CliKind, Host, HostConfig, PassThroughRedactor, PeerCheck, AUDIT_KIND_HOOK};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, OnceLock};
+
+/// Builds the helpers once and returns their paths (as `partnerit-mcp`'s bridge tests do).
+fn helpers() -> &'static (PathBuf, PathBuf) {
+    static H: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    H.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let ok = std::process::Command::new(cargo)
+            .args(["build", "--quiet", "-p", "partnerit-mcp-bridge", "-p", "partnerit-hook-bridge"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .expect("cargo build of the helpers")
+            .success();
+        assert!(ok, "building the helpers failed");
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let d = target.join("debug");
+        (d.join("partnerit-mcp-bridge"), d.join("partnerit-hook-bridge"))
+    })
+}
+
+/// Runs a hook command line as the CLI does (`sh -c`, the event on stdin) and returns its stdout and exit code.
+fn run_hook(command: &str, event: &Value, cwd: &Path) -> (String, Option<i32>) {
+    let mut child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (String::from_utf8_lossy(&out.stdout).trim().to_string(), out.status.code())
+}
+
+fn read_json(p: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+}
+
+/// The `agent_hook` records of one conversation.
+fn hook_records(audit: &Path, conversation: &ConversationId) -> Vec<Value> {
+    let recs: Vec<Record> = RecordReader::collect_records(audit, Filter::default()).unwrap();
+    recs.into_iter()
+        .filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conversation.as_str()))
+        .filter_map(|r| match r.event {
+            Event::Unknown { kind, data } if kind == AUDIT_KIND_HOOK => Some(data),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
+    let (mcp_bridge, hook_bridge) = helpers().clone();
+    let base = tempfile::Builder::new().prefix("partnerit-d-").tempdir().unwrap();
+    let audit_file = base.path().join("audit.jsonl");
+    let audit = Arc::new(
+        Writer::open(&audit_file, WriterConfig { device_id: "device-fake-test".into() }, Arc::new(PassThroughRedactor), Arc::new(SystemClock))
+            .unwrap(),
+    );
+    let host = Host::new(HostConfig { app_version: "0.0.0-test".into(), user_id: Some("user-fake".into()) }, audit);
+    let _server = serve(host.clone(), &base.path().join("sock"), PeerCheck::default()).unwrap();
+    let socket = base.path().join("sock").join(partnerit_mcp::SOCKET_NAME);
+    let home = base.path().join("home");
+    std::fs::create_dir_all(home.join(".copilot")).unwrap();
+    std::fs::write(home.join(".copilot/config.json"), "{\"loggedInUsers\":[{\"host\":\"https://github.com\",\"login\":\"fake-user\"}]}").unwrap();
+    let work = base.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    // A documentation address (TEST-NET-3) and a visibly fake account: nothing is ever connected to.
+    let ssh = "ssh admin-fake@203.0.113.10 uptime";
+
+    for (cli, conv) in [(CliKind::Claude, "conv-fake-deny-claude"), (CliKind::Copilot, "conv-fake-deny-copilot")] {
+        let conversation = ConversationId::native(conv).unwrap();
+        let secrets = host.register_launch(&conversation, cli).unwrap();
+        let req = LaunchRequest {
+            cli,
+            program: PathBuf::from(cli.as_str()),
+            workdir: work.clone(),
+            conversation: conversation.clone(),
+            mode: Mode::Interactive,
+            model: None,
+            runtime_dir: base.path().join("run"),
+            helpers: Helpers { mcp_bridge: mcp_bridge.clone(), hook_bridge: hook_bridge.clone(), socket: socket.clone() },
+            home: home.clone(),
+            copilot_config: None,
+            extra_args: Vec::new(),
+        };
+        let launch = prepare(&req, &secrets).unwrap();
+        let args = launch.args();
+        // The hook command and the event exactly as each CLI has them.
+        let (command, event) = match cli {
+            CliKind::Claude => {
+                let s = read_json(&launch.dir().join("settings.json"));
+                let group = &s["hooks"]["PreToolUse"][0];
+                assert_eq!(group["matcher"], "*", "every tool goes through the hook");
+                assert_eq!(group["hooks"][0]["onFailure"], "block");
+                // The rule is the second layer; the interactive launch grants no blanket Bash permission.
+                assert!(args.contains(&"Bash(ssh *)".to_string()) && !args.contains(&"Bash".to_string()), "{args:?}");
+                let event = json!({"session_id": "s-fake", "hook_event_name": "PreToolUse", "cwd": work, "permission_mode": "auto",
+                    "tool_name": "Bash", "tool_input": {"command": ssh, "description": "Check the uptime"}, "tool_use_id": "toolu_fake_1"});
+                (group["hooks"][0]["command"].as_str().unwrap().to_string(), event)
+            }
+            CliKind::Copilot => {
+                let h = read_json(&launch.dir().join("copilot-home/hooks/partnerit.json"));
+                assert!(args.contains(&"--deny-tool=shell(ssh:*)".to_string()) && !args.contains(&"--allow-tool=shell".to_string()), "{args:?}");
+                let event = json!({"sessionId": "s-fake", "timestamp": 0, "cwd": work, "toolName": "bash",
+                    "toolArgs": {"command": ssh, "description": "Check the uptime"}, "toolCallId": "call_fake_1"});
+                (h["hooks"]["preToolUse"][0]["bash"].as_str().unwrap().to_string(), event)
+            }
+        };
+        let w = work.clone();
+        let (out, code) = tokio::task::spawn_blocking(move || run_hook(&command, &event, &w)).await.unwrap();
+        assert_eq!(code, Some(0), "{cli:?}: {out}");
+        let v: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{cli:?}: not JSON: {out:?}"));
+        let reason = match cli {
+            CliKind::Claude => {
+                assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse", "{v}");
+                assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny", "{v}");
+                v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string()
+            }
+            CliKind::Copilot => {
+                assert_eq!(v["permissionDecision"], "deny", "{v}");
+                v["permissionDecisionReason"].as_str().unwrap_or_default().to_string()
+            }
+        };
+        assert!(reason.contains("PartnerIT") && reason.contains("MCP tools"), "{cli:?}: the reason points to the application's tools: {reason}");
+
+        let recs = hook_records(&audit_file, &conversation);
+        assert_eq!(recs.len(), 1, "{cli:?}: {recs:?}");
+        let r = &recs[0];
+        assert_eq!(r["cli"], cli.as_str());
+        assert_eq!(r["event"], "pre_tool");
+        assert_eq!(r["decision"], "deny");
+        assert_eq!(r["command"], ssh);
+        assert_eq!(r["programs"], json!(["ssh"]));
+        drop(launch);
+        host.end_launch(&conversation);
+    }
+}

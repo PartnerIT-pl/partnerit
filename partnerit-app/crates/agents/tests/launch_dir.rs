@@ -401,3 +401,67 @@ fn stale_launch_directories_of_ended_processes_are_removed() {
     // A parent that does not exist is nothing to do.
     assert!(partnerit_agents::remove_stale_launch_dirs(&fx.base.path().join("missing")).is_empty());
 }
+
+/// job-8vg.24: an interactive Copilot launch trusts its working directory in the launch's copy of `config.json`
+/// (Copilot does not ask "Do you trust the files in this folder?"), keeping the user's entries and dropping the
+/// file's `//` comments; a print launch copies the file unchanged; a file that is not JSON is copied unchanged with a
+/// warning. Nothing is written into the user's own file.
+#[test]
+fn copilot_interactive_trusts_its_working_directory_in_the_launch_copy_only() {
+    let fx = Fx::new();
+    let user = fx.home.join(".copilot/config.json");
+    let original = "// User settings belong in settings.json.\n// This file is managed automatically.\n{\n  \"loggedInUsers\": [{\"host\": \"https://github.com\", \"login\": \"fake-user\"}],\n  \"trustedFolders\": [\"/srv/fake-trusted\"]\n}\n";
+    std::fs::write(&user, original).unwrap();
+
+    let req = fx.request(CliKind::Copilot, Mode::Interactive, "conv-fake-copilot-trust");
+    let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    assert!(l.warnings().is_empty(), "{:?}", l.warnings());
+    let copy = read_json(&l.dir().join("copilot-home/config.json"));
+    assert_eq!(copy["trustedFolders"], serde_json::json!(["/srv/fake-trusted", req.workdir.to_string_lossy()]));
+    assert_eq!(copy["loggedInUsers"][0]["login"], "fake-user");
+    assert_eq!(mode(&l.dir().join("copilot-home/config.json")), 0o600);
+    assert_eq!(std::fs::read_to_string(&user).unwrap(), original, "the user's own file is not changed");
+    drop(l);
+
+    // Already trusted: listed once. No list yet: one is made.
+    let work = req.workdir.to_string_lossy().into_owned();
+    let twice = partnerit_agents::copilot_config_trusting(format!("{{\"trustedFolders\": [\"{work}\"]}}").as_bytes(), &req.workdir).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&twice).unwrap()["trustedFolders"], serde_json::json!([work]));
+    let fresh = partnerit_agents::copilot_config_trusting(b"{}", &req.workdir).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&fresh).unwrap()["trustedFolders"], serde_json::json!([work]));
+    assert!(partnerit_agents::copilot_config_trusting(b"{\"trustedFolders\": 1}", &req.workdir).is_none());
+
+    // Print mode: unchanged (a `-p` run does not ask, and trust there would load the folder's configuration).
+    let req = fx.request(CliKind::Copilot, Mode::Print { prompt: "say hi".into() }, "conv-fake-copilot-trust-p");
+    let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    assert_eq!(std::fs::read_to_string(l.dir().join("copilot-home/config.json")).unwrap(), original);
+    drop(l);
+
+    // Not JSON: copied as it is, with a warning.
+    std::fs::write(&user, "{not json").unwrap();
+    let req = fx.request(CliKind::Copilot, Mode::Interactive, "conv-fake-copilot-trust-bad");
+    let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    assert_eq!(std::fs::read_to_string(l.dir().join("copilot-home/config.json")).unwrap(), "{not json");
+    assert!(l.warnings().len() == 1 && l.warnings()[0].contains("not pre-trusted"), "{:?}", l.warnings());
+}
+
+/// job-8vg.24: the first prompt of an interactive Copilot launch is read from the session log Copilot creates in the
+/// launch's own COPILOT_HOME with that prompt; the session directory alone (made at start) does not count.
+#[test]
+fn copilot_first_prompt_is_seen_in_the_launch_directory() {
+    let fx = Fx::new();
+    let req = fx.request(CliKind::Copilot, Mode::Interactive, "conv-fake-copilot-prompt");
+    let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    assert!(!partnerit_agents::copilot_prompt_submitted(l.dir()));
+    let session = l.dir().join("copilot-home/session-state/00000000-fake-session");
+    std::fs::create_dir_all(session.join("checkpoints")).unwrap();
+    std::fs::write(session.join("workspace.yaml"), "fake: true\n").unwrap();
+    assert!(!partnerit_agents::copilot_prompt_submitted(l.dir()), "Copilot makes the session directory at start");
+    std::fs::write(session.join("events.jsonl"), "{\"fake\":true}\n").unwrap();
+    assert!(partnerit_agents::copilot_prompt_submitted(l.dir()));
+    assert!(!partnerit_agents::copilot_prompt_submitted(&fx.base.path().join("missing")));
+}

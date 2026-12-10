@@ -10,7 +10,8 @@
 //!   `CLAUDE.md`, `--disable-slash-commands`, `--append-system-prompt-file`, allow and deny rules, and `--no-chrome`
 //!   (work package 8.5: Claude in Chrome would drive the user's own browser).
 //! - **Copilot CLI:** an application-owned `COPILOT_HOME` with a copy of the user's `config.json` (login identity, no
-//!   token), `hooks/partnerit.json` and `copilot-instructions.md`; `COPILOT_PLUGIN_DIR_ONLY=true`, `COPILOT_AUTO_UPDATE=false`,
+//!   token; an interactive launch adds its working directory to `trustedFolders`, see [`copilot_config_trusting`]),
+//!   `hooks/partnerit.json` and `copilot-instructions.md`; `COPILOT_PLUGIN_DIR_ONLY=true`, `COPILOT_AUTO_UPDATE=false`,
 //!   `--additional-mcp-config`, `--disable-builtin-mcps`, `--no-auto-update`, allow and deny rules, and
 //!   `--disable-mcp-server` for the built-in `computer-use` and for every server of the project's workspace MCP files
 //!   (work package 8.5, see [`workspace_mcp_servers`]).
@@ -515,6 +516,33 @@ fn strip_jsonc(text: &str) -> String {
     out
 }
 
+/// The user's Copilot `config.json` with `folder` added to its `trustedFolders` (job-8vg.24), pretty-printed JSON.
+/// The file starts with `//` comments ("This file is managed automatically"), which are dropped. `None` when the
+/// file is not a JSON object or its `trustedFolders` is not a list.
+pub fn copilot_config_trusting(config: &[u8], folder: &Path) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(config).ok()?;
+    let mut v: Value = serde_json::from_str(&strip_jsonc(text)).ok()?;
+    let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf()).to_string_lossy().into_owned();
+    let list = v.as_object_mut()?.entry("trustedFolders").or_insert_with(|| json!([])).as_array_mut()?;
+    if !list.iter().any(|f| f.as_str() == Some(folder.as_str())) {
+        list.push(json!(folder));
+    }
+    serde_json::to_vec_pretty(&v).ok()
+}
+
+/// Name of the Copilot home inside a launch directory (`COPILOT_HOME`).
+const COPILOT_HOME_DIR: &str = "copilot-home";
+
+/// Whether the user of an interactive Copilot launch has sent the first prompt, read from the launch directory:
+/// Copilot CLI (1.0.124) creates its session log `<COPILOT_HOME>/session-state/<id>/events.jsonl` with the first
+/// prompt, not at start, and not for a slash command or the folder-trust question (job-8vg.24). It does not depend
+/// on the hooks, so it also marks the first prompt of a launch whose hooks never run. Only the file's existence is
+/// read, never its content (it holds the conversation).
+pub fn copilot_prompt_submitted(launch_dir: &Path) -> bool {
+    let Ok(sessions) = std::fs::read_dir(launch_dir.join(COPILOT_HOME_DIR).join("session-state")) else { return false };
+    sessions.flatten().any(|s| s.path().join("events.jsonl").is_file())
+}
+
 /// Longest wait for a helper's `--version` line.
 const VERSION_WAIT: Duration = Duration::from_secs(5);
 
@@ -667,7 +695,7 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             launch.env.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
         }
         CliKind::Copilot => {
-            let home = dir.join("copilot-home");
+            let home = dir.join(COPILOT_HOME_DIR);
             private_dir(&home)?;
             private_dir(&home.join("hooks"))?;
             write_private(&home.join("hooks/partnerit.json"), &serde_json::to_vec_pretty(&copilot_hooks(&req.helpers, &key_file))?)?;
@@ -676,7 +704,30 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             match std::fs::read(&src) {
                 // The login identity (host and account, no token: the token is in the system keyring). Without it
                 // Copilot reports "No authentication information found".
-                Ok(bytes) => write_private(&home.join("config.json"), &bytes)?,
+                Ok(bytes) => {
+                    // An interactive launch trusts its working directory in this copy, so Copilot does not ask
+                    // "Do you trust the files in this folder?" (job-8vg.24). This loads nothing an interactive
+                    // session would not load anyway: checked with Copilot 1.0.124, answering "No" ends the CLI, and
+                    // answering "Yes" (this session) loads the folder's configuration exactly as the pre-set trust
+                    // does (a project skill under `.github/skills` was listed by `/skills` in both cases). The
+                    // folder's MCP servers stay off by name (below). Print mode is left as it is: a `-p` run does
+                    // not ask, and trusting the folder there would load its configuration (`copilot --help`,
+                    // `--trust-folder`). The trust lives in the launch's copy only and goes with the directory.
+                    let bytes = match &print {
+                        Some(_) => bytes,
+                        None => match copilot_config_trusting(&bytes, &req.workdir) {
+                            Some(trusted) => trusted,
+                            None => {
+                                launch.warnings.push(format!(
+                                    "the Copilot config.json at {} could not be read as JSON, so the working directory is not pre-trusted; Copilot will ask whether to trust it",
+                                    src.display()
+                                ));
+                                bytes
+                            }
+                        },
+                    };
+                    write_private(&home.join("config.json"), &bytes)?
+                }
                 Err(e) => launch
                     .warnings
                     .push(format!("no Copilot config.json to copy from {} ({}); Copilot will not be logged in", src.display(), e.kind())),
@@ -705,7 +756,8 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             // The user's own MCP servers (a Playwright or Chrome DevTools server among them) stay out: the user-level
             // `mcp-config.json` is not in the launch's COPILOT_HOME. Workspace servers (`.mcp.json`,
             // `.github/mcp.json` from the working directory up to the repository root) load in a folder the user
-            // trusted, and the trust list is in the `config.json` the launch copies; checked with Copilot 1.0.124
+            // trusted, and the trust list is in the `config.json` the launch copies (an interactive launch adds its
+            // working directory to it, see above); checked with Copilot 1.0.124
             // (`copilot mcp list` showed a trusted workspace's server). Each is turned off by name, which keeps the
             // project's other settings as they are, like Claude Code's `--strict-mcp-config` (work package 8.5).
             let (workspace, unread) = workspace_mcp_servers(&req.workdir);

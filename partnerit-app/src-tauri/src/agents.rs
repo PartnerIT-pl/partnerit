@@ -24,7 +24,8 @@
 //! ([`HostEvent::Directory`]); the page sees both.
 //!
 //! Guard state: a launch is guarded when its session-start hook and the MCP initialisation arrived from the expected
-//! helper processes (`partnerit_mcp::GuardState`). The window waits [`GUARD_WAIT`] for it; after that the launch is shown,
+//! helper processes (`partnerit_mcp::GuardState`). The window waits [`GUARD_WAIT`] for it, counted from the start or, for
+//! an interactive Copilot CLI launch, from the user's first prompt (job-8vg.24); after that the launch is shown,
 //! plainly, as not guarded (and the host writes `agent_launched` with `guarded: false` and the reasons). The state shown
 //! is re-read from the host on every event of the launch, so a launch whose signals arrive late is shown as it is now;
 //! the audit keeps what was true at the deadline.
@@ -59,8 +60,10 @@ const ENDED_KEPT: usize = 16;
 
 /// How long a launch has to report its session-start hook and its MCP initialisation before it is shown as not
 /// guarded. The test driver has no such wait (it reads the guard state when its run ends); 30 s is the hook timeout
-/// the launch configures (`partnerit_agents::HOOK_TIMEOUT_S`). Copilot CLI reports its session start only once the user has
-/// answered its folder-trust question, so a slow answer shows the launch as not guarded until the signals arrive.
+/// the launch configures (`partnerit_agents::HOOK_TIMEOUT_S`). It counts from the start, except for an interactive
+/// Copilot CLI launch without a first prompt: Copilot reports its session start only with the user's first prompt, so
+/// the wait counts from that prompt ([`deadline_waits_for_prompt`], job-8vg.24). The launch no longer asks the
+/// folder-trust question (`partnerit_agents::copilot_config_trusting`).
 pub const GUARD_WAIT: Duration = Duration::from_secs(partnerit_agents::HOOK_TIMEOUT_S);
 
 /// Longest wait for a killed program's pid to go.
@@ -222,11 +225,32 @@ pub fn end_of_record(terminal: Option<partnerit_core_client::Terminal>) -> Optio
 
 // ---- what the page sees
 
+/// Whether the guard deadline of a launch counts from the user's first prompt instead of the start (job-8vg.24):
+/// Copilot CLI runs its session-start hook only with the first prompt (checked with 1.0.124: not at start, not after
+/// the folder-trust question, not for a slash command). A launch given a first prompt (`-i`, the self-test) starts
+/// with it, so its deadline counts from the start, like every Claude Code launch.
+pub fn deadline_waits_for_prompt(cli: CliKind, first_prompt: Option<&str>) -> bool {
+    cli == CliKind::Copilot && first_prompt.is_none_or(str::is_empty)
+}
+
+/// The guard state shown for a launch. `waited` is how long its deadline has been counting (`None`: it waits for the
+/// first prompt, see [`deadline_waits_for_prompt`]).
+pub fn guard_shown(state: GuardState, ended: bool, waited: Option<Duration>, wait: Duration) -> Guard {
+    if state.guarded() {
+        Guard::Guarded
+    } else if ended || waited.is_some_and(|w| w >= wait) {
+        Guard::NotGuarded
+    } else {
+        Guard::Checking
+    }
+}
+
 /// Guard state as the page shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Guard {
-    /// Within [`GUARD_WAIT`] of the start, the signals have not all arrived yet.
+    /// Within [`GUARD_WAIT`] of the start (or of the first prompt, see [`deadline_waits_for_prompt`]), the signals have
+    /// not all arrived yet.
     Checking,
     Guarded,
     NotGuarded,
@@ -245,6 +269,9 @@ pub struct AgentView {
     /// The directory the CLI reported last with a hook event; the start directory until it reports another one.
     pub current_directory: String,
     pub guard: Guard,
+    /// The guard check waits for the user's first prompt before its deadline counts (an interactive Copilot CLI
+    /// launch, whose session-start hook runs only with the first prompt); `guard` is `checking` meanwhile.
+    pub waiting_for_prompt: bool,
     /// The session-start hook reported to the application.
     pub hooks: bool,
     /// The MCP server of the application was initialised with this launch's token.
@@ -286,7 +313,11 @@ pub struct Launch {
     directory: PathBuf,
     /// The directory the CLI reported last (job-gpf); starts as `directory`.
     current: Mutex<String>,
-    started: Instant,
+    /// When the guard deadline started counting: at the start, or for an interactive Copilot CLI launch without a
+    /// first prompt, at the user's first prompt (job-8vg.24). `None` while it waits for that prompt.
+    deadline_from: Mutex<Option<Instant>>,
+    /// The launch directory (for the hook-independent signal of Copilot's first prompt).
+    launch_dir: PathBuf,
     /// Dropping it removes the launch directory.
     prepared: Mutex<Option<PreparedLaunch>>,
     used: Mutex<BTreeSet<String>>,
@@ -412,13 +443,8 @@ impl Agents {
     fn view_of(&self, l: &Launch) -> AgentView {
         let ended = l.ended.load(Ordering::SeqCst);
         let state = if ended { *lock(&l.final_guard) } else { self.host.guard_state(&l.conversation) }.unwrap_or_default();
-        let guard = if state.guarded() {
-            Guard::Guarded
-        } else if ended || l.started.elapsed() >= self.guard_wait {
-            Guard::NotGuarded
-        } else {
-            Guard::Checking
-        };
+        let deadline_from = *lock(&l.deadline_from);
+        let guard = guard_shown(state, ended, deadline_from.map(|t| t.elapsed()), self.guard_wait);
         AgentView {
             terminal: l.terminal.clone(),
             conversation: l.conversation.as_str().to_string(),
@@ -426,6 +452,7 @@ impl Agents {
             directory: l.directory.display().to_string(),
             current_directory: lock(&l.current).clone(),
             guard,
+            waiting_for_prompt: !ended && deadline_from.is_none() && !state.guarded(),
             hooks: state.session_start,
             tools: state.mcp_initialized,
             ended,
@@ -460,6 +487,7 @@ impl Agents {
     ) -> Result<AgentView, ApiError> {
         let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
         let workdir = resolve_directory(directory, home.as_deref())?;
+        let waits_for_prompt = deadline_waits_for_prompt(cli, extra.prompt.as_deref());
         let (command, name) = cli_names(cli);
         let program = find_program(command, std::env::var_os("PATH").as_deref())
             .ok_or_else(|| ApiError::with("agent_cli_missing", json!({ "name": name, "command": command })))?;
@@ -537,6 +565,7 @@ impl Agents {
         if let Some(p) = process {
             lock(&self.started).push(p);
         }
+        let launch_dir = prepared.dir().to_path_buf();
         let launch = Arc::new(Launch {
             conversation: conversation.clone(),
             cli,
@@ -545,7 +574,8 @@ impl Agents {
             directory: workdir,
             // A hook event that arrived while the terminal was being made may already have moved it.
             current: Mutex::new(self.host.launch_directory(&conversation).unwrap_or(start_directory)),
-            started: Instant::now(),
+            deadline_from: Mutex::new(if waits_for_prompt { None } else { Some(Instant::now()) }),
+            launch_dir,
             prepared: Mutex::new(Some(prepared)),
             used: Mutex::new(BTreeSet::new()),
             final_guard: Mutex::new(None),
@@ -571,6 +601,20 @@ impl Agents {
                     None => return,
                 };
                 let Some(host) = host.upgrade() else { return };
+                // An interactive Copilot CLI launch runs its session-start hook only with the user's first prompt
+                // (job-8vg.24), so its deadline counts from that prompt. The launch shows `checking` until then.
+                let pending = launch.upgrade().filter(|l| lock(&l.deadline_from).is_none()).map(|l| l.launch_dir.clone());
+                if let Some(dir) = pending {
+                    if !host.wait_first_prompt(&conversation, || partnerit_agents::copilot_prompt_submitted(&dir)).await {
+                        return;
+                    }
+                    if let Some(l) = launch.upgrade() {
+                        lock(&l.deadline_from).get_or_insert_with(Instant::now);
+                    }
+                    if let Some(a) = agents.upgrade() {
+                        a.emit();
+                    }
+                }
                 // Writes `agent_launched` with `guarded: false` and the reasons when the deadline passes.
                 host.wait_guarded(&conversation, wait).await;
                 drop(host);
@@ -851,6 +895,29 @@ mod tests {
         assert_eq!(end_of_record(None).and_then(|e| e.reason).as_deref(), Some("gone"));
     }
 
+    /// job-8vg.24: an interactive Copilot CLI launch without a first prompt waits for it before its guard deadline
+    /// counts; Claude Code and a Copilot launch given a first prompt count from the start.
+    #[test]
+    fn the_copilot_guard_deadline_counts_from_the_first_prompt() {
+        assert!(deadline_waits_for_prompt(CliKind::Copilot, None));
+        assert!(deadline_waits_for_prompt(CliKind::Copilot, Some("")));
+        assert!(!deadline_waits_for_prompt(CliKind::Copilot, Some("say hi")));
+        assert!(!deadline_waits_for_prompt(CliKind::Claude, None));
+
+        let wait = Duration::from_secs(30);
+        let none = GuardState::default();
+        let hooks_only = GuardState { session_start: true, mcp_initialized: false };
+        let both = GuardState { session_start: true, mcp_initialized: true };
+        // Waiting for the first prompt: checking however long the program has run, unless it ended.
+        assert_eq!(guard_shown(none, false, None, wait), Guard::Checking);
+        assert_eq!(guard_shown(none, true, None, wait), Guard::NotGuarded);
+        // Counting: checking within the wait, not guarded after it, guarded as soon as both signals are there.
+        assert_eq!(guard_shown(hooks_only, false, Some(Duration::from_secs(29)), wait), Guard::Checking);
+        assert_eq!(guard_shown(hooks_only, false, Some(wait), wait), Guard::NotGuarded);
+        assert_eq!(guard_shown(both, false, None, wait), Guard::Guarded);
+        assert_eq!(guard_shown(both, true, Some(Duration::from_secs(99)), wait), Guard::Guarded);
+    }
+
     /// The page's contract: both directories in the view, and the payload of `agent_ended`.
     #[test]
     fn the_page_gets_both_directories_and_the_end_of_a_program() {
@@ -861,6 +928,7 @@ mod tests {
             directory: "/w".into(),
             current_directory: "/w/other".into(),
             guard: Guard::Guarded,
+            waiting_for_prompt: false,
             hooks: true,
             tools: true,
             ended: false,
@@ -868,6 +936,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!((v["directory"].as_str(), v["current_directory"].as_str()), (Some("/w"), Some("/w/other")));
+        assert_eq!(v["waiting_for_prompt"], json!(false));
         let e = serde_json::to_value(AgentEnded {
             terminal: "t1".into(),
             conversation: "c1".into(),

@@ -1307,3 +1307,53 @@ async fn wait_guarded_times_out_records_once_and_returns_early_when_guarded() {
     app.host.end_launch(&conv2);
     assert_eq!(app.host.wait_guarded(&conv2, Duration::from_millis(50)).await, None, "an ended launch has no state");
 }
+
+/// job-8vg.24: `wait_first_prompt` (the start of an interactive Copilot CLI launch's guard deadline) returns when the
+/// session-start hook arrives through the bridge, when the hook-independent signal turns true without any hook, and
+/// with `false` when the launch ends first; waiting writes no audit record of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn wait_first_prompt_returns_on_the_session_start_hook_or_the_other_signal() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let app = App::start(PeerCheck::default());
+
+    // The session-start hook of the first prompt, through the real bridge.
+    let (conv, _, key) = app.launch("conv-fake-first-1", CliKind::Copilot);
+    let host = app.host.clone();
+    let c = conv.clone();
+    let waiter = tokio::spawn(async move { host.wait_first_prompt(&c, || false).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiter.is_finished(), "nothing happened yet: it keeps waiting");
+    hook("copilot", "sessionStart", &app.socket(), &key, &json!({"sessionId":"s","source":"new","cwd":"/tmp"}), 3000).await;
+    assert!(tokio::time::timeout(LOAD_MARGIN, waiter).await.expect("returned after the hook").unwrap());
+
+    // No hook at all (a launch whose hooks never run): the other signal alone ends the wait, within the poll interval.
+    let (conv2, _, _) = app.launch("conv-fake-first-2", CliKind::Copilot);
+    let flag = Arc::new(AtomicBool::new(false));
+    let host = app.host.clone();
+    let (c2, f2) = (conv2.clone(), flag.clone());
+    let waiter = tokio::spawn(async move { host.wait_first_prompt(&c2, || f2.load(Ordering::SeqCst)).await });
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(!waiter.is_finished());
+    flag.store(true, Ordering::SeqCst);
+    assert!(tokio::time::timeout(LOAD_MARGIN, waiter).await.expect("returned after the signal").unwrap());
+    assert!(!app.host.guard_state(&conv2).unwrap().session_start, "the other signal is not taken for the session-start hook");
+
+    // The launch ends while it waits: `false`.
+    let (conv3, _, _) = app.launch("conv-fake-first-3", CliKind::Copilot);
+    let host = app.host.clone();
+    let c3 = conv3.clone();
+    let waiter = tokio::spawn(async move { host.wait_first_prompt(&c3, || false).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    app.host.end_launch(&conv3);
+    assert!(!tokio::time::timeout(LOAD_MARGIN, waiter).await.expect("returned after the end").unwrap());
+    assert!(!app.host.wait_first_prompt(&conv3, || true).await, "no launch, no prompt");
+
+    // Waiting wrote nothing: the only not-guarded record is the one ending the third launch wrote.
+    let recs = app.records();
+    let not_guarded = recs.iter().filter(|r| r.event.kind() == partnerit_mcp::AUDIT_KIND_NOT_GUARDED).count();
+    let launched_2 = recs
+        .iter()
+        .filter(|r| r.conversation.as_ref().map(|c| c.0.as_str()) == Some(conv2.as_str()) && matches!(r.event, Event::AgentLaunched { .. }))
+        .count();
+    assert_eq!((not_guarded, launched_2), (1, 0));
+}
