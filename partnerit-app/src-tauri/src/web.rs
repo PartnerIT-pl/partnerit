@@ -235,6 +235,89 @@ pub async fn web_session_disconnect(services: State<'_, Arc<Services>>, name: St
     Ok(())
 }
 
+// ---- the user's navigation (the window's address bar and tab strip)
+
+/// A tab in the answer of `web_tabs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebTab {
+    pub tab: String,
+    /// The tab's address as the browser has it. It goes to the window only (never to the audit log or an agent).
+    pub url: String,
+    pub title: String,
+}
+
+/// The answer of `web_tabs`: the tab the view shows (`null` when the session has no tab) and the tabs in their order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebTabs {
+    pub active: Option<String>,
+    pub tabs: Vec<WebTab>,
+}
+
+/// The error of a navigation by the user: `not_in_control` when the user has not taken control, `bad_url` for an address
+/// that is not http or https, `no_session` as in the other web commands, otherwise `session_failed` with the library's
+/// `kind` (for example `last_tab`, `no_such_tab`, `origin_refused`).
+fn user_failed(f: Fail) -> ApiError {
+    match f.kind {
+        "not_in_control" => ApiError::with("not_in_control", json!({"detail": f.message})),
+        "bad_url" => ApiError::with("bad_url", json!({"detail": f.message})),
+        "no_session" => ApiError::with("session_failed", json!({"kind": "no_session", "detail": f.message})),
+        _ => failed(f),
+    }
+}
+
+/// The tabs of a web session (read-only, allowed at any time) and the active one.
+#[tauri::command]
+pub fn web_tabs(services: State<'_, Arc<Services>>, name: String) -> Result<WebTabs, ApiError> {
+    let r = services.require()?;
+    let (active, tabs) = r.web.mgr.user_tabs(&name).ok_or_else(|| crate::web_view::no_session(&name))?;
+    Ok(WebTabs { active, tabs: tabs.into_iter().map(|t| WebTab { tab: t.tab, url: t.url, title: partnerit_secrets::redact(&t.title).text }).collect() })
+}
+
+/// The user opens an address in the current tab (the user has control). Typing the address approves its origin.
+#[tauri::command]
+pub async fn web_user_navigate(services: State<'_, Arc<Services>>, name: String, url: String) -> Result<(), ApiError> {
+    let r = services.require()?;
+    let out = r.web.mgr.user_navigate(&name, &url).await.map_err(user_failed);
+    emit_rows(&services);
+    out
+}
+
+/// The user goes one page back in the current tab (the user has control).
+#[tauri::command]
+pub async fn web_user_back(services: State<'_, Arc<Services>>, name: String) -> Result<(), ApiError> {
+    let r = services.require()?;
+    let out = r.web.mgr.user_back(&name).await.map_err(user_failed);
+    emit_rows(&services);
+    out
+}
+
+/// The user makes a tab the current one (the user has control).
+#[tauri::command]
+pub async fn web_user_tab_select(services: State<'_, Arc<Services>>, name: String, tab: String) -> Result<(), ApiError> {
+    let r = services.require()?;
+    let out = r.web.mgr.user_tab_select(&name, &tab).await.map_err(user_failed);
+    emit_rows(&services);
+    out
+}
+
+/// The user closes a tab (the user has control; the session's only tab stays: `last_tab`).
+#[tauri::command]
+pub async fn web_user_tab_close(services: State<'_, Arc<Services>>, name: String, tab: String) -> Result<(), ApiError> {
+    let r = services.require()?;
+    let out = r.web.mgr.user_tab_close(&name, &tab).await.map_err(user_failed);
+    emit_rows(&services);
+    out
+}
+
+/// The user opens a new tab, which becomes the current one, and loads `url` when given (the user has control).
+#[tauri::command]
+pub async fn web_user_tab_new(services: State<'_, Arc<Services>>, name: String, url: Option<String>) -> Result<(), ApiError> {
+    let r = services.require()?;
+    let out = r.web.mgr.user_tab_new(&name, url.as_deref()).await.map_err(user_failed);
+    emit_rows(&services);
+    out
+}
+
 // ---- the browser, the held element's picture
 
 /// Whether an installed browser is found.
@@ -365,7 +448,8 @@ mod tests {
             if !out.status.success() {
                 return Err(format!("docker build: {}", String::from_utf8_lossy(&out.stderr)));
             }
-            let name = format!("partnerit-web-window-test-{}", std::process::id());
+            static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let name = format!("partnerit-web-window-test-{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
             let out = docker(&["run", "-d", "--name", &name, "-p", "127.0.0.1::8701", "-p", "127.0.0.1::8702", IMAGE]).map_err(|e| e.to_string())?;
             let mut c = Container { name, http: 0, https: 0 };
             if !out.status.success() {
@@ -754,5 +838,185 @@ mod tests {
                 assert!(audit_text.contains(kind), "the audit log records {kind}");
             }
         }
+    }
+
+    #[test]
+    fn the_user_navigates_and_manages_tabs_while_in_control() {
+        if let Err(e) = partnerit_web::find_browser(None) {
+            println!("SKIP: no browser: {e}");
+            return;
+        }
+        if docker(&["version"]).map(|o| !o.status.success()).unwrap_or(true) {
+            println!("SKIP: docker is not available");
+            return;
+        }
+        let container = Container::start().expect("container");
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(run_user_navigation(&container));
+    }
+
+    /// The audit records of a kind, as JSON.
+    fn records(path: &Path, kind: &str) -> Vec<serde_json::Value> {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        text.lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v.to_string().contains(&format!("\"{kind}\"")))
+            .collect()
+    }
+
+    async fn run_user_navigation(c: &Container) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while tokio::net::TcpStream::connect(("127.0.0.1", c.http)).await.is_err() {
+            assert!(Instant::now() < deadline, "the test pages did not listen");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let audit_path = dir.path().join("audit.jsonl");
+        let audit = Arc::new(Writer::open(&audit_path, WriterConfig { device_id: "device-test-web-user-nav".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+        let mut st = settings(&dir.path().join("run"), &dir.path().join("data"), Some("user-test".into()));
+        st.question_timeout = Duration::from_secs(30);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<WebPromptsView>();
+        let layer = Arc::new(WebLayer::new(audit.clone(), st, move |v| drop(tx.send(v))).unwrap());
+        // The fake page answers every question with "yes" and keeps what was asked.
+        let asked = Arc::new(Mutex::new(Vec::<(&'static str, String)>::new()));
+        let page = {
+            let (layer, asked) = (Arc::downgrade(&layer), asked.clone());
+            tokio::spawn(async move {
+                let mut answered = Vec::new();
+                while let Some(v) = rx.recv().await {
+                    for q in v.questions {
+                        if answered.contains(&q.id) {
+                            continue;
+                        }
+                        answered.push(q.id);
+                        asked.lock().unwrap().push((q.kind, q.origin.clone()));
+                        let Some(layer) = layer.upgrade() else { return };
+                        let r = match q.kind {
+                            "origin" => layer.prompts.answer(q.id, WebChoice::Allow, None, None),
+                            "certificate" => layer.prompts.answer(q.id, WebChoice::Accept, None, None),
+                            other => panic!("unexpected question {other}"),
+                        };
+                        r.unwrap();
+                    }
+                }
+            })
+        };
+        let questions = || asked.lock().unwrap().clone();
+        let code_of = |e: Result<(), ApiError>| e.expect_err("an error").code;
+
+        let who = ConversationId::native("test-window-web-user-nav").unwrap();
+        let home = format!("http://127.0.0.1:{}", c.http);
+        let v = layer.mgr.open(&who, &format!("{home}/table"), "check the user's navigation", None).await.expect("open");
+        let name = v["session"].as_str().unwrap().to_string();
+        assert!(questions().is_empty(), "the agent's own origin is allowed without a question");
+        let tabs = |layer: &WebLayer| layer.mgr.user_tabs(&name).expect("the session");
+
+        // 1. Without control nothing the user does reaches the page; `web_tabs` is allowed at any time.
+        let before = tabs(&layer);
+        assert_eq!(before.1.len(), 1);
+        assert_eq!(before.0.as_deref(), Some(before.1[0].tab.as_str()));
+        let first = before.1[0].tab.clone();
+        for r in [
+            layer.mgr.user_navigate(&name, &format!("{home}/long")).await,
+            layer.mgr.user_back(&name).await,
+            layer.mgr.user_tab_select(&name, &first).await,
+            layer.mgr.user_tab_close(&name, &first).await,
+            layer.mgr.user_tab_new(&name, None).await,
+        ] {
+            assert_eq!(code_of(r.map_err(user_failed)), "not_in_control");
+        }
+        assert_eq!(tabs(&layer).1, before.1, "nothing changed");
+        assert!(layer.mgr.user_tabs("ai-web-nothing").is_none());
+        assert_eq!(user_failed(layer.mgr.user_navigate("ai-web-nothing", &home).await.unwrap_err()).data["kind"], "no_session");
+
+        // 2. In control: a typed origin that is new to the session is not asked about.
+        assert!(layer.mgr.pause_by_user(&name, "user-test").await);
+        let other = format!("http://localhost:{}", c.http);
+        layer.mgr.user_navigate(&name, &format!("{other}/long")).await.expect("navigate to a typed origin");
+        let (_, list) = tabs(&layer);
+        assert!(list[0].url.starts_with(&format!("{other}/long")), "{:?}", list[0]);
+        assert!(questions().is_empty(), "typing an origin approves it: {:?}", questions());
+
+        // 3. Addresses that are not http or https are refused with a stable code and the page stays.
+        for bad in ["javascript:alert(1)", "file:///etc/hostname", "data:text/html,hello", "chrome://version", "about:blank", "not a url"] {
+            let e = layer.mgr.user_navigate(&name, bad).await.map_err(user_failed).expect_err(bad);
+            assert_eq!(e.code, "bad_url", "{bad}");
+        }
+        assert_eq!(code_of(layer.mgr.user_tab_new(&name, Some("javascript:alert(1)")).await.map_err(user_failed)), "bad_url");
+        assert_eq!(tabs(&layer).1.len(), 1, "a refused address opened no tab");
+        assert!(tabs(&layer).1[0].url.starts_with(&format!("{other}/long")));
+
+        // 4. A redirect to another new origin is still a question (and an unknown certificate on it another one).
+        let https = format!("https://127.0.0.1:{}", c.https);
+        layer.mgr.user_navigate(&name, &format!("{home}/redirect?to={https}/login")).await.expect("navigate through a redirect");
+        let q = questions();
+        assert_eq!(q.iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["origin", "certificate"], "{q:?}");
+        assert_eq!(q[0].1, https, "the question is about the redirect's origin, not the typed one");
+        assert!(tabs(&layer).1[0].url.starts_with(&format!("{https}/login")), "{:?}", tabs(&layer).1);
+
+        // 5. Back goes to the page before.
+        layer.mgr.user_back(&name).await.expect("back");
+        assert!(tabs(&layer).1[0].url.starts_with(&format!("{other}/long")), "{:?}", tabs(&layer).1);
+
+        // 6. Tabs: new (empty, then with an address), select, close.
+        layer.mgr.user_tab_new(&name, None).await.expect("a new tab");
+        let (active, list) = tabs(&layer);
+        assert_eq!(list.len(), 2);
+        assert_eq!(active.as_deref(), Some(list[1].tab.as_str()), "the new tab is the active one");
+        let second = list[1].tab.clone();
+        layer.mgr.user_tab_new(&name, Some(&format!("{home}/events"))).await.expect("a new tab with an address");
+        let (active, list) = tabs(&layer);
+        assert_eq!(list.len(), 3);
+        let third = list[2].tab.clone();
+        assert_eq!(active.as_deref(), Some(third.as_str()));
+        assert!(list[2].url.starts_with(&format!("{home}/events")) && !list[2].title.is_empty(), "{:?}", list[2]);
+        layer.mgr.user_tab_select(&name, &first).await.expect("select");
+        assert_eq!(tabs(&layer).0.as_deref(), Some(first.as_str()));
+        assert_eq!(layer.mgr.session(&name).unwrap().current_tab(), first, "the agents' tab follows the user's choice");
+        assert_eq!(user_failed(layer.mgr.user_tab_select(&name, "no-such-tab").await.unwrap_err()).data["kind"], "no_such_tab");
+        layer.mgr.user_tab_select(&name, &third).await.unwrap();
+        layer.mgr.user_tab_close(&name, &third).await.expect("close the active tab");
+        let (active, list) = tabs(&layer);
+        assert_eq!(list.len(), 2);
+        assert!(active.is_some() && list.iter().any(|t| Some(&t.tab) == active.as_ref()), "the active tab is one that is left: {active:?}");
+        layer.mgr.user_tab_close(&name, &second).await.expect("close");
+        assert_eq!(tabs(&layer).1.len(), 1);
+        assert_eq!(user_failed(layer.mgr.user_tab_close(&name, &first).await.unwrap_err()).data["kind"], "last_tab", "the only tab stays");
+
+        // 7. The rows of the sessions panel carry the same tabs.
+        let row = web_rows_with(&layer.mgr, |c| HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None }).remove(0);
+        assert_eq!(row.web.unwrap().tabs.len(), 1);
+
+        // 8. Control back to the agents: the user's commands are refused again.
+        assert!(layer.mgr.resume_by_user(&name).await.is_some());
+        assert_eq!(code_of(layer.mgr.user_navigate(&name, &format!("{home}/long")).await.map_err(user_failed)), "not_in_control");
+
+        // 9. The audit log: every user action with the user as the actor, no conversation.
+        let user = |kind: &str, field: &str, value: &str| {
+            records(&audit_path, kind).into_iter().filter(|v| v.to_string().contains("\"by\":\"user\"") && v.to_string().contains(&format!("\"{field}\":\"{value}\""))).count()
+        };
+        println!("sample record: {}", records(&audit_path, "web_navigated").last().map(|v| v.to_string()).unwrap_or_default());
+        assert!(user("web_origin_allowed", "origin", &other) >= 1, "the typed origin is approved by the user");
+        assert!(records(&audit_path, "web_origin_allowed").iter().any(|v| v.to_string().contains(&https) && !v.to_string().contains("\"cause\":\"typed\"")), "the redirect's origin is approved through the question");
+        assert!(user("web_navigated", "url", &format!("{other}/long")) >= 1, "the typed navigation");
+        assert!(records(&audit_path, "web_navigated").iter().any(|v| v.to_string().contains(&format!("{https}/login"))), "the redirect's target is recorded (as the page's act: the redirect is not the user's)");
+        assert!(user("web_navigated", "url", &format!("{other}/long")) >= 2, "the back navigation");
+        assert!(user("web_navigated", "url", &format!("{home}/events")) >= 1, "the new tab's address");
+        assert!(user("web_tab", "action", "opened") >= 2, "the two new tabs");
+        assert!(user("web_tab", "action", "switch") >= 2);
+        assert!(user("web_tab", "action", "close") >= 2);
+        let agent_acts = records(&audit_path, "web_navigated").into_iter().filter(|v| v.to_string().contains("\"by\":\"agent\"")).count();
+        assert_eq!(agent_acts, 1, "only the agent's own open is attributed to the agent");
+        for kind in ["web_navigated", "web_tab"] {
+            for v in records(&audit_path, kind) {
+                let s = v.to_string();
+                if s.contains("\"by\":\"user\"") {
+                    assert!(!s.contains(who.as_str()), "a user action is not attributed to the agent's conversation: {s}");
+                }
+            }
+        }
+
+        layer.end("test over").await;
+        page.abort();
     }
 }

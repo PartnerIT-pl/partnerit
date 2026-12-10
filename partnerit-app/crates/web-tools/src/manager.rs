@@ -766,6 +766,23 @@ impl WebManager {
         });
     }
 
+    /// Who causes the API-driven changes of a session now: the user while the user has control (the agents' calls are
+    /// refused then), otherwise the agent.
+    fn actor_label(&self, s: &Session) -> &'static str {
+        if s.paused() {
+            "user"
+        } else {
+            "agent"
+        }
+    }
+
+    /// A record of the session with the actor of [`WebManager::actor_label`]: the user's own context (no conversation)
+    /// while the user has control.
+    fn record_actor(&self, s: &Session, kind: &str, data: Value) {
+        let ctx = if s.paused() { s.ctx.user_context() } else { s.ctx.audit_context() };
+        record_with(&self.audit, &ctx, &s.name(), kind, data);
+    }
+
     fn on_event(&self, s: &Arc<Session>, e: SessionEvent) {
         match e {
             SessionEvent::TabOpened { tab, opener, .. } => {
@@ -773,12 +790,12 @@ impl WebManager {
                 if opener.is_some_and(|o| o == s.current_tab()) {
                     s.set_tab(&tab);
                 }
-                record(&self.audit, &s.ctx, "web_tab", json!({"action": "opened", "by": if by_page { "page" } else { "agent" }}));
+                self.record_actor(s, "web_tab", json!({"action": "opened", "by": if by_page { "page" } else { self.actor_label(s) }}));
                 self.bump();
             }
             SessionEvent::TabClosed { .. } => {
                 let _ = s.current_tab();
-                record(&self.audit, &s.ctx, "web_tab", json!({"action": "closed"}));
+                self.record_actor(s, "web_tab", json!({"action": "closed"}));
                 self.bump();
             }
             SessionEvent::TabChanged { tab, url, .. } => {
@@ -796,8 +813,8 @@ impl WebManager {
                         s.spawn(async move { m.ask_origin(&s2, n).await });
                     }
                 } else if n.top_level {
-                    let by = if n.cause.as_deref() == Some("api") { "agent" } else { "page" };
-                    record(&self.audit, &s.ctx, "web_navigated", json!({"url": origin_and_path(&n.url), "cause": n.cause, "redirect": n.redirect, "by": by}));
+                    let by = if n.cause.as_deref() == Some("api") { self.actor_label(s) } else { "page" };
+                    self.record_actor(s, "web_navigated", json!({"url": origin_and_path(&n.url), "cause": n.cause, "redirect": n.redirect, "by": by}));
                 }
             }
             SessionEvent::Dialog(d) => {
@@ -870,7 +887,8 @@ impl WebManager {
         let kind = if allow { "web_origin_allowed" } else { "web_origin_refused" };
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), kind, json!({"origin": n.origin, "by": by, "cause": n.cause, "top_level": n.top_level, "url": origin_and_path(&n.url)}));
         if allow && n.top_level {
-            record(&self.audit, &s.ctx, "web_navigated", json!({"url": origin_and_path(&n.url), "cause": n.cause, "redirect": n.redirect, "by": if n.cause.as_deref() == Some("api") { "agent" } else { "page" }}));
+            let by = if n.cause.as_deref() == Some("api") { self.actor_label(s) } else { "page" };
+            self.record_actor(s, "web_navigated", json!({"url": origin_and_path(&n.url), "cause": n.cause, "redirect": n.redirect, "by": by}));
         }
     }
 
@@ -1936,6 +1954,131 @@ impl WebManager {
         s.ctx.note_send();
         let tab = s.current_tab();
         s.web.input_from_user(&tab, events).map_err(|e| self.fail(&s, e))
+    }
+
+    // ---- the user's navigation (the window's address bar and tab strip)
+
+    /// The session for a navigation by the user: it exists, runs, and the user has control of it.
+    fn user_session(&self, name: &str) -> Result<Arc<Session>, Fail> {
+        let Some(s) = self.by_name(name) else {
+            return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no web session '{}'.", shown(name))));
+        };
+        self.alive(&s)?;
+        if !s.paused() {
+            return Err(Fail::new(code::BUSY, "not_in_control", "The agents control this session: take control (pause) before navigating.").with("session", json!(s.name())));
+        }
+        Ok(s)
+    }
+
+    /// The origin of an address the user typed: only http and https are opened (not file:, javascript:, data: or chrome:).
+    fn user_url(url: &str) -> Result<String, Fail> {
+        let origin = origin_of(url).filter(|o| o.starts_with("http://") || o.starts_with("https://"));
+        origin.ok_or_else(|| Fail::new(code::USAGE, "bad_url", "Only http and https addresses are opened.").with("url", json!(origin_and_path(url))))
+    }
+
+    /// An address the user typed is the user's approval of its origin: no question for it (redirects to other new
+    /// origins are still asked).
+    fn allow_typed_origin(&self, s: &Session, origin: &str) {
+        if s.web.origin_decision(origin) == Some(true) {
+            return;
+        }
+        s.web.decide_origin(origin, true);
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_origin_allowed", json!({"origin": origin, "by": "user", "cause": "typed", "top_level": true}));
+    }
+
+    /// The tabs of a session and the one the view shows and the agents act on (`None` when there is no such session).
+    pub fn user_tabs(&self, name: &str) -> Option<(Option<String>, Vec<partnerit_web::TabInfo>)> {
+        let s = self.by_name(name)?;
+        let tabs = s.web.tabs();
+        let active = s.current_tab();
+        Some((tabs.iter().any(|t| t.tab == active).then_some(active), tabs))
+    }
+
+    /// The user opens an address in the current tab. The records are those of the agent's navigation, with the user as
+    /// the actor (`by: "user"`), written by the session's event task.
+    pub async fn user_navigate(&self, name: &str, url: &str) -> Result<(), Fail> {
+        let s = self.user_session(name)?;
+        let origin = Self::user_url(url)?;
+        self.allow_typed_origin(&s, &origin);
+        let wait = self.settings.question_timeout + self.settings.load_wait;
+        let _g = self.action(&s).await?;
+        s.ctx.note_send();
+        let n = s.web.navigate(&s.current_tab(), url, wait).await.map_err(|e| self.fail(&s, e))?;
+        s.ctx.set_origin(&s.origin_of_tab(&n.tab));
+        self.bump();
+        Ok(())
+    }
+
+    /// The user goes one page back in the current tab.
+    pub async fn user_back(&self, name: &str) -> Result<(), Fail> {
+        let s = self.user_session(name)?;
+        let wait = self.settings.question_timeout + self.settings.load_wait;
+        let _g = self.action(&s).await?;
+        s.ctx.note_send();
+        let n = s.web.back(&s.current_tab(), wait).await.map_err(|e| self.fail(&s, e))?;
+        s.ctx.set_origin(&s.origin_of_tab(&n.tab));
+        self.bump();
+        Ok(())
+    }
+
+    fn user_tab_of(&self, s: &Session, tab: &str) -> Result<(), Fail> {
+        if s.web.tabs().iter().any(|t| t.tab == tab) {
+            return Ok(());
+        }
+        Err(Fail::new(code::USAGE, "no_such_tab", format!("There is no tab '{}' in session '{}'.", shown(tab), s.name())))
+    }
+
+    /// The user makes a tab the current one.
+    pub async fn user_tab_select(&self, name: &str, tab: &str) -> Result<(), Fail> {
+        let s = self.user_session(name)?;
+        self.user_tab_of(&s, tab)?;
+        s.ctx.note_send();
+        s.set_tab(tab);
+        s.ctx.set_origin(&s.origin_of_tab(tab));
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_tab", json!({"action": "switch", "by": "user"}));
+        self.bump();
+        Ok(())
+    }
+
+    /// The user closes a tab. The session's only tab stays (the user ends the session with Disconnect).
+    pub async fn user_tab_close(&self, name: &str, tab: &str) -> Result<(), Fail> {
+        let s = self.user_session(name)?;
+        self.user_tab_of(&s, tab)?;
+        if s.web.tabs().len() <= 1 {
+            return Err(Fail::new(code::USAGE, "last_tab", "This is the session's only tab; end the session with Disconnect."));
+        }
+        let _g = self.action(&s).await?;
+        s.ctx.note_send();
+        s.web.close_tab(tab).await.map_err(|e| self.fail(&s, e))?;
+        // The browser reports the close as an event: wait for it, so the list the window reads next no longer has the tab.
+        let gone = Instant::now() + Duration::from_secs(5);
+        while s.web.tabs().iter().any(|t| t.tab == tab) && Instant::now() < gone {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_tab", json!({"action": "close", "by": "user"}));
+        let _ = s.current_tab();
+        self.bump();
+        Ok(())
+    }
+
+    /// The user opens a new tab, which becomes the current one, and loads `url` in it when given.
+    pub async fn user_tab_new(&self, name: &str, url: Option<&str>) -> Result<(), Fail> {
+        let s = self.user_session(name)?;
+        let origin = url.map(Self::user_url).transpose()?;
+        let _g = self.action(&s).await?;
+        s.ctx.note_send();
+        let tab = s.web.new_tab().await.map_err(|e| self.fail(&s, e))?;
+        s.set_tab(&tab);
+        s.ctx.set_origin(&s.origin_of_tab(&tab));
+        self.bump();
+        if let (Some(url), Some(origin)) = (url, origin) {
+            self.allow_typed_origin(&s, &origin);
+            let wait = self.settings.question_timeout + self.settings.load_wait;
+            let n = s.web.navigate(&tab, url, wait).await.map_err(|e| self.fail(&s, e))?;
+            s.ctx.set_origin(&s.origin_of_tab(&n.tab));
+            self.bump();
+        }
+        Ok(())
     }
 
     /// The user ends the session from the window, whoever holds it. False when there is no such session.
