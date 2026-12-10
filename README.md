@@ -124,7 +124,8 @@ When the preparation of a launch finds something it works around (a project sett
 project that turns hooks off, an MCP server named like one of yours), the agent still starts, and the warnings stay in
 sight for that agent: its tab carries a warning mark, a "Launch warnings" button in the bar above the terminal unfolds
 the texts (Enter or Space; they come from the launch in English), and the sessions panel lists them under the agent.
-The audit log keeps them as one record, "Agent started with warnings".
+The audit log keeps them as one record, "Agent started with warnings", summed up in the list as their count and the
+first text.
 
 The agent's own shell may not reach around the application's browser (stage 8): the pre-tool hook refuses a browser
 (Chromium, Chrome, Edge, Brave, Firefox, ...), browser automation (Playwright, Puppeteer, Selenium, a WebDriver,
@@ -587,7 +588,8 @@ own questions (the host key, the SSH password) are the usual SSH questions and c
 
 A VNC session has its own row with the same actions as an RDP session (View desktop, Take control, Give back control,
 Hand to an agent, Disconnect). The row says how the session is protected: through an SSH tunnel (the tunnel is shown
-inside the row, with both of its ends), or with a warning for a direct, unencrypted connection, and a stronger one for a
+inside the row, with both of its ends; on Linux and macOS its local end is called a private socket on this computer,
+and "Socket path" under it unfolds the socket's full path for copying), or with a warning for a direct, unencrypted connection, and a stronger one for a
 server without a password. A tunnel whose VNC session is still being set up shows as a row of its own until the
 password is answered. Disconnecting a tunnelled session closes its tunnel too. The desktop's tab works as for RDP; the
 keys you type are sent as the characters they produce.
@@ -903,7 +905,9 @@ npm run check:contrast                           # colour pairs of both themes a
   time with the mix of features the Linux WebView has: one tab stop and arrow keys in the toolbar and the tab strip,
   the terminal keeping its keys, Escape and the return of focus for each dialog, panel and menu, the approval panel
   never approving by a key, and the password dialog. It exits 1 on any finding.
-  `--only <text>` limits the views, `--no-shots`, `--no-keys` and `--no-lint` skip a part.
+  `--only <text>` limits the views, `--no-shots`, `--no-keys` and `--no-lint` skip a part. Each run starts its own
+  Vite server on a free port of 127.0.0.1 (`PARTNERIT_PREVIEW_PORT=<port>` chooses one), so runs from several
+  checkouts or worktrees can go at the same time.
 </details>
 
 ### Server

@@ -226,7 +226,7 @@ export interface VncProtection {
 
 /** The two ends of the SSH tunnel of a VNC session. */
 export interface TunnelEnds {
-  /** `127.0.0.1:<port>` on this machine. */
+  /** On this machine: the path of a Unix socket in the private runtime directory (Unix), `127.0.0.1:<port>` (Windows). */
   local: string
   /** `host:port` as the SSH host sees it. */
   remote: string

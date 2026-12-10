@@ -18,10 +18,13 @@
 // (encrypted up to the SSH host), or a warning for a direct connection (VNC encrypts nothing) and a stronger one for a
 // server without a password. Its SSH tunnel is shown inside the row, as part of the session (ui-components/card: one
 // article per item, the parts in reading order); a tunnel whose VNC session does not exist yet (the password question
-// is still open) is a row of its own, without actions: it ends with its session.
+// is still open) is a row of its own, without actions: it ends with its session. The tunnel's local end is a Unix socket
+// in the private runtime directory on Unix (job-rrg.3), a long path that says nothing at a glance: the row calls it a
+// private socket and keeps the path, selectable for copying, in a closed disclosure and in the tooltip
+// (content-first-noise-reduction); on Windows it is `127.0.0.1:<port>`, short enough to be shown as it is.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, asApiError, type AgentView, type SessionRow } from '../api'
+import { api, asApiError, type AgentView, type SessionRow, type TunnelEnds } from '../api'
 import { withKeys } from '../keyboard'
 import { announce } from '../notify'
 import { closeSide, showView } from '../panels'
@@ -51,7 +54,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString()
 /** A path in pieces that each end with `/`, so a wrapped path breaks between directories before it breaks in a name. */
-const pathParts = (path: string) => path.split(/(?<=\/)/)
+const pathParts = (path: string) => path.split('/').map((p, i, all) => (i < all.length - 1 ? `${p}/` : p)).filter(Boolean)
 /** A DOM id of the row: kind and name, since the name alone may be shared. */
 const rowId = (s: SessionRow) => `session-${s.kind}-${s.name}`
 
@@ -94,6 +97,13 @@ const isRemoteDesktop = (s: SessionRow) => s.kind === 'rdp' || s.kind === 'vnc'
 
 /** The tunnel of a VNC session, while it is open. */
 const tunnelOf = (s: SessionRow) => services.sessions.find((x) => x.kind === 'tunnel' && x.name === s.name)
+
+/** The path of the tunnel's local socket (Unix), or null for a TCP end (`127.0.0.1:<port>`, Windows). */
+const socketOf = (e: TunnelEnds) => (e.local.startsWith('/') ? e.local : null)
+
+/** The two ends of a tunnel in a sentence. */
+const endsText = (e: TunnelEnds) =>
+  socketOf(e) ? t('vnc.tunnel.endsSocket', { remote: e.remote }) : t('vnc.tunnel.ends', { local: e.local, remote: e.remote })
 
 /**
  * The rows in the order the window sends them, without the tunnels that belong to a VNC row (they are shown inside
@@ -306,17 +316,32 @@ async function handOver(): Promise<void> {
         </p>
       </template>
       <!-- The SSH tunnel: inside its VNC row, or the row's own content while the VNC session is still being set up. -->
-      <p v-if="s.kind === 'tunnel' && s.tunnel" class="session-tunnel" data-testid="session-tunnel-ends">
-        <Icon name="tunnel" /><span>{{ t('vnc.tunnel.ends', { local: s.tunnel.local, remote: s.tunnel.remote }) }}</span>
-      </p>
+      <div v-if="s.kind === 'tunnel' && s.tunnel" class="session-tunnel">
+        <Icon name="tunnel" /><div class="session-tunnel-text">
+          <span data-testid="session-tunnel-ends" :data-local="socketOf(s.tunnel) ? 'socket' : 'tcp'" :title="socketOf(s.tunnel) ?? undefined">{{ endsText(s.tunnel) }}</span>
+          <details v-if="socketOf(s.tunnel)" class="session-socket">
+            <summary>{{ t('vnc.tunnel.socketPath') }}</summary>
+            <code class="session-socket-path" data-testid="session-tunnel-socket"><template v-for="(part, i) in pathParts(socketOf(s.tunnel)!)" :key="i">{{ part }}<wbr /></template></code>
+          </details>
+        </div>
+      </div>
       <section v-else-if="s.kind === 'vnc' && tunnelOf(s)?.tunnel" class="session-tunnel-part" data-testid="session-tunnel" :aria-labelledby="`${rowId(s)}-tunnel`">
         <p :id="`${rowId(s)}-tunnel`" class="panel-section-title">{{ t('vnc.tunnel.title') }}</p>
-        <p class="session-tunnel">
-          <Icon name="tunnel" /><span class="session-tunnel-text">
+        <div class="session-tunnel">
+          <Icon name="tunnel" /><div class="session-tunnel-text">
             <span class="mono" data-testid="session-tunnel-target">{{ tunnelOf(s)!.target }}</span>
-            <span class="muted" data-testid="session-tunnel-ends">{{ t('vnc.tunnel.ends', { local: tunnelOf(s)!.tunnel!.local, remote: tunnelOf(s)!.tunnel!.remote }) }}</span>
-          </span>
-        </p>
+            <span
+              class="muted"
+              data-testid="session-tunnel-ends"
+              :data-local="socketOf(tunnelOf(s)!.tunnel!) ? 'socket' : 'tcp'"
+              :title="socketOf(tunnelOf(s)!.tunnel!) ?? undefined"
+            >{{ endsText(tunnelOf(s)!.tunnel!) }}</span>
+            <details v-if="socketOf(tunnelOf(s)!.tunnel!)" class="session-socket">
+              <summary>{{ t('vnc.tunnel.socketPath') }}</summary>
+              <code class="session-socket-path" data-testid="session-tunnel-socket"><template v-for="(part, i) in pathParts(socketOf(tunnelOf(s)!.tunnel!)!)" :key="i">{{ part }}<wbr /></template></code>
+            </details>
+          </div>
+        </div>
       </section>
       <div class="entry-line">
         <StatusBadge :tone="STATE[s.state].tone" :icon="STATE[s.state].icon" data-testid="session-state" :data-state="s.state">{{ stateText(s) }}</StatusBadge>

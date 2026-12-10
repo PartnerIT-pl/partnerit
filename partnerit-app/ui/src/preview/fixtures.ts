@@ -99,7 +99,7 @@ export const sessions: SessionRow[] = [
   {
     kind: 'tunnel', name: 'ai-build-01-vnc-5901', target: 'demo-admin@build-01.example.test:22', host: 'build-01.example.test', systems: [], system_assigned: false,
     account: 'demo-admin', phase: 'ready', state: 'OPEN', holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null,
-    tunnel: { local: '127.0.0.1:41873', remote: 'localhost:5901' },
+    tunnel: { local: '/run/user/1000/partnerit/askpass/tunnel-1298517-1.sock', remote: 'localhost:5901' },
   },
   {
     kind: 'vnc', name: 'ai-build-01-vnc-5901', target: 'localhost:5901', host: 'build-01:1 (demo-admin)', systems: [], system_assigned: false,
@@ -117,7 +117,7 @@ export const sessions: SessionRow[] = [
   {
     kind: 'tunnel', name: 'ai-gate-01-vnc-5900', target: 'demo-admin@gate-01.example.test:22', host: 'gate-01.example.test', systems: [], system_assigned: false,
     account: 'demo-admin', phase: 'ready', state: 'OPEN', holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null,
-    tunnel: { local: '127.0.0.1:39211', remote: 'localhost:5900' },
+    tunnel: { local: '/run/user/1000/partnerit/askpass/tunnel-1298517-2.sock', remote: 'localhost:5900' },
   },
 ]
 

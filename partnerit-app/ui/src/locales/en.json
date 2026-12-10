@@ -562,6 +562,8 @@
       "exitCode": "exit code {code}",
       "connectFailed": "Connection to {target} failed: {reason}",
       "questions": "Questions asked: {n}",
+      "launchWarning": "Warning: {first}",
+      "launchWarnings": "Warnings: {n}. The first: {first}",
       "su": "su to {account} on {host}: {outcome}",
       "workMode": "From “{from}” to “{to}”",
       "agentDirectory": "From {previous} to {directory}",
@@ -1190,6 +1192,8 @@
     "tunnel": {
       "title": "SSH tunnel",
       "ends": "{local} on this computer to {remote} on the SSH host",
+      "endsSocket": "A private socket on this computer to {remote} on the SSH host",
+      "socketPath": "Socket path",
       "waiting": "Tunnel open, the VNC connection is being set up"
     },
     "confirm": {

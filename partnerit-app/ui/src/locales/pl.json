@@ -562,6 +562,8 @@
       "exitCode": "kod wyjścia {code}",
       "connectFailed": "Nie udało się połączyć z {target}: {reason}",
       "questions": "Zadane pytania: {n}",
+      "launchWarning": "Ostrzeżenie: {first}",
+      "launchWarnings": "Ostrzeżenia: {n}. Pierwsze: {first}",
       "su": "su na konto {account} na {host}: {outcome}",
       "workMode": "Z „{from}” na „{to}”",
       "agentDirectory": "Z {previous} do {directory}",
@@ -1190,6 +1192,8 @@
     "tunnel": {
       "title": "Tunel SSH",
       "ends": "{local} na tym komputerze do {remote} na hoście SSH",
+      "endsSocket": "Z prywatnego gniazda na tym komputerze do {remote} na hoście SSH",
+      "socketPath": "Ścieżka gniazda",
       "waiting": "Tunel otwarty, połączenie VNC jest w toku"
     },
     "confirm": {

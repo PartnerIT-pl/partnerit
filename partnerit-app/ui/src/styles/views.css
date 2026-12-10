@@ -1703,10 +1703,35 @@
 .session-tunnel-text {
   display: flex;
   flex-direction: column;
+  min-inline-size: 0;
 }
 
 .session-tunnel-text .muted {
   font-size: var(--text-sm);
+}
+
+/* The path of the tunnel's local socket: closed, under the sentence that names it; the path is data, set as code and
+   selectable for copying. */
+.session-socket {
+  font-size: var(--text-sm);
+}
+
+.session-socket > summary {
+  inline-size: fit-content;
+  min-block-size: var(--target-size);
+  align-content: center;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.session-socket-path {
+  display: block;
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .holder {

@@ -1,6 +1,7 @@
 // Screenshots and keyboard checks of the development preview (preview.html) in headless Chromium, driven over the
-// DevTools protocol with Node's own WebSocket. For development only: it starts its own Vite server on 127.0.0.1:5174
-// and a Chromium with a fresh profile in a temporary directory, which resolves no host but 127.0.0.1.
+// DevTools protocol with Node's own WebSocket. For development only: it starts its own Vite server on a free port of
+// 127.0.0.1 (or on PARTNERIT_PREVIEW_PORT when that is set), so runs from two checkouts do not meet on one server, and
+// a Chromium with a fresh profile in a temporary directory, which resolves no host but 127.0.0.1.
 //
 // Usage (from partnerit-app/ui, under the memory cap):
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs [--only <substring>] [--keys <substring>] [--no-shots] [--no-keys]
@@ -14,6 +15,7 @@
 // platform feature switched off. The script exits 1 when a keyboard check fails or the layout check finds something.
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -22,7 +24,16 @@ const out = join(ui, '..', 'tmp', 'ui-preview')
 const args = process.argv.slice(2)
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null
 const onlyKeys = args.includes('--keys') ? args[args.indexOf('--keys') + 1] : null
-const PORT = 5174
+/** A port nobody listens on now: the system picks it for a moment's listener, which closes before Vite binds it. */
+async function freePort() {
+  const server = createServer()
+  await new Promise((r, j) => server.once('error', j).listen(0, '127.0.0.1', r))
+  const { port } = server.address()
+  await new Promise((r) => server.close(r))
+  return port
+}
+const PORT = process.env.PARTNERIT_PREVIEW_PORT ? Number(process.env.PARTNERIT_PREVIEW_PORT) : await freePort()
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) throw new Error(`PARTNERIT_PREVIEW_PORT is not a port: ${process.env.PARTNERIT_PREVIEW_PORT}`)
 const BASE = `http://127.0.0.1:${PORT}/preview.html`
 const CHROMIUM = process.env.PARTNERIT_CHROMIUM ?? '/usr/sbin/chromium'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -41,16 +52,19 @@ process.on('exit', cleanup)
 process.on('SIGINT', () => process.exit(130))
 
 // ---- the Vite server
-const vite = spawn(join(ui, 'node_modules/.bin/vite'), ['--host', '127.0.0.1', '--port', String(PORT), '--strictPort'], { cwd: ui, stdio: ['ignore', 'pipe', 'pipe'] })
+// --bypass-lock: Vite refuses a second dev server of the same root, which keeps a developer from starting one twice;
+// this server is the run's own, on its own port, and a second run from the same checkout may run beside it.
+const vite = spawn(join(ui, 'node_modules/.bin/vite'), ['--host', '127.0.0.1', '--port', String(PORT), '--strictPort', '--bypass-lock'], { cwd: ui, stdio: ['ignore', 'pipe', 'pipe'] })
 children.push(vite)
 let viteLog = ''
 vite.stdout.on('data', (d) => (viteLog += d))
 vite.stderr.on('data', (d) => (viteLog += d))
 for (let i = 0; ; i++) {
+  // Our Vite must still be running: with the port taken it exits (--strictPort), and the page would come from another.
+  if (i > 100 || vite.exitCode !== null) throw new Error(`vite did not start on 127.0.0.1:${PORT}:\n${viteLog}`)
   try {
-    if ((await fetch(BASE)).ok) break
+    if ((await fetch(BASE)).ok && vite.exitCode === null) break
   } catch {}
-  if (i > 100 || vite.exitCode !== null) throw new Error(`vite did not start:\n${viteLog}`)
   await sleep(100)
 }
 
@@ -427,6 +441,7 @@ const VIEWS = [
   ['audit-failed', 'view=audit&filters=open&outcome=failed'],
   ['audit-folded', 'view=audit&filters=closed'],
   ['audit-none', 'view=audit&empty=1'],
+  ['audit-launch-warnings', 'view=audit&filters=closed'],
   ['incidents', 'view=incidents'],
   ['incidents-none', 'view=incidents&empty=1'],
   ['prompt-password', 'dialog=password'],
@@ -454,6 +469,7 @@ const VIEWS = [
   ['vnc-apple', 'dialog=vnc-apple'],
   ['sessions-vnc', 'panel=sessions&scroll=vnc'],
   ['sessions-tunnel', 'panel=sessions&scroll=tunnel'],
+  ['sessions-vnc-socket', 'panel=sessions&scroll=vnc'],
   ['desktop-vnc-agent', 'desktop=vnc-agent'],
   ['desktop-vnc-user', 'desktop=vnc-user'],
   ['vnc-disconnect', 'dialog=disconnect-vnc'],
@@ -559,6 +575,16 @@ if (!args.includes('--no-shots')) {
       // Only the view named 'audit' unfolds a record; 'audit-failed' shows the filtered list whole.
       if (view === 'audit') {
         await evaluate(`document.querySelectorAll('[data-testid=audit-toggle]')[6]?.click()`)
+        await sleep(200)
+      }
+      // The tunnelled VNC row with the path of its tunnel's local socket unfolded.
+      if (view === 'sessions-vnc-socket') {
+        await evaluate(`document.querySelector('[data-testid=session-row][data-kind=vnc] .session-socket')?.setAttribute('open', '')`)
+        await sleep(200)
+      }
+      // The list scrolled to the record of a launch's warnings, summed up in words.
+      if (view === 'audit-launch-warnings') {
+        await evaluate(`document.querySelector('[data-testid=audit-row][data-kind=agent_launch_warnings]')?.scrollIntoView({ block: 'center' })`)
         await sleep(200)
       }
       if (view === 'agent-warnings-open') {
@@ -812,6 +838,9 @@ async function keyChecks(mode, extra) {
     ok(true, 'the audit view opens with its heading focused')
     // The filters hold a draft: choosing an option does not read the list again; Apply does.
     await waitFor(`document.querySelectorAll('[data-testid=audit-row]').length > 0`)
+    // A launch's warnings are summed up in words (job-ptw): their count and the first one cut to a line, not raw JSON.
+    const launchSummary = `document.querySelector('[data-testid=audit-row][data-kind=agent_launch_warnings] [data-testid=audit-summary]')`
+    ok(await evaluate(`(() => { const c = ${launchSummary}; const s = c?.textContent.trim() ?? ''; return Boolean(c) && !c.querySelector('code') && s.startsWith('Warnings: 2. The first: the project settings file') && s.endsWith('…') })()`), 'a launch\'s warnings are summed up as their count and the first one', await evaluate(`${launchSummary}?.innerHTML`))
     const pages = await count('audit_page')
     await evaluate(`(() => { const s = document.querySelector('[data-testid=audit-filter-session]'); s.value = 'ssh-2'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
     await sleep(500)
@@ -1121,6 +1150,14 @@ async function keyChecks(mode, extra) {
     ok(await evaluate(`(() => { const r = document.querySelector('[data-testid=session-row][data-kind=tunnel][data-name="ai-gate-01-vnc-5900"]'); return Boolean(r) && r.querySelectorAll('button').length === 0 })()`), 'a tunnel whose session is not there yet is a row of its own, without actions', 'other')
     ok(await evaluate(`[...${direct}.querySelectorAll('[data-testid=session-warning]')].map((w) => w.dataset.warning).join(',') === 'no_password,unencrypted'`), 'a direct session without a password carries both warnings, the stronger first', await evaluate(`[...${direct}.querySelectorAll('[data-testid=session-warning]')].map((w) => w.dataset.warning).join(',')`))
     ok(await evaluate(`!${tunnelled}.querySelector('[data-testid=session-warning]') && Boolean(${tunnelled}.querySelector('[data-testid=session-protection]'))`), 'a tunnelled session says it is protected and warns of nothing', 'other')
+    // The tunnel's local end is a socket (job-kcy): the sentence names it without its long path, which is in a closed
+    // disclosure that the keyboard opens.
+    const socketPath = '/run/user/1000/partnerit/askpass/tunnel-1298517-1.sock'
+    ok(await evaluate(`(() => { const e = ${tunnelled}.querySelector('[data-testid=session-tunnel-ends]'); return e?.dataset.local === 'socket' && !e.textContent.includes('/run/') && e.title === '${socketPath}' })()`), 'the tunnel\'s socket is named in words, its path only in the tooltip and the disclosure', await evaluate(`${tunnelled}.querySelector('[data-testid=session-tunnel-ends]')?.textContent`))
+    await evaluate(`${tunnelled}.querySelector('.session-socket > summary').focus()`)
+    await key('Enter')
+    ok(await evaluate(`(() => { const d = ${tunnelled}.querySelector('.session-socket'); const p = d?.querySelector('[data-testid=session-tunnel-socket]'); return d.open && p.textContent === '${socketPath}' && p.getBoundingClientRect().height > 0 })()`), 'Enter on the disclosure shows the socket\'s path', 'closed')
+    await key('Enter')
     // The fixtures hold two SSH, two RDP, two VNC and one web session and two tunnels: seven without the tunnels.
     ok((await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent.trim()`)) === '7', 'the Sessions count leaves the tunnels out', await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent`))
 

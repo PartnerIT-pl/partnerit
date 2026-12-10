@@ -96,6 +96,14 @@ function summary(r: AuditRecord): { text: string; code: boolean } {
   return s === null ? { text: summaryOf(r), code: true } : { text: s, code: false }
 }
 
+/** A text of a record cut at a word to about one line of the summary column, with an ellipsis when it was cut. */
+function clip(text: string, max = 100): string {
+  if (text.length <= max) return text
+  const cut = text.slice(0, max)
+  const space = cut.lastIndexOf(' ')
+  return `${(space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:]+$/, '')}…`
+}
+
 function sentence(r: AuditRecord): string | null {
   const d = r.data ?? {}
   if (isSecret(r)) {
@@ -127,6 +135,11 @@ function sentence(r: AuditRecord): string | null {
   }
   if (r.kind === 'agent_directory_changed' && typeof d.directory === 'string') {
     return t('audit.summary.agentDirectory', { previous: String(d.previous ?? ''), directory: d.directory })
+  }
+  if (r.kind === 'agent_launch_warnings' && Array.isArray(d.warnings) && d.warnings.length) {
+    // The count and the first warning, cut to a line; every warning is in the record's details.
+    const first = clip(String(d.warnings[0]))
+    return d.warnings.length === 1 ? t('audit.summary.launchWarning', { first }) : t('audit.summary.launchWarnings', { n: d.warnings.length, first })
   }
   if (r.kind === 'ssh_su' && typeof d.outcome === 'string') {
     return t('audit.summary.su', { account: String(d.account ?? ''), host: String(d.host ?? ''), outcome: word('suOutcome', d.outcome) })
