@@ -1157,4 +1157,6 @@ a subagent.
 
 ## Licence
 
-The source is published at https://github.com/PartnerIT-pl/partnerit. Its licence is not decided yet.
+PartnerIT is free software under the GNU Affero General Public License, version 3 (AGPL-3.0): see
+[`LICENSE`](LICENSE). The source is published at https://github.com/PartnerIT-pl/partnerit. Third-party components
+(for example the bundled `bd`) keep their own licences.
