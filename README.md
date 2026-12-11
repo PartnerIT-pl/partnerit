@@ -41,8 +41,9 @@ PartnerIT is in pre-release: v0.1.1 is published on GitHub Releases (Linux packa
 for Apple silicon and the server's container image), and it can be built from source. On Linux, SSH work, approvals, secret redaction and the
 audit log work in the window, with the server or without it. Remote desktops (RDP, VNC) and the built-in browser are
 in progress: built and tested against local test containers, never run against a real Windows or macOS server or a
-real web panel. There is no Windows build to install yet: the window's source compiles on Windows (a debug build on a
-Windows 11 virtual machine), but the terminal core, the agents' connection to the window and the SSH password prompt
+real web panel. There is no Windows build of the window to install yet: the window's source compiles on Windows (a debug
+build on a Windows 11 virtual machine) and the terminal core runs there (ConPTY and a named pipe, tested on that machine
+through its own tests, not yet from the window), but the agents' connection to the window and the SSH password prompt
 have no Windows implementation, so they report "not supported on Windows yet". The macOS image has not been tested on
 a Mac.
 
@@ -437,7 +438,7 @@ partnerit-app  (Tauri 2: Rust + Vue 3)
 └── sidecar processes: the terminal core `partnerit-core` · `bd` (Beads, pinned by version and checksum)
 
 partnerit-core  (Rust, a separate process, the window's child)
-└── pseudo-terminals · screen models · attach streams and events over one private Unix socket
+└── pseudo-terminals · screen models · attach streams and events over one private Unix socket (Windows: ConPTY and a named pipe)
 
 partnerit-server  (Nuxt 4 + Drizzle + PostgreSQL)
 └── OAuth 2.0 authorization server · users and roles · synchronisation intake · manager views
@@ -445,8 +446,9 @@ partnerit-server  (Nuxt 4 + Drizzle + PostgreSQL)
 
 An agent is an ordinary CLI in one of the application's terminals; it sees the application's tools the same way it
 sees its built-in ones. The terminal core is the project's own ([`partnerit-core/README.md`](partnerit-core/README.md),
-protocol in [`partnerit-core/PROTOCOL.md`](partnerit-core/PROTOCOL.md)): the window starts it on a private socket,
-and it ends every program of its terminals when the window ends, also after a crash. It keeps nothing on disk.
+protocol in [`partnerit-core/PROTOCOL.md`](partnerit-core/PROTOCOL.md)): the window starts it on a private socket
+(on Windows a named pipe only the same user can open, with a random name per start), and it ends every program of its
+terminals when the window ends, also after a crash. It keeps nothing on disk.
 
 The guards are a port of proven shell drivers and approval hooks. A test on a shared corpus keeps the command patterns
 consistent with the original; where the port is deliberately stricter, the difference is listed with its reason. It
@@ -475,7 +477,8 @@ for the login; `scripts/check-release-has-no-test-driver.sh` (in `partnerit-app/
 reach a default build.
 
 A new checkout has no `sidecars/bin/` (it is ignored by git): run `sidecars/fetch.sh` and `sidecars/build-core.sh`
-first, and `build-core.sh` again after a change in `partnerit-core/`. `fetch.sh` supports Linux and macOS. The core's
+first, and `build-core.sh` again after a change in `partnerit-core/`. `fetch.sh` supports Linux and macOS. On Windows
+`build-core.sh` runs in Git Bash with the MSVC toolchain and installs `partnerit-core-x86_64-pc-windows-msvc.exe`. The core's
 own tests: `scripts/run-limited.sh -- cargo test --manifest-path partnerit-core/Cargo.toml` from the repository root.
 
 <details>
@@ -761,8 +764,9 @@ Status: in progress until the first workflow run and a test of the `.deb` on a r
 `docker run --privileged --rm tonistiigi/binfmt --install arm64`; the image is then built and pushed with buildx on `--publish`).
 This machine's system is built locally; the others are built by the GitHub Actions workflow `.github/workflows/release.yml`,
 which the script starts and waits for (the commit must be on `origin/main`). The Tauri CLI (`cargo install tauri-cli
---version '^2' --locked`) is needed for the window. The window and the core are **in progress for Windows**: the
-terminal core has no Windows implementation yet, so the script reports Windows as blocked and builds the other systems.
+--version '^2' --locked`) is needed for the window. The window is **in progress for Windows**: the script reports it as
+blocked there (the agent-launch helpers are Unix-only and the `bd` sidecar is not packaged for Windows), and the Windows
+job of the workflow builds the terminal core alone, as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip`.
 macOS installers are not signed. `--publish` refuses to run when the working tree is dirty, the commit is not on
 `origin/main` or the version is not greater than the last tag.
 **Signed packages and repositories**: with `--publish` the script signs the `.rpm` files it built with the project's GPG key

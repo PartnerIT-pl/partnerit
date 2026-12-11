@@ -23,8 +23,10 @@
 # "build linux"); the job "arch-aarch64" does the same for the arm64 .deb files, because the archlinux image has no arm64 build.
 # The pacman repositories are added by repos.yml (the release assets arch-x86_64 and arch-aarch64).
 #
-# Windows is expected to fail today (no Windows implementation of the terminal core, Unix-only helpers): its job runs
-# the script, which stops at once and prints the reason, and the other systems carry on.
+# Windows builds the terminal core only (a .zip with partnerit-core.exe): the window is still blocked there (Unix-only
+# agent-launch helpers and MCP socket server, no bd sidecar packaging; scripts/release.sh names the reason). The matrix
+# entry's "components" lists what a system can build; the Build step drops the rest of the requested components, so the
+# job succeeds and uploads the core. sidecars/build-core.sh runs in Git Bash with the MSVC toolchain of the runner.
 name: Release
 
 run-name: Release ${{ inputs.version || github.ref_name }}
@@ -116,10 +118,10 @@ jobs:
           sep=''
           for os in ${oses//,/ }; do
             case "$os" in
-              linux) entry='{"os":"linux","runner":"ubuntu-22.04","blocked":false}' ;;
-              linux-arm64) entry='{"os":"linux-arm64","runner":"ubuntu-22.04-arm","blocked":false}' ;;
-              macos) entry='{"os":"macos","runner":"macos-latest","blocked":false}' ;;
-              windows) entry='{"os":"windows","runner":"windows-latest","blocked":true}' ;;
+              linux) entry='{"os":"linux","runner":"ubuntu-22.04","blocked":false,"components":"app,core"}' ;;
+              linux-arm64) entry='{"os":"linux-arm64","runner":"ubuntu-22.04-arm","blocked":false,"components":"app,core"}' ;;
+              macos) entry='{"os":"macos","runner":"macos-latest","blocked":false,"components":"app,core"}' ;;
+              windows) entry='{"os":"windows","runner":"windows-latest","blocked":false,"components":"core"}' ;;
               *) echo "::error::unknown system '$os'"; exit 1 ;;
             esac
             matrix="$matrix$sep$entry"; sep=','
@@ -173,7 +175,7 @@ jobs:
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev
 
       - name: Tauri CLI
-        if: ${{ !matrix.blocked }}
+        if: ${{ !matrix.blocked && contains(matrix.components, 'app') && contains(needs.plan.outputs.only, 'app') }}
         run: cargo install tauri-cli --version '^2' --locked
 
       # The terminal core's .deb and .rpm are made by cargo-deb and cargo-generate-rpm (Linux only). The cache action
@@ -184,12 +186,28 @@ jobs:
           cargo deb --version >/dev/null 2>&1 || cargo install cargo-deb --version 3.8.0 --locked
           cargo generate-rpm --version >/dev/null 2>&1 || cargo install cargo-generate-rpm --version 0.21.1 --locked
 
+      # Only the requested components this system can build (matrix "components"); with none left nothing is built and
+      # the steps that keep or upload files are skipped.
       - name: Build
+        id: build
         shell: bash
-        run: scripts/release.sh "$VERSION" --only "$ONLY" --os "${{ matrix.os }}"
+        run: |
+          set -eu
+          only=""
+          for c in ${ONLY//,/ }; do
+            case ",${{ matrix.components }}," in *",$c,"*) only="${only:+$only,}$c" ;; esac
+          done
+          if [ -z "$only" ]; then
+            echo "Nothing of '$ONLY' can be built for ${{ matrix.os }} (it builds: ${{ matrix.components }})."
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ "$only" = "$ONLY" ] || echo "::notice::${{ matrix.os }} builds '$only' of '$ONLY' (it builds: ${{ matrix.components }})"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+          scripts/release.sh "$VERSION" --only "$only" --os "${{ matrix.os }}"
 
       - name: Keep the files as run artifacts
-        if: ${{ !matrix.blocked && needs.plan.outputs.publish != 'true' }}
+        if: ${{ !matrix.blocked && steps.build.outputs.built == 'true' && needs.plan.outputs.publish != 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: partnerit-${{ matrix.os }}
@@ -229,7 +247,7 @@ jobs:
           scripts/arch.sh sign "$PWD/dist/release/$VERSION"
 
       - name: Attach the files to the release
-        if: ${{ !matrix.blocked && needs.plan.outputs.publish == 'true' }}
+        if: ${{ !matrix.blocked && steps.build.outputs.built == 'true' && needs.plan.outputs.publish == 'true' }}
         shell: bash
         run: |
           set -eu

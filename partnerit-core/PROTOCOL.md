@@ -8,7 +8,8 @@ difference is stated next to the behaviour and summarised at the end.
 ## 1. Starting and stopping the core
 
 ```
-partnerit-core --socket <path> [--no-parent-watch] [--verbose]
+partnerit-core --socket <path> [--no-parent-watch] [--verbose]          (Linux, macOS)
+partnerit-core --pipe \\.\pipe\<name> [--no-parent-watch] [--verbose]    (Windows)
 ```
 
 The application starts the core as its own child process. The core stays in the foreground, never detaches, keeps
@@ -26,6 +27,16 @@ symbolic link), owned by the user the core runs as, with no permissions for the 
 creates the socket with mode 0600. A socket file left at the path by a core that was killed is replaced; a socket on
 which a process is listening, or any other file at the path, is refused (exit code 2). The core removes the socket when
 it exits.
+
+**The named pipe (Windows).** `--pipe` names a local pipe, `\\.\pipe\<name>` (at most 256 characters). The core creates
+it for the user it runs as only (a DACL with one entry, full access for that user; the default DACL of a pipe would also
+give read access to Everyone), refuses remote clients (`PIPE_REJECT_REMOTE_CLIENTS`) and creates its first instance with
+`FILE_FLAG_FIRST_PIPE_INSTANCE`, so a name that any process already uses is refused (exit code 2) instead of shared.
+Between clients one instance of the core's own always waits, so the name is never free while the core runs. The
+application chooses a new name with 128 random bits for every start and connects only when the pipe's server process
+(`GetNamedPipeServerProcessId`) is the core it started. A pipe is not a file: nothing is left to remove at exit. On
+Windows the parent pipe is an anonymous pipe; reading it fails with `ERROR_BROKEN_PIPE` once the parent has ended,
+which counts as end-of-file. Ctrl+C, Ctrl+Break and closing the console stand in for the signals below.
 
 **Shutdown.** The core shuts down when the parent pipe reaches end-of-file, on SIGTERM, SIGINT or SIGHUP, and after
 `server.stop`. It stops accepting connections and removes the socket; ends every running program (section 7); sends
@@ -271,9 +282,9 @@ When a connection ends, all its attaches end the same way.
 | `cols`, `rows` | the current size |
 | `created_ms`, `finished_ms` | Unix time in milliseconds; `finished_ms` null while running |
 | `state` | `live` or `finished` |
-| `pid` | the program's process id (also the id of its process group and session) |
+| `pid` | the program's process id (also the id of its process group and session; on Windows the first process of the terminal's job object) |
 | `exit_code`, `signal`, `reason` | null while running; see 5.6 |
-| `foreground` | `{"pid","name","argv","cwd"}` of the leader of the terminal's foreground process group, in `get`, `list` and `attach` replies of a running terminal. On Linux from `/proc`; elsewhere only `pid` is filled. |
+| `foreground` | `{"pid","name","argv","cwd"}` of the leader of the terminal's foreground process group, in `get`, `list` and `attach` replies of a running terminal. On Linux from `/proc`; on Windows, which has no foreground process group, the newest process of the terminal's job with its image name without `.exe` (`ssh.exe` reads `ssh`); elsewhere only `pid` is filled. |
 | `labels` | object of strings |
 | `name` | string or null |
 | `title` | the title the program set (`OSC 0`/`OSC 2`), control characters removed, at most 512 characters |
@@ -298,6 +309,18 @@ A session is swept only while it is provably still the program's: one of the pro
 must still be in the session. A session whose number was reused by an unrelated process after the program's whole
 session ended is therefore never touched; if no such proof is left, a leftover outlives the core instead. A process
 that left the session with `setsid` is not found, and on macOS only the process groups are signalled (not verified).
+
+**Windows.** Each terminal is a pseudo-console (ConPTY). The program is started suspended, put into a job object of its
+own and then resumed, so everything it starts belongs to the job. The job is created to end its processes when its last
+handle closes: when a finished terminal is released, and when the core ends in any way, a crash or a kill included,
+nothing of its programs is left (unless a process broke away from the job). Ending a program: closing the pseudo-console
+(its programs get `CTRL_CLOSE_EVENT`, the counterpart of SIGHUP); after one second, if it still runs, the job is
+terminated (Windows has no separate polite terminate; the exit code is then 1 and `signal` is always null). The console
+host keeps the output open after the program has ended, so the core closes the pseudo-console once the program has
+ended and its output has been quiet for 150 ms, and takes the last output until the console host closes the pipe (at
+most 0.5 s each). A `terminal.run` without `argv` starts PowerShell 7 (`pwsh.exe`) when it is on the program's `PATH`,
+else Windows PowerShell; `cmd.exe` or any other program is chosen by `argv`, which is quoted for the Microsoft C
+runtime's rules and found the way `CreateProcessW` finds it.
 
 ## 8. Events
 

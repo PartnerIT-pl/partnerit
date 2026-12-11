@@ -1,7 +1,7 @@
 //! Locating the bundled terminal core, `partnerit-core`.
 //!
 //! The build step `sidecars/build-core.sh` builds the core from `partnerit-core/` into
-//! `sidecars/bin/partnerit-core-<target triple>`. Two places hold it, searched in this order:
+//! `sidecars/bin/partnerit-core-<target triple>` (with `.exe` on Windows). Two places hold it, searched in this order:
 //!
 //! 1. next to the window's executable: the base `tauri.conf.json` lists it in `bundle > externalBin`, so tauri-build
 //!    copies it there in every cargo build (dev builds and tests; the build fails without it);
@@ -36,10 +36,6 @@ pub fn resource_candidate(resource_dir: &Path) -> PathBuf {
 /// Finds the core: next to the window's executable first, then in the bundle's resource directory
 /// (`app.path().resource_dir()`).
 pub fn locate(resource_dir: Option<&Path>) -> Result<PathBuf, ApiError> {
-    if cfg!(not(unix)) {
-        // The core has no Windows implementation yet (ConPTY and a named pipe are not written).
-        return Err(ApiError::with("sidecar_unsupported", json!({ "platform": std::env::consts::OS })));
-    }
     let exe = std::env::current_exe().map_err(|e| ApiError::with("sidecar_missing", json!({ "detail": e.to_string() })))?;
     locate_from(&exe, resource_dir)
 }
@@ -64,10 +60,10 @@ mod tests {
         let exe = d.path().join("partnerit-app");
         let err = locate_from(&exe, None).unwrap_err();
         assert_eq!(err.code, "sidecar_missing");
-        assert_eq!(err.data["searched"][0], d.path().join("partnerit-core").display().to_string());
+        assert_eq!(err.data["searched"][0], d.path().join(file_name()).display().to_string());
         assert_eq!(err.data["searched"].as_array().unwrap().len(), 1);
-        fs::write(d.path().join("partnerit-core"), b"core").unwrap();
-        assert_eq!(locate_from(&exe, None).unwrap(), d.path().join("partnerit-core"));
+        fs::write(d.path().join(file_name()), b"core").unwrap();
+        assert_eq!(locate_from(&exe, None).unwrap(), d.path().join(file_name()));
     }
 
     #[test]
@@ -78,17 +74,17 @@ mod tests {
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(res.join("core")).unwrap();
         let exe = bin.join("partnerit-app");
-        let in_res = res.join("core").join("partnerit-core");
+        let in_res = res.join("core").join(file_name());
         // Nothing yet: the error lists both searched paths, in the search order.
         let err = locate_from(&exe, Some(&res)).unwrap_err();
         assert_eq!(err.code, "sidecar_missing");
-        assert_eq!(err.data["searched"], json!([bin.join("partnerit-core").display().to_string(), in_res.display().to_string()]));
+        assert_eq!(err.data["searched"], json!([bin.join(file_name()).display().to_string(), in_res.display().to_string()]));
         // Only in the resource directory.
         fs::write(&in_res, b"resource core").unwrap();
         assert_eq!(locate_from(&exe, Some(&res)).unwrap(), in_res);
         // Both: the one next to the executable wins.
-        fs::write(bin.join("partnerit-core"), b"core").unwrap();
-        assert_eq!(locate_from(&exe, Some(&res)).unwrap(), bin.join("partnerit-core"));
+        fs::write(bin.join(file_name()), b"core").unwrap();
+        assert_eq!(locate_from(&exe, Some(&res)).unwrap(), bin.join(file_name()));
     }
 
     #[test]
@@ -96,7 +92,7 @@ mod tests {
         // tauri-build copied the sidecar next to the build's executables (`target/<profile>`); a test binary is
         // deeper (`target/<profile>/deps`, or `target/<profile>/build/<crate>/<hash>/out` with Cargo's newer layout).
         let exe = std::env::current_exe().unwrap();
-        let found = exe.ancestors().skip(1).take(6).find(|d| d.join("partnerit-core").is_file());
+        let found = exe.ancestors().skip(1).take(6).find(|d| d.join(file_name()).is_file());
         assert!(found.is_some(), "no partnerit-core in the directories above {}", exe.display());
     }
 }

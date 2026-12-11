@@ -9,7 +9,7 @@
 #                         linux: .deb .rpm .AppImage and, repackaged from the .deb, .pkg.tar.zst for Arch Linux (scripts/arch.sh; x86_64 here,
 #                         aarch64 by the workflow)   macos: .dmg   windows: .msi and an NSIS installer
 #                 core    the terminal core (partnerit-core) alone: linux .deb, .rpm and Arch .pkg.tar.zst (they install /usr/bin/partnerit-core;
-#                         the window carries its own private copy, so the two do not conflict), macos a .tar.gz
+#                         the window carries its own private copy, so the two do not conflict), macos a .tar.gz, windows a .zip
 #                 server  the container image ghcr.io/partnerit-pl/partnerit-server:<version> (Linux; --os does not apply)
 #   --os        operating systems to build for (default: linux,linux-arm64,windows,macos). linux is Linux x86_64 and
 #               linux-arm64 is Linux aarch64 (Raspberry Pi 4/5 with a 64-bit system). The host's system is built here
@@ -101,8 +101,7 @@ os_family() { echo "${1%-arm64}"; }
 # Why a component cannot be built for an operating system yet (empty when it can).
 blocked_reason() { # <component> <os>
   case "$2:$1" in
-    windows:app) echo "no Windows build of the window yet: the terminal core has no Windows implementation (ConPTY and a named pipe are not written; sidecars/build-core.sh refuses the platform), the agent-launch helpers (askpass, MCP bridge, hook bridge) use Unix sockets, peer credentials and /proc, and the Windows sidecar packaging (bd download, ConPTY files next to the core) is not written" ;;
-    windows:core) echo "the terminal core has no Windows implementation yet (ConPTY and a named pipe are not written; sidecars/build-core.sh refuses the platform)" ;;
+    windows:app) echo "no Windows build of the window yet: the agent-launch helpers (askpass, MCP bridge, hook bridge) and the window's MCP socket server use Unix sockets, peer credentials and /proc, and the Windows packaging of the bd sidecar is not written (the terminal core itself builds on Windows: --only core)" ;;
   esac
 }
 
@@ -296,12 +295,23 @@ build_core() { # <os>
 }
 
 build_core_archive() { # <triple>
-  local triple="$1" stage
-  echo "  + archive partnerit-core-$version-$triple.tar.gz (partnerit-core, LICENSE)"
+  local triple="$1" stage ext=""
+  case "$triple" in *-windows-*) ext=".exe" ;; esac
+  if [ -n "$ext" ]; then
+    echo "  + archive partnerit-core-$version-$triple.zip (partnerit-core.exe, LICENSE)"
+  else
+    echo "  + archive partnerit-core-$version-$triple.tar.gz (partnerit-core, LICENSE)"
+  fi
   [ "$dry" = 0 ] || return 0
   stage="$WORK/core-$triple/partnerit-core-$version-$triple"
-  mkdir -p "$stage" && cp "$PA/sidecars/bin/partnerit-core-$triple" "$stage/partnerit-core" && cp "$ROOT/LICENSE" "$stage/" || return 1
-  tar -C "$WORK/core-$triple" -czf "$OUT/partnerit-core-$version-$triple.tar.gz" "partnerit-core-$version-$triple" || return 1
+  mkdir -p "$stage" && cp "$PA/sidecars/bin/partnerit-core-$triple$ext" "$stage/partnerit-core$ext" && cp "$ROOT/LICENSE" "$stage/" || return 1
+  if [ -n "$ext" ]; then
+    # Windows (Git Bash): a .zip, made by PowerShell, which every Windows has; GNU tar there cannot write one.
+    rm -f "$OUT/partnerit-core-$version-$triple.zip"
+    powershell.exe -NoProfile -NonInteractive -Command "Compress-Archive -Path '$(cygpath -w "$stage")' -DestinationPath '$(cygpath -w "$OUT/partnerit-core-$version-$triple.zip")'" || return 1
+  else
+    tar -C "$WORK/core-$triple" -czf "$OUT/partnerit-core-$version-$triple.tar.gz" "partnerit-core-$version-$triple" || return 1
+  fi
 }
 
 # partnerit-core_<v>_<arch>.deb and partnerit-core-<v>-1.<arch>.rpm from the metadata in partnerit-core/Cargo.toml
