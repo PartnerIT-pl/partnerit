@@ -552,7 +552,12 @@ with the client address, or the rate limiter sees the proxy's address for every 
 Administrators create users under `/admin/users`; each user gets a one-time invitation link (valid 72 hours) to choose
 a password and enrol the authenticator. The desktop application registers once per installation
 (`POST /api/auth/device/register`) and then uses the authorization code flow with PKCE; every authorization shows the
-login page and needs the password and TOTP code, so a device can only be enrolled by the user typing them.
+login page and needs the password and TOTP code, so a device can only be enrolled by the user typing them. The registration
+may also carry `host` and `account`: labels the device (a core) reports about itself, the computer it runs on and the
+account it runs as. The route is public, so the server treats them as untrusted text: it refuses over-long values,
+control and markup characters and anything that looks like a secret, and the device list (`GET /api/admin/devices`;
+`q` also matches the host and the account) and the audit views return them as "reported by the device". Every device
+is a PartnerIT core, on a workstation or on a jumphost. The pages that show them are in progress.
 
 `npm run preview:pages` shows the pages with made-up data without a deployment (on `:38493`; `-- code <account>` prints a sign-in, `-- rebuild` and `-- stop` manage it). `npm run shots`, with the
 preview running, screenshots every page and state and checks headings, landmarks, labels, clipped text and target

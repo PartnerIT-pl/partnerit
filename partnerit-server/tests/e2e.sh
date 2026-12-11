@@ -119,6 +119,10 @@ E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" E
 "${LIM[@]}" npx tsx tests/duplicates-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
+# The labels a device reports at registration (host, account), without a server.
+"${LIM[@]}" npx tsx tests/device-labels-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
+
 # Synchronisation intake: checks that need no server (tokens, secret rules, validation), then the HTTP scenarios.
 "${LIM[@]}" npx tsx tests/sync-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))

@@ -83,6 +83,8 @@ export const auditRecord = pgTable(
     /** The reason of the application's own stub (`oversized`, `secret`). */
     withheld: text('withheld'),
     rejectedRule: text('rejected_rule'),
+    /** `{instance, host, account}` of the core that wrote the record (`data.context.core`), or null. */
+    core: jsonb('core'),
   },
   (t) => [
     primaryKey({ columns: [t.deviceId, t.number] }),

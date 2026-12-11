@@ -564,6 +564,33 @@ async function main() {
   check(revokedOnly.data?.items?.length >= 1 && revokedOnly.data.items.every((d) => d.revokedAt) && activeOnly.data?.items?.length >= 1 && activeOnly.data.items.every((d) => !d.revokedAt), 'the device list filters by state (revoked, active)')
   const deviceText = await adminCall('GET', '/api/admin/devices?q=BOB-LAPTOP')
   check(deviceText.data?.items?.length === 1 && deviceText.data.items[0].id === devI, 'the device list filters by part of the device name, any case')
+  // ---- devices: optional host and account labels at registration ----
+  const noLabels = await listAfter.data.items.find((d) => d.id === devA)
+  check(noLabels?.host === null && noLabels.account === null && !('kind' in noLabels), 'a device registered without the optional fields has no host and no account', JSON.stringify(noLabels))
+  const regCore = await http('POST', '/api/auth/device/register', { json: { name: 'jump01 (ops)', host: ' jump01.example.invalid ', account: 'ops' }, ip: freshIp() })
+  check(regCore.status === 200 && regCore.data?.device_id && Object.keys(regCore.data).sort().join() === 'device_id,redirect_uris', 'registration with host and account answers with device_id and redirect_uris', JSON.stringify(regCore.data))
+  const pendingCore = await adminCall('GET', '/api/admin/devices?limit=200')
+  check(!pendingCore.data.items.some((d) => d.id === regCore.data.device_id), 'a device that has not logged in yet is not in the device list')
+  const loginCore = await login({ deviceId: regCore.data.device_id, email: 'alice@example.invalid', secret: alice.secret })
+  check(loginCore.stage === 'done' && !!loginCore.tokens?.access_token, 'a registered device logs in', loginCore.stage)
+  const coreList = await adminCall('GET', '/api/admin/devices?limit=200')
+  const coreEntry = coreList.data.items.find((d) => d.id === regCore.data.device_id)
+  check(coreEntry?.host === 'jump01.example.invalid' && coreEntry.account === 'ops' && !('kind' in coreEntry), 'the device list shows the host and account of a device (trimmed)', JSON.stringify(coreEntry))
+  const byHost = await adminCall('GET', '/api/admin/devices?q=JUMP01.EXAMPLE')
+  check(byHost.data?.items?.length === 1 && byHost.data.items[0].id === regCore.data.device_id, 'the device list finds a device by part of its host, any case')
+  const byAccount = await adminCall('GET', '/api/admin/devices?q=OPS')
+  check(byAccount.data?.items?.some((d) => d.id === regCore.data.device_id), 'the device list finds a device by part of its account, any case')
+  const badRegs = [
+    ['a host with a control character', { host: 'jump\nhost' }, 400],
+    ['a host that is too long', { host: 'h'.repeat(300) }, 400],
+    ['an account with markup', { account: '<script>x</script>' }, 400],
+    ['an account that looks like a password', { account: 'ops password=hunter2' }, 400],
+    ['a host that is a private key header', { host: '-----BEGIN OPENSSH PRIVATE KEY-----' }, 400],
+    ['a blank host', { host: '   ' }, 400],
+  ]
+  const badResults2 = await Promise.all(badRegs.map(([, fields]) => http('POST', '/api/auth/device/register', { json: { name: 'bad-label', ...fields }, ip: freshIp() })))
+  badRegs.forEach(([what, , status], i) => check(badResults2[i].status === status && !badResults2[i].data?.device_id, `registration with ${what} is refused (${status})`, `${badResults2[i].status} ${JSON.stringify(badResults2[i].data).slice(0, 120)}`))
+  check(badResults2[2].data?.error === 'invalid_device_label' && !JSON.stringify(badResults2[3].data).includes('hunter2'), 'a refused label is named by field and rule and never echoed back', JSON.stringify(badResults2[3].data))
   const deleteSelf = await adminCall('DELETE', `/api/admin/users/${(await http('GET', '/api/me', { jar: adminJar })).data.id}`)
   check(deleteSelf.status === 400, 'an administrator cannot delete their own account (400)', String(deleteSelf.status))
   check(deleteSelf.data?.error === 'cannot_delete_self' && deleteSelf.data.v === 1, 'deleting oneself is the code cannot_delete_self', JSON.stringify(deleteSelf.data))

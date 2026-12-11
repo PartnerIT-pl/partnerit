@@ -77,7 +77,7 @@ export async function listDevicesPage(db: Db, query: Query) {
   const revoker = alias(user, 'revoker')
   const where = and(
     isNotNull(device.userId),
-    q ? or(ilike(device.name, contains(q)), ilike(user.name, contains(q)), ilike(user.email, contains(q)), ilike(device.userId, contains(q)), ilike(device.clientId, contains(q))) : undefined,
+    q ? or(ilike(device.name, contains(q)), ilike(device.host, contains(q)), ilike(device.account, contains(q)), ilike(user.name, contains(q)), ilike(user.email, contains(q)), ilike(device.userId, contains(q)), ilike(device.clientId, contains(q))) : undefined,
     state === 'revoked' ? isNotNull(device.revokedAt) : state === 'active' ? sql`${device.revokedAt} is null` : undefined,
     owner ? eq(device.userId, owner) : undefined,
   )
@@ -88,6 +88,8 @@ export async function listDevicesPage(db: Db, query: Query) {
       .select({
         id: device.clientId,
         name: device.name,
+        host: device.host,
+        account: device.account,
         userId: device.userId,
         userName: user.name,
         userEmail: user.email,

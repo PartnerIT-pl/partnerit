@@ -1,0 +1,44 @@
+// Unit checks of the labels a device reports at registration (server/lib/device-labels.ts) and of reading `core` out of
+// an audit record. Run by tests/e2e.sh as `npx tsx tests/device-labels-unit.ts`; one PASS/FAIL line per assertion.
+import { ACCOUNT_MAX, checkLabel, coreOf, HOST_MAX, LabelError } from '../server/lib/device-labels'
+
+let fails = 0
+const check = (ok: boolean, message: string) => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}: ${message}`)
+  if (!ok) fails++
+}
+const refusedWith = (field: 'host' | 'account', value: string) => {
+  try {
+    checkLabel(field, value)
+    return null
+  } catch (error) {
+    return error instanceof LabelError ? error.rule : 'other'
+  }
+}
+
+check(checkLabel('host', undefined) === null && checkLabel('account', null) === null, 'an absent label is null')
+check(checkLabel('host', '  jump01.example.invalid ') === 'jump01.example.invalid', 'a host name is trimmed and kept')
+check(checkLabel('account', 'DOMAIN\\ops.admin') === 'DOMAIN\\ops.admin' && checkLabel('account', "o'brien") === "o'brien", 'an account with a backslash or an apostrophe is kept')
+check(refusedWith('host', 'a'.repeat(HOST_MAX + 1)) === 'too_long' && checkLabel('host', 'abcdefghij.'.repeat(23).slice(0, HOST_MAX)) !== null, 'a host over the DNS limit is refused, one at the limit is kept')
+check(refusedWith('account', 'a'.repeat(ACCOUNT_MAX + 1)) === 'too_long', 'an account over the limit is refused')
+check(refusedWith('host', '   ') === 'empty', 'a blank label is refused')
+check(refusedWith('host', 'jump\nhost') === 'control_character' && refusedWith('account', 'ops\u0000') === 'control_character' && refusedWith('account', 'ops'+String.fromCharCode(0x202e)+'evil') === 'control_character', 'control, NUL and bidirectional override characters are refused')
+check(['<b>x</b>', 'a&b', 'a"b', 'a`b'].every((v) => refusedWith('account', v) === 'markup_character'), 'markup characters are refused')
+for (const [value, what] of [
+  ['-----BEGIN OPENSSH PRIVATE KEY-----', 'a private key header'],
+  ['ssh://ops:hunter2@host', 'credentials in a URL'],
+  ['ops password=hunter2', 'a password assignment'],
+  ['token: abcdef', 'a token assignment'],
+  ['ghp_abcdefghijklmnopqrstuvwxyz0123', 'a token prefix'],
+  ['0123456789abcdef0123456789abcdef01234567', 'a long hex run'],
+  ['Bearer abcdefghijklmnopqrstuvwxyz', 'a bearer value'],
+] as const) check(refusedWith('account', value) === 'secret_like', `${what} is refused as secret-like`)
+check(checkLabel('host', 'build-server-01.corp.example.invalid') !== null, 'an ordinary long host name is not secret-like')
+
+const record = (data: unknown) => ({ v: 1, data })
+check(JSON.stringify(coreOf(record({ context: { core: { instance: 'i1', host: 'h', account: 'a', extra: 'x' } } }))) === '{"instance":"i1","host":"h","account":"a"}', 'core is read from data.context.core, other keys dropped')
+check(coreOf(record({ core: { instance: 'i2' } }))?.instance === 'i2' && coreOf(record({ core: { instance: 'i2' } }))?.host === null, 'core is read from data.core, missing parts are null')
+check(coreOf(record({})) === null && coreOf(record({ context: { core: 'x' } })) === null && coreOf(null) === null && coreOf({}) === null, 'a record without a core gives null')
+check(coreOf(record({ core: { instance: 5, host: 'h'.repeat(400) } }))?.instance === null && coreOf(record({ core: { host: 'h'.repeat(400) } }))?.host?.length === HOST_MAX, 'non-text parts are null and long ones are clipped')
+
+if (fails) process.exit(1)

@@ -19,17 +19,27 @@ export interface Named {
   name: string | null
 }
 
+/** A device with the labels it reported at registration (`host` and `account` are untrusted text). */
+export interface NamedDevice extends Named {
+  host: string | null
+  account: string | null
+}
+
 /** `{id, name}` of users and devices, for the identifiers of a page of rows. A deleted user or device keeps its id and has no name. */
 export async function namesOf(db: Db, userIds: Iterable<string | null>, deviceIds: Iterable<string | null>) {
   const users = [...new Set([...userIds].filter((id): id is string => !!id))]
   const devices = [...new Set([...deviceIds].filter((id): id is string => !!id))]
   const userRows = users.length ? await db.select({ id: user.id, name: user.name }).from(user).where(inArray(user.id, users)) : []
-  const deviceRows = devices.length ? await db.select({ id: device.clientId, name: device.name }).from(device).where(inArray(device.clientId, devices)) : []
+  const deviceRows = devices.length ? await db.select({ id: device.clientId, name: device.name, host: device.host, account: device.account }).from(device).where(inArray(device.clientId, devices)) : []
   const userName = new Map(userRows.map((r) => [r.id, r.name]))
-  const deviceName = new Map(deviceRows.map((r) => [r.id, r.name]))
+  const deviceRow = new Map(deviceRows.map((r) => [r.id, r]))
   return {
     user: (id: string | null): Named | null => (id ? { id, name: userName.get(id) ?? null } : null),
-    device: (id: string | null): Named | null => (id ? { id, name: deviceName.get(id) ?? null } : null),
+    device: (id: string | null): NamedDevice | null => {
+      if (!id) return null
+      const row = deviceRow.get(id)
+      return { id, name: row?.name ?? null, host: row?.host ?? null, account: row?.account ?? null }
+    },
   }
 }
 

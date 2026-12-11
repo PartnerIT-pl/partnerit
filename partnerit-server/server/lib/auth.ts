@@ -21,7 +21,8 @@ import {
   RESOURCE_ID,
   SCOPES,
 } from './constants'
-import { canRegisterAnotherDevice, revokeDevicesOfUser, REVOKED_BY_USER_DELETION } from './devices'
+import { ACCOUNT_MAX, checkLabel, HOST_MAX, LabelError } from './device-labels'
+import { canRegisterAnotherDevice,revokeDevicesOfUser, REVOKED_BY_USER_DELETION } from './devices'
 import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
 import { revokeRefreshTokens } from './revocation'
 
@@ -134,6 +135,10 @@ function deviceRegistrationPlugin(db: Db, env: Env) {
           method: 'POST',
           body: z.object({
             name: z.string().trim().min(1).max(80).optional(),
+            // Optional labels of a device (see server/lib/device-labels.ts): a core names the host and the account it runs
+            // on. Untrusted: the route is public.
+            host: z.string().max(2 * HOST_MAX).optional(),
+            account: z.string().max(2 * ACCOUNT_MAX).optional(),
             redirect_uris: z.array(z.string().max(200)).min(1).max(4).optional(),
           }),
         },
@@ -145,6 +150,16 @@ function deviceRegistrationPlugin(db: Db, env: Env) {
               error_description: 'redirect URIs must be http://127.0.0.1[:port]/path or http://[::1][:port]/path (RFC 8252 section 7.3)',
               message: 'redirect URIs must be loopback addresses',
             })
+          }
+          let host: string | null
+          let account: string | null
+          try {
+            host = checkLabel('host', ctx.body.host)
+            account = checkLabel('account', ctx.body.account)
+          } catch (error) {
+            if (!(error instanceof LabelError)) throw error
+            // The answer names the field and the rule, never the value.
+            throw new APIError('BAD_REQUEST', { error: 'invalid_device_label', error_description: `${error.field} refused: ${error.rule}`, message: `${error.field} refused: ${error.rule}` })
           }
           if (!(await canRegisterAnotherDevice(db))) {
             throw new APIError('TOO_MANY_REQUESTS', { message: 'too many unfinished device registrations; try again later' })
@@ -169,7 +184,7 @@ function deviceRegistrationPlugin(db: Db, env: Env) {
               createdAt: now,
               updatedAt: now,
             })
-            await tx.insert(schema.device).values({ clientId, name: ctx.body.name ?? 'partnerit-app', createdAt: now })
+            await tx.insert(schema.device).values({ clientId, name: ctx.body.name ?? 'partnerit-app', host, account, createdAt: now })
           })
           return ctx.json({ device_id: clientId, redirect_uris: redirectUris })
         },

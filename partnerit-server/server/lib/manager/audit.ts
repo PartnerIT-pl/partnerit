@@ -33,6 +33,8 @@ function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Await
     hash: row.hash,
     withheld: row.withheld,
     rejected_rule: row.rejectedRule,
+    // `{instance, host, account}` of the core that wrote the record (from `data.context.core`), or null. Reported by the core.
+    core: row.core ?? null,
     uploaded_by: who.user(row.userId),
   }
 }

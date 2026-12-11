@@ -121,7 +121,7 @@ const auditA = auditChain(devA, [
 const auditB = auditChain(devB, [
   { ts: '2026-12-02T08:00:00.000Z', user: 'user-b', kind: 'login' },
   { ts: '2026-12-02T08:01:00.000Z', user: 'user-b', conversation: 'conv-b1', system: 'sys-3', host: 'host-3', session: 'sess-3', kind: 'tool_call_finished', data: call('ok', 'rdp_connect') },
-  { ts: '2026-12-02T08:02:00.000Z', user: 'user-b', kind: 'logout' },
+  { ts: '2026-12-02T08:02:00.000Z', user: 'user-b', kind: 'logout', data: { context: { core: { instance: 'core-1', host: 'jump01.example.invalid', account: 'ops' } } } },
 ])
 
 // beads (crates/feed/src/beads.rs)
@@ -299,6 +299,13 @@ check(ids(await get('mgr', '/api/manager/audit/chains?broken=1'), 'device').map(
   'the broken-only filter lists device A; an operator sees the chain of their own device only')
 const rec4 = await get('mgr', `/api/manager/audit/${devA.deviceId}/4`)
 check(rec4.data?.record.number === 4 && rec4.data.record.outcome === 'refused' && rec4.data.payload?.hash === auditA[3].hash && rec4.data.payload.data.tool === 'tmux_ssh_connect' && rec4.data.chain_break?.reason === 'broken_link', 'one audit record with its stored payload and the chain break it caused', rec4.text.slice(0, 300))
+// A record written by a core carries `core: {instance, host, account}` in its context (data.context.core): the list and the detail return it.
+const coreList = await get('mgr', '/api/manager/audit?limit=200')
+const coreRow = (d, n) => coreList.data?.items.find((r) => r.device.id === d.deviceId && r.number === n)
+check(JSON.stringify(Object.entries(coreRow(devB, 3)?.core ?? {}).sort()) === JSON.stringify([['account', 'ops'], ['host', 'jump01.example.invalid'], ['instance', 'core-1']]) && coreRow(devB, 1)?.core === null && coreRow(devA, 1)?.core === null, 'the audit list returns core {instance, host, account} for a record written by a core and null for the others', JSON.stringify(coreRow(devB, 3)?.core))
+const recCore = await get('mgr', `/api/manager/audit/${devB.deviceId}/3`)
+check(recCore.data?.record.core?.host === 'jump01.example.invalid' && recCore.data.payload?.data?.context?.core?.account === 'ops' && recCore.data.chain_break === null, 'the audit record detail returns core and keeps the context in the stored payload (the chain is still valid)')
+check(coreRow(devB, 3)?.device && !('kind' in coreRow(devB, 3).device) && 'host' in coreRow(devB, 3).device && 'account' in coreRow(devB, 3).device, 'the device in an audit row carries host and account')
 const rec7 = await get('mgr', `/api/manager/audit/${devA.deviceId}/7`)
 check(rec7.data?.record.rejected_rule === 'bearer_value' && rec7.data.payload === null && rec7.data.chain_break === null, 'the detail of a refused record has no payload')
 check((await get('mgr', `/api/manager/audit/${devA.deviceId}/99`)).status === 404 && (await get('mgr', `/api/manager/audit/${devA.deviceId}/x`)).status === 400 && (await get('b', `/api/manager/audit/${devA.deviceId}/1`)).status === 404, 'an unknown record is 404, a bad number 400, another operator\'s record 404')

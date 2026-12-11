@@ -50,6 +50,13 @@
       "when": 1797005553317,
       "tag": "0006_kb_fact_gone",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797024784731,
+      "tag": "0007_device_labels",
+      "breakpoints": true
     }
   ]
 }

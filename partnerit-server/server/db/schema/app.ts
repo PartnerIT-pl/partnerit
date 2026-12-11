@@ -25,6 +25,9 @@ export const device = pgTable(
   {
     clientId: text('client_id').primaryKey(),
     name: text('name').notNull(),
+    /** Host name and account the device reported at registration: untrusted labels (server/lib/device-labels.ts). */
+    host: text('host'),
+    account: text('account'),
     userId: text('user_id'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     firstSeenAt: timestamp('first_seen_at'),

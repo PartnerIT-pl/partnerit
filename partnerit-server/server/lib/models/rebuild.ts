@@ -11,7 +11,7 @@ import { applyItems, type Conn } from './apply'
 import type { ModelItem } from './util'
 
 /** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. */
-export const MODELS_VERSION = 4
+export const MODELS_VERSION = 5
 const STATE_NAME = 'sync-models'
 const PAGE = 500
 

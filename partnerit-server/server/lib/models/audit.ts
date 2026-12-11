@@ -8,6 +8,7 @@
 // chain head moves on to the record that broke it (the hash it carries), so one tampered or lost record is one flag, not
 // one for each record after it. A break is reported at the record where the chain resumes, which may be after a lost one.
 import type { auditRecord } from '../../db/schema'
+import { coreOf } from '../device-labels'
 import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
 
 export type AuditRow = typeof auditRecord.$inferInsert
@@ -38,6 +39,7 @@ export function foldAudit(item: ModelItem): AuditRow {
     hash: clip(p.hash, 64),
     withheld,
     rejectedRule: item.rejectedRule,
+    core: coreOf(p),
   }
 }
 
