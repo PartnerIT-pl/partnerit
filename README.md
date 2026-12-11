@@ -48,6 +48,12 @@ real web panel. There is no Windows build yet, and the macOS image has not been 
 - **Credentials stay with you.** An agent reaches a server through the application's SSH tools, in a terminal you can
   watch. The window asks you for the password, the one-time code and the host key; they go only to `ssh`, never
   through the agent or the model.
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-sessions-dark.png">
+    <img alt="The window with a shell tab and the Sessions panel: web-01.example.test is busy and held by Claude Code, with the background job tail -f /var/log/demo-app/access.log and its last command systemctl status demo-app; db-01.example.test is paused because you have the keyboard, with the button Hand back to the agent" src="branding/screenshot-sessions-light.png" width="720">
+  </picture>
+
 - **Risky commands wait for you, with their measured impact.** A destructive command such as `rm -r`,
   `git reset --hard` or a migration is held, whether the agent sends it to a server or runs it in its own shell. The
   application measures what it would touch without changing anything, for example "Files to delete: 1284, about
@@ -55,12 +61,29 @@ real web panel. There is no Windows build yet, and the macOS image has not been 
 - **Secrets are redacted, and every step is recorded.** A secret in a tool's output is replaced with a marker before
   it reaches the model, and each case becomes an incident that you confirm or dismiss. Tool calls, held commands and
   agent launches go into a local audit log whose records are linked by hashes, so a changed record shows as a break.
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-audit-dark.png">
+    <img alt="The Audit view, verified: 160 records. Among the newest: a session opened, an agent stopped, a failed su to root on web-01.example.test, a secret detected by the rule github_token whose text is not recorded, and a command held for approval, rm -rf /srv/demo-app/releases/2026-11-*, unfolded to show its fields" src="branding/screenshot-audit-light.png" width="720">
+  </picture>
+
 - **Agents remember the systems they work on.** Read-only collectors gather facts about each Linux host into a
   knowledge base with a generated architecture description, and each system has its own [Beads](https://github.com/gastownhall/beads)
   issue database that the agents read and write.
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-systems-dark.png">
+    <img alt="The Systems view: the systems Billing and Shop with their hosts, and two hosts without a system. Shop is selected and shows its generated ARCHITECTURE.md, with a Nodes table for web01.example.test (Debian 12) and db01.example.test (Rocky Linux 9.5) and a note that one detected secret is shown as a marker" src="branding/screenshot-systems-light.png" width="720">
+  </picture>
+
 - **A server for the team (optional).** Sign-in with password and TOTP, roles (`admin`, `manager`, `operator`), and
   shared views of the audit logs, incidents, issues and knowledge base that the desktop windows upload. Or run the
   window "Standalone": no login, no server, nothing uploaded.
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-server-system-dark.png">
+    <img alt="The server's page of the system Billing, marked with a prefix collision: its prefix, area and first and last seen times, links to its incidents, issues and audit records, and a table of four hosts with their addresses, SSH host keys or RDP certificate and the number of current facts" src="branding/screenshot-server-system-light.png" width="720">
+  </picture>
 
 **Agents.** PartnerIT starts the agent's own CLI in one of its terminals and gives it the application's tools through
 an MCP server, hooks and instructions generated for that launch. Supported today: Claude Code and GitHub Copilot CLI
@@ -182,6 +205,11 @@ HTTP login are questions in the window, and their answers never reach the agent.
 click, type, select and answer dialogs; a click on Delete and the like waits for the approval panel with a picture of
 the element; secrets on a page are redacted and recorded. "Show page" opens the page in a tab where you can take
 control (Ctrl+Shift+D). A page's file chooser and downloads are refused. Tested on Linux against local test pages only.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-browser-dark.png">
+  <img alt="A browser tab of the window, view only while the agents drive it: the users page of a demo admin console at admin.example.test lists four operator accounts, with the button Take control above it" src="branding/screenshot-browser-light.png" width="720">
+</picture>
 </details>
 
 <details>
@@ -202,6 +230,16 @@ writes incidents that never hold the secret.
 The visible terminal shows output unredacted. The window's Incidents view lists every incident of the device; you
 Confirm (a real leak) or Dismiss (not a secret) each one, which is audited and sent to the server. The manager's
 report is the server's page `/incidents/report`.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-incidents-dark.png">
+  <img alt="The Incidents view with All selected, three shown: an output of Copilot CLI too large to check, open; the rule aws_access_key in a tmux_ssh_run result on web-01.example.test, which reached the host, seen twice, open with Confirm and Dismiss; and the rule github_token, confirmed" src="branding/screenshot-incidents-light.png" width="720">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-server-report-dark.png">
+  <img alt="The server's incidents report: 70 incidents (67 detections, 2 outputs too large to check, 1 refused by the server), 90 occurrences, and bar tables by state (41 confirmed, 19 dismissed, 9 open, 1 refused) and by route" src="branding/screenshot-server-report-light.png" width="720">
+</picture>
 </details>
 
 <details>
@@ -453,7 +491,8 @@ npm run check:contrast                           # colour pairs of both themes a
 
 The preview takes the state from the address (for example `?view=audit`, `?panel=approvals&holds=2`, `lang=pl`,
 `fallback=1` to force the CSS and script fallbacks); the picture at the top of this file is
-`?tab=2&panel=approvals`. `npm run build` fails when anything of the preview reaches `dist/` or the bundle writes a `style` attribute, which
+`?tab=2&panel=approvals`, and the other pictures of the window are `?tab=1&panel=sessions`, `?view=audit`,
+`?view=incidents`, `?view=kb&kbsel=shop` and `?desktop=web-agent`. `npm run build` fails when anything of the preview reaches `dist/` or the bundle writes a `style` attribute, which
 the window's policy blocks. `npm run screenshots` renders every view in light, dark, 800 × 600, 2560 × 1080, twice the
 text size, fallbacks, forced colours and Polish under the window's style policy, looks for clipped or covered controls,
 low contrast and policy violations, runs the keyboard checks, and exits 1 on any finding.
