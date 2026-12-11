@@ -21,6 +21,7 @@ partnerit-mcp = { path = "../mcp" }
 partnerit-secrets = { path = "../secrets" }
 partnerit-systems = { path = "../systems" }
 partnerit-term-proto = { path = "../term-proto" }
+partnerit-tool-common = { path = "../tool-common" }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
 serde_json = "1"
 regex = "1"

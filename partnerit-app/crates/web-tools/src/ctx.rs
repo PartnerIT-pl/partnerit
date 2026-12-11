@@ -1,9 +1,10 @@
 //! The audit context of one web session and its custom audit records.
 //!
-//! The counterpart of `partnerit_desktop_tools::DesktopCtx` (the RDP and VNC tools' context), which names its session key
-//! after a closed `Transport` enum of the desktop families (`rdp-<uid>`, `vnc-<uid>`). A web session is not a remote
-//! desktop and its key is `web-<uid>`; this package may not change the shared crate, so the context is this crate's
-//! own, with the same fields and methods (deliberate copy; see the report of work package 8.2).
+//! The context is `partnerit_desktop_tools::DesktopCtx` with the transport `Transport::Web` (session key `web-<uid>`;
+//! the host is the current page's origin, [`WebCtx::set_host`]). Until job-jmb this module was a copy of it, because
+//! the desktop tools' `Transport` named only RDP and VNC; leases and redaction were copies too (`lease.rs`,
+//! `shield.rs`, now `partnerit_desktop_tools::lease` and `partnerit_desktop_tools::shield` over
+//! `partnerit-tool-common`).
 //!
 //! # Audit records
 //!
@@ -36,131 +37,15 @@
 //!
 //! What the user does while in control is not recorded, only the pause and the number of fields edited.
 
-use partnerit_audit::{Context, Event, Writer};
-use partnerit_identity::ConversationId;
-use serde_json::{json, Value};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+
+use partnerit_desktop_tools::Transport;
+
+pub use partnerit_desktop_tools::ctx::{event, record, record_with};
 
 /// What audit records and incidents of one web session need.
-pub struct WebCtx {
-    pub id: u64,
-    /// The unique part of the session key ([`partnerit_audit::new_session_uid`]), drawn once when the session is made.
-    uid: String,
-    name: String,
-    actor: Mutex<Option<ConversationId>>,
-    user_id: Option<String>,
-    /// The origin of the session's current page (where a secret came from).
-    origin: Mutex<String>,
-    /// Counts the input to the session that is not the application's own read (the agents' actions and the user's
-    /// input and answers): the approval of a held call is valid only while this is unchanged (see `partnerit-ssh`'s
-    /// `uncounted` for the same idea; here the application's reads simply never count).
-    sends: AtomicU64,
-    /// Numbers the secrets redacted from this session's tool results.
-    redaction: Mutex<partnerit_secrets::RedactionContext>,
-}
+pub type WebCtx = partnerit_desktop_tools::DesktopCtx;
 
-impl WebCtx {
-    pub fn new(id: u64, name: &str, user_id: Option<String>, origin: &str) -> WebCtx {
-        WebCtx {
-            id,
-            uid: partnerit_audit::new_session_uid(),
-            name: name.to_string(),
-            actor: Mutex::new(None),
-            user_id,
-            origin: Mutex::new(origin.to_string()),
-            sends: AtomicU64::new(0),
-            redaction: Mutex::new(partnerit_secrets::RedactionContext::new()),
-        }
-    }
-
-    pub fn redact(&self, text: &str) -> partnerit_secrets::Redaction {
-        self.redaction.lock().unwrap_or_else(|p| p.into_inner()).redact(text)
-    }
-
-    pub fn correlation_of(&self, text: &str, range: std::ops::Range<usize>) -> Option<partnerit_secrets::CorrelationKey> {
-        self.redaction.lock().unwrap_or_else(|p| p.into_inner()).correlation_of(text, range)
-    }
-
-    pub fn name(&self) -> String {
-        self.name.clone()
-    }
-
-    pub fn origin(&self) -> String {
-        self.origin.lock().unwrap_or_else(|p| p.into_inner()).clone()
-    }
-
-    pub fn set_origin(&self, origin: &str) {
-        *self.origin.lock().unwrap_or_else(|p| p.into_inner()) = origin.to_string();
-    }
-
-    pub fn user_id(&self) -> Option<String> {
-        self.user_id.clone()
-    }
-
-    pub fn set_actor(&self, who: &ConversationId) {
-        *self.actor.lock().unwrap_or_else(|p| p.into_inner()) = Some(who.clone());
-    }
-
-    pub fn note_send(&self) {
-        self.sends.fetch_add(1, Ordering::SeqCst);
-    }
-
-    pub fn sends(&self) -> u64 {
-        self.sends.load(Ordering::SeqCst)
-    }
-
-    /// `web-<uid>`: unique for the session and fixed for its life (job-8vg.51).
-    pub fn session_key(&self) -> String {
-        format!("web-{}", self.uid)
-    }
-
-    /// Who and where, for an incident of this session: the web path is the session key `web-<uid>` and the page's
-    /// origin as the host (the system, while a web page has no system of its own).
-    pub fn incident_parties(&self, who: Option<&ConversationId>) -> (partnerit_secrets::Who, partnerit_secrets::Where) {
-        let conversation = match who {
-            Some(c) => Some(c.clone()),
-            None => self.audit_context().conversation,
-        };
-        let origin = self.origin();
-        (
-            partnerit_secrets::Who { user: self.user_id.clone(), conversation },
-            partnerit_secrets::Where { system: Some(origin.clone()), host: Some(origin), session: Some(self.session_key()) },
-        )
-    }
-
-    pub fn audit_context(&self) -> Context {
-        Context {
-            user_id: self.user_id.clone(),
-            conversation: self.actor.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|c| c.clone()),
-            session_key: Some(self.session_key()),
-            ..Context::default()
-        }
-    }
-
-    /// The context with `who` as the actor, without changing the session's actor.
-    pub fn context_for(&self, who: &ConversationId) -> Context {
-        Context { conversation: Some(who.clone()), ..self.audit_context() }
-    }
-
-    /// The context of the user's own action (no conversation).
-    pub fn user_context(&self) -> Context {
-        Context { conversation: None, ..self.audit_context() }
-    }
-}
-
-/// Writes one custom record for a session with the session's actor; `data` gets the session's name.
-pub fn record(audit: &Writer, ctx: &WebCtx, kind: &str, data: Value) {
-    record_with(audit, &ctx.audit_context(), &ctx.name(), kind, data)
-}
-
-pub fn record_with(audit: &Writer, context: &Context, session: &str, kind: &str, mut data: Value) {
-    if let Value::Object(m) = &mut data {
-        m.insert("session".into(), json!(session));
-    }
-    let _ = audit.append(context, Event::Unknown { kind: kind.into(), data });
-}
-
-pub fn event(audit: &Writer, ctx: &WebCtx, e: Event) {
-    let _ = audit.append(&ctx.audit_context(), e);
+/// The context of a new web session: key `web-<uid>`, the starting page's origin as the host.
+pub fn new_ctx(id: u64, name: &str, user_id: Option<String>, origin: &str) -> WebCtx {
+    WebCtx::new(Transport::Web, id, name, user_id, origin)
 }

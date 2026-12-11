@@ -15,6 +15,7 @@ partnerit-identity = { path = "../identity" }
 partnerit-lease = { path = "../lease" }
 partnerit-mcp = { path = "../mcp" }
 partnerit-secrets = { path = "../secrets" }
+partnerit-tool-common = { path = "../tool-common" }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 serde_json = "1"
 time = { version = "0.3", default-features = false, features = ["std", "formatting", "macros"] }

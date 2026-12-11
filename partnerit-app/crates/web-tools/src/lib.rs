@@ -7,7 +7,8 @@
 //!   questions ([`responder::WebResponder`]), the gate, pause by the user, ending.
 //! - [`tools::register_tools`]: the tools on a `partnerit-mcp` registry. No tool runs a script in the page.
 //! - [`guard`]: what is refused or held (typed secrets, destructive labels, dangerous keys).
-//! - [`ctx`]: the session's audit context; its documentation lists the audit kinds of the web path.
+//! - [`ctx`]: the session's audit context; its documentation lists the audit kinds of the web path. The context,
+//!   the leases and the redaction of results are the desktop tools' (`partnerit-desktop-tools`, job-jmb).
 //! - [`certs`]: the file of known web certificates (origin and fingerprint).
 //! - [`mask`]: covering the fields the user edited in a screenshot.
 //!
@@ -18,11 +19,9 @@
 pub mod certs;
 pub mod ctx;
 pub mod guard;
-pub mod lease;
 pub mod manager;
 pub mod mask;
 pub mod responder;
-pub mod shield;
 pub mod tools;
 
 pub use manager::{default_name, find_element, Session, SessionInfo, WaitFor, WebManager, WebSettings};

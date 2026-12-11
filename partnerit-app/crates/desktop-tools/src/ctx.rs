@@ -1,5 +1,7 @@
-//! The audit context of one desktop session and the custom audit records (moved from `partnerit-rdp-tools`' `audit`
-//! module, where it was `RdpCtx`; the session key's prefix is now the transport's).
+//! The audit context of one desktop or web session and the custom audit records (moved from `partnerit-rdp-tools`'
+//! `audit` module, where it was `RdpCtx`; the session key's prefix is now the transport's). The web tools use it too
+//! since job-jmb (their `WebCtx` was a copy): for a web session the host is the current page's origin, which changes
+//! with a navigation ([`DesktopCtx::set_host`]).
 
 use partnerit_audit::{Context, Event, Writer};
 use partnerit_identity::ConversationId;
@@ -7,28 +9,34 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-/// The tool family a session belongs to. It names the records (`rdp_…`, `vnc_…`), the session key (`rdp-<uid>`,
-/// `vnc-<uid>`), the tools (`tmux_rdp_…`, `tmux_vnc_…`) and the texts for the agent.
+/// The tool family a session belongs to. It names the records (`rdp_…`, `vnc_…`, `web_…`), the session key
+/// (`rdp-<uid>`, `vnc-<uid>`, `web-<uid>`), the tools (`tmux_rdp_…`, `tmux_vnc_…`, `tmux_web_…`) and the texts for the
+/// agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     Rdp,
     Vnc,
+    /// A web session of the web tools (`partnerit-web-tools`): not a remote desktop, but the same session context,
+    /// leases and redaction (job-jmb).
+    Web,
 }
 
 impl Transport {
-    /// `rdp` or `vnc`: the prefix of the audit record kinds and of the session key.
+    /// `rdp`, `vnc` or `web`: the prefix of the audit record kinds and of the session key.
     pub fn prefix(self) -> &'static str {
         match self {
             Transport::Rdp => "rdp",
             Transport::Vnc => "vnc",
+            Transport::Web => "web",
         }
     }
 
-    /// `RDP` or `VNC`, for texts.
+    /// `RDP`, `VNC` or `web`, for texts.
     pub fn label(self) -> &'static str {
         match self {
             Transport::Rdp => "RDP",
             Transport::Vnc => "VNC",
+            Transport::Web => "web",
         }
     }
 
@@ -47,7 +55,8 @@ pub struct DesktopCtx {
     name: Mutex<String>,
     actor: Mutex<Option<ConversationId>>,
     user_id: Option<String>,
-    host: String,
+    /// The host of a desktop session (fixed), or the origin of a web session's current page.
+    host: Mutex<String>,
     /// Counts the input and the jobs sent to the session that are not the application's own (the approval of a held
     /// call is valid only while this is unchanged).
     sends: AtomicU64,
@@ -64,7 +73,7 @@ impl DesktopCtx {
             name: Mutex::new(name.to_string()),
             actor: Mutex::new(None),
             user_id,
-            host: host.to_string(),
+            host: Mutex::new(host.to_string()),
             sends: AtomicU64::new(0),
             redaction: Mutex::new(partnerit_secrets::RedactionContext::new()),
         }
@@ -78,8 +87,13 @@ impl DesktopCtx {
         self.redaction.lock().unwrap_or_else(|p| p.into_inner()).correlation_of(text, range)
     }
 
-    pub fn host(&self) -> &str {
-        &self.host
+    pub fn host(&self) -> String {
+        self.host.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// A web session's page moved to another origin (a desktop session's host never changes).
+    pub fn set_host(&self, host: &str) {
+        *self.host.lock().unwrap_or_else(|p| p.into_inner()) = host.to_string();
     }
 
     pub fn name(&self) -> String {
@@ -102,12 +116,13 @@ impl DesktopCtx {
         self.sends.load(Ordering::SeqCst)
     }
 
-    /// `rdp-<uid>` or `vnc-<uid>`: unique for the session and fixed for its life (job-8vg.51).
+    /// `rdp-<uid>`, `vnc-<uid>` or `web-<uid>`: unique for the session and fixed for its life (job-8vg.51).
     pub fn session_key(&self) -> String {
         format!("{}-{}", self.transport.prefix(), self.uid)
     }
 
-    /// Who and where, for an incident of this session.
+    /// Who and where, for an incident of this session. A web session's place is its key and the page's origin as the
+    /// host (the system too, while a web page has no system of its own).
     pub fn incident_parties(&self, who: Option<&ConversationId>) -> (partnerit_secrets::Who, partnerit_secrets::Where) {
         let conversation = match who {
             Some(c) => Some(c.clone()),
@@ -115,7 +130,7 @@ impl DesktopCtx {
         };
         (
             partnerit_secrets::Who { user: self.user_id.clone(), conversation },
-            partnerit_secrets::Where { system: Some(self.host.clone()), host: Some(self.host.clone()), session: Some(self.session_key()) },
+            partnerit_secrets::Where { system: Some(self.host()), host: Some(self.host()), session: Some(self.session_key()) },
         )
     }
 
@@ -131,6 +146,11 @@ impl DesktopCtx {
     /// The context with `who` as the actor, without changing the session's actor (for a refusal).
     pub fn context_for(&self, who: &ConversationId) -> Context {
         Context { conversation: Some(who.clone()), ..self.audit_context() }
+    }
+
+    /// The context of the user's own action (no conversation).
+    pub fn user_context(&self) -> Context {
+        Context { conversation: None, ..self.audit_context() }
     }
 }
 

@@ -618,7 +618,8 @@ async fn secrets_on_the_page_are_redacted_and_typed_secrets_refused() {
         let inc = fx.incidents.0.lock().unwrap();
         let i = serde_json::to_value(&inc[0]).unwrap();
         assert_eq!(i["where"]["host"], fx.c.origin(), "{i}");
-        assert_eq!(i["where"]["session"], "web-1", "{i}");
+        // The session key is `web-<uid>` (job-8vg.51), not the session number.
+        assert!(i["where"]["session"].as_str().is_some_and(|k| k.starts_with("web-") && k.len() > "web-".len()), "{i}");
         assert!(!i.to_string().contains(SECRET_KEY));
     }
     // No picture of a page with a secret.

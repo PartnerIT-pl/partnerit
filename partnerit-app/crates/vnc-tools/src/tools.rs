@@ -167,7 +167,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
         });
         reg(
             "tmux_vnc_screenshot",
-            "Take a screenshot of the VNC desktop: a PNG image with a red coordinate grid every 100 px (labels give desktop coordinates; click there). Optional `region` cuts a part at full resolution (the grid keeps desktop coordinates). This is also how you read the output of a command you typed into a terminal; take a screenshot before and after every action.",
+            "Take a screenshot of the VNC desktop: a PNG image with a red coordinate grid every 100 px (labels give desktop coordinates; click there). Optional `region` cuts a part at full resolution (the grid keeps desktop coordinates). This is also how you read the output of a command you typed into a terminal; take a screenshot before and after every action. The picture is not checked for secrets (secret detection reads text only), so whatever the desktop shows reaches you as it is and no incident is recorded; do not open a file or a window with credentials to read it off the screen.",
             schema(
                 json!({
                     "region": {"type": "object", "description": "Part of the desktop: {x, y, width, height} in desktop pixels", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}}},

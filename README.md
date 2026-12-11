@@ -400,9 +400,13 @@ launch directory under `$XDG_RUNTIME_DIR/partnerit/launches/` that only you can 
 launch ends; it is started with `--sync-session=off`. Export commands such as `/share` write wherever you tell them,
 outside the redaction.
 
-Secret detection reads text only. When a tool hands the agent an image, such as a PDF page that Claude Code's Read
-tool returns as a picture or a screenshot from a tool other than the application's own, a secret visible in that
-image reaches the model unchecked and is not recorded as an incident. Hand text to the agent where you can.
+Secret detection reads text only. When a tool hands the agent an image, a secret visible in that image reaches the
+model unchecked and is not recorded as an incident. That includes the application's own `tmux_rdp_screenshot` and
+`tmux_vnc_screenshot`: whatever the remote desktop shows goes to the agent as it is, and the audit's size of an RDP
+command's output (`output_bytes`) counts its text only. `tmux_web_screenshot` is refused while the page's text holds a
+secret and covers the fields you edited, but text drawn inside a picture or a canvas on the page is not read either.
+The same goes for a PDF page that Claude Code's Read tool returns as a picture, or a screenshot from another tool.
+Hand text to the agent where you can: `tmux_rdp_exec` output and web page snapshots are text and are redacted.
 
 ## Architecture
 

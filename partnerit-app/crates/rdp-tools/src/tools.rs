@@ -149,7 +149,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
         });
         reg(
             "tmux_rdp_screenshot",
-            "Take a screenshot of the remote desktop: a PNG image with a red coordinate grid every 100 px (labels give desktop coordinates; click there). Optional `region` cuts a part at full resolution (the grid keeps desktop coordinates). Prefer tmux_rdp_exec to reading text off the screen; take a screenshot before and after every GUI action.",
+            "Take a screenshot of the remote desktop: a PNG image with a red coordinate grid every 100 px (labels give desktop coordinates; click there). Optional `region` cuts a part at full resolution (the grid keeps desktop coordinates). Prefer tmux_rdp_exec to reading text off the screen (its text output is redacted); take a screenshot before and after every GUI action. The picture is not checked for secrets (secret detection reads text only), so whatever the desktop shows reaches you as it is and no incident is recorded; do not open a file or a window with credentials to read it off the screen.",
             schema(
                 json!({
                     "region": {"type": "object", "description": "Part of the desktop: {x, y, width, height} in desktop pixels", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}}},

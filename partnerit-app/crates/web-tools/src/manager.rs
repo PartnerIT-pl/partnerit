@@ -20,9 +20,9 @@
 use crate::certs::KnownCertificates;
 use crate::ctx::{event, record, record_with, WebCtx};
 use crate::guard::{self, Block};
-use crate::lease::{LeaseBook, Ticket};
+use partnerit_desktop_tools::lease::{LeaseBook, Ticket};
 use crate::responder::*;
-use crate::shield::Shield;
+use partnerit_desktop_tools::shield::{Shield, PAGE_REACH};
 use partnerit_approvals::{Approvals, HoldSpec, State as ApprovalState, Status as ApprovalStatus};
 use partnerit_audit::{Event, Writer};
 use partnerit_desktop_tools::shield::{cut_redacted, SinkSlot};
@@ -52,8 +52,6 @@ pub const MAX_WAIT: Duration = Duration::from_secs(120);
 /// Longest `tmux_web_ask_user`.
 pub const MAX_ASK: Duration = Duration::from_secs(900);
 
-/// The note of every held web action: no read-only measurement of a web page exists.
-pub const NOT_MEASURABLE: &str = "Not measurable on a web page: what the action does is known only to the web application. Look at the element and its page.";
 
 /// Settings of the web layer. Set by the application (and by tests); never from tool parameters.
 #[derive(Clone)]
@@ -178,7 +176,7 @@ impl Session {
     }
 
     fn origin_of_tab(&self, tab: &str) -> String {
-        origin_of(&self.page(tab).0).unwrap_or_else(|| self.ctx.origin())
+        origin_of(&self.page(tab).0).unwrap_or_else(|| self.ctx.host())
     }
 
     fn spawn(&self, f: impl std::future::Future<Output = ()> + Send + 'static) {
@@ -630,7 +628,8 @@ impl WebManager {
                 partnerit_secrets::Who { user: self.settings.user_id.clone(), conversation: Some(who.clone()) },
                 partnerit_secrets::Where { system: origin_of(url), host: origin_of(url), session: None },
                 "tmux_web_open",
-            ),
+            )
+            .with_reach(PAGE_REACH),
         };
         self.done(sh, r)
     }
@@ -686,7 +685,7 @@ impl WebManager {
                 return Err(Fail::new(c, kind, format!("The browser could not be started: {e}. {advice}")));
             }
         };
-        let ctx = Arc::new(WebCtx::new(id, &name, self.settings.user_id.clone(), &origin));
+        let ctx = Arc::new(crate::ctx::new_ctx(id, &name, self.settings.user_id.clone(), &origin));
         ctx.set_actor(who);
         let tab = web.first_tab().unwrap_or_default();
         let s = Arc::new(Session {
@@ -744,7 +743,7 @@ impl WebManager {
     }
 
     fn navigated_json(&self, s: &Session, v: &mut Value, n: &Navigated) {
-        s.ctx.set_origin(&s.origin_of_tab(&n.tab));
+        s.ctx.set_host(&s.origin_of_tab(&n.tab));
         v["loaded"] = json!(n.loaded);
         if let Some(e) = &n.error {
             v["load_error"] = json!(e);
@@ -802,7 +801,7 @@ impl WebManager {
             SessionEvent::TabChanged { tab, url, .. } => {
                 if tab == s.current_tab() {
                     if let Some(o) = origin_of(&url) {
-                        s.ctx.set_origin(&o);
+                        s.ctx.set_host(&o);
                     }
                 }
                 self.bump();
@@ -1139,7 +1138,7 @@ impl WebManager {
                 outcome: Outcome::Unmeasured { action: call.action, labels: vec![label.clone()] },
                 items: Vec::new(),
                 more: 0,
-                notes: vec![Note::GuiLabel { label }, Note::CommandError { text: NOT_MEASURABLE.into() }],
+                notes: vec![Note::GuiLabel { label }, Note::WebUnmeasured],
             }],
         };
         let sends = s.ctx.sends();
@@ -1181,7 +1180,7 @@ impl WebManager {
             let tab = s.current_tab();
             let snap = s.web.snapshot(&tab).await.map_err(|e| self.fail(&s, e))?;
             *s.baseline.lock().unwrap_or_else(|p| p.into_inner()) = Some(who.clone());
-            s.ctx.set_origin(&origin_of(&snap.url).unwrap_or_else(|| s.ctx.origin()));
+            s.ctx.set_host(&origin_of(&snap.url).unwrap_or_else(|| s.ctx.host()));
             let red = sh.text("snapshot", &snap.text);
             let (text, cut) = cut_redacted(red, MAX_TEXT_BYTES);
             let mut v = json!({
@@ -1681,7 +1680,7 @@ impl WebManager {
                     let id = pick(tab)?;
                     s.ctx.note_send();
                     s.set_tab(&id);
-                    s.ctx.set_origin(&s.origin_of_tab(&id));
+                    s.ctx.set_host(&s.origin_of_tab(&id));
                     record(&self.audit, &s.ctx, "web_tab", json!({"action": "switch", "by": "agent"}));
                     self.bump();
                     json!({"switched_to": id, "next": "Take a snapshot of this tab before acting on it."})
@@ -1744,7 +1743,7 @@ impl WebManager {
                     picture: None,
                     action: UnmeasuredAction::Other,
                     label: String::new(),
-                    origin: s.ctx.origin(),
+                    origin: s.ctx.host(),
                     tab: s.current_tab(),
                     element: None,
                 };
@@ -2014,7 +2013,7 @@ impl WebManager {
         let _g = self.action(&s).await?;
         s.ctx.note_send();
         let n = s.web.navigate(&s.current_tab(), url, wait).await.map_err(|e| self.fail(&s, e))?;
-        s.ctx.set_origin(&s.origin_of_tab(&n.tab));
+        s.ctx.set_host(&s.origin_of_tab(&n.tab));
         self.bump();
         Ok(())
     }
@@ -2026,7 +2025,7 @@ impl WebManager {
         let _g = self.action(&s).await?;
         s.ctx.note_send();
         let n = s.web.back(&s.current_tab(), wait).await.map_err(|e| self.fail(&s, e))?;
-        s.ctx.set_origin(&s.origin_of_tab(&n.tab));
+        s.ctx.set_host(&s.origin_of_tab(&n.tab));
         self.bump();
         Ok(())
     }
@@ -2044,7 +2043,7 @@ impl WebManager {
         self.user_tab_of(&s, tab)?;
         s.ctx.note_send();
         s.set_tab(tab);
-        s.ctx.set_origin(&s.origin_of_tab(tab));
+        s.ctx.set_host(&s.origin_of_tab(tab));
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_tab", json!({"action": "switch", "by": "user"}));
         self.bump();
         Ok(())
@@ -2079,13 +2078,13 @@ impl WebManager {
         s.ctx.note_send();
         let tab = s.web.new_tab().await.map_err(|e| self.fail(&s, e))?;
         s.set_tab(&tab);
-        s.ctx.set_origin(&s.origin_of_tab(&tab));
+        s.ctx.set_host(&s.origin_of_tab(&tab));
         self.bump();
         if let (Some(url), Some(origin)) = (url, origin) {
             self.allow_typed_origin(&s, &origin);
             let wait = self.settings.question_timeout + self.settings.load_wait;
             let n = s.web.navigate(&tab, url, wait).await.map_err(|e| self.fail(&s, e))?;
-            s.ctx.set_origin(&s.origin_of_tab(&n.tab));
+            s.ctx.set_host(&s.origin_of_tab(&n.tab));
             self.bump();
         }
         Ok(())

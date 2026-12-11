@@ -3931,6 +3931,7 @@ dependencies = [
  "partnerit-lease",
  "partnerit-mcp",
  "partnerit-secrets",
+ "partnerit-tool-common",
  "png",
  "serde_json",
  "time",
@@ -4174,6 +4175,7 @@ dependencies = [
  "partnerit-secrets",
  "partnerit-systems",
  "partnerit-term-proto",
+ "partnerit-tool-common",
  "regex",
  "serde_json",
  "tempfile",
@@ -4252,6 +4254,20 @@ dependencies = [
  "png",
  "serde_json",
  "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "partnerit-tool-common"
+version = "0.1.0"
+dependencies = [
+ "partnerit-audit",
+ "partnerit-identity",
+ "partnerit-lease",
+ "partnerit-secrets",
+ "serde_json",
+ "tempfile",
+ "time",
  "tokio",
 ]
 

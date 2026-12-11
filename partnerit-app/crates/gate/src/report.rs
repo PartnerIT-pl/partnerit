@@ -338,6 +338,9 @@ pub enum Note {
     LastScreenshot { path: Option<String>, age_secs: Option<u64> },
     GuiLabel { label: String },
     GuiUnmeasured,
+    /// A held web action (`partnerit-web-tools`): no read-only measurement of a web page exists. Its own kind since
+    /// job-jmb; the web tools used `CommandError` with this text before.
+    WebUnmeasured,
 }
 
 impl Note {
@@ -385,6 +388,9 @@ impl Note {
             Note::LastScreenshot { path: None, .. } => "No screenshot.".into(),
             Note::GuiLabel { label } => format!("Label: {label}."),
             Note::GuiUnmeasured => "Not measured: the effect depends on what is on the screen; look at the last screenshot.".into(),
+            Note::WebUnmeasured => {
+                "Not measurable on a web page: what the action does is known only to the web application. Look at the element and its page.".into()
+            }
         }
     }
 }

@@ -26,10 +26,10 @@
 
 use crate::audit::SessionCtx;
 use crate::manager::Fail;
-use partnerit_audit::{Reach, Reached};
-use partnerit_secrets::{incident_id, HitGroups, Incident, IncidentSink, Occurrence, Origin, RedactionContext, Route, Where, Who};
+use partnerit_secrets::{incident_id, CorrelationKey, HitGroups, Incident, Occurrence, Origin, Redaction, Route};
 use serde_json::Value;
-use std::sync::{Arc, RwLock};
+
+pub(crate) use partnerit_tool_common::shield::{cut_redacted, origin, CallInfo, ShieldCtx, SinkSlot, ToolFail, CALL, TOOL_RESULT_REACH};
 
 /// Extra log lines read above the asked window: a 4096-bit RSA key in PEM or OpenSSH form is about 50 lines, so its
 /// `BEGIN` line is inside the lead when the window starts in its body. A block that starts further up is not seen
@@ -40,135 +40,24 @@ pub const LOG_LEAD_LINES: usize = 64;
 /// for a cut of the last lines ([`cut_tail`]).
 pub const SCREEN_LEAD_LINES: usize = 1000;
 
-tokio::task_local! {
-    /// The MCP tool call being served, set by the tool layer ([`crate::tools`]); incidents name it.
-    pub(crate) static CALL: CallInfo;
-}
+/// The redaction of one tool result: the shared shield (`partnerit-tool-common`, since job-yd4.9 (2); the RDP, VNC and
+/// web tools had copies of this module's) over the SSH session's context. A secret the session already reported (by
+/// an earlier result or by a cut of the terminal) is not a second incident ([`ShieldCtx::first_report`]).
+pub(crate) type Shield = partnerit_tool_common::shield::Shield<SessionCtx>;
 
-/// The tool and the host's call id of the call being served.
-#[derive(Debug, Clone)]
-pub(crate) struct CallInfo {
-    pub tool: String,
-    pub call_id: String,
-}
-
-/// The tool call's origin for an incident: the call being served, or the manager's operation called directly
-/// (the window, tests), with the call id `direct`.
-pub(crate) fn origin(default_tool: &str) -> Origin {
-    CALL.try_with(|c| Origin::ToolCall { tool: c.tool.clone(), call_id: c.call_id.clone() })
-        .unwrap_or_else(|_| Origin::ToolCall { tool: default_tool.to_string(), call_id: "direct".into() })
-}
-
-/// The sink of the manager, replaceable at any time (the guards of existing sessions see the change).
-pub(crate) struct SinkSlot(RwLock<Arc<dyn IncidentSink>>);
-
-impl SinkSlot {
-    pub(crate) fn new(sink: Arc<dyn IncidentSink>) -> Arc<SinkSlot> {
-        Arc::new(SinkSlot(RwLock::new(sink)))
+impl ShieldCtx for SessionCtx {
+    fn redact(&self, text: &str) -> Redaction {
+        SessionCtx::redact(self, text)
     }
 
-    pub(crate) fn set(&self, sink: Arc<dyn IncidentSink>) {
-        *self.0.write().unwrap_or_else(|p| p.into_inner()) = sink;
-    }
-
-    pub(crate) fn record(&self, i: Incident) {
-        let sink = self.0.read().unwrap_or_else(|p| p.into_inner()).clone();
-        sink.record(i);
+    fn first_report(&self, rule: &str, key: &CorrelationKey) -> bool {
+        SessionCtx::first_report(self, rule, key)
     }
 }
 
-/// A secret in a tool result reached neither the model nor a disk of the application through it (it is replaced
-/// before both); it is on the host, where it was read. `disk` is unknown: the terminal's history of the core keeps
-/// what the human sees.
-pub(crate) const TOOL_RESULT_REACH: Reached = Reached { model: Reach::No, host: Reach::Yes, disk: Reach::Unknown };
-
-/// The redaction of one tool result.
-pub(crate) struct Shield {
-    ctx: Option<Arc<SessionCtx>>,
-    /// For a result without a session (a session that ended): a context of its own.
-    own: Option<RedactionContext>,
-    who: Who,
-    where_: Where,
-    tool: &'static str,
-    groups: HitGroups<String>,
-}
-
-impl Shield {
-    pub(crate) fn new(ctx: Option<Arc<SessionCtx>>, who: Who, where_: Where, tool: &'static str) -> Shield {
-        Shield { ctx, own: None, who, where_, tool, groups: HitGroups::new() }
-    }
-
-    /// Redacts one text found in `field`.
-    pub(crate) fn text(&mut self, field: &str, t: &str) -> String {
-        let r = match &self.ctx {
-            Some(c) => c.redact(t),
-            None => self.own.get_or_insert_with(RedactionContext::new).redact(t),
-        };
-        for h in r.hits {
-            self.groups.add(field.to_string(), h);
-        }
-        r.text
-    }
-
-    /// Redacts every string of `v` (object keys stay), naming each by its key.
-    pub(crate) fn value(&mut self, field: &str, v: &mut Value) {
-        match v {
-            Value::String(s) => {
-                let r = self.text(field, s);
-                *s = r;
-            }
-            Value::Array(a) => a.iter_mut().for_each(|x| self.value(field, x)),
-            Value::Object(m) => {
-                for (k, x) in m.iter_mut() {
-                    self.value(k, x);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Redacts a result or an error.
-    pub(crate) fn result(&mut self, r: Result<Value, Fail>) -> Result<Value, Fail> {
-        match r {
-            Ok(mut v) => {
-                self.value("result", &mut v);
-                Ok(v)
-            }
-            Err(mut f) => {
-                f.message = self.text("message", &f.message);
-                self.value("error", &mut f.data);
-                Err(f)
-            }
-        }
-    }
-
-    /// Records one incident per distinct secret of this result.
-    pub(crate) fn finish(self, sink: &SinkSlot) {
-        if self.groups.is_empty() {
-            return;
-        }
-        let origin = origin(self.tool);
-        for (field, hit, n) in self.groups.into_vec() {
-            // A secret the session already reported (by an earlier result or by a cut) is not a second incident.
-            if self.ctx.as_ref().is_some_and(|c| !c.first_report(hit.rule.id(), &hit.correlation)) {
-                continue;
-            }
-            let mut i = Incident::from_hit(
-                &hit,
-                Occurrence {
-                    id: incident_id(),
-                    who: self.who.clone(),
-                    where_: self.where_.clone(),
-                    at: time::OffsetDateTime::now_utc(),
-                    route: Route::ToolResult,
-                    origin: origin.clone(),
-                    field: Some(field),
-                    reached: TOOL_RESULT_REACH,
-                },
-            );
-            i.occurrences = n;
-            sink.record(i);
-        }
+impl ToolFail for Fail {
+    fn parts_mut(&mut self) -> (&mut String, &mut Value) {
+        (&mut self.message, &mut self.data)
     }
 }
 
@@ -282,29 +171,10 @@ pub(crate) fn job_log(sh: &mut Shield, raw: &str, n: usize, finished: bool) -> S
     out
 }
 
-/// Cuts a redacted text to at most `max` bytes on a character boundary, never inside a marker.
-pub(crate) fn cut_redacted(mut s: String, max: usize) -> (String, bool) {
-    if s.len() <= max {
-        return (s, false);
-    }
-    let mut cut = max;
-    while !s.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    // A marker has no `[` inside: the last one before the cut opens the marker the cut may fall into.
-    let open = format!("[{}:", partnerit_secrets::MARKER_WORD);
-    if let Some(start) = s[..cut].rfind('[') {
-        if s[start..].starts_with(&open) && s[start..].find(']').is_none_or(|e| start + e >= cut) {
-            cut = start;
-        }
-    }
-    s.truncate(cut);
-    (s, true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use partnerit_secrets::{Where, Who};
 
     fn token(seed: &str) -> String {
         ["gh", "p_", &seed.repeat(4)[..36]].concat()

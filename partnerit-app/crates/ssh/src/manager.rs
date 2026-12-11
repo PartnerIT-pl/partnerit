@@ -40,7 +40,8 @@ use partnerit_term_proto::SendKind;
 use partnerit_audit::{Event, Writer};
 use partnerit_core_client::{AttachOptions, Client, HistoryPolicy, RunSpec};
 use partnerit_identity::ConversationId;
-use partnerit_lease::{Consent, LeaseError, LeaseState, Leases, ReleaseOutcome, SystemClock};
+use partnerit_lease::{Consent, LeaseError, LeaseState, ReleaseOutcome};
+use partnerit_tool_common::lease::LeaseBook;
 use partnerit_term_proto::{Baseline, ModelStatus, PaneState, PromptPatterns, RunOptions, SessionConfig, TermError, TermSession};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -427,23 +428,9 @@ fn now_ms() -> u64 {
 }
 
 /// A lease held for one operation: when it is dropped the reservation ends (`lease_on_exit`), or is shortened to the
-/// longest one of this conversation's other operations still running.
-pub(crate) struct LeaseTicket<'a> {
-    mgr: &'a SshManager,
-    id: u64,
-    who: ConversationId,
-    op: u64,
-    /// Remarks for the agent (a takeover of an idle session).
-    pub notes: Vec<String>,
-}
-
-impl Drop for LeaseTicket<'_> {
-    fn drop(&mut self) {
-        self.mgr.finish_op(self.id, &self.who, self.op);
-    }
-}
-
-type Inflight = HashMap<(u64, ConversationId), Vec<(u64, Instant)>>;
+/// longest one of this conversation's other operations still running (`partnerit-tool-common`, shared with the RDP, VNC
+/// and web tools since job-yd4.9 (2)).
+pub(crate) type LeaseTicket<'a> = partnerit_tool_common::lease::Ticket<'a>;
 
 /// All SSH sessions of the application.
 pub struct SshManager {
@@ -451,13 +438,12 @@ pub struct SshManager {
     askpass: Arc<AskpassService>,
     audit: Arc<Writer>,
     settings: SshSettings,
-    leases: Leases<u64, SystemClock>,
+    /// The leases and the operations in flight (see [`SshManager::lease`]).
+    book: LeaseBook,
     sessions: Mutex<Vec<Arc<SshSession>>>,
     /// Sessions that ended, by name, with the reason (so a later call is told what happened).
     ended: Mutex<HashMap<String, String>>,
     next_id: AtomicU64,
-    next_op: AtomicU64,
-    inflight: Mutex<Inflight>,
     connect_lock: tokio::sync::Mutex<()>,
     jobs: Mutex<Vec<JobRecord>>,
     prompt_patterns: PromptPatterns,
@@ -587,14 +573,12 @@ impl SshManager {
             client,
             askpass,
             audit,
-            leases: Leases::with_clock(settings.lease_ttl, SystemClock::new()),
+            book: LeaseBook::new(settings.lease_ttl),
             prompt_patterns: PromptPatterns::new(settings.term.prompt_re.as_deref()).unwrap_or_else(|_| PromptPatterns::new(None).unwrap()),
             settings,
             sessions: Mutex::new(Vec::new()),
             ended: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
-            next_op: AtomicU64::new(1),
-            inflight: Mutex::new(HashMap::new()),
             connect_lock: tokio::sync::Mutex::new(()),
             jobs: Mutex::new(Vec::new()),
             approvals: std::sync::OnceLock::new(),
@@ -674,64 +658,23 @@ impl SshManager {
     /// operation ends, the reservation becomes the longest of the remaining ones, or ends (`end_reservation`) when none
     /// is left.
     pub(crate) fn lease(&self, s: &SshSession, who: &ConversationId, reservation: Duration) -> Result<LeaseTicket<'_>, Fail> {
-        let now = Instant::now();
-        let mut inflight = self.inflight.lock().unwrap_or_else(|p| p.into_inner());
-        let ops = inflight.entry((s.id(), who.clone())).or_default();
-        let longest = ops.iter().map(|(_, d)| d.saturating_duration_since(now)).max().unwrap_or_default();
-        let before = self.leases.describe(&s.id(), who);
         let base = s.term.baseline();
-        match self.leases.acquire(&s.id(), who, reservation.max(longest), base.line) {
-            Err(e) => {
-                drop(inflight);
-                Err(self.busy(s, who, e))
-            }
-            Ok(acq) => {
-                let op = self.next_op.fetch_add(1, Ordering::Relaxed);
-                ops.push((op, now + reservation));
-                drop(inflight);
-                s.ctx.set_actor(who);
-                let mut notes = Vec::new();
-                if before != LeaseState::ThisConversation {
-                    event(&self.audit, &s.ctx, Event::LeaseAcquired {});
-                    if let Some(prev) = &acq.previous_holder {
-                        if prev != who {
-                            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: Some(prev.clone()) });
-                            notes.push(format!(
-                                "NOTE: took over session '{}' from another conversation ({}): it released the session or was idle for more than {} s. The shell state (directory, variables) may have been changed by it; check it before you start.",
-                                s.name(), prev.id8(), self.settings.lease_ttl.as_secs()
-                            ));
-                        }
-                    }
-                }
-                let mut b = s.baseline.lock().unwrap_or_else(|p| p.into_inner());
-                if b.as_ref().map(|(c, _)| c) != Some(who) {
-                    *b = Some((who.clone(), base));
-                }
-                Ok(LeaseTicket { mgr: self, id: s.id(), who: who.clone(), op, notes })
-            }
+        let ttl = self.settings.lease_ttl.as_secs();
+        let ticket = self
+            .book
+            .acquire(&self.audit, &*s.ctx, who, reservation, base.line, |prev| {
+                format!(
+                    "NOTE: took over session '{}' from another conversation ({}): it released the session or was idle for more than {ttl} s. The shell state (directory, variables) may have been changed by it; check it before you start.",
+                    s.name(),
+                    prev.id8()
+                )
+            })
+            .map_err(|e| self.busy(s, who, e))?;
+        let mut b = s.baseline.lock().unwrap_or_else(|p| p.into_inner());
+        if b.as_ref().map(|(c, _)| c) != Some(who) {
+            *b = Some((who.clone(), base));
         }
-    }
-
-    fn finish_op(&self, id: u64, who: &ConversationId, op: u64) {
-        let now = Instant::now();
-        let mut inflight = self.inflight.lock().unwrap_or_else(|p| p.into_inner());
-        let key = (id, who.clone());
-        let longest = match inflight.get_mut(&key) {
-            Some(ops) => {
-                ops.retain(|(o, _)| *o != op);
-                ops.iter().map(|(_, d)| d.saturating_duration_since(now)).max()
-            }
-            None => None,
-        };
-        match longest {
-            Some(rest) => {
-                let _ = self.leases.acquire(&id, who, rest, 0);
-            }
-            None => {
-                inflight.remove(&key);
-                self.leases.end_reservation(&id, who);
-            }
-        }
+        Ok(ticket)
     }
 
     /// Port of `lease_busy_exit`: the session is held by another conversation; nothing was sent.
@@ -766,7 +709,7 @@ impl SshManager {
     /// The user's takeover from the sessions panel (`cmd_takeover`), with the human's consent. Not a tool.
     pub fn takeover(&self, name: &str, who: &ConversationId, consent: Consent) -> Result<Option<ConversationId>, LeaseError> {
         let Some(s) = self.by_name(name) else { return Ok(None) };
-        let acq = self.leases.takeover(&s.id(), who, consent, s.term.baseline().line)?;
+        let acq = self.book.leases().takeover(&s.id(), who, consent, s.term.baseline().line)?;
         *s.baseline.lock().unwrap_or_else(|p| p.into_inner()) = Some((who.clone(), s.term.baseline()));
         s.ctx.set_actor(who);
         if acq.forced || acq.previous_holder.is_some() {
@@ -891,7 +834,7 @@ impl SshManager {
             };
             return Err(Fail::new(code::NO_TERMINAL, "no_session", msg));
         }
-        let mine: Vec<_> = all.iter().filter(|s| self.leases.describe(&s.id(), who) == LeaseState::ThisConversation).cloned().collect();
+        let mine: Vec<_> = all.iter().filter(|s| self.book.leases().describe(&s.id(), who) == LeaseState::ThisConversation).cloned().collect();
         if mine.len() == 1 {
             return Ok(mine[0].clone());
         }
@@ -903,7 +846,7 @@ impl SshManager {
                 "several_sessions",
                 format!(
                     "There are several sessions; name one in the `session` parameter (do not take one held by another conversation): {}",
-                    all.iter().map(|s| format!("{} [{}]", s.name(), self.leases.describe(&s.id(), who))).collect::<Vec<_>>().join(", ")
+                    all.iter().map(|s| format!("{} [{}]", s.name(), self.book.leases().describe(&s.id(), who))).collect::<Vec<_>>().join(", ")
                 ),
             )),
         }
@@ -1319,7 +1262,7 @@ impl SshManager {
         s.launch.lock().unwrap_or_else(|p| p.into_inner()).take();
         let _ = self.client.kill(&s.address).await;
         let _ = self.client.rm(&s.address).await;
-        self.leases.forget(&s.id());
+        self.book.leases().forget(&s.id());
         s.set_phase(Phase::Closed);
         if removed {
             self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), reason.to_string());
@@ -1625,7 +1568,7 @@ impl SshManager {
 
     async fn status_on(&self, s: &Arc<SshSession>, who: &ConversationId) -> Result<Value, Fail> {
         let s = s.clone();
-        if let Err(e) = self.leases.check(&s.id(), who) {
+        if let Err(e) = self.book.leases().check(&s.id(), who) {
             return Err(self.busy(&s, who, e));
         }
         self.ensure_ready(&s).await?;
@@ -1654,7 +1597,7 @@ impl SshManager {
         };
         Ok(json!({
             "session": s.name(), "state": "READY", "target": s.target.label(), "identity": s.identity(), "shell": shell,
-            "lease": self.leases.describe(&s.id(), who).to_string(), "last_line": s.shown_last_line(&self.incidents, "last_line"),
+            "lease": self.book.leases().describe(&s.id(), who).to_string(), "last_line": s.shown_last_line(&self.incidents, "last_line"),
         }))
     }
 
@@ -1687,7 +1630,7 @@ impl SshManager {
         self.all()
             .into_iter()
             .map(|s| {
-                let holder = self.leases.holder(&s.id());
+                let holder = self.book.leases().holder(&s.id());
                 let phase = s.phase();
                 let closed = s.term.with_model(|m| matches!(m.status(), ModelStatus::Closed(_)));
                 let state = if closed {
@@ -1958,7 +1901,7 @@ impl SshManager {
     /// Port of `cmd_release`: the record stays, expired, so the next conversation learns whom it follows.
     pub fn release(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
-        match self.leases.release(&s.id(), who) {
+        match self.book.leases().release(&s.id(), who) {
             ReleaseOutcome::Released => {
                 s.ctx.set_actor(who);
                 event(&self.audit, &s.ctx, Event::LeaseReleased {});

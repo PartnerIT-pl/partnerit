@@ -413,3 +413,19 @@ impl AskpassObserver for AskpassAudit {
         let _ = self.audit.append(&ctx, Event::Unknown { kind: "askpass_prompt".into(), data });
     }
 }
+
+/// The lease bookkeeping of `partnerit-tool-common` keys a session by its fixed id and names the acting conversation in
+/// its records (job-yd4.9 (2)).
+impl partnerit_tool_common::lease::LeaseCtx for SessionCtx {
+    fn lease_id(&self) -> u64 {
+        self.id
+    }
+
+    fn set_actor(&self, who: &ConversationId) {
+        SessionCtx::set_actor(self, who)
+    }
+
+    fn audit_context(&self) -> Context {
+        SessionCtx::audit_context(self)
+    }
+}

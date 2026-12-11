@@ -337,6 +337,14 @@ pub fn ps_log_name(created: time::OffsetDateTime) -> String {
 
 /// One entry of the PowerShell log: `===== <time> | <owner8> | exec <id> | rc=<rc> =====`, `PS> <command>`, the
 /// output, an empty line.
+///
+/// The command is kept as the agent sent it (decision for job-yd4.9 (5)). A command in which the guard recognises a
+/// secret is refused before it is sent, so it never gets here. A secret split across several commands (`$t = 'ghp_…'`,
+/// then `$t += '…'`) is recognised in none of them and stays in the log in parts, as it went to the session in parts.
+/// Rewriting the log cannot help: the parts are ordinary text one by one, and the log is the user's faithful record
+/// of what ran. What limits the exposure: the log lives in the session's private drive directory (mode 0700, removed
+/// with the session); `tmux_rdp_read` of the log redacts the conversation's entries as one text, which still does
+/// not join parts that are separate commands.
 pub fn ps_log_entry(at: &str, owner8: &str, id: &str, rc: &str, command: &str, output: &str) -> String {
     let mut s = format!("===== {at} | {owner8} | exec {id} | rc={rc} =====\nPS> {command}\n{output}");
     if !output.is_empty() && !output.ends_with('\n') {

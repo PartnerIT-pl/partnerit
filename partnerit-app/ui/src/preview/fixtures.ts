@@ -471,7 +471,7 @@ export const holdWeb: HoldView = {
       title: 'click "Remove role" [ref=e42]', server: 'admin.example.test', outcome: { kind: 'unmeasured', action: 'click_web_element', labels: ['Remove role'] }, summary: '', items: [], more: 0,
       notes: [
         { kind: 'gui_label', text: '', label: 'Remove role' },
-        { kind: 'command_error', text: 'Not measurable on a web page: what the action does is known only to the web application. Look at the element and its page.' },
+        { kind: 'web_unmeasured', text: 'Not measurable on a web page: what the action does is known only to the web application. Look at the element and its page.' },
       ],
     },
   ],

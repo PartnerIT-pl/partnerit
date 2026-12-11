@@ -131,13 +131,16 @@ export function outcomeText(t: T, s: HoldSection, web = false): string {
 }
 
 /**
- * A note under a section, translated where the page knows the kind; else the gate's English text. `web`: the hold comes
- * from a web session, whose one `command_error` note says that a web action cannot be measured.
+ * A note under a section, translated where the page knows the kind; else the gate's English text. A held web action has
+ * the note `web_unmeasured` (job-jmb). `web`: the hold comes from a web session; a hold recorded before job-jmb carries
+ * that note as `command_error`.
  */
 export function noteText(t: T, n: { kind: string; text: string } & Record<string, unknown>, web = false): string {
   switch (n.kind) {
     case 'gui_label':
       return t('approvals.note.gui_label', { label: str(n.label) })
+    case 'web_unmeasured':
+      return t('approvals.note.web_unmeasurable')
     case 'command_error':
       return web ? t('approvals.note.web_unmeasurable') : n.text
     case 'timed_out':
