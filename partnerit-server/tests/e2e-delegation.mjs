@@ -5,7 +5,7 @@
 //
 // It also fails loudly when a library update changes the format of the stored code: the first section is a full
 // delegation and refresh through the library's own token endpoint.
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { ADMIN_EMAIL, ADMIN_PASSWORD } from './lib/fake.mjs'
@@ -25,11 +25,26 @@ const bearer = (token) => ({ authorization: `Bearer ${token}` })
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const register = async (name) => (await http('POST', '/api/auth/device/register', { json: { name, host: 'host.example.invalid', account: 'ops' } })).data.device_id
-const delegate = (token, clientId, challenge, extra = {}, ip = freshIp()) => http('POST', '/api/auth/device/delegate', { ip, headers: token ? bearer(token) : {}, json: { client_id: clientId, code_challenge: challenge, ...extra } })
+// A window key pair, as the window makes it: Ed25519, the public key as raw base64url.
+const windowKeyPair = () => { const { publicKey, privateKey } = generateKeyPairSync('ed25519'); return { pub: publicKey.export({ format: 'jwk' }).x, priv: privateKey } }
+const WK = windowKeyPair() // the key of the test workstation: every core below logs in through it
+const message = (caller, target, challenge, signedAt) => Buffer.from(`partnerit-delegation-v1\n${caller}\n${target}\n${challenge}\n${signedAt}`)
+const nowSeconds = () => Math.floor(Date.now() / 1000)
+/** The window's part of a delegation request. `over` changes what is signed, `with_` the key that signs, `as` the key that is sent. */
+const signature = (token, clientId, challenge, { over = {}, with_ = WK, as = WK.pub, signedAt = nowSeconds() } = {}) => {
+  const caller = token && token.includes('.') ? (claims(token).device_id ?? '') : ''
+  const signed = message(over.caller ?? caller, over.target ?? clientId, over.challenge ?? challenge, over.signedAt ?? signedAt)
+  return { window_key: as, signature: sign(null, signed, with_.priv).toString('base64url'), signed_at: signedAt }
+}
+/** A delegation request. `extra.sign` is false for none, or the options of `signature`; every other field of `extra` goes in the body. */
+const delegate = (token, clientId, challenge, extra = {}, ip = freshIp()) => {
+  const { sign: how, ...rest } = extra
+  return http('POST', '/api/auth/device/delegate', { ip, headers: token ? bearer(token) : {}, json: { client_id: clientId, code_challenge: challenge, ...(how === false ? {} : signature(token, clientId, challenge, how)), ...rest } })
+}
 const redeem = (clientId, code, verifier, extra = {}) => http('POST', '/api/auth/oauth2/token', { form: { grant_type: 'authorization_code', code, code_verifier: verifier, client_id: clientId, resource: RES, ...extra } })
 const refresh = (clientId, refreshToken) => http('POST', '/api/auth/oauth2/token', { form: { grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId, resource: RES } })
 /** A new core of a user, signed in interactively. `tokens` is replaced by `renew`. */
-const core = async (name, user) => { const dev = await register(name); return { dev, user, tokens: await login({ deviceId: dev, email: user.email, secret: user.secret }) } }
+const core = async (name, user) => { const dev = await register(name); return { dev, user, tokens: await login({ deviceId: dev, email: user.email, secret: user.secret, windowKey: WK.pub }) } }
 /** What a core does before a delegation: it renews its ticket with its refresh token. */
 const renew = async (c) => { const r = await refresh(c.dev, c.tokens.refresh_token); if (r.status !== 200) throw new Error(`renew failed: ${r.status} ${r.text.slice(0, 100)}`); c.tokens = r.data; return c }
 const refusal = (message, res, status, error) => check(res.status === status && (error ? res.data?.error === error : true), message, `${res.status} ${res.text.slice(0, 120)}`)
@@ -178,6 +193,65 @@ check(sql(`select user_id from device where client_id = '${devU}'`) === claims(b
 const rebind = await redeem(devU, u.code, u.verifier)
 check(rebind.status === 400 && rebind.data?.error === 'invalid_grant', 'a redemption after the target was bound to another user is refused', `${rebind.status} ${rebind.text.slice(0, 100)}`)
 check(sql(`select user_id from device where client_id = '${devU}'`) === claims(bobCore.tokens.access_token).sub, 'the redemption did not rebind the core')
+
+// ---- 5. the window's signature ----
+// One core makes at most 10 requests a minute, refused ones included: the refusals are spread over several cores.
+const W = await core('core-W', alice)
+const W2 = await core('core-W2', alice)
+const W3 = await core('core-W3', alice)
+const devX = await register('core-X')
+const pW = pkce()
+const wkRow = sql(`select count(*) from window_key where user_id = '${cA.sub}' and public_key = '${WK.pub}' and first_login_device = '${A.dev}' and revoked_at is null`)
+check(wkRow === '1', 'the window key is registered once for the user at the interactive login, with the core it was completed through', wkRow)
+check(sql(`select count(*) from window_key where public_key = '${WK.pub}'`) === '2', 'the same key is registered separately for the second user (alice and bob)')
+refusal('a delegation without any signature: 401 signature_required', await delegate(W.tokens.access_token, devX, pW.challenge, { sign: false }), 401, 'signature_required')
+refusal('a signature without the key: 401 signature_required', await delegate(W.tokens.access_token, devX, pW.challenge, { window_key: undefined }), 401, 'signature_required')
+const stranger = windowKeyPair()
+refusal('a key that was never registered: 401 unknown_window_key', await delegate(W.tokens.access_token, devX, pW.challenge, { sign: { with_: stranger, as: stranger.pub } }), 401, 'unknown_window_key')
+refusal('a malformed key: 401 invalid_window_key', await delegate(W.tokens.access_token, devX, pW.challenge, { sign: { as: 'not-a-key' } }), 401, 'invalid_window_key')
+refusal('a registered key sent with a signature of another key: 401 invalid_signature', await delegate(W.tokens.access_token, devX, pW.challenge, { sign: { with_: stranger } }), 401, 'invalid_signature')
+refusal('a signature over another target: 401 invalid_signature', await delegate(W.tokens.access_token, devX, pW.challenge, { sign: { over: { target: devSpare } } }), 401, 'invalid_signature')
+refusal('a signature over another challenge: 401 invalid_signature', await delegate(W.tokens.access_token, devX, pW.challenge, { sign: { over: { challenge: pkce().challenge } } }), 401, 'invalid_signature')
+refusal('a signature made for another calling core: 401 invalid_signature', await delegate(W.tokens.access_token, devX, pW.challenge, { sign: { over: { caller: A.dev } } }), 401, 'invalid_signature')
+refusal('a signature over a different time than the one sent: 401 invalid_signature', await delegate(W.tokens.access_token, devX, pW.challenge, { sign: { over: { signedAt: nowSeconds() - 5 } } }), 401, 'invalid_signature')
+refusal('an old signed time (two minutes): 401 stale_signature', await delegate(W2.tokens.access_token, devX, pW.challenge, { sign: { signedAt: nowSeconds() - 120 } }), 401, 'stale_signature')
+refusal('a signed time in the future (five minutes): 401 stale_signature', await delegate(W2.tokens.access_token, devX, pW.challenge, { sign: { signedAt: nowSeconds() + 300 } }), 401, 'stale_signature')
+await renew(bobCore)
+refusal('a key registered for another user: 401 unknown_window_key (the key is bound to its user)', await delegate(bobCore.tokens.access_token, devSpare, pW.challenge, { sign: { as: stranger.pub, with_: stranger } }), 401, 'unknown_window_key')
+check(sql(`select count(*) from device_delegation where from_client_id = '${W2.dev}'`) === '0', 'no refused request left a delegation record')
+const goodW = await delegate(W2.tokens.access_token, devX, pW.challenge)
+check(goodW.status === 200 && typeof goodW.data?.code === 'string', 'a signed delegation by the registered key works', `${goodW.status} ${goodW.text.slice(0, 100)}`)
+check(sql(`select last_used_at is not null from window_key where user_id = '${cA.sub}' and public_key = '${WK.pub}'`) === 't', 'the key\'s last use is recorded')
+const redeemedX = await redeem(devX, goodW.data.code, pW.verifier)
+check(redeemedX.status === 200, 'the signed delegation\'s code is redeemed by the target', `${redeemedX.status}`)
+// A core cannot register a key: a field on the token request is not read, and a login that carried no key registers none.
+const stranger2 = windowKeyPair()
+const devY = await register('core-Y')
+const pY = pkce()
+const codeY = (await delegate(W3.tokens.access_token, devY, pY.challenge)).data?.code
+await redeem(devY, codeY, pY.verifier, { window_key: stranger2.pub })
+await login({ deviceId: await register('core-Y2'), email: alice.email, secret: alice.secret })
+check(sql(`select count(*) from window_key where public_key = '${stranger2.pub}'`) === '0', 'a key named by a core on the token request is not registered')
+check(sql(`select count(*) from window_key where user_id = '${cA.sub}'`) === '1', 'a login that carried no window key registers none')
+const badAuthorize = await http('GET', `/api/auth/oauth2/authorize?${new URLSearchParams({ response_type: 'code', client_id: await register('core-Y3'), redirect_uri: 'http://127.0.0.1:41000/callback', scope: 'openid offline_access', state: 's', code_challenge: pkce().challenge, code_challenge_method: 'S256', resource: RES, window_key: 'not-a-key' })}`)
+check(badAuthorize.status === 400, 'an authorization request with a malformed window key is refused', `${badAuthorize.status}`)
+// A second workstation registers its own key.
+const second_ws = windowKeyPair()
+await login({ deviceId: await register('core-Z'), email: alice.email, secret: alice.secret, windowKey: second_ws.pub })
+check(sql(`select count(*) from window_key where user_id = '${cA.sub}' and public_key = '${second_ws.pub}'`) === '1', 'a second workstation\'s key is registered at its own login')
+
+// revocation by the manager
+const keysList = await http('GET', `/api/admin/users/${cA.sub}/window-keys`, { jar: adminJar })
+const mine = keysList.data?.items?.find((item) => item.fingerprint === WK.pub.slice(0, 12))
+check(keysList.status === 200 && keysList.data.items.length === 2 && mine?.firstLoginDevice === A.dev && mine.firstLoginDeviceName === 'core-A' && !!mine.lastUsedAt && mine.revokedAt === null, 'the manager lists a user\'s window keys (first login core and time, last use)', keysList.text.slice(0, 200))
+check(!JSON.stringify(keysList.data).includes(WK.pub), 'the list carries a fingerprint, not the whole key')
+const rev = await http('POST', `/api/admin/window-keys/${mine?.id}/revoke`, { jar: adminJar, json: {} })
+check(rev.status === 200 && rev.data?.revoked === true, 'the manager revokes a window key', `${rev.status}`)
+check((await http('POST', '/api/admin/window-keys/nonexistent/revoke', { jar: adminJar, json: {} })).status === 404, 'revoking an unknown key: 404')
+await renew(W3)
+refusal('a delegation signed by a revoked key: 401 window_key_revoked', await delegate(W3.tokens.access_token, devX, pkce().challenge), 401, 'window_key_revoked')
+await login({ deviceId: await register('core-after-revoke'), email: alice.email, secret: alice.secret, windowKey: WK.pub })
+check(sql(`select revoked_at is not null from window_key where user_id = '${cA.sub}' and public_key = '${WK.pub}'`) === 't', 'a login with the revoked key does not make it usable again')
 
 console.log(fails === 0 ? 'ALL PASSED' : `${fails} FAILED`)
 process.exit(fails === 0 ? 0 : 1)

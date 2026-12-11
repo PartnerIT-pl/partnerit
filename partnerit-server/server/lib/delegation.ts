@@ -12,6 +12,7 @@ import { z } from 'zod'
 import type { Db } from './db'
 import { device, deviceDelegation, oauthClient } from '../db/schema'
 import { DELEGATION_CODE_SECONDS, DELEGATION_MAX_PER_DAY, DELEGATION_MAX_PER_MINUTE, DELEGATION_SESSION_SECONDS, RESOURCE_ID, SCOPES } from './constants'
+import { delegationMessage, isWindowKey, signatureValid, signedTimeFresh, touchWindowKey, windowKeyState } from './window-keys'
 import { AuthFailure, authenticateBearer, databaseKeys, KeyCache, RateLimiter } from './resource-auth'
 
 export interface DelegationOptions {
@@ -38,8 +39,12 @@ export function delegateEndpoint(db: Db, issuer: string, options: DelegationOpti
         // A 32-byte SHA-256 digest, base64url without padding: exactly 43 characters. S256 only, like the library.
         code_challenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
         code_challenge_method: z.literal('S256').optional(),
-        // The window's signature over the request (an optional field; the window's key is registered separately).
-        signature: z.string().max(512).optional(),
+        // The window's signature (server/lib/window-keys.ts) over the caller device, the target device, the challenge and the
+        // signed time, by a key registered for the caller's user at an interactive login. The fields are checked in the
+        // handler, so a missing one is the same refusal as a wrong one.
+        window_key: z.string().max(100).optional(),
+        signature: z.string().max(200).optional(),
+        signed_at: z.number().int().optional(),
       }),
     },
     async (ctx) => {
@@ -58,6 +63,18 @@ export function delegateEndpoint(db: Db, issuer: string, options: DelegationOpti
       }
       const wait = Math.max(perMinute.take(principal.deviceId), perDay.take(principal.deviceId))
       if (wait > 0) throw refusal('TOO_MANY_REQUESTS', 'rate_limited', 'too many delegations from this device', { 'Retry-After': String(wait) })
+
+      // The signature comes before anything that depends on the target, so a core without the window's key learns nothing
+      // about which devices exist. A core cannot make it; the answers name the reason because the caller is authenticated.
+      const { window_key: key, signature, signed_at: signedAt } = ctx.body
+      if (!key || !signature || signedAt === undefined) throw refusal('UNAUTHORIZED', 'signature_required', 'a delegation needs the window\'s signature')
+      if (!isWindowKey(key)) throw refusal('UNAUTHORIZED', 'invalid_window_key', 'the window key is not valid')
+      const state = await windowKeyState(db, principal.userId, key)
+      if (state !== 'usable') throw refusal('UNAUTHORIZED', state === 'revoked' ? 'window_key_revoked' : 'unknown_window_key', 'the window key is not registered for this user')
+      if (!signedTimeFresh(signedAt)) throw refusal('UNAUTHORIZED', 'stale_signature', 'the signed time is too old or in the future')
+      if (!signatureValid(key, delegationMessage({ callerDevice: principal.deviceId, targetDevice: ctx.body.client_id, challenge: ctx.body.code_challenge, signedAt }), signature)) {
+        throw refusal('UNAUTHORIZED', 'invalid_signature', 'the signature does not match this delegation')
+      }
 
       // One refusal for every way the target can be wrong, so the answer does not tell which devices exist.
       const invalidTarget = () => refusal('FORBIDDEN', 'invalid_target', 'this device cannot be signed in by delegation')
@@ -120,6 +137,7 @@ export function delegateEndpoint(db: Db, issuer: string, options: DelegationOpti
         await ctx.context.internalAdapter.deleteSession(grantSession.token).catch(() => {})
         throw error
       }
+      await touchWindowKey(db, principal.userId, key).catch(() => {})
       return ctx.json({ code, expires_in: DELEGATION_CODE_SECONDS, resource: RESOURCE_ID })
     },
   )

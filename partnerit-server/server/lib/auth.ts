@@ -6,7 +6,7 @@ import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { APIError, createAuthEndpoint, createAuthMiddleware } from 'better-auth/api'
 import { admin, jwt, twoFactor } from 'better-auth/plugins'
-import { oauthProvider, type OAuthOptions, type Scope } from '@better-auth/oauth-provider'
+import { getOAuthProviderApi, oauthProvider, type OAuthOptions, type Scope } from '@better-auth/oauth-provider'
 import { z } from 'zod'
 import type { Db } from './db'
 import type { Env } from './env'
@@ -29,6 +29,7 @@ import { delegateEndpoint } from './delegation'
 import { withdrawOpenCodes } from './delegation-records'
 import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
 import { revokeRefreshTokens } from './revocation'
+import { deleteWindowKeysOfUser, isWindowKey, registerWindowKey } from './window-keys'
 
 /** Collects the password-reset token that better-auth hands to `sendResetPassword`; used to build invitation links. */
 export const invitationSink = new AsyncLocalStorage<{ token?: string }>()
@@ -128,9 +129,56 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
       if (recorded !== flowHash(ctx.body)) throw new APIError('UNAUTHORIZED', { message: 'Invalid code', code: 'INVALID_CODE' })
     }),
   }
+  // The window's key (server/lib/window-keys.ts). The window adds `window_key` (its public key) to the authorization request it
+  // opens in the login view. The parameter is part of the library's signed login query and of the stored code, so neither
+  // the login page nor the core that exchanges the code can change it. A request that carries a malformed key is refused.
+  const authorizeParameters = (ctx: { path?: string; method?: string; query?: unknown; body?: unknown; authorizeSettings?: unknown }) => {
+    const fromBody = ctx.path === '/oauth2/authorize' && ctx.method === 'POST' && ctx.authorizeSettings === undefined
+    return (fromBody ? ctx.body : ctx.query) as Record<string, unknown> | undefined
+  }
+  const checkWindowKey = {
+    matcher: (ctx: { path?: string }) => ctx.path === '/oauth2/authorize',
+    handler: createAuthMiddleware(async (ctx) => {
+      const key = authorizeParameters(ctx)?.window_key
+      if (key !== undefined && !isWindowKey(key)) {
+        throw new APIError('BAD_REQUEST', { error: 'invalid_request', error_description: 'window_key must be a base64url Ed25519 public key' })
+      }
+    }),
+  }
+  // When an authorization code is exchanged, the key it carries is read before the library consumes the code, and
+  // registered for the code's user once the exchange has succeeded.
+  const pendingWindowKeys = new WeakMap<object, { userId: string; key: string; deviceId: string }>()
+  const readWindowKeyOfCode = {
+    matcher: (ctx: { path?: string; body?: { grant_type?: unknown } }) => ctx.path === '/oauth2/token' && ctx.body?.grant_type === 'authorization_code',
+    handler: createAuthMiddleware(async (ctx) => {
+      const body = ctx.body as { code?: unknown; client_id?: unknown }
+      if (typeof body.code !== 'string' || typeof body.client_id !== 'string') return
+      const hash = await getOAuthProviderApi(ctx, provider).hashToken(body.code, 'authorization_code')
+      const row = await ctx.context.internalAdapter.findVerificationValue(hash)
+      if (!row) return
+      try {
+        const value = JSON.parse(row.value) as { userId?: unknown; query?: { window_key?: unknown; client_id?: unknown } }
+        if (typeof value.userId === 'string' && isWindowKey(value.query?.window_key) && value.query?.client_id === body.client_id) {
+          pendingWindowKeys.set(ctx.context, { userId: value.userId, key: value.query.window_key, deviceId: body.client_id })
+        }
+      } catch {
+        // not a record of ours: the library refuses the code itself
+      }
+    }),
+  }
+  const registerWindowKeyOfLogin = {
+    matcher: (ctx: { path?: string }) => ctx.path === '/oauth2/token',
+    handler: createAuthMiddleware(async (ctx) => {
+      const pending = pendingWindowKeys.get(ctx.context)
+      if (!pending) return
+      pendingWindowKeys.delete(ctx.context)
+      if ((ctx.context as { returned?: unknown }).returned instanceof Error) return
+      await registerWindowKey(db, pending.userId, pending.key, pending.deviceId)
+    }),
+  }
   return {
     id: 'partnerit-device',
-    hooks: { before: [requireResource, freshLoginOnly, noTrustedDevices, requireSameFlow], after: [bindChallengeToFlow] },
+    hooks: { before: [requireResource, checkWindowKey, freshLoginOnly, noTrustedDevices, requireSameFlow, readWindowKeyOfCode], after: [bindChallengeToFlow, registerWindowKeyOfLogin] },
     rateLimit: [
       { pathMatcher: (path: string) => path === '/device/register', window: 60, max: 10 },
       // Per address; the endpoint adds a counter per delegating core (server/lib/delegation.ts).
@@ -288,6 +336,7 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
             // deleted account keeps working: no device, no refresh token.
             await revokeDevicesOfUser(db, deleted.id, REVOKED_BY_USER_DELETION)
             await revokeRefreshTokens(db, { userId: deleted.id })
+            await deleteWindowKeysOfUser(db, deleted.id)
           },
         },
       },

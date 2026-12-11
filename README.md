@@ -573,7 +573,8 @@ under a header that says whose word they are; an audit record names the core tha
 in the list and on the record's page.
 
 One sign-in signs in every core of a user: a signed-in core asks `POST /api/auth/device/delegate` (bearer access token;
-body `client_id` of the target core, `code_challenge`, `code_challenge_method` `S256`) for a one-time authorization code
+body `client_id` of the target core, `code_challenge`, `code_challenge_method` `S256`, and the window's signature:
+`window_key`, `signed_at`, `signature`) for a one-time authorization code
 for another core, and that core redeems it at the standard token endpoint (`/api/auth/oauth2/token`, no `redirect_uri`,
 `resource=urn:partnerit:api`) with its own PKCE verifier. The answer carries only `{code, expires_in, resource}`; no
 token ever goes to the delegating core. The code lives 60 seconds and works for one client only. The target must be a
@@ -586,6 +587,17 @@ revokes the target's older refresh tokens, so a core keeps one live refresh fami
 signs in on it for good; revoking the issuing core, the target or the user withdraws the codes that are still open.
 `DELEGATION_MAX_TICKET_AGE_SECONDS` (default 120)
 changes the age limit; the end-to-end test shortens it.
+
+The window's key makes a ticket read from a core useless for delegating. The window holds an Ed25519 key pair that never
+leaves the workstation. At the interactive login it adds its public key (`window_key`, 32 bytes as base64url) to the
+authorization request; the server keeps the key with the code, and registers it for the user when the code is exchanged
+for tokens, so neither the login page nor the core that exchanges the code can name another key. A delegation must carry
+a registered key of the caller's user, a `signed_at` (seconds since the epoch, at most 60 seconds old) and the Ed25519
+signature (base64url) over the five lines `partnerit-delegation-v1`, caller device, target device, code challenge and
+`signed_at`, joined by `\n`. Every other case is `401` with `signature_required`, `invalid_window_key`,
+`unknown_window_key`, `window_key_revoked`, `stale_signature` or `invalid_signature`. `GET /api/admin/users/<id>/window-keys`
+lists a user's keys (first login with its core, last use, revocation) and `POST /api/admin/window-keys/<id>/revoke` revokes
+one for good; a window whose key was revoked makes a new key and signs in again.
 
 `npm run preview:pages` shows the pages with made-up data without a deployment (on `:38493`; `-- code <account>` prints a sign-in, `-- rebuild` and `-- stop` manage it). `npm run shots`, with the
 preview running, screenshots every page and state and checks headings, landmarks, labels, clipped text and target

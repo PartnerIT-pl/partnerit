@@ -64,14 +64,15 @@ export function makeClient(base) {
 
   const registerDevice = async (name) => (await http('POST', '/api/auth/device/register', { json: { name } })).data?.device_id
 
-  /** One interactive login of the application: authorization request, password, TOTP, redirect, code exchange. */
-  async function login({ deviceId, email, secret }) {
+  /** One interactive login of the application: authorization request (with the window's public key when given), password, TOTP, redirect, code exchange. */
+  async function login({ deviceId, email, secret, windowKey }) {
     const verifier = randomBytes(32).toString('base64url')
     const state = randomBytes(8).toString('hex')
     const redirect = `http://127.0.0.1:${40000 + Math.floor(Math.random() * 20000)}/callback`
     const query = new URLSearchParams({
       response_type: 'code', client_id: deviceId, redirect_uri: redirect, scope: 'openid offline_access', state,
       code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', resource: RES,
+      ...(windowKey ? { window_key: windowKey } : {}),
     })
     const jar = new Jar()
     const ip = freshIp()

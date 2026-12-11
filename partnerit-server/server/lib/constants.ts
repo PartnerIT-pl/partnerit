@@ -67,3 +67,10 @@ export const DEFAULT_DELEGATION_TICKET_MAX_AGE_SECONDS = 120
 /** Requests to the delegation endpoint per delegating core: a short and a daily limit, in addition to the limit per address. */
 export const DELEGATION_MAX_PER_MINUTE = 10
 export const DELEGATION_MAX_PER_DAY = 100
+
+/**
+ * The window's signature on a delegation (server/lib/window-keys.ts): how old the signed time may be, and how far ahead
+ * of the server's clock it may be.
+ */
+export const WINDOW_SIGNATURE_MAX_AGE_SECONDS = 60
+export const WINDOW_SIGNATURE_MAX_SKEW_SECONDS = 30
