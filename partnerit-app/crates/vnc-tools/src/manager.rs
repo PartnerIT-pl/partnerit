@@ -183,6 +183,8 @@ impl VncSession {
 pub struct SessionInfo {
     pub name: String,
     pub id: u64,
+    /// The fixed audit key (`<transport>-<uid>`): what a held call's `session` carries.
+    pub key: String,
     pub target: String,
     /// `direct (loopback)` or `ssh tunnel through …`.
     pub route: String,
@@ -752,6 +754,7 @@ impl VncManager {
                 SessionInfo {
                     name: s.name(),
                     id: s.id(),
+                    key: s.ctx.session_key(),
                     target: s.target.label(),
                     route: s.route(),
                     state: if s.ended() { "ENDED" } else if s.paused() { "PAUSED" } else { "READY" },

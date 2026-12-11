@@ -198,6 +198,8 @@ impl Session {
 pub struct SessionInfo {
     pub name: String,
     pub id: u64,
+    /// The fixed audit key (`<transport>-<uid>`): what a held call's `session` carries.
+    pub key: String,
     pub purpose: String,
     /// The current page's origin.
     pub origin: String,
@@ -1841,6 +1843,7 @@ impl WebManager {
                 SessionInfo {
                     name: s.name(),
                     id: s.id(),
+                    key: s.ctx.session_key(),
                     purpose: partnerit_secrets::redact(&s.purpose).text,
                     origin: origin_of(&url).unwrap_or_default(),
                     url: partnerit_secrets::redact(&origin_and_path(&url)).text,

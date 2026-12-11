@@ -1217,29 +1217,25 @@ pub fn hold_view(
 ) -> HoldView {
     let origin = match (&s.session, origin) {
         (Some(key), _) if key.starts_with("web-") => {
-            let id = key.trim_start_matches("web-").parse::<u64>().ok();
-            match web.iter().find(|i| Some(i.id) == id) {
+            match web.iter().find(|i| i.key == *key) {
                 Some(i) => OriginView::Web { session: i.name.clone(), origin: Some(i.origin.clone()) },
                 None => OriginView::Web { session: key.clone(), origin: None },
             }
         }
         (Some(key), _) if key.starts_with("vnc-") => {
-            let id = key.trim_start_matches("vnc-").parse::<u64>().ok();
-            match vnc.iter().find(|i| Some(i.id) == id) {
+            match vnc.iter().find(|i| i.key == *key) {
                 Some(i) => OriginView::Vnc { session: i.name.clone(), target: Some(i.target.clone()) },
                 None => OriginView::Vnc { session: key.clone(), target: None },
             }
         }
         (Some(key), _) if key.starts_with("rdp-") => {
-            let id = key.trim_start_matches("rdp-").parse::<u64>().ok();
-            match rdp.iter().find(|i| Some(i.id) == id) {
+            match rdp.iter().find(|i| i.key == *key) {
                 Some(i) => OriginView::Rdp { session: i.name.clone(), target: Some(i.target.clone()) },
                 None => OriginView::Rdp { session: key.clone(), target: None },
             }
         }
         (Some(key), _) if key.starts_with("ssh-") => {
-            let id = key.trim_start_matches("ssh-").parse::<u64>().ok();
-            match sessions.iter().find(|i| Some(i.id) == id) {
+            match sessions.iter().find(|i| i.key == *key) {
                 Some(i) => OriginView::Ssh { session: i.name.clone(), target: Some(i.target.clone()) },
                 None => OriginView::Ssh { session: key.clone(), target: None },
             }
@@ -1378,6 +1374,7 @@ mod tests {
         partnerit_ssh::SessionInfo {
             name: "ai-127-0-0-1".into(),
             id,
+            key: format!("ssh-{id}"),
             target: "tester@127.0.0.1:2222".into(),
             phase: partnerit_ssh::Phase::Ready,
             state: "READY",
@@ -1413,6 +1410,7 @@ mod tests {
         let vnc = partnerit_vnc_tools::SessionInfo {
             name: "ai-127-0-0-1-vnc-5901".into(),
             id: 4,
+            key: "vnc-4".into(),
             target: "127.0.0.1:5901".into(),
             route: "direct (loopback)".into(),
             state: "READY",
@@ -1437,6 +1435,7 @@ mod tests {
         let web = partnerit_web_tools::SessionInfo {
             name: "ai-web-panel".into(),
             id: 2,
+            key: "web-2".into(),
             purpose: "check the backups".into(),
             origin: "https://panel.example.test".into(),
             url: "https://panel.example.test/hosts".into(),

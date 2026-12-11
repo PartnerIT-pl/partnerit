@@ -698,6 +698,7 @@ mod tests {
         let info = |via: Option<&str>| VncSessionInfo {
             name: "ai-127-0-0-1-vnc-5901".into(),
             id: 4,
+            key: "vnc-4".into(),
             target: "127.0.0.1:5901".into(),
             route: "direct (loopback)".into(),
             state: "PAUSED",

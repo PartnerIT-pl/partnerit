@@ -239,6 +239,8 @@ impl RdpSession {
 pub struct SessionInfo {
     pub name: String,
     pub id: u64,
+    /// The fixed audit key (`<transport>-<uid>`): what a held call's `session` carries.
+    pub key: String,
     pub target: String,
     pub account: String,
     /// The Windows domain the agent named; `None` for a local account.
@@ -908,6 +910,7 @@ impl RdpManager {
                 SessionInfo {
                     name: s.name(),
                     id: s.id(),
+                    key: s.ctx.session_key(),
                     target: s.target.label(),
                     account: s.account.clone(),
                     domain: s.domain.clone(),

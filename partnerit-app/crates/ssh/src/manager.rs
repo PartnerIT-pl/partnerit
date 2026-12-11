@@ -388,6 +388,8 @@ fn model_tail(m: &partnerit_term_proto::ScreenModel, n: usize) -> Vec<String> {
 pub struct SessionInfo {
     pub name: String,
     pub id: u64,
+    /// The fixed audit key (`<transport>-<uid>`): what a held call's `session` carries.
+    pub key: String,
     pub target: String,
     pub phase: Phase,
     /// `READY`, `BLOCKED` (dirty), `BUSY` (not at a free prompt), `CONNECTING`, `CLOSED`.
@@ -1647,6 +1649,7 @@ impl SshManager {
                 SessionInfo {
                     name: s.name(),
                     id: s.id(),
+                    key: s.ctx.session_key(),
                     target: s.target.label(),
                     phase,
                     state,
