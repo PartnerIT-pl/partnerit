@@ -107,9 +107,16 @@ fn a_restart_does_not_repeat_changes() {
 #[test]
 fn a_secret_in_a_name_is_sent_as_its_marker() {
     let dir = tempfile::tempdir().unwrap();
-    let r = Arc::new(Registry::open(&dir.path().join("systems")).unwrap());
     let token = fake_token();
-    r.create_system(&format!("web {token}"), "web", None, "user-a").unwrap();
+    // Since job-256 `create_system` refuses a secret in a name, so a registry written before that (or edited by hand)
+    // is the only way one gets in: create the system with a plain name, then put the token into the stored file.
+    let systems = dir.path().join("systems");
+    Registry::open(&systems).unwrap().create_system("web placeholder", "web", None, "user-a").unwrap();
+    let file = systems.join(partnerit_systems::FILE_NAME);
+    let stored = std::fs::read_to_string(&file).unwrap();
+    assert!(stored.contains("web placeholder"));
+    std::fs::write(&file, stored.replace("web placeholder", &format!("web {token}"))).unwrap();
+    let r = Arc::new(Registry::open(&systems).unwrap());
     let (feeder, queue) = feeder_for(dir.path(), &r, 100);
     let rep = feeder.pump_registry().unwrap();
     assert_eq!(rep.enqueued, 1);

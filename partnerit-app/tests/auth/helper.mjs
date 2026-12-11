@@ -116,7 +116,7 @@ let result
 switch (command) {
   case 'ensure-user': result = await ensureUser(args[0], args[1].split(',')); break
   case 'ttl': { const res = await http('PUT', '/api/admin/settings/ticket-lifetime', { jar: await adminJar(), ip: '10.0.0.1', json: { seconds: Number(args[0]) } }); result = { status: res.status }; break }
-  case 'devices': { const res = await http('GET', '/api/admin/devices', { jar: await adminJar(), ip: '10.0.0.1' }); result = res.data; break }
+  case 'devices': { const res = await http('GET', '/api/admin/devices', { jar: await adminJar(), ip: '10.0.0.1' }); result = Array.isArray(res.data) ? res.data : res.data?.items; break } // paged since job-dqn.10: {v, items, ...}
   case 'revoke-device': { const res = await http('POST', `/api/admin/devices/${args[0]}/revoke`, { jar: await adminJar(), ip: '10.0.0.1', json: {} }); result = { status: res.status }; break }
   case 'revoke-sessions': { const res = await http('POST', `/api/admin/users/${args[0]}/revoke-sessions`, { jar: await adminJar(), ip: '10.0.0.1', json: {} }); result = { status: res.status }; break }
   case 'browser': result = await browser(args[0], args[1]); break
