@@ -107,8 +107,10 @@ interface Step {
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+// A deadline is only the point where a missing state is a failure, so it costs nothing when the state arrives. It is longer than
+// the application's own 30 s wait for a launch's hooks (HOOK_TIMEOUT_S), so a loaded machine does not fail a check the product passes (job-26k).
 
-async function waitFor<T>(what: string, fn: () => T | undefined | false | null, ms = 15000): Promise<T> {
+async function waitFor<T>(what: string, fn: () => T | undefined | false | null, ms = 45000): Promise<T> {
   const end = performance.now() + ms
   for (;;) {
     const v = fn()
@@ -118,7 +120,7 @@ async function waitFor<T>(what: string, fn: () => T | undefined | false | null, 
   }
 }
 
-async function waitForAsync<T>(what: string, fn: () => Promise<T | undefined | false | null>, ms = 15000): Promise<T> {
+async function waitForAsync<T>(what: string, fn: () => Promise<T | undefined | false | null>, ms = 45000): Promise<T> {
   const end = performance.now() + ms
   for (;;) {
     const v = await fn()
@@ -1491,7 +1493,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
   }
 
   /** Waits until the agent's terminal runs and its launch is known to the page. */
-  async function agentRunning(tab: Tab, ms = 20000): Promise<AgentView> {
+  async function agentRunning(tab: Tab, ms = 45000): Promise<AgentView> {
     await waitFor('the agent terminal to run', () => {
       if (tab.session.state.status === 'error') throw new Error(`the start failed: ${JSON.stringify(tab.session.state.error)}`)
       return tab.session.state.status === 'running'
@@ -1518,7 +1520,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const st = await waitForAsync('the services', async () => {
         const s = await agentState()
         return s.running ? s : null
-      }, 30000)
+      }, 45000)
       workdir = st.workdir ?? ''
       if (!workdir) throw new Error('PARTNERIT_SELFTEST_AGENT_WORKDIR is not set')
       if (!st.mcp_socket) throw new Error('the MCP socket is not there')
@@ -1536,7 +1538,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const tools = await waitFor('the tool list in the terminal', () => {
         const lines = bufferLines(guarded.session.term)
         return lines.some((l) => l.startsWith('PARTNERIT-TOOLS:')) ? lines.filter((l) => l.startsWith('PARTNERIT-TOOL: ')).map((l) => l.slice('PARTNERIT-TOOL: '.length).trim()) : null
-      }, 20000)
+      }, 45000)
       for (const tool of ['tmux_ssh_connect', 'approval_wait', 'bd', 'tmux_web_open']) {
         if (!tools.includes(tool)) throw new Error(`the agent's tool list lacks ${tool}: ${tools.join(', ')}`)
       }
@@ -1544,7 +1546,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const bar = await waitFor('the guarded state', () => {
         const el = guardShown(guarded)
         return el?.dataset.guard === 'guarded' ? el : null
-      }, 15000)
+      }, 45000)
       if (!bar.textContent?.includes(tr('agent.guard.guarded'))) throw new Error(`the bar reads "${bar.textContent?.trim()}"`)
       const st = await agentState()
       if (!st.alive.includes(pid1)) throw new Error(`the stand-in ${pid1} is not among the running agent programs ${st.alive}`)
@@ -1558,7 +1560,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const bar = await waitFor('the not-guarded state', () => {
         const el = guardShown(unguarded)
         return el?.dataset.guard === 'not_guarded' ? el : null
-      }, 30000)
+      }, 45000)
       const view = agentOf(unguarded.session.id)!
       if (view.hooks || !view.tools) throw new Error(`hooks ${view.hooks}, tools ${view.tools}`)
       if (!bar.textContent?.includes(tr('agent.guard.noHooks'))) throw new Error(`the bar reads "${bar.textContent?.trim()}"`)
@@ -1607,7 +1609,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         const cd = await waitFor('the stand-in in the other directory', () => bufferLines(tab.session.term).find((l) => l.startsWith('PARTNERIT-CD: ')))
         if (cd.trim() !== `PARTNERIT-CD: ${moved}`) throw new Error(`the stand-in says "${cd.trim()}"`)
         type(tab.session, '/run rm -r victim\r')
-        const hook = await waitFor('the pre-tool hook', () => bufferLines(tab.session.term).find((l) => l.startsWith('PARTNERIT-HOOK: PreToolUse')), 20000)
+        const hook = await waitFor('the pre-tool hook', () => bufferLines(tab.session.term).find((l) => l.startsWith('PARTNERIT-HOOK: PreToolUse')), 45000)
         approval = hook.trim().split('approval=')[1] ?? '-'
         if (!hook.includes('decision=deny') || approval === '-') throw new Error(`the hook says "${hook.trim()}"`)
         const followed = await waitForAsync('the current directory in Rust', async () => {
@@ -1628,7 +1630,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         const hold = await waitForAsync('the measured hold', async () => {
           const h = (await api.approvalsPending()).find((x) => x.id === approval)
           return h && !h.measuring ? h : null
-        }, 20000)
+        }, 45000)
         if (hold.origin.kind !== 'local' || hold.origin.directory !== moved) throw new Error(`the hold's origin is ${JSON.stringify(hold.origin)}`)
         // `victim` holds two files in the new directory and does not exist in the start directory.
         if (!hold.summary.startsWith('delete 2 files')) throw new Error(`the hold's impact reads "${hold.summary}"`)
@@ -1636,7 +1638,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         await api.approvalDecide(approval, 'cancel')
 
         type(tab.session, '/exit 3\r')
-        const ended = await waitForAsync('the end in Rust', async () => (await agentState()).ended.find((e) => e.terminal === tab.session.id), 20000)
+        const ended = await waitForAsync('the end in Rust', async () => (await agentState()).ended.find((e) => e.terminal === tab.session.id), 45000)
         if (ended.reason !== 'exited' || ended.exit_code !== 3 || ended.conversation !== view.conversation) throw new Error(`the end is ${JSON.stringify(ended)}`)
         await waitFor('the agent_ended event', () => heard.find((e) => e.terminal === tab.session.id))
         const after = await agentState()
@@ -1672,7 +1674,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       tab.session.focus()
       if (!document.activeElement?.closest(`[data-testid=panel-${tab.key}]`)) throw new Error("the keyboard is not in the agent's terminal")
       type(tab.session, '/exit\r')
-      await waitFor('the tab to close by itself', () => !workspace.tabs.includes(tab) && !byId(`tab-${tab.key}`), 20000)
+      await waitFor('the tab to close by itself', () => !workspace.tabs.includes(tab) && !byId(`tab-${tab.key}`), 45000)
       const ended = (await agentState()).ended.find((e) => e.terminal === view.terminal)
       if (!ended || ended.reason !== 'exited' || ended.exit_code !== 0) throw new Error(`the end is ${JSON.stringify(ended)}`)
       const next = workspace.tabs.find((t) => t.key === workspace.activeKey)
@@ -1695,7 +1697,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const unlisten = await listen<AgentEnded>('agent_ended', (e) => { heard.push(e.payload) })
       try {
         type(tab.session, `${how}\r`)
-        const ended = await waitForAsync('the end in Rust', async () => (await agentState()).ended.find((e) => e.terminal === tab.session.id), 20000)
+        const ended = await waitForAsync('the end in Rust', async () => (await agentState()).ended.find((e) => e.terminal === tab.session.id), 45000)
         const event = await waitFor('the agent_ended event', () => heard.find((e) => e.terminal === tab.session.id))
         if (JSON.stringify(event) !== JSON.stringify(ended)) throw new Error(`the event ${JSON.stringify(event)} differs from Rust's record ${JSON.stringify(ended)}`)
         if (heard.filter((e) => e.terminal === tab.session.id).length !== 1) throw new Error('agent_ended was sent more than once')
@@ -1747,7 +1749,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const before = await agentState()
       const ended = await endsBy(tab, '/exit')
       if (ended.reason !== 'exited' || ended.exit_code !== 0 || ended.signal !== null || ended.conversation !== view.conversation) throw new Error(`the end is ${JSON.stringify(ended)}`)
-      await waitFor('the tab to close by itself', () => !workspace.tabs.includes(tab) && !byId(`tab-${tab.key}`), 20000)
+      await waitFor('the tab to close by itself', () => !workspace.tabs.includes(tab) && !byId(`tab-${tab.key}`), 45000)
       const toast = await waitFor('the notification of the clean end', () => byId('toast-agent-ended'), 3000)
       const cli = tr('agent.cli.claude')
       if (!toast.textContent?.includes(tr('agent.ended.toastClean', { cli }))) throw new Error(`the notification reads "${toast.textContent?.trim()}"`)
@@ -1776,7 +1778,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const st = await waitForAsync('the services', async () => {
         const s = await agentState()
         return s.running ? s : null
-      }, 30000)
+      }, 45000)
       if (!st.tools.includes('bd') || !st.mcp_socket) throw new Error(`after the second login: ${JSON.stringify(st)}`)
       return `${st.tools.length} tools`
     })

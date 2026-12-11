@@ -117,7 +117,7 @@
 # Prints one PASS:/FAIL: line per assertion; exits 0 only when all pass. The container, the server and the work
 # directory are removed at the end, also after a failure.
 # Environment: PARTNERIT_SELFTEST_TARGET (cargo target directory of the release build, default ~/.cache/partnerit-selftest-target; a
-# separate one, because the shared target/release has crashed the compiler), PARTNERIT_E2E_SKIP_BUILD=1 to reuse the build.
+# separate one, because the shared target/release has crashed the compiler), PARTNERIT_E2E_SKIP_BUILD=1 to reuse the build (refused when a source is newer than the binary; PARTNERIT_E2E_STALE_OK=1 runs it anyway).
 set -uo pipefail
 APP=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$APP/.." && pwd)
@@ -199,6 +199,23 @@ if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
   # the agent launches).
   (cd "$APP" && CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" cargo build --release -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge >>"$WORK/cargo-build.log" 2>&1) \
     || { echo "FAIL: the helpers did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
+else
+  # job-26k: a reused build older than the sources tests the sources of an earlier day. Refuse, unless asked on purpose.
+  if [ -x "$BIN" ]; then
+    NEWER=$(find "$APP/src-tauri" "$APP/crates" "$APP/ui/src" "$ROOT/partnerit-core" -type f -newer "$BIN" \
+      -not -path '*/target/*' -not -path '*/node_modules/*' -not -path '*/gen/*' 2>/dev/null | head -3)
+    if [ -n "$NEWER" ]; then
+      if [ "${PARTNERIT_E2E_STALE_OK:-0}" = 1 ]; then
+        echo "WARNING: PARTNERIT_E2E_SKIP_BUILD=1 reuses $BIN, which is older than the sources (PARTNERIT_E2E_STALE_OK=1 is set); newer, for example:"
+        echo "$NEWER" | sed 's/^/#   /'
+      else
+        echo "FAIL: PARTNERIT_E2E_SKIP_BUILD=1 would run $BIN, which is older than the sources (newer, for example:)"
+        echo "$NEWER" | sed 's/^/#   /'
+        echo "# build without PARTNERIT_E2E_SKIP_BUILD, or set PARTNERIT_E2E_STALE_OK=1 to run the old build on purpose"
+        exit 1
+      fi
+    fi
+  fi
 fi
 [ -x "$BIN" ] || { echo "FAIL: $BIN does not exist"; exit 1; }
 for h in partnerit-askpass partnerit-mcp-bridge partnerit-hook-bridge; do
