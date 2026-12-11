@@ -1029,7 +1029,9 @@ impl RdpManager {
             _ => "tmux_rdp_key",
         });
         let r = async {
-            let t = self.lease(&s, who, Duration::from_secs(30))?;
+            // Typed text goes one character at a time (`partnerit_rdp::TYPE_DELAY`, job-yd4.3): the reservation covers it.
+            let typing = if tool == "type" { partnerit_rdp::TYPE_DELAY.checked_mul(u32::try_from(text.chars().count()).unwrap_or(u32::MAX)).unwrap_or(Duration::MAX) } else { Duration::ZERO };
+            let t = self.lease(&s, who, Duration::from_secs(30).saturating_add(typing))?;
             self.connected(&s)?;
             self.not_paused(&s)?;
             self.gate(&s, who, tool, field, text, block, approval, &mut sh).await?;

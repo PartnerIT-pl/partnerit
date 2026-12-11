@@ -286,9 +286,36 @@ pub(crate) fn text_operations(text: &str, mode: TextMode) -> Result<Vec<Operatio
     Ok(ops)
 }
 
+/// The operations of [`text_operations`], one group per typed character (`\r` gives none), for typing at a human
+/// pace. The whole text is checked first, so an untypable character sends nothing.
+pub(crate) fn text_keystrokes(text: &str, mode: TextMode) -> Result<Vec<Vec<Operation>>, String> {
+    text_operations(text, mode)?;
+    let mut out = Vec::with_capacity(text.len());
+    let mut buf = [0u8; 4];
+    for c in text.chars() {
+        let ops = text_operations(c.encode_utf8(&mut buf), mode)?;
+        if !ops.is_empty() {
+            out.push(ops);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keystrokes_are_one_group_per_character() {
+        let k = text_keystrokes("aB\r\n", TextMode::UsScancodes).unwrap();
+        assert_eq!(k.len(), 3, "a, B, Enter; \\r gives nothing");
+        assert_eq!(k[0].len(), 2, "a: press and release");
+        assert_eq!(k[1].len(), 4, "B: shift, press, release, shift");
+        let joined: Vec<String> = k.concat().iter().map(d).collect();
+        let whole: Vec<String> = text_operations("aB\r\n", TextMode::UsScancodes).unwrap().iter().map(d).collect();
+        assert_eq!(joined, whole, "the same operations as the whole text");
+        assert!(text_keystrokes("aż", TextMode::UsScancodes).is_err(), "checked as a whole before anything is sent");
+    }
 
     // `Operation` has no `PartialEq`: compared through its `Debug` form.
     fn d(op: &Operation) -> String {

@@ -35,7 +35,7 @@ use crate::clipboard::ClipShared;
 use crate::connect::ConnectInfo;
 use crate::drive::{DriveShared, DriveStatus};
 use crate::error::{AccountProblem, AuthEvidence, ConnectError, EndReason, SessionError};
-use crate::input::{text_operations, Combo, InputEvent, Key, MouseButton, Scancode, TextMode};
+use crate::input::{text_keystrokes, Combo, InputEvent, Key, MouseButton, Scancode, TextMode};
 use crate::manager::{Event, SessionObserver};
 
 pub(crate) type Framed = TokioFramed<tokio_rustls::client::TlsStream<TcpStream>>;
@@ -52,6 +52,9 @@ pub fn live_session_tasks() -> usize {
 const MAX_PENDING_RECTS: usize = 32;
 /// How long the task waits for the server to end the connection after the client's shutdown request.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(1000);
+/// The pause between typed characters ([`Session::type_text`]). The original's `xdotool type` waits 12 ms; 15 ms is the
+/// pause tested on Windows 11 (job-yd4.3).
+pub const TYPE_DELAY: Duration = Duration::from_millis(15);
 /// A resize asked for sooner than this after an activation is held until this much time has passed. xrdp 0.10.1
 /// crashed (its connection process ended with SIGSEGV, ending the connection) on a Display Control resize about 0.35 s
 /// after a reconnection attached to the session, while it was still resizing the session to the new connection; 1 s
@@ -603,10 +606,23 @@ impl Session {
         self.send_ops(ops).await
     }
 
-    /// Types text (see [`TextMode`]).
+    /// Types text (see [`TextMode`]), one character at a time with [`TYPE_DELAY`] between characters, as the
+    /// original typed with `xdotool type` (12 ms between keystrokes by default).
+    ///
+    /// Until job-yd4.3 the whole text went in one input message. On Windows 11 (2026-12-11) the worker's Run line
+    /// typed that way into Win+R arrived garbled (`powershellile`, parts of the line missing), both as Unicode events
+    /// and as scan codes: the Run box's inline completion cannot keep up with a burst. Typed one character at a time
+    /// with 15 ms pauses, the same line arrived intact. A pause of the input between characters stops the typing
+    /// there ([`SessionError::InputPaused`]); the characters before it were sent.
     pub async fn type_text(&self, text: &str, mode: TextMode) -> Result<(), SessionError> {
-        let ops = text_operations(text, mode).map_err(SessionError::InvalidInput)?;
-        self.send_ops(ops).await
+        let keystrokes = text_keystrokes(text, mode).map_err(SessionError::InvalidInput)?;
+        for (i, ops) in keystrokes.into_iter().enumerate() {
+            if i > 0 {
+                tokio::time::sleep(TYPE_DELAY).await;
+            }
+            self.send_ops(ops).await?;
+        }
+        Ok(())
     }
 
     /// Releases every key and button the client believes is down, so no modifier stays stuck.

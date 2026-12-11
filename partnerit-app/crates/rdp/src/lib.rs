@@ -41,7 +41,9 @@
 //!   plaintext.
 //!
 //! The password is never logged by this crate; the integration test scans every log line, IronRDP's included, for it.
-//! Do not enable DEBUG logging for `ironrdp_rdpdr_native`: it logs file data.
+//! Do not enable DEBUG logging for `ironrdp_rdpdr_native`: it logs file data. Nor for `sspi`: at DEBUG, sspi 0.23 logs
+//! the input of `encrypt_message`, which in CredSSP is the plaintext TSCredentials, the password included (seen
+//! against Windows 11 on 2026-12-11, job-yd4.3). The application installs no tracing subscriber.
 //!
 //! # Platforms
 //!
@@ -70,7 +72,7 @@ pub use input::{us_scancode, Combo, InputEvent, Key, Modifier, MouseButton, Scan
 pub use manager::{Event, Manager, NoObserver, SessionObserver};
 pub use partnerit_credentials::Secret;
 pub use session::{
-    live_session_tasks, DamageStream, Frame, FrameUpdate, Liveness, PointerShape, PointerState, Readiness, Region, Session,
+    live_session_tasks, DamageStream, Frame, FrameUpdate, Liveness, PointerShape, PointerState, Readiness, Region, Session, TYPE_DELAY,
 };
 pub use target::{InvalidTarget, Target, DEFAULT_PORT};
 pub use tls::Fingerprint;

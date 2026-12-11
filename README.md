@@ -97,7 +97,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Login | OAuth 2.0 with PKCE in the system browser; offline ticket renewed with a refresh token | works on Linux; the window shows the account's id and roles, not its name |
 | Agents in terminals | the agent's CLI started by the application, with the application's tools | works on Linux |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
-| `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp, never against Windows from the window |
+| `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and a Windows 11 virtual machine (local account); not against Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC compiled into the application, directly or through an SSH tunnel | in progress: tested against TigerVNC, never against a macOS or Windows VNC server |
 | `tmux_web_*` | a browser in the window for a system's web panels, driven by the agents with the same guards | in progress: tested against local test pages only |
 | Sessions panel | who holds which session, the last command, background jobs, pausing the agents to take the keyboard | works for SSH, RDP, VNC and web sessions |
@@ -189,8 +189,15 @@ device are on the server's `/audit` pages.
 
 **RDP** (`partnerit-rdp` on IronRDP): certificate decided by fingerprint, credentials asked only after the certificate
 is trusted, screenshots with a coordinate grid, mouse, keys, text, clipboard, a private per-session drive, and
-PowerShell through a worker (`agent.ps1`) with text results. Tested against an xrdp container; the PowerShell worker
-only with a shell stand-in, never on Windows.
+PowerShell through a worker (`agent.ps1`) with text results. Tested against an xrdp container and a Windows 11 virtual
+machine with a local account and NLA: the certificate questions, the drive, the PowerShell worker (results, exit
+codes, its log) and the desktop view in the window. Not tested: Windows Server, domain accounts (Kerberos), a server
+whose policy refuses the drive.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-rdp-dark.png">
+  <img alt="The window with the Windows 11 desktop of the RDP session ai-192-168-122-232 in a tab, view only: the bar says the agents have control, with the button Take control. The Sessions panel shows the session's card: desktop 1280 × 800, account User, the badge Agents have control, held by the window self-test, and the buttons View desktop, Audit, Take control and Disconnect" src="branding/screenshot-rdp-light.png" width="720">
+</picture>
 
 **VNC** (`partnerit-vnc` on `vnc-rs`): VNC authentication or none, screenshots, pointer, keys, text, clipboard. It
 refuses a non-loopback address unless told otherwise, because VNC is not encrypted; for a remote server the
@@ -482,6 +489,7 @@ answer.
 | `e2e-mode.sh` | the real restart after a change of the work mode, in both directions |
 | `e2e-agents.sh` | Claude Code and Copilot CLI through the headless test driver, including reading a web panel unprompted |
 | `e2e-ssh.sh`, `e2e-rdp.sh`, `e2e-vnc.sh`, `e2e-web.sh` | the session tools against sshd, xrdp, TigerVNC and test-page containers |
+| `cargo test -p partnerit-rdp -p partnerit-rdp-tools --test windows -- --ignored` | not a script: the RDP client and tools against a Windows machine named in `PARTNERIT_RDP_WIN_HOST` (account and password in `PARTNERIT_RDP_WIN_USER`, `PARTNERIT_RDP_WIN_PASSWORD`); skipped in normal runs |
 | `e2e-gate.sh` | hold, measured impact, Cancel, Approve, single use, time-out |
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |
 | `e2e-sync.sh`, `e2e-feed.sh`, `e2e-registry.sh` | synchronisation with a real server: exactly-once delivery, the producers, two stations sharing a registry |
