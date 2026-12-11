@@ -3,7 +3,9 @@
 #
 # Why: on a workstation where all terminals share one systemd unit, exhausting RAM and swap makes systemd-oomd kill
 # the whole unit, which ends every terminal and every agent session in it (this happened on 2026-12-06).
-# With the cap, the kernel kills only the processes of this command; the wrapper then exits with code 137.
+# With the cap, the kernel kills only the processes of this command; the wrapper then exits with code 137. The scope has
+# OOMPolicy=kill, so every process of the command dies of SIGKILL at once: with the default policy (stop) systemd sent
+# SIGTERM to the survivors and a parent that was not the one the kernel picked ended with 143 instead (job-u3k).
 #
 # Usage: scripts/run-limited.sh [-m <limit>] [--heavy] [--] <command> [arguments...]
 #   -m <limit>   memory cap as systemd understands it (default 4G); swap is not available to the command.
@@ -24,7 +26,7 @@ while [ $# -gt 0 ]; do
     -m) [ $# -ge 2 ] || { echo "run-limited: -m needs a value" >&2; exit 2; }; limit="$2"; shift 2 ;;
     --heavy) heavy=1; shift ;;
     --) shift; break ;;
-    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) break ;;
   esac
 done
@@ -94,7 +96,7 @@ if command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >
   # An explicit unit name: the default name is derived from the process id, and a scope of an earlier process with
   # the same id that systemd has not collected yet makes the start fail ("was already loaded", seen 2026-12-06).
   unit="partnerit-limited-$$-$(date +%s%N)-$RANDOM"
-  exec ${pre[@]+"${pre[@]}"} systemd-run --user --scope --quiet --collect --unit "$unit" -p MemoryMax="$limit" -p MemorySwapMax=0 -- "$@"
+  exec ${pre[@]+"${pre[@]}"} systemd-run --user --scope --quiet --collect --unit "$unit" -p MemoryMax="$limit" -p MemorySwapMax=0 -p OOMPolicy=kill -- "$@"
 fi
 echo "run-limited: no systemd user manager here; running without a memory cap" >&2
 exec ${pre[@]+"${pre[@]}"} "$@"
