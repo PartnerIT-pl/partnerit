@@ -18,6 +18,8 @@ SERVER_PID=""
 
 LIM=()
 # The Nuxt build is a heavy build: with the wrapper it also waits for the workstation's heavy-build lock (`--heavy`).
+# When this script itself runs under `run-limited.sh --heavy`, the wrapper sees that the outer run holds the lock and
+# does not wait for it again (PARTNERIT_HEAVY_LOCK_HELD).
 HEAVY=()
 if [ -x "$ROOT/scripts/run-limited.sh" ]; then
   LIM=("$ROOT/scripts/run-limited.sh")

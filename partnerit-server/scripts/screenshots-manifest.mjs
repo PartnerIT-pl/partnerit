@@ -177,6 +177,31 @@ export const shots = [
   // ---- the shell ----
   { name: 'shell-menu', path: '/incidents', role: 'admin', variants: ['small', 'scale'], full: false, steps: (page) => page.click('.nav-toggle'), keyboard: false },
   { name: 'shell-account', path: '/incidents', role: 'lead', variants: ['light', 'dark', 'small', 'scale', 'forced', 'pl', 'pl-dark'], full: false, steps: (page) => page.click('.account-toggle'), keyboard: false },
+  // The account panel's way out reached with the keyboard (job-vgj): Tab from the open panel's button until Sign out
+  // has the focus; the step fails when the button is not wholly inside both the panel and the window.
+  {
+    name: 'shell-account-sign-out',
+    path: '/incidents',
+    role: 'lead',
+    variants: ['scale', 'small', 'pl'],
+    full: false,
+    keyboard: false,
+    async steps(page) {
+      await page.click('.account-toggle')
+      await page.focus('.account-toggle')
+      for (let i = 0; i < 10 && !(await page.evaluate(`document.activeElement?.dataset.action === 'sign-out'`)); i++) await page.press('Tab')
+      await page.sleep(150)
+      const where = await page.evaluate(`(() => {
+        const b = document.activeElement, p = document.getElementById('account-panel')
+        if (b?.dataset.action !== 'sign-out') return 'Tab did not reach Sign out'
+        const r = b.getBoundingClientRect(), q = p.getBoundingClientRect()
+        return r.top >= q.top - 0.5 && r.bottom <= q.bottom + 0.5 && r.top >= 0 && r.bottom <= innerHeight + 0.5
+          ? 'ok'
+          : 'Sign out ' + Math.round(r.top) + '-' + Math.round(r.bottom) + ', panel ' + Math.round(q.top) + '-' + Math.round(q.bottom) + ', window ' + innerHeight
+      })()`)
+      if (where !== 'ok') throw new Error(where)
+    },
+  },
   { name: 'home-operator', path: '/', role: 'operatorA', variants: ONE, ready: `location.pathname === '/incidents'` },
   { name: 'home-admin', path: '/admin', role: 'admin', variants: ONE, ready: `location.pathname === '/admin/users'` },
   { name: 'home-signed-out', path: '/', role: null, variants: ONE, ready: `location.pathname === '/login'` },

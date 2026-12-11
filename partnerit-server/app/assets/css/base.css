@@ -298,6 +298,30 @@
     inset-inline-end: var(--page-inline);
   }
 
+  /* At a large text size in a short window the account panel is taller than the room under its button and scrolls
+     (job-vgj): the edge with more of the panel past it carries a soft shade, so a Sign out cut at the bottom reads as
+     "the panel goes on" (ui-atoms/scrollability-affordance-hints, the variant for a solid background that needs
+     neither scroll-state queries nor scroll-driven animations: covers in the panel's colour scroll with the content,
+     over shades pinned to the edges). The wheel and the keys scroll the panel, and Tab to Sign out scrolls it into
+     view. Without color-mix() the panel keeps its plain background; under forced colours the scrollbar is the cue. */
+  @supports (color: color-mix(in srgb, red, blue)) {
+    .account-panel.popover {
+      --scroll-shade: color-mix(in srgb, var(--text) 24%, transparent);
+      background:
+        linear-gradient(var(--surface) 30%, transparent) top / 100% 2rem no-repeat local,
+        linear-gradient(transparent, var(--surface) 70%) bottom / 100% 2rem no-repeat local,
+        linear-gradient(var(--scroll-shade), transparent) top / 100% 0.75rem no-repeat scroll,
+        linear-gradient(transparent, var(--scroll-shade)) bottom / 100% 0.75rem no-repeat scroll,
+        var(--surface);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .account-panel.popover {
+      background-image: none;
+    }
+  }
+
   /* Where the browser can anchor a panel to its button, it sits under the button and flips when there is no room. */
   @supports (position-area: block-end) {
     .account-toggle {

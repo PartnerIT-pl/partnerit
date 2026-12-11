@@ -10,6 +10,9 @@
 #   --heavy      a heavy build (the Tauri application, Nuxt): heavy builds run one after another on this workstation
 #                (owner's decision, 2026-12-08). The command first waits for a lock shared by every checkout and
 #                worktree; the lock is released when the command itself ends. A cap above the default implies --heavy.
+#                Nested runs do not wait for themselves: a heavy command that runs this wrapper again with --heavy
+#                (for example `run-limited.sh --heavy bash partnerit-server/tests/e2e.sh`, whose own Nuxt build is
+#                heavy) finds the lock held by its outer wrapper (PARTNERIT_HEAVY_LOCK_HELD) and goes on.
 # Without a systemd user manager (macOS, Windows, some containers) the command runs without a cap, with a warning.
 set -u
 default_limit=4G
@@ -20,7 +23,7 @@ while [ $# -gt 0 ]; do
     -m) [ $# -ge 2 ] || { echo "run-limited: -m needs a value" >&2; exit 2; }; limit="$2"; shift 2 ;;
     --heavy) heavy=1; shift ;;
     --) shift; break ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) break ;;
   esac
 done
@@ -43,12 +46,22 @@ to_bytes() {
 
 # The heavy-build lock. `flock -o` keeps the lock in the flock process and closes it for the command, so a process the
 # command leaves behind (a server, a daemon) cannot hold the lock after the command has ended.
+#
+# Nesting: the wrapper that takes the lock tells its command which lock it holds (PARTNERIT_HEAVY_LOCK_HELD). An inner
+# --heavy run of that command would otherwise wait for its own outer run for ever (seen 2026-12-11 with e2e.sh, whose
+# Nuxt build is heavy). The inner run goes on without the lock only while the lock is really held; when the variable
+# outlived its holder (a process left behind after the outer command ended), the lock is free and is taken as usual.
 pre=()
 if [ "$heavy" = 1 ]; then
   if command -v flock >/dev/null 2>&1; then
     lock="${PARTNERIT_HEAVY_LOCK:-${XDG_RUNTIME_DIR:-/tmp}/partnerit-heavy-build.lock}"
-    flock -n "$lock" true 2>/dev/null || echo "run-limited: another heavy build is running; waiting for it to finish" >&2
-    pre=(flock -o "$lock")
+    if [ "${PARTNERIT_HEAVY_LOCK_HELD:-}" = "$lock" ] && ! flock -n "$lock" true 2>/dev/null; then
+      : # an outer run of this wrapper holds the lock for this command
+    else
+      flock -n "$lock" true 2>/dev/null || echo "run-limited: another heavy build is running; waiting for it to finish" >&2
+      pre=(flock -o "$lock")
+      export PARTNERIT_HEAVY_LOCK_HELD="$lock"
+    fi
   else
     echo "run-limited: no flock here; heavy builds are not kept apart" >&2
   fi

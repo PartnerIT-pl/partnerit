@@ -603,7 +603,9 @@ overrides the value in the file. `partnerit-server/.env.example` is for developm
   release build of the window): a runaway process is killed alone, with exit code 137, instead of taking the whole
   terminal session down.
 - Heavy builds (the window, the Nuxt server) run one after another: `scripts/run-limited.sh --heavy <command>` waits
-  for a lock shared by every checkout and worktree; a cap above the default implies it.
+  for a lock shared by every checkout and worktree; a cap above the default implies it. A heavy command that runs the
+  wrapper again with `--heavy` (for example `scripts/run-limited.sh --heavy bash partnerit-server/tests/e2e.sh`) does
+  not wait for its own outer run.
 - Force the interface language for one run: send `Accept-Language: pl` (or set the browser's language) for the server's
   pages, `LC_ALL=pl_PL.UTF-8 LANGUAGE= ./partnerit-app` for the window. Text for agents, audit records and logs stay in
   English.
