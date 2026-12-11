@@ -582,6 +582,18 @@ mod tests {
             })
         };
         let kinds = || asked.lock().unwrap().iter().map(|(k, _)| *k).collect::<Vec<_>>();
+        // The page task runs on its own thread of the runtime: under load it may lag behind the call that raised a
+        // question, so the questions are waited for (bounded) and never read once.
+        let wait_kinds = |expected: &'static [&'static str], what: &'static str| {
+            let kinds = &kinds;
+            async move {
+                let until = Instant::now() + Duration::from_secs(20);
+                while kinds() != expected {
+                    assert!(Instant::now() < until, "{what}: expected the questions {expected:?} within 20 s, have {:?}", kinds());
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        };
 
         // 1. The agent opens a session on the HTTPS pages (a self-signed certificate: a question), reaches another
         //    origin (a question), types into a password field (a question), and meets HTTP authentication (a question).
@@ -589,7 +601,7 @@ mod tests {
         let https = format!("https://127.0.0.1:{}", c.https);
         let v = layer.mgr.open(&who, &format!("{https}/login"), "check the test pages", None).await.expect("open");
         let name = v["session"].as_str().unwrap().to_string();
-        assert_eq!(kinds(), ["certificate"], "the certificate first (the agent's own origin is allowed)");
+        wait_kinds(&["certificate"], "the certificate first (the agent's own origin is allowed)").await;
         assert!(dir.path().join("data/web/known_certificates").is_file(), "the accepted certificate is remembered");
         let mut results = vec![v.to_string()];
 
@@ -600,14 +612,14 @@ mod tests {
         let fail = typed.expect_err("a password field is not typed into by a tool");
         results.push(format!("{} {} {}", fail.kind, fail.message, fail.data));
         assert_eq!(fail.kind, "refused_field");
-        assert_eq!(kinds(), ["certificate", "secret"], "the password question went to the page");
+        wait_kinds(&["certificate", "secret"], "the password question went to the page").await;
 
         let nav = layer.mgr.navigate(&who, Some(&name), &format!("http://localhost:{}/table", c.http)).await.expect("navigate");
         results.push(nav.to_string());
-        assert_eq!(kinds(), ["certificate", "secret", "origin"], "a new site is a question");
+        wait_kinds(&["certificate", "secret", "origin"], "a new site is a question").await;
         let nav = layer.mgr.navigate(&who, Some(&name), &format!("http://127.0.0.1:{}/basic", c.http)).await;
         results.push(format!("{nav:?}"));
-        assert_eq!(kinds(), ["certificate", "secret", "origin", "origin", "auth"], "HTTP authentication is asked after the site");
+        wait_kinds(&["certificate", "secret", "origin", "origin", "auth"], "HTTP authentication is asked after the site").await;
         let told_text = told.lock().unwrap().join("\n");
         assert!(told_text.contains("\"certificate\"") && told_text.contains("\"auth\""), "the page is told the questions");
         assert!(!told_text.contains(PASSWORD), "never the answer");
@@ -972,6 +984,12 @@ mod tests {
         // 4. A redirect to another new origin is still a question (and an unknown certificate on it another one).
         let https = format!("https://127.0.0.1:{}", c.https);
         layer.mgr.user_navigate(&name, &format!("{home}/redirect?to={https}/login")).await.expect("navigate through a redirect");
+        // The fake page answers on its own task: wait (bounded) for both questions instead of reading once.
+        let until = Instant::now() + Duration::from_secs(20);
+        while questions().len() < 2 {
+            assert!(Instant::now() < until, "the redirect's origin and certificate questions did not arrive: {:?}", questions());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         let q = questions();
         assert_eq!(q.iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["origin", "certificate"], "{q:?}");
         assert_eq!(q[0].1, https, "the question is about the redirect's origin, not the typed one");
