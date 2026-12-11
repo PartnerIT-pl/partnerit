@@ -2,7 +2,7 @@
 // (server/lib/models/audit.ts); the chain state comes from `sync_stream` and the `chain_break` flags of `sync_flag`.
 import { and, asc, desc, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-orm'
 import { auditRecord, device, syncFlag, syncItem, syncStream } from '../../db/schema'
-import { chainState, type ChainBreak } from '../models/audit'
+import { CHAIN_BREAKS_SHOWN, chainState, type ChainBreak } from '../models/audit'
 import { isRecord } from '../models/util'
 import { namesOf, NotFound, own, type Scope } from './common'
 import { flag, iso, known, listParams, oneOf, pageOf, ParamError, text, time, type Query } from './params'
@@ -89,35 +89,59 @@ export async function auditRecordDetail(scope: Scope, deviceId: string, number: 
   }
 }
 
-/** The state of the chain per device: continuous up to which number, broken where. */
+/**
+ * The state of the chain per device: continuous up to which number, broken where. Filtering, sorting and paging are done
+ * by the database; only the devices of the page are read further, and of their flags only the first CHAIN_BREAKS_SHOWN
+ * of each (a device with many breaks costs one page of them, not all). Names sort by the database's collation.
+ */
 export async function auditChains(scope: Scope, query: Query) {
   known(query, ['broken'])
   const p = listParams(query, ['device', 'stored'] as const, 'device', 'asc')
   const onlyBroken = flag(query, 'broken')
   const owner = scope.all ? undefined : eq(device.userId, scope.userId)
-  const streams = await scope.db
-    .select({ deviceId: syncStream.deviceId, lastNumber: syncStream.lastNumber, lastHash: syncStream.lastHash, ownerId: device.userId, name: device.name })
-    .from(syncStream)
-    .leftJoin(device, eq(device.clientId, syncStream.deviceId))
-    .where(and(eq(syncStream.stream, 'audit'), owner))
-    .orderBy(asc(syncStream.deviceId))
+  const hasBreak = sql`exists (select 1 from ${syncFlag} where ${syncFlag.stream} = 'audit' and ${syncFlag.kind} = 'chain_break' and ${syncFlag.deviceId} = ${syncStream.deviceId})`
+  const where = and(eq(syncStream.stream, 'audit'), owner, onlyBroken ? hasBreak : undefined)
+  const direction = p.order === 'asc' ? asc : desc
+  const sortKey = p.sort === 'stored' ? syncStream.lastNumber : sql`coalesce(${device.name}, ${syncStream.deviceId})`
+  const [streams, [count]] = await Promise.all([
+    scope.db
+      .select({ deviceId: syncStream.deviceId, lastNumber: syncStream.lastNumber, lastHash: syncStream.lastHash, ownerId: device.userId, name: device.name })
+      .from(syncStream)
+      .leftJoin(device, eq(device.clientId, syncStream.deviceId))
+      .where(where)
+      .orderBy(direction(sortKey), direction(syncStream.deviceId))
+      .limit(p.limit)
+      .offset(p.offset),
+    scope.db.select({ n: sql<number>`count(*)::int` }).from(syncStream).leftJoin(device, eq(device.clientId, syncStream.deviceId)).where(where),
+  ])
   const ids = streams.map((s) => s.deviceId)
-  const flags = ids.length
-    ? await scope.db
-        .select({ deviceId: syncFlag.deviceId, number: syncFlag.number, detail: syncFlag.detail })
-        .from(syncFlag)
-        .where(and(eq(syncFlag.stream, 'audit'), eq(syncFlag.kind, 'chain_break'), inArray(syncFlag.deviceId, ids)))
-        .orderBy(asc(syncFlag.number))
-    : []
+  const chainBreaks = and(eq(syncFlag.stream, 'audit'), eq(syncFlag.kind, 'chain_break'), inArray(syncFlag.deviceId, ids))
+  const ranked = scope.db
+    .select({
+      deviceId: syncFlag.deviceId,
+      number: syncFlag.number,
+      detail: syncFlag.detail,
+      rank: sql<number>`row_number() over (partition by ${syncFlag.deviceId} order by ${syncFlag.number})`.as('rank'),
+    })
+    .from(syncFlag)
+    .where(chainBreaks)
+    .as('ranked')
+  const [counts, flags] = ids.length
+    ? await Promise.all([
+        scope.db.select({ deviceId: syncFlag.deviceId, n: sql<number>`count(*)::int` }).from(syncFlag).where(chainBreaks).groupBy(syncFlag.deviceId),
+        scope.db.select({ deviceId: ranked.deviceId, number: ranked.number, detail: ranked.detail }).from(ranked).where(lte(ranked.rank, CHAIN_BREAKS_SHOWN)).orderBy(asc(ranked.number)),
+      ])
+    : [[], []]
+  const total = new Map(counts.map((c) => [c.deviceId, c.n]))
   const byDevice = new Map<string, ChainBreak[]>()
   for (const f of flags) {
     const reason = isRecord(f.detail) && typeof f.detail.reason === 'string' ? f.detail.reason : null
     byDevice.set(f.deviceId, [...(byDevice.get(f.deviceId) ?? []), { number: f.number, reason }])
   }
-  let rows = streams.map((s) => ({ ownerId: s.ownerId, deviceId: s.deviceId, name: s.name, state: chainState(s, byDevice.get(s.deviceId) ?? []) }))
-  if (onlyBroken) rows = rows.filter((r) => !r.state.intact)
-  rows.sort((a, b) => (p.sort === 'stored' ? a.state.stored - b.state.stored : (a.name ?? a.deviceId).localeCompare(b.name ?? b.deviceId) || a.deviceId.localeCompare(b.deviceId)) * (p.order === 'asc' ? 1 : -1))
-  const page = rows.slice(p.offset, p.offset + p.limit)
-  const who = await namesOf(scope.db, page.map((r) => r.ownerId), page.map((r) => r.deviceId))
-  return pageOf(page.map((r) => ({ device: who.device(r.deviceId), owner: who.user(r.ownerId), ...r.state })), rows.length, p)
+  const who = await namesOf(scope.db, streams.map((r) => r.ownerId), ids)
+  return pageOf(
+    streams.map((s) => ({ device: who.device(s.deviceId), owner: who.user(s.ownerId), ...chainState(s, byDevice.get(s.deviceId) ?? [], CHAIN_BREAKS_SHOWN, total.get(s.deviceId) ?? 0) })),
+    count?.n ?? 0,
+    p,
+  )
 }

@@ -22,8 +22,28 @@ export const MODEL_TABLES = [incident, auditRecord, beadsDatabase, beadsIssue, k
 const lock = (shared: boolean) => (shared ? sql`select pg_advisory_xact_lock_shared(hashtextextended('sync-models', 0))` : sql`select pg_advisory_xact_lock(hashtextextended('sync-models', 0))`)
 
 /**
+ * What may be logged of a failure of the folding: the class of the error and, for a database error, its SQLSTATE code,
+ * table and constraint. Never its message or detail: they quote the offending value, which comes from a payload.
+ */
+export function describeFailure(error: unknown): string {
+  const seen = new Set<unknown>()
+  let current: unknown = error
+  // Drizzle wraps the driver's error in `cause`; the SQLSTATE code is on the driver's error.
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current)
+    const e = current as { code?: unknown; table?: unknown; constraint?: unknown; cause?: unknown }
+    if (typeof e.code === 'string' && /^[0-9A-Z]{5}$/.test(e.code)) {
+      const safe = (value: unknown) => (typeof value === 'string' && /^[\w.]{1,63}$/.test(value) ? value : null)
+      return [`sqlstate ${e.code}`, safe(e.table) && `table ${safe(e.table)}`, safe(e.constraint) && `constraint ${safe(e.constraint)}`].filter(Boolean).join(', ')
+    }
+    current = e.cause
+  }
+  return error instanceof Error && /^\w{1,64}$/.test(error.name) ? `${error.name}` : 'unknown error'
+}
+
+/**
  * Folds the items an intake transaction has just stored. A failure of the folding must not refuse the upload: it is
- * rolled back to a savepoint and logged (rule or table, never a payload), and the models are repaired by a rebuild.
+ * rolled back to a savepoint and logged (error code, table and constraint; never a message or a payload), and the models are repaired by a rebuild.
  */
 export async function applyToModels(tx: Conn, items: ModelItem[]): Promise<void> {
   if (items.length === 0) return
@@ -31,7 +51,7 @@ export async function applyToModels(tx: Conn, items: ModelItem[]): Promise<void>
   try {
     await tx.transaction((savepoint) => applyItems(savepoint, items))
   } catch (error) {
-    console.error(`read models: folding ${items.length} item(s) failed (${(error as Error).message.slice(0, 200)}); run \`npm run rebuild-models\``)
+    console.error(`read models: folding ${items.length} item(s) failed (${describeFailure(error)}); run \`npm run rebuild-models\``)
   }
 }
 

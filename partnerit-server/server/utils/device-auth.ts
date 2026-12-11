@@ -6,11 +6,11 @@ import type { App } from './app'
 let keyCache: KeyCache | undefined
 const limiter = new RateLimiter(SYNC_RATE_LIMIT_REQUESTS, SYNC_RATE_LIMIT_WINDOW_SECONDS * 1000)
 
-/** Answers with a JSON body and a status; the body has a machine-readable `error` code. */
+/** Answers with a JSON body and a status. An error body is `{v: 1, error: <code>, message}`, the shape of the whole API (see `shaped`). */
 export function reply(event: H3Event, status: number, body: Record<string, unknown>, headers: Record<string, string> = {}) {
   setResponseStatus(event, status)
   for (const [name, value] of Object.entries(headers)) setResponseHeader(event, name, value)
-  return body
+  return { v: 1, ...body }
 }
 
 /**

@@ -5,7 +5,7 @@ import { SYNC_DEFAULT_PAGE, SYNC_MAX_PAGE, SYNC_STREAMS } from '../../lib/consta
 // Read side for managers and administrators (everything) and operators (only what they uploaded themselves).
 // Query: device, stream, after (a number; needs device and stream), limit. Oldest first; `next_after` is the cursor for the
 // following page when device and stream are both given.
-export default defineEventHandler(async (event) => {
+export default defineEventHandler((event) => shaped(event, async () => {
   const caller = await requireRole(event, ['admin', 'manager', 'operator'])
   const query = getQuery(event)
   const device = typeof query.device === 'string' && query.device ? query.device : undefined
@@ -31,4 +31,4 @@ export default defineEventHandler(async (event) => {
     received_at: r.receivedAt.toISOString(), kind: r.kind, subject: r.subject, object: r.object, payload: r.payload, rejected_rule: r.rejectedRule,
   }))
   return { items, next_after: device && stream && items.length === limit ? items[items.length - 1]!.number : null }
-})
+}))

@@ -121,6 +121,11 @@ const broken = chainState({ lastNumber: 9, lastHash: 'h9' }, [{ number: 7, reaso
 check(!broken.intact && broken.continuous_to === 3 && broken.break_count === 2 && broken.breaks[0]?.number === 4, 'a chain with breaks is continuous up to the record before the first one, and the breaks are listed by number')
 check(chainState({ lastNumber: 3, lastHash: 'h' }, [{ number: 1, reason: 'bad_start' }]).continuous_to === 0, 'a chain that breaks at its first record is continuous up to 0')
 check(chainState({ lastNumber: 99, lastHash: 'h' }, Array.from({ length: 60 }, (_, i) => ({ number: i + 2, reason: null }))).breaks.length === 50, 'the list of breaks is bounded')
+{
+  // The query reads only the first breaks of a device; the count comes from the database.
+  const first = chainState({ lastNumber: 5000, lastHash: 'h' }, Array.from({ length: 50 }, (_, i) => ({ number: i + 10, reason: 'bad_hash' })), 50, 4321)
+  check(first.break_count === 4321 && first.breaks.length === 50 && first.continuous_to === 9 && !first.intact, 'the break count can be given apart from the listed breaks (it is counted in the database)')
+}
 
 // ---- query parsing ----
 const refuses = (run: () => unknown) => {

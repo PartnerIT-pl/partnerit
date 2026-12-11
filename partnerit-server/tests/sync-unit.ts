@@ -1,7 +1,9 @@
 // Unit checks of the synchronisation intake that need no server or database: token verification (with a locally made
 // key), the secret check and batch validation. Run by tests/e2e-sync.sh as `npx tsx tests/sync-unit.ts`; prints one
 // PASS/FAIL line per assertion and exits 1 when any failed.
-import { generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { checkAuditHash } from '../server/lib/audit-hash'
+import { describeFailure } from '../server/lib/models/rebuild'
 import { KeyCache, RateLimiter, verifyAccessToken, AuthFailure } from '../server/lib/resource-auth'
 import { findSecret } from '../server/lib/secret-check'
 import { auditGenesis, indexOf, indexOfRejected, parseBatch, SyncRequestError } from '../server/lib/sync'
@@ -119,6 +121,41 @@ check(refuses({ v: 1, stream: 'registry', items: [item(1, { kind: 'host_created'
     'a registry item is indexed by its host (and the system of a host change), else by its system')
 }
 check(auditGenesis('device-fake-1') === '8e34e6bcc32ee21dedb3b71f25a325d66c01bf083a7eebc7d89b1a34d8ddfa8c', 'the audit genesis value matches the worked example of crates/audit')
+
+// The record's own hash is recomputed the way crates/audit computes it (crates/audit/src/lib.rs, "Worked example").
+{
+  const worked = JSON.parse('{"v":1,"seq":1,"prev":"8e34e6bcc32ee21dedb3b71f25a325d66c01bf083a7eebc7d89b1a34d8ddfa8c","ts":"2026-11-30T00:53:20.000Z","device":"device-fake-1","user":"user-fake","conversation":"conv-fake","system":"system-fake","host":"host-fake","session":"sess-fake","kind":"tool_call_started","data":{"arguments_summary":"uptime","call_id":"call-1","tool":"tmux_ssh_run"},"hash":"1530c8fb815fd4d0e6ac0c870fa77ab870ad69e18bfb5190f95df3fc267ee53d"}')
+  check(checkAuditHash(worked) === 'ok', 'the worked example of crates/audit hashes to the value in its documentation')
+  check(checkAuditHash({ ...worked, data: { ...worked.data, tool: 'other_tool' } }) === 'mismatch', 'a changed body under an unchanged hash does not match')
+  check(checkAuditHash({ ...worked, ts: '2026-11-30T00:53:21.000Z' }) === 'mismatch', 'a changed header field does not match')
+  check(checkAuditHash({ ...worked, data: { tool: 'tmux_ssh_run', call_id: 'call-1', arguments_summary: 'uptime' } }) === 'ok', 'the keys of data in another order still match (the window writes them sorted)')
+  const { session: _session, ...withoutSession } = worked
+  check(checkAuditHash(withoutSession) === 'mismatch', 'a record that lacks a field the window always writes does not match')
+  check(checkAuditHash({ ...worked, extra: 1 }) === 'mismatch', 'a record with a field the window never writes does not match')
+  check(checkAuditHash({ ...worked, withheld: { reason: 'oversized', bytes: 9 }, data: {} }) === 'unverifiable', 'a stub (withheld) cannot be verified, and is not accused')
+  check(checkAuditHash({ ...worked, hash: undefined }) === 'unverifiable' && checkAuditHash({ ...worked, hash: 'XYZ' }) === 'unverifiable', 'a record without a well-formed hash is left to the malformed_record check')
+  // Strings with escapes, non-ASCII text and a NUL, sealed like the window does (compact JSON of the fields in order).
+  const seal = (record: Record<string, unknown>) => {
+    const fields = Object.fromEntries(['v', 'seq', 'prev', 'ts', 'device', 'user', 'conversation', 'system', 'host', 'session', 'kind', 'data'].map((k) => [k, record[k] ?? null]))
+    return { ...fields, hash: createHash('sha256').update(JSON.stringify(fields).slice(0, -1), 'utf8').digest('hex') }
+  }
+  const odd = seal({ ...worked, data: { arguments_summary: 'echo "zażółć" \\ \t\n\u0001 \u007f 日本 😀', nul: 'a\u0000b', nested: { b: [1, { z: 1, a: 2 }], a: null } } })
+  check(checkAuditHash(odd) === 'ok', 'escapes, control characters, non-ASCII text and nesting are rebuilt exactly')
+  const parsed = parseBatch({ v: 1, stream: 'audit', items: [{ number: 1, sha256: hex, payload: JSON.parse(JSON.stringify(odd)) }, { number: 2, sha256: hex, payload: { ...odd, data: { tool: 'x' } } }] })
+  check(parsed.items[0]!.hashCheck === 'ok' && parsed.items[1]!.hashCheck === 'mismatch', 'parseBatch checks the hash on the payload as received, before a NUL is rewritten')
+  check(parseBatch({ v: 1, stream: 'incidents', items: [item(1)] }).items[0]!.hashCheck === undefined, 'only the audit stream is checked')
+}
+
+// What the log line of a failed folding may say: codes and names, never the message of the database.
+{
+  const quoting = Object.assign(new Error('duplicate key value violates unique constraint; Key (tool)=(hunter2-fake) already exists'), { code: '23505', table: 'audit_record', constraint: 'audit_record_pk', detail: 'Key (tool)=(hunter2-fake)' })
+  const wrapped = Object.assign(new Error('Failed query: insert into "audit_record" ... params: hunter2-fake'), { cause: quoting })
+  const line = describeFailure(wrapped)
+  check(line === 'sqlstate 23505, table audit_record, constraint audit_record_pk', 'a database error is described by its code, table and constraint', line)
+  check(!describeFailure(wrapped).includes('hunter2') && !describeFailure(new TypeError('value hunter2-fake')).includes('hunter2'), 'no value of the data is in the description')
+  check(describeFailure(new TypeError('value hunter2-fake')) === 'TypeError' && describeFailure('plain text') === 'unknown error', 'another error is described by its class only')
+  check(describeFailure(Object.assign(new Error('x'), { code: '22P02', table: 'bad name; drop' })) === 'sqlstate 22P02', 'a table name that is not an identifier is left out')
+}
 
 // A refused item keeps its number but nothing of the secret: an identifier that itself looks like a secret is dropped.
 const leaky = { number: 1, sha256: hex, payload: { incident_id: fakeJwt, kind: 'opened' } }

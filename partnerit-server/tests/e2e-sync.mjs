@@ -3,7 +3,7 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { request } from 'node:http'
-import { ADMIN_EMAIL, ADMIN_PASSWORD } from './lib/fake.mjs'
+import { ADMIN_EMAIL, ADMIN_PASSWORD, sealAudit } from './lib/fake.mjs'
 import { makeClient } from './lib/client.mjs'
 
 const B = process.env.E2E_BASE_URL
@@ -120,18 +120,21 @@ const streamed = await new Promise((resolve) => {
 check(streamed.status === 413 && streamed.sent < 32 * 1024 * 1024, 'a chunked body without a length is cut off while it is read (413 after less than 32 MiB)', `${streamed.status} sent=${streamed.sent}`)
 check((await post(devA.token, 'secrets', incidents(21, 21))).data?.error === 'unknown_stream', 'a stream outside the allow list: 400 unknown_stream')
 const notJson = await http('POST', '/api/sync/batch', { headers: { ...bearer(devA.token), 'content-type': 'application/json' }, body: '{nope' })
-check(notJson.status === 400 && notJson.data?.error === 'invalid_json', 'a body that is not JSON: 400 invalid_json')
+check(notJson.status === 400 && notJson.data?.error === 'invalid_json' && notJson.data.v === 1 && typeof notJson.data.message === 'string', 'a body that is not JSON: 400 invalid_json, in the API\'s one error shape {v, error, message}')
+check(noToken.data?.v === 1 && typeof noToken.data.message === 'string' && declared.data?.v === 1, 'the 401 and 413 answers have the same shape ({v, error, message})')
+const itemsBad = await http('GET', '/api/sync/items?stream=nonsense', { jar: sessions.alice })
+check(itemsBad.status === 400 && itemsBad.data?.v === 1 && itemsBad.data.error === 'invalid_request' && typeof itemsBad.data.message === 'string', 'a refused read of /api/sync/items answers in the same shape', itemsBad.text.slice(0, 200))
 check((await state(devA.token)).data.streams.incidents.acked === 20, 'none of the refused requests stored anything')
 
 // ---- audit chain ----
 const auditDevice = devA.deviceId
 const genesis = sha(`partnerit-audit-genesis-v1:${auditDevice}`)
 let prevHash = genesis
-const audit = (seq, { prev, device = auditDevice, hash } = {}) => {
-  const record = { v: 1, seq, prev: prev ?? prevHash, ts: '2026-12-07T00:00:00.000Z', device, user: alice.id, kind: 'tool_call_started', data: { tool: 'tmux_ssh_run' } }
-  record.hash = hash ?? sha(`record-${auditDevice}-${seq}`)
+const audit = (seq, { prev, device = auditDevice, tamper } = {}) => {
+  const record = sealAudit({ v: 1, seq, prev: prev ?? prevHash, ts: '2026-12-07T00:00:00.000Z', device, user: alice.id, kind: 'tool_call_started', data: { tool: 'tmux_ssh_run' } })
   prevHash = record.hash
-  return item(seq, record)
+  // `tamper` changes the record after it was sealed: the chain link holds, the content is no longer the one that was hashed.
+  return item(seq, tamper ? tamper(record) : record)
 }
 const a1 = await post(devA.token, 'audit', [audit(1), audit(2), audit(3)])
 check(a1.status === 200 && a1.data.acked === 3 && a1.data.chain_breaks.length === 0, 'audit: a first batch that starts at the genesis value and links up has no chain break', a1.text.slice(0, 200))
@@ -144,6 +147,16 @@ const breaks = await http('GET', `/api/sync/flags?kind=chain_break&device=${audi
 check(breaks.data?.flags?.length === 1 && breaks.data.flags[0].number === 7 && breaks.data.flags[0].detail.reason === 'broken_link', 'audit: the break is visible to a manager with its number and reason', JSON.stringify(breaks.data).slice(0, 200))
 const auditItems = await http('GET', `/api/sync/items?device=${auditDevice}&stream=audit`, { jar: sessions.alice })
 check(auditItems.data?.items?.length === 8 && auditItems.data.items[6].payload.prev === sha('some other record'), 'audit: the broken record itself is kept as evidence')
+// A record whose body was changed after its hash was made: the link to the record before holds, the content is not the hashed one.
+const a4 = await post(devA.token, 'audit', [audit(9), audit(10, { tamper: (r) => ({ ...r, data: { tool: 'tmux_ssh_connect' } }) }), audit(11)])
+check(a4.status === 200 && a4.data.acked === 11 && a4.data.chain_breaks.join() === '10' && a4.data.results.every((r) => r.status === 'stored'),
+  'audit: a record whose body does not hash to its hash is stored and flagged (chain_break 10), the record after it is fine', a4.text.slice(0, 240))
+const hashBreaks = await http('GET', `/api/sync/flags?kind=chain_break&device=${auditDevice}`, { jar: sessions.alice })
+const hashFlag = hashBreaks.data?.flags?.find((f) => f.number === 10)
+check(hashBreaks.data?.flags?.length === 2 && hashFlag?.detail.reason === 'bad_hash', 'audit: the flag of the changed record says bad_hash', JSON.stringify(hashBreaks.data).slice(0, 300))
+const stub = (seq) => ({ ...audit(seq).payload, data: {}, withheld: { reason: 'oversized', bytes: 999999 } })
+const a5 = await post(devA.token, 'audit', [item(12, stub(12))])
+check(a5.status === 200 && a5.data.chain_breaks.length === 0, 'audit: a stub (data withheld by the application) cannot be recomputed and is not flagged', a5.text.slice(0, 200))
 const badStart = await post(devO.token, 'audit', [audit(1, { prev: sha('not the genesis'), device: devO.deviceId })])
 check(badStart.data?.chain_breaks?.join() === '1', 'audit: the first record of a device that does not start at the genesis value is flagged')
 prevHash = sha('x')

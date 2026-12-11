@@ -29,7 +29,7 @@ async function readLimited(event: H3Event): Promise<Buffer> {
  */
 async function replyTooLarge(event: H3Event, error: SyncRequestError): Promise<void> {
   const { req, res } = event.node
-  const payload = Buffer.from(JSON.stringify({ error: error.code, message: error.message, ...error.extra }))
+  const payload = Buffer.from(JSON.stringify({ v: 1, error: error.code, message: error.message, ...error.extra }))
   res.statusCode = error.status
   res.setHeader('content-type', 'application/json')
   res.setHeader('content-length', payload.length)

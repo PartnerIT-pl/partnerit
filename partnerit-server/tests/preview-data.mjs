@@ -8,7 +8,7 @@
 //   node tests/preview-data.mjs code <account>  print the address, the fake password and the current code of an account
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD } from './lib/fake.mjs'
+import { ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, sealAudit } from './lib/fake.mjs'
 import { Jar, makeClient } from './lib/client.mjs'
 import { totp } from './lib/totp.mjs'
 
@@ -183,12 +183,11 @@ function auditChain(dev, specs, { breakAt = null } = {}) {
   let prev = genesis(dev.deviceId)
   return specs.map((spec, i) => {
     const seq = i + 1
-    const hash = sha(`record-${dev.deviceId}-${seq}`)
-    const record = {
+    const record = sealAudit({
       v: 1, seq, prev: seq === breakAt ? sha('some other record') : prev, ts: spec.ts, device: dev.deviceId, user: spec.user, conversation: spec.conversation ?? null,
-      system: spec.system ?? null, host: spec.host ?? null, session: spec.session ?? null, kind: spec.kind, data: spec.data ?? {}, hash,
-    }
-    prev = hash
+      system: spec.system ?? null, host: spec.host ?? null, session: spec.session ?? null, kind: spec.kind, data: spec.data ?? {},
+    })
+    prev = record.hash
     return record
   })
 }

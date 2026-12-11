@@ -132,5 +132,12 @@ else
   pass "the server log holds no stack trace and no unhandled error"
 fi
 
+# A request to an API path no route answers must not reach the page renderer (it logs a router warning, VUE_ROUTER_R0004).
+if grep -q 'VUE_ROUTER_R0004' "$TMP/server.log"; then
+  fail "the server log holds a router warning: an API request reached the page renderer"; grep -n 'VUE_ROUTER_R0004' "$TMP/server.log" | head -5
+else
+  pass "no API request reached the page renderer (no router warning in the server log)"
+fi
+
 [ $FAILS -ne 0 ] && { echo "--- last lines of the server log"; tail -15 "$TMP/server.log"; }
 exit $((FAILS>0))

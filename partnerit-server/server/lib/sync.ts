@@ -12,6 +12,7 @@ import type { Db } from './db'
 import { syncFlag, syncItem, syncStream } from '../db/schema'
 import { SYNC_MAX_ITEMS_PER_BATCH, SYNC_MAX_ITEM_BYTES, SYNC_STREAMS, type SyncStream } from './constants'
 import { applyToModels } from './models/rebuild'
+import { checkAuditHash, type HashCheck } from './audit-hash'
 import { findSecret } from './secret-check'
 
 export class SyncRequestError extends Error {
@@ -29,6 +30,8 @@ export interface BatchItem {
   number: number
   sha256: string
   payload: Record<string, unknown>
+  /** Audit stream only: whether the record's own hash was recomputed and matched (see audit-hash.ts). Set by `parseBatch`. */
+  hashCheck?: HashCheck
 }
 export interface Batch {
   stream: SyncStream
@@ -85,7 +88,9 @@ export function parseBatch(body: unknown): Batch {
     }
     const previous = parsed[parsed.length - 1]
     if (previous && number !== previous.number + 1) throw bad('not_consecutive', `item numbers must rise by one; ${number} follows ${previous.number}`, { number })
-    parsed.push({ number, sha256: item.sha256, payload: withoutNul(payload, number) as Record<string, unknown> })
+    // The hash is recomputed from the payload as received: `withoutNul` below rewrites a NUL, which the window had escaped in the hashed line.
+    const hashCheck = stream === 'audit' ? checkAuditHash(payload as Record<string, unknown>) : undefined
+    parsed.push({ number, sha256: item.sha256, payload: withoutNul(payload, number) as Record<string, unknown>, hashCheck })
   }
   const batch = { stream: stream as SyncStream, items: parsed }
   for (const item of parsed) indexOf(batch.stream, item) // validates the identifiers the stream needs
@@ -140,12 +145,15 @@ export function indexOfRejected(stream: SyncStream, item: BatchItem): Indexed {
 export const auditGenesis = (device: string) => createHash('sha256').update(`partnerit-audit-genesis-v1:${device}`, 'utf8').digest('hex')
 
 /** Chain rule of crates/audit/tests/verify_chain.mjs: `prev` is the hash of the record before, or the genesis value for the first. */
-function checkLink(device: string, lastHash: string | null, payload: Record<string, unknown>): { ok: true; hash: string } | { ok: false; reason: string; hash: string | null; expected: string; got: unknown } {
+function checkLink(device: string, lastHash: string | null, payload: Record<string, unknown>, hashCheck?: HashCheck): { ok: true; hash: string } | { ok: false; reason: string; hash: string | null; expected: string; got: unknown } {
   const expected = lastHash ?? auditGenesis(device)
   const hash = typeof payload.hash === 'string' && HEX64.test(payload.hash) ? payload.hash : null
   if (hash === null) return { ok: false, reason: 'malformed_record', hash, expected, got: payload.prev }
   if (payload.prev !== expected) return { ok: false, reason: lastHash === null ? 'bad_start' : 'broken_link', hash, expected, got: payload.prev }
   if (payload.device !== device) return { ok: false, reason: 'device_changed', hash, expected, got: payload.prev }
+  // The link holds but the record is not the one that was hashed: a changed body under an unchanged hash. The stream goes
+  // on like after any other break (the record is stored as evidence, one flag).
+  if (hashCheck === 'mismatch') return { ok: false, reason: 'bad_hash', hash, expected, got: payload.prev }
   return { ok: true, hash }
 }
 
@@ -222,15 +230,18 @@ export function storeBatch(db: Db, who: Uploader, batch: Batch): Promise<StoreOu
         continue
       }
       const rule = findSecret(item.payload)
-      const link = batch.stream === 'audit' ? checkLink(who.deviceId, lastHash, item.payload) : null
+      const link = batch.stream === 'audit' ? checkLink(who.deviceId, lastHash, item.payload, item.hashCheck) : null
       if (link && !link.ok) {
         chainBreaks.push(item.number)
         flags.push({
           kind: 'chain_break', deviceId: who.deviceId, userId: who.userId, stream: batch.stream, number: item.number,
           // Only a hash-shaped value is recorded: `prev` is client text, and a refused payload must leave nothing behind.
-          detail: { reason: link.reason, expected_prev: link.expected, got_prev: typeof link.got === 'string' && HEX64.test(link.got) ? link.got : null },
+          detail: { reason: link.reason, expected_prev: link.expected, got_prev: typeof link.got === 'string' && HEX64.test(link.got) ? link.got : null, ...(item.hashCheck === 'mismatch' ? { hash_mismatch: true } : {}) },
         })
       }
+      // The chain head moves to the record that broke the chain (also to one with a bad hash): the next record links to the
+      // hash this one carries, so a lost or altered record is one flag and not one for every record after it. A record
+      // without a usable hash (`malformed_record`) leaves the head where it was; the record after it is flagged as well.
       if (link?.hash) lastHash = link.hash
       const ix = rule ? indexOfRejected(batch.stream, item) : indexOf(batch.stream, item)
       if (rule) {

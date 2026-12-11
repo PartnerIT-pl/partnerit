@@ -4,7 +4,7 @@ import { SYNC_DEFAULT_PAGE, SYNC_MAX_PAGE } from '../../lib/constants'
 
 // Conflicts (a repeat that differs from the stored item), audit chain breaks and refused payloads, newest first.
 // Query: kind (conflict, chain_break, secret_suspected), device, limit.
-export default defineEventHandler(async (event) => {
+export default defineEventHandler((event) => shaped(event, async () => {
   const { app } = await requireRole(event, ['admin', 'manager'])
   const query = getQuery(event)
   const where: SQL[] = []
@@ -15,4 +15,4 @@ export default defineEventHandler(async (event) => {
   return {
     flags: rows.map((r) => ({ id: r.id, kind: r.kind, device: r.deviceId, user: r.userId, stream: r.stream, number: r.number, detail: r.detail, created_at: r.createdAt.toISOString() })),
   }
-})
+}))

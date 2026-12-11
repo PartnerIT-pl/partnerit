@@ -3,8 +3,10 @@
 // crates/feed/src/audit.rs carries `withheld{reason}` and an empty `data`.
 //
 // Chain state per device (`chainState`): the intake keeps `sync_stream.last_number` / `last_hash` and writes a
-// `chain_break` flag for every record whose `prev` is not the hash of the record before it. A break does not stop the
-// stream: the chain head moves on to the record that broke it, so one tampered or lost record is one flag.
+// `chain_break` flag for every record whose `prev` is not the hash of the record before it, and for one whose own hash is
+// not the one recomputed from its content (`bad_hash`, server/lib/audit-hash.ts). A break does not stop the stream: the
+// chain head moves on to the record that broke it (the hash it carries), so one tampered or lost record is one flag, not
+// one for each record after it. A break is reported at the record where the chain resumes, which may be after a lost one.
 import type { auditRecord } from '../../db/schema'
 import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
 
@@ -56,8 +58,14 @@ export interface ChainState {
   head: string | null
 }
 
-/** Summarises one device's stream from its row of `sync_stream` and its `chain_break` flags. */
-export function chainState(stream: { lastNumber: number; lastHash: string | null }, breaks: ChainBreak[], limit = 50): ChainState {
+/** How many breaks of a device the chain views list. */
+export const CHAIN_BREAKS_SHOWN = 50
+
+/**
+ * Summarises one device's stream from its row of `sync_stream` and its `chain_break` flags. `breaks` may be only the
+ * first ones by number (the query reads no more than `limit` per device); `total` is then the count of all of them.
+ */
+export function chainState(stream: { lastNumber: number; lastHash: string | null }, breaks: ChainBreak[], limit = CHAIN_BREAKS_SHOWN, total = breaks.length): ChainState {
   const sorted = [...breaks].sort((a, b) => a.number - b.number)
   const first = sorted[0]?.number ?? null
   return {
@@ -65,7 +73,7 @@ export function chainState(stream: { lastNumber: number; lastHash: string | null
     continuous_to: first === null ? stream.lastNumber : first - 1,
     intact: first === null,
     breaks: sorted.slice(0, limit),
-    break_count: sorted.length,
+    break_count: total,
     head: stream.lastHash,
   }
 }

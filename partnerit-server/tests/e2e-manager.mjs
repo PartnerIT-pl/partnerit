@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD } from './lib/fake.mjs'
+import { ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, sealAudit } from './lib/fake.mjs'
 import { Jar, makeClient } from './lib/client.mjs'
 
 const B = process.env.E2E_BASE_URL
@@ -100,12 +100,11 @@ function auditChain(dev, specs, { breakAt = null } = {}) {
   let prev = genesis(dev.deviceId)
   return specs.map((spec, i) => {
     const seq = i + 1
-    const hash = sha(`record-${dev.deviceId}-${seq}`)
-    const record = {
+    const record = sealAudit({
       v: 1, seq, prev: seq === breakAt ? sha('some other record') : prev, ts: spec.ts, device: dev.deviceId, user: spec.user, conversation: spec.conversation ?? null,
-      system: spec.system ?? null, host: spec.host ?? null, session: spec.session ?? null, kind: spec.kind, data: spec.data ?? {}, hash,
-    }
-    prev = hash
+      system: spec.system ?? null, host: spec.host ?? null, session: spec.session ?? null, kind: spec.kind, data: spec.data ?? {},
+    })
+    prev = record.hash
     return record
   })
 }
@@ -205,7 +204,20 @@ check((await statuses('admin')).every((s) => s === 200), 'the administrator can 
 const opStatuses = await statuses('a')
 check(opStatuses.slice(0, -1).every((s) => s === 200) && opStatuses.at(-1) === 403, 'an operator can call every list and detail route, but not the ticket-lifetime setting (403)', opStatuses.join())
 const postRefused = await http('POST', '/api/manager/incidents', { jar: jars.mgr, json: {} })
-check(postRefused.status === 404 || postRefused.status === 405, 'the manager routes accept GET only', String(postRefused.status))
+check(postRefused.status === 405 && postRefused.headers.get('allow') === 'GET, HEAD' && postRefused.headers.get('content-type')?.includes('application/json') && postRefused.data?.error === 'method_not_allowed' && postRefused.data.v === 1, 'a POST to a read-only manager route is a JSON 405 with Allow, not the page renderer\'s HTML', `${postRefused.status} ${postRefused.text.slice(0, 120)}`)
+const unknownRoute = await http('GET', '/api/manager/no-such-thing', { jar: jars.mgr })
+check(unknownRoute.status === 404 && unknownRoute.data?.v === 1 && unknownRoute.data.error === 'not_found' && typeof unknownRoute.data.message === 'string', 'an unknown path under /api/manager is a JSON 404 in the error shape', `${unknownRoute.status} ${unknownRoute.text.slice(0, 120)}`)
+{
+  // One error shape for the whole API: {v: 1, error: <code>, message}, the status set (the pages read `message`, the application `error`).
+  const shape = (res, status, code) => res.status === status && res.data?.v === 1 && res.data.error === code && typeof res.data.message === 'string' && res.data.message.length > 0 && Object.keys(res.data).sort().join() === 'error,message,v'
+  const bad = await get('mgr', '/api/manager/incidents?limit=0')
+  const missing = await get('mgr', `/api/manager/incidents/${devA.deviceId}/nothing`)
+  const anon = await get(null, '/api/manager/incidents')
+  const nobody = await get('norole', '/api/manager/incidents')
+  const lifetime = await http('PUT', '/api/manager/settings/ticket-lifetime', { jar: jars.mgr, json: { seconds: 1 } })
+  check(shape(bad, 400, 'invalid_request') && shape(missing, 404, 'not_found') && shape(anon, 401, 'unauthorized') && shape(nobody, 403, 'forbidden') && shape(lifetime, 400, 'invalid_request'),
+    'the manager API answers 400, 404, 401, 403 (also from the shared settings handler) in one shape {v, error, message}', [bad, missing, anon, nobody, lifetime].map((r) => r.text.slice(0, 90)).join(' | '))
+}
 
 // ---- incidents ----
 const incAll = await get('mgr', '/api/manager/incidents')
@@ -395,10 +407,10 @@ const webRecords = (() => {
     { kind: 'web_certificate', data: { origin: ORIGIN, outcome: 'cancelled' } },
   ].map((spec, i) => {
     const seq = auditB.length + 1 + i
-    const record = {
+    const record = sealAudit({
       v: 1, seq, prev, ts: `2026-12-05T08:0${i}:00.000Z`, device: devB.deviceId, user: 'user-b', conversation: 'conv-web-1', system: ORIGIN, host: ORIGIN, session: 'web-1',
-      kind: spec.kind, data: spec.data, hash: sha(`record-${devB.deviceId}-${seq}`),
-    }
+      kind: spec.kind, data: spec.data,
+    })
     prev = record.hash
     return record
   })
@@ -427,6 +439,23 @@ const kindsSource = readFileSync(new URL('../app/utils/kinds.ts', import.meta.ur
 const sentKinds = [...new Set(webAudit.items.map((r) => r.kind))]
 check(sentKinds.length === 4 && sentKinds.every((k) => catalogues.every((c) => typeof c.auditKind?.[k] === 'string' && c.auditKind[k] !== k) && kindsSource.includes(`'${k}'`)) && /^https?:\/\/[^\s/?#]+$/i.test(ORIGIN),
   'every uploaded web kind has an English and a Polish label (not the raw key) and an entry in the kind filter; the origin is shown as a page')
+
+// ---- the chain list is filtered, sorted and paged by the database; the break count and the listed breaks of a device are bounded ----
+// Device C (an operator's) uploads 55 records that all break the chain; the first 50 breaks are listed, all 55 are counted.
+const devC = await enrol('views-laptop-c', opB)
+const chainC = Array.from({ length: 55 }, (_, i) => sealAudit({ v: 1, seq: i + 1, prev: sha(`wrong-prev-${i}`), ts: '2026-12-06T08:00:00.000Z', device: devC.deviceId, user: 'user-b', kind: 'login', data: {} }))
+const upChainC = await send(devC, 'audit', chainC)
+check(stored(upChainC) && upChainC.res.data.chain_breaks.length === 55, 'device C uploads 55 records that all break the chain', JSON.stringify(upChainC.res.data).slice(0, 200))
+const bigFirst = await get('mgr', '/api/manager/audit/chains?sort=stored&order=desc&limit=1')
+const bigItem = bigFirst.data?.items?.[0]
+check(bigFirst.data?.total === 3 && bigFirst.data.items.length === 1 && bigItem?.device.id === devC.deviceId && bigItem.break_count === 55 && bigItem.breaks.length === 50 && bigItem.breaks[0].number === 1 && bigItem.breaks[49].number === 50 && bigItem.continuous_to === 0 && bigItem.head === chainC[54].hash,
+  'chains: one page of the devices (sorted by stored count, in the database); a device with 55 breaks lists the first 50 and counts 55', JSON.stringify({ ...bigItem, breaks: bigItem?.breaks?.length }).slice(0, 300))
+const secondPage = await get('mgr', '/api/manager/audit/chains?sort=stored&order=desc&limit=1&page=2')
+check(secondPage.data?.total === 3 && secondPage.data.items.length === 1 && [devA.deviceId, devB.deviceId].includes(secondPage.data.items[0].device.id) && secondPage.data.items[0].stored === 7, 'chains: the second page is a device with the next-largest stored count (7; A and B tie)', secondPage.text.slice(0, 200))
+const brokenPaged = await get('mgr', '/api/manager/audit/chains?broken=1&limit=1&page=2')
+check(brokenPaged.data?.total === 2 && brokenPaged.data.items.map((c) => c.device.id).join() === devC.deviceId, 'chains: the broken-only filter counts and pages in the database (devices A and C; page 2 is C)', brokenPaged.text.slice(0, 200))
+const opChains = await get('b', '/api/manager/audit/chains?sort=device&order=desc')
+check(opChains.data?.total === 2 && opChains.data.items.map((c) => c.device.id).join() === [devC.deviceId, devB.deviceId].join() && opChains.data.items[0].owner.id === opB.id, 'chains: an operator\'s list is limited to the operator\'s own devices, in name order descending', opChains.text.slice(0, 200))
 
 // ---- nothing refused or secret-shaped in any answer ----
 const all = answers.join('\n')
