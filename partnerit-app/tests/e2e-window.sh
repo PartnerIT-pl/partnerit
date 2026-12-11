@@ -106,7 +106,8 @@
 #
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login stored ssh
 # sessions audit incidents sync agent kb rdp vnc web revoke offline expired single-instance) runs only those cases; the stored login is made first when
-# a case of the server mode is among them. Without it every case runs.
+# a case of the server mode is among them. Without it every case runs. The paid agent cases are named "agent-paid" (every CLI
+# of PARTNERIT_E2E_CLIS) or "<cli>-agent" (one CLI); each adds the free "agent" case it needs, and "agent" alone is the free case.
 #
 # The single-instance step (job-wzb, needs no login; a "case" of its own for PARTNERIT_E2E_ONLY, but without a result object):
 # the window is started with no case, so it stays open. A second start with the same PARTNERIT_SELFTEST_DIR must exit 0 and
@@ -133,6 +134,25 @@ FRESH="${PARTNERIT_E2E_FRESH:-}"
 ONLY="${PARTNERIT_E2E_ONLY:-}"
 SEEDED=""
 want() { [ -z "$ONLY" ] || [[ " $ONLY " == *" $1 "* ]]; }
+# The paid cases (job-d41). "agent-paid" selects every CLI of PARTNERIT_E2E_CLIS, "<cli>-agent" selects that CLI; "agent" alone
+# is the free case only. A paid case needs the free agent case first (the launch records and the container), so selecting a
+# paid case adds "agent"; the paid run_case is named agent-paid, so it is added too. PAID_CLIS is what really runs.
+PAID_CLIS=""
+if [ -z "$ONLY" ]; then PAID_CLIS="$CLIS"; else
+  for cli in $CLIS; do
+    if want agent-paid || want "$cli-agent"; then PAID_CLIS+="${PAID_CLIS:+ }$cli"; fi
+  done
+  for c in $ONLY; do
+    case $c in
+      agent-paid | *-agent)
+        if [ -z "$PAID_CLIS" ]; then
+          echo "# $c selected, but no CLI is left to run: PARTNERIT_E2E_CLIS=\"$CLIS\" (add the CLI, e.g. PARTNERIT_E2E_CLIS=claude)"
+        fi
+        ;;
+    esac
+  done
+  if [ -n "$PAID_CLIS" ]; then ONLY="$ONLY agent agent-paid"; fi
+fi
 mkdir -p "$OUT"
 
 # shellcheck source=/dev/null
@@ -208,6 +228,7 @@ run_case() {
     if [ "$name" = seed ] && [ -z "$SEEDED" ] && needs_login; then SEEDED=1; else echo "# case $name skipped (PARTNERIT_E2E_ONLY)"; return; fi
   fi
   local out="$WORK/$name.json"
+  RUN_CODE=""
   echo "# case $name (LANG=$lang)"
   rm -f "$PARTNERIT_SELFTEST_DIR"/signal-*
   LANG=$lang PARTNERIT_SELFTEST_CASE=$name "${LIM[@]}" "$BIN" >"$out" 2>"$WORK/$name.err" &
@@ -780,12 +801,15 @@ run_agent_paid() {
   [ "$cli" = claude ] && model=haiku   # the cheapest option the driver scripts use; Copilot keeps its default
   if needs "$cli-agent"; then
     fresh_state "$st"
-    echo "$(date -Is) $cli agent" >> "$OUT/paid-runs.log"
     rm -f "$PARTNERIT_SELFTEST_DIR/ssh-home/known_hosts"     # so the CLI's connect meets the host-key question
     local wd first
     wd=$(mktemp -d "$WORK/agent-$cli-XXXXXX")
     first=$(audit_lines)
     PARTNERIT_SELFTEST_AGENT_CLI=$cli PARTNERIT_SELFTEST_AGENT_MODEL=$model PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent-paid en_US.UTF-8
+    if [ -z "$RUN_CODE" ]; then   # the case did not start (not selected): nothing was run, nothing is saved or logged
+      echo "# $cli-agent: the paid case did not run"; return
+    fi
+    echo "$(date -Is) $cli agent" >> "$OUT/paid-runs.log"
     cp "$WORK/agent-paid.json" "$st/run.json"; cp "$WORK/agent-paid.err" "$st/run.err"; echo "$RUN_CODE" > "$st/run.code"
     cp "$(audit_file)" "$st/audit.jsonl"; echo "$first" > "$st/audit-first-line"
     cp "$PARTNERIT_SELFTEST_DIR/events.jsonl" "$st/events.jsonl" 2>/dev/null
@@ -977,9 +1001,9 @@ if start_sshd; then
   if ! want agent; then :
   elif run_agent_free; then                     # 1.3b: "Start agent" with the stand-in (free)
     export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$SSH_PASSWORD
-    for cli in $CLIS; do run_agent_paid "$cli"; done   # 1.3b: the real CLIs (paid, outputs reused)
+    for cli in $PAID_CLIS; do run_agent_paid "$cli"; done   # 1.3b: the real CLIs (paid, outputs reused)
     unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
-  elif [ -n "$CLIS" ]; then
+  elif [ -n "$PAID_CLIS" ]; then
     echo "# the paid agent cases are skipped: the free agent case failed"
   fi
   docker stop -t 1 "$SSHD" >/dev/null 2>&1 && SSHD_PORT=""
