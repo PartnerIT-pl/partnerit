@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::connect::{connect_with, ConnectInfo, ConnectOptions};
-use crate::credentials::CredentialSource;
+use crate::credentials::{CredentialAnswer, CredentialRequest, CredentialSource};
 use crate::drive::DriveStatus;
 use crate::error::{ConnectError, EndReason};
 use crate::session::Session;
@@ -75,7 +75,7 @@ impl Manager {
         &self,
         target: &Target,
         options: &ConnectOptions,
-        credentials: &dyn CredentialSource,
+        credentials: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
         trust: &dyn TrustDecision,
     ) -> Result<Arc<Session>, ConnectError> {
         let session = Arc::new(connect_with(target, options, credentials, trust, Arc::clone(&self.observer)).await?);

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::connect::{connect_with, ConnectInfo, ConnectOptions, Endpoint};
-use crate::credentials::CredentialSource;
+use crate::credentials::{CredentialAnswer, CredentialRequest, CredentialSource};
 use crate::error::{ConnectError, EndReason};
 use crate::session::Session;
 use crate::target::Target;
@@ -70,7 +70,7 @@ impl Manager {
         &self,
         target: &Target,
         options: &ConnectOptions,
-        credentials: &dyn CredentialSource,
+        credentials: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
     ) -> Result<Arc<Session>, ConnectError> {
         let session = Arc::new(connect_with(target, Endpoint::Tcp, options, credentials, Arc::clone(&self.observer)).await?);
         Ok(self.keep(session))
@@ -84,7 +84,7 @@ impl Manager {
         socket: &std::path::Path,
         target: &Target,
         options: &ConnectOptions,
-        credentials: &dyn CredentialSource,
+        credentials: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
     ) -> Result<Arc<Session>, ConnectError> {
         let session = Arc::new(connect_with(target, Endpoint::Unix(socket), options, credentials, Arc::clone(&self.observer)).await?);
         Ok(self.keep(session))

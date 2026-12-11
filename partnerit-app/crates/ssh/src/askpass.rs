@@ -33,33 +33,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 
-/// A credential typed by the human. Not `Display`, its `Debug` hides the content, and the memory is overwritten when it
-/// is dropped (best effort: copies made by the socket layer are not).
-pub struct Secret(String);
-
-impl Secret {
-    pub fn new(s: impl Into<String>) -> Secret {
-        Secret(s.into())
-    }
-
-    /// The content, for the one place that hands it to `ssh` or the terminal.
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        // SAFETY: zero bytes are valid UTF-8.
-        unsafe { self.0.as_mut_vec() }.fill(0);
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(hidden)")
-    }
-}
+pub use partnerit_credentials::Secret;
 
 /// What `ssh` (or `su`) asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

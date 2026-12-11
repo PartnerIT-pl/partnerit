@@ -78,6 +78,12 @@ pub enum ConnectError {
     Protocol(String),
 }
 
+impl From<crate::target::InvalidTarget> for ConnectError {
+    fn from(e: crate::target::InvalidTarget) -> ConnectError {
+        ConnectError::InvalidTarget(e.0)
+    }
+}
+
 impl ConnectError {
     pub fn message(&self) -> String {
         match self {

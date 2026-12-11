@@ -3911,6 +3911,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "partnerit-credentials"
+version = "0.1.0"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
 name = "partnerit-desktop-tools"
 version = "0.1.0"
 dependencies = [
@@ -4082,6 +4089,7 @@ dependencies = [
  "ironrdp-session",
  "ironrdp-svc",
  "ironrdp-tokio",
+ "partnerit-credentials",
  "rcgen",
  "rustls-platform-verifier",
  "sha2 0.10.9",
@@ -4156,6 +4164,7 @@ dependencies = [
  "partnerit-audit",
  "partnerit-classify",
  "partnerit-core-client",
+ "partnerit-credentials",
  "partnerit-gate",
  "partnerit-identity",
  "partnerit-lease",
@@ -4246,6 +4255,7 @@ dependencies = [
 name = "partnerit-vnc"
 version = "0.1.0"
 dependencies = [
+ "partnerit-credentials",
  "socket2",
  "tokio",
  "tracing",

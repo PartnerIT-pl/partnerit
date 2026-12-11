@@ -3,10 +3,9 @@
 //! never logged.
 
 use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
 
-use crate::secret::Secret;
+use partnerit_credentials::Secret;
+
 use crate::target::Target;
 
 /// What the server is going to ask for.
@@ -47,10 +46,8 @@ pub enum CredentialAnswer {
     Cancel,
 }
 
-pub type CredentialFuture = Pin<Box<dyn Future<Output = CredentialAnswer> + Send>>;
+pub type CredentialFuture = partnerit_credentials::CredentialFuture<CredentialAnswer>;
 
-/// Shaped like `partnerit_rdp::CredentialSource`: asked at most once per [`crate::connect`] call, dropped when the attempt
-/// ends first.
-pub trait CredentialSource: Send + Sync {
-    fn credentials(&self, request: CredentialRequest) -> CredentialFuture;
-}
+/// The shared trait of `partnerit-credentials` with this crate's request and answer: asked at most once per
+/// [`crate::connect`] call, dropped when the attempt ends first.
+pub use partnerit_credentials::CredentialSource;

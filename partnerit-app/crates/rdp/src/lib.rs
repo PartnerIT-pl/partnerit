@@ -56,7 +56,6 @@ mod drive;
 mod error;
 mod input;
 mod manager;
-mod secret;
 mod session;
 mod target;
 mod tls;
@@ -69,10 +68,10 @@ pub use drive::{DriveOptions, DriveStatus, DEFAULT_DRIVE_NAME};
 pub use error::{AccountProblem, AuthEvidence, ConnectError, EndReason, SessionError, Stage};
 pub use input::{us_scancode, Combo, InputEvent, Key, Modifier, MouseButton, Scancode, TextMode};
 pub use manager::{Event, Manager, NoObserver, SessionObserver};
-pub use secret::Secret;
+pub use partnerit_credentials::Secret;
 pub use session::{
     live_session_tasks, DamageStream, Frame, FrameUpdate, Liveness, PointerShape, PointerState, Readiness, Region, Session,
 };
-pub use target::{Target, DEFAULT_PORT};
+pub use target::{InvalidTarget, Target, DEFAULT_PORT};
 pub use tls::Fingerprint;
 pub use trust::{FileTrust, KnownHostsFile, TrustAnswer, TrustDecision, TrustFuture, TrustOutcome, TrustQuestion};

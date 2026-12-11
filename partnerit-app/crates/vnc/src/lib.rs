@@ -72,7 +72,6 @@ mod credentials;
 mod error;
 pub mod keys;
 mod manager;
-mod secret;
 mod session;
 mod target;
 mod wire;
@@ -84,9 +83,9 @@ pub use credentials::{CredentialAnswer, CredentialFuture, CredentialKind, Creden
 pub use error::{security_type_name, ConnectError, EndReason, SessionError, Stage};
 pub use keys::{char_keysym, text_events, Combo, InputEvent, Key, Modifier, MouseButton};
 pub use manager::{Event, Manager, NoObserver, SessionObserver};
-pub use secret::Secret;
+pub use partnerit_credentials::Secret;
 pub use session::{
     live_session_tasks, ClipboardSent, ClipboardText, CursorShape, DamageStream, Frame, FrameUpdate, PointerState, Region,
     Session, DEFAULT_CLIPBOARD_LIMIT,
 };
-pub use target::{Target, DEFAULT_PORT};
+pub use target::{InvalidTarget, Target, DEFAULT_PORT};

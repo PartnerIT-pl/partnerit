@@ -81,7 +81,7 @@ impl Target {
         if !Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$").unwrap().is_match(user) {
             return Err(Fail::usage(format!("bad account name: '{}'", shown(user))));
         }
-        if !Regex::new(r"^([A-Za-z0-9][A-Za-z0-9.-]*|[0-9A-Fa-f]*:[0-9A-Fa-f:]+)$").unwrap().is_match(host) {
+        if !partnerit_credentials::valid_host(host) {
             return Err(Fail::usage(format!("bad host: '{}' (a DNS name or an IP address)", shown(host))));
         }
         let port = port.unwrap_or(22);
@@ -117,9 +117,7 @@ impl Target {
     }
 }
 
-fn shown(s: &str) -> String {
-    s.chars().take(80).map(|c| if c.is_control() { '?' } else { c }).collect()
-}
+use partnerit_credentials::shown;
 
 fn valid_session_name(n: &str) -> bool {
     Regex::new(r"^ai-[A-Za-z0-9_-]+$").unwrap().is_match(n)

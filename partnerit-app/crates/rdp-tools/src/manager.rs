@@ -519,7 +519,7 @@ impl RdpManager {
             Some(p) if (1..=65535).contains(&p) => p as u16,
             Some(p) => return Err(Fail::usage(format!("port out of range 1-65535: {p}"))),
         };
-        let target = Target::new(host, Some(port)).map_err(|e| Fail::usage(format!("{}. Ask the user for the host (a DNS name or an IP address).", e.message())))?;
+        let target = Target::new(host, port).map_err(|e| Fail::usage(format!("{}. Ask the user for the host (a DNS name or an IP address).", ConnectError::from(e).message())))?;
         if !valid_account(account) {
             return Err(Fail::usage(format!("bad account name: '{}'. Ask the user for the account name (for a domain account give the domain separately); never for the password.", shown(account))));
         }
@@ -1520,7 +1520,7 @@ struct Creds {
     domain: Option<String>,
 }
 
-impl CredentialSource for Creds {
+impl CredentialSource<CredentialRequest, CredentialAnswer> for Creds {
     fn credentials(&self, request: CredentialRequest) -> CredentialFuture {
         let fut = self.responder.password(PasswordRequest {
             session: self.ctx.name(),
@@ -1587,8 +1587,8 @@ mod tests {
 
     #[test]
     fn names_and_accounts() {
-        assert_eq!(default_name(&Target::new("win01.example.com", None).unwrap()), "ai-win01");
-        assert_eq!(default_name(&Target::new("127.0.0.1", Some(33890)).unwrap()), "ai-127-0-0-1-33890");
+        assert_eq!(default_name(&Target::new("win01.example.com", 3389).unwrap()), "ai-win01");
+        assert_eq!(default_name(&Target::new("127.0.0.1", 33890).unwrap()), "ai-127-0-0-1-33890");
         assert!(valid_account("Administrator"));
         assert!(valid_account("svc.backup@corp.example"));
         assert!(!valid_account("-oProxy"));

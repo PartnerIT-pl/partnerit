@@ -3,10 +3,8 @@
 //! authentication. Never from a tool argument, never logged.
 
 use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
 
-use crate::secret::Secret;
+use partnerit_credentials::Secret;
 use crate::target::Target;
 use crate::tls::Fingerprint;
 
@@ -64,13 +62,11 @@ pub enum CredentialAnswer {
     Cancel,
 }
 
-pub type CredentialFuture = Pin<Box<dyn Future<Output = CredentialAnswer> + Send>>;
+pub type CredentialFuture = partnerit_credentials::CredentialFuture<CredentialAnswer>;
 
-/// Shaped like `partnerit_ssh::PromptResponder`: asked once per [`crate::connect`] call (an automatic retry reuses the
-/// answer), dropped when the attempt ends first.
-pub trait CredentialSource: Send + Sync {
-    fn credentials(&self, request: CredentialRequest) -> CredentialFuture;
-}
+/// The shared trait of `partnerit-credentials` with this crate's request and answer: asked once per [`crate::connect`]
+/// call (an automatic retry reuses the answer), dropped when the attempt ends first.
+pub use partnerit_credentials::CredentialSource;
 
 #[cfg(test)]
 mod tests {

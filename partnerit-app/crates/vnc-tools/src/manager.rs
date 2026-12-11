@@ -466,7 +466,7 @@ impl VncManager {
             (None, Some(_)) => "localhost",
             (None, None) => return Err(Fail::usage("parameter `host` is required (or `via` with the SSH host to tunnel through)")),
         };
-        let target = Target::new(host, Some(port)).map_err(|e| Fail::usage(format!("{}. Ask the user for the host (a DNS name or an IP address).", e.message())))?;
+        let target = Target::new(host, port).map_err(|e| Fail::usage(format!("{}. Ask the user for the host (a DNS name or an IP address).", ConnectError::from(e).message())))?;
         if via.is_none() && !target.is_loopback() {
             // Before any connection: VNC is not encrypted. The library would refuse it too; the tool says what to do.
             return Err(Fail::new(
@@ -531,7 +531,7 @@ impl VncManager {
         // directory (Unix, job-rrg.3) or a port on 127.0.0.1 (Windows).
         let tunnel_end = tunnel.as_ref().map(|t| t.local_end());
         let connect_to = match &tunnel_end {
-            Some(TunnelEnd::Tcp(port)) => Target::new("127.0.0.1", Some(*port)).map_err(|e| Fail::usage(e.message()))?,
+            Some(TunnelEnd::Tcp(port)) => Target::new("127.0.0.1", *port).map_err(|e| Fail::usage(ConnectError::from(e).message()))?,
             _ => target.clone(),
         };
         let mut options = self.settings.connect.clone();
@@ -1125,7 +1125,7 @@ struct Creds {
     via: Option<String>,
 }
 
-impl CredentialSource for Creds {
+impl CredentialSource<CredentialRequest, CredentialAnswer> for Creds {
     fn credentials(&self, request: CredentialRequest) -> CredentialFuture {
         let kind = request.kind;
         let fut = self.responder.password(PasswordRequest {

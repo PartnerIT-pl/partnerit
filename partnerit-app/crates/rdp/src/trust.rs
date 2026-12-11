@@ -213,7 +213,7 @@ pub(crate) mod tests {
     }
 
     fn t() -> Target {
-        Target::new("127.0.0.1", Some(33890)).unwrap()
+        Target::new("127.0.0.1", 33890).unwrap()
     }
 
     #[tokio::test]
@@ -253,7 +253,7 @@ pub(crate) mod tests {
         let a = Fingerprint::of_der(b"a");
         assert_eq!(f.get(&t()), None);
         f.set(&t(), &a).unwrap();
-        f.set(&Target::new("other", None).unwrap(), &Fingerprint::of_der(b"b")).unwrap();
+        f.set(&Target::new("other", 3389).unwrap(), &Fingerprint::of_der(b"b")).unwrap();
         assert_eq!(KnownHostsFile::new(f.path()).get(&t()), Some(a));
         let text = std::fs::read_to_string(f.path()).unwrap();
         assert!(text.contains("127.0.0.1:33890 SHA256:"), "{text}");

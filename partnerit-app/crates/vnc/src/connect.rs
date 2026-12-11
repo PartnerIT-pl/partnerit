@@ -16,7 +16,7 @@ use vnc::{PixelFormat, VncConnector, VncEncoding, VncError, VncEvent};
 use crate::credentials::{CredentialAnswer, CredentialKind, CredentialRequest, CredentialSource, Credentials};
 use crate::error::{ConnectError, Stage};
 use crate::manager::{NoObserver, SessionObserver};
-use crate::secret::Secret;
+use partnerit_credentials::Secret;
 use crate::session::{Session, StartParams, DEFAULT_CLIPBOARD_LIMIT};
 use crate::target::Target;
 use crate::wire::{parse_version, SecurityTranscript, Stream, Tap};
@@ -99,7 +99,7 @@ impl Default for ConnectOptions {
 pub async fn connect(
     target: &Target,
     options: &ConnectOptions,
-    credentials: &dyn CredentialSource,
+    credentials: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
 ) -> Result<Session, ConnectError> {
     connect_with(target, Endpoint::Tcp, options, credentials, Arc::new(NoObserver)).await
 }
@@ -113,7 +113,7 @@ pub async fn connect_unix(
     socket: &Path,
     target: &Target,
     options: &ConnectOptions,
-    credentials: &dyn CredentialSource,
+    credentials: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
 ) -> Result<Session, ConnectError> {
     connect_with(target, Endpoint::Unix(socket), options, credentials, Arc::new(NoObserver)).await
 }
@@ -135,7 +135,7 @@ pub(crate) async fn connect_with(
     target: &Target,
     endpoint: Endpoint<'_>,
     options: &ConnectOptions,
-    credentials: &dyn CredentialSource,
+    credentials: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
     observer: Arc<dyn SessionObserver>,
 ) -> Result<Session, ConnectError> {
     if options.connect_timeout.is_zero() || options.banner_timeout.is_zero() || options.handshake_timeout.is_zero() {
@@ -284,7 +284,7 @@ pub(crate) async fn connect_with(
     }))
 }
 
-async fn ask(source: &dyn CredentialSource, target: &Target, kind: CredentialKind) -> Result<Credentials, ConnectError> {
+async fn ask(source: &dyn CredentialSource<CredentialRequest, CredentialAnswer>, target: &Target, kind: CredentialKind) -> Result<Credentials, ConnectError> {
     match source.credentials(CredentialRequest { target: target.clone(), kind }).await {
         CredentialAnswer::Provided(c) => Ok(c),
         CredentialAnswer::Cancel => Err(ConnectError::Cancelled),

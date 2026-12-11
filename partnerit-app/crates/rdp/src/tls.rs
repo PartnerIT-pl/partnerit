@@ -287,7 +287,7 @@ mod tests {
                 let _ = s.flush().await;
             }
         });
-        let target = Target::new("partnerit-test-server", Some(3389)).unwrap();
+        let target = Target::new("partnerit-test-server", 3389).unwrap();
         let result = match upgrade(client_io, &target.host).await {
             Ok(up) => {
                 let fp = Fingerprint::of_der(&up.presented.der);

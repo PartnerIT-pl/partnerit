@@ -183,7 +183,7 @@ impl TestCreds {
     }
 }
 
-impl CredentialSource for TestCreds {
+impl CredentialSource<CredentialRequest, CredentialAnswer> for TestCreds {
     fn credentials(&self, request: CredentialRequest) -> CredentialFuture {
         self.asked.fetch_add(1, Ordering::SeqCst);
         assert_eq!(request.kind, CredentialKind::Password);
@@ -431,8 +431,8 @@ async fn resize(c: &Container, s: &Session, events: &Events) {
 }
 
 async fn run(c: &Container, base: Baseline) {
-    let auth = Target::new("127.0.0.1", Some(c.port_auth)).unwrap();
-    let none = Target::new("127.0.0.1", Some(c.port_none)).unwrap();
+    let auth = Target::new("127.0.0.1", c.port_auth).unwrap();
+    let none = Target::new("127.0.0.1", c.port_none).unwrap();
     let opts = ConnectOptions::default();
 
     // 1. Connect with the password from the scripted source, through the manager (so the observer hears it).

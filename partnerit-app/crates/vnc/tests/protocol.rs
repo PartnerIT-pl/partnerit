@@ -27,7 +27,7 @@ impl Script {
     }
 }
 
-impl CredentialSource for Script {
+impl CredentialSource<CredentialRequest, CredentialAnswer> for Script {
     fn credentials(&self, request: CredentialRequest) -> CredentialFuture {
         self.asked.fetch_add(1, Ordering::SeqCst);
         self.kinds.lock().unwrap().push(request.kind);
@@ -51,7 +51,7 @@ where
         let (s, _) = listener.accept().await.unwrap();
         serve(s).await;
     });
-    Target::new("127.0.0.1", Some(port)).unwrap()
+    Target::new("127.0.0.1", port).unwrap()
 }
 
 async fn version_exchange(s: &mut TcpStream, banner: &[u8; 12]) {
@@ -70,7 +70,7 @@ async fn a_non_loopback_address_is_refused_before_any_traffic() {
     // an address that would need a network round trip (or hang) returns at once, and a name is not even looked up.
     let creds = Script::new(Some(FAKE));
     for host in ["192.0.2.1", "10.255.255.1", "localhost", "vnc.example.invalid", "fe80::1"] {
-        let target = Target::new(host, Some(5900)).unwrap();
+        let target = Target::new(host, 5900).unwrap();
         let t = std::time::Instant::now();
         let err = connect(&target, &opts(), &creds).await.expect_err(host);
         assert_eq!(err, ConnectError::UnencryptedRefused { host: host.into() }, "{host}");
@@ -79,7 +79,7 @@ async fn a_non_loopback_address_is_refused_before_any_traffic() {
     assert_eq!(creds.asked.load(Ordering::SeqCst), 0);
     // Set explicitly, the same kind of address is tried (here: refused by the network, not by the library).
     let o = ConnectOptions { allow_unencrypted: true, connect_timeout: Duration::from_millis(300), ..opts() };
-    let err = connect(&Target::new("192.0.2.1", Some(5900)).unwrap(), &o, &creds).await.expect_err("nothing there");
+    let err = connect(&Target::new("192.0.2.1", 5900).unwrap(), &o, &creds).await.expect_err("nothing there");
     assert!(!matches!(err, ConnectError::UnencryptedRefused { .. }), "{err}");
 }
 
@@ -88,7 +88,7 @@ async fn nothing_listening_is_refused() {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
     drop(l);
-    let err = connect(&Target::new("127.0.0.1", Some(port)).unwrap(), &opts(), &Script::new(None)).await.expect_err("closed port");
+    let err = connect(&Target::new("127.0.0.1", port).unwrap(), &opts(), &Script::new(None)).await.expect_err("closed port");
     assert_eq!(err, ConnectError::Refused);
 }
 
@@ -236,7 +236,7 @@ async fn a_unix_socket_carries_the_handshake_and_the_target_only_names_the_serve
         s.write_all(reason).await.unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
     });
-    let named = Target::new("localhost", Some(5901)).unwrap();
+    let named = Target::new("localhost", 5901).unwrap();
     let creds = Script::new(Some(FAKE));
     let err = partnerit_vnc::connect_unix(&path, &named, &opts(), &creds).await.expect_err("refused password");
     assert_eq!(err, ConnectError::AuthenticationFailed { reason: Some("Authentication failed".into()) });

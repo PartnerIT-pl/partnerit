@@ -46,7 +46,7 @@ use crate::credentials::{CredentialAnswer, CredentialRequest, CredentialSource, 
 use crate::drive::{DriveBackend, DriveOptions, DriveShared};
 use crate::error::{AccountProblem, AuthEvidence, ConnectError, EndReason, Stage};
 use crate::manager::{Event, NoObserver, SessionObserver};
-use crate::secret::{zero_bytes, zero_string};
+use partnerit_credentials::{zero_bytes, zero_string};
 use crate::session::{Liveness, Session, Shared, TaskParts};
 use crate::target::Target;
 use crate::tls::{self, Fingerprint};
@@ -160,7 +160,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 pub async fn connect(
     target: &Target,
     options: &ConnectOptions,
-    credentials: &dyn CredentialSource,
+    credentials: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
     trust: &dyn TrustDecision,
 ) -> Result<Session, ConnectError> {
     connect_with(target, options, credentials, trust, Arc::new(NoObserver)).await
@@ -169,7 +169,7 @@ pub async fn connect(
 pub(crate) async fn connect_with(
     target: &Target,
     options: &ConnectOptions,
-    credentials: &dyn CredentialSource,
+    credentials: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
     trust: &dyn TrustDecision,
     observer: Arc<dyn SessionObserver>,
 ) -> Result<Session, ConnectError> {
@@ -483,7 +483,7 @@ async fn finalize(
 async fn attempt(
     target: &Target,
     options: &ConnectOptions,
-    source: &dyn CredentialSource,
+    source: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
     trust: &dyn TrustDecision,
     state: &mut AttemptState,
     observer: &Arc<dyn SessionObserver>,

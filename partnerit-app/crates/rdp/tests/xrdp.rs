@@ -244,7 +244,7 @@ impl TestCreds {
     }
 }
 
-impl CredentialSource for TestCreds {
+impl CredentialSource<CredentialRequest, CredentialAnswer> for TestCreds {
     fn credentials(&self, _request: CredentialRequest) -> CredentialFuture {
         self.asked.fetch_add(1, Ordering::SeqCst);
         let c = Credentials { username: USER.into(), domain: None, password: Secret::new(self.password) };
@@ -535,7 +535,7 @@ async fn resize(c: &Container, s: &Session, events: &Events) {
 }
 
 async fn run(c: &Container, base: Baseline) {
-    let target = Target::new("127.0.0.1", Some(c.port)).unwrap();
+    let target = Target::new("127.0.0.1", c.port).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let share = tmp.path().join("share");
     let outside = tmp.path().join("outside");
