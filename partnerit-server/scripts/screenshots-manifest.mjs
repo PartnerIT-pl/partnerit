@@ -197,6 +197,8 @@ export const shots = [
         if (b?.dataset.action !== 'sign-out') return 'Tab did not reach Sign out'
         const ring = 0.25 * parseFloat(getComputedStyle(document.documentElement).fontSize)
         const r = b.getBoundingClientRect(), q = p.getBoundingClientRect()
+        // The page behind the panel stays where it was: only the panel scrolls to bring the button in (job-osn).
+        if (scrollY !== 0) return 'the page behind the panel scrolled by ' + Math.round(scrollY) + ' px'
         return r.top - ring >= q.top - 0.5 && r.bottom + ring <= q.bottom + 0.5 && r.top >= 0 && r.bottom <= innerHeight + 0.5
           ? 'ok'
           : 'Sign out ' + Math.round(r.top) + '-' + Math.round(r.bottom) + ', panel ' + Math.round(q.top) + '-' + Math.round(q.bottom) + ', window ' + innerHeight
