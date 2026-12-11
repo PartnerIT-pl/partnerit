@@ -175,6 +175,41 @@ fn cloned_fingerprints_are_told_apart_by_name() {
 }
 
 #[test]
+fn rdp_certificate_fingerprints_take_the_same_path_as_host_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let cert = |v: &str| Fingerprint::new(FingerprintKind::RdpCertificate, "x509", &format!("SHA256:{v}")).unwrap();
+    let rdp = |host: &str, name: Option<&str>, fps: Vec<Fingerprint>| Evidence::new(host, 3389, name, fps);
+    // A new host is recognised by its certificate, with the computer name as the machine name.
+    let h = host_of(r.observe(&rdp("win1.example", Some("WIN1"), vec![cert("rdp-a")])).unwrap());
+    assert_eq!(h.fingerprints[0].kind, FingerprintKind::RdpCertificate);
+    assert_eq!(h.addresses[0].address, "win1.example:3389");
+    // The same certificate at another address is the same host.
+    match r.observe(&rdp("10.0.0.7", Some("win1"), vec![cert("rdp-a")])).unwrap() {
+        Observation::Known { host, address_added, .. } => {
+            assert_eq!(host.id, h.id);
+            assert!(address_added);
+        }
+        o => panic!("{o:?}"),
+    }
+    // Evidence that carries a host key and the certificate together adds the host key to the same record.
+    match r.observe(&rdp("10.0.0.7", Some("win1"), vec![cert("rdp-a"), fp("ssh-a")])).unwrap() {
+        Observation::Known { host, fingerprints_added, .. } => {
+            assert_eq!(host.id, h.id);
+            assert_eq!(fingerprints_added, 1);
+        }
+        o => panic!("{o:?}"),
+    }
+    // Later the host key alone recognises that host.
+    assert_eq!(host_of(r.observe(&ev("10.0.0.7", 22, Some("win1"), &["ssh-a"])).unwrap()).id, h.id);
+    // A certificate and a host key with the same printed value are different evidence: kind is part of the identity.
+    assert!(matches!(r.observe(&rdp("other.example", Some("other"), vec![cert("ssh-a")])).unwrap(), Observation::New { .. }));
+    // A regenerated certificate at a known address is reported as a changed key, as for SSH; nothing is created.
+    assert!(matches!(r.observe(&rdp("win1.example", Some("win1"), vec![cert("rdp-b")])).unwrap(), Observation::KeyChanged { .. }));
+    assert_eq!(r.hosts().len(), 2);
+}
+
+#[test]
 fn a_short_name_and_its_qualified_form_are_one_name() {
     let dir = tempfile::tempdir().unwrap();
     let r = open(dir.path());
