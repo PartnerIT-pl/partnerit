@@ -11,11 +11,12 @@
 //!
 //! Tokens are read from a file and never printed.
 
-use std::{collections::HashMap, fs, process::exit, sync::Arc, thread, time::Duration};
+use std::{collections::HashMap, fs, path::Path, process::exit, sync::Arc, thread, time::Duration};
+
+use partnerit_audit::{Context, Event as AuditEvent, Redacted, Redactor, SystemClock, Writer, WriterConfig};
 
 use partnerit_sync::{Answer, Config, Error, Event, HttpTransport, Queue, QueuedItem, RunEnd, ServerState, Stream, TokenSource, Transport, TransportError, Uploader};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 fn arg(args: &HashMap<String, String>, name: &str) -> String {
     args.get(name).cloned().unwrap_or_else(|| {
@@ -28,8 +29,13 @@ fn num(args: &HashMap<String, String>, name: &str, default: u64) -> u64 {
     args.get(name).map(|v| v.parse().expect("a number")).unwrap_or(default)
 }
 
-fn sha(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+/// The producer's records hold no secrets, so nothing is redacted.
+struct NoRedaction;
+
+impl Redactor for NoRedaction {
+    fn redact(&self, text: &str) -> Redacted {
+        Redacted { text: text.to_string(), hits: Vec::new() }
+    }
 }
 
 struct FileToken(String);
@@ -69,10 +75,15 @@ fn main() {
                 for _ in 0..count {
                     let i = queue.counts_of(stream).unwrap().queued + 1;
                     let payload = match stream {
+                        // A record of the real audit writer, read back from its file and parsed, as the feeder does
+                        // (`crates/feed/src/audit.rs`): the server recomputes the hash of exactly such a record.
                         Stream::Audit => {
-                            let hash = |n: u64| sha(&format!("partnerit-e2e-audit:{device}:{n}"));
-                            let prev = if i == 1 { sha(&format!("partnerit-audit-genesis-v1:{device}")) } else { hash(i - 1) };
-                            json!({ "v": 1, "seq": i, "prev": prev, "ts": "2026-12-07T00:00:00.000Z", "device": device, "kind": "tool_call_started", "data": {"tool": "tmux_ssh_run"}, "hash": hash(i), "i": i })
+                            let path = Path::new(&arg(&args, "dir")).join("producer-audit.jsonl");
+                            let writer = Writer::open(&path, WriterConfig { device_id: device.clone() }, Arc::new(NoRedaction), Arc::new(SystemClock)).expect("open the audit writer");
+                            let appended = writer.append(&Context::default(), AuditEvent::ToolCallStarted { tool: "tmux_ssh_run".into(), call_id: format!("call-{i}"), arguments_summary: format!("uptime {i}") }).expect("append");
+                            assert_eq!(appended.seq, i, "the audit file and the queue go in step");
+                            let line = fs::read_to_string(&path).expect("read the audit file").lines().last().expect("a line").to_string();
+                            serde_json::from_str::<serde_json::Value>(&line).expect("a record")
                         }
                         Stream::Beads => json!({ "database_id": "db-e2e", "kind": if i == 100 { "snapshot" } else { "event" }, "seq": i, "i": i }),
                         _ => json!({ "incident_id": format!("inc-{i}"), "i": i }),

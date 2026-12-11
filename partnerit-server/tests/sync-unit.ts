@@ -2,6 +2,7 @@
 // key), the secret check and batch validation. Run by tests/e2e-sync.sh as `npx tsx tests/sync-unit.ts`; prints one
 // PASS/FAIL line per assertion and exits 1 when any failed.
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { checkAuditHash } from '../server/lib/audit-hash'
 import { describeFailure } from '../server/lib/models/rebuild'
 import { KeyCache, RateLimiter, verifyAccessToken, AuthFailure } from '../server/lib/resource-auth'
@@ -134,6 +135,14 @@ check(auditGenesis('device-fake-1') === '8e34e6bcc32ee21dedb3b71f25a325d66c01bf0
   check(checkAuditHash({ ...worked, extra: 1 }) === 'mismatch', 'a record with a field the window never writes does not match')
   check(checkAuditHash({ ...worked, withheld: { reason: 'oversized', bytes: 9 }, data: {} }) === 'unverifiable', 'a stub (withheld) cannot be verified, and is not accused')
   check(checkAuditHash({ ...worked, hash: undefined }) === 'unverifiable' && checkAuditHash({ ...worked, hash: 'XYZ' }) === 'unverifiable', 'a record without a well-formed hash is left to the malformed_record check')
+  // Records of the real window: written by the audit writer, read back and enqueued by the feeder, as the queue holds
+  // them (the fixture is made and kept current by crates/feed/tests/server_hash.rs). The queue's payload has its keys
+  // sorted, unlike the file line, and the server still has to recompute the writer's hash.
+  const fed = readFileSync(new URL('./fixtures/audit-feed.jsonl', import.meta.url), 'utf8').trim().split('\n')
+  const verdicts = fed.map((line) => checkAuditHash(JSON.parse(line)))
+  check(fed.length === 3 && verdicts.every((v) => v === 'ok'), 'records of the real audit writer, as the feeder queued them, hash to their own hash', verdicts.join(','))
+  check(fed.every((line) => parseBatch({ v: 1, stream: 'audit', items: [{ number: 1, sha256: hex, payload: JSON.parse(line) }] }).items[0]!.hashCheck === 'ok'), 'parseBatch accepts the real records without a flag')
+  check(checkAuditHash({ ...JSON.parse(fed[2]!), data: { ...JSON.parse(fed[2]!).data, big: 1 } }) === 'mismatch', 'a real record with one value of data changed does not match')
   // Strings with escapes, non-ASCII text and a NUL, sealed like the window does (compact JSON of the fields in order).
   const seal = (record: Record<string, unknown>) => {
     const fields = Object.fromEntries(['v', 'seq', 'prev', 'ts', 'device', 'user', 'conversation', 'system', 'host', 'session', 'kind', 'data'].map((k) => [k, record[k] ?? null]))

@@ -21,4 +21,6 @@ thiserror = "=2.0.21"
 getrandom = "=0.3.4"
 
 [dev-dependencies]
+# The e2e driver makes its audit records with the real writer, so that the server checks real hashes.
+partnerit-audit = { path = "../audit" }
 tempfile = "=3.27.0"

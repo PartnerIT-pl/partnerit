@@ -108,7 +108,7 @@ for entry in audit:400 beads:300 incidents:300; do
   got=$(psql_q "select count(*) || ',' || count(distinct number) || ',' || coalesce(min(number),0) || ',' || coalesce(max(number),0) from sync_item where device_id='$DEVICE' and stream='$stream'")
   [ "$got" = "$want,$want,1,$want" ]
   check $? "the server holds $stream numbers 1..$want exactly once" "count,distinct,min,max=$got"
-  mismatched=$(psql_q "select count(*) from sync_item where device_id='$DEVICE' and stream='$stream' and (payload->>'i')::int <> number")
+  mismatched=$(psql_q "select count(*) from sync_item where device_id='$DEVICE' and stream='$stream' and coalesce(payload->>'i', payload->>'seq')::int <> number")
   [ "$mismatched" = "0" ]
   check $? "$stream: every stored payload belongs to its number" "mismatched=$mismatched"
   disorder=$(psql_q "select count(*) from (select id, lag(id) over (order by number) as prev_id from sync_item where device_id='$DEVICE' and stream='$stream') t where prev_id > id")
