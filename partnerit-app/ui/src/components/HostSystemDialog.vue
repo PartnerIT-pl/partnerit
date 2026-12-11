@@ -23,6 +23,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, type ApiError } from '../api'
 import type { AttachReport, Candidate, CandidateHost } from '../kb-api'
+import { cloneGroups, listNames } from '../clones'
 import { kbErrorText, shortId, when } from '../kb-text'
 import { announcePlacement, askServer, assignHost, attachHost, closeHostDialog, createSystem, hostName, registry, serverMode, showInKb } from '../registry'
 import FormField from './ui/FormField.vue'
@@ -32,11 +33,13 @@ import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 
-const { t, te } = useI18n()
+const { t, te, locale } = useI18n()
 // The dialog of this opening (the parent keys the component by it), so nothing here reads a dialog that has closed.
 const d = registry.dialog!
 const host = computed(() => d.host)
 const name = computed(() => hostName(host.value))
+/** The keys this host shares with other hosts under another machine name, by kind (a clone; job-20x). */
+const clones = computed(() => cloneGroups(d.duplicates))
 const form = ref<HTMLFormElement | null>(null)
 const reportHeading = ref<HTMLElement | null>(null)
 
@@ -241,6 +244,15 @@ const rejected = computed(() => (report.value ? [...report.value.import.facts_re
         </template>
         <dt>{{ t('registry.host.id') }}</dt>
         <dd><code :title="host.host_id">{{ shortId(host.host_id) }}</code></dd>
+        <!-- A clone is marked as in the Systems view: the same icon and the same sentences, without links (a modal
+             question does not lead elsewhere). -->
+        <template v-if="clones.length">
+          <dt class="kb-clones-term"><Icon name="copy" class="kb-clone-mark" />{{ t('kb.clones.title') }}</dt>
+          <dd class="kb-clones" data-testid="host-dialog-clones" :data-count="d.duplicates.length">
+            <p v-for="g in clones" :key="g.clause" :data-clause="g.clause">{{ t(`kb.clones.${g.clause}`, { hosts: listNames(locale, g.hosts.map((x) => x.name)) }) }}</p>
+            <p class="field-hint">{{ t('kb.clones.hint') }}</p>
+          </dd>
+        </template>
       </dl>
       <ScrollArea :label="t('registry.dialog.choices')">
         <!-- What the organisation's server says. Not in the standalone work mode: there is no server to speak of. -->

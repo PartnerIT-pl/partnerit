@@ -3,7 +3,8 @@
 //   Top bar: the terminal tabs (a tablist); one toolbar in two groups, "New terminal" and "Start agent" next to the
 //   tabs and, at the end, what opens beside or over the terminals (Approvals, Sessions, Audit, Incidents); the account
 //   menu. The tools stay where they are when tabs open or close: the tab strip gives way, not the tools. Only when
-//   the strip is down to its floor (the selected tab, readable) does the toolbar wrap onto a second row; no tool is cut.
+//   the strip is down to its floor (the selected tab, readable) does the bar take two rows: the strip across the whole
+//   window, the tools and the account under it (views.css); no tool is cut.
 //   Work area: the terminals, or the audit or incidents view over them, with one side panel at its end.
 //   Under the top bar, only when the application's tools did not start: what does not work, why, and Try again.
 //   Status bar: a failed login renewal, the synchronisation indicator, the shortcut list.
@@ -181,7 +182,7 @@ function settleStrip(): void {
   markEdges()
 }
 // The bar is cramped when the tools on one row, the account and the strip's floor do not fit side by side: then the
-// strip keeps its floor and the toolbar wraps (views.css). Measured from the widths of the tools themselves, which do
+// strip takes a row of its own and the tools wrap only if their row is still too short (views.css). Measured from the widths of the tools themselves, which do
 // not change when they wrap, so the bar leaves the cramped state as soon as one row fits again.
 const topbar = ref<HTMLElement | null>(null)
 const cramped = ref(false)

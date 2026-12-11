@@ -12,7 +12,7 @@ import { listen } from '@tauri-apps/api/event'
 import { reactive } from 'vue'
 import { asApiError, type ApiError } from './api'
 import { kb, reloadKb, selectTarget } from './kb'
-import { kbApi, OBSERVED_EVENT, type AttachReport, type Lookup, type LookupView, type Placement, type SystemRow, type Target } from './kb-api'
+import { kbApi, OBSERVED_EVENT, type AttachReport, type DuplicateRow, type HostRow, type Lookup, type LookupView, type Placement, type SystemRow, type Target } from './kb-api'
 import { showView } from './panels'
 import { isStandalone } from './state'
 
@@ -33,7 +33,13 @@ export interface HostDialog {
   looking: boolean
   /** The systems of this workstation, for "assign to an existing system"; null until read. */
   systems: SystemRow[] | null
+  /** Hosts that share a key with this one under another machine name (clones, job-20x); empty for none or not known. */
+  duplicates: DuplicateRow[]
 }
+
+/** The registry's row of a host among the lists at hand: the hosts without a system, then the hosts of each system. */
+const rowOf = (id: string, unassigned: HostRow[], systems: SystemRow[]): HostRow | undefined =>
+  unassigned.find((h) => h.host_id === id) ?? systems.flatMap((s) => s.hosts).find((h) => h.host_id === id)
 
 export const registry = reactive({
   /** Hosts observed in this login that still wait for a decision, oldest first. */
@@ -73,15 +79,22 @@ export function openHostDialog(host: HostIdent, lookup?: Lookup | null): void {
     lookup: serverMode() ? known : null,
     looking: false,
     systems: null,
+    // The knowledge-base view's lists, when they were read, give the clone mark at once; the registry's answer below
+    // brings it for a host observed since.
+    duplicates: rowOf(host.host_id, kb.unassigned, kb.systems)?.duplicate_of ?? [],
   }
   registry.dialog = dialog
   void kbApi
     .systemsList()
     .then((rows) => {
       if (registry.dialog?.key === dialog.key) registry.dialog.systems = rows
+      return kbApi.hostsUnassigned().then((unassigned) => {
+        const row = rowOf(host.host_id, unassigned, rows)
+        if (row && registry.dialog?.key === dialog.key) registry.dialog.duplicates = row.duplicate_of ?? []
+      })
     })
     .catch(() => {
-      if (registry.dialog?.key === dialog.key) registry.dialog.systems = []
+      if (registry.dialog?.key === dialog.key) registry.dialog.systems ??= []
     })
   if (serverMode() && (!known || known.state === 'not_known_now')) void askServer()
 }

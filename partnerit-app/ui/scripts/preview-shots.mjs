@@ -13,8 +13,9 @@
 // covered by something else, a control smaller than 24 px, a button without a name, text clipped without an ellipsis,
 // a page that scrolls sideways. The keyboard checks (`PASS`/`FAIL` lines) run in the normal mode and with every newer
 // platform feature switched off. Every page runs under the window's style policy (vite.config.ts sends it), and a
-// violation of it on any page is a `FAIL: csp:` line. The script exits 1 when a keyboard check fails, the layout check
-// finds something or the policy was violated.
+// violation of it on any page is a `FAIL: csp:` line. A page that does not mount after one retry is a `FAIL: open:`
+// line, and the run goes on with the next page. The script exits 1 when a keyboard check fails, the layout check finds
+// something, a page did not open or the policy was violated.
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -177,13 +178,35 @@ async function setup({ width = 1280, height = 800, dark = false, forced = false,
   await page('Page.setFontSizes', { fontSizes: { standard: 16 * scale, fixed: 13 * scale } })
 }
 
+// Under load (a heavy build beside the run, the first compile of a module by Vite) a page can take long to mount: the
+// wait is generous, and a page that did not mount is loaded once more before open() gives up.
 async function open(query) {
   await collectCsp()
   cspPage = query
-  await page('Page.navigate', { url: `${BASE}?${query}` })
-  await waitFor(`document.querySelector('#app')?.children.length`)
-  await waitFor('window.__preview?.ready')
+  for (let attempt = 1; ; attempt++) {
+    await page('Page.navigate', { url: `${BASE}?${query}` })
+    try {
+      await waitFor(`document.querySelector('#app')?.children.length`, 15000)
+      await waitFor('window.__preview?.ready', 15000)
+      break
+    } catch (e) {
+      if (attempt >= 2) throw new Error(`the page ?${query} did not mount: ${e.message ?? e}`)
+      console.log(`# retry: the page ?${query} did not mount in time, loading it again`)
+    }
+  }
   await sleep(500)
+}
+// A page that does not open is one failure of the run, reported at its end; the other pages are still taken.
+const openFailures = []
+async function openOrReport(name, query) {
+  try {
+    await open(query)
+    return true
+  } catch (e) {
+    openFailures.push(`${name}: ${String(e.message ?? e).slice(0, 200)}`)
+    console.log(`FAIL: open: ${name}: ${String(e.message ?? e).slice(0, 200)}`)
+    return false
+  }
 }
 
 const files = []
@@ -453,6 +476,7 @@ const VIEWS = [
   ['approvals-two', 'panel=approvals&holds=2'],
   ['approvals-none', 'panel=approvals&holds=0'],
   ['sessions', 'panel=sessions'],
+  ['sessions-mixed-tabs', 'tab=1&tabs=mixed&panel=sessions'],
   ['sessions-none', 'panel=sessions&empty=1'],
   // The panel scrolled to its end: the last session's buttons clear of the status bar (job-0t3).
   ['sessions-end', 'panel=sessions'],
@@ -466,6 +490,7 @@ const VIEWS = [
   ['audit-none', 'view=audit&empty=1'],
   ['audit-launch-warnings', 'view=audit&filters=closed'],
   ['incidents', 'view=incidents'],
+  ['incidents-all', 'view=incidents&incfilter=all'],
   ['incidents-none', 'view=incidents&empty=1'],
   ['prompt-password', 'dialog=password'],
   ['prompt-again', 'dialog=again'],
@@ -556,6 +581,7 @@ const VIEWS = [
   ['kb-no-description', 'view=kb&kb=error&kbsel=db01'],
   ['kb-fail', 'view=kb&kb=fail'],
   ['kb-save-error', 'view=kb&kbsel=shop&kbtab=collection&kbsave=error'],
+  ['kb-host-clone', 'view=kb&kbsel=web04&kbchoose=1'],
   ['kb-host-toast', 'host=unknown'],
   ['kb-host-known', 'host=known&hostdialog=1&hostpick=attach1'],
   ['kb-host-unknown', 'host=unknown&hostdialog=1&hostpick=new'],
@@ -592,7 +618,7 @@ const VARIANTS = [
   ['pl-narrow', { width: 800, height: 600 }, '&lang=pl'],
 ]
 // The very wide window is shown for the views whose layout depends on the width.
-const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'shortcuts', 'login', 'desktop-user'])
+const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
 const CRAMPED = new Set(['kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
@@ -604,7 +630,7 @@ if (!args.includes('--no-shots')) {
       if (variant === 'text200-narrow' && !CRAMPED.has(view)) continue
       const name = `${view}--${variant}`
       if (only && !name.includes(only)) continue
-      await open(query + extra)
+      if (!(await openOrReport(name, query + extra))) continue
       // Only the view named 'audit' unfolds a record; 'audit-failed' shows the filtered list whole.
       if (view === 'audit') {
         await evaluate(`document.querySelectorAll('[data-testid=audit-toggle]')[6]?.click()`)
@@ -667,7 +693,7 @@ if (!args.includes('--no-shots')) {
   for (const [name, query, opts] of THEME_SHOTS) {
     if (only && !name.includes(only)) continue
     await setup(opts)
-    await open(query)
+    if (!(await openOrReport(name, query))) continue
     // In a small window at 200 % text the dialog's body scrolls: show its end, where the theme's switch is.
     if (name.includes('settings--text200-narrow')) {
       await evaluate(`document.querySelector('[data-testid=desktop-theme-setting]')?.scrollIntoView({ block: 'end' })`)
@@ -678,6 +704,7 @@ if (!args.includes('--no-shots')) {
   }
   console.log(`screenshots: ${files.length} file(s) in ${out}`)
   for (const [finding, where] of lintSeen) console.log(`LINT: ${finding} [${where.length}: ${where.slice(0, 6).join(', ')}${where.length > 6 ? ', …' : ''}]`)
+  if (openFailures.length) console.log(`open: ${openFailures.length} page(s) did not open`)
   console.log(lintFindings ? `layout: ${lintSeen.size} kind(s) of finding in ${lintFindings} place(s)` : `layout: nothing found in ${files.length} page(s)`)
 }
 
@@ -1402,12 +1429,13 @@ async function keyChecks(mode, extra) {
     await open(`tab=1${extra}`)
     await evaluate(`document.getElementById('account-trigger').focus()`)
     await key('ArrowDown')
-    await sleep(300)
+    await waitFor(`document.activeElement?.hasAttribute('data-menu-item')`, 4000)
     await key('ArrowDown')
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=settings-dialog]')`)
     await key('Escape')
-    await sleep(300)
+    // Wait for the state, not for a fixed time: the dialog's close and the return of focus come a frame or two apart.
+    await waitFor(`!document.querySelector('[data-testid=settings-dialog]')?.getClientRects().length && document.activeElement?.id === 'account-trigger'`, 4000).catch(() => {})
     ok(!(await shown('settings-dialog')) && (await active()) === 'account-trigger', 'Escape closes the settings and focus returns to the account button', await active())
     // On the login screen the settings open from their button and return to it.
     await open(`screen=login${extra}`)
@@ -1572,4 +1600,4 @@ console.log(cspSeen.size ? `csp: ${cspSeen.size} kind(s) of violation` : `csp: n
 ws.close()
 cleanup()
 if (!args.includes('--no-keys')) console.log(keyFailures ? `keys: ${keyFailures} failure(s)` : 'keys: all checks passed')
-process.exit(keyFailures || lintFindings || cspSeen.size ? 1 : 0)
+process.exit(keyFailures || lintFindings || cspSeen.size || openFailures.length ? 1 : 0)

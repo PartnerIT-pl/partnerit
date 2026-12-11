@@ -1215,7 +1215,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       await waitFor('one open incident on the entry', () => entryCount() === '1')
       await setFilter('all')
       const after = await waitFor('the confirmed incident under "all"', () => incidentRows().find((r) => r.dataset.id === first.id && r.dataset.state === 'confirmed'))
-      const prefix = tr('incidents.state.confirmed', { by: me().slice(0, 8), at: '§' }).split('§')[0]
+      // The decider's label is shown whole (job-22h), not its first eight characters.
+      const prefix = tr('incidents.state.confirmed', { by: me(), at: '§' }).split('§')[0]
       if (!me() || !incidentCell(after, 'incident-state').startsWith(prefix)) throw new Error(`the state reads "${incidentCell(after, 'incident-state')}", expected "${prefix}…"`)
       if (after.querySelector('[data-testid=incident-confirm]')) throw new Error('a decided incident still offers Confirm')
       return incidentCell(after, 'incident-state')
@@ -1280,7 +1281,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const states = rows.map((r) => r.dataset.state).sort()
       if (states.join() !== 'confirmed,dismissed') throw new Error(`the states are ${states.join()}`)
       for (const r of rows) {
-        if (!r.dataset.rule || !incidentCell(r, 'incident-state').includes(me().slice(0, 8))) throw new Error(`a row reads "${incidentCell(r, 'incident-state')}"`)
+        if (!r.dataset.rule || !incidentCell(r, 'incident-state').includes(me())) throw new Error(`a row reads "${incidentCell(r, 'incident-state')}"`)
       }
       out.ids = rows.map((r) => r.dataset.id)
       const html = document.documentElement.outerHTML

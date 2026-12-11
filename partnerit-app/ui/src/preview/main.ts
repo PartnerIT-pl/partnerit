@@ -21,6 +21,7 @@
 //   tab=1..4              the tab shown (1 shell, 2 Claude Code, 3 Copilot not guarded, 4 view of session ssh-2)
 //   panel=approvals|sessions|sync
 //   view=audit|incidents|kb  (kb-mock.ts lists the parameters of the Systems view and of the question about a new host)
+//   incfilter=all         with view=incidents: the filter set to every incident, so the decided ones show
 //   dialog=password|passphrase|code|su|hostkey|agent|shortcuts|disconnect|again (a password asked again after an answer)
 //   dialog=settings|mode-confirm|mode-restarting  the settings, the question before a change of the work mode, and
 //                         what is shown after the confirmation (also with screen=login)
@@ -214,7 +215,8 @@ function auditPage(filter: AuditFilter, before: number | null, limit: number) {
 function writeLater(id: string): void {
   setTimeout(() => {
     const tab = workspace.tabs.find((t) => t.session.id === id)
-    tab?.session.term.write(tab.view ? F.VIEW_OUTPUT : F.SHELL_OUTPUT)
+    const host = tab?.view ? sessions.find((s) => s.name === tab.view)?.host : undefined
+    tab?.session.term.write(tab?.view ? F.viewOutput(host ?? tab.view) : F.SHELL_OUTPUT)
   }, 50)
 }
 
@@ -576,6 +578,11 @@ async function workspaceScenario(): Promise<void> {
   if (panel === 'approvals' || panel === 'sessions' || panel === 'sync') openSide(panel)
   const view = q.get('view')
   if (view === 'audit' || view === 'incidents') showView(view)
+  if (view === 'incidents' && q.get('incfilter') === 'all') {
+    await until(() => document.querySelector('[data-testid=incidents-filter-all]'))
+    click('incidents-filter-all')
+    await until(() => document.querySelector('[data-testid=incident-row][data-state=confirmed]'))
+  }
   const filters = q.get('filters')
   if (view === 'audit' && filters) {
     await until(() => document.querySelector('[data-testid=audit-filters-toggle]'))

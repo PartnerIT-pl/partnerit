@@ -358,14 +358,18 @@ export const SHELL_OUTPUT = [
   '\x1b[1;32mfake-user@workstation\x1b[0m:\x1b[1;34m~/projects/demo-site\x1b[0m$ ',
 ].join('\r\n')
 
-export const VIEW_OUTPUT = [
-  'demo-admin@web-01:~$ systemctl status demo-app --no-pager',
-  '\x1b[1;32m●\x1b[0m demo-app.service - Demo shop application',
-  '     Loaded: loaded (/etc/systemd/system/demo-app.service; enabled)',
-  '     Active: \x1b[1;32mactive (running)\x1b[0m since Mon 2026-12-08 08:02:11 UTC; 1h 10min ago',
-  '   Main PID: 4242 (node)',
-  'demo-admin@web-01:~$ ',
-].join('\r\n')
+/** The screen of a view of a session: its prompt names the session's own host, as the banner over it does. */
+export const viewOutput = (host: string): string => {
+  const short = /^[\d.]+$/.test(host) ? host : host.split(/[.:\s]/)[0] || 'host'
+  return [
+    `demo-admin@${short}:~$ systemctl status demo-app --no-pager`,
+    '\x1b[1;32m●\x1b[0m demo-app.service - Demo application',
+    '     Loaded: loaded (/etc/systemd/system/demo-app.service; enabled)',
+    '     Active: \x1b[1;32mactive (running)\x1b[0m since Mon 2026-12-08 08:02:11 UTC; 1h 10min ago',
+    '   Main PID: 4242 (node)',
+    `demo-admin@${short}:~$ `,
+  ].join('\r\n')
+}
 
 /** What a crashed agent leaves on its screen (made up; no real CLI prints this). */
 export const AGENT_LAST_SCREEN = [

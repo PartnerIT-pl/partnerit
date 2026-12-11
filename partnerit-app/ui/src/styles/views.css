@@ -488,15 +488,36 @@
 /* Who gives way when the bar is short of room (css-layout, intrinsic sizing): first the tab strip, which scrolls;
    once it is down to its floor (the selected tab readable with its icon, mark and close button: 10rem, so it grows
    with the text, never more than half the bar or more than the tabs need), the window marks the bar cramped
-   (TerminalWorkspace.vue) and the toolbar wraps its tools onto more rows instead. Flex shrink factors cannot give
-   the strip priority (the toolbar would always shrink by a fraction of a pixel and wrap), so the floor is measured. */
+   (TerminalWorkspace.vue). Flex shrink factors cannot give the strip priority (the toolbar would always shrink by a
+   fraction of a pixel and wrap), so the floor is measured.
+   A cramped bar has two rows (job-4l7): the tab strip on the first, across the whole window, and the tools with the
+   account on the second. Squeezed beside two rows of tools, the strip showed the selected tab and a sliver of the
+   next one at 200 % text in an 800x600 window; on a row of its own it shows several. The rows follow the order of the
+   elements, so the reading and the focus order stay what they are on one row (css-layout: no visual reordering of
+   interactive content). The strip then ends at a line of its own, and the selected tab stands on it. */
+.topbar[data-cramped='true'] {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
 .topbar[data-cramped='true'] .tabstrip {
-  flex-shrink: 1000;
-  min-inline-size: var(--strip-floor, 0);
+  box-sizing: border-box;
+  flex: 1 0 100%;
+  align-self: stretch;
+  margin-block-end: 0;
+  padding-block-end: 0;
+  border-block-end: var(--border-width) solid var(--border);
+}
+
+.topbar[data-cramped='true'] .tab[data-selected='true'] {
+  margin-block-end: 0;
+  padding-block-end: 0;
 }
 
 .topbar[data-cramped='true'] .toolbar {
-  flex-shrink: 1;
+  flex: 1 1 0;
+  min-inline-size: 0;
+  padding-inline-start: var(--space-1);
 }
 
 /* A cramped bar lays its tools out as one line of text that may break between any two tools (job-osn). As flex items
@@ -1445,6 +1466,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-1);
+  /* The decider's name is whole; a long one (an e-mail address) breaks rather than widening the column. */
+  overflow-wrap: anywhere;
 }
 
 .incident-state[data-tone='danger'] {

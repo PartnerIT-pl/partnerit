@@ -13,6 +13,7 @@
 //   hostdialog=1          the question opened from the notification
 //   kbadd=1               with kbsel=web01: "Add to a system" pressed (the question for a host that has systems)
 //   kbout=1               with kbsel=web01: taken out of its first system (Shop)
+//   kbchoose=1            with a host without a system (kbsel=web04, a clone): "Choose a system" pressed
 //   hostpick=new|attach0|attach1|existing  an option chosen; hostsubmit=1 sends the form
 //   hosterr=prefix|offline   naming is refused (the prefix is taken) or the attach finds the server offline
 //   report=plain|secrets  with host=known: the first candidate attached and its report shown (with secrets: the
@@ -163,6 +164,11 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
       if (q.get('kbout') === '1') {
         el('kb-unassign')?.click()
         await until(() => el('kb-status'))
+      }
+      if (q.get('kbchoose') === '1') {
+        el('kb-choose-system')?.click()
+        await until(() => el<HTMLFormElement>('host-dialog') && el<HTMLFormElement>('host-dialog')?.dataset.lookup !== 'looking')
+        await until(() => el('host-dialog-clones'))
       }
       if (q.get('kbadd') === '1') {
         el('kb-add-system')?.click()

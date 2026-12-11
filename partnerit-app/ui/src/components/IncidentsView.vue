@@ -22,18 +22,20 @@ const { t, te } = useI18n()
 const heading = ref<HTMLElement | null>(null)
 let opener: HTMLElement | null = null
 
+// A conversation's id is a long generated word: its start is enough to tell it apart. A user's label (the account's
+// name, an e-mail address) is read whole, so it is never cut (job-22h).
 const short = (id: string | null) => (id ?? '').slice(0, 8)
 const word = (group: string, v: unknown) => (typeof v === 'string' && te(`audit.${group}.${v}`) ? t(`audit.${group}.${v}`) : String(v ?? ''))
 
 const when = (ts: string) => stamp(ts)
 
 function who(i: Incident): string {
-  if (i.route === 'user_prompt') return t('incidents.who.user', { id: short(i.who.user) })
+  if (i.route === 'user_prompt') return t('incidents.who.user', { id: i.who.user ?? '' })
   if (i.who.conversation) {
     const id = short(i.who.conversation)
     return i.cli ? t('incidents.who.agent', { cli: te(`agent.cli.${i.cli}`) ? t(`agent.cli.${i.cli}`) : i.cli, id }) : t('incidents.who.agentUnknown', { id })
   }
-  return i.who.user ? t('incidents.who.user', { id: short(i.who.user) }) : t('incidents.who.application')
+  return i.who.user ? t('incidents.who.user', { id: i.who.user ?? '' }) : t('incidents.who.application')
 }
 
 /** Where it happened: the tool, hook or stream, the route, and the session, host and system when known. */
@@ -69,7 +71,7 @@ const reached = (i: Incident) => t('incidents.reached', { model: word('reach', i
 function state(i: Incident): string {
   const s = i.state
   if (s.state === 'open') return t('incidents.state.open')
-  return t(`incidents.state.${s.state}`, { by: short(s.by), at: when(s.at) })
+  return t(`incidents.state.${s.state}`, { by: s.by, at: when(s.at) })
 }
 
 function close(): void {
