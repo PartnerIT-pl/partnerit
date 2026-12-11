@@ -1,0 +1,15 @@
+# The build context is this directory only; keep the host's build products and local files out of it.
+node_modules
+.nuxt
+.output
+dist
+tmp
+.env
+.env.*
+!.env.example
+*.log
+.git
+Dockerfile
+.dockerignore
+docker-compose*.yml
+tests

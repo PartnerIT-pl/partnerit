@@ -535,6 +535,40 @@ wire format of the two routes the application uses to look up and download a sys
 The application does not upload the text of a generated knowledge document, only its hash and size.
 </details>
 
+## Releases
+
+`scripts/release.sh <version>` builds the compiled versions for a release; versions are `vMAJOR.MINOR.PATCH`.
+
+```bash
+scripts/release.sh v0.1.0 --dry-run                     # print the plan, run nothing
+scripts/release.sh v0.1.0 --only app --os linux         # the window's .deb, .rpm and .AppImage
+scripts/release.sh v0.1.0 --only server                 # the server's container image
+scripts/release.sh v0.1.0 --publish                     # everything, then publish
+```
+
+| Option | Meaning |
+|---|---|
+| `--only app,core,server` | what to build; default all three |
+| `--os linux,windows,macos` | for which systems; default all three |
+| `--publish` | tag, GitHub release with the files and `SHA256SUMS`, and the image on GHCR |
+| `--dry-run` | print what would be done |
+
+Files go to `dist/release/<version>/`. The window's installers include its helpers and the pinned `bd`: Linux gives
+`.deb`, `.rpm` and `.AppImage`, macOS a `.dmg`. The terminal core is also published alone as an archive per system. This
+machine's system is built locally; the others are built by the GitHub Actions workflow `.github/workflows/release.yml`,
+which the script starts and waits for (the commit must be on `origin/main`). The Tauri CLI (`cargo install tauri-cli
+--version '^2' --locked`) is needed for the window. The window and the core are **in progress for Windows**: the
+terminal core has no Windows implementation yet, so the script reports Windows as blocked and builds the other systems.
+macOS installers are not signed. `--publish` refuses to run when the working tree is dirty, the commit is not on
+`origin/main` or the version is not greater than the last tag.
+
+**The server image** is `ghcr.io/partnerit-pl/partnerit-server:<version>` (Node on Debian, runs as the unprivileged
+`node` user, answers `/api/health` for its health check). It reads the same environment variables as `.env.example`.
+`partnerit-server/docker-compose.release.yml` runs it with PostgreSQL: put `POSTGRES_PASSWORD`, `AUTH_SECRET` and
+`BASE_URL` in a `.env` file, run `docker compose -f docker-compose.release.yml up -d` (the schema is migrated before
+every start) and create the first administrator with
+`docker compose -f docker-compose.release.yml run --rm server node scripts/create-admin.mjs`.
+
 ## Tips & Tricks
 
 - Run builds, tests and benchmarks through `scripts/run-limited.sh` (memory cap 4 GiB by default, `-m 6G` for a

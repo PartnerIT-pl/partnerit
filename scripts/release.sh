@@ -1,0 +1,458 @@
+#!/usr/bin/env bash
+# Builds the compiled versions of PartnerIT for a release and, with --publish, publishes them on GitHub.
+#
+# Usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|windows|macos[,...]] [--publish] [--dry-run]
+#   <version>   vMAJOR.MINOR.PATCH, optionally with a pre-release part (v0.1.0, v0.2.0-rc.1)
+#   --only      components to build (default: app,core,server)
+#                 app     the window (partnerit-app) as installers, with its sidecars: the terminal core, the pinned bd
+#                         and the askpass, MCP bridge and hook bridge helpers
+#                         linux: .deb .rpm .AppImage   macos: .dmg   windows: .msi and an NSIS installer
+#                 core    the terminal core (partnerit-core) alone, as an archive per OS
+#                 server  the container image ghcr.io/partnerit-pl/partnerit-server:<version> (Linux; --os does not apply)
+#   --os        operating systems to build for (default: linux,windows,macos). The host's system is built here; the
+#               others are built by the GitHub Actions workflow .github/workflows/release.yml, which this script starts
+#               and waits for (needs gh, and the commit pushed to origin/main).
+#   --publish   publish: the tag (pushed), the GitHub release with the files and SHA256SUMS, the image on GHCR.
+#               Refused when the working tree is dirty, when the commit is not on origin/main or when the version is not
+#               greater than the last tag. Without it nothing leaves the machine except the workflow's own run.
+#   --dry-run   print the plan and the commands, run nothing
+#
+# Files go to dist/release/<version>/. Builds of the window run through scripts/run-limited.sh (memory cap, one heavy
+# build at a time). Environment: PARTNERIT_TAURI_CLI (the command of the Tauri CLI when it is not `cargo tauri`),
+# PARTNERIT_IMAGE (default ghcr.io/partnerit-pl/partnerit-server), PARTNERIT_IMAGE_PLATFORMS (default linux/amd64;
+# several, comma separated, are built and pushed with buildx on --publish only).
+# Exit codes: 0 all done, 1 something failed or the checks refused, 2 bad usage, 4 only known blockers (see below).
+set -o pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PA="$ROOT/partnerit-app"
+REPO="PartnerIT-pl/partnerit"
+IMAGE="${PARTNERIT_IMAGE:-ghcr.io/partnerit-pl/partnerit-server}"
+PLATFORMS="${PARTNERIT_IMAGE_PLATFORMS:-linux/amd64}"
+WORKFLOW="release.yml"
+LIMITED=("$ROOT/scripts/run-limited.sh" --)
+HEAVY=("$ROOT/scripts/run-limited.sh" -m 6G --heavy --)
+
+die() { echo "release.sh: $*" >&2; exit 1; }
+usage_error() { echo "release.sh: $*" >&2; echo "usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|windows|macos[,...]] [--publish] [--dry-run]" >&2; exit 2; }
+
+# ---------------------------------------------------------------- arguments
+version=""; only="app,core,server"; oses="linux,windows,macos"; publish=0; dry=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --only) [ $# -ge 2 ] || usage_error "--only needs a value"; only="$2"; shift 2 ;;
+    --only=*) only="${1#--only=}"; shift ;;
+    --os) [ $# -ge 2 ] || usage_error "--os needs a value"; oses="$2"; shift 2 ;;
+    --os=*) oses="${1#--os=}"; shift ;;
+    --publish) publish=1; shift ;;
+    --dry-run) dry=1; shift ;;
+    -h|--help) sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) usage_error "unknown option: $1" ;;
+    *) [ -z "$version" ] || usage_error "more than one version given"; version="$1"; shift ;;
+  esac
+done
+[ -n "$version" ] || usage_error "the version is missing"
+
+semver_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
+[[ "$version" =~ $semver_re ]] || usage_error "the version must look like v0.1.0 (a 'v', then MAJOR.MINOR.PATCH, optionally -pre.release): got '$version'"
+
+# Checks a comma separated list against the allowed words and prints it without duplicates.
+normalise_list() { # <what> <allowed words> <list>
+  local what="$1" allowed="$2" list="$3" out="" item
+  local IFS=,
+  for item in $list; do
+    case " $allowed " in *" $item "*) ;; *) usage_error "unknown $what '$item' (allowed: ${allowed// /, })" ;; esac
+    case ",$out," in *",$item,"*) ;; *) out="${out:+$out,}$item" ;; esac
+  done
+  [ -n "$out" ] || usage_error "$what: the list is empty"
+  echo "$out"
+}
+only="$(normalise_list component "app core server" "$only")" || exit 2
+oses="$(normalise_list "operating system" "linux windows macos" "$oses")" || exit 2
+has() { case ",$1," in *",$2,"*) return 0 ;; esac; return 1; }
+
+case "$(uname -s)" in
+  Linux) host_os=linux ;;
+  Darwin) host_os=macos ;;
+  MINGW*|MSYS*|CYGWIN*) host_os=windows ;;
+  *) die "unsupported host: $(uname -s)" ;;
+esac
+host_triple="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
+
+OUT="$ROOT/dist/release/$version"
+WORK=""
+cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
+trap cleanup EXIT
+
+# Why a component cannot be built for an operating system yet (empty when it can).
+blocked_reason() { # <component> <os>
+  case "$2:$1" in
+    windows:app) echo "no Windows build of the window yet: the terminal core has no Windows implementation (ConPTY and a named pipe are not written; sidecars/build-core.sh refuses the platform), the agent-launch helpers (askpass, MCP bridge, hook bridge) use Unix sockets, peer credentials and /proc, and the Windows sidecar packaging (bd download, ConPTY files next to the core) is not written" ;;
+    windows:core) echo "the terminal core has no Windows implementation yet (ConPTY and a named pipe are not written; sidecars/build-core.sh refuses the platform)" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- results
+RES_NAME=(); RES_STATUS=(); RES_NOTE=()
+record() { local s="$2"; [ "$dry" = 0 ] || [ "$s" != OK ] || s=PLANNED; RES_NAME+=("$1"); RES_STATUS+=("$s"); RES_NOTE+=("${3:-}"); }
+
+# Runs a command (or, in a dry run, only prints it; paths below the repository are printed relative to it).
+step() { local line="$*"; echo "  + ${line//"$ROOT"\//}"; if [ "$dry" = 0 ]; then "$@"; fi; }
+step_in() { local dir="$1" line; shift; line="$*"; echo "  + (cd ${dir#"$ROOT"/} && ${line//"$ROOT"\//})"; if [ "$dry" = 0 ]; then ( cd "$dir" && "$@" ); fi; }
+
+# ---------------------------------------------------------------- versions and tags
+semver_cmp() { # prints -1, 0 or 1 for <a> compared with <b>
+  local a="${1#v}" b="${2#v}" ap="" bp="" a1 a2 a3 b1 b2 b3
+  case "$a" in *-*) ap="${a#*-}"; a="${a%%-*}" ;; esac
+  case "$b" in *-*) bp="${b#*-}"; b="${b%%-*}" ;; esac
+  IFS=. read -r a1 a2 a3 <<<"$a"; IFS=. read -r b1 b2 b3 <<<"$b"
+  local x y
+  for pair in "$a1 $b1" "$a2 $b2" "$a3 $b3"; do
+    set -- $pair; x=$1; y=$2
+    if [ "$x" -lt "$y" ]; then echo -1; return; fi
+    if [ "$x" -gt "$y" ]; then echo 1; return; fi
+  done
+  if [ -z "$ap" ] && [ -z "$bp" ]; then echo 0
+  elif [ -z "$ap" ]; then echo 1
+  elif [ -z "$bp" ]; then echo -1
+  elif [ "$ap" = "$bp" ]; then echo 0
+  elif [[ "$ap" < "$bp" ]]; then echo -1
+  else echo 1; fi
+}
+
+# The greatest release tag other than <version>; with "below", only a tag smaller than <version> (for the notes).
+last_tag() { # [below]
+  local best="" t
+  while IFS= read -r t; do
+    [[ "$t" =~ $semver_re ]] || continue
+    [ "$t" != "$version" ] || continue
+    if [ "${1:-}" = below ] && [ "$(semver_cmp "$t" "$version")" != -1 ]; then continue; fi
+    if [ -z "$best" ] || [ "$(semver_cmp "$t" "$best")" = 1 ]; then best="$t"; fi
+  done < <(git -C "$ROOT" tag --list 'v*')
+  echo "$best"
+}
+
+# ---------------------------------------------------------------- the plan
+local_oses=""; remote_oses=""
+if has "$only" app || has "$only" core; then
+  for o in ${oses//,/ }; do
+    if [ "$o" = "$host_os" ]; then local_oses="${local_oses:+$local_oses,}$o"; else remote_oses="${remote_oses:+$remote_oses,}$o"; fi
+  done
+fi
+workflow_only=""
+has "$only" app && workflow_only="app"
+has "$only" core && workflow_only="${workflow_only:+$workflow_only,}core"
+
+echo "PartnerIT release $version"
+echo "  components : $only"
+if has "$only" app || has "$only" core; then
+  echo "  systems    : $oses (this machine: $host_os; built here: ${local_oses:-none}; built by the workflow: ${remote_oses:-none})"
+fi
+if has "$only" server; then echo "  image      : $IMAGE:$version ($PLATFORMS)$([ "$publish" = 1 ] && echo " and :latest")"; fi
+echo "  files      : ${OUT#"$ROOT"/}/"
+echo "  mode       : $([ "$publish" = 1 ] && echo "build and PUBLISH" || echo "build only")$([ "$dry" = 1 ] && echo ", dry run (nothing is run)")"
+prev="$(last_tag)"
+echo "  last tag   : ${prev:-none}"
+for o in ${oses//,/ }; do
+  for c in app core; do
+    has "$only" "$c" || continue
+    r="$(blocked_reason "$c" "$o")"
+    [ -z "$r" ] || echo "  blocked    : $c for $o: $r"
+  done
+done
+echo
+
+# ---------------------------------------------------------------- checks before publishing
+publish_commit=""
+if [ "$publish" = 1 ]; then
+  echo "== checks before publishing"
+  if [ "$dry" = 0 ]; then
+    command -v gh >/dev/null || die "gh (the GitHub CLI) is required to publish"
+    gh auth status >/dev/null 2>&1 || die "gh is not logged in (run: gh auth login)"
+    [ -z "$(git -C "$ROOT" status --porcelain)" ] || die "the working tree is not clean; commit or stash first"
+    git -C "$ROOT" fetch --quiet origin main --tags || die "cannot fetch origin"
+    if git -C "$ROOT" rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+      publish_commit="$(git -C "$ROOT" rev-parse "$version^{commit}")"
+      [ "$publish_commit" = "$(git -C "$ROOT" rev-parse HEAD)" ] || die "tag $version exists but not on HEAD; check the tag out or choose another version"
+      git -C "$ROOT" ls-remote --exit-code --tags origin "$version" >/dev/null 2>&1 && die "tag $version is already on origin: this version is released"
+    else
+      publish_commit="$(git -C "$ROOT" rev-parse HEAD)"
+    fi
+    git -C "$ROOT" merge-base --is-ancestor "$publish_commit" origin/main || die "commit ${publish_commit:0:9} is not on origin/main; push main first"
+    if [ -n "$prev" ] && [ "$(semver_cmp "$version" "$prev")" != 1 ]; then die "$version is not greater than the last tag $prev"; fi
+    echo "  ok: clean tree, ${publish_commit:0:9} is on origin/main, $version > ${prev:-(no tag)}"
+  else
+    echo "  would check: gh login, clean tree, the commit is on origin/main, $version > ${prev:-(no tag)}, the tag is not on origin"
+  fi
+  echo
+fi
+
+if [ "$dry" = 0 ]; then mkdir -p "$OUT"; WORK="$(mktemp -d)"; fi
+
+# ---------------------------------------------------------------- components
+core_built=""
+build_core_binary() { # <triple>
+  [ "$core_built" != "$1" ] || return 0
+  step "${LIMITED[@]}" "$PA/sidecars/build-core.sh" "$1" || return 1
+  core_built="$1"
+}
+
+tauri_cli() { # sets TAURI; fails when there is no Tauri CLI
+  if [ -n "${PARTNERIT_TAURI_CLI:-}" ]; then read -r -a TAURI <<<"$PARTNERIT_TAURI_CLI"; return 0; fi
+  if cargo tauri --version >/dev/null 2>&1; then TAURI=(cargo tauri); return 0; fi
+  return 1
+}
+
+bundle_targets() { # <os>
+  case "$1" in linux) echo '"deb", "rpm", "appimage"' ;; macos) echo '"dmg"' ;; windows) echo '"msi", "nsis"' ;; esac
+}
+
+# The window's installers for the host's system.
+build_app() { # <os>
+  local os="$1" triple="$host_triple" ext="" bundle="$PA/target/release/bundle" overlay
+  [ "$os" != windows ] || ext=".exe"
+  echo "== window ($os, $triple)"
+  if [ "$dry" = 0 ]; then
+    tauri_cli || { echo "  the Tauri CLI is missing: install it with 'cargo install tauri-cli --version ^2 --locked' or set PARTNERIT_TAURI_CLI" >&2; return 1; }
+  else
+    TAURI=(${PARTNERIT_TAURI_CLI:-cargo tauri})
+  fi
+  step "$PA/scripts/check-release-has-no-test-driver.sh" || return 1
+  [ -d "$PA/ui/node_modules" ] || { step "${LIMITED[@]}" npm ci --prefix "$PA/ui" || return 1; }
+  build_core_binary "$triple" || return 1
+  step "${LIMITED[@]}" "$PA/sidecars/fetch.sh" || return 1
+  # The helpers sit next to the window's executable as sidecars too (the window looks for them only there).
+  step_in "$PA" env -u CARGO_TARGET_DIR "${LIMITED[@]}" cargo build --release --locked -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge || return 1
+  local h
+  for h in partnerit-askpass partnerit-mcp-bridge partnerit-hook-bridge; do
+    step cp "$PA/target/release/$h$ext" "$PA/sidecars/bin/$h-$triple$ext" || return 1
+  done
+  overlay="${WORK:-<tmp>}/tauri-release.json"
+  echo "  + write $overlay (bundling on, sidecars, bd as a resource, version ${version#v})"
+  if [ "$dry" = 0 ]; then
+    cat >"$overlay" <<EOF
+{
+  "version": "${version#v}",
+  "bundle": {
+    "active": true,
+    "targets": [$(bundle_targets "$os")],
+    "externalBin": [
+      "../sidecars/bin/partnerit-core",
+      "../sidecars/bin/partnerit-askpass",
+      "../sidecars/bin/partnerit-mcp-bridge",
+      "../sidecars/bin/partnerit-hook-bridge"
+    ],
+    "resources": { "../sidecars/bin/$triple/bd$ext": "sidecars/bin/$triple/bd$ext" }
+  }
+}
+EOF
+    rm -rf "$bundle"
+  fi
+  step_in "$PA/src-tauri" env -u CARGO_TARGET_DIR NO_STRIP=true APPIMAGE_EXTRACT_AND_RUN=1 "${HEAVY[@]}" "${TAURI[@]}" build --config "$overlay" || return 1
+  [ "$dry" = 0 ] || return 0
+  local n=0 f
+  for f in "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage "$bundle"/dmg/*.dmg "$bundle"/msi/*.msi "$bundle"/nsis/*.exe; do
+    [ -f "$f" ] || continue
+    cp "$f" "$OUT/" && n=$((n + 1))
+  done
+  [ "$n" -gt 0 ] || { echo "  the build made no installer in $bundle" >&2; return 1; }
+  echo "  $n installer file(s) copied to ${OUT#"$ROOT"/}/"
+}
+
+# The terminal core alone, as an archive.
+build_core() { # <os>
+  local os="$1" triple="$host_triple" stage
+  echo "== core ($os, $triple)"
+  build_core_binary "$triple" || return 1
+  echo "  + archive partnerit-core-$version-$triple.tar.gz (partnerit-core, LICENSE)"
+  [ "$dry" = 0 ] || return 0
+  stage="$WORK/core-$triple/partnerit-core-$version-$triple"
+  mkdir -p "$stage" && cp "$PA/sidecars/bin/partnerit-core-$triple" "$stage/partnerit-core" && cp "$ROOT/LICENSE" "$stage/" || return 1
+  tar -C "$WORK/core-$triple" -czf "$OUT/partnerit-core-$version-$triple.tar.gz" "partnerit-core-$version-$triple" || return 1
+}
+
+# The server's container image. The build context is partnerit-server/ only: nothing outside it can enter the image.
+build_server() {
+  echo "== server image"
+  if [ "$dry" = 0 ]; then command -v docker >/dev/null || { echo "  docker is required" >&2; return 1; }; fi
+  local first="${PLATFORMS%%,*}"
+  step docker build --platform "$first" --build-arg "VERSION=$version" -t "$IMAGE:$version" "$ROOT/partnerit-server" || return 1
+  echo "  + copy docker-compose.release.yml and .env.example to ${OUT#"$ROOT"/}/"
+  if [ "$dry" = 0 ]; then
+    cp "$ROOT/partnerit-server/docker-compose.release.yml" "$OUT/partnerit-server-compose-$version.yml" &&
+      cp "$ROOT/partnerit-server/.env.example" "$OUT/partnerit-server-env-example" || return 1
+  fi
+}
+
+# ---------------------------------------------------------------- workflow for the other systems
+RUN_ID=""
+dispatch_remote() {
+  local list="$1" sha ref=main before
+  echo "== other systems through GitHub Actions ($list)"
+  if [ "$dry" = 0 ]; then
+    command -v gh >/dev/null || { echo "  gh (the GitHub CLI) is required to start the workflow" >&2; return 1; }
+    git -C "$ROOT" fetch --quiet origin main || return 1
+    sha="$(git -C "$ROOT" rev-parse HEAD)"
+    git -C "$ROOT" merge-base --is-ancestor "$sha" origin/main || { echo "  the workflow builds from GitHub: push the commit to origin/main first" >&2; return 1; }
+  else
+    sha="<HEAD>"
+  fi
+  before="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  step gh workflow run "$WORKFLOW" --repo "$REPO" --ref "$ref" -f "version=$version" -f "sha=$sha" -f "os=$list" -f "only=$workflow_only" -f "publish=$([ "$publish" = 1 ] && echo true || echo false)" || return 1
+  [ "$dry" = 0 ] || { echo "  + gh run watch <the new run> --exit-status; then report each system"; return 0; }
+  local i
+  for i in $(seq 1 30); do
+    sleep 4
+    RUN_ID="$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --event workflow_dispatch --limit 10 --json databaseId,createdAt --jq "[.[] | select(.createdAt >= \"$before\")] | last | .databaseId // empty" 2>/dev/null)"
+    [ -z "$RUN_ID" ] || break
+  done
+  [ -n "$RUN_ID" ] || { echo "  the workflow run did not appear" >&2; return 1; }
+  echo "  run $RUN_ID: https://github.com/$REPO/actions/runs/$RUN_ID"
+}
+
+watch_remote() {
+  [ -n "$RUN_ID" ] || return 0
+  gh run watch "$RUN_ID" --repo "$REPO" --interval 30 --exit-status >/dev/null 2>&1
+  local line name conclusion o
+  while IFS=$'\t' read -r name conclusion; do
+    o="${name#build }"
+    case "$conclusion" in
+      success) record "window+core $o (workflow)" OK "run $RUN_ID" ;;
+      *) record "window+core $o (workflow)" FAILED "$conclusion; see gh run view $RUN_ID --log-failed" ;;
+    esac
+  done < <(gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq '.jobs[] | select(.name | startswith("build ")) | [.name, .conclusion] | @tsv')
+  if [ "$publish" = 0 ]; then
+    gh run download "$RUN_ID" --repo "$REPO" --dir "$OUT" >/dev/null 2>&1 && echo "  workflow artifacts downloaded to ${OUT#"$ROOT"/}/"
+  fi
+}
+
+# ---------------------------------------------------------------- run the builds
+checksums() {
+  [ "$dry" = 0 ] || { echo "  + write SHA256SUMS in ${OUT#"$ROOT"/}/"; return 0; }
+  ( cd "$OUT" || exit 1
+    rm -f SHA256SUMS
+    if command -v sha256sum >/dev/null; then sha() { sha256sum "$@"; }; else sha() { shasum -a 256 "$@"; }; fi
+    find . -type f ! -name 'SHA256SUMS*' | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do sha "$f"; done > SHA256SUMS )
+}
+
+# Remote systems first (they take the longest), then the local builds while the workflow runs.
+if [ -n "$remote_oses" ]; then
+  start_list=""
+  for o in ${remote_oses//,/ }; do
+    n_comp=0; n_blocked=0
+    for c in ${workflow_only//,/ }; do
+      n_comp=$((n_comp + 1))
+      r="$(blocked_reason "$c" "$o")"
+      if [ -n "$r" ]; then record "$c $o" BLOCKED "$r"; n_blocked=$((n_blocked + 1)); echo "== $c ($o): blocked: $r"; fi
+    done
+    # A system whose components are all blocked is not started; one with a working component is (the workflow's
+    # own run of release.sh reports the blocked rest the same way).
+    [ "$n_blocked" -lt "$n_comp" ] && start_list="${start_list:+$start_list,}$o"
+  done
+  if [ -n "$start_list" ]; then
+    if ! dispatch_remote "$start_list"; then record "workflow ($start_list)" FAILED "could not start"; fi
+  fi
+fi
+
+if [ -n "$local_oses" ]; then
+  for o in ${local_oses//,/ }; do
+    for c in app core; do
+      has "$only" "$c" || continue
+      r="$(blocked_reason "$c" "$o")"
+      if [ -n "$r" ]; then record "$c $o" BLOCKED "$r"; echo "== $c ($o): blocked: $r"; continue; fi
+      if "build_$c" "$o"; then record "$c $o" OK; else record "$c $o" FAILED "see the output above"; fi
+    done
+  done
+fi
+if has "$only" server; then
+  if build_server; then record "server image" OK "$IMAGE:$version"; else record "server image" FAILED "see the output above"; fi
+fi
+
+# ---------------------------------------------------------------- publish
+notes_file=""
+make_notes() {
+  notes_file="$WORK/notes.md"
+  local from range missing=""
+  from="$(last_tag below)"
+  if [ -n "$from" ]; then range="$from..${publish_commit:-HEAD}"; else range="${publish_commit:-HEAD}"; fi
+  {
+    echo "PartnerIT $version"
+    echo
+    echo "Changes since ${from:-the beginning}:"
+    echo
+    git -C "$ROOT" log --no-merges --pretty='- %s (%h)' "$range"
+    local i
+    for i in "${!RES_NAME[@]}"; do
+      [ "${RES_STATUS[$i]}" = BLOCKED ] && missing="${missing}- ${RES_NAME[$i]}: ${RES_NOTE[$i]}"$'\n'
+    done
+    if [ -n "$missing" ]; then echo; echo "Not built in this release:"; echo; printf '%s' "$missing"; fi
+    if has "$only" server; then
+      echo; echo "Server image: \`$IMAGE:$version\`. Run it with docker-compose.release.yml (attached)."
+    fi
+  } >"$notes_file"
+}
+
+login_ghcr() {
+  echo "  + gh auth token | docker login ghcr.io --password-stdin (the token is not printed)"
+  [ "$dry" = 0 ] || return 0
+  local user; user="$(gh api user --jq .login)" || return 1
+  gh auth token | docker login ghcr.io -u "$user" --password-stdin >/dev/null
+}
+
+publish_all() {
+  echo "== publish $version"
+  local any_ok=0 i
+  for i in "${!RES_STATUS[@]}"; do [ "${RES_STATUS[$i]}" = OK ] && any_ok=1; done
+  if [ "$dry" = 0 ] && [ "$any_ok" = 0 ]; then echo "  nothing was built successfully: not publishing" >&2; return 1; fi
+  [ "$dry" = 1 ] || make_notes
+  if [ "$dry" = 0 ] && ! git -C "$ROOT" rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+    step git -C "$ROOT" tag -a "$version" -m "PartnerIT $version" "$publish_commit" || return 1
+  elif [ "$dry" = 1 ]; then echo "  + git tag -a $version -m 'PartnerIT $version' <commit> (when it does not exist)"; fi
+  step git -C "$ROOT" push origin "refs/tags/$version" || return 1
+  checksums
+  local assets=() f
+  if [ "$dry" = 0 ]; then for f in "$OUT"/*; do [ -f "$f" ] && assets+=("$f"); done; else assets=("${OUT#"$ROOT"/}/*"); fi
+  local pre=(); case "$version" in *-*) pre=(--prerelease) ;; esac
+  step gh release create "$version" --repo "$REPO" --verify-tag --title "PartnerIT $version" --notes-file "${notes_file:-<notes from git log>}" ${pre[@]+"${pre[@]}"} "${assets[@]}" || return 1
+  if has "$only" server; then
+    login_ghcr || { echo "  docker login to ghcr.io failed (the gh token needs the write:packages scope: gh auth refresh -s write:packages)" >&2; return 1; }
+    if [[ "$PLATFORMS" == *,* ]]; then
+      step docker buildx build --platform "$PLATFORMS" --build-arg "VERSION=$version" -t "$IMAGE:$version" -t "$IMAGE:latest" --push "$ROOT/partnerit-server" || return 1
+    else
+      step docker tag "$IMAGE:$version" "$IMAGE:latest" || return 1
+      step docker push "$IMAGE:$version" || return 1
+      step docker push "$IMAGE:latest" || return 1
+    fi
+  fi
+}
+
+if [ "$publish" = 1 ]; then
+  if publish_all; then record "publish" OK "$version"; else record "publish" FAILED "see the output above"; fi
+fi
+if [ "$dry" = 0 ]; then
+  watch_remote
+  [ "$publish" = 1 ] || checksums
+fi
+
+# ---------------------------------------------------------------- report
+echo
+echo "== result for $version"
+failed=0; blocked_n=0
+for i in "${!RES_NAME[@]}"; do
+  printf '  %-30s %-8s %s\n' "${RES_NAME[$i]}" "${RES_STATUS[$i]}" "$([ "${RES_STATUS[$i]}" = BLOCKED ] && echo "(blocker, see below)" || echo "${RES_NOTE[$i]}")"
+  case "${RES_STATUS[$i]}" in FAILED) failed=$((failed + 1)) ;; BLOCKED) blocked_n=$((blocked_n + 1)) ;; esac
+done
+if [ "$blocked_n" -gt 0 ]; then
+  echo
+  echo "Known blockers:"
+  for i in "${!RES_NAME[@]}"; do [ "${RES_STATUS[$i]}" = BLOCKED ] && echo "  - ${RES_NAME[$i]}: ${RES_NOTE[$i]}"; done
+fi
+if [ "$dry" = 0 ] && [ -d "$OUT" ]; then
+  echo
+  echo "Files in ${OUT#"$ROOT"/}/:"
+  ( cd "$OUT" && find . -type f | sort | while IFS= read -r f; do printf '  %10s  %s\n' "$(wc -c <"$f" | tr -d ' ')" "${f#./}"; done )
+fi
+[ "$dry" = 0 ] || { echo; echo "(dry run: nothing was built or published)"; }
+[ "$failed" = 0 ] || exit 1
+[ "$blocked_n" = 0 ] || exit 4
+exit 0
