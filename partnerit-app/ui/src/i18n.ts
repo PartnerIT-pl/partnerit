@@ -1,4 +1,5 @@
 import { createI18n } from 'vue-i18n'
+import { setDateLocale } from './datetime'
 import { resolveLocale, type AppLocale } from './resolve-locale.mjs'
 import en from './locales/en.json'
 import pl from './locales/pl.json'
@@ -19,6 +20,7 @@ async function detectLocale(): Promise<AppLocale> {
 export async function setupI18n() {
   const locale = await detectLocale()
   document.documentElement.lang = locale
+  setDateLocale(locale)
   return createI18n({
     legacy: false,
     locale,

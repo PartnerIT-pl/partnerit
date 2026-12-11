@@ -11,6 +11,7 @@
 // fields can be folded away; they start folded in a compact window, where the table needs the room.
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { logTime } from '../datetime'
 import type { AuditRecord } from '../api'
 import {
   audit,
@@ -66,12 +67,7 @@ const OUTCOME: Record<string, { tone: 'success' | 'warning' | 'danger' | 'neutra
 const kindText = (kind: string) => (te(`audit.kind.${kind}`) ? t(`audit.kind.${kind}`) : kind)
 const outcomeText = (o: string | null) => (o ? t(`audit.outcome.${o}`) : '')
 
-function when(ts: string): string {
-  const d = new Date(ts)
-  if (Number.isNaN(d.getTime())) return ts
-  const time = d.toLocaleTimeString()
-  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString()} ${time}`
-}
+const when = (ts: string) => logTime(ts)
 
 const cliText = (cli: string) => (te(`agent.cli.${cli}`) ? t(`agent.cli.${cli}`) : cli)
 

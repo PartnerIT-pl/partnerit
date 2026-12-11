@@ -24,6 +24,7 @@
 // (content-first-noise-reduction); on Windows it is `127.0.0.1:<port>`, short enough to be shown as it is.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { timeOfDay } from '../datetime'
 import { api, asApiError, type AgentView, type SessionRow, type TunnelEnds } from '../api'
 import { withKeys } from '../keyboard'
 import { announce } from '../notify'
@@ -52,7 +53,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => window.clearInterval(timer))
 
-const clock = (ms: number) => new Date(ms).toLocaleTimeString()
+const clock = (ms: number) => timeOfDay(ms)
 /** A path in pieces that each end with `/`, so a wrapped path breaks between directories before it breaks in a name. */
 const pathParts = (path: string) => path.split('/').map((p, i, all) => (i < all.length - 1 ? `${p}/` : p)).filter(Boolean)
 /** A DOM id of the row: kind and name, since the name alone may be shared. */

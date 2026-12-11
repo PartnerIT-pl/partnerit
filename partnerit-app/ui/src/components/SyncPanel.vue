@@ -5,6 +5,7 @@
 // content.
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { timeOfDay } from '../datetime'
 import { api, asApiError, type SyncProblem } from '../api'
 import { withKeys } from '../keyboard'
 import { closeSide } from '../panels'
@@ -21,7 +22,7 @@ const problem = ref<string | null>(null)
 const view = computed(() => services.sync)
 const lastSuccess = computed(() => {
   const ms = view.value?.last_success_ms
-  return ms ? new Date(ms).toLocaleTimeString() : null
+  return ms ? timeOfDay(ms) : null
 })
 
 const sentence = computed(() => {

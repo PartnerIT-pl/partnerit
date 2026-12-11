@@ -264,7 +264,8 @@
    or half an icon. The fade is a mask, so it works on any background; the window's script sets the two marks as the
    strip scrolls, which needs neither scroll-driven animations nor scroll-state queries (WebKitGTK has neither). The
    selected tab is scrolled clear of the fade, and the fade narrows when the selected tab leaves less room than 2.5rem
-   beside it, so it never covers the selected tab (TerminalWorkspace.vue). */
+   beside it, so it never covers the selected tab (TerminalWorkspace.vue). Under forced colours the strip ends at a
+   solid line instead (the forced-colours block at the end of this file). */
 .tabstrip[data-overflow='true'] {
   --fade: 2.5rem;
   border-inline-end: var(--border-width) solid var(--border-strong);
@@ -1315,6 +1316,16 @@ input[type='checkbox'] {
 @media (forced-colors: active) {
   .tab[data-selected='true']::before {
     border-block-start-color: Highlight;
+  }
+
+  /* A contrast theme draws every tab's outline, and the fade at a full strip's end erased half of the last one: an
+     open box with a top edge that thinned away read as a clipping error (job-71x). Here the strip has no fade; it
+     ends at a solid line, which the outline of the tab cut there meets, so the cut reads as "the strip goes on".
+     `!important` covers the four direction-specific fade rules above in one place. */
+  .tabstrip[data-overflow='true'] {
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+    border-inline-end-color: CanvasText;
   }
 
   .tool[aria-expanded='true']::after {

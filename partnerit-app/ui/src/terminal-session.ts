@@ -114,6 +114,19 @@ function fontSize(): number {
 }
 
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+const moreContrast = window.matchMedia('(prefers-contrast: more)')
+
+/**
+ * The least contrast xterm lets a foreground have against the cell's background (job-ze1). Programs, the agent CLIs
+ * above all, print 24-bit colours chosen for some other background: a green that reads on a dark terminal is 3.3:1
+ * on the light one. xterm lifts (or darkens) any such colour until it reaches this ratio, at paint time, so the
+ * output keeps its hue and reads in both schemes. 4.5:1 is the text minimum (WCAG 1.4.3), which the sixteen palette
+ * colours already meet, so only the palette's black and white forms, which programs use for dim text, and foreign
+ * colours move; dim text is held to half the ratio by xterm itself. A contrast theme (forced colours) or a request for
+ * more contrast gets 7:1 (WCAG 1.4.6): there the 24-bit colours are not replaced by system colours, since the
+ * terminal keeps its own colours, so this is what makes them follow the user's choice.
+ */
+const minimumContrast = (): number => (forcedColors.matches || moreContrast.matches ? 7 : 4.5)
 
 /**
  * Opens the terminal in the core at the view's size and returns its id (a shell by default; an agent's launch). The
@@ -154,6 +167,7 @@ export class TerminalSession {
     requestAnimationFrame(() => {
       if (this.disposed) return
       this.term.options.theme = currentTheme()
+      this.term.options.minimumContrastRatio = minimumContrast()
       this.term.options.cursorBlink = !reducedMotion.matches
     })
   }
@@ -168,6 +182,7 @@ export class TerminalSession {
       fontFamily: MONO,
       cursorBlink: !reducedMotion.matches,
       theme: currentTheme(),
+      minimumContrastRatio: minimumContrast(),
     })
     this.term.loadAddon(this.fit)
     this.term.attachCustomKeyEventHandler((ev) => this.keyEvent(ev))

@@ -3,6 +3,7 @@
 // (`registry.errors`, `kb.errors`); every other code falls back to the shared `errors` group.
 import type { ApiError } from './api'
 import type { CollectorInfo } from './kb-api'
+import { dateTime } from './datetime'
 import { errorText } from './text'
 
 type T = (key: string, named?: Record<string, unknown>) => string
@@ -19,11 +20,9 @@ export function kbErrorText(t: T, te: Te, e: ApiError): string {
   return errorText(t, te, e)
 }
 
-/** A time of a record (`YYYY-MM-DDTHH:MM:SS.mmmZ`) in the user's own format; what is not a time stays as it is. */
+/** A time of a record (`YYYY-MM-DDTHH:MM:SS.mmmZ`) in the interface language; what is not a time stays as it is. */
 export function when(ts: string | null | undefined): string {
-  if (!ts) return ''
-  const d = new Date(ts)
-  return Number.isNaN(d.getTime()) ? ts : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  return ts ? dateTime(ts) : ''
 }
 
 /** The start of a UUID, as the application's own short identifiers. */

@@ -5,6 +5,7 @@
 // audit view it covers the terminals at full width; Escape or Close goes back.
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { stamp } from '../datetime'
 import { asApiError, type Incident } from '../api'
 import { closeInbox, decide, inbox, reloadInbox, type InboxFilter } from '../inbox'
 import { withKeys } from '../keyboard'
@@ -23,10 +24,7 @@ let opener: HTMLElement | null = null
 const short = (id: string | null) => (id ?? '').slice(0, 8)
 const word = (group: string, v: unknown) => (typeof v === 'string' && te(`audit.${group}.${v}`) ? t(`audit.${group}.${v}`) : String(v ?? ''))
 
-function when(ts: string): string {
-  const d = new Date(ts)
-  return Number.isNaN(d.getTime()) ? ts : d.toLocaleString()
-}
+const when = (ts: string) => stamp(ts)
 
 function who(i: Incident): string {
   if (i.route === 'user_prompt') return t('incidents.who.user', { id: short(i.who.user) })

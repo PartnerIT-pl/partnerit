@@ -280,7 +280,10 @@ Refuse. A held command shows as a notification and a count on Approvals; it neve
 the panel the keyboard starts on Cancel.
 
 The window follows the system's light or dark appearance and forced colours, takes its text size from the WebView,
-and holds its layout from 800 × 600 and at twice the default text size. The page runs under a strict
+and holds its layout from 800 × 600 and at twice the default text size. Dates and times follow the interface
+language. In the terminal, a colour a program prints that would be hard to read on the current background (a green
+chosen for a dark terminal, shown on a light one) is lightened or darkened to at least 4.5:1, or 7:1 under forced
+colours or a request for more contrast. The page runs under a strict
 Content-Security-Policy: only its own scripts and styles, no `style` attributes, no remote content, no `eval`.
 </details>
 
