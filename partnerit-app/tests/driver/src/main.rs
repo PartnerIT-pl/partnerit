@@ -257,6 +257,11 @@ fn helpers_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
 }
 
+/// The MCP and hook bridges next to this executable, found as the window's services find them.
+fn bridges() -> (PathBuf, PathBuf) {
+    partnerit_services::agents::bridges(std::env::current_exe().ok().as_deref())
+}
+
 fn program(cli: CliKind) -> PathBuf {
     let name = cli.as_str();
     std::env::var_os("PATH")
@@ -341,8 +346,8 @@ fn start_app_with(state: &Path, rules: Vec<Rule>, hold_limit: Option<Duration>) 
     let script = Script::start(panel, rules);
     // A short path: Unix socket paths are limited to about 108 bytes.
     let socket_dir = tempfile::Builder::new().prefix("partnerit-e-").tempdir()?;
-    let h = helpers_dir();
-    let check = PeerCheck { mcp_exe: Some(h.join("partnerit-mcp-bridge")), hook_exe: Some(h.join("partnerit-hook-bridge")) };
+    let (mcp_exe, hook_exe) = bridges();
+    let check = PeerCheck { mcp_exe: Some(mcp_exe), hook_exe: Some(hook_exe) };
     let server = serve(host.clone(), &socket_dir.path().join("s"), check)?;
     let socket = server.socket_path().to_path_buf();
     Ok(App {
@@ -365,7 +370,7 @@ fn new_conversation(cli: CliKind) -> ConversationId {
 
 fn request(o: &Opts, cli: CliKind, conversation: &ConversationId, socket: &Path, mode: Mode, extra: Vec<String>) -> LaunchRequest {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let h = helpers_dir();
+    let (mcp_bridge, hook_bridge) = bridges();
     LaunchRequest {
         cli,
         program: program(cli),
@@ -374,7 +379,7 @@ fn request(o: &Opts, cli: CliKind, conversation: &ConversationId, socket: &Path,
         mode,
         model: o.model.clone(),
         runtime_dir: o.state.join("launches"),
-        helpers: Helpers { mcp_bridge: h.join("partnerit-mcp-bridge"), hook_bridge: h.join("partnerit-hook-bridge"), socket: socket.to_path_buf() },
+        helpers: Helpers { mcp_bridge, hook_bridge, socket: socket.to_path_buf() },
         copilot_config: Some(partnerit_agents::default_copilot_config(&home)),
         // The tests must not depend on the user's own plugins and hooks (job-k55).
         claude_user_settings: None,

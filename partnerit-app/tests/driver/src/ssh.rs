@@ -79,7 +79,7 @@ impl Ssh {
         let core = launcher.start().await?;
         let client = core.connect().await?;
         let askpass = AskpassService::start(
-            AskpassConfig { dir: dir.path().join("ap"), helper: super::helpers_dir().join("partnerit-askpass"), ask_timeout: Duration::from_secs(60) },
+            AskpassConfig { dir: dir.path().join("ap"), helper: partnerit_services::services::askpass_helper(std::env::current_exe().ok().as_deref()), ask_timeout: Duration::from_secs(60) },
             script.clone(),
             Arc::new(AskpassAudit::new(app.audit.clone(), Some("user-test-driver".into()))),
         )?;

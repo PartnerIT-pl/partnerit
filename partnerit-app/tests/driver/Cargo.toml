@@ -31,6 +31,8 @@ partnerit-audit = { path = "../../crates/audit" }
 partnerit-secrets = { path = "../../crates/secrets" }
 partnerit-identity = { path = "../../crates/identity" }
 partnerit-core-client = { path = "../../crates/core-client" }
+# The window's services: the driver finds its helpers by the same rules (`bridges`, `askpass_helper`).
+partnerit-services = { path = "../../crates/services" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "fs", "io-util"] }
 serde_json = "1"
 tempfile = "3"
