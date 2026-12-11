@@ -1,9 +1,10 @@
-//! The application's services in the window process: the audit writer, the MCP host with its tools and its socket, the
+//! The application's services in the program `partnerit-core`: the audit writer, the MCP host with its tools and its socket, the
 //! approvals service with the approval panel, the password endpoint, the SSH layer, the registry of hosts and systems,
 //! the `bd` tool and the agent launches. [`Services`] owns them.
 //!
 //! Lifecycle (the plan: the login gates all work, and its end ends every session):
-//! - created only after a login, once the bundled core is ready (the window's `start_work`); nothing listens before that;
+//! - created only when work may start (a login, or the standalone work mode), once the pseudo-terminals of the process
+//!   are connected (`pty_host.rs`); nothing listens before that;
 //! - stopped and dropped when the login ends (logout, revocation, end of the offline time: the gate's "end every
 //!   session" hook) and when the window closes ([`Services::stop_blocking`]), in this order: open password questions
 //!   are answered with a cancel and pending holds are withdrawn as cancelled by the application; the MCP socket stops
@@ -51,11 +52,10 @@
 //! drive directories `<runtime directory>/rdp/` and the known RDP certificates `<data directory>/rdp/known_certificates`,
 //! the web profiles and downloads `<runtime directory>/web/` and the known web certificates
 //! `<data directory>/web/known_certificates`,
-//! where the runtime directory is `$XDG_RUNTIME_DIR/partnerit` for the installed application and the private temporary
-//! directory of the bundled core otherwise.
+//! where the runtime directory is the one the program is given ([`ServicesConfig::runtime_dir`]).
 
 use crate::agents::{Agents, ProcessId};
-use crate::bundled_core::{Core, Manager};
+use crate::pty_host::{Manager, Terminals};
 use crate::error::ApiError;
 use crate::gate::{refusal_for_agent, Gate};
 use crate::mode::{self, Isolation};
@@ -204,7 +204,7 @@ pub struct ServicesConfig {
     /// The person's side: the page of the window.
     pub ui: Arc<dyn UiPort>,
     pub gate: Arc<Gate>,
-    /// The terminal core (the PTY host) the SSH layer and the agent launches run their terminals in.
+    /// The pseudo-terminals of this process (`pty_host.rs`) the SSH layer and the agent launches run their terminals in.
     pub manager: Arc<Manager>,
     /// The data directory of the work mode in force (`settings::data_dir_for`).
     pub data_dir: PathBuf,
@@ -212,6 +212,9 @@ pub struct ServicesConfig {
     pub runtime_dir: PathBuf,
     /// Where the bundle keeps its resources (the bundled `bd`), when known.
     pub resource_dir: Option<PathBuf>,
+    /// Where the helpers are (`partnerit-askpass`, `partnerit-mcp-bridge`, `partnerit-hook-bridge`): the directory of the
+    /// program's executable ([`helper_dir`]).
+    pub helper_dir: PathBuf,
     /// The standalone work mode: no login, no server, no synchronisation.
     pub standalone: bool,
     pub hooks: TestHooks,
@@ -224,6 +227,7 @@ pub struct Services {
     me: Weak<Services>,
     manager: Arc<Manager>,
     resource_dir: Option<PathBuf>,
+    helper_dir: PathBuf,
     hooks: TestHooks,
     gate: Arc<Gate>,
     /// Everything the application records goes below it: the data directory of the work mode in force.
@@ -283,8 +287,15 @@ pub fn runtime_dir(iso: Isolation, user: &str) -> PathBuf {
 /// beside the main binary; the self-test build puts it there with cargo). Never a helper from `PATH`: when it is
 /// missing, `tmux_ssh_connect` fails and says so.
 pub fn askpass_helper(exe: Option<&Path>) -> PathBuf {
-    let name = if cfg!(windows) { "partnerit-askpass.exe" } else { "partnerit-askpass" };
-    exe.and_then(Path::parent).map(|d| d.join(name)).unwrap_or_else(|| PathBuf::from("/nonexistent").join(name))
+    exe.and_then(Path::parent).map(|d| d.join(ASKPASS_NAME)).unwrap_or_else(|| PathBuf::from("/nonexistent").join(ASKPASS_NAME))
+}
+
+/// The file name of the password helper.
+const ASKPASS_NAME: &str = if cfg!(windows) { "partnerit-askpass.exe" } else { "partnerit-askpass" };
+
+/// The directory of this program's executable, where the helpers are (see [`askpass_helper`]).
+pub fn helper_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("/nonexistent"))
 }
 
 /// The stores whose change lists the feeder reads (each absent when it could not be opened).
@@ -346,12 +357,13 @@ fn end_code(reason: partnerit_auth::EndReason) -> &'static str {
 impl Services {
     /// `data_dir` is the directory of the work mode in force (`settings::data_dir_for`).
     pub fn new(config: ServicesConfig) -> Arc<Services> {
-        let ServicesConfig { ui, gate, manager, data_dir, runtime_dir, resource_dir, standalone, hooks } = config;
+        let ServicesConfig { ui, gate, manager, data_dir, runtime_dir, resource_dir, helper_dir, standalone, hooks } = config;
         Arc::new_cyclic(|me| Services {
             ui,
             me: me.clone(),
             manager,
             resource_dir,
+            helper_dir,
             hooks,
             gate,
             data_dir,
@@ -753,7 +765,7 @@ impl Services {
         Ok(writer)
     }
 
-    async fn create(&self, core: Arc<Core>) -> Result<Arc<Running>, StartFailure> {
+    async fn create(&self, core: Arc<Terminals>) -> Result<Arc<Running>, StartFailure> {
         let (user, device) = match self.gate.account() {
             Some((user, device)) => (Some(user), device),
             None if self.gate.allows_all() => (None, self.local_device()),
@@ -773,7 +785,7 @@ impl Services {
         let ui = self.ui.clone();
         let prompts = Arc::new(WindowPrompts::new(move |view| emit_prompts(&*ui, view)));
         let askpass_dir = self.runtime_dir.join("askpass");
-        let helper = askpass_helper(std::env::current_exe().ok().as_deref());
+        let helper = self.helper_dir.join(ASKPASS_NAME);
         if !helper.is_file() {
             eprintln!("[PartnerIT] the password helper is missing at {}; SSH connections will be refused", helper.display());
         }
@@ -896,7 +908,7 @@ impl Services {
         // The MCP socket of the agents, in its own 0700 directory. Only the helpers next to this executable may connect
         // (the peer check, as in the test driver); a missing helper makes every agent start fail with a clear error.
         create_private_dir(&self.runtime_dir).map_err(|e| format!("{}: {e}", self.runtime_dir.display()))?;
-        let (mcp_exe, hook_exe) = crate::agents::bridges(std::env::current_exe().ok().as_deref());
+        let (mcp_exe, hook_exe) = crate::agents::bridges_in(&self.helper_dir);
         for b in [&mcp_exe, &hook_exe] {
             if !b.is_file() {
                 eprintln!("[PartnerIT] the helper {} is missing; agents cannot be started", b.display());
@@ -915,6 +927,7 @@ impl Services {
             core.client.clone(),
             server.socket_path().to_path_buf(),
             self.runtime_dir.clone(),
+            self.helper_dir.clone(),
             self.started_agents.clone(),
             guard_wait,
             self.hooks.test_conversation.clone(),

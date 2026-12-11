@@ -3,7 +3,7 @@
 //! re-exported from there.
 
 pub use partnerit_services::services::*;
-use crate::bundled_core::Manager;
+use crate::pty_host::Manager;
 use crate::error::ApiError;
 use crate::prompts::{Choice, PromptsView, Typed};
 use std::sync::Arc;
@@ -37,7 +37,9 @@ pub fn approval_decide(services: State<'_, Arc<Services>>, id: String, decision:
 
 /// Starts the core and then the services. Called when the user may work.
 pub async fn start_work(app: AppHandle) {
-    app.state::<Arc<Manager>>().start_core().await;
+    if let Err(e) = app.state::<Arc<Manager>>().start().await {
+        eprintln!("[PartnerIT] terminals unavailable: {}", e.code);
+    }
     let services = app.state::<Arc<Services>>().inner().clone();
     services.start().await;
 }

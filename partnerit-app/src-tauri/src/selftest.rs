@@ -12,7 +12,7 @@
 //! application or the password socket remained. Every event sent to the page is copied to
 //! `$PARTNERIT_SELFTEST_DIR/events.jsonl`, so the test can prove that no typed password was in one.
 
-use crate::bundled_core::Manager;
+use crate::pty_host::Manager;
 use crate::services::Services;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -79,7 +79,7 @@ pub fn selftest_leftovers(app: AppHandle) -> Result<(usize, bool), crate::error:
     if !enabled() {
         return Err(crate::error::ApiError::new("not_available"));
     }
-    Ok(app.state::<Arc<Manager>>().leftovers())
+    Ok(leftovers(&app))
 }
 
 /// How many times the application asked for a browser in this run.
@@ -210,7 +210,7 @@ fn mode_restart_test(app: AppHandle) {
         wait(&|| controller.snapshot().screen != Screen::Starting);
         let snap = controller.snapshot();
         if snap.work_mode.value == Some(target) {
-            let (processes, socket) = app.state::<Arc<Manager>>().leftovers();
+            let (processes, socket) = leftovers(&app);
             let replaced = std::env::var("PARTNERIT_SELFTEST_REPLACED_PID").ok().and_then(|v| v.parse::<u32>().ok());
             let report = json!({
                 "mode_restart": "second",
@@ -224,9 +224,9 @@ fn mode_restart_test(app: AppHandle) {
             finish(&app, Some(report), "");
         }
         if snap.work_mode.value != Some(target) && snap.work_mode.value == Some(crate::settings::WorkMode::Standalone) {
-            wait(&|| app.state::<Arc<Manager>>().leftovers().0 > 0);
+            wait(&|| leftovers(&app).0 > 0);
         }
-        let (processes, socket) = app.state::<Arc<Manager>>().leftovers();
+        let (processes, socket) = leftovers(&app);
         let names = |dir: std::path::PathBuf| -> Vec<String> {
             let mut v: Vec<String> = std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
             v.sort();
@@ -268,7 +268,7 @@ pub fn shut_down(app: &AppHandle) {
     if let Some(services) = app.try_state::<Arc<Services>>() {
         services.close_blocking("the application window was closed");
     }
-    app.state::<Arc<Manager>>().stop_blocking();
+    partnerit_services::rt::block_on(app.state::<Arc<Manager>>().shutdown());
 }
 
 /// Keeps a copy of an event sent to the page (self-test runs only).
@@ -314,7 +314,7 @@ fn finish(app: &AppHandle, page: Option<Value>, failure: &str) -> ! {
     // What the SSH layer leaves: measured after its end, before the core (which would end any ssh anyway) is stopped.
     let ssh = ssh_leftovers(app);
     shut_down(app);
-    let (processes, socket) = app.state::<Arc<Manager>>().leftovers();
+    let (processes, socket) = leftovers(&app);
     // Agent programs the window started that still run after the end (by exact pid and start time, never by name).
     let agents_alive = app.try_state::<Arc<Services>>().map(|s| s.agent_processes_alive()).unwrap_or_default();
     let mut obj = match page {
@@ -338,4 +338,9 @@ fn finish(app: &AppHandle, page: Option<Value>, failure: &str) -> ! {
     use std::io::Write;
     let _ = std::io::stdout().flush();
     std::process::exit(if ok { 0 } else { 1 });
+}
+
+/// What is left of the pseudo-terminals: (running terminals, a socket present: always false, they are in this process).
+fn leftovers(app: &AppHandle) -> (usize, bool) {
+    (partnerit_services::rt::block_on(app.state::<Arc<Manager>>().live_terminals()), false)
 }

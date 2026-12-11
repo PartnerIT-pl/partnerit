@@ -148,6 +148,13 @@ pub enum WebChoice {
 /// `Serialize`.
 pub struct Password(Secret);
 
+impl Password {
+    /// The value of an answer that arrived over the link, already a [`Secret`]: moved in, never copied.
+    pub fn from_secret(secret: Secret) -> Password {
+        Password(secret)
+    }
+}
+
 impl<'de> Deserialize<'de> for Password {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Password, D::Error> {
         // As in `rdp_prompts::Password`: the string is moved into the Secret. Copies made before this point (the IPC

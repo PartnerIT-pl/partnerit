@@ -134,8 +134,14 @@ impl Conn {
 
 impl Core {
     pub fn new() -> Arc<Core> {
-        let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-        // Variables of the core's own (none today) are not passed on.
+        let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        Core::with_environment(env, std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")))
+    }
+
+    /// A core whose programs start with `env` and in `cwd` unless `terminal.run` says otherwise: the program that holds
+    /// the pseudo-terminals in its own process gives them an allow-listed environment, not its own. Needs a runtime.
+    pub fn with_environment(mut env: Vec<(OsString, OsString)>, cwd: PathBuf) -> Arc<Core> {
+        // Variables of the core's own are not passed on.
         env.retain(|(k, _)| !k.to_string_lossy().starts_with("PARTNERIT_"));
         let core = Arc::new(Core {
             id: run_id(),
@@ -149,7 +155,7 @@ impl Core {
             exit: watch::Sender::new(None),
             conns: Mutex::new(Vec::new()),
             env,
-            cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+            cwd,
         });
         let weak = Arc::downgrade(&core);
         tokio::spawn(async move {

@@ -9,7 +9,7 @@
 
 pub mod agents;
 pub mod audit_view;
-pub mod bundled_core;
+pub mod pty_host;
 pub mod desktop_view;
 pub mod error;
 pub mod gate;

@@ -4187,6 +4187,7 @@ dependencies = [
  "partnerit-kb-tools",
  "partnerit-lease",
  "partnerit-mcp",
+ "partnerit-pty",
  "partnerit-rdp",
  "partnerit-rdp-tools",
  "partnerit-secrets",

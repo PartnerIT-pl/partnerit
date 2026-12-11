@@ -13,6 +13,8 @@ partnerit-audit = { path = "../audit" }
 partnerit-auth = { path = "../auth" }
 partnerit-beads = { path = "../beads" }
 partnerit-core-client = { path = "../core-client" }
+# The pseudo-terminals run in the same process as the services (`src/pty_host.rs`).
+partnerit-pty = { path = "../pty" }
 partnerit-feed = { path = "../feed" }
 partnerit-gate = { path = "../gate" }
 partnerit-identity = { path = "../identity" }
@@ -42,7 +44,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["sync", "time", "rt", "rt-multi-thread", "macros"] }
 
-# The owner check of the private runtime directory (`geteuid`), see `private_policy` in src/bundled_core.rs.
+# The state of an agent's process on macOS (`proc_pidinfo`, src/agents.rs).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

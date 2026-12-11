@@ -5,7 +5,6 @@
 //! Threads: `partnerit-auth` blocks on HTTP, so every call into it runs on a plain thread (the tick thread, a `spawn_blocking`
 //! task), never on an async worker. The event sink of `partnerit-auth` runs on whichever thread caused the event.
 
-use crate::bundled_core::Manager;
 use crate::error::ApiError;
 use crate::gate::Gate;
 use crate::mode::{self, Isolation};
@@ -202,16 +201,13 @@ impl Controller {
         }
         let this = self.clone();
         tauri::async_runtime::spawn(async move {
-            let manager = this.app.state::<Arc<Manager>>();
             if this.needs_choice() {
                 // Nothing starts before the choice: no core, no services, no login.
                 lock(&this.inner).ui.startup_done = true;
                 this.emit_if_changed();
                 return;
             }
-            manager.prepare(this.app.path().resource_dir().ok(), crate::mode::current_isolation()).await;
             if this.dev_no_login || this.standalone() {
-                manager.expect_core();
                 this.app.state::<Arc<Services>>().want();
                 lock(&this.inner).ui.startup_done = true;
                 this.emit_if_changed();
@@ -343,7 +339,6 @@ impl Controller {
 
     /// The user may work: the core and the services (MCP host, SSH tools, approvals) are started if they do not run.
     fn expect_work(&self) {
-        self.app.state::<Arc<Manager>>().expect_core();
         self.app.state::<Arc<Services>>().want();
         tauri::async_runtime::spawn(crate::services::start_work(self.app.clone()));
     }

@@ -14,7 +14,7 @@
 //!   (the subscriber fell behind; Rust has asked for a repaint) and
 //!   `{"type":"closed","reason":..,"exit_code":..,"signal":..}` (last message).
 
-use crate::bundled_core::{Core, Manager};
+use crate::pty_host::{Manager, Terminals};
 use crate::error::ApiError;
 use crate::gate::Gate;
 use partnerit_core_client::{AttachOptions, AttachedTerminal, CloseReason, Output, RunSpec, Subscription};
@@ -232,7 +232,7 @@ async fn forward(
 // working while the ticket is being renewed (the plan, assumption 2), and they fail by themselves with "login
 // required" once the end of the login has stopped the core.
 
-/// Resolves when the bundled core has been checked and started, or fails with the reason.
+/// Resolves when the pseudo-terminals are connected, or fails with the reason.
 pub async fn core_ready(manager: &Manager) -> Result<(), ApiError> {
     manager.ready().await.map(|_| ())
 }
@@ -386,7 +386,7 @@ pub async fn terminal_close(manager: &Manager, services: &Arc<crate::services::S
 }
 
 /// Kills (when live) and removes one terminal in the core. A terminal that is already gone is not an error.
-pub async fn discard(core: &Core, address: &str) {
+pub async fn discard(core: &Terminals, address: &str) {
     match core.client.kill(address).await {
         Ok(_) => {}
         Err(e) if matches!(e.rpc_kind(), Some("not_found" | "not_live" | "finished")) => {}

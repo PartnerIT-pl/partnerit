@@ -172,7 +172,7 @@ pub fn processes_with_socket(socket: &Path) -> usize {
 #[tauri::command]
 pub async fn selftest_agent_start(
     services: State<'_, Arc<Services>>,
-    manager: State<'_, Arc<crate::bundled_core::Manager>>,
+    manager: State<'_, Arc<crate::pty_host::Manager>>,
     gate: State<'_, Arc<crate::gate::Gate>>,
     request: crate::agents::StartRequest,
     prompt: Option<String>,

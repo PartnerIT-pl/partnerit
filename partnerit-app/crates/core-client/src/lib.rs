@@ -1,13 +1,14 @@
-//! `partnerit-core-client`: the only crate that talks to the bundled terminal core, `partnerit-core`
-//! (`partnerit-core/PROTOCOL.md`).
+//! `partnerit-core-client`: the only crate that talks to the pseudo-terminals of PartnerIT (`partnerit-core/PROTOCOL.md`).
 //!
-//! * [`Launcher`] starts the core as a child of this process on a private socket ([`CoreProcess`]) and ends it
-//!   (environment from an allow-list).
+//! * The program `partnerit-core` holds the pseudo-terminals itself and reaches them through an
+//!   [`InProcessTransport`]: the same protocol over an in-memory stream, no second process.
+//! * [`Launcher`] starts the pseudo-terminal server as a child of this process on a private socket ([`CoreProcess`])
+//!   and ends it (environment from an allow-list); the libraries' integration tests use it.
 //! * [`Client`] is the typed API over one framed connection: terminals, `server.*`, shared attaches
 //!   ([`AttachedTerminal`]) and events ([`EventStream`]).
 //!
-//! No SSH, agents, guards, UI or VT parsing here. The transport is behind [`Transport`]: a Unix socket on Linux and
-//! macOS, a named pipe on Windows.
+//! No SSH, agents, guards, UI or VT parsing here. The transport is behind [`Transport`]: in the same process, a Unix
+//! socket on Linux and macOS, a named pipe on Windows.
 
 pub mod attach;
 pub mod client;
@@ -28,5 +29,5 @@ pub use launcher::{bundled_file_name, CoreProcess, EnvPolicy, Launcher, Launcher
 pub use transport::NamedPipeTransport;
 #[cfg(unix)]
 pub use transport::UnixTransport;
-pub use transport::Transport;
+pub use transport::{Duplex, InProcessTransport, Transport};
 pub use types::{HistoryPolicy, ReadResult, RunSpec, ServerStatus, Terminal};

@@ -5,7 +5,7 @@ mod agents;
 mod audit_view;
 mod auth;
 mod browser;
-mod bundled_core;
+mod pty_host;
 mod desktop_theme;
 mod desktop_view;
 mod error;
@@ -41,7 +41,7 @@ mod web;
 mod web_prompts;
 mod web_view;
 
-use bundled_core::Manager;
+use pty_host::Manager;
 use gate::Gate;
 use services::Services;
 use tauri::{Manager as _, RunEvent};
@@ -231,7 +231,7 @@ fn main() {
     // The services run their tasks on Tauri's runtime, as they did when they were part of this crate.
     partnerit_services::rt::set(tauri::async_runtime::handle().inner().clone());
     let gate = Gate::new(cfg!(feature = "dev-no-login"));
-    let builder = single_instance(tauri::Builder::default()).manage(std::sync::Arc::new(Manager::new())).manage(gate.clone()).manage(std::sync::Arc::new(audit_view::FacetCache::default()));
+    let builder = single_instance(tauri::Builder::default()).manage(std::sync::Arc::new(Manager::new(std::env::vars_os().collect(), std::path::PathBuf::from("/")))).manage(gate.clone()).manage(std::sync::Arc::new(audit_view::FacetCache::default()));
     // The test-only commands of the self-test; the list is kept on one line because the release check looks for the
     // cfg line just before every line that names the module.
     #[cfg(feature = "ui-selftest")]
@@ -267,6 +267,7 @@ fn main() {
                 ui: std::sync::Arc::new(page::WindowUi(app.handle().clone())),
                 gate: gate.clone(),
                 manager: app.state::<std::sync::Arc<Manager>>().inner().clone(),
+                helper_dir: services::helper_dir(),
                 data_dir: work_dir,
                 runtime_dir: services::runtime_dir(mode::current_isolation(), &user),
                 resource_dir: app.path().resource_dir().ok(),
@@ -276,7 +277,7 @@ fn main() {
             app.manage(services.clone());
             gate.on_end_all(move |reason| services.on_end_all(reason));
             let handle = app.handle().clone();
-            gate.on_end_all(move |_reason| handle.state::<std::sync::Arc<Manager>>().end_all_blocking());
+            gate.on_end_all(move |_reason| partnerit_services::rt::block_on(handle.state::<std::sync::Arc<Manager>>().end_all()));
 
             let controller = auth::Controller::new(app.handle().clone(), gate.clone(), paths, replacements, work);
             app.manage(controller.clone());

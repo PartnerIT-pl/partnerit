@@ -67,6 +67,13 @@ pub enum Choice {
 /// The typed value of `prompt_answer`: a [`Secret`] from the moment it is deserialised. Not `Debug`, not `Serialize`.
 pub struct Typed(Secret);
 
+impl Typed {
+    /// The value of an answer that arrived over the link, already a [`Secret`]: moved in, never copied.
+    pub fn from_secret(secret: Secret) -> Typed {
+        Typed(secret)
+    }
+}
+
 impl<'de> Deserialize<'de> for Typed {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Typed, D::Error> {
         // The string is moved into the Secret, not copied. Copies made before this point (the IPC request body, the

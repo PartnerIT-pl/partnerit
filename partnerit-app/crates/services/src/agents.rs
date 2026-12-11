@@ -30,7 +30,7 @@
 //! is re-read from the host on every event of the launch, so a launch whose signals arrive late is shown as it is now;
 //! the audit keeps what was true at the deadline.
 
-use crate::bundled_core::Manager;
+use crate::pty_host::Manager;
 use crate::error::ApiError;
 use crate::gate::Gate;
 use partnerit_agents::{prepare, Helpers, LaunchRequest, Mode, PreparedLaunch};
@@ -111,6 +111,11 @@ pub fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
 /// `PATH`: the host's peer check accepts only these files.
 pub fn bridges(exe: Option<&Path>) -> (PathBuf, PathBuf) {
     let dir = exe.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/nonexistent"));
+    (dir.join("partnerit-mcp-bridge"), dir.join("partnerit-hook-bridge"))
+}
+
+/// The MCP and hook bridges in `dir` (the directory of the program's executable).
+pub fn bridges_in(dir: &Path) -> (PathBuf, PathBuf) {
     (dir.join("partnerit-mcp-bridge"), dir.join("partnerit-hook-bridge"))
 }
 
@@ -369,6 +374,8 @@ pub struct Agents {
     client: Client,
     socket: PathBuf,
     runtime_dir: PathBuf,
+    /// Where the helpers are (`partnerit-mcp-bridge`, `partnerit-hook-bridge`): next to the program's executable.
+    helper_dir: PathBuf,
     guard_wait: Duration,
     launches: Mutex<BTreeMap<u64, Arc<Launch>>>,
     next: AtomicU64,
@@ -391,6 +398,7 @@ impl Agents {
         client: Client,
         socket: PathBuf,
         runtime_dir: PathBuf,
+        helper_dir: PathBuf,
         started: Arc<Mutex<Vec<ProcessId>>>,
         guard_wait: Duration,
         test_conversation: Option<TestConversation>,
@@ -401,6 +409,7 @@ impl Agents {
             client,
             socket,
             runtime_dir,
+            helper_dir,
             guard_wait,
             launches: Mutex::new(BTreeMap::new()),
             next: AtomicU64::new(1),
@@ -536,7 +545,7 @@ impl Agents {
         let (command, name) = cli_names(cli);
         let program = find_program(command, std::env::var_os("PATH").as_deref())
             .ok_or_else(|| ApiError::with("agent_cli_missing", json!({ "name": name, "command": command })))?;
-        let (mcp_bridge, hook_bridge) = bridges(std::env::current_exe().ok().as_deref());
+        let (mcp_bridge, hook_bridge) = bridges_in(&self.helper_dir);
         for b in [&mcp_bridge, &hook_bridge] {
             if !b.is_file() {
                 return Err(ApiError::with("agent_bridge_missing", json!({ "detail": b.display().to_string() })));

@@ -3,7 +3,7 @@
 //! re-exported from there.
 
 pub use partnerit_services::sessions::*;
-use crate::bundled_core::Manager;
+use crate::pty_host::Manager;
 use crate::error::ApiError;
 use crate::services::Services;
 use std::sync::Arc;

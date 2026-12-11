@@ -60,7 +60,7 @@
 //! (a tool call), because a lease that runs out or a command that returns is not an event of its own.
 
 use crate::agents::Agents;
-use crate::bundled_core::Manager;
+use crate::pty_host::Manager;
 use crate::error::ApiError;
 use crate::services::{Running, Services};
 use crate::terminals::Term;
