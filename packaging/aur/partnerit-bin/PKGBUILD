@@ -1,0 +1,37 @@
+# Maintainer: PartnerIT <https://github.com/PartnerIT-pl/partnerit>
+# PartnerIT, the window, from the GitHub release (AUR package partnerit-bin).
+#
+# This file is a template: scripts/aur.sh prepare <version> sets pkgver and the checksums (from the files of the release),
+# and writes .SRCINFO. Publishing to the AUR is the owner's step (README, "Installing on Arch Linux"). The binary packages of
+# the project's own pacman repository, built from the same .deb files, are made from packaging/arch/partnerit.
+pkgname=partnerit-bin
+_name=partnerit
+pkgver=0.0.0
+pkgrel=1
+pkgdesc='PartnerIT: terminals, remote desktops and a knowledge base for IT administrators and DevOps engineers (release binary)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/PartnerIT-pl/partnerit'
+license=('AGPL-3.0-only')
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'glib2' 'dbus' 'zlib' 'gcc-libs' 'glibc')
+provides=("$_name=$pkgver")
+conflicts=("$_name")
+options=('!strip' '!debug')
+source=("LICENSE-$pkgver::https://raw.githubusercontent.com/PartnerIT-pl/partnerit/v$pkgver/LICENSE")
+source_x86_64=("$_name-$pkgver-amd64.deb::$url/releases/download/v$pkgver/${_name}_${pkgver}_amd64.deb")
+source_aarch64=("$_name-$pkgver-arm64.deb::$url/releases/download/v$pkgver/${_name}_${pkgver}_arm64.deb")
+noextract=("$_name-$pkgver-amd64.deb" "$_name-$pkgver-arm64.deb")
+sha256sums=('SKIP')
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+prepare() {
+  local deb="$_name-$pkgver-$([ "$CARCH" = aarch64 ] && echo arm64 || echo amd64).deb"
+  mkdir -p root
+  bsdtar -xf "$deb" --include='data.tar.*'
+  bsdtar -xf data.tar.* -C root
+}
+
+package() {
+  cp -r --no-preserve=ownership root/usr "$pkgdir/usr"
+  install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

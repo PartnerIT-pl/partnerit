@@ -648,6 +648,54 @@ are done (2026-12-11); steps 4 and 5 follow with the first release made with the
 5. Then, in the repository settings, Pages: source "Deploy from a branch", branch `gh-pages`, folder `/ (root)`. The
    `partnerit-release` packages and the DNF index answer from the Pages address after its first build.
 
+## Installing on Arch Linux
+
+Status: **in progress** until the first release that carries it (v0.2.0): the packages, the pacman repository and the AUR
+files are built and tested against real `pacman` and `makepkg` in containers (throwaway key), and nothing is published yet.
+
+Two ways, for x86_64 and for aarch64 (Arch Linux ARM):
+
+```bash
+# 1. PartnerIT's own pacman repository (signed; pacman checks the database and every package)
+curl -fsSL https://raw.githubusercontent.com/PartnerIT-pl/partnerit/main/packaging/partnerit.gpg.asc | sudo pacman-key --add -
+sudo pacman-key --finger BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3   # compare with the fingerprint in the section above
+sudo pacman-key --lsign-key BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3
+printf '\n[partnerit]\nSigLevel = Required\nServer = https://github.com/PartnerIT-pl/partnerit/releases/download/arch-$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu partnerit            # the window; or partnerit-core for the terminal core alone
+
+# 2. The AUR (built on your machine from the release files): partnerit-bin and partnerit-core-bin
+yay -S partnerit-bin                  # or any other AUR helper
+```
+
+`partnerit` installs `/usr/bin/partnerit-app`, its helpers, the desktop entry (`Name=PartnerIT`, window class
+`partnerit-app`, the class a Hyprland rule matches) and the icons; `partnerit-core` installs `/usr/bin/partnerit-core`.
+They do not depend on or conflict with each other. The `-bin` AUR packages provide and conflict with the repository
+packages of the same name, so use one source.
+
+How it is hosted: the packages repackage the release's `.deb` files (nothing is compiled), `scripts/arch.sh` does it in an
+`archlinux` container (`packaging/arch/*/PKGBUILD`), signs each package and builds the database with `repo-add --sign`.
+`pacman` reads the database, the packages and their signatures from one directory and the database holds file names only, so
+the repository is a flat set of GitHub release assets: one rolling release per architecture (`arch-x86_64`, `arch-aarch64`,
+one database holds one version of a package name) that keeps only the current packages; the workflow
+`.github/workflows/repos.yml` adds the version after every release and deletes what it supersedes. The packages are
+also assets of the version release (`pacman -U` takes them). The official `archlinux` image has no arm64 build, so the
+aarch64 packages are repackaged on the x86_64 runner with `CARCH=aarch64` (the workflow job `arch-aarch64`): the content is
+a prebuilt arm64 binary, so nothing needs to run for the target. The key is the project key of the section above; a
+`partnerit-keyring` package is not made (the three commands above are the setup; a rotated key needs the same three again).
+`scripts/e2e-arch.sh` proves it with real `pacman` (archlinux container, `SigLevel = Required`, files served through
+redirects like GitHub's): install, upgrade, refusal of a tampered database or package, and builds the AUR package from the real
+v0.1.1 asset. Run it with `scripts/run-limited.sh bash scripts/e2e-arch.sh`.
+
+**AUR publishing is the owner's step** (it needs an AUR account; `scripts/aur.sh` only prepares the files):
+
+1. Once: create an account on https://aur.archlinux.org, add an SSH public key to it, and register the two packages by
+   pushing to them: `git clone ssh://aur@aur.archlinux.org/partnerit-bin.git` (it creates an empty package) and the same for
+   `partnerit-core-bin`.
+2. After each release: `scripts/aur.sh prepare v0.2.0 --out /tmp/aur` (downloads the release's `.deb` files, writes the
+   `PKGBUILD` with the version and the sha256 sums and the `.SRCINFO`), copy `PKGBUILD` and `.SRCINFO` of each directory into
+   its clone, then `git add PKGBUILD .SRCINFO && git commit -m "v0.2.0" && git push` there. Check a build first with
+   `makepkg -s` in the directory.
+
 ## Releases
 
 `scripts/release.sh <version>` builds the compiled versions for a release; versions are `vMAJOR.MINOR.PATCH`.
@@ -666,6 +714,9 @@ scripts/release.sh v0.1.0 --publish                     # everything, then publi
 | `--publish` | tag, GitHub release with the files and `SHA256SUMS`, the image on GHCR, and the DNF and APT repositories (see [Installing from the package repositories](#installing-from-the-package-repositories)) |
 | `--dry-run` | print what would be done |
 
+Linux also gets Arch Linux packages (`partnerit-<version>-1-x86_64.pkg.tar.zst`, `partnerit-core-...`, and the aarch64 ones, each with a
+`.sig`), repackaged from the `.deb` files by `scripts/arch.sh` (see [Installing on Arch Linux](#installing-on-arch-linux)); the `.deb` and
+`.rpm` of the window carry the desktop entry `packaging/desktop/partnerit.desktop.template` (the release overlay passes it to Tauri).
 Files go to `dist/release/<version>/`. The window's installers include its helpers and the pinned `bd`: Linux gives
 `.deb`, `.rpm` and `.AppImage`, macOS a `.dmg`. The terminal core is also published alone: on Linux as `partnerit-core_<version>_amd64.deb` and
 `partnerit-core-<version>-1.x86_64.rpm` (and `_arm64.deb` and `-1.aarch64.rpm` for the Raspberry Pi) (built with `cargo-deb` and `cargo-generate-rpm`, `cargo install cargo-deb

@@ -12,6 +12,8 @@
 #   - workflow_dispatch, started by scripts/release.sh --publish after the whole release is uploaded, or by hand to
 #     (re)build the indexes of a version that is already released.
 #
+# Arch Linux (pacman): see the last two steps; the repositories are the releases arch-x86_64 and arch-aarch64.
+#
 # Needs the repository secrets PARTNERIT_GPG_PRIVATE_KEY (armored private key) and PARTNERIT_GPG_PASSPHRASE, the committed
 # public key packaging/partnerit.gpg.asc, and GitHub Pages enabled with the source "Deploy from a branch: gh-pages, / (root)".
 # It fails with a message that names what is missing. Pre-release versions are skipped by the script.
@@ -113,3 +115,43 @@ jobs:
           cd pages/apt-index
           gh release upload apt --repo "$GITHUB_REPOSITORY" --clobber -- Packages Packages.xz
           gh release upload apt --repo "$GITHUB_REPOSITORY" --clobber -- Release Release.gpg InRelease
+
+      # Arch Linux: pacman needs the database and the packages in one directory, so each architecture is a rolling GitHub
+      # release (arch-x86_64, arch-aarch64) whose assets are partnerit.db(.sig), partnerit.files(.sig) and the current
+      # packages with their .sig. The packages come from the release of the version (release.sh and the job arch-aarch64
+      # made and signed them); scripts/arch.sh update adds them with repo-add --sign. A version without Arch packages
+      # (before v0.2.0) changes nothing.
+      - name: Update the pacman repositories
+        run: |
+          set -eu
+          mkdir -p arch-assets arch-repo
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir arch-assets --pattern '*.pkg.tar.zst' --pattern '*.pkg.tar.zst.sig' || echo "No Arch packages on the release $VERSION."
+          for arch in x86_64 aarch64; do
+            mkdir -p "arch-repo/$arch"
+            if gh release view "arch-$arch" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release download "arch-$arch" --repo "$GITHUB_REPOSITORY" --dir "arch-repo/$arch" --pattern 'partnerit.db' --pattern 'partnerit.files' || true
+            fi
+          done
+          scripts/arch.sh update "$VERSION" --assets "$PWD/arch-assets" --repo "$PWD/arch-repo"
+
+      # Packages and signatures first, the database last: pacman never sees a database that names a file that is not there
+      # yet. Then the files no longer named by the database (the superseded versions) are deleted.
+      - name: Publish the pacman repositories (releases arch-x86_64 and arch-aarch64)
+        run: |
+          set -eu
+          for arch in x86_64 aarch64; do
+            keep="arch-repo/$arch.keep"
+            [ -f "$keep" ] || { echo "$arch: nothing to publish"; continue; }
+            tag="arch-$arch"
+            if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "PartnerIT pacman repository ($arch)" --latest=false \
+                --notes "The pacman repository of PartnerIT for $arch (a flat repository: partnerit.db, the packages and their signatures). It is replaced by every release. Do not download from here by hand: add it to pacman.conf (see the README)."
+            fi
+            cd "arch-repo/$arch"
+            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber -- *.pkg.tar.zst *.pkg.tar.zst.sig
+            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber -- partnerit.files partnerit.files.sig partnerit.db partnerit.db.sig
+            cd ../..
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | while IFS= read -r name; do
+              grep -qxF -- "$name" "$keep" || { echo "deleting superseded $tag/$name"; gh release delete-asset "$tag" "$name" --repo "$GITHUB_REPOSITORY" --yes; }
+            done
+          done

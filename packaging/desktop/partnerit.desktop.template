@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PartnerIT
+Comment=Terminals, remote desktops and a knowledge base for IT administrators and DevOps engineers
+Exec={{exec}}
+Icon={{icon}}
+Terminal=false
+Categories=Development;System;
+StartupWMClass=partnerit-app

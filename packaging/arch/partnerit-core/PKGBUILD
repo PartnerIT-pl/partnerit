@@ -1,0 +1,36 @@
+# PartnerIT terminal core (Arch Linux and Arch Linux ARM).
+#
+# Repackages the core's release .deb (cargo-deb, scripts/release.sh) into a .pkg.tar.zst: nothing is compiled here.
+# scripts/arch.sh runs makepkg on this file in an archlinux container; it sets PARTNERIT_PKGVER and puts the .deb and the
+# LICENSE next to this file. It installs /usr/bin/partnerit-core. It does not depend on and does not conflict with
+# partnerit, the window (which carries its own private copy of the core).
+# The AUR variant that downloads the release is packaging/aur/partnerit-core-bin.
+pkgname=partnerit-core
+pkgver=${PARTNERIT_PKGVER:?scripts/arch.sh sets PARTNERIT_PKGVER}
+pkgrel=1
+pkgdesc='PartnerIT terminal core: pseudo-terminals, screen models and attach streams over one Unix socket'
+arch=('x86_64' 'aarch64')
+url='https://github.com/PartnerIT-pl/partnerit'
+license=('AGPL-3.0-only')
+depends=('glibc')
+options=('!strip' '!debug')
+source=('LICENSE')
+source_x86_64=("partnerit-core_${pkgver}_amd64.deb")
+source_aarch64=("partnerit-core_${pkgver}_arm64.deb")
+# The files are this build's own products, not downloads: nothing to compare them with.
+sha256sums=('SKIP')
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+noextract=("partnerit-core_${pkgver}_amd64.deb" "partnerit-core_${pkgver}_arm64.deb")
+
+prepare() {
+  local deb="partnerit-core_${pkgver}_$([ "$CARCH" = aarch64 ] && echo arm64 || echo amd64).deb"
+  mkdir -p root
+  bsdtar -xf "$deb" --include='data.tar.*'
+  bsdtar -xf data.tar.* -C root
+}
+
+package() {
+  install -Dm755 root/usr/bin/partnerit-core "$pkgdir/usr/bin/partnerit-core"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

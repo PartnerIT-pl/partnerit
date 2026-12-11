@@ -6,8 +6,9 @@
 #   --only      components to build (default: app,core,server)
 #                 app     the window (partnerit-app) as installers, with its sidecars: the terminal core, the pinned bd
 #                         and the askpass, MCP bridge and hook bridge helpers
-#                         linux: .deb .rpm .AppImage   macos: .dmg   windows: .msi and an NSIS installer
-#                 core    the terminal core (partnerit-core) alone: linux .deb and .rpm (they install /usr/bin/partnerit-core;
+#                         linux: .deb .rpm .AppImage and, repackaged from the .deb, .pkg.tar.zst for Arch Linux (scripts/arch.sh; x86_64 here,
+#                         aarch64 by the workflow)   macos: .dmg   windows: .msi and an NSIS installer
+#                 core    the terminal core (partnerit-core) alone: linux .deb, .rpm and Arch .pkg.tar.zst (they install /usr/bin/partnerit-core;
 #                         the window carries its own private copy, so the two do not conflict), macos a .tar.gz
 #                 server  the container image ghcr.io/partnerit-pl/partnerit-server:<version> (Linux; --os does not apply)
 #   --os        operating systems to build for (default: linux,linux-arm64,windows,macos). linux is Linux x86_64 and
@@ -242,6 +243,16 @@ build_app() { # <os>
     step cp "$PA/target/release/$h$ext" "$PA/sidecars/bin/$h-$triple$ext" || return 1
   done
   overlay="${WORK:-<tmp>}/tauri-release.json"
+  # The desktop entry of the .deb and .rpm (the Arch packages repackage the .deb): name, categories and the window class the
+  # compositors match (packaging/desktop/partnerit.desktop.template; Tauri's own default has no categories).
+  local linux_cfg=""
+  if [ "$os" = linux ]; then
+    linux_cfg=",
+    \"linux\": {
+      \"deb\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\" },
+      \"rpm\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\" }
+    }"
+  fi
   echo "  + write $overlay (bundling on, sidecars, bd and the core as resources, version ${version#v})"
   if [ "$dry" = 0 ]; then
     cat >"$overlay" <<EOF
@@ -258,7 +269,7 @@ build_app() { # <os>
     "resources": {
       "../sidecars/bin/$triple/bd$ext": "sidecars/bin/$triple/bd$ext",
       "../sidecars/bin/partnerit-core-$triple$ext": "core/partnerit-core$ext"
-    }
+    }$linux_cfg
   }
 }
 EOF
@@ -411,6 +422,18 @@ if [ -n "$local_oses" ]; then
     done
   done
 fi
+# The Arch Linux packages are repackaged from the .deb files just built (scripts/arch.sh, an archlinux container). The aarch64
+# ones are made by the workflow job "arch-aarch64" from the arm64 .deb files: the official archlinux image has no arm64 build.
+for o in ${local_oses//,/ }; do
+  [ "$(os_family "$o")" = linux ] && { has "$only" app || has "$only" core; } || continue
+  if [ "$o" != linux ]; then echo "== Arch packages ($o): made by the workflow job arch-aarch64 from the arm64 .deb files"; continue; fi
+  echo "== Arch packages ($o)"
+  if [ "$dry" = 1 ]; then
+    echo "  + scripts/arch.sh build $version --assets ${OUT#"$ROOT"/} --arch x86_64"
+    record "arch packages $o" OK
+  elif "${LIMITED[@]}" "$ROOT/scripts/arch.sh" build "$version" --assets "$OUT" --arch x86_64; then record "arch packages $o" OK
+  else record "arch packages $o" FAILED "see the output above"; fi
+done
 if has "$only" server; then
   if build_server; then record "server image" OK "$IMAGE:$version"; else record "server image" FAILED "see the output above"; fi
 fi
@@ -456,6 +479,8 @@ sign_local_rpms() {
   builds_linux_packages || return 0
   have_signing_key || { echo "  PARTNERIT_GPG_PRIVATE_KEY is not set: the rpm files are published unsigned" >&2; return 0; }
   step "$ROOT/scripts/repos.sh" sign-rpms "$OUT"
+  # The Arch packages get a detached .sig each; the signature does not change the package file.
+  if [ "$dry" = 1 ] || compgen -G "$OUT/*.pkg.tar.zst" >/dev/null; then step "$ROOT/scripts/arch.sh" sign "$OUT"; fi
 }
 
 # Adds the version to the DNF and APT repositories: the workflow repos.yml downloads the release's rpm and deb files, signs

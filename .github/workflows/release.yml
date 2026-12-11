@@ -19,6 +19,10 @@
 # linux-arm64 (Raspberry Pi 4/5) runs on GitHub's native arm64 runner ubuntu-22.04-arm, free for public repositories;
 # the old Ubuntu keeps the glibc requirement of the packages low (Raspberry Pi OS Bookworm has glibc 2.36).
 #
+# Arch Linux packages: release.sh repackages the .deb files into .pkg.tar.zst in an archlinux container (x86_64, in the job
+# "build linux"); the job "arch-aarch64" does the same for the arm64 .deb files, because the archlinux image has no arm64 build.
+# The pacman repositories are added by repos.yml (the release assets arch-x86_64 and arch-aarch64).
+#
 # Windows is expected to fail today (no Windows implementation of the terminal core, Unix-only helpers): its job runs
 # the script, which stops at once and prints the reason, and the other systems carry on.
 name: Release
@@ -77,6 +81,7 @@ jobs:
       only: ${{ steps.plan.outputs.only }}
       publish: ${{ steps.plan.outputs.publish }}
       repos: ${{ steps.plan.outputs.repos }}
+      oses: ${{ steps.plan.outputs.oses }}
     steps:
       - id: plan
         env:
@@ -122,7 +127,7 @@ jobs:
           matrix="$matrix]"
           {
             echo "skip=$skip"; echo "matrix=$matrix"; echo "version=$version"; echo "sha=$sha"
-            echo "only=$only"; echo "publish=$publish"; echo "repos=$repos"
+            echo "only=$only"; echo "publish=$publish"; echo "repos=$repos"; echo "oses=$oses"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -207,6 +212,22 @@ jobs:
           fi
           scripts/repos.sh sign-rpms "$PWD/dist/release/$VERSION"
 
+      # The Arch packages of this system (x86_64: release.sh repackaged the .deb files in an archlinux container) get a
+      # detached .sig each. The aarch64 ones are made and signed by the job arch-aarch64 below.
+      - name: Sign the Arch packages
+        if: ${{ matrix.os == 'linux' && needs.plan.outputs.publish == 'true' }}
+        shell: bash
+        env:
+          PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+          PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
+        run: |
+          set -eu
+          if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
+            echo "::warning::PARTNERIT_GPG_PRIVATE_KEY is not set: the Arch packages are published unsigned and cannot enter the pacman repository"
+            exit 0
+          fi
+          scripts/arch.sh sign "$PWD/dist/release/$VERSION"
+
       - name: Attach the files to the release
         if: ${{ !matrix.blocked && needs.plan.outputs.publish == 'true' }}
         shell: bash
@@ -224,11 +245,49 @@ jobs:
           done
           gh release upload "$VERSION" --clobber -- *
 
+  # The official archlinux image exists for x86_64 only, so the aarch64 Arch packages (for Arch Linux ARM) are repackaged
+  # here, on an x86_64 runner, from the arm64 .deb files the job "build linux-arm64" uploaded (scripts/arch.sh builds them
+  # with CARCH=aarch64: nothing is executed for the target). Skipped when that system was not built or nothing is published.
+  arch-aarch64:
+    needs: [plan, build]
+    if: ${{ always() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && contains(needs.plan.outputs.oses, 'linux-arm64') && (contains(needs.plan.outputs.only, 'app') || contains(needs.plan.outputs.only, 'core')) }}
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+      PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Fetch the arm64 packages of the release
+        run: |
+          set -eu
+          mkdir assets
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir assets --pattern '*_arm64.deb'
+          ls -l assets
+
+      - name: Build the aarch64 Arch packages
+        run: scripts/arch.sh build "$VERSION" --assets "$PWD/assets" --arch aarch64
+
+      - name: Sign and upload
+        run: |
+          set -eu
+          if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
+            echo "::warning::PARTNERIT_GPG_PRIVATE_KEY is not set: the aarch64 Arch packages are not uploaded (they cannot enter the pacman repository unsigned)"
+            exit 0
+          fi
+          scripts/arch.sh sign "$PWD/assets"
+          cd assets
+          gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- *.pkg.tar.zst *.pkg.tar.zst.sig
+
   # The DNF and APT indexes need the files of every system, so this waits for all the build jobs. Windows is expected to
   # fail today, hence always(). A dispatched run does not do this (scripts/release.sh starts repos.yml itself, after its own
   # machine's files are uploaded as well).
   repositories:
-    needs: [plan, build]
+    needs: [plan, build, arch-aarch64]
     if: ${{ always() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.repos == 'true' }}
     permissions:
       contents: write

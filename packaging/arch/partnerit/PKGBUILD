@@ -1,0 +1,41 @@
+# PartnerIT, the window (Arch Linux and Arch Linux ARM).
+#
+# Repackages the window's release .deb (the file scripts/release.sh builds with Tauri) into a .pkg.tar.zst: nothing is
+# compiled here. scripts/arch.sh runs makepkg on this file in an archlinux container; it sets PARTNERIT_PKGVER and puts the
+# .deb and the LICENSE next to this file. The package installs /usr/bin/partnerit-app and the helpers next to it,
+# /usr/lib/partnerit (the pinned bd, the GStreamer asset plugin), the desktop entry and the icons, exactly as the .deb does.
+# It does not depend on and does not conflict with partnerit-core (the window carries its own private copy of the core).
+# The AUR variant that downloads the release is packaging/aur/partnerit-bin.
+pkgname=partnerit
+pkgver=${PARTNERIT_PKGVER:?scripts/arch.sh sets PARTNERIT_PKGVER}
+pkgrel=1
+pkgdesc='PartnerIT: terminals, remote desktops and a knowledge base for IT administrators and DevOps engineers'
+arch=('x86_64' 'aarch64')
+url='https://github.com/PartnerIT-pl/partnerit'
+license=('AGPL-3.0-only')
+# The libraries the window links (ldd), named by the packages that carry them. The .deb depends on libwebkit2gtk-4.1-0 and libgtk-3-0.
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'glib2' 'dbus' 'zlib' 'gcc-libs' 'glibc')
+# The files are already stripped or are not ours to strip (the pinned bd), and an aarch64 package is built on an x86_64 machine.
+options=('!strip' '!debug')
+source=('LICENSE')
+source_x86_64=("partnerit_${pkgver}_amd64.deb")
+source_aarch64=("partnerit_${pkgver}_arm64.deb")
+# The files are this build's own products, not downloads: nothing to compare them with.
+sha256sums=('SKIP')
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+noextract=("partnerit_${pkgver}_amd64.deb" "partnerit_${pkgver}_arm64.deb")
+
+prepare() {
+  local deb="partnerit_${pkgver}_$([ "$CARCH" = aarch64 ] && echo arm64 || echo amd64).deb"
+  mkdir -p root
+  # A .deb is an ar archive; bsdtar reads it. The files are in its data.tar.*.
+  bsdtar -xf "$deb" --include='data.tar.*'
+  bsdtar -xf data.tar.* -C root
+}
+
+package() {
+  # The extracted files belong to the builder: --no-preserve=ownership lets fakeroot make them root's.
+  cp -r --no-preserve=ownership root/usr "$pkgdir/usr"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
