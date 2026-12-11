@@ -92,15 +92,15 @@ async fn kb_note_names_the_system_of_a_host_in_several() {
     // Two systems: a note without a system is refused and lists them.
     systems.assign(&h.id, &b.id).unwrap();
     let (res, err) = call(note(&h.id, "Which system is this about?")).await;
-    assert!(err && res.to_string().contains("system_required") && res.to_string().contains("sysa") && res.to_string().contains("sysb"), "{res}");
+    assert!(err && res.as_str().is_some_and(|t| t.starts_with("system_required: ")) && res.to_string().contains("sysa") && res.to_string().contains("sysb"), "{res}");
     assert!(!res.to_string().contains("sysc"));
     assert_eq!(kb.notes(&host_target).len(), 2, "nothing stored");
 
     // A system the host is not in, and one that does not exist.
     let (res, err) = call(with_system(note(&h.id, "About C."), "sysc")).await;
-    assert!(err && res.to_string().contains("not_in_system") && res.to_string().contains("sysa") && res.to_string().contains("sysb"), "{res}");
+    assert!(err && res.as_str().is_some_and(|t| t.starts_with("not_in_system: ")) && res.to_string().contains("sysa") && res.to_string().contains("sysb"), "{res}");
     let (res, err) = call(with_system(note(&h.id, "About nothing."), "nosuch")).await;
-    assert!(err && res.to_string().contains("There is no system"), "{res}");
+    assert!(err && res.as_str().is_some_and(|t| t.starts_with("unknown_system: ") && t.contains("There is no system")), "{res}");
     assert_eq!(kb.notes(&host_target).len(), 2, "nothing stored");
     assert!(kb.notes(&KbTarget::system(&c.id).unwrap()).is_empty());
 

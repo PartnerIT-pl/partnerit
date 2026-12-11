@@ -23,8 +23,9 @@ pub const TOOL_NAMES: &[&str] = &["kb_collect", "kb_system", "kb_search", "kb_no
 /// Most bytes of a tool result.
 const MAX_RESULT_BYTES: usize = 48 * 1024;
 
+/// A tool error. The agent sees only the message, so every message starts with its code word: `code: text`.
 fn fail(code: &str, message: impl Into<String>) -> ToolError {
-    ToolError::new(code, message)
+    ToolError::new(code, format!("{code}: {}", message.into()))
 }
 
 fn str_arg<'a>(a: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
@@ -173,7 +174,7 @@ impl KnowledgeLayer {
                     many => Err(fail(
                         "system_required",
                         format!(
-                            "system_required: host {} is in several systems: {}. Say which system the note is about: repeat the call with `system` set to one of their prefixes.",
+                            "host {} is in several systems: {}. Say which system the note is about: repeat the call with `system` set to one of their prefixes.",
                             host_label(r.host.as_ref().expect("a host target has a host")),
                             system_list(many)
                         ),
@@ -193,7 +194,7 @@ impl KnowledgeLayer {
         };
         if !r.systems.iter().any(|x| x.id.eq_ignore_ascii_case(&sys.id)) {
             let its = if r.systems.is_empty() { "it is in no system".to_string() } else { format!("its systems: {}", system_list(&r.systems)) };
-            return Err(fail("not_in_system", format!("not_in_system: host {} is not in system {} ({}); {its}. A note about a system the host is not in is not stored.", host_label(&host), sys.prefix, clean(&sys.name))));
+            return Err(fail("not_in_system", format!("host {} is not in system {} ({}); {its}. A note about a system the host is not in is not stored.", host_label(&host), sys.prefix, clean(&sys.name))));
         }
         Ok((Some(sys.id), Some(host.id)))
     }
@@ -221,7 +222,7 @@ impl KnowledgeLayer {
         Some(fail(
             "secret_refused",
             format!(
-                "Refused: `{field}` contains what looks like a secret (rule {}). Nothing was stored or searched. Never put a password, token, key or other secret into the knowledge base: write where it is kept instead.",
+                "`{field}` contains what looks like a secret (rule {}). Nothing was stored or searched. Never put a password, token, key or other secret into the knowledge base: write where it is kept instead.",
                 rule.id()
             ),
         ))
@@ -350,7 +351,7 @@ impl KnowledgeLayer {
         let author = format!("{}:{}", ctx.cli.as_str(), ctx.conversation.as_str()).chars().take(100).collect::<String>();
         let args = KbNoteArgs { system: system.clone(), host: host.clone(), area: None, kind, text: text.to_string(), basis: basis.to_string(), refs };
         let res = partnerit_kb::kb_note(&self.kb, &args, &author).map_err(|e| match e {
-            partnerit_kb::Error::SecretInNote { rule } => fail("secret_refused", format!("Refused: the note contains what looks like a secret (rule {rule}). Nothing was stored.")),
+            partnerit_kb::Error::SecretInNote { rule } => fail("secret_refused", format!("the note contains what looks like a secret (rule {rule}). Nothing was stored.")),
             e => fail("invalid_argument", e.to_string()),
         })?;
         // The document carries the notes below the facts.
