@@ -2,7 +2,7 @@
 
 use crate::chain;
 use crate::error::AuditError;
-use crate::model::{Context, Event, Reach, Reached, SecretRoute};
+use crate::model::{Context, CoreContext, Event, Reach, Reached, SecretRoute};
 use crate::redact::{format_rfc3339_millis, Clock, Redactor};
 use crate::verify::{walk, Head};
 use std::fmt::Write as _;
@@ -47,6 +47,8 @@ pub struct Writer {
     clock: Arc<dyn Clock>,
     device_id: String,
     path: PathBuf,
+    /// `data.context.core` of every record, when the log is a core's.
+    core: Option<serde_json::Value>,
 }
 
 impl Writer {
@@ -62,7 +64,30 @@ impl Writer {
         redactor: Arc<dyn Redactor>,
         clock: Arc<dyn Clock>,
     ) -> Result<Writer, AuditError> {
-        let path = path.as_ref().to_path_buf();
+        Writer::open_inner(path.as_ref(), config, None, redactor, clock)
+    }
+
+    /// [`Writer::open`] for the log of a core: every record it writes, the recovery record of a torn tail included,
+    /// carries `core` in `data.context.core`.
+    pub fn open_for_core(
+        path: impl AsRef<Path>,
+        config: WriterConfig,
+        core: CoreContext,
+        redactor: Arc<dyn Redactor>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Writer, AuditError> {
+        let core = serde_json::to_value(core).map_err(AuditError::Encode)?;
+        Writer::open_inner(path.as_ref(), config, Some(core), redactor, clock)
+    }
+
+    fn open_inner(
+        path: &Path,
+        config: WriterConfig,
+        core: Option<serde_json::Value>,
+        redactor: Arc<dyn Redactor>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Writer, AuditError> {
+        let path = path.to_path_buf();
         let existed = path.exists();
         let mut opts = OpenOptions::new();
         opts.read(true).append(true).create(true);
@@ -98,6 +123,7 @@ impl Writer {
             clock,
             device_id: config.device_id,
             path,
+            core,
         };
         if let Some(tail) = scan.trailing {
             // Keep the fragment byte for byte. If it does not end with a newline, add the separator NUL + newline so
@@ -209,7 +235,15 @@ impl Writer {
         fn js<T: serde::Serialize>(v: &T) -> Result<String, AuditError> {
             serde_json::to_string(v).map_err(AuditError::Encode)
         }
-        let (kind, data) = event.wire().map_err(AuditError::Encode)?;
+        let (kind, mut data) = event.wire().map_err(AuditError::Encode)?;
+        if let (Some(core), serde_json::Value::Object(fields)) = (&self.core, &mut data) {
+            let context = fields.entry("context").or_insert_with(|| serde_json::Value::Object(Default::default()));
+            if let serde_json::Value::Object(context) = context {
+                context.insert("core".into(), core.clone());
+            }
+            // The keys stay sorted at every depth (see `Event::wire`).
+            data.sort_all_objects();
+        }
         let mut s = String::with_capacity(256);
         // `write!` into a String cannot fail.
         let _ = write!(

@@ -20,7 +20,8 @@
 //! One JSON object per line, UTF-8, each line ended with a single `\n` (byte `0x0A`). Fields, in this order:
 //! `v` (format version, 1), `seq` (starts at 1, no gaps), `prev` (hash of the previous record, lowercase hex),
 //! `ts` (UTC, RFC 3339, `YYYY-MM-DDTHH:MM:SS.mmmZ`), `device`, `user`, `conversation`, `system`, `host`, `session`
-//! (`null` when unknown), `kind`, `data` (object, keys sorted), `hash`. A kind this crate has no variant for is read as [`Event::Unknown`];
+//! (`null` when unknown), `kind`, `data` (object, keys sorted), `hash`. A log a core writes
+//! ([`Writer::open_for_core`]) has `data.context.core` = `{instance, host, account}` in every record. A kind this crate has no variant for is read as [`Event::Unknown`];
 //! parts of the application that write kinds of their own (`ssh_*`, `rdp_*`, `vnc_*`, `web_*`, ...) write
 //! [`Event::Unknown`] too, and the writer redacts every string in it.
 //!
@@ -96,7 +97,7 @@ mod writer;
 
 pub use error::AuditError;
 pub use lines::MAX_LINE_LEN;
-pub use model::{new_session_uid, ConversationId, Context, Event, Outcome, Reach, Reached, Record, SecretRoute};
+pub use model::{new_session_uid, ConversationId, Context, CoreContext, Event, Outcome, Reach, Reached, Record, SecretRoute};
 pub use reader::{Filter, ReadError, ReadErrorKind, RecordReader};
 pub use redact::{format_rfc3339_millis, Clock, Hit, Redacted, Redactor, SystemClock};
 pub use verify::{verify, verify_against, Head, Problem, ProblemKind, VerifyError};

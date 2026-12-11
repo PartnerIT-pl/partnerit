@@ -804,3 +804,47 @@ fn an_old_agent_stopped_record_reads_and_the_old_stop_reason_kind_is_unknown() {
     assert_eq!(recs[0].event, Event::AgentStopped { cli: "claude".into(), guarded: true, ended_by: None, reason: None, exit_code: None, signal: None });
     assert_eq!(recs[1].event, Event::Unknown { kind: "agent_stop_reason".into(), data: old });
 }
+
+/// A core's log carries `data.context.core` in every record, the recovery record of a torn tail included, with the keys
+/// sorted; the record keeps its twelve fields, both verifiers accept the chain, and typed events still read typed.
+#[test]
+fn a_core_log_has_the_core_in_the_context_of_every_record() {
+    let core = CoreContext { instance: "core-fake-1".into(), host: "jump-fake".into(), account: "operator-fake".into() };
+    let open_core = |path: &Path| Writer::open_for_core(path, cfg(), core.clone(), Arc::new(FakeRedactor), clock()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("core.log");
+    let w = open_core(&path);
+    w.append(&ctx("conv-a", "sess-1"), started(1)).unwrap();
+    w.append(&Context::default(), Event::Unknown { kind: "x_custom".into(), data: serde_json::json!({"zeta": 1, "context": {"window": "w-fake"}}) }).unwrap();
+    drop(w);
+    // A torn tail: the recovery record is written by the opening writer, before anything else.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"{\"v\":1,\"seq\":3,\"torn");
+    std::fs::write(&path, &bytes).unwrap();
+    let w = open_core(&path);
+    w.append(&ctx("conv-a", "sess-1"), started(2)).unwrap();
+    drop(w);
+
+    let records: Vec<serde_json::Value> = std::fs::read(&path)
+        .unwrap()
+        .split(|b| *b == b'\n')
+        .filter_map(|l| serde_json::from_slice::<serde_json::Value>(l).ok())
+        .collect();
+    let kinds: Vec<&str> = records.iter().map(|r| r["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["tool_call_started", "x_custom", "log_recovered", "tool_call_started"]);
+    for r in &records {
+        assert_eq!(r.as_object().unwrap().len(), 13, "twelve fields and the hash: {r}");
+        assert_eq!(r["data"]["context"]["core"], serde_json::json!({"account": "operator-fake", "host": "jump-fake", "instance": "core-fake-1"}), "{r}");
+    }
+    assert_eq!(records[1]["data"]["context"]["window"], "w-fake", "a context of the event's own keeps its keys");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#""context":{"core":{"account":"operator-fake","host":"jump-fake","instance":"core-fake-1"}}"#), "keys sorted");
+    verify(&path).unwrap();
+    let typed = RecordReader::collect_records(&path, Filter::default()).unwrap();
+    assert_eq!(typed[0].event, started(1));
+    if node_available() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/verify_chain.mjs");
+        let out = Command::new("node").arg(&script).arg(&path).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    }
+}

@@ -28,6 +28,19 @@ pub struct Context {
     pub session_key: Option<String>,
 }
 
+/// The core that writes a log: `data.context.core` of every record it writes ([`crate::Writer::open_for_core`]). It is
+/// inside `data`, not a field of the record, so the record keeps its twelve fields and the server's hash envelope reads
+/// it as part of the data. Identifiers, not free text: they are not redacted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreContext {
+    /// The core's instance id.
+    pub instance: String,
+    /// The name of the computer the core runs on.
+    pub host: String,
+    /// The account the core runs under.
+    pub account: String,
+}
+
 /// A new unique part of a session key: 48 random bits from the system random source, as 12 lowercase hex digits.
 ///
 /// # Panics
