@@ -17,14 +17,15 @@ pub const RESOURCE: &str = "urn:partnerit:api";
 
 static TLS_PROVIDER: Once = Once::new();
 
-/// reqwest is built without a bundled crypto provider; this installs rustls' `ring` provider once. When the
+/// reqwest is built without a bundled crypto provider; this installs rustls' `aws-lc-rs` provider once. When the
 /// application has installed another provider before, that one stays.
-#[allow(deprecated)]
+///
+/// The provider was `ring` until job-yd4.5 (3): the RDP client (`partnerit-rdp`) links aws-lc-rs anyway, so the
+/// application carried two providers; one is now used everywhere, and aws-lc-rs is the one rustls keeps supported
+/// (ring is deprecated for lacking post-quantum key exchange).
 fn install_tls_provider() {
-    // The ring provider is marked deprecated because it offers no post-quantum key exchange; classical TLS 1.3 is
-    // enough for this client, and ring avoids the C++ build of aws-lc.
     TLS_PROVIDER.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 

@@ -27,8 +27,9 @@ ironrdp-rdpdr = "=0.9.0"
 ironrdp-rdpdr-native = "=0.9.0"
 ironrdp-rdpsnd = "=0.11.0"
 ironrdp-tokio = { version = "=0.12.0", default-features = false }
-# rustls with the aws-lc-rs provider, as the spike settled (the provider is built explicitly, never installed as the
-# process default). `tls12`: some RDP servers still speak only TLS 1.2.
+# rustls with the aws-lc-rs provider, as the spike settled, the one provider of the whole application (job-yd4.5 (3):
+# the login, synchronisation and web crates used ring until then). Built explicitly, never installed as the
+# process default. `tls12`: some RDP servers still speak only TLS 1.2.
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 # Chain validation against the operating system's roots, for servers with a certificate from a trusted CA.
 rustls-platform-verifier = "=0.7.1"

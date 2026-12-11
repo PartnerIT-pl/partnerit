@@ -16,8 +16,9 @@ serde_json = "=1.0.154"
 base64 = "0.22"
 sha2 = "=0.10.9"
 # The certificate's fingerprint is read by the crate's own TLS connection to the host (spike 8.0, item 8): rustls with
-# the `ring` provider, built explicitly and never installed as the process default.
-rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+# the `aws-lc-rs` provider (the application's one provider since job-yd4.5 (3); it was `ring`), built explicitly and
+# never installed as the process default.
+rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tracing = "=0.1.44"
 
 [target.'cfg(unix)'.dependencies]

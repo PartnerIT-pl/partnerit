@@ -326,7 +326,7 @@ mod tests {
         CertificateRequest {
             session: "ai-127-0-0-1-33890".into(),
             purpose: "RDP tester@127.0.0.1:33890".into(),
-            question: TrustQuestion { target: Target::new("127.0.0.1", 33890).unwrap(), presented: fp(1), known, subject: Some("partnerit-rdp-xrdp".into()) },
+            question: TrustQuestion { target: Target::new("127.0.0.1", 33890).unwrap(), presented: fp(1), known, subject: Some("partnerit-rdp-xrdp".into()), chain_valid: false },
         }
     }
 

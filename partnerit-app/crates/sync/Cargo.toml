@@ -13,7 +13,7 @@ rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled
 # Same pinned version and features as partnerit-auth, so the application links one HTTP client. The TLS provider is installed
 # here too (once, see transport.rs) because this crate does not depend on partnerit-auth.
 reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
-rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["raw_value"] }
 sha2 = "=0.11.3"

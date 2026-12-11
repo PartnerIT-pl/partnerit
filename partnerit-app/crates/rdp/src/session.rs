@@ -672,6 +672,10 @@ impl Session {
     /// Asks the server for a new desktop size (Display Control). The new size arrives with a reactivation
     /// ([`Event::Resized`]). Within 2 s of the connection or of a reactivation the request is held and sent when that
     /// time has passed (the latest request wins): xrdp crashed on an earlier one.
+    ///
+    /// Returns once the request was written to the connection (job-yd4.5 (6): a held request used to return `Ok` at
+    /// once, before anything was sent). A held request that a later one replaced gets the later one's result: the
+    /// later size is the one sent. When the session ends while the request is held, the error says so.
     pub async fn resize(&self, width: u32, height: u32) -> Result<(), SessionError> {
         if !(200..=8192).contains(&width) || !(200..=8192).contains(&height) {
             return Err(SessionError::InvalidInput(format!("size {width}x{height} outside 200-8192")));
@@ -828,8 +832,15 @@ struct Runner {
     status: Status,
     /// When the last (re)activation finished.
     activated_at: Instant,
-    /// A resize held until [`RESIZE_SETTLE`] after the activation (the latest request wins).
-    pending_resize: Option<(u32, u32)>,
+    /// A resize held until [`RESIZE_SETTLE`] after the activation (the latest request wins), with the callers waiting
+    /// for it to be sent.
+    pending_resize: Option<PendingResize>,
+}
+
+/// A held resize: the size to send and every caller waiting for it (see [`Session::resize`]).
+struct PendingResize {
+    size: (u32, u32),
+    waiting: Vec<oneshot::Sender<Result<(), SessionError>>>,
 }
 
 impl Runner {
@@ -1111,8 +1122,11 @@ impl Runner {
                 let r = if self.stage.display_control_ready() != Some(true) {
                     Err(SessionError::NotAvailable("the server's Display Control channel is not ready".into()))
                 } else if self.activated_at.elapsed() < RESIZE_SETTLE {
-                    self.pending_resize = Some((w, h));
-                    Ok(())
+                    // Held: the answer goes when the request is sent (`on_tick`).
+                    let p = self.pending_resize.get_or_insert_with(|| PendingResize { size: (w, h), waiting: Vec::new() });
+                    p.size = (w, h);
+                    p.waiting.push(reply);
+                    return Ok(());
                 } else {
                     self.send_resize(w, h).await
                 };
@@ -1175,11 +1189,16 @@ impl Runner {
 
     async fn on_tick(&mut self) -> Result<(), EndReason> {
         if self.activated_at.elapsed() >= RESIZE_SETTLE {
-            if let Some((w, h)) = self.pending_resize.take() {
-                match self.send_resize(w, h).await {
-                    Err(SessionError::Ended(reason)) => return Err(reason),
-                    Err(e) => tracing::info!(target: "partnerit_rdp", session = self.shared.id, "held resize not sent: {}", e.message()),
-                    Ok(()) => {}
+            if let Some(PendingResize { size: (w, h), waiting }) = self.pending_resize.take() {
+                let r = self.send_resize(w, h).await;
+                if let Err(e) = &r {
+                    tracing::info!(target: "partnerit_rdp", session = self.shared.id, "held resize not sent: {}", e.message());
+                }
+                for tx in waiting {
+                    let _ = tx.send(r.clone());
+                }
+                if let Err(SessionError::Ended(reason)) = r {
+                    return Err(reason);
                 }
             }
         }

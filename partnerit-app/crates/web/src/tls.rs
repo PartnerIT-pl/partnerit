@@ -53,10 +53,8 @@ pub fn fingerprint_der(der: &[u8]) -> String {
 /// Connects to `host:port`, completes a TLS handshake and returns the server certificate's fingerprint. Blocking; run it
 /// off the async runtime.
 pub fn fetch_fingerprint(host: &str, port: u16, timeout: Duration) -> Result<String, String> {
-    // Deprecated in rustls 0.23.48 for lacking post-quantum key exchange; this connection only reads the server's
-    // certificate and carries no data, so that does not matter here (the `auth` crate uses the same provider).
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // The application's one provider (job-yd4.5 (3); this was `ring`, deprecated in rustls 0.23.48).
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let rec = Arc::new(Recorder { provider: provider.clone(), seen: Mutex::new(None) });
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

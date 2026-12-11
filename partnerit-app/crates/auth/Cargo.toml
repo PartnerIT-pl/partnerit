@@ -12,10 +12,12 @@ partnerit-i18n = { path = "../i18n" }
 base64 = "0.23"
 ed25519-dalek = "3"
 getrandom = "0.3"
-# TLS: rustls with the `ring` provider (lighter to build than aws-lc), roots from the operating system. The provider is
-# installed once by this crate (see api.rs). Plain `http` is accepted for local test servers.
+# TLS: rustls with the `aws-lc-rs` provider, the one provider of the whole application (job-yd4.5 (3): the RDP client
+# needs it already; ring is deprecated in rustls 0.23.48 for lacking post-quantum key exchange), roots from the
+# operating system. The provider is installed once by this crate (see api.rs). Plain `http` is accepted for local test
+# servers.
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

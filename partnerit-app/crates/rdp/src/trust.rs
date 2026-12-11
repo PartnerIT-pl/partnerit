@@ -15,7 +15,8 @@ use crate::error::ConnectError;
 use crate::target::Target;
 use crate::tls::Fingerprint;
 
-/// A question for the human about a certificate that no trusted chain vouches for.
+/// A question for the human about a certificate: one that no trusted chain vouches for, or one that differs from the
+/// certificate known for the host (also when a trusted chain vouches for the new one, see [`decide`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustQuestion {
     pub target: Target,
@@ -26,6 +27,9 @@ pub struct TrustQuestion {
     pub known: Option<Fingerprint>,
     /// The certificate's subject common name, for display (Windows puts the computer name there).
     pub subject: Option<String>,
+    /// A certificate chain to the system's roots validated for the host name. Only `true` for a changed certificate
+    /// (`known` is `Some`): an unknown host with a valid chain is not asked about.
+    pub chain_valid: bool,
 }
 
 /// The human's answer.
@@ -41,7 +45,8 @@ pub enum TrustAnswer {
 
 pub type TrustFuture = Pin<Box<dyn Future<Output = TrustAnswer> + Send>>;
 
-/// The caller's trust decision. Called only for a certificate whose chain does not validate for the host name.
+/// The caller's trust decision. Asked for a certificate whose chain does not validate for the host name, and for one
+/// that differs from the certificate known for the host.
 pub trait TrustDecision: Send + Sync {
     /// The fingerprint known for this host and port, if any.
     fn known(&self, target: &Target) -> Option<Fingerprint>;
@@ -54,7 +59,8 @@ pub trait TrustDecision: Send + Sync {
 /// How the certificate came to be trusted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrustOutcome {
-    /// A certificate chain to the system's roots validated for the host name.
+    /// A certificate chain to the system's roots validated for the host name, and no other certificate was known for
+    /// the host.
     Chain,
     /// The fingerprint known for this host matched.
     Known,
@@ -65,6 +71,12 @@ pub enum TrustOutcome {
 }
 
 /// The decision for one presented certificate. `prompt_timeout` bounds the human's answer (then: cancelled).
+///
+/// Decision for job-yd4.5 (5): a certificate with a valid public chain used to be trusted at once, even when the human
+/// had accepted another certificate for this host before. The human's earlier acceptance is a pin, as an SSH host
+/// key is: a different certificate for that host is now asked about as a changed certificate (the window's
+/// `certificate_changed` question, refusal by default), whatever vouches for it. A valid chain for a host with no
+/// known certificate, or with the same one, is trusted without a question and nothing is stored, as before.
 pub(crate) async fn decide(
     trust: &dyn TrustDecision,
     target: &Target,
@@ -73,14 +85,14 @@ pub(crate) async fn decide(
     subject: Option<String>,
     prompt_timeout: Duration,
 ) -> Result<TrustOutcome, ConnectError> {
-    if chain_valid {
+    let known = trust.known(target);
+    if chain_valid && known.is_none_or(|k| k == presented) {
         return Ok(TrustOutcome::Chain);
     }
-    let known = trust.known(target);
     if known == Some(presented) {
         return Ok(TrustOutcome::Known);
     }
-    let question = TrustQuestion { target: target.clone(), presented, known, subject };
+    let question = TrustQuestion { target: target.clone(), presented, known, subject, chain_valid };
     let answer = tokio::time::timeout(prompt_timeout, trust.ask(question)).await.unwrap_or(TrustAnswer::Cancel);
     match (answer, known) {
         (TrustAnswer::Accept, None) => {
@@ -220,10 +232,24 @@ pub(crate) mod tests {
     async fn decisions() {
         let (a, b) = (Fingerprint::of_der(b"a"), Fingerprint::of_der(b"b"));
         let d = Duration::from_secs(1);
-        // Chain valid: no question.
+        // Chain valid: no question, nothing stored.
         let s = Scripted::new(TrustAnswer::Reject);
         assert_eq!(decide(&s, &t(), a, true, None, d).await, Ok(TrustOutcome::Chain));
+        assert_eq!((s.asked.load(Ordering::SeqCst), s.known(&t())), (0, None));
+        // Chain valid and the same certificate known: no question.
+        s.remember(&t(), &a);
+        assert_eq!(decide(&s, &t(), a, true, None, d).await, Ok(TrustOutcome::Chain));
         assert_eq!(s.asked.load(Ordering::SeqCst), 0);
+        // Chain valid, another certificate known (job-yd4.5 (5)): asked as a changed certificate, refused by the answer.
+        assert_eq!(decide(&s, &t(), b, true, None, d).await, Err(ConnectError::CertificateChanged { known: a, presented: b }));
+        let q = s.last.lock().unwrap().clone().unwrap();
+        assert_eq!((q.known, q.presented, q.chain_valid), (Some(a), b, true));
+        assert_eq!(s.known(&t()), Some(a), "a refused change keeps the known certificate");
+        // The same, accepted: the new certificate is remembered.
+        let s = Scripted::new(TrustAnswer::Accept);
+        s.remember(&t(), &a);
+        assert_eq!(decide(&s, &t(), b, true, None, d).await, Ok(TrustOutcome::AcceptedChange));
+        assert_eq!(s.known(&t()), Some(b));
         // Unknown, accepted: remembered; the second time no question.
         let s = Scripted::new(TrustAnswer::Accept);
         assert_eq!(decide(&s, &t(), a, false, None, d).await, Ok(TrustOutcome::AcceptedNew));

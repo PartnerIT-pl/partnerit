@@ -81,13 +81,12 @@ pub trait Transport: Send + Sync {
 
 static TLS_PROVIDER: Once = Once::new();
 
-/// reqwest is built without a crypto provider. This installs rustls' `ring` provider once, as partnerit-auth does (it is marked
-/// deprecated for lacking post-quantum key exchange; classical TLS 1.3 is enough here); a provider that another crate
-/// installed earlier stays.
-#[allow(deprecated)]
+/// reqwest is built without a crypto provider. This installs rustls' `aws-lc-rs` provider once, as partnerit-auth does
+/// (the application's one provider since job-yd4.5 (3); it was `ring`); a provider that another crate installed
+/// earlier stays.
 pub(crate) fn install_tls_provider() {
     TLS_PROVIDER.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 

@@ -23,7 +23,16 @@
 //! Added here:
 //! - paths are confined to the directory: a `..` or `.` component, a `:` (alternate data stream) or a NUL is refused,
 //!   and so is any path through a symbolic link (the native backends refuse symbolic links as well; this is a second
-//!   layer that does not depend on their platform code);
+//!   layer that does not depend on their platform code). This check looks at the path by name before the backend
+//!   opens it, so a local process could swap a checked directory for a link in between (job-yd4.5 (4)). What closes
+//!   that gap is the open itself: on Linux and macOS the backend (`ironrdp-rdpdr-native` 0.9.0, `nix/path.rs`)
+//!   never opens a joined path string; it walks the path one component at a time from a descriptor of the shared
+//!   directory, each component opened relative to the previous one with `O_NOFOLLOW`, and on Linux 5.6 and later
+//!   with `openat2` and `RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV` (no link and no mount point anywhere on the way;
+//!   without `openat2` only a mount of another filesystem is refused). Renames and listings use the same descriptors.
+//!   So the traversal the issue asked for is the backend's; this crate keeps the name check as an early refusal and
+//!   tests that a swap after it is still refused (`a_link_swapped_in_after_the_check_is_not_followed`). The Windows
+//!   backend is not built here (see `native_backend`);
 //! - a read-only option: anything that would create, change, rename or delete is refused with `STATUS_ACCESS_DENIED`;
 //! - the "user logged on" message of the channel is recorded: on a server without NLA it is the evidence of a logon
 //!   (xrdp's channel server runs only inside a logged-on session).
@@ -636,6 +645,54 @@ mod tests {
         let b = bytes(d.handle_drive_io_request(ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(q)));
         assert_eq!(NtStatus::from(rd_u32(&b, 12).unwrap()), NtStatus::ACCESS_DENIED);
         assert_eq!(std::fs::read_to_string(base.path().join("outside.txt")).unwrap(), "outside-secret-content", "untouched");
+    }
+
+    /// job-yd4.5 (4): the name check passes, then a local process swaps a directory (and a file) of the share for a
+    /// symbolic link to the outside before the backend opens the path. The backend's descriptor walk refuses both, for
+    /// reading and for writing, and nothing outside changes.
+    #[test]
+    fn a_link_swapped_in_after_the_check_is_not_followed() {
+        let base = tempfile::tempdir().unwrap();
+        let share = base.path().join("share");
+        let outside = base.path().join("outside");
+        std::fs::create_dir_all(share.join("sub")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(share.join("sub").join("data.txt"), "inside").unwrap();
+        std::fs::write(share.join("file.txt"), "inside").unwrap();
+        std::fs::write(outside.join("data.txt"), "outside-secret-content").unwrap();
+        std::fs::write(outside.join("file.txt"), "outside-secret-content").unwrap();
+        let mut d = backend(&share, false);
+
+        let cases = [
+            (r"\sub\data.txt", READ, CreateDisposition::FILE_OPEN),
+            (r"\sub\data.txt", DesiredAccess::GENERIC_WRITE, CreateDisposition::FILE_OVERWRITE_IF),
+            (r"\sub\new.txt", DesiredAccess::GENERIC_WRITE, CreateDisposition::FILE_CREATE),
+            (r"\file.txt", READ, CreateDisposition::FILE_OPEN),
+            (r"\file.txt", DesiredAccess::GENERIC_WRITE, CreateDisposition::FILE_OVERWRITE_IF),
+        ];
+        for (n, (path, access, disposition)) in cases.into_iter().enumerate() {
+            let mut req = create(path, access.clone(), disposition, 10 + n as u32);
+            let drive = d.drive.as_mut().unwrap();
+            assert_eq!(drive.check(&mut req), None, "{path}: the name check passes while the share is plain");
+            // The swap, between the check and the open.
+            let parked = base.path().join(format!("parked-{n}"));
+            std::fs::create_dir(&parked).unwrap();
+            std::fs::rename(share.join("sub"), parked.join("sub")).unwrap();
+            std::fs::rename(share.join("file.txt"), parked.join("file.txt")).unwrap();
+            std::os::unix::fs::symlink(&outside, share.join("sub")).unwrap();
+            std::os::unix::fs::symlink(outside.join("file.txt"), share.join("file.txt")).unwrap();
+            let b = bytes(drive.inner.handle_drive_io_request(req));
+            let status = rd_u32(&b, 12).unwrap();
+            assert_ne!(status, 0, "{path} with {access:?}: the backend followed the swapped-in link");
+            // Back to the plain share for the next case.
+            std::fs::remove_file(share.join("sub")).unwrap();
+            std::fs::remove_file(share.join("file.txt")).unwrap();
+            std::fs::rename(parked.join("sub"), share.join("sub")).unwrap();
+            std::fs::rename(parked.join("file.txt"), share.join("file.txt")).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(outside.join("data.txt")).unwrap(), "outside-secret-content");
+        assert_eq!(std::fs::read_to_string(outside.join("file.txt")).unwrap(), "outside-secret-content");
+        assert!(!outside.join("new.txt").exists(), "nothing was created outside");
     }
 
     #[test]
