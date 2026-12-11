@@ -675,6 +675,9 @@
   padding: var(--space-1) 0 0 var(--space-2);
   background: var(--term-bg);
   overflow: hidden;
+  /* xterm stacks its own layers (its hidden input sits at the cursor with z-index 5); kept inside the terminal, they
+     cannot rise over a view or panel that covers the terminals, where the input would take a click meant for them. */
+  isolation: isolate;
 }
 
 .term-host.fixed {
