@@ -1,16 +1,16 @@
 <script setup lang="ts">
 // What the intake noticed while the stations uploaded (GET /api/sync/flags; administrator and manager): a repeat that
 // differs from the stored item, a break in an audit chain, and a payload refused because it held something shaped like
-// a secret. The endpoint gives the newest flags up to a limit and no total, so this view has a limit and no pages.
-import type { Flag } from '~/utils/api-types'
+// a secret. The endpoint pages and counts them; this view still asks for one page of up to a chosen limit and has no pages.
+import type { Flag, Page } from '~/utils/api-types'
 
 const { t, n } = useI18n()
 const label = useLabel()
 const devices = useDevices()
 const DEFAULT_LIMIT = 100
 const list = useListQuery({ filters: ['kind', 'device', 'limit'], sorts: [], defaultSort: '', defaultOrder: 'desc' })
-const { data, state, detail, busy, reload } = useApi<{ flags: Flag[] }>(() => ({ path: '/api/sync/flags', query: list.filterQuery.value }), {
-  announce: (answer) => (answer.flags.length ? t('flags.found', { count: n(answer.flags.length) }) : t('flags.empty')),
+const { data, state, detail, busy, reload } = useApi<Page<Flag>>(() => ({ path: '/api/sync/flags', query: list.filterQuery.value }), {
+  announce: (answer) => (answer.items.length ? t('flags.found', { count: n(answer.items.length) }) : t('flags.empty')),
 })
 
 const kinds = computed(() => FLAG_KINDS.map((value) => ({ value, label: label('flagKind', value) })))
@@ -21,8 +21,8 @@ const text = (value: unknown): string | null => (typeof value === 'string' && va
 /** The record a flag is about, where a page shows it: an audit record by its number; the refused incidents of the device. */
 function target(flag: Flag) {
   if (!flag.device) return null
-  if (flag.stream === 'audit' && flag.number !== null) return { to: `/audit/${segment(flag.device)}/${flag.number}`, label: t('flags.openRecord') }
-  if (flag.stream === 'incidents' && flag.kind === 'secret_suspected') return { to: { path: '/incidents', query: { device: flag.device, state: 'rejected' } }, label: t('flags.openRefused') }
+  if (flag.stream === 'audit' && flag.number !== null) return { to: `/audit/${segment(flag.device.id)}/${flag.number}`, label: t('flags.openRecord') }
+  if (flag.stream === 'incidents' && flag.kind === 'secret_suspected') return { to: { path: '/incidents', query: { device: flag.device.id, state: 'rejected' } }, label: t('flags.openRefused') }
   return null
 }
 </script>
@@ -42,9 +42,9 @@ function target(flag: Flag) {
 
     <ViewState v-if="state !== 'ready'" :state="state" :detail="detail" :cleared="list.cleared.value" @retry="reload" />
     <template v-else-if="data">
-      <div v-if="data.flags.length" class="table-wrap">
+      <div v-if="data.items.length" class="table-wrap">
         <table class="data-table wide" :aria-busy="busy">
-          <caption>{{ t('flags.caption', { count: n(data.flags.length) }) }}</caption>
+          <caption>{{ t('flags.caption', { count: n(data.items.length) }) }}</caption>
           <thead>
             <tr>
               <th scope="col">{{ t('flags.raised') }}</th>
@@ -56,14 +56,14 @@ function target(flag: Flag) {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="flag in data.flags" :key="flag.id" :data-flag="flag.kind">
+            <tr v-for="flag in data.items" :key="flag.id" :data-flag="flag.kind">
               <td :data-label="t('flags.raised')"><TimeUtc :value="flag.created_at" /></td>
               <th scope="row" :data-label="t('flags.kind')"><StateBadge group="flagKind" :value="flag.kind" /></th>
               <td :data-label="t('flags.stream')"><template v-if="flag.stream">{{ label('stream', flag.stream) }}</template><NoValue v-else /></td>
               <td class="num" :data-label="t('flags.number')"><template v-if="flag.number !== null">{{ flag.number }}</template><NoValue v-else /></td>
               <td :data-label="t('common.device')">
-                <template v-if="deviceName(flag.device)">{{ deviceName(flag.device) }}</template>
-                <CopyValue v-else-if="flag.device" :value="flag.device" :what="t('common.deviceId')" short width="12rem" />
+                <template v-if="deviceName(flag.device?.id ?? null)">{{ deviceName(flag.device?.id ?? null) }}</template>
+                <CopyValue v-else-if="flag.device" :value="flag.device.id" :what="t('common.deviceId')" short width="12rem" />
                 <NoValue v-else />
               </td>
               <td :data-label="t('flags.detail')">
@@ -107,8 +107,8 @@ function target(flag: Flag) {
         </table>
       </div>
       <ListEmpty v-else :list="list" :empty="t('flags.empty')" :hint="t('flags.emptyHint')" />
-      <p v-if="data.flags.length >= limit" class="notice notice-info"><AppIcon name="info" /><span>{{ t('flags.limitHint', { limit: n(limit) }) }}</span></p>
-      <p v-if="data.flags.length" class="muted">{{ t('common.timesUtc') }}</p>
+      <p v-if="data.items.length >= limit" class="notice notice-info"><AppIcon name="info" /><span>{{ t('flags.limitHint', { limit: n(limit) }) }}</span></p>
+      <p v-if="data.items.length" class="muted">{{ t('common.timesUtc') }}</p>
     </template>
   </div>
 </template>

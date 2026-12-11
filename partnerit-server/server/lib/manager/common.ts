@@ -1,8 +1,8 @@
 // What the manager endpoints share: whose data the caller may see, and the names behind identifiers.
-import { eq, inArray, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, or, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
-import { device, user } from '../../db/schema'
+import { device, kbFact, kbSystemUser, registryHost, registryPlacement, registrySystem, user } from '../../db/schema'
 
 /** Managers and administrators see everything; an operator sees what they uploaded themselves. */
 export interface Scope {
@@ -30,6 +30,55 @@ export async function namesOf(db: Db, userIds: Iterable<string | null>, deviceId
   return {
     user: (id: string | null): Named | null => (id ? { id, name: userName.get(id) ?? null } : null),
     device: (id: string | null): Named | null => (id ? { id, name: deviceName.get(id) ?? null } : null),
+  }
+}
+
+/** The systems of the registry the caller may read: all for a manager; for an operator those they created or uploaded knowledge about. */
+export const registryVisible = (scope: Scope): SQL | undefined =>
+  scope.all
+    ? undefined
+    : or(
+      eq(registrySystem.createdUserId, scope.userId),
+      inArray(registrySystem.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId))),
+    )
+
+/** The host records the caller may read the name of: all for a manager; for an operator those they uploaded facts about or last saw, and those placed in a system they may read. */
+const hostRecordsVisible = (scope: Scope): SQL | undefined =>
+  scope.all
+    ? undefined
+    : or(
+      eq(registryHost.lastSeenUserId, scope.userId),
+      inArray(registryHost.hostId, scope.db.select({ id: kbFact.hostId }).from(kbFact).where(eq(kbFact.userId, scope.userId))),
+      inArray(
+        registryHost.hostId,
+        scope.db.select({ id: registryPlacement.hostId }).from(registryPlacement)
+          .where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.systemId, scope.db.select({ id: registrySystem.systemId }).from(registrySystem).where(registryVisible(scope))))),
+      ),
+    )
+
+/** A reference as the application wrote it, with and without its `system:` or `host:` prefix. */
+const bare = (ref: string, prefix: string) => (ref.startsWith(prefix) ? ref.slice(prefix.length) : ref)
+
+/**
+ * The names behind the `system` and `host` references of a page of rows (audit records, incidents, issues, facts). A
+ * reference is free text the application wrote; it is looked up as it is and without a `system:` / `host:` prefix. The
+ * name of a system or a host is given only where the caller may read it in the registry (see `registryVisible`): an
+ * operator gets no name of a system somebody else made, and the row keeps its identifier. Unknown or hidden: null.
+ */
+export async function refNamesOf(scope: Scope, systemRefs: Iterable<string | null>, hostRefs: Iterable<string | null>) {
+  const systems = [...new Set([...systemRefs].filter((r): r is string => !!r))]
+  const hosts = [...new Set([...hostRefs].filter((r): r is string => !!r))]
+  const systemIds = [...new Set(systems.flatMap((r) => [r, bare(r, 'system:')]))]
+  const hostIds = [...new Set(hosts.flatMap((r) => [r, bare(r, 'host:')]))]
+  const [systemRows, hostRows] = await Promise.all([
+    systemIds.length ? scope.db.select({ id: registrySystem.systemId, name: registrySystem.name }).from(registrySystem).where(and(inArray(registrySystem.systemId, systemIds), registryVisible(scope))) : [],
+    hostIds.length ? scope.db.select({ id: registryHost.hostId, name: registryHost.machineName }).from(registryHost).where(and(inArray(registryHost.hostId, hostIds), hostRecordsVisible(scope))) : [],
+  ])
+  const systemName = new Map(systemRows.map((r) => [r.id, r.name]))
+  const hostName = new Map(hostRows.map((r) => [r.id, r.name]))
+  return {
+    system: (ref: string | null): string | null => (ref ? (systemName.get(ref) ?? systemName.get(bare(ref, 'system:')) ?? null) : null),
+    host: (ref: string | null): string | null => (ref ? (hostName.get(ref) ?? hostName.get(bare(ref, 'host:')) ?? null) : null),
   }
 }
 

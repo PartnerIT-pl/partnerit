@@ -2,12 +2,14 @@ import { listIncidents } from '../../../lib/manager/incidents'
 
 // GET /api/manager/incidents: one row per incident with its latest state. Roles: admin and manager (all), operator (own uploads).
 // Query (all optional): state (open, confirmed, dismissed, rejected), rule, route, user, device, conversation, system, host,
-//   from, to (ISO 8601; the time the secret was detected), reached_model, reached_host, reached_disk (yes, no, unknown),
+//   from, to (ISO 8601; the time the secret was detected; a date alone as `to` includes that whole day, UTC), reached_model, reached_host, reached_disk (yes, no, unknown),
 //   sort (detected_at, received_at, state, rule, route, user; default detected_at), order (asc, desc; default desc),
 //   page (from 1), limit (1 to 200; default 50). Unknown parameters and bad values: 400.
 // Answer: {"v":1, "items":[{device:{id,name}, incident_id, uploaded_by:{id,name}, state, rejected_rule, detected_at,
-//   received_at, route, rule, secret_type, user, conversation, system, host, session, origin:{kind,tool}, occurrences,
+//   received_at, route, rule, secret_type, user, conversation, system, system_name, host, host_name, session, origin:{kind,tool}, occurrences,
 //   reached:{model,host,disk}, decided_by, decided_at}], "page", "limit", "total", "sort", "order"}.
 //   `state` is `rejected` for an incident item the intake refused (then `rejected_rule` names the rule and the other fields
-//   are empty). An incident holds no secret and no part of it; `user`, `system` and `host` are the application's own references.
+//   are empty). An incident holds no secret and no part of it; `user`, `system` and `host` are the application's own references; `system_name` and
+//   `host_name` are the registry's names for them (null when unknown or when the caller may not read them: an operator reads the
+//   names of systems they created or uploaded knowledge about and of hosts they uploaded facts about).
 export default defineEventHandler((event) => manage(event, (scope) => listIncidents(scope, getQuery(event))))

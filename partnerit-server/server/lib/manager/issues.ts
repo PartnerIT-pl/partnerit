@@ -3,19 +3,20 @@
 import { and, asc, desc, eq, gte, ilike, lte, sql } from 'drizzle-orm'
 import { beadsDatabase, beadsIssue, syncItem } from '../../db/schema'
 import { isRecord } from '../models/util'
-import { namesOf, NotFound, own, type Scope } from './common'
-import { contains, flag, integer, iso, known, listParams, pageOf, text, time, type Query } from './params'
+import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
+import { contains, flag, integer, iso, known, listParams, pageOf, text, time, timeEnd, type Query } from './params'
 
 const SORTS = ['updated_at', 'created_at', 'closed_at', 'priority', 'status', 'title', 'assignee', 'id'] as const
 const FILTERS = ['system', 'database', 'device', 'status', 'priority', 'assignee', 'type', 'label', 'q', 'include_deleted', 'updated_from', 'updated_to'] as const
 
 type Row = typeof beadsIssue.$inferSelect
 
-function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>) {
+function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Awaited<ReturnType<typeof refNamesOf>>) {
   return {
     device: who.device(row.deviceId),
     database_id: row.databaseId,
     system_id: row.systemId,
+    system_name: refs.system(row.systemId),
     prefix: row.prefix,
     issue_id: row.issueId,
     title: row.title,
@@ -39,7 +40,7 @@ export async function listIssues(scope: Scope, query: Query) {
   const [system, database, dev, status, assignee, type, label, q] = ['system', 'database', 'device', 'status', 'assignee', 'type', 'label', 'q'].map((n) => text(query, n))
   const priority = integer(query, 'priority', 0, 9)
   const from = time(query, 'updated_from')
-  const to = time(query, 'updated_to')
+  const to = timeEnd(query, 'updated_to')
   const where = and(
     own(scope, beadsIssue.userId),
     flag(query, 'include_deleted') ? undefined : eq(beadsIssue.deleted, false),
@@ -70,8 +71,8 @@ export async function listIssues(scope: Scope, query: Query) {
       .offset(p.offset),
     scope.db.select({ n: sql<number>`count(*)::int` }).from(beadsIssue).where(where),
   ])
-  const who = await namesOf(scope.db, rows.map((r) => r.userId), rows.map((r) => r.deviceId))
-  return pageOf(rows.map((r) => present(r, who)), count?.n ?? 0, p)
+  const [who, refs] = await Promise.all([namesOf(scope.db, rows.map((r) => r.userId), rows.map((r) => r.deviceId)), refNamesOf(scope, rows.map((r) => r.systemId), [])])
+  return pageOf(rows.map((r) => present(r, who, refs)), count?.n ?? 0, p)
 }
 
 /** One issue with its events (oldest first), a page of them: `page` and `limit` page the events. */
@@ -90,10 +91,10 @@ export async function issueDetail(scope: Scope, deviceId: string, databaseId: st
     scope.db.select().from(syncItem).where(where).orderBy(direction(syncItem.number)).limit(p.limit).offset(p.offset),
     scope.db.select({ n: sql<number>`count(*)::int` }).from(syncItem).where(where),
   ])
-  const who = await namesOf(scope.db, [row.userId], [row.deviceId])
+  const [who, refs] = await Promise.all([namesOf(scope.db, [row.userId], [row.deviceId]), refNamesOf(scope, [row.systemId], [])])
   return {
     v: 1,
-    issue: present(row, who),
+    issue: present(row, who, refs),
     database: database ? { database_id: database.databaseId, system_id: database.systemId, scope: database.scope, prefix: database.prefix, journal_position: database.lastSeq, last_export_id: database.lastExportId } : null,
     events: pageOf(
       events.map((e) => {

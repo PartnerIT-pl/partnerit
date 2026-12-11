@@ -180,8 +180,8 @@ async function main() {
   const created = alice.created
   check(created.status === 200 && !/password/i.test(JSON.stringify(created.data)) && !JSON.stringify(created.data).includes(USER_PASSWORD),
     'the administrator-side response to user creation contains an invitation link and no password', created.text.slice(0, 120))
-  const users = await adminCall('GET', '/api/admin/users')
-  check(users.data?.find((u) => u.email === 'alice@example.invalid')?.twoFactorEnabled === true && !JSON.stringify(users.data).includes(USER_PASSWORD),
+  const users = await adminCall('GET', '/api/admin/users?limit=200')
+  check(users.data?.items?.find((u) => u.email === 'alice@example.invalid')?.twoFactorEnabled === true && !JSON.stringify(users.data).includes(USER_PASSWORD),
     'a user created by the administrator set their own password and enrolled TOTP at first login; the user list shows no password')
   const mark = await createUser('mark@example.invalid', ['manager'])
   const opie = await createUser('opie@example.invalid', ['operator'])
@@ -215,8 +215,8 @@ async function main() {
 
   // A new device registers and logs in during one interactive login; it appears in the list only after the login.
   const devA = await registerDevice('alice-laptop-1')
-  const listBefore = await adminCall('GET', '/api/admin/devices')
-  check(devA && !listBefore.data.some((d) => d.id === devA), 'a registered device that has not logged in yet is not in the device list')
+  const listBefore = await adminCall('GET', '/api/admin/devices?limit=200')
+  check(devA && !listBefore.data.items.some((d) => d.id === devA), 'a registered device that has not logged in yet is not in the device list')
   const navigation = await navigate(`/api/auth/oauth2/authorize?${new URLSearchParams({
     response_type: 'code', client_id: devA, redirect_uri: 'http://127.0.0.1:45678/callback', scope: 'openid offline_access', state: 'nav',
     code_challenge: createHash('sha256').update('navigation-check').digest('base64url'), code_challenge_method: 'S256', resource: RES,
@@ -231,8 +231,8 @@ async function main() {
   check(JSON.stringify(v1.payload?.roles) === JSON.stringify(['manager', 'operator']), 'claim roles = [manager, operator]', JSON.stringify(v1.payload?.roles))
   check(v1.payload?.device_id === devA && v1.payload?.client_id === devA, 'the device identifier (client_id and device_id) is in the token')
   check(decodeJwt(loginA.tokens.access_token).header.alg === 'EdDSA', 'JWT header: alg=EdDSA')
-  const listAfter = await adminCall('GET', '/api/admin/devices')
-  const entry = listAfter.data.find((d) => d.id === devA)
+  const listAfter = await adminCall('GET', '/api/admin/devices?limit=200')
+  const entry = listAfter.data.items.find((d) => d.id === devA)
   check(entry?.userEmail === 'alice@example.invalid' && entry?.firstSeenAt && entry?.lastSeenAt && entry?.name === 'alice-laptop-1', 'after the login the device is listed with its user, name, first and last seen')
 
   check(!tryVerify(loginA.tokens.access_token, jwks, { issuer, audience: RES }).error, 'offline verification with the saved JWKS (no server) passes')
@@ -267,7 +267,7 @@ async function main() {
   })
   const browserJar = await signInDirect('alice@example.invalid', USER_PASSWORD, alice.secret)
   const browserMe = await http('GET', '/api/me', { jar: browserJar })
-  check(browserMe.status === 200 && browserMe.data?.email === 'alice@example.invalid', 'the user is signed in in the browser (password and TOTP done, cookie jar kept)')
+  check(browserMe.status === 200 && browserMe.data?.email === 'alice@example.invalid' && browserMe.data.banned === false, 'the user is signed in in the browser (password and TOTP done, cookie jar kept)')
   const silentDevice = await registerDevice('silent-check-new')
   const asks = []
   for (const [label, deviceId, extra] of [
@@ -479,7 +479,7 @@ async function main() {
   check(opieUsers.status === 403 && opieDevices.status === 403, 'an operator gets 403 on the administration routes', `${opieUsers.status},${opieDevices.status}`)
   const markDevices = await http('GET', '/api/admin/devices', { jar: markJar })
   const markUsers = await http('GET', '/api/admin/users', { jar: markJar })
-  check(markDevices.status === 200 && Array.isArray(markDevices.data) && markUsers.status === 403, 'a manager can list devices (200) but not users (403)', `${markDevices.status},${markUsers.status}`)
+  check(markDevices.status === 200 && Array.isArray(markDevices.data?.items) && markUsers.status === 403, 'a manager can list devices (200) but not users (403)', `${markDevices.status},${markUsers.status}`)
   const setShort = await http('PUT', '/api/admin/settings/ticket-lifetime', { jar: markJar, json: { seconds: 60 } })
   check(setShort.status === 200, 'a manager can change the ticket lifetime', String(setShort.status))
   const badTtl = await http('PUT', '/api/admin/settings/ticket-lifetime', { jar: markJar, json: { seconds: 5 } })
@@ -517,8 +517,10 @@ async function main() {
   check(again.status === 200 && again.data?.device_id && again.data.device_id !== devF, 'registering again produces a new device identifier, never the revoked one')
   const refreshG = await refresh(devG, loginG.tokens.refresh_token)
   check(refreshG.status === 200 && !tryVerify(refreshG.data.access_token, jwks, { issuer, audience: RES }).error, "revoking one device does not affect the user's other device")
-  const listRevoked = await adminCall('GET', '/api/admin/devices')
-  check(!!listRevoked.data.find((d) => d.id === devF)?.revokedAt, 'the revoked device stays in the list marked as revoked')
+  const listRevoked = await adminCall('GET', '/api/admin/devices?limit=200')
+  check(!!listRevoked.data.items.find((d) => d.id === devF)?.revokedAt, 'the revoked device stays in the list marked as revoked')
+  const revokedF = listRevoked.data.items.find((d) => d.id === devF)
+  check(revokedF?.revokedBy === mark.id && revokedF?.revokedByName === 'mark', 'the device list says who revoked a device (id and name)', JSON.stringify(revokedF))
 
   // ---- user revocation, ban ----
   const devH = await registerDevice('carol-laptop')
@@ -534,6 +536,33 @@ async function main() {
   check(banned.status === 200 && rejected(refreshBanned), "a banned user's refresh is rejected", `${refreshBanned.status} ${refreshBanned.data?.error}`)
   const bannedLogin = await login({ deviceId: devI, email: 'bob@example.invalid', secret: bob.secret })
   check(bannedLogin.stage !== 'done', 'a banned user cannot log in', bannedLogin.stage)
+  // The administration lists are paged, filtered and sorted by the database; one account has its own endpoint; a ban reason reads back.
+  const banInfo = await adminCall('GET', `/api/admin/users/${bob.id}`)
+  check(banInfo.status === 200 && banInfo.data?.v === 1 && banInfo.data.id === bob.id && banInfo.data.banned === true && banInfo.data.banReason === 'e2e' && banInfo.data.roles?.join() === 'operator',
+    'the single-user endpoint gives the account, and the ban reason the administrator typed reads back', JSON.stringify(banInfo.data))
+  const noUser = await adminCall('GET', '/api/admin/users/no-such-user')
+  check(noUser.status === 404 && noUser.data?.v === 1 && noUser.data.error === 'not_found' && typeof noUser.data.message === 'string', 'an unknown user is a 404 in the shaped error', JSON.stringify(noUser.data))
+  const pageOne = await adminCall('GET', '/api/admin/users?limit=2&sort=email&order=asc')
+  const pageTwo = await adminCall('GET', '/api/admin/users?limit=2&sort=email&order=asc&page=2')
+  const emails = (r) => r.data.items.map((u) => u.email)
+  check(pageOne.data?.items?.length === 2 && pageOne.data.total > 2 && pageOne.data.page === 1 && pageTwo.data?.page === 2 && pageTwo.data.items.length > 0 &&
+    emails(pageOne)[0] < emails(pageOne)[1] && emails(pageOne)[1] < emails(pageTwo)[0], 'the user list is paged by the server with a total, in the order asked', `${emails(pageOne)} | ${emails(pageTwo)}`)
+  const bannedOnly = await adminCall('GET', '/api/admin/users?state=banned')
+  const pendingOnly = await adminCall('GET', '/api/admin/users?state=pending')
+  check(bannedOnly.data?.items?.length >= 1 && bannedOnly.data.items.every((u) => u.banned) && bannedOnly.data.items.some((u) => u.id === bob.id) &&
+    pendingOnly.data?.items?.some((u) => u.email === 'dave@example.invalid') && pendingOnly.data.items.every((u) => !u.banned && !u.twoFactorEnabled), 'the user list filters by state (banned, pending)')
+  const adminsOnly = await adminCall('GET', '/api/admin/users?role=admin')
+  const byText = await adminCall('GET', '/api/admin/users?q=BOB@EXAMPLE')
+  check(adminsOnly.data?.items?.length >= 1 && adminsOnly.data.items.every((u) => u.roles.includes('admin')) && byText.data?.total === 1 && byText.data.items[0].id === bob.id, 'the user list filters by role and by part of the name or address, any case')
+  const badFilter = await adminCall('GET', '/api/admin/users?role=root')
+  check(badFilter.status === 400 && badFilter.data?.error === 'invalid_request', 'an unknown role in the filter is a 400 in the shaped error', JSON.stringify(badFilter.data))
+  const bobDevices = await adminCall('GET', `/api/admin/devices?user=${bob.id}`)
+  check(bobDevices.data?.items?.length >= 1 && bobDevices.data.items.every((d) => d.userId === bob.id) && bobDevices.data.items.some((d) => d.id === devI) && bobDevices.data.total === bobDevices.data.items.length, 'the device list filters by owner')
+  const revokedOnly = await adminCall('GET', '/api/admin/devices?state=revoked&sort=name&order=asc&limit=200')
+  const activeOnly = await adminCall('GET', '/api/admin/devices?state=active&limit=200')
+  check(revokedOnly.data?.items?.length >= 1 && revokedOnly.data.items.every((d) => d.revokedAt) && activeOnly.data?.items?.length >= 1 && activeOnly.data.items.every((d) => !d.revokedAt), 'the device list filters by state (revoked, active)')
+  const deviceText = await adminCall('GET', '/api/admin/devices?q=BOB-LAPTOP')
+  check(deviceText.data?.items?.length === 1 && deviceText.data.items[0].id === devI, 'the device list filters by part of the device name, any case')
   const deleteSelf = await adminCall('DELETE', `/api/admin/users/${(await http('GET', '/api/me', { jar: adminJar })).data.id}`)
   check(deleteSelf.status === 400, 'an administrator cannot delete their own account (400)', String(deleteSelf.status))
   const devDel = await registerDevice('rita-laptop-del')
@@ -542,11 +571,11 @@ async function main() {
   const delRes = await adminCall('DELETE', `/api/admin/users/${delUser.id}`)
   const refreshDel = await refresh(devDel, loginDel.tokens.refresh_token)
   check(delRes.status === 200 && rejected(refreshDel), 'a deleted user\'s refresh is rejected', `${delRes.status},${refreshDel.status}`)
-  const delList = await adminCall('GET', '/api/admin/devices')
-  const delEntry = delList.data?.find?.((d) => d.id === devDel)
-  check(!!delEntry && delEntry.userId === delUser.id && delEntry.userName === null && delEntry.userEmail === null && !!delEntry.revokedAt, 'the device of a deleted user stays in the list, revoked, with the user absent (stored user id, no name or e-mail)', JSON.stringify(delEntry))
+  const delList = await adminCall('GET', '/api/admin/devices?limit=200')
+  const delEntry = delList.data?.items?.find?.((d) => d.id === devDel)
+  check(!!delEntry && delEntry.userId === delUser.id && delEntry.userName === null && delEntry.userEmail === null && !!delEntry.revokedAt && delEntry.revokedBy === 'system:user-deleted' && delEntry.revokedByName === null, 'the device of a deleted user stays in the list, revoked by the system, with the user absent (stored user id, no name or e-mail)', JSON.stringify(delEntry))
   const delRevoke = await adminCall('POST', `/api/admin/devices/${devDel}/revoke`, {})
-  const delAfter = (await adminCall('GET', '/api/admin/devices')).data?.find?.((d) => d.id === devDel)
+  const delAfter = (await adminCall('GET', '/api/admin/devices?limit=200')).data?.items?.find?.((d) => d.id === devDel)
   check(delRevoke.status === 200 && delAfter?.revokedAt === delEntry?.revokedAt, 'the device of a deleted user can still be addressed by the revoke endpoint (200, the revocation time is kept)', `${delRevoke.status}`)
   const delLogin = await login({ deviceId: devDel, email: 'erin@example.invalid', secret: delUser.secret })
   check(delLogin.stage !== 'done', 'the device of a deleted user cannot log in again', delLogin.stage)
@@ -565,7 +594,7 @@ async function main() {
 
   // ---- abandoned registrations ----
   const abandoned = await registerDevice('abandoned')
-  const stillListed = (await adminCall('GET', '/api/admin/devices')).data.some((d) => d.id === abandoned)
+  const stillListed = (await adminCall('GET', '/api/admin/devices?limit=200')).data.items.some((d) => d.id === abandoned)
   check(!stillListed && sql(`select count(*) from device where client_id='${abandoned}' and user_id is null`) === '1', 'an abandoned registration does not show up as a device (it waits as a pending record)')
   sql(`update device set created_at = now() - interval '2 hours' where client_id='${abandoned}'`)
   await registerDevice('trigger-clean-up')

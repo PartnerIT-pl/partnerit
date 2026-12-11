@@ -33,7 +33,10 @@ export interface IncidentRow {
   user: string | null
   conversation: string | null
   system: string | null
+  /** The registry's name for `system` and `host`; null when unknown or when the caller may not read it. */
+  system_name?: string | null
   host: string | null
+  host_name?: string | null
   session: string | null
   origin: { kind: string | null; tool: string | null } | null
   occurrences: number | null
@@ -87,7 +90,10 @@ export interface AuditRow {
   user: string | null
   conversation: string | null
   system: string | null
+  /** The registry's name for `system` and `host`; null when unknown or when the caller may not read it. */
+  system_name?: string | null
   host: string | null
+  host_name?: string | null
   session: string | null
   tool: string | null
   outcome: string | null
@@ -122,6 +128,8 @@ export interface IssueRow {
   device: Named | null
   database_id: string
   system_id: string | null
+  /** The registry's name of the system; null when unknown or not readable by the caller. */
+  system_name?: string | null
   prefix: string | null
   issue_id: string
   /** Null when the application withheld the issue's content. */
@@ -198,6 +206,9 @@ export interface HostRow {
 export interface Fact {
   fact_id: string
   host_id: string | null
+  host_name?: string | null
+  /** The current version of its host and key (older versions are listed with `history=1` and are not). */
+  current?: boolean
   key: string
   value: string | number | boolean | string[] | null
   collector: string | null
@@ -290,6 +301,8 @@ export interface RegistryRow {
   area: string | null
   /** The first upload about the system was an attach to a system made elsewhere, not its creation. */
   adopted: boolean
+  /** The caller can open the knowledge page of this system: knowledge exists for it and the caller may read it. */
+  knowledge?: boolean
   created: { by: string | null; user: Named | null; device: Named | null; at: string | null }
   first_seen_at: string | null
   last_seen_at: string | null
@@ -312,8 +325,8 @@ export interface DownloadRow {
 export interface Flag {
   id: number
   kind: string
-  device: string | null
-  user: string | null
+  device: Named | null
+  user: Named | null
   stream: string | null
   number: number | null
   detail: Record<string, unknown> | null
@@ -327,6 +340,9 @@ export interface AdminUser {
   name: string
   roles: string[]
   banned: boolean
+  /** What the administrator typed when banning; null when none was given (or the account is not banned). */
+  banReason?: string | null
+  banExpires?: string | null
   twoFactorEnabled: boolean
   createdAt: string
 }
@@ -340,6 +356,10 @@ export interface AdminDevice {
   firstSeenAt: string | null
   lastSeenAt: string | null
   revokedAt: string | null
+  /** The administrator who revoked the device, or `system:user-deleted` when its user was deleted. */
+  revokedBy?: string | null
+  /** The name of that administrator; null when the account is gone or the device was revoked by the system. */
+  revokedByName?: string | null
 }
 
 export interface Invitation {

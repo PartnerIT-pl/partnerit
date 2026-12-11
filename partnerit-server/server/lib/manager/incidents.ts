@@ -1,8 +1,8 @@
 // Queries of the incident views (GET /api/manager/incidents...). The model is the table `incident` (server/lib/models/incidents.ts).
 import { and, asc, desc, eq, gte, lte, sql, type SQL } from 'drizzle-orm'
 import { incident, syncItem } from '../../db/schema'
-import { namesOf, NotFound, own, type Scope } from './common'
-import { iso, known, listParams, oneOf, pageOf, ParamError, text, time, type Query } from './params'
+import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
+import { iso, known, listParams, oneOf, pageOf, ParamError, text, time, timeEnd, type Query } from './params'
 import { INCIDENT_STATES } from '../models/incidents'
 import { isRecord } from '../models/util'
 
@@ -15,7 +15,7 @@ const shownState = sql<string>`case when ${incident.rejectedRule} is not null th
 
 type Row = typeof incident.$inferSelect
 
-function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>) {
+function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Awaited<ReturnType<typeof refNamesOf>>) {
   return {
     device: who.device(row.deviceId),
     incident_id: row.incidentId,
@@ -30,7 +30,9 @@ function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>) {
     user: row.whoUser,
     conversation: row.conversation,
     system: row.systemRef,
+    system_name: refs.system(row.systemRef),
     host: row.hostRef,
+    host_name: refs.host(row.hostRef),
     session: row.sessionRef,
     origin: { kind: row.originKind, tool: row.tool },
     occurrences: row.occurrences,
@@ -53,7 +55,7 @@ function conditions(scope: Scope, query: Query, period: boolean): SQL[] {
   const system = text(query, 'system')
   const host = text(query, 'host')
   const from = time(query, 'from')
-  const to = time(query, 'to')
+  const to = timeEnd(query, 'to')
   const model = oneOf(query, 'reached_model', REACH)
   const hostReach = oneOf(query, 'reached_host', REACH)
   const disk = oneOf(query, 'reached_disk', REACH)
@@ -87,8 +89,8 @@ export async function listIncidents(scope: Scope, query: Query) {
     scope.db.select().from(incident).where(where).orderBy(sql`${direction(column)} nulls last`, asc(incident.deviceId), asc(incident.incidentId)).limit(p.limit).offset(p.offset),
     scope.db.select({ n: sql<number>`count(*)::int` }).from(incident).where(where),
   ])
-  const who = await namesOf(scope.db, rows.map((r) => r.userId), rows.map((r) => r.deviceId))
-  return pageOf(rows.map((r) => present(r, who)), count?.n ?? 0, p)
+  const [who, refs] = await Promise.all([namesOf(scope.db, rows.map((r) => r.userId), rows.map((r) => r.deviceId)), refNamesOf(scope, rows.map((r) => r.systemRef), rows.map((r) => r.hostRef))])
+  return pageOf(rows.map((r) => present(r, who, refs)), count?.n ?? 0, p)
 }
 
 export async function incidentDetail(scope: Scope, deviceId: string, incidentId: string) {
@@ -100,10 +102,10 @@ export async function incidentDetail(scope: Scope, deviceId: string, incidentId:
     .from(syncItem)
     .where(and(eq(syncItem.stream, 'incidents'), eq(syncItem.deviceId, deviceId), eq(syncItem.subject, incidentId)))
     .orderBy(asc(syncItem.number))
-  const who = await namesOf(scope.db, [row.userId], [row.deviceId])
+  const [who, refs] = await Promise.all([namesOf(scope.db, [row.userId], [row.deviceId]), refNamesOf(scope, [row.systemRef], [row.hostRef])])
   return {
     v: 1,
-    incident: present(row, who),
+    incident: present(row, who, refs),
     history: items.map((item) => {
       const state = isRecord(item.payload) ? item.payload.state : undefined
       const decided = isRecord(state) ? state : {}
@@ -145,7 +147,7 @@ export async function incidentSummary(scope: Scope, query: Query) {
   return {
     v: 1,
     from: iso(time(query, 'from')),
-    to: iso(time(query, 'to')),
+    to: iso(timeEnd(query, 'to')),
     total: total[0]?.n ?? 0,
     occurrences: total[0]?.occurrences ?? 0,
     by_state: byState,

@@ -1,8 +1,7 @@
 <script setup lang="ts">
-// One account (administrator). The server has no endpoint for a single user, so the page reads the list of users and
-// shows the one in the address; the user's devices come from the list of devices. Every action here is the server's:
+// One account (administrator): GET /api/admin/users/<id>; the user's devices come from the list of devices (filtered by owner). Every action here is the server's:
 // the page asks before the ones that end sessions or cannot be taken back, and shows the server's refusal as it is.
-import type { AdminDevice, AdminUser, Invitation } from '~/utils/api-types'
+import type { AdminDevice, AdminUser, Invitation, Page } from '~/utils/api-types'
 import type { ConfirmAsker } from '~/utils/confirm'
 import type { ApiState } from '~/composables/useApi'
 
@@ -12,12 +11,11 @@ const route = useRoute()
 const router = useRouter()
 const session = useSession()
 const id = computed(() => param(route.params.id))
-const { data, state, reload } = useApi<AdminUser[]>(() => ({ path: '/api/admin/users' }))
-const devices = useApi<AdminDevice[]>(() => ({ path: '/api/admin/devices' }))
-const user = computed(() => data.value?.find((candidate) => candidate.id === id.value) ?? null)
-/** The list was read and the user is not in it: the same "not found" a missing record gets. */
-const view = computed<ApiState>(() => (state.value === 'ready' && !user.value ? 'missing' : state.value))
-const own = computed(() => (devices.data.value ?? []).filter((device) => device.userId === id.value))
+const { data: user, state, reload } = useApi<AdminUser>(() => ({ path: `/api/admin/users/${segment(id.value)}` }))
+const devices = useApi<Page<AdminDevice>>(() => ({ path: '/api/admin/devices', query: { user: id.value, limit: 200 } }))
+/** An unknown id is the server's 404: the same "not found" a missing record gets. */
+const view = computed<ApiState>(() => state.value)
+const own = computed(() => devices.data.value?.items ?? [])
 const self = computed(() => session.me.value?.id === id.value)
 const crumbs = computed(() => [{ to: '/admin/users', label: t('users.title') }])
 const back = computed(() => ({ to: '/admin/users', label: t('users.backToList') }))

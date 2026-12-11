@@ -1,11 +1,11 @@
-import { desc } from 'drizzle-orm'
-import { user } from '../../../db/schema'
+import { listUsers } from '../../../lib/manager/accounts'
 
-export default defineEventHandler(async (event) => {
+// GET /api/admin/users: the accounts. Role: admin.
+// Query (all optional): q (part of the name or the address, any case), role (admin, manager, operator), state (active,
+//   pending: no second factor yet, banned), sort (name, email, created; default name), order (default asc), page, limit (1 to 200; default 50).
+// Answer: {"v":1, "items":[{id, email, name, roles, banned, banReason (what the administrator typed when banning, else null),
+//   banExpires, twoFactorEnabled, createdAt}], page, limit, total, sort, order}.
+export default defineEventHandler((event) => shaped(event, async () => {
   const { app } = await requireRole(event, ['admin'])
-  const rows = await app.db
-    .select({ id: user.id, email: user.email, name: user.name, role: user.role, banned: user.banned, twoFactorEnabled: user.twoFactorEnabled, createdAt: user.createdAt })
-    .from(user)
-    .orderBy(desc(user.createdAt))
-  return rows.map(({ role, ...rest }) => ({ ...rest, roles: String(role ?? '').split(',').filter(Boolean) }))
-})
+  return listUsers(app.db, getQuery(event))
+}))

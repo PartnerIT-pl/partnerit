@@ -5,6 +5,7 @@ import { listRegistry } from '../../../lib/registry'
 // Query (all optional): q (part of the name, prefix or id), collisions=1 (only systems whose prefix another system uses), sort
 //   (last_seen_at, first_seen_at, name, prefix; default last_seen_at), order (default desc), page, limit (1 to 200).
 // Answer: {"v":1, "items":[{system_id, name, prefix, area, adopted (the first upload was an attach, not a creation),
+//   knowledge (true when the caller can open the knowledge page of the system: knowledge exists for it and the caller may read it),
 //   created:{by (the application's user label), user, device, at}, first_seen_at, last_seen_at,
 //   hosts:[{host_id, machine_name, addresses, fingerprints:[{kind, algorithm, value}], last_seen_at, system_ids}] (the host
 //   records placed in this system now; `system_ids` are all the systems a record is placed in, in the order they were added),

@@ -11,10 +11,10 @@
 import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNull, like, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
-import { kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, registryPlacement } from '../../db/schema'
+import { kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, registryPlacement, registrySystem } from '../../db/schema'
 import { isRecord } from '../models/util'
 import { collisionsOf, hostInSystem, hostsOf, placedAnywhere, placedIn, registryOf } from '../registry'
-import { namesOf, NotFound, own, type Scope } from './common'
+import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
 import { contains, flag, iso, known, listParams, pageOf, text, type Query } from './params'
 
 /** The system id the application uses for hosts that belong to no system and for areas. */
@@ -62,7 +62,12 @@ export async function listSystems(scope: Scope, query: Query) {
   const q = text(query, 'q')
   const where = and(
     scope.all ? undefined : inArray(kbSystem.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId))),
-    q ? ilike(kbSystem.systemId, contains(q)) : undefined,
+    q
+      ? or(
+        ilike(kbSystem.systemId, contains(q)),
+        inArray(kbSystem.systemId, scope.db.select({ id: registrySystem.systemId }).from(registrySystem).where(or(ilike(registrySystem.name, contains(q)), ilike(registrySystem.prefix, contains(q))))),
+      )
+      : undefined,
   )
   const column = { last_seen_at: kbSystem.lastSeenAt, first_seen_at: kbSystem.firstSeenAt, system_id: kbSystem.systemId }[p.sort]
   const direction = p.order === 'asc' ? asc : desc
@@ -132,10 +137,13 @@ async function systemCounts(scope: Scope, ids: string[]) {
 
 type FactRow = typeof kbFact.$inferSelect
 
-function presentFact(row: FactRow, who: Awaited<ReturnType<typeof namesOf>>) {
+function presentFact(row: FactRow, who: Awaited<ReturnType<typeof namesOf>>, refs: Awaited<ReturnType<typeof refNamesOf>>, current: boolean) {
   return {
     fact_id: row.factId,
     host_id: row.hostId,
+    host_name: refs.host(row.hostId),
+    // Whether this is the current version of its (host, key): always true unless `history=1`, which lists older versions too.
+    current,
     key: row.key,
     value: isRecord(row.value) ? (row.value.v ?? null) : null,
     collector: row.collector,
@@ -172,6 +180,7 @@ export async function listFacts(scope: Scope, systemId: string, query: Query, de
   const direction = p.order === 'asc' ? asc : desc
   let rows: FactRow[]
   let total: number
+  let currentIds: Set<string> | null = null
   if (history) {
     const where = and(hostInSystem(scope.db, kbFact.hostId, systemId), own(scope, kbFact.userId), ...filters)
     const column = p.sort === 'key' ? kbFact.key : kbFact.collectedAt
@@ -190,8 +199,15 @@ export async function listFacts(scope: Scope, systemId: string, query: Query, de
       scope.db.select({ n: count() }).from(cur).where(where).then((r) => r[0]?.n ?? 0),
     ])
   }
-  const who = await namesOf(scope.db, rows.map((r) => r.userId), rows.map((r) => r.deviceId))
-  return pageOf(rows.map((r) => presentFact(r, who)), total, page)
+  if (history && rows.length) {
+    // The versions on this page that are the latest of their host and key (among the facts the caller may read).
+    const hosts = [...new Set(rows.map((r) => r.hostId))]
+    const keys = [...new Set(rows.map((r) => r.key))]
+    const cur = currentFacts(scope, and(inArray(kbFact.hostId, hosts), inArray(kbFact.key, keys)))
+    currentIds = new Set((await scope.db.select({ id: cur.factId }).from(cur)).map((r) => r.id))
+  }
+  const [who, refs] = await Promise.all([namesOf(scope.db, rows.map((r) => r.userId), rows.map((r) => r.deviceId)), refNamesOf(scope, [], rows.map((r) => r.hostId))])
+  return pageOf(rows.map((r) => presentFact(r, who, refs, currentIds ? currentIds.has(r.factId) : true)), total, page)
 }
 
 interface DocumentVersionRow {

@@ -1,22 +1,19 @@
 <script setup lang="ts">
-// The accounts of the server (GET /api/admin/users; administrator). The endpoint gives every account at once and
-// neither filters nor sorts, so the filter, the order and the pages of this list are worked out in the browser; they
-// still live in the address, like on every other list. A new account gets no password from the administrator: the
-// server answers with a one-time invitation link, which this page shows once and never keeps.
-import type { AdminUser, Invitation } from '~/utils/api-types'
+// The accounts of the server (GET /api/admin/users; administrator). The server filters, sorts and pages the list; the
+// state of the list lives in the address, like on every other list. A new account gets no password from the administrator:
+// the server answers with a one-time invitation link, which this page shows once and never keeps.
+import type { AdminUser, Invitation, Page } from '~/utils/api-types'
 
 const { t, n } = useI18n()
 const label = useLabel()
 const session = useSession()
 const { announce } = useAnnounce()
 const list = useListQuery({ filters: ['q', 'role', 'state'], sorts: ['name', 'email', 'created'], defaultSort: 'name', defaultOrder: 'asc', descendingFirst: ['created'] })
-const { data, state, busy, reload } = useApi<AdminUser[]>(() => ({ path: '/api/admin/users' }))
-const { filtered, shown } = useLocalList(list, () => data.value ?? [], {
-  match: (user, values) => holds(`${user.name} ${user.email}`, values.q ?? '') && (!values.role || user.roles.includes(values.role)) && (!values.state || userStateOf(user) === values.state),
-  keys: { name: (user) => user.name, email: (user) => user.email, created: (user) => user.createdAt },
-})
-watch([state, () => JSON.stringify(list.values.value)], () => {
-  if (state.value === 'ready') announce(filtered.value.length ? t('users.found', { count: n(filtered.value.length) }) : t('filters.noMatch'))
+const { data, state, busy, reload } = useApi<Page<AdminUser>>(() => ({ path: '/api/admin/users', query: list.apiQuery.value }))
+const shown = computed(() => data.value?.items ?? [])
+const total = computed(() => data.value?.total ?? 0)
+watch(data, (page) => {
+  if (page) announce(page.total ? t('users.found', { count: n(page.total) }) : t('filters.noMatch'))
 })
 
 const roles = computed(() => ROLES.map((value) => ({ value, label: label('role', value) })))
@@ -109,7 +106,7 @@ async function submit() {
 
       <div v-if="shown.length" class="table-wrap">
         <table class="data-table" :aria-busy="busy">
-          <caption>{{ t('users.caption', { count: n(filtered.length) }) }}</caption>
+          <caption>{{ t('users.caption', { count: n(total) }) }}</caption>
           <thead>
             <tr>
               <SortHeader :list="list" column="name" :label="t('users.name')" />
@@ -138,8 +135,8 @@ async function submit() {
           </tbody>
         </table>
       </div>
-      <ListEmpty v-else-if="filtered.length === 0" :list="list" :empty="t('users.empty')" />
-      <ListPagination :list="list" :total="filtered.length" :page="list.page.value" :limit="list.limit.value" :shown="shown.length" />
+      <ListEmpty v-else-if="total === 0" :list="list" :empty="t('users.empty')" />
+      <ListPagination :list="list" :total="total" :page="list.page.value" :limit="list.limit.value" :shown="shown.length" />
       <p v-if="shown.length" class="muted">{{ t('common.timesUtc') }}</p>
     </template>
   </div>

@@ -1,6 +1,6 @@
-import { and, count, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm'
+import { and, count, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import type { Db } from './db'
-import { device, oauthClient, user } from '../db/schema'
+import { device, oauthClient } from '../db/schema'
 import { MAX_PENDING_DEVICES, PENDING_DEVICE_TTL_SECONDS } from './constants'
 import { revokeRefreshTokens } from './revocation'
 
@@ -46,28 +46,6 @@ export async function markDeviceSeen(db: Db, clientId: string, newLogin: boolean
       lastSeenAt: sql`now()`,
     })
     .where(and(eq(device.clientId, clientId), isNull(device.revokedAt)))
-}
-
-/**
- * Devices that completed at least one login. A device of a deleted user stays in the list (the user row is gone, so
- * `userName` and `userEmail` are null while `userId` still names the former owner); it is revoked when the user is deleted.
- */
-export function listDevices(db: Db) {
-  return db
-    .select({
-      id: device.clientId,
-      name: device.name,
-      userId: device.userId,
-      userName: user.name,
-      userEmail: user.email,
-      firstSeenAt: device.firstSeenAt,
-      lastSeenAt: device.lastSeenAt,
-      revokedAt: device.revokedAt,
-    })
-    .from(device)
-    .leftJoin(user, eq(user.id, device.userId))
-    .where(isNotNull(device.userId))
-    .orderBy(desc(device.lastSeenAt))
 }
 
 /**

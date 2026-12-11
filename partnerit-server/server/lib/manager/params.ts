@@ -49,6 +49,17 @@ export function time(query: Query, name: string): Date | undefined {
   return date
 }
 
+/**
+ * The end of a period (`to` filters, compared with "at or before"): like `time`, but a bare date ("2026-12-01") means the
+ * whole day, so it becomes the last millisecond of that day (UTC). A date-time is taken as it is.
+ */
+export function timeEnd(query: Query, name: string): Date | undefined {
+  const date = time(query, name)
+  if (date === undefined) return undefined
+  const value = query[name]
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(date.getTime() + 24 * 3600 * 1000 - 1) : date
+}
+
 export function integer(query: Query, name: string, min: number, max: number): number | undefined {
   const value = single(query, name)
   if (value === undefined) return undefined
@@ -74,9 +85,9 @@ export interface ListParams<S extends string> {
 }
 
 /** `page` (from 1), `limit` (1 to MAX_PAGE_SIZE), `sort` (one of `sorts`) and `order`. */
-export function listParams<S extends string>(query: Query, sorts: readonly S[], defaultSort: S, defaultOrder: 'asc' | 'desc' = 'desc'): ListParams<S> {
+export function listParams<S extends string>(query: Query, sorts: readonly S[], defaultSort: S, defaultOrder: 'asc' | 'desc' = 'desc', sizes: { max?: number; default?: number } = {}): ListParams<S> {
   const page = integer(query, 'page', 1, 1_000_000) ?? 1
-  const limit = integer(query, 'limit', 1, MAX_PAGE_SIZE) ?? DEFAULT_PAGE_SIZE
+  const limit = integer(query, 'limit', 1, sizes.max ?? MAX_PAGE_SIZE) ?? sizes.default ?? DEFAULT_PAGE_SIZE
   return { page, limit, offset: (page - 1) * limit, sort: oneOf(query, 'sort', sorts) ?? defaultSort, order: oneOf(query, 'order', ['asc', 'desc'] as const) ?? defaultOrder }
 }
 

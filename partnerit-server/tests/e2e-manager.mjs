@@ -378,7 +378,7 @@ check((await get('admin', '/api/manager/settings/ticket-lifetime')).data?.second
 const snapshotRoutes = ['/api/manager/incidents?limit=200', '/api/manager/audit?limit=200', '/api/manager/audit/chains', '/api/manager/issues?limit=200&include_deleted=1', '/api/manager/knowledge/systems', `/api/manager/knowledge/systems/${S1}`,
   `/api/manager/knowledge/systems/${S1}/facts?history=1`, `/api/manager/knowledge/documents/${docId}`, '/api/manager/incidents/summary']
 const before = await Promise.all(snapshotRoutes.map(async (r) => (await get('mgr', r)).text))
-const flagsBefore = (await get('mgr', '/api/sync/flags?limit=500')).data.flags.length
+const flagsBefore = (await get('mgr', '/api/sync/flags?limit=500')).data.total
 const repeats = []
 for (const [dev, stream, payloads, up] of [[devA, 'incidents', incidentsA, ups.incA], [devB, 'incidents', incidentsB, ups.incB], [devA, 'audit', auditA, ups.audA], [devB, 'audit', auditB, ups.audB],
   [devA, 'beads', beadsA, ups.beaA], [devB, 'beads', beadsB, ups.beaB], [devA, 'kb', kbA, ups.kbA], [devB, 'kb', kbB, ups.kbB]]) {
@@ -387,7 +387,7 @@ for (const [dev, stream, payloads, up] of [[devA, 'incidents', incidentsA, ups.i
 }
 check(repeats.every(Boolean), 'the second upload of every batch is answered duplicate or rejected, as before')
 const after = await Promise.all(snapshotRoutes.map(async (r) => (await get('mgr', r)).text))
-check(before.every((text, i) => text === after[i]) && (await get('mgr', '/api/sync/flags?limit=500')).data.flags.length === flagsBefore, 'after the repeated upload every answer of the manager API is the same, and no new flag was raised', snapshotRoutes.filter((_, i) => before[i] !== after[i]).join())
+check(before.every((text, i) => text === after[i]) && (await get('mgr', '/api/sync/flags?limit=500')).data.total === flagsBefore, 'after the repeated upload every answer of the manager API is the same, and no new flag was raised', snapshotRoutes.filter((_, i) => before[i] !== after[i]).join())
 
 // ---- more items after the first read: the views follow ----
 const more = await send(devB, 'incidents', [decision('inc-b1', 'dismissed', 'user-b', '2026-12-03T10:00:00.000Z')])

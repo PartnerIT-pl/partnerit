@@ -23,7 +23,13 @@ export function useDevices() {
         const me = await session.ensure()
         if (!me) return
         if (me.roles.includes('admin') || me.roles.includes('manager')) {
-          const devices = await $fetch<AdminDevice[]>('/api/admin/devices')
+          // Every device, by pages of the largest size the server gives.
+          const devices: AdminDevice[] = []
+          for (let page = 1; ; page++) {
+            const answer = await $fetch<Page<AdminDevice>>('/api/admin/devices', { query: { limit: 200, page, sort: 'name', order: 'asc' } })
+            devices.push(...answer.items)
+            if (devices.length >= answer.total || answer.items.length === 0) break
+          }
           // A device of a deleted user keeps the user's identifier but not the name: the option says so instead.
           const whose = (device: AdminDevice) => device.userName ?? (device.userId ? t('devices.deletedUser') : null)
           found = devices.map((device) => ({ value: device.id, label: whose(device) ? `${device.name} (${whose(device)})` : device.name }))

@@ -1,18 +1,10 @@
-import { and, desc, eq, type SQL } from 'drizzle-orm'
-import { syncFlag } from '../../db/schema'
-import { SYNC_DEFAULT_PAGE, SYNC_MAX_PAGE } from '../../lib/constants'
+import { listFlags } from '../../lib/manager/flags'
 
-// Conflicts (a repeat that differs from the stored item), audit chain breaks and refused payloads, newest first.
-// Query: kind (conflict, chain_break, secret_suspected), device, limit.
-export default defineEventHandler((event) => shaped(event, async () => {
-  const { app } = await requireRole(event, ['admin', 'manager'])
-  const query = getQuery(event)
-  const where: SQL[] = []
-  if (typeof query.kind === 'string' && query.kind) where.push(eq(syncFlag.kind, query.kind))
-  if (typeof query.device === 'string' && query.device) where.push(eq(syncFlag.deviceId, query.device))
-  const limit = Math.min(Math.max(Number(query.limit ?? SYNC_DEFAULT_PAGE) || SYNC_DEFAULT_PAGE, 1), SYNC_MAX_PAGE)
-  const rows = await app.db.select().from(syncFlag).where(and(...where)).orderBy(desc(syncFlag.id)).limit(limit)
-  return {
-    flags: rows.map((r) => ({ id: r.id, kind: r.kind, device: r.deviceId, user: r.userId, stream: r.stream, number: r.number, detail: r.detail, created_at: r.createdAt.toISOString() })),
-  }
-}))
+// GET /api/sync/flags: what the intake noticed while the devices uploaded: conflicts (a repeat that differs from the stored
+// item), breaks in an audit chain and payloads refused as a suspected secret, newest first.
+// Roles: admin and manager (all flags), operator (flags raised by their own uploads).
+// Query (all optional): kind (conflict, chain_break, secret_suspected), device (device id), order (default desc: newest
+//   first), page, limit (1 to 500; default 100).
+// Answer: {"v":1, "items":[{id, kind, device:{id,name}, user:{id,name}, stream, number, detail, created_at}], page, limit, total,
+//   sort, order}. A deleted user or device keeps its id and has no name. Errors have the shape of the manager API.
+export default defineEventHandler((event) => manage(event, (scope) => listFlags(scope, getQuery(event))))

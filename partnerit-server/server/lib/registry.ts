@@ -18,7 +18,7 @@ import type { Db } from './db'
 import { kbFact, kbNote, kbSystem, kbSystemUser, registryAddress, registryDownload, registryFingerprint, registryHost, registryPlacement, registrySystem } from '../db/schema'
 import { FINGERPRINT_KINDS } from './models/registry'
 import { isRecord } from './models/util'
-import { namesOf, NotFound, type Scope } from './manager/common'
+import { namesOf, NotFound, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, pageOf, ParamError, text, type Query } from './manager/params'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 
@@ -304,15 +304,6 @@ function intParam(value: unknown, min: number, max: number, name: string): numbe
 
 // ---- manager views ----
 
-/** The systems an operator may see: those they created or uploaded knowledge about. */
-const registryVisible = (scope: Scope): SQL | undefined =>
-  scope.all
-    ? undefined
-    : or(
-      eq(registrySystem.createdUserId, scope.userId),
-      inArray(registrySystem.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId))),
-    )
-
 const REGISTRY_SORTS = ['last_seen_at', 'first_seen_at', 'name', 'prefix'] as const
 
 /**
@@ -358,6 +349,12 @@ export async function listRegistry(scope: Scope, query: Query) {
     : []
   const systemsOf = (hostId: string) => placementRows.filter((p) => p.hostId === hostId).map((p) => p.systemId)
   const who = await namesOf(scope.db, rows.map((r) => r.createdUserId), rows.map((r) => r.createdDeviceId))
+  // Whether the caller can open the knowledge page of the system: it has a record in the knowledge base that they may read
+  // (the same rule as GET /api/manager/knowledge/systems/<id>: an operator reads the systems they uploaded knowledge about).
+  const withKnowledge = ids.length
+    ? new Set((await scope.db.select({ id: kbSystem.systemId }).from(kbSystem)
+      .where(and(inArray(kbSystem.systemId, ids), scope.all ? undefined : inArray(kbSystem.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId)))))).map((r) => r.id))
+    : new Set<string>()
   return pageOf(
     rows.map((r) => {
       const c = collisions.get(r.systemId) ?? { hosts: [], prefix: [], shared: [] }
@@ -367,6 +364,7 @@ export async function listRegistry(scope: Scope, query: Query) {
         prefix: r.prefix,
         area: r.area,
         adopted: r.adopted,
+        knowledge: withKnowledge.has(r.systemId),
         created: { by: r.createdBy, user: who.user(r.createdUserId), device: who.device(r.createdDeviceId), at: r.createdRank < 9 ? iso(r.createdAt) : null },
         first_seen_at: iso(r.firstSeenAt),
         last_seen_at: iso(r.lastSeenAt),

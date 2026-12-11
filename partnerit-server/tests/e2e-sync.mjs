@@ -70,7 +70,7 @@ await post(devA.token, 'incidents', [item(2, incident(2, { state: 'closed' }))])
 const stored2 = await http('GET', `/api/sync/items?device=${devA.deviceId}&stream=incidents&after=1&limit=1`, { jar: sessions.alice })
 check(stored2.data?.items?.[0]?.number === 2 && stored2.data.items[0].sha256 === sha(incident(2)) && stored2.data.items[0].payload.state === 'open', 'the conflicting repeat did not overwrite the stored item')
 const flags1 = await http('GET', '/api/sync/flags?kind=conflict&device=' + devA.deviceId, { jar: sessions.alice })
-check(flags1.data?.flags?.length === 1 && flags1.data.flags[0].number === 2 && flags1.data.flags[0].detail.offered_sha256 === sha(incident(2, { state: 'closed' })) && flags1.data.flags[0].detail.stored_sha256 === sha(incident(2)),
+check(flags1.data?.items?.length === 1 && flags1.data.total === 1 && flags1.data.items[0].number === 2 && flags1.data.items[0].detail.offered_sha256 === sha(incident(2, { state: 'closed' })) && flags1.data.items[0].detail.stored_sha256 === sha(incident(2)),
   'the conflict is recorded once (both hashes), also when the client retries it', JSON.stringify(flags1.data).slice(0, 200))
 const overlap = await post(devA.token, 'incidents', incidents(3, 5))
 check(overlap.status === 200 && overlap.data.acked === 5 && overlap.data.results.map((r) => r.status).join() === 'duplicate,stored,stored', 'a batch that overlaps stored numbers stores only the new ones', overlap.text.slice(0, 200))
@@ -144,7 +144,7 @@ const a3 = await post(devA.token, 'audit', [audit(6), audit(7, { prev: sha('some
 check(a3.status === 200 && a3.data.acked === 8 && a3.data.chain_breaks.join() === '7' && a3.data.results.every((r) => r.status === 'stored'),
   'audit: a record whose prev is not the previous hash is stored and reported as chain_break 7; the next record that links to it is fine', a3.text.slice(0, 240))
 const breaks = await http('GET', `/api/sync/flags?kind=chain_break&device=${auditDevice}`, { jar: sessions.alice })
-check(breaks.data?.flags?.length === 1 && breaks.data.flags[0].number === 7 && breaks.data.flags[0].detail.reason === 'broken_link', 'audit: the break is visible to a manager with its number and reason', JSON.stringify(breaks.data).slice(0, 200))
+check(breaks.data?.items?.length === 1 && breaks.data.items[0].number === 7 && breaks.data.items[0].detail.reason === 'broken_link', 'audit: the break is visible to a manager with its number and reason', JSON.stringify(breaks.data).slice(0, 200))
 const auditItems = await http('GET', `/api/sync/items?device=${auditDevice}&stream=audit`, { jar: sessions.alice })
 check(auditItems.data?.items?.length === 8 && auditItems.data.items[6].payload.prev === sha('some other record'), 'audit: the broken record itself is kept as evidence')
 // A record whose body was changed after its hash was made: the link to the record before holds, the content is not the hashed one.
@@ -152,8 +152,8 @@ const a4 = await post(devA.token, 'audit', [audit(9), audit(10, { tamper: (r) =>
 check(a4.status === 200 && a4.data.acked === 11 && a4.data.chain_breaks.join() === '10' && a4.data.results.every((r) => r.status === 'stored'),
   'audit: a record whose body does not hash to its hash is stored and flagged (chain_break 10), the record after it is fine', a4.text.slice(0, 240))
 const hashBreaks = await http('GET', `/api/sync/flags?kind=chain_break&device=${auditDevice}`, { jar: sessions.alice })
-const hashFlag = hashBreaks.data?.flags?.find((f) => f.number === 10)
-check(hashBreaks.data?.flags?.length === 2 && hashFlag?.detail.reason === 'bad_hash', 'audit: the flag of the changed record says bad_hash', JSON.stringify(hashBreaks.data).slice(0, 300))
+const hashFlag = hashBreaks.data?.items?.find((f) => f.number === 10)
+check(hashBreaks.data?.items?.length === 2 && hashFlag?.detail.reason === 'bad_hash', 'audit: the flag of the changed record says bad_hash', JSON.stringify(hashBreaks.data).slice(0, 300))
 const stub = (seq) => ({ ...audit(seq).payload, data: {}, withheld: { reason: 'oversized', bytes: 999999 } })
 const a5 = await post(devA.token, 'audit', [item(12, stub(12))])
 check(a5.status === 200 && a5.data.chain_breaks.length === 0, 'audit: a stub (data withheld by the application) cannot be recomputed and is not flagged', a5.text.slice(0, 200))
@@ -184,7 +184,7 @@ const rejectedRow = await http('GET', `/api/sync/items?device=${devA.deviceId}&s
 check(rejectedRow.data?.items?.length === 2 && rejectedRow.data.items.every((i) => i.payload === null && i.rejected_rule) && !JSON.stringify(rejectedRow.data).includes('OPENSSH') && !JSON.stringify(rejectedRow.data).includes('fake-token-value'),
   'secret_suspected: the payload is not stored (the row keeps the number and the rule only)')
 const secretFlags = await http('GET', '/api/sync/flags?kind=secret_suspected', { jar: sessions.alice })
-check(secretFlags.data?.flags?.some((f) => f.number === 22 && f.detail.rule === 'private_key_block') && !JSON.stringify(secretFlags.data).includes('OPENSSH'), 'secret_suspected: the manager sees the flag with the rule name and no content')
+check(secretFlags.data?.items?.some((f) => f.number === 22 && f.detail.rule === 'private_key_block') && !JSON.stringify(secretFlags.data).includes('OPENSSH'), 'secret_suspected: the manager sees the flag with the rule name and no content')
 const retry = await post(devA.token, 'incidents', [item(22, pem)])
 check(retry.data?.results?.[0]?.status === 'rejected', 'secret_suspected: sending the same rejected item again gives the same answer')
 
@@ -198,7 +198,15 @@ const asOperator = await http('GET', '/api/sync/items?stream=incidents&limit=500
 check(asOperator.status === 200 && asOperator.data.items.length === 1 && asOperator.data.items[0].user === opie.id, 'read side: an operator sees only the items they uploaded')
 const operatorOther = await http('GET', `/api/sync/items?device=${devA.deviceId}&stream=incidents`, { jar: sessions.opie })
 check(operatorOther.status === 200 && operatorOther.data.items.length === 0, "read side: an operator asking for another user's device gets nothing")
-check((await http('GET', '/api/sync/flags', { jar: sessions.opie })).status === 403, 'read side: an operator may not read the flags (403)')
+const opieFlags = await http('GET', '/api/sync/flags?limit=500', { jar: sessions.opie })
+const allFlags = await http('GET', '/api/sync/flags?limit=500', { jar: sessions.alice })
+check(opieFlags.status === 200 && opieFlags.data?.total > 0 && opieFlags.data.items.length === opieFlags.data.total && opieFlags.data.items.every((f) => f.user?.id === opie.id && f.device?.id === devO.deviceId && f.device.name === 'sync-opie-laptop') &&
+  allFlags.data?.total > opieFlags.data.total, 'read side: an operator reads only the flags of their own uploads, with the names of the device and the user', JSON.stringify(opieFlags.data?.items?.[0]))
+const flagPage1 = await http('GET', '/api/sync/flags?limit=1', { jar: sessions.alice })
+const flagPage2 = await http('GET', '/api/sync/flags?limit=1&page=2', { jar: sessions.alice })
+check(flagPage1.data?.items?.length === 1 && flagPage1.data.total === allFlags.data.total && flagPage1.data.page === 1 && flagPage2.data?.page === 2 && flagPage2.data.items[0]?.id < flagPage1.data.items[0].id, 'the flags are paged with a total, newest first', JSON.stringify([flagPage1.data?.total, flagPage2.data?.items?.[0]?.id, flagPage1.data?.items?.[0]?.id]))
+const badKind = await http('GET', '/api/sync/flags?kind=bogus', { jar: sessions.alice })
+check(badKind.status === 400 && badKind.data?.v === 1 && badKind.data.error === 'invalid_request', 'an unknown flag kind is a 400 in the shaped error', JSON.stringify(badKind.data))
 check((await http('GET', '/api/sync/flags', { jar: adminJar })).status === 200, 'read side: the administrator reads the flags')
 check((await http('GET', '/api/sync/items')).status === 401 && (await http('GET', '/api/sync/flags')).status === 401, 'read side: without a session both routes answer 401')
 check((await http('GET', '/api/sync/items', { headers: bearer(devA.token) })).status === 401, 'read side: the application token does not open the browser routes (401)')
@@ -245,7 +253,7 @@ if (second.error) {
   check(mismatch.status === 401 && mismatch.data?.error === 'unknown_device', "a token whose device now belongs to another user is refused (401 unknown_device)", `${mismatch.status} ${mismatch.text}`)
   check((await state(second.access_token)).status === 200, "the device's new user is accepted")
   // Several logins of alternating users on one device without any pause: the owner is always the user of the last one.
-  const ownerOf = async () => (await http('GET', '/api/admin/devices', { jar: adminJar, ip: '10.0.0.1' })).data?.find((d) => d.id === devS.deviceId)?.userId
+  const ownerOf = async () => (await http('GET', '/api/admin/devices?limit=200', { jar: adminJar, ip: '10.0.0.1' })).data?.items?.find((d) => d.id === devS.deviceId)?.userId
   let lastUser = opie
   let ownerOk = (await ownerOf()) === opie.id
   for (const user of [rita, opie, rita, opie, rita]) {

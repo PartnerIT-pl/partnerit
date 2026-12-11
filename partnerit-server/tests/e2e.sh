@@ -100,6 +100,10 @@ E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" E
 "${LIM[@]}" npx tsx tests/locale-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
+# Query-string parsing of the manager API (inclusive end of a date-only `to`, page bounds); needs no server.
+"${LIM[@]}" npx tsx tests/params-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
+
 # Synchronisation intake: checks that need no server (tokens, secret rules, validation), then the HTTP scenarios.
 "${LIM[@]}" npx tsx tests/sync-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))

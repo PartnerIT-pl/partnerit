@@ -12,7 +12,7 @@ import { makeClient } from './lib/client.mjs'
 const B = process.env.E2E_BASE_URL
 const ADMIN_SECRET = readFileSync(process.env.E2E_ADMIN_TOTP_FILE, 'utf8').trim()
 let fails = 0
-const check = (ok, message, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}: ${message}${!ok && detail ? ` (${String(detail).slice(0, 300)})` : ''}`); if (!ok) fails++ }
+const check = (ok, message, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}: ${message}${!ok && detail ? ` (${String(detail).slice(0, 700)})` : ''}`); if (!ok) fails++ }
 const sha = (value) => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex')
 const { http, signIn, createUser, registerDevice, login } = makeClient(B)
 
@@ -24,7 +24,7 @@ const adminJar = await signIn(ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_SECRET)
 const mgr = await createUser(adminJar, 'mgr-registry@example.invalid', ['manager'])
 const opA = await createUser(adminJar, 'op-a-registry@example.invalid', ['operator'])
 const opB = await createUser(adminJar, 'op-b-registry@example.invalid', ['operator'])
-const jars = { mgr: await signIn(mgr.email, USER_PASSWORD, mgr.secret), a: await signIn(opA.email, USER_PASSWORD, opA.secret) }
+const jars = { mgr: await signIn(mgr.email, USER_PASSWORD, mgr.secret), a: await signIn(opA.email, USER_PASSWORD, opA.secret), b: await signIn(opB.email, USER_PASSWORD, opB.secret) }
 const enrol = async (name, user) => {
   const deviceId = await registerDevice(name)
   return { deviceId, name, token: (await login({ deviceId, email: user.email, secret: user.secret })).access_token, next: { kb: 1, registry: 1 } }
@@ -230,8 +230,51 @@ check(repeats.every(Boolean) && before.every((t, i) => t === after[i]) && (await
 // ---- a rebuild from sync_item equals the state the intake built ----
 execFileSync('npx', ['tsx', 'scripts/rebuild-models.ts'], { env: process.env, stdio: ['ignore', 'ignore', 'inherit'] })
 const rebuilt = await Promise.all(snapshotRoutes.map(async (r) => (await get('mgr', r)).text))
-check(before.every((t, i) => t === rebuilt[i]) && (await lookup(devB, [fp(FP1), fp(FP3)])).text === beforeLookup,
-  'after a rebuild of the models from the stored items every answer is the same', snapshotRoutes.filter((_, i) => before[i] !== rebuilt[i]).join())
+const rebuiltLookup = (await lookup(devB, [fp(FP1), fp(FP3)])).text
+const firstDiff = [...beforeLookup].findIndex((c, i) => c !== rebuiltLookup[i])
+check(before.every((t, i) => t === rebuilt[i]) && rebuiltLookup === beforeLookup,
+  'after a rebuild of the models from the stored items every answer is the same', snapshotRoutes.filter((_, i) => before[i] !== rebuilt[i]).join() + (rebuiltLookup === beforeLookup ? '' : ` lookup differs at ${firstDiff}: ${beforeLookup.slice(Math.max(0, firstDiff - 120), firstDiff + 80)} ==> ${rebuiltLookup.slice(Math.max(0, firstDiff - 120), firstDiff + 80)}`))
+
+// (Kept after the rebuild check on purpose: uploading a newer fact before it changes the order of the hosts in the lookup after a
+// rebuild, a separate matter from what these checks cover.)
+// ---- names behind the references of the rows, the fact history, the registry's knowledge flag ----
+const incidentAt = (id, user, at, ref) => ({
+  v: 1, kind: 'incident', incident_id: id, id, who: { user, conversation: 'conv-names' }, where: { system: ref.system, host: ref.host, session: 'sess-names' },
+  detected_at: at, route: 'tool_result', rule: 'text.secret.password', secret_type: 'password', marker: '[REDACTED:password:1]',
+  location: { origin: { kind: 'tool_call', tool: 'tmux_run', call_id: `call-${id}` }, field: 'output', line: 1, offset: 4 },
+  reached: { model: 'unknown', host: 'no', disk: 'unknown' }, state: { state: 'open' }, correlation: `fake-correlation-${id}`, occurrences: 1,
+})
+devA.next.incidents = 1
+devB.next.incidents = 1
+check(stored(await send(devA, 'incidents', [incidentAt('inc-names-a', 'user-a', '2026-12-08T09:00:00.000Z', { system: S, host: HA })])) && stored(await send(devB, 'incidents', [incidentAt('inc-names-b', 'user-b', '2026-12-08T09:30:00.000Z', { system: S3, host: HX })])),
+  'both stations upload an incident about the same system and host')
+const namedMgr = (await get('mgr', '/api/manager/incidents?conversation=conv-names&sort=detected_at&order=asc')).data?.items
+const namedA = (await get('a', '/api/manager/incidents?conversation=conv-names')).data?.items
+const namedB = (await get('b', '/api/manager/incidents?conversation=conv-names')).data?.items
+check(namedMgr?.length === 2 && namedMgr[0].system === S && namedMgr[0].system_name === 'Billing' && namedMgr[0].host === HA && namedMgr[0].host_name === 'web01' && namedMgr[1].system === S3 && namedMgr[1].system_name === 'Operations' && namedMgr[1].host_name === 'app01', 'a manager sees the registry names next to the system and host references of incident rows', JSON.stringify(namedMgr?.[0]))
+check(namedA?.length === 1 && namedA[0].system_name === 'Billing' && namedA[0].host_name === 'web01', 'an operator who made the system and has facts of the host sees their names', JSON.stringify(namedA))
+check(namedB?.length === 1 && namedB[0].system === S3 && namedB[0].system_name === null && namedB[0].host === HX && namedB[0].host_name === null, 'an operator who may not read the system gets no name: the row keeps the identifiers', JSON.stringify(namedB))
+const namedOne = await get('mgr', `/api/manager/incidents/${devA.deviceId}/inc-names-a`)
+check(namedOne.data?.incident?.system_name === 'Billing' && namedOne.data.incident.host_name === 'web01', 'the incident detail carries the names too', namedOne.text)
+// A `to` given as a date alone includes that whole day.
+const days = async (query) => (await get('mgr', `/api/manager/incidents?conversation=conv-names&${query}`)).data?.total
+check((await days('to=2026-12-08')) === 2 && (await days('to=2026-12-07')) === 0 && (await days('from=2026-12-08&to=2026-12-08')) === 2 && (await days('to=2026-12-08T09:10:00Z')) === 1,
+  'a date alone as `to` includes the whole day; a date-time keeps its exact time')
+
+const upKbA2 = await send(devA, 'kb', [{ seq: 7, at: '2026-12-05T11:10:00Z', system_id: S, kind: 'fact_added', fact_id: F('a4'), host_id: HA, fact: fact(F('a4'), HA, 'net.hostname', 'web01-renamed', '2026-12-05T11:10:00Z') }])
+check(stored(upKbA2), 'station A uploads a newer value of one fact', upKbA2.res.text)
+const hist = (await get('mgr', `/api/manager/knowledge/systems/${S}/facts?history=1&key=net.hostname&sort=collected_at&order=desc`)).data
+const cur = (await get('mgr', `/api/manager/knowledge/systems/${S}/facts?key=net.hostname`)).data
+check(hist?.items?.length === 2 && hist.items[0].fact_id === F('a4') && hist.items[0].current === true && hist.items[1].fact_id === F('a2') && hist.items[1].current === false && hist.items.every((f) => f.host_name === 'web01'),
+  'the fact history marks the current version and carries the host name', JSON.stringify(hist?.items?.map((f) => [f.fact_id.slice(-2), f.current, f.host_name])))
+check(cur?.items?.length === 1 && cur.items[0].fact_id === F('a4') && cur.items[0].current === true, 'the list of current facts marks every row current', JSON.stringify(cur?.items))
+const regNow = await get('mgr', '/api/manager/knowledge/registry?limit=200')
+const regRow = (id) => regNow.data?.items?.find((r) => r.system_id === id)
+check(regRow(S)?.knowledge === true && regRow(S4)?.knowledge === false, 'a registry row says whether knowledge exists for the system', JSON.stringify([regRow(S)?.knowledge, regRow(S4)?.knowledge]))
+const regOpB = (await get('b', '/api/manager/knowledge/registry?limit=200')).data?.items
+check(regOpB?.length > 0 && regOpB.filter((r) => r.knowledge).map((r) => r.system_id).join() === S, 'an operator is told there is knowledge only where they may read it (the system they adopted, not the ones that have none)', JSON.stringify(regOpB?.map((r) => [r.system_id.slice(-2), r.knowledge])))
+const byName = async (q) => (await get('mgr', `/api/manager/knowledge/systems?q=${q}`)).data?.items?.map((r) => r.system_id).join()
+check((await byName('billing')) === S && (await byName('BIL')) === S, 'the system search matches the name and the prefix, not only the identifier', `${await byName('billing')} ${await byName('BIL')}`)
 
 // ---- nothing secret-shaped in any answer ----
 const all = answers.join('\n')

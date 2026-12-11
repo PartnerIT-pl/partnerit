@@ -7,4 +7,6 @@ import { listFacts } from '../../../../../lib/manager/knowledge'
 //   include_gone (1: keys whose latest version is gone), sort (key, collected_at; default key), order (default asc), page,
 //   limit (1 to 200; default 50).
 // Answer: {"v":1, "items":[fact...], page, limit, total, sort, order}; a fact is described in GET .../systems/<id>.
+// A fact also carries host_name (the registry's machine name of its host; null when unknown or not readable by the caller) and
+// current (true for the current version of its host and key; with history=1 older versions have false).
 export default defineEventHandler((event) => manage(event, (scope) => listFacts(scope, pathParam(event, 'system'), getQuery(event))))

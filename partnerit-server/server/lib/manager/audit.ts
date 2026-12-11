@@ -4,8 +4,8 @@ import { and, asc, desc, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-or
 import { auditRecord, device, syncFlag, syncItem, syncStream } from '../../db/schema'
 import { CHAIN_BREAKS_SHOWN, chainState, type ChainBreak } from '../models/audit'
 import { isRecord } from '../models/util'
-import { namesOf, NotFound, own, type Scope } from './common'
-import { flag, iso, known, listParams, oneOf, pageOf, ParamError, text, time, type Query } from './params'
+import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
+import { flag, iso, known, listParams, oneOf, pageOf, ParamError, text, time, timeEnd, type Query } from './params'
 
 const SORTS = ['ts', 'received_at', 'kind', 'user', 'device'] as const
 const FILTERS = ['from', 'to', 'kind', 'user', 'device', 'conversation', 'system', 'host', 'session', 'outcome', 'tool'] as const
@@ -13,7 +13,7 @@ const OUTCOMES = ['ok', 'error', 'refused', 'approved', 'cancelled', 'timed_out'
 
 type Row = typeof auditRecord.$inferSelect
 
-function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>) {
+function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Awaited<ReturnType<typeof refNamesOf>>) {
   return {
     device: who.device(row.deviceId),
     number: row.number,
@@ -24,7 +24,9 @@ function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>) {
     user: row.whoUser,
     conversation: row.conversation,
     system: row.systemRef,
+    system_name: refs.system(row.systemRef),
     host: row.hostRef,
+    host_name: refs.host(row.hostRef),
     session: row.sessionRef,
     tool: row.tool,
     outcome: row.outcome,
@@ -39,7 +41,7 @@ export async function listAudit(scope: Scope, query: Query) {
   known(query, FILTERS)
   const p = listParams(query, SORTS, 'ts')
   const from = time(query, 'from')
-  const to = time(query, 'to')
+  const to = timeEnd(query, 'to')
   if (from && to && from > to) throw new ParamError('from is after to')
   const outcome = oneOf(query, 'outcome', OUTCOMES)
   const [kind, user, dev, conversation, system, host, session, tool] = ['kind', 'user', 'device', 'conversation', 'system', 'host', 'session', 'tool'].map((n) => text(query, n))
@@ -63,8 +65,8 @@ export async function listAudit(scope: Scope, query: Query) {
     scope.db.select().from(auditRecord).where(where).orderBy(sql`${direction(column)} nulls last`, asc(auditRecord.deviceId), asc(auditRecord.number)).limit(p.limit).offset(p.offset),
     scope.db.select({ n: sql<number>`count(*)::int` }).from(auditRecord).where(where),
   ])
-  const who = await namesOf(scope.db, rows.map((r) => r.userId), rows.map((r) => r.deviceId))
-  return pageOf(rows.map((r) => present(r, who)), count?.n ?? 0, p)
+  const [who, refs] = await Promise.all([namesOf(scope.db, rows.map((r) => r.userId), rows.map((r) => r.deviceId)), refNamesOf(scope, rows.map((r) => r.systemRef), rows.map((r) => r.hostRef))])
+  return pageOf(rows.map((r) => present(r, who, refs)), count?.n ?? 0, p)
 }
 
 export async function auditRecordDetail(scope: Scope, deviceId: string, number: number) {
@@ -78,11 +80,11 @@ export async function auditRecordDetail(scope: Scope, deviceId: string, number: 
     .select({ detail: syncFlag.detail })
     .from(syncFlag)
     .where(and(eq(syncFlag.stream, 'audit'), eq(syncFlag.kind, 'chain_break'), eq(syncFlag.deviceId, deviceId), eq(syncFlag.number, number)))
-  const who = await namesOf(scope.db, [row.userId], [row.deviceId])
+  const [who, refs] = await Promise.all([namesOf(scope.db, [row.userId], [row.deviceId]), refNamesOf(scope, [row.systemRef], [row.hostRef])])
   const detail = isRecord(broken?.detail) ? broken.detail : null
   return {
     v: 1,
-    record: present(row, who),
+    record: present(row, who, refs),
     // The record as the application stored it (`data` is already redacted there); null for a record the intake refused.
     payload: item?.payload ?? null,
     chain_break: broken ? { reason: typeof detail?.reason === 'string' ? detail.reason : null } : null,
