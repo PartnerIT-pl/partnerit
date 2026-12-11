@@ -91,6 +91,15 @@ if [ "$pkg" = partnerit-app ]; then
       echo "FAIL: the executable $binary contains the test-only direct tool call of the self-test"
       bad=1
     fi
+    # The test targets of the self-test's SSH, RDP and web cases (job-dx5): the commands that hand the page a test
+    # container's address and its visibly fake password, and their environment variables. The RDP, VNC and web crates
+    # themselves have no test-only code (no `test-driver` feature, no PARTNERIT_SELFTEST_ variables).
+    if grep -a -q -e 'selftest_ssh_target' -e 'selftest_ssh_state' -e 'PARTNERIT_SELFTEST_SSH_TARGET' \
+      -e 'selftest_rdp_target' -e 'PARTNERIT_SELFTEST_RDP_TARGET' -e 'PARTNERIT_SELFTEST_RDP_PORT' -e 'PARTNERIT_SELFTEST_RDP_PASSWORD' \
+      -e 'selftest_web_target' -e 'PARTNERIT_SELFTEST_WEB_URL' "$binary"; then
+      echo "FAIL: the executable $binary contains a test-only target of the self-test (SSH, RDP or web)"
+      bad=1
+    fi
     # The restart test of the work mode (tests/e2e-mode.sh): the switch and its files.
     if grep -a -q -e 'PARTNERIT_SELFTEST_MODE_RESTART' -e 'PARTNERIT_SELFTEST_REPLACED_PID' -e 'mode-first.json' "$binary"; then
       echo "FAIL: the executable $binary contains the test-only restart test of the work mode"
@@ -103,5 +112,5 @@ if [ "$pkg" = partnerit-app ]; then
     fi
   fi
 fi
-[ "$bad" = 0 ] && echo "PASS: the release graph of $pkg has no test driver, no test-driver feature, no dev-no-login and no ui-selftest, and the test-only login parts, the test-only direct tool call and the test-only agent start are behind ui-selftest"
+[ "$bad" = 0 ] && echo "PASS: the release graph of $pkg has no test driver, no test-driver feature, no dev-no-login and no ui-selftest, and the test-only login parts, the test-only direct tool call, the test targets of the SSH, RDP and web cases and the test-only agent start are behind ui-selftest"
 exit "$bad"
