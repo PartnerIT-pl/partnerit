@@ -95,6 +95,12 @@ async function revoke(device: AdminDevice) {
           <td :data-label="t('devices.lastSeen')"><TimeUtc :value="device.lastSeenAt" minutes /></td>
           <td :data-label="t('devices.state')">
             <StateBadge group="deviceState" :value="deviceStateOf(device)" />
+            <!-- How its sign-in came: through another core of the same user (delegation), named and linked to that core
+                 in the list of devices. Nothing is shown for a sign-in with a password and a code. -->
+            <span v-if="device.signedInThrough" class="cell-sub" data-signed-in-through>
+              <template v-if="device.signedInThrough.name">{{ t('devices.signedInThrough') }} <NuxtLink class="ref-name" :to="{ path: '/admin/devices', query: { q: device.signedInThrough.id } }" :aria-label="t('devices.signedInThroughNamed', { name: device.signedInThrough.name })">{{ device.signedInThrough.name }}</NuxtLink></template>
+              <template v-else>{{ t('devices.signedInThroughRemoved') }} <CopyValue :value="device.signedInThrough.id" :what="t('common.deviceId')" short width="8rem" /></template>
+            </span>
             <template v-if="device.revokedAt">
               <span class="cell-sub"><TimeUtc :value="device.revokedAt" minutes /></span>
               <!-- Who revoked it: the system when its user was deleted, an administrator by name, or one whose account is gone since. -->

@@ -295,11 +295,43 @@
     "reportedBy": "według rdzenia",
     "reportedLabel": "Host i konto według rdzenia",
     "reportedAccount": "konto {account}",
-    "reportedNone": "rdzeń nie podał hosta ani konta"
+    "reportedNone": "rdzeń nie podał hosta ani konta",
+    "signedInThrough": "zalogowane przez rdzeń",
+    "signedInThroughNamed": "Zalogowane przez rdzeń {name}",
+    "signedInThroughRemoved": "zalogowane przez usunięty od tego czasu rdzeń"
   },
   "deviceState": {
     "active": "Aktywne",
     "revoked": "Unieważnione"
+  },
+  "windowKeyState": {
+    "active": "Aktywny",
+    "revoked": "Unieważniony"
+  },
+  "windowKeys": {
+    "title": "Klucze aplikacji",
+    "lead": "Każda aplikacja PartnerIT, w której ten użytkownik zalogował się hasłem i kodem, ma własny klucz. Dzięki niemu aplikacja loguje go na kolejnych rdzeniach bez ponownego pytania. Po unieważnieniu klucza takie logowania są odrzucane na stałe: aplikacja musi utworzyć nowy klucz, a użytkownik zalogować się ponownie hasłem i kodem.",
+    "caption": "Klucze aplikacji: {count}",
+    "empty": "Ten użytkownik nie zalogował się jeszcze w żadnej aplikacji PartnerIT.",
+    "key": "Klucz",
+    "keyBy": "pierwsze 12 znaków",
+    "keyLabel": "Klucz, pierwsze 12 znaków",
+    "firstLogin": "Pierwsze logowanie",
+    "through": "przez rdzeń",
+    "throughNamed": "Pierwsze logowanie przez rdzeń {name}",
+    "throughRemoved": "przez usunięty od tego czasu rdzeń",
+    "lastUsed": "Ostatnie użycie",
+    "neverUsed": "jeszcze nie użyty do logowania",
+    "state": "Stan",
+    "revokedByYou": "unieważniony przez Ciebie",
+    "revokedBy": "unieważniony przez konto",
+    "revoke": "Unieważnij",
+    "revokeNamed": "Unieważnij klucz {fingerprint}",
+    "revokeConfirm": "Unieważnij klucz",
+    "confirmTitle": "Unieważnić klucz {fingerprint}?",
+    "confirmRevoke": "Aplikacja z tym kluczem nie zaloguje już użytkownika na kolejnych rdzeniach, a klucza nie da się przywrócić. Rdzenie, które są już zalogowane, pozostają zalogowane. Aplikacja utworzy nowy klucz, gdy użytkownik znów zaloguje się hasłem i kodem.",
+    "revokedDone": "Klucz {fingerprint} został unieważniony.",
+    "noAction": "brak czynności: klucz jest unieważniony"
   },
   "settings": {
     "title": "Ustawienia",

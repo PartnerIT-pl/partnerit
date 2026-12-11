@@ -295,11 +295,43 @@
     "reportedBy": "as the core reported them",
     "reportedLabel": "Host and account, as the core reported them",
     "reportedAccount": "account {account}",
-    "reportedNone": "the core reported no host or account"
+    "reportedNone": "the core reported no host or account",
+    "signedInThrough": "signed in through",
+    "signedInThroughNamed": "Signed in through {name}",
+    "signedInThroughRemoved": "signed in through a core removed since"
   },
   "deviceState": {
     "active": "Active",
     "revoked": "Revoked"
+  },
+  "windowKeyState": {
+    "active": "Active",
+    "revoked": "Revoked"
+  },
+  "windowKeys": {
+    "title": "Application keys",
+    "lead": "Each PartnerIT application this user signed in to with a password and a code holds its own key. With it the application signs the user in on further cores without asking again. Revoking a key refuses those sign-ins for good: that application has to make a new key, and the user signs in again with a password and a code.",
+    "caption": "Application keys: {count}",
+    "empty": "This user has not signed in to a PartnerIT application yet.",
+    "key": "Key",
+    "keyBy": "first 12 characters",
+    "keyLabel": "Key, its first 12 characters",
+    "firstLogin": "First sign-in",
+    "through": "through",
+    "throughNamed": "First sign-in through {name}",
+    "throughRemoved": "through a core removed since",
+    "lastUsed": "Last used",
+    "neverUsed": "not used for a sign-in yet",
+    "state": "State",
+    "revokedByYou": "revoked by you",
+    "revokedBy": "revoked by account",
+    "revoke": "Revoke",
+    "revokeNamed": "Revoke the key {fingerprint}",
+    "revokeConfirm": "Revoke the key",
+    "confirmTitle": "Revoke the key {fingerprint}?",
+    "confirmRevoke": "The application that holds this key can no longer sign the user in on further cores, and the key cannot be restored. Cores that are already signed in stay signed in. The application makes a new key when the user signs in again with a password and a code.",
+    "revokedDone": "The key {fingerprint} was revoked.",
+    "noAction": "no action: the key is revoked"
   },
   "settings": {
     "title": "Settings",

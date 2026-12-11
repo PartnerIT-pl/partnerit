@@ -54,6 +54,10 @@ const LOOKS: Record<string, Record<string, Look>> = {
     active: look('success', 'check-circle'),
     revoked: look('neutral', 'ban'),
   },
+  windowKeyState: {
+    active: look('success', 'check-circle'),
+    revoked: look('neutral', 'ban'),
+  },
   chain: {
     intact: look('success', 'link'),
     broken: look('danger', 'link-break'),

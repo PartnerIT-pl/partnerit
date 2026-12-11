@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// One account (administrator): GET /api/admin/users/<id>; the user's devices come from the list of devices (filtered by owner). Every action here is the server's:
+// One account (administrator): GET /api/admin/users/<id>; the user's devices come from the list of devices (filtered by owner),
+// the keys of the PartnerIT application the user signed in with from GET /api/admin/users/<id>/window-keys. Every action here is the server's:
 // the page asks before the ones that end sessions or cannot be taken back, and shows the server's refusal as it is.
-import type { AdminDevice, AdminUser, Invitation, Page } from '~/utils/api-types'
+import type { AdminDevice, AdminUser, Invitation, Page, WindowKey } from '~/utils/api-types'
 import type { ConfirmAsker } from '~/utils/confirm'
 import type { ApiState } from '~/composables/useApi'
 
@@ -16,6 +17,8 @@ const devices = useApi<Page<AdminDevice>>(() => ({ path: '/api/admin/devices', q
 /** An unknown id is the server's 404: the same "not found" a missing record gets. */
 const view = computed<ApiState>(() => state.value)
 const own = computed(() => devices.data.value?.items ?? [])
+const windowKeys = useApi<{ items: WindowKey[] }>(() => ({ path: `/api/admin/users/${segment(id.value)}/window-keys` }))
+const keys = computed(() => windowKeys.data.value?.items ?? [])
 const self = computed(() => session.me.value?.id === id.value)
 const crumbs = computed(() => [{ to: '/admin/users', label: t('users.title') }])
 const back = computed(() => ({ to: '/admin/users', label: t('users.backToList') }))
@@ -196,6 +199,14 @@ async function remove() {
           </li>
         </ul>
         <p v-if="self" class="muted">{{ t('users.self') }}</p>
+      </section>
+
+      <section class="section stack" aria-labelledby="user-window-keys">
+        <h2 id="user-window-keys">{{ t('windowKeys.title') }}</h2>
+        <p class="muted">{{ t('windowKeys.lead') }}</p>
+        <ViewState v-if="windowKeys.state.value !== 'ready'" :state="windowKeys.state.value" @retry="windowKeys.reload" />
+        <WindowKeysTable v-else-if="keys.length" :keys="keys" :caption="t('windowKeys.caption', { count: n(keys.length) })" @changed="windowKeys.reload" />
+        <p v-else class="muted" data-window-keys="none">{{ t('windowKeys.empty') }}</p>
       </section>
 
       <section class="section" aria-labelledby="user-devices">

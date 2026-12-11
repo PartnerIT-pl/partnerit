@@ -387,6 +387,23 @@ export interface AdminDevice {
   revokedBy?: string | null
   /** The name of that administrator; null when the account is gone or the device was revoked by the system. */
   revokedByName?: string | null
+  /** The core that signed this device in by delegation (the newest redeemed one); null when it signed in only with a password and a code. `name` is null when that core's record is gone. */
+  signedInThrough?: Named | null
+}
+
+/** A key of the PartnerIT application, registered at an interactive sign-in of the user (GET /api/admin/users/<id>/window-keys). */
+export interface WindowKey {
+  id: string
+  /** The first 12 characters of the public key. */
+  fingerprint: string
+  firstLoginAt: string
+  /** The core the first sign-in went through, and its name (null when that core's record is gone). */
+  firstLoginDevice: string
+  firstLoginDeviceName: string | null
+  lastUsedAt: string | null
+  revokedAt: string | null
+  /** The id of the account that revoked the key. */
+  revokedBy: string | null
 }
 
 export interface Invitation {

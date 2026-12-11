@@ -626,8 +626,8 @@ at once. The choice is kept on the server per user (`PUT /api/me/language`, `GET
 | `/knowledge/documents/<document>`, `…/versions/<n>` | all roles | the versions of a generated description (hash and size) and the notes |
 | `/knowledge/registry`, `/knowledge/downloads` | all roles | the registry of every station, prefix collisions, who downloaded which description |
 | `/flags` | all roles | what the synchronisation intake flagged, by page; an operator sees the flags of their own uploads |
-| `/admin/users`, `/admin/users/<id>` | `admin` | accounts, roles, invitations, sessions, bans with their reason |
-| `/admin/devices` | `admin`, `manager` | the PartnerIT cores that signed in, with the host and account they reported; revoking one |
+| `/admin/users`, `/admin/users/<id>` | `admin` | accounts, roles, invitations, sessions, bans with their reason; the keys of the PartnerIT application the user signed in with (first sign-in and its core, last use), revoking one |
+| `/admin/devices` | `admin`, `manager` | the PartnerIT cores that signed in, with the host and account they reported and, for a core signed in by delegation, the core it was signed in through; revoking one |
 | `/admin/settings` | `admin`, `manager` | the lifetime of the offline ticket |
 
 An `operator` opens the same views as a manager, limited to what the operator's own devices uploaded. The server checks
