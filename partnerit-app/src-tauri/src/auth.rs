@@ -63,9 +63,14 @@ pub struct Replacements {
 
 #[derive(Serialize, Clone, PartialEq, Eq, Debug)]
 pub struct Account {
-    /// The first characters of the user id: the ticket carries no name (see the report of work package 1.1c).
+    /// What the account bar shows (the page binds it as `id`): the display name from the ticket's `name` claim, else
+    /// the first characters of the user id (a ticket from an older server has no name). Personal data: not logged.
     pub id: String,
     pub roles: Vec<String>,
+}
+
+fn account_of(ticket: partnerit_auth::Ticket) -> Account {
+    Account { id: ticket.name.unwrap_or_else(|| ticket.user_id.chars().take(8).collect()), roles: ticket.roles }
 }
 
 #[derive(Serialize, Clone, PartialEq, Eq, Debug)]
@@ -383,10 +388,7 @@ impl Controller {
         let state = inner.auth.as_ref().map_or(SessionState::LoggedOut, |a| a.state());
         let screen = inner.ui.screen(state);
         let on_workspace = screen == Screen::Workspace;
-        let account = inner.auth.as_ref().and_then(|a| a.ticket()).filter(|_| on_workspace).map(|t| Account {
-            id: t.user_id.chars().take(8).collect(),
-            roles: t.roles,
-        });
+        let account = inner.auth.as_ref().and_then(|a| a.ticket()).filter(|_| on_workspace).map(account_of);
         AppState {
             screen,
             dev_no_login: false,
@@ -639,6 +641,20 @@ pub async fn server_url_set(controller: State<'_, Arc<Controller>>, url: String)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_account_shows_the_name_and_falls_back_to_the_short_user_id() {
+        let ticket = |name: Option<&str>| partnerit_auth::Ticket {
+            user_id: "0123456789abcdef".into(),
+            name: name.map(str::to_string),
+            roles: vec!["operator".into()],
+            device_id: "d1".into(),
+            issued_at: None,
+            expires_at: 100,
+        };
+        assert_eq!(account_of(ticket(Some("Visibly Fake"))).id, "Visibly Fake");
+        assert_eq!(account_of(ticket(None)).id, "01234567", "a ticket from an older server has no name");
+    }
 
     #[test]
     fn the_installed_application_uses_the_platform_directories() {

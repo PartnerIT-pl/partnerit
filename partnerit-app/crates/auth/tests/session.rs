@@ -556,5 +556,5 @@ fn nothing_printable_contains_a_token() {
     let access = rig.fake.access_token();
     let printed = format!("{manager:?} {ticket:?} {refresh:?} {:?} {:?}", rig.events.lock().unwrap(), Secret::new("hunter2"));
     assert!(!printed.contains(refresh.expose()) && !printed.contains(&access[..30]) && !printed.contains("hunter2"), "{printed}");
-    assert!(printed.contains("<redacted>"));
+    assert!(printed.contains("Secret(hidden)"));
 }

@@ -138,7 +138,7 @@ mod tests {
     use partnerit_auth::Ticket;
 
     fn ticket() -> Ticket {
-        Ticket { user_id: "u1".into(), roles: vec!["operator".into()], device_id: "d1".into(), issued_at: Some(1), expires_at: 100 }
+        Ticket { user_id: "u1".into(), name: None, roles: vec!["operator".into()], device_id: "d1".into(), issued_at: Some(1), expires_at: 100 }
     }
 
     fn started() -> UiState {

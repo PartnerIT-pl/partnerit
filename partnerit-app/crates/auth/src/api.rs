@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::error::AuthError;
 use crate::jwt::KeySet;
-use crate::secret::Secret;
+use partnerit_credentials::Secret;
 
 /// The protected resource: must be named in every authorization and token request, otherwise the server issues an
 /// opaque token that cannot be verified offline.

@@ -40,6 +40,8 @@ pub struct Mint {
     pub aud: Value,
     pub device: String,
     pub sub: String,
+    /// The `name` claim; left out of the token when `None`.
+    pub name: Option<String>,
     pub roles: Vec<String>,
     pub iat: i64,
     pub exp: i64,
@@ -55,6 +57,7 @@ impl Mint {
             aud: json!([RESOURCE, format!("{issuer}/api/auth/oauth2/userinfo")]),
             device: device.into(),
             sub: "user-1".into(),
+            name: Some("Visibly Fake".into()),
             roles: vec!["manager".into(), "operator".into()],
             iat: now,
             exp: now + 3600,
@@ -64,9 +67,11 @@ impl Mint {
 
     pub fn token(&self) -> String {
         let header = URL_SAFE_NO_PAD.encode(json!({"alg": self.alg, "typ": "at+jwt", "kid": self.kid}).to_string());
-        let payload = URL_SAFE_NO_PAD.encode(
-            json!({"iss": self.iss, "sub": self.sub, "aud": self.aud, "exp": self.exp, "iat": self.iat, "roles": self.roles, "device_id": self.device, "client_id": self.device}).to_string(),
-        );
+        let mut claims = json!({"iss": self.iss, "sub": self.sub, "aud": self.aud, "exp": self.exp, "iat": self.iat, "roles": self.roles, "device_id": self.device, "client_id": self.device});
+        if let Some(name) = &self.name {
+            claims["name"] = json!(name);
+        }
+        let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
         let signed = format!("{header}.{payload}");
         let signature = if self.alg == "none" { String::new() } else { URL_SAFE_NO_PAD.encode(self.key.sign(signed.as_bytes()).to_bytes()) };
         format!("{signed}.{signature}")

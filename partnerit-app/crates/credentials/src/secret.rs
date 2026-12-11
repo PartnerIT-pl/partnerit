@@ -5,7 +5,8 @@ use std::fmt;
 use zeroize::Zeroize;
 
 /// A credential typed by the human. Not `Display`, its `Debug` hides the content, and the memory is overwritten when it
-/// is dropped (best effort: copies made elsewhere, by a socket layer or a protocol library, are not).
+/// is dropped, as is every clone (best effort: copies made elsewhere, by a socket layer or a protocol library, are not).
+#[derive(Clone)]
 pub struct Secret(String);
 
 impl Secret {
@@ -51,6 +52,15 @@ mod tests {
         assert_eq!(format!("{s:?}"), "Secret(hidden)");
         assert_eq!(format!("{s:#?}"), "Secret(hidden)");
         assert_eq!(s.expose(), "visibly-fake-secret");
+    }
+
+    #[test]
+    fn a_clone_has_the_same_content_and_hides_it_too() {
+        let s = Secret::new("visibly-fake-secret");
+        let c = s.clone();
+        drop(s);
+        assert_eq!(c.expose(), "visibly-fake-secret");
+        assert_eq!(format!("{c:?}"), "Secret(hidden)");
     }
 
     #[test]

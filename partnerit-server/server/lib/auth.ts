@@ -253,6 +253,12 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
           shouldRedirect: ({ user }) => user.twoFactorEnabled !== true,
         },
         customAccessTokenClaims: ({ user, metadata }) => ({
+          // The user's display name (the `name` column; the account has no separate login name), for the window's
+          // account bar. Not a secret but personal data: it is in the signed ticket only and never logged. Left out
+          // when empty, so the window falls back to the short user id.
+          ...(typeof (user as { name?: unknown } | null | undefined)?.name === 'string' && (user as { name: string }).name.trim()
+            ? { name: (user as { name: string }).name.trim() }
+            : {}),
           // Roles are read from the user row at every issue, so a role change shows up at the next refresh.
           roles: String((user as { role?: string } | null | undefined)?.role ?? 'operator')
             .split(',')

@@ -16,7 +16,6 @@ mod error;
 mod files;
 mod jwt;
 mod login;
-mod secret;
 mod session;
 mod store;
 
@@ -25,6 +24,6 @@ pub use clock::{Clock, ManualClock, SystemClock};
 pub use error::AuthError;
 pub use jwt::{verify_ticket, Expect, KeySet, Ticket, VerifyError};
 pub use login::{code_challenge, BrowserOpener, CancelToken};
-pub use secret::Secret;
+pub use partnerit_credentials::Secret;
 pub use session::{AuthConfig, AuthEvent, AuthManager, EndReason, EventSink, LogoutOutcome, Refusal, SessionState};
 pub use store::{KeyringTokenStore, MemoryTokenStore, TokenStore};

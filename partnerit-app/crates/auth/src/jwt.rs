@@ -54,15 +54,32 @@ impl VerifyError {
     }
 }
 
-/// What a verified ticket says. It does not hold the token text, so printing it is safe.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a verified ticket says. It does not hold the token text, and `Debug` leaves the name out (personal data), so
+/// printing it is safe.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Ticket {
     pub user_id: String,
+    /// The `name` claim: the account's display name. `None` when the claim is absent or empty (a ticket from an older
+    /// server), so the caller falls back to the user id.
+    pub name: Option<String>,
     pub roles: Vec<String>,
     pub device_id: String,
     pub issued_at: Option<i64>,
     /// The `exp` claim, seconds since the Unix epoch. The ticket is accepted until `expires_at + leeway`.
     pub expires_at: i64,
+}
+
+impl std::fmt::Debug for Ticket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ticket")
+            .field("user_id", &self.user_id)
+            .field("name", &self.name.as_ref().map(|_| "<hidden>"))
+            .field("roles", &self.roles)
+            .field("device_id", &self.device_id)
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// The public keys of the server, by `kid`.
@@ -164,5 +181,6 @@ pub fn verify_ticket(token: &str, keys: &KeySet, expect: &Expect<'_>) -> Result<
     if expect.now >= expires_at.saturating_add(expect.leeway) {
         return Err(VerifyError::Expired { expires_at });
     }
-    Ok(Ticket { user_id: user_id.to_string(), roles, device_id: device_id.to_string(), issued_at: number("iat"), expires_at })
+    let name = text("name").map(str::trim).filter(|name| !name.is_empty()).map(str::to_string);
+    Ok(Ticket { user_id: user_id.to_string(), name, roles, device_id: device_id.to_string(), issued_at: number("iat"), expires_at })
 }

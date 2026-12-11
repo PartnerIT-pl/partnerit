@@ -35,6 +35,14 @@ fn a_good_token_gives_user_roles_device_and_expiry() {
 }
 
 #[test]
+fn the_name_claim_is_carried_and_a_missing_or_blank_one_is_none() {
+    assert_eq!(check(&good().token(), START).unwrap().name.as_deref(), Some("Visibly Fake"));
+    assert_eq!(check(&Mint { name: Some("  Padded  ".into()), ..good() }.token(), START).unwrap().name.as_deref(), Some("Padded"));
+    assert_eq!(check(&Mint { name: None, ..good() }.token(), START).unwrap().name, None, "a ticket from an older server");
+    assert_eq!(check(&Mint { name: Some("   ".into()), ..good() }.token(), START).unwrap().name, None);
+}
+
+#[test]
 fn alg_none_and_other_algorithms_are_refused() {
     for alg in ["none", "HS256", "RS256", "ES256", "eddsa", ""] {
         let token = Mint { alg: alg.into(), ..good() }.token();
@@ -141,4 +149,11 @@ fn debug_output_of_a_ticket_has_no_token_text() {
     let token = good().token();
     let ticket = check(&token, START).unwrap();
     assert!(!format!("{ticket:?}").contains(token.split('.').nth(2).unwrap()));
+}
+
+#[test]
+fn debug_output_of_a_ticket_leaves_the_name_out() {
+    let ticket = check(&good().token(), START).unwrap();
+    let printed = format!("{ticket:?}");
+    assert!(!printed.contains("Visibly Fake") && printed.contains("user-1"), "{printed}");
 }

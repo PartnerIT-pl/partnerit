@@ -7,6 +7,7 @@ publish.workspace = true
 description = "OAuth 2.0 login with PKCE, the offline ticket and its background renewal for the desktop application"
 
 [dependencies]
+partnerit-credentials = { path = "../credentials" }
 partnerit-i18n = { path = "../i18n" }
 base64 = "0.23"
 ed25519-dalek = "3"

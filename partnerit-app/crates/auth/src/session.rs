@@ -33,7 +33,7 @@ use crate::error::AuthError;
 use crate::files::{DataDir, DEVICE_FILE, KEYS_FILE, TICKET_FILE};
 use crate::jwt::{verify_ticket, Expect, KeySet, Ticket, VerifyError};
 use crate::login::{bind_loopback, code_challenge, random_urlsafe, BrowserOpener, CancelToken};
-use crate::secret::Secret;
+use partnerit_credentials::Secret;
 use crate::store::TokenStore;
 
 #[derive(Debug, Clone)]

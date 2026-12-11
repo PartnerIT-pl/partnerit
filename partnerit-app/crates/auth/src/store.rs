@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use crate::error::AuthError;
-use crate::secret::Secret;
+use partnerit_credentials::Secret;
 
 /// Storage of the one refresh token of this installation. All methods are idempotent: deleting a missing token is
 /// not an error and loading a missing token gives `None`.

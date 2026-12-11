@@ -227,6 +227,7 @@ async function main() {
   const v1 = tryVerify(loginA.tokens.access_token, jwks, { issuer, audience: RES })
   check(!v1.error, 'full code+PKCE+TOTP flow completed; the client verified signature, exp, iss and aud', v1.error)
   check(v1.payload?.sub === alice.id, 'claim sub = user id')
+  check(v1.payload?.name === 'alice', 'claim name = the account\'s display name', JSON.stringify(v1.payload?.name))
   check(JSON.stringify(v1.payload?.roles) === JSON.stringify(['manager', 'operator']), 'claim roles = [manager, operator]', JSON.stringify(v1.payload?.roles))
   check(v1.payload?.device_id === devA && v1.payload?.client_id === devA, 'the device identifier (client_id and device_id) is in the token')
   check(decodeJwt(loginA.tokens.access_token).header.alg === 'EdDSA', 'JWT header: alg=EdDSA')

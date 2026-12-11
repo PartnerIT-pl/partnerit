@@ -3863,6 +3863,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
  "keyring",
+ "partnerit-credentials",
  "partnerit-i18n",
  "reqwest",
  "rustls",
