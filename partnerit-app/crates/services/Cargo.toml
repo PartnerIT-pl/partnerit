@@ -7,20 +7,46 @@ publish.workspace = true
 description = "The application's services without a window: MCP host, gate, audit, leases, secrets, SSH/RDP/VNC/web, knowledge base, Beads, registry, synchronisation and agent launches, reaching a person only through a UiPort"
 
 [dependencies]
+partnerit-agents = { path = "../agents" }
+partnerit-approvals = { path = "../approvals" }
+partnerit-audit = { path = "../audit" }
 partnerit-auth = { path = "../auth" }
+partnerit-beads = { path = "../beads" }
 partnerit-core-client = { path = "../core-client" }
+partnerit-feed = { path = "../feed" }
+partnerit-gate = { path = "../gate" }
+partnerit-identity = { path = "../identity" }
+partnerit-kb-tools = { path = "../kb-tools" }
+partnerit-lease = { path = "../lease" }
+partnerit-mcp = { path = "../mcp" }
 partnerit-rdp = { path = "../rdp" }
 partnerit-rdp-tools = { path = "../rdp-tools" }
+partnerit-secrets = { path = "../secrets" }
 partnerit-ssh = { path = "../ssh" }
+partnerit-sync = { path = "../sync" }
+partnerit-systems = { path = "../systems" }
 partnerit-vnc = { path = "../vnc" }
 partnerit-vnc-tools = { path = "../vnc-tools" }
 partnerit-web = { path = "../web" }
 partnerit-web-tools = { path = "../web-tools" }
+# JPEG frames of the RDP view (spike 0.7, docs/spikes/render.md). Pure Rust, no dependencies; licence MIT OR
+# Apache-2.0, and IJG for the parts derived from libjpeg.
+jpeg-encoder = "0.7"
+# The time of a decision on an incident (the version partnerit-secrets uses).
+time = { version = "=0.3.55", default-features = false, features = ["std"] }
+# The conversation identity of an agent launch (the same version as partnerit-mcp and partnerit-systems use).
+getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 # `raw_value`: an event's payload is serialised once and handed to the UiPort as it is, so the page gets the same bytes
 # as when the window serialised it itself.
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["sync", "time", "rt", "rt-multi-thread", "macros"] }
 
+# The owner check of the private runtime directory (`geteuid`), see `private_policy` in src/bundled_core.rs.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "=3.27.0"
+# The RDP test against the xrdp container (src/rdp.rs) needs a multi-threaded runtime and TCP.
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }

@@ -1,0 +1,1008 @@
+//! Agent CLIs (Claude Code, Copilot CLI) started from the window, guarded by the application (work package 1.3b).
+//!
+//! The model is the headless test driver's interactive launch (`tests/driver/src/main.rs`, `cmd_interactive`): the
+//! conversation identity is assigned here, the launch is registered on the MCP host (one-time MCP token and hook key),
+//! `partnerit-agents` writes the launch directory (MCP configuration, hook settings, instructions, deny rules), and the CLI
+//! runs as the program of a new terminal in the window's private core session, shown as a tab.
+//!
+//! Lifecycle of one launch:
+//! - [`Agents::start`]: register on the host, prepare the directory under `<runtime directory>/launches` (mode 0700),
+//!   open the terminal, record the program's pid. Any failure after the registration ends the launch again;
+//! - while it runs, the page sees an [`AgentView`] per launch (event [`AGENTS_EVENT`]): the CLI, the directory, the
+//!   guard state and the tools it used. Never the launch token, the hook key or anything the agent was told;
+//! - it ends when the tab is closed, when the program ends by itself, and for every launch when the login ends or the
+//!   window closes ([`Agents::end_all`], called before the SSH sessions end). Ending kills the terminal's program,
+//!   waits for its pid to go, ends the launch on the host (its credentials stop working, `agent_stopped` is written,
+//!   with how it ended) and removes the launch directory;
+//! - a program that ended by itself (the user typed `/exit`, the CLI crashed) ends its launch the same way, the launch
+//!   leaves the list, and the page gets [`AGENT_ENDED_EVENT`] with the terminal and the exit code, so it can close the
+//!   tab (job-4ga). The terminal itself stays in the core, finished, until the tab is closed.
+//!
+//! Working directory (job-gpf): the launch keeps the directory it was started in and follows the directory its CLI
+//! reports with every hook event (`cwd`; for example after Copilot CLI's `/cd`). The host keeps the current one (the
+//! approval gate measures a held command there when the event itself names none) and announces changes
+//! ([`HostEvent::Directory`]); the page sees both.
+//!
+//! Guard state: a launch is guarded when its session-start hook and the MCP initialisation arrived from the expected
+//! helper processes (`partnerit_mcp::GuardState`). The window waits [`GUARD_WAIT`] for it, counted from the start or, for
+//! an interactive Copilot CLI launch, from the user's first prompt (job-8vg.24); after that the launch is shown,
+//! plainly, as not guarded (and the host writes `agent_launched` with `guarded: false` and the reasons). The state shown
+//! is re-read from the host on every event of the launch, so a launch whose signals arrive late is shown as it is now;
+//! the audit keeps what was true at the deadline.
+
+use crate::bundled_core::Manager;
+use crate::error::ApiError;
+use crate::gate::Gate;
+use partnerit_agents::{prepare, Helpers, LaunchRequest, Mode, PreparedLaunch};
+use partnerit_core_client::{Client, Output, RunSpec};
+use partnerit_identity::ConversationId;
+use partnerit_mcp::{CliKind, EndedBy, GuardState, Host, HostEvent, LaunchEnd};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use crate::rt;
+use crate::ui::{self, UiPort};
+
+/// The event that carries the agent launches to the page.
+/// Tells whether a conversation is one of the self-test's own (only the self-test build passes one).
+pub type TestConversation = Arc<dyn Fn(&ConversationId) -> bool + Send + Sync>;
+
+pub const AGENTS_EVENT: &str = "agents";
+
+/// The event that tells the page that the program of an agent's tab ended by itself ([`AgentEnded`]). Sent once per
+/// launch, after the launch has ended, and before the [`AGENTS_EVENT`] that no longer lists it. Not sent when the
+/// user closed the tab or when the login ended.
+pub const AGENT_ENDED_EVENT: &str = "agent_ended";
+
+/// How many of the latest [`AgentEnded`] the self-test can read back.
+const ENDED_KEPT: usize = 16;
+
+/// How long a launch has to report its session-start hook and its MCP initialisation before it is shown as not
+/// guarded. The test driver has no such wait (it reads the guard state when its run ends); 30 s is the hook timeout
+/// the launch configures (`partnerit_agents::HOOK_TIMEOUT_S`). It counts from the start, except for an interactive
+/// Copilot CLI launch without a first prompt: Copilot reports its session start only with the user's first prompt, so
+/// the wait counts from that prompt ([`deadline_waits_for_prompt`], job-8vg.24). The launch no longer asks the
+/// folder-trust question (`partnerit_agents::copilot_config_trusting`).
+pub const GUARD_WAIT: Duration = Duration::from_secs(partnerit_agents::HOOK_TIMEOUT_S);
+
+/// Longest wait for a killed program's pid to go.
+const KILL_WAIT: Duration = Duration::from_secs(5);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+// ---- pure helpers
+
+/// The executable name and the product name of a CLI.
+pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
+    match cli {
+        CliKind::Claude => ("claude", "Claude Code"),
+        CliKind::Copilot => ("copilot", "GitHub Copilot CLI"),
+    }
+}
+
+/// The first executable file called `name` in the directories of `path` (the user's `PATH`). The application does not
+/// bundle the agent CLIs.
+#[cfg(unix)]
+pub fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = path?;
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(name))
+        .find(|c| std::fs::metadata(c).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+/// Windows has no execute bit: the program is `<name>.exe` (job-8vg.26; launching an agent stops earlier there,
+/// `partnerit_agents::prepare`).
+#[cfg(not(unix))]
+pub fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    let path = path?;
+    std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(format!("{name}.exe"))).find(|c| c.is_file())
+}
+
+/// The helpers next to the application's executable, where the bundle puts them (like `partnerit-askpass`). Never from
+/// `PATH`: the host's peer check accepts only these files.
+pub fn bridges(exe: Option<&Path>) -> (PathBuf, PathBuf) {
+    let dir = exe.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/nonexistent"));
+    (dir.join("partnerit-mcp-bridge"), dir.join("partnerit-hook-bridge"))
+}
+
+/// The working directory the user chose: empty means the home directory, `~` and `~/…` are under it; the result must
+/// be an absolute path of an existing directory.
+pub fn resolve_directory(input: &str, home: Option<&Path>) -> Result<PathBuf, ApiError> {
+    let invalid = |detail: &str| ApiError::with("agent_directory_invalid", json!({ "detail": detail }));
+    let input = input.trim();
+    let path = match (input, home) {
+        ("", Some(h)) | ("~", Some(h)) => h.to_path_buf(),
+        ("", None) | ("~", None) => return Err(invalid("")),
+        (s, Some(h)) if s.starts_with("~/") => h.join(&s[2..]),
+        (s, _) => PathBuf::from(s),
+    };
+    if !path.is_absolute() {
+        return Err(invalid(&path.display().to_string()));
+    }
+    let canonical = std::fs::canonicalize(&path).map_err(|_| invalid(&path.display().to_string()))?;
+    if !canonical.is_dir() {
+        return Err(invalid(&path.display().to_string()));
+    }
+    Ok(canonical)
+}
+
+/// A new conversation identity: a random UUID (version 4 form). The random part comes first, because leases and job
+/// names show the first 8 characters.
+pub fn new_conversation() -> Result<ConversationId, ApiError> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| ApiError::with("agent_start_failed", json!({ "detail": e.to_string() })))?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let id = format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]);
+    ConversationId::native(&id).map_err(|e| ApiError::with("agent_start_failed", json!({ "detail": e.to_string() })))
+}
+
+/// Variables of this process the agent's terminal gets besides the shell terminal's list: the session bus and the
+/// runtime directory (Copilot CLI keeps its login in the system keyring), the XDG directories, the CLIs' own login
+/// variables and proxies. The headless driver passes its whole environment minus the stripped prefixes of
+/// `partnerit-agents`; the window passes an allow-list instead (its environment may carry the variables of whatever started
+/// it), so the list names what the CLIs need.
+const AGENT_ENV: &[&str] = &[
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "ANTHROPIC_API_KEY",
+    "COPILOT_GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+];
+
+/// The environment of an agent's terminal: the shell terminal's list, [`AGENT_ENV`], then the launch's own variables.
+pub fn agent_env(get: impl Fn(&str) -> Option<String>, launch: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut env = crate::terminals::terminal_env(&get);
+    for k in AGENT_ENV {
+        if let Some(v) = get(k).filter(|v| !v.is_empty()) {
+            env.insert((*k).to_string(), v);
+        }
+    }
+    env.extend(launch.iter().map(|(k, v)| (k.clone(), v.clone())));
+    env
+}
+
+/// A process identified exactly: its pid and its start time (field 22 of `/proc/<pid>/stat`), so a reused pid is
+/// never taken for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessId {
+    pub pid: u32,
+    start: u64,
+}
+
+impl ProcessId {
+    pub fn of(pid: u32) -> Option<ProcessId> {
+        stat_of(pid).map(|(start, _)| ProcessId { pid, start })
+    }
+
+    /// The process still exists (not a zombie) and is the same one.
+    pub fn alive(&self) -> bool {
+        stat_of(self.pid).is_some_and(|(start, state)| start == self.start && state != 'Z' && state != 'X')
+    }
+}
+
+/// (start time, state) from `/proc/<pid>/stat`.
+#[cfg(not(target_os = "macos"))]
+fn stat_of(pid: u32) -> Option<(u64, char)> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name is in parentheses and may contain spaces: fields are counted after the last `)`.
+    let rest = &text[text.rfind(')')? + 2..];
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    let state = fields.first()?.chars().next()?;
+    // Field 3 is the state (index 0 here), field 22 the start time (index 19).
+    Some((fields.get(19)?.parse().ok()?, state))
+}
+
+/// (start time, state) from `proc_pidinfo(PROC_PIDTBSDINFO)`. macOS has no `/proc` (a deliberate difference from the
+/// Linux path): the start time is the microseconds since the epoch, the state is `Z` for a zombie.
+#[cfg(target_os = "macos")]
+fn stat_of(pid: u32) -> Option<(u64, char)> {
+    let pid = i32::try_from(pid).ok()?;
+    // SAFETY: `info` is plain data, valid for the stated size; the call writes at most that many bytes.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+    if n != size {
+        return None;
+    }
+    let state = if info.pbi_status == libc::SZOMB { 'Z' } else { 'R' };
+    Some((info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec, state))
+}
+
+/// How a launch whose terminal stream ended ended: from the stream's last item (`None`: the stream stopped without
+/// one, the connection to the core was lost).
+pub fn end_of_stream(closed: Option<partnerit_core_client::CloseReason>) -> LaunchEnd {
+    match closed {
+        Some(r) => LaunchEnd { by: EndedBy::ProgramEnded, reason: Some(r.reason), exit_code: r.exit_code, signal: r.signal },
+        None => LaunchEnd { reason: Some("connection_lost".into()), ..LaunchEnd::by(EndedBy::ProgramEnded) },
+    }
+}
+
+/// How a launch ended, from the core's record of its terminal (`None`: the terminal is gone from the core). `None`
+/// while the program still runs.
+pub fn end_of_record(terminal: Option<partnerit_core_client::Terminal>) -> Option<LaunchEnd> {
+    match terminal {
+        Some(t) if t.is_live() => None,
+        Some(t) => Some(LaunchEnd { by: EndedBy::ProgramEnded, reason: t.reason, exit_code: t.exit_code, signal: t.signal }),
+        None => Some(LaunchEnd { reason: Some("gone".into()), ..LaunchEnd::by(EndedBy::ProgramEnded) }),
+    }
+}
+
+// ---- what the page sees
+
+/// Whether the guard deadline of a launch counts from the user's first prompt instead of the start (job-8vg.24):
+/// Copilot CLI runs its session-start hook only with the first prompt (checked with 1.0.124: not at start, not after
+/// the folder-trust question, not for a slash command). A launch given a first prompt (`-i`, the self-test) starts
+/// with it, so its deadline counts from the start, like every Claude Code launch.
+pub fn deadline_waits_for_prompt(cli: CliKind, first_prompt: Option<&str>) -> bool {
+    cli == CliKind::Copilot && first_prompt.is_none_or(str::is_empty)
+}
+
+/// The guard state shown for a launch. `waited` is how long its deadline has been counting (`None`: it waits for the
+/// first prompt, see [`deadline_waits_for_prompt`]).
+pub fn guard_shown(state: GuardState, ended: bool, waited: Option<Duration>, wait: Duration) -> Guard {
+    if state.guarded() {
+        Guard::Guarded
+    } else if ended || waited.is_some_and(|w| w >= wait) {
+        Guard::NotGuarded
+    } else {
+        Guard::Checking
+    }
+}
+
+/// Guard state as the page shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Guard {
+    /// Within [`GUARD_WAIT`] of the start (or of the first prompt, see [`deadline_waits_for_prompt`]), the signals have
+    /// not all arrived yet.
+    Checking,
+    Guarded,
+    NotGuarded,
+}
+
+/// One launch for the page. No credential and no text of the agent's conversation.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AgentView {
+    /// The terminal's address: the tab of the launch.
+    pub terminal: String,
+    /// The launch's conversation, the identifier its audit records carry (the audit view filters by it).
+    pub conversation: String,
+    pub cli: &'static str,
+    /// The directory the launch was started in.
+    pub directory: String,
+    /// The directory the CLI reported last with a hook event; the start directory until it reports another one.
+    pub current_directory: String,
+    pub guard: Guard,
+    /// The guard check waits for the user's first prompt before its deadline counts (an interactive Copilot CLI
+    /// launch, whose session-start hook runs only with the first prompt); `guard` is `checking` meanwhile.
+    pub waiting_for_prompt: bool,
+    /// The session-start hook reported to the application.
+    pub hooks: bool,
+    /// The MCP server of the application was initialised with this launch's token.
+    pub tools: bool,
+    /// The launch has ended. An ended launch leaves the list, so this is true only in a view taken while it ends.
+    pub ended: bool,
+    /// Names of the application's tools this launch called, sorted.
+    pub used: Vec<String>,
+    /// What the preparation of the launch reported but went on despite (a project turning hooks off, an unreadable
+    /// settings file, an MCP name clash, ...), in English; file paths and names, never file contents. Empty when
+    /// there was nothing to say. The same texts are in the audit record `agent_launch_warnings` and on stderr.
+    pub launch_warnings: Vec<String>,
+}
+
+/// The payload of [`AGENT_ENDED_EVENT`]: the program of an agent's tab ended by itself.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AgentEnded {
+    /// The terminal's address: the tab of the launch.
+    pub terminal: String,
+    pub conversation: String,
+    pub cli: &'static str,
+    /// The terminal core's word: `exited` (the program exited, `exit_code` is set), `killed` (by a signal, `signal`
+    /// is set), or `connection_lost` / `gone` when the core could not say.
+    pub reason: String,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+// ---- the launches
+
+/// Options only the self-test build sets (`selftest_agent_start`): a first prompt for the CLI and a model.
+#[derive(Debug, Clone, Default)]
+pub struct Extra {
+    pub prompt: Option<String>,
+    pub model: Option<String>,
+}
+
+pub struct Launch {
+    pub conversation: ConversationId,
+    pub cli: CliKind,
+    pub terminal: String,
+    pub process: Option<ProcessId>,
+    directory: PathBuf,
+    /// The directory the CLI reported last (job-gpf); starts as `directory`.
+    current: Mutex<String>,
+    /// When the guard deadline started counting: at the start, or for an interactive Copilot CLI launch without a
+    /// first prompt, at the user's first prompt (job-8vg.24). `None` while it waits for that prompt.
+    deadline_from: Mutex<Option<Instant>>,
+    /// The launch directory (for the hook-independent signal of Copilot's first prompt).
+    launch_dir: PathBuf,
+    /// Dropping it removes the launch directory.
+    prepared: Mutex<Option<PreparedLaunch>>,
+    used: Mutex<BTreeSet<String>>,
+    /// The warnings of the launch's preparation, shown in [`AgentView::launch_warnings`].
+    warnings: Vec<String>,
+    /// The guard state when the launch ended.
+    final_guard: Mutex<Option<GuardState>>,
+    ended: AtomicBool,
+}
+
+/// The agent launches of one login. Owned by the services of that login.
+pub struct Agents {
+    ui: Arc<dyn UiPort>,
+    host: Arc<Host>,
+    client: Client,
+    socket: PathBuf,
+    runtime_dir: PathBuf,
+    guard_wait: Duration,
+    launches: Mutex<BTreeMap<u64, Arc<Launch>>>,
+    next: AtomicU64,
+    /// Every program started, for the self-test's check that none is left (also after this login).
+    started: Arc<Mutex<Vec<ProcessId>>>,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Tells the self-test's own conversations apart (only the self-test build sets it).
+    test_conversation: Option<TestConversation>,
+    /// The latest [`AgentEnded`] of this login, for the self-test ([`ENDED_KEPT`] at most).
+    ended: Mutex<Vec<AgentEnded>>,
+}
+
+impl Agents {
+    /// `guard_wait` is [`GUARD_WAIT`] unless the self-test shortened it; `test_conversation` is set only by the self-test.
+    // Each argument is a different part of the launches; a parameter struct would only move the list.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        ui: Arc<dyn UiPort>,
+        host: Arc<Host>,
+        client: Client,
+        socket: PathBuf,
+        runtime_dir: PathBuf,
+        started: Arc<Mutex<Vec<ProcessId>>>,
+        guard_wait: Duration,
+        test_conversation: Option<TestConversation>,
+    ) -> Arc<Agents> {
+        let agents = Arc::new(Agents {
+            ui,
+            host,
+            client,
+            socket,
+            runtime_dir,
+            guard_wait,
+            launches: Mutex::new(BTreeMap::new()),
+            next: AtomicU64::new(1),
+            started,
+            tasks: Mutex::new(Vec::new()),
+            test_conversation,
+            ended: Mutex::new(Vec::new()),
+        });
+        // Launch directories an earlier run of the application left when it ended without removing them (a crash, a
+        // kill): they hold launch credentials and Copilot CLI's session state with unredacted tool results (job-5d5.1).
+        for d in partnerit_agents::remove_stale_launch_dirs(&agents.launches_dir()) {
+            eprintln!("[partnerit] removed the launch directory {} left by an application process that ended", d.display());
+        }
+        // The host's events of a launch change what the page shows.
+        let weak = Arc::downgrade(&agents);
+        let mut rx = agents.host.subscribe();
+        let watcher = rt::spawn(async move {
+            loop {
+                let e = match rx.recv().await {
+                    Ok(e) => e,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return,
+                };
+                let Some(agents) = weak.upgrade() else { return };
+                agents.on_host_event(e);
+            }
+        });
+        lock(&agents.tasks).push(watcher);
+        agents
+    }
+
+    /// A conversation of the self-test itself (its direct tool calls), shown as such in the sessions panel.
+    pub fn is_test_conversation(&self, c: &ConversationId) -> bool {
+        self.test_conversation.as_ref().is_some_and(|f| f(c))
+    }
+
+    /// Where the launch directories go.
+    pub fn launches_dir(&self) -> PathBuf {
+        self.runtime_dir.join("launches")
+    }
+
+    fn by_conversation(&self, c: &ConversationId) -> Option<Arc<Launch>> {
+        lock(&self.launches).values().find(|l| &l.conversation == c).cloned()
+    }
+
+    /// The identifier of the launch whose conversation is `conversation` (the full form the `agents` list carries);
+    /// `None` for a conversation the window did not start. The sessions panel's takeover gives a session only to one of
+    /// these.
+    pub fn conversation_id(&self, conversation: &str) -> Option<ConversationId> {
+        lock(&self.launches).values().find(|l| l.conversation.as_str() == conversation).map(|l| l.conversation.clone())
+    }
+
+    /// The CLI and the terminal (the tab) of the launch that runs `conversation`: who holds a session, for the sessions
+    /// panel. `None` for a conversation the window did not start.
+    pub fn launch_of(&self, conversation: &ConversationId) -> Option<(&'static str, String)> {
+        self.by_conversation(conversation).map(|l| (l.cli.as_str(), l.terminal.clone()))
+    }
+
+    /// The CLI of the launch that runs the conversation with this identifier (the incident inbox names the agent).
+    pub fn cli_of_conversation(&self, conversation: &str) -> Option<&'static str> {
+        lock(&self.launches).values().find(|l| l.conversation.as_str() == conversation).map(|l| l.cli.as_str())
+    }
+
+    fn on_host_event(&self, e: HostEvent) {
+        let changed = match &e {
+            HostEvent::Hook { conversation, .. } | HostEvent::Guarded { conversation } => self.by_conversation(conversation).is_some(),
+            HostEvent::ToolFinished { conversation, tool: Some(tool), .. } => match self.by_conversation(conversation) {
+                Some(l) => lock(&l.used).insert(tool.clone()),
+                None => false,
+            },
+            HostEvent::Directory { conversation, directory } => match self.by_conversation(conversation) {
+                Some(l) => {
+                    *lock(&l.current) = directory.clone();
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        };
+        if changed {
+            self.emit();
+        }
+    }
+
+    fn view_of(&self, l: &Launch) -> AgentView {
+        let ended = l.ended.load(Ordering::SeqCst);
+        let state = if ended { *lock(&l.final_guard) } else { self.host.guard_state(&l.conversation) }.unwrap_or_default();
+        let deadline_from = *lock(&l.deadline_from);
+        let guard = guard_shown(state, ended, deadline_from.map(|t| t.elapsed()), self.guard_wait);
+        AgentView {
+            terminal: l.terminal.clone(),
+            conversation: l.conversation.as_str().to_string(),
+            cli: l.cli.as_str(),
+            directory: l.directory.display().to_string(),
+            current_directory: lock(&l.current).clone(),
+            guard,
+            waiting_for_prompt: !ended && deadline_from.is_none() && !state.guarded(),
+            hooks: state.session_start,
+            tools: state.mcp_initialized,
+            ended,
+            used: lock(&l.used).iter().cloned().collect(),
+            launch_warnings: l.warnings.clone(),
+        }
+    }
+
+    pub fn views(&self) -> Vec<AgentView> {
+        let all: Vec<Arc<Launch>> = lock(&self.launches).values().cloned().collect();
+        all.iter().map(|l| self.view_of(l)).collect()
+    }
+
+    pub fn emit(&self) {
+        ui::emit(&*self.ui, AGENTS_EVENT, self.views());
+    }
+
+    /// The latest launches of this login whose program ended by itself, oldest first (read by the self-test).
+    pub fn ended_by_itself(&self) -> Vec<AgentEnded> {
+        lock(&self.ended).clone()
+    }
+
+    /// Starts `cli` in `directory` as the program of a new terminal of the window. The caller has checked the gate.
+    pub async fn start(
+        self: &Arc<Self>,
+        manager: &Manager,
+        gate: &Gate,
+        cli: CliKind,
+        directory: &str,
+        size: (u16, u16),
+        extra: Extra,
+    ) -> Result<AgentView, ApiError> {
+        let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+        let workdir = resolve_directory(directory, home.as_deref())?;
+        let waits_for_prompt = deadline_waits_for_prompt(cli, extra.prompt.as_deref());
+        let (command, name) = cli_names(cli);
+        let program = find_program(command, std::env::var_os("PATH").as_deref())
+            .ok_or_else(|| ApiError::with("agent_cli_missing", json!({ "name": name, "command": command })))?;
+        let (mcp_bridge, hook_bridge) = bridges(std::env::current_exe().ok().as_deref());
+        for b in [&mcp_bridge, &hook_bridge] {
+            if !b.is_file() {
+                return Err(ApiError::with("agent_bridge_missing", json!({ "detail": b.display().to_string() })));
+            }
+        }
+        let conversation = new_conversation()?;
+        let failed = |e: String| ApiError::with("agent_start_failed", json!({ "detail": e }));
+        let secrets = self.host.register_launch(&conversation, cli).map_err(|e| failed(e.to_string()))?;
+        let start_directory = workdir.display().to_string();
+        self.host.set_launch_directory(&conversation, &start_directory);
+        // From here on, every failure ends the launch again (its credentials must not outlive it).
+        let result = async {
+            let mut extra_args = Vec::new();
+            if let Some(p) = extra.prompt.filter(|p| !p.is_empty()) {
+                // Claude Code takes the first prompt as its positional argument; it comes last, after options that take
+                // one value each. Copilot CLI takes it with `-i` (start interactive and run this prompt).
+                match cli {
+                    CliKind::Claude => extra_args.push(p),
+                    CliKind::Copilot => extra_args.extend(["-i".to_string(), p]),
+                }
+            }
+            let request = LaunchRequest {
+                cli,
+                program,
+                workdir: workdir.clone(),
+                conversation: conversation.clone(),
+                mode: Mode::Interactive,
+                model: extra.model,
+                runtime_dir: self.launches_dir(),
+                helpers: Helpers { mcp_bridge, hook_bridge, socket: self.socket.clone() },
+                copilot_config: home.as_deref().map(partnerit_agents::default_copilot_config),
+                // The window runs the CLI with the user's own configuration (owner's decision, 2026-12-10, job-k55).
+                claude_user_settings: None,
+                user_config: true,
+                home: home.clone().unwrap_or_default(),
+                extra_args,
+            };
+            let prepared = prepare(&request, &secrets).map_err(|e| failed(e.to_string()))?;
+            for w in prepared.warnings() {
+                eprintln!("[PartnerIT] agent launch: {w}");
+            }
+            self.host.record_launch_warnings(&conversation, cli, prepared.warnings());
+            let argv: Vec<String> = prepared.argv().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            let env = agent_env(|k| std::env::var(k).ok(), prepared.env());
+            let mut labels = BTreeMap::new();
+            labels.insert("kind".to_string(), "agent".to_string());
+            labels.insert("cli".to_string(), cli.as_str().to_string());
+            let spec = RunSpec {
+                argv,
+                cwd: Some(prepared.workdir().to_string_lossy().into_owned()),
+                env,
+                labels,
+                size: Some(crate::terminals::clamp_size(size.0, size.1)),
+                // The core requires unique names among live terminals and a second launch of the same CLI is
+                // allowed, so the core picks the name, as for plain terminals; the tab title comes from `cli`.
+                name: None,
+            };
+            let t = crate::terminals::open_spec(manager, gate, spec).await?;
+            Ok::<_, ApiError>((prepared, t))
+        }
+        .await;
+        drop(secrets);
+        let (prepared, t) = match result {
+            Ok(v) => v,
+            Err(e) => {
+                self.host.end_launch_as(&conversation, &LaunchEnd::by(EndedBy::StartFailed));
+                return Err(e);
+            }
+        };
+        let pid = match t.pid {
+            Some(p) => Some(p),
+            None => self.client.get(&t.address).await.ok().and_then(|t| t.pid),
+        };
+        let process = pid.and_then(ProcessId::of);
+        if let Some(p) = process {
+            lock(&self.started).push(p);
+        }
+        let launch_dir = prepared.dir().to_path_buf();
+        let launch = Arc::new(Launch {
+            conversation: conversation.clone(),
+            cli,
+            terminal: t.address.clone(),
+            process,
+            directory: workdir,
+            // A hook event that arrived while the terminal was being made may already have moved it.
+            current: Mutex::new(self.host.launch_directory(&conversation).unwrap_or(start_directory)),
+            deadline_from: Mutex::new(if waits_for_prompt { None } else { Some(Instant::now()) }),
+            launch_dir,
+            warnings: prepared.warnings().to_vec(),
+            prepared: Mutex::new(Some(prepared)),
+            used: Mutex::new(BTreeSet::new()),
+            final_guard: Mutex::new(None),
+            ended: AtomicBool::new(false),
+        });
+        let key = self.next.fetch_add(1, Ordering::SeqCst);
+        lock(&self.launches).insert(key, launch.clone());
+        self.watch(&launch, manager);
+        self.emit();
+        Ok(self.view_of(&launch))
+    }
+
+    /// The guard deadline and the end of the program.
+    fn watch(self: &Arc<Self>, launch: &Arc<Launch>, manager: &Manager) {
+        let guard = {
+            let agents = Arc::downgrade(self);
+            let launch = Arc::downgrade(launch);
+            let host = Arc::downgrade(&self.host);
+            let wait = self.guard_wait;
+            rt::spawn(async move {
+                let conversation = match launch.upgrade() {
+                    Some(l) => l.conversation.clone(),
+                    None => return,
+                };
+                let Some(host) = host.upgrade() else { return };
+                // An interactive Copilot CLI launch runs its session-start hook only with the user's first prompt
+                // (job-8vg.24), so its deadline counts from that prompt. The launch shows `checking` until then.
+                let pending = launch.upgrade().filter(|l| lock(&l.deadline_from).is_none()).map(|l| l.launch_dir.clone());
+                if let Some(dir) = pending {
+                    if !host.wait_first_prompt(&conversation, || partnerit_agents::copilot_prompt_submitted(&dir)).await {
+                        return;
+                    }
+                    if let Some(l) = launch.upgrade() {
+                        lock(&l.deadline_from).get_or_insert_with(Instant::now);
+                    }
+                    if let Some(a) = agents.upgrade() {
+                        a.emit();
+                    }
+                }
+                // Writes `agent_launched` with `guarded: false` and the reasons when the deadline passes.
+                host.wait_guarded(&conversation, wait).await;
+                drop(host);
+                if let Some(a) = agents.upgrade() {
+                    a.emit();
+                }
+            })
+        };
+        let attached = manager.core_now().ok().and_then(|core| core.term(&launch.terminal).ok()).map(|t| t.attached().subscribe());
+        let ended = {
+            let agents = Arc::downgrade(self);
+            let launch = launch.clone();
+            let client = self.client.clone();
+            rt::spawn(async move {
+                let end = if let Some(mut sub) = attached {
+                    loop {
+                        match sub.recv().await {
+                            Some(Output::Closed(r)) => break end_of_stream(Some(r)),
+                            None => break end_of_stream(None),
+                            Some(_) => {}
+                        }
+                    }
+                } else {
+                    // No attach handle (the terminal is already gone): ask the core.
+                    loop {
+                        match end_of_record(client.get(&launch.terminal).await.ok()) {
+                            Some(end) => break end,
+                            None => tokio::time::sleep(Duration::from_millis(500)).await,
+                        }
+                    }
+                };
+                let Some(a) = agents.upgrade() else { return };
+                // In a task of its own: `end_all` aborts the watchers, and an end cut off half-way would leave the
+                // launch's credentials working. This task is not in `tasks`, so it always completes.
+                rt::spawn(async move { a.program_ended(&launch, end).await });
+            })
+        };
+        lock(&self.tasks).extend([guard, ended]);
+    }
+
+    /// The program of `l` ended by itself: the launch ends like a closed tab's, leaves the list, and the page is told.
+    /// Nothing happens when the tab was closed or the login ended first (the launch is no longer in the list then:
+    /// those paths take it out before they kill the program).
+    async fn program_ended(&self, l: &Arc<Launch>, end: LaunchEnd) {
+        let found = {
+            let mut map = lock(&self.launches);
+            let key = map.iter().find(|(_, x)| Arc::ptr_eq(x, l)).map(|(k, _)| *k);
+            key.and_then(|k| map.remove(&k))
+        };
+        if found.is_none() {
+            return;
+        }
+        let ended = AgentEnded {
+            terminal: l.terminal.clone(),
+            conversation: l.conversation.as_str().to_string(),
+            cli: l.cli.as_str(),
+            reason: end.reason.clone().unwrap_or_else(|| "unknown".into()),
+            exit_code: end.exit_code,
+            signal: end.signal,
+        };
+        self.end(l, &end).await;
+        {
+            let mut kept = lock(&self.ended);
+            kept.push(ended.clone());
+            let over = kept.len().saturating_sub(ENDED_KEPT);
+            kept.drain(..over);
+        }
+        ui::emit(&*self.ui, AGENT_ENDED_EVENT, ended);
+        self.emit();
+    }
+
+    /// Ends one launch: the program is killed and its pid awaited, then the launch ends on the host (with how it
+    /// ended) and its directory is removed. Runs once per launch.
+    async fn end(&self, l: &Launch, how: &LaunchEnd) {
+        if l.ended.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        *lock(&l.final_guard) = self.host.guard_state(&l.conversation);
+        match self.client.kill(&l.terminal).await {
+            Ok(_) => {}
+            Err(e) if matches!(e.rpc_kind(), Some("not_found" | "not_live" | "finished")) => {}
+            Err(e) => eprintln!("[PartnerIT] kill of the agent terminal {}: {e}", l.terminal),
+        }
+        if let Some(p) = l.process {
+            let deadline = Instant::now() + KILL_WAIT;
+            while p.alive() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if p.alive() {
+                eprintln!("[PartnerIT] the agent program {} did not end after the kill", p.pid);
+            }
+        }
+        if let Some(state) = self.host.end_launch_as(&l.conversation, how) {
+            *lock(&l.final_guard) = Some(state);
+        }
+        lock(&l.prepared).take();
+    }
+
+    /// The tab of `terminal` is closing: its launch ends and is forgotten. False when the terminal is not an agent's.
+    pub async fn close_terminal(&self, terminal: &str) -> bool {
+        let found = {
+            let mut map = lock(&self.launches);
+            let key = map.iter().find(|(_, l)| l.terminal == terminal).map(|(k, _)| *k);
+            key.and_then(|k| map.remove(&k))
+        };
+        let Some(l) = found else { return false };
+        self.end(&l, &LaunchEnd::by(EndedBy::TabClosed)).await;
+        self.emit();
+        true
+    }
+
+    /// Ends every launch (the end of the login, the window closing) and stops the watchers.
+    pub async fn end_all(&self) {
+        let all: Vec<Arc<Launch>> = std::mem::take(&mut *lock(&self.launches)).into_values().collect();
+        for t in lock(&self.tasks).drain(..) {
+            t.abort();
+        }
+        for l in &all {
+            self.end(l, &LaunchEnd::by(EndedBy::SessionEnded)).await;
+        }
+    }
+}
+
+/// The page's request to start an agent.
+#[derive(Debug, Deserialize)]
+pub struct StartRequest {
+    /// `claude` or `copilot`.
+    pub cli: String,
+    /// The working directory; empty means the home directory.
+    pub directory: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+pub fn parse_cli(s: &str) -> Result<CliKind, ApiError> {
+    CliKind::parse(s).ok_or_else(|| ApiError::with("agent_cli_unknown", json!({ "detail": s })))
+}
+
+/// Starts an agent with `extra` (only the self-test build passes anything but the default).
+pub async fn start_with(
+    services: &crate::services::Services,
+    manager: &Manager,
+    gate: &Gate,
+    request: StartRequest,
+    extra: Extra,
+) -> Result<AgentView, ApiError> {
+    gate.may_start_work()?;
+    let cli = parse_cli(&request.cli)?;
+    let running = services.require()?;
+    running.agents.start(manager, gate, cli, &request.directory, (request.cols, request.rows), extra).await
+}
+
+// ---- commands of the page
+
+/// Starts Claude Code or Copilot CLI in a new terminal of the window, guarded by the application.
+pub async fn agent_start(services: &Arc<crate::services::Services>, manager: &Manager, gate: &Gate, request: StartRequest) -> Result<AgentView, ApiError> {
+    start_with(&services, &manager, &gate, request, Extra::default()).await
+}
+
+/// The agent launches of this login (the page reads them once, then follows `agents`).
+pub fn agents_list(services: &Arc<crate::services::Services>) -> Vec<AgentView> {
+    services.running().map(|r| r.agents.views()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn the_cli_is_found_on_path_only_as_an_executable_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a");
+        let b = d.path().join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("claude"), "not executable").unwrap();
+        std::fs::write(b.join("claude"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(b.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths([&a, &b]).unwrap();
+        assert_eq!(find_program("claude", Some(&path)), Some(b.join("claude")));
+        assert_eq!(find_program("copilot", Some(&path)), None, "a missing CLI is reported, not guessed");
+        assert_eq!(find_program("claude", None), None);
+        let relative = std::env::join_paths(["bin"]).unwrap();
+        assert_eq!(find_program("claude", Some(&relative)), None, "relative PATH entries are skipped");
+    }
+
+    #[test]
+    fn the_bridges_are_looked_for_next_to_the_executable_only() {
+        let (m, h) = bridges(Some(Path::new("/opt/app/partnerit-app")));
+        assert_eq!((m, h), (PathBuf::from("/opt/app/partnerit-mcp-bridge"), PathBuf::from("/opt/app/partnerit-hook-bridge")));
+        assert!(!bridges(None).0.is_file());
+    }
+
+    #[test]
+    fn the_directory_defaults_to_home_and_must_exist() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(home.join("work")).unwrap();
+        std::fs::write(home.join("file"), "x").unwrap();
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap();
+        assert_eq!(resolve_directory("", Some(&home)).unwrap(), canon(&home));
+        assert_eq!(resolve_directory("  ~ ", Some(&home)).unwrap(), canon(&home));
+        assert_eq!(resolve_directory("~/work", Some(&home)).unwrap(), canon(&home.join("work")));
+        assert_eq!(resolve_directory(home.join("work").to_str().unwrap(), None).unwrap(), canon(&home.join("work")));
+        for bad in ["relative/dir", "~/missing", "~/file"] {
+            assert_eq!(resolve_directory(bad, Some(&home)).unwrap_err().code, "agent_directory_invalid", "{bad}");
+        }
+        assert_eq!(resolve_directory("", None).unwrap_err().code, "agent_directory_invalid");
+    }
+
+    #[test]
+    fn conversation_ids_are_random_and_start_with_the_random_part() {
+        let a = new_conversation().unwrap();
+        let b = new_conversation().unwrap();
+        assert_ne!(a.as_str(), b.as_str());
+        assert_eq!(a.as_str().len(), 36);
+        assert_ne!(a.id8(), b.id8());
+    }
+
+    #[test]
+    fn the_agent_environment_is_an_allow_list_plus_the_launch() {
+        let launch: BTreeMap<String, String> = [("COPILOT_HOME".to_string(), "/run/x/copilot-home".to_string())].into();
+        let env = agent_env(
+            |k| match k {
+                "HOME" => Some("/home/x".into()),
+                "DBUS_SESSION_BUS_ADDRESS" => Some("unix:path=/run/user/1/bus".into()),
+                "TMUX" => Some("/tmp/tmux-1000/default,1,0".into()),
+                "CLAUDE_CODE_SESSION_ID" => Some("outer-session".into()),
+                _ => None,
+            },
+            &launch,
+        );
+        assert_eq!(env.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str), Some("unix:path=/run/user/1/bus"));
+        assert_eq!(env.get("COPILOT_HOME").map(String::as_str), Some("/run/x/copilot-home"));
+        assert!(!env.contains_key("TMUX") && !env.contains_key("CLAUDE_CODE_SESSION_ID"));
+    }
+
+    #[test]
+    fn a_process_is_identified_by_pid_and_start_time() {
+        let me = ProcessId::of(std::process::id()).unwrap();
+        assert!(me.alive());
+        assert!(!ProcessId { start: me.start + 1, ..me }.alive(), "another start time is another process");
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let p = ProcessId::of(child.id());
+        child.wait().unwrap();
+        assert!(p.is_none_or(|p| !p.alive()), "a reaped child is gone");
+    }
+
+    /// job-4ga: the end of a program that ended by itself carries the core's reason and exit code to the audit record
+    /// and to the page.
+    #[test]
+    fn a_program_that_ended_by_itself_ends_its_launch_with_the_exit_code() {
+        let closed = |raw: serde_json::Value| partnerit_core_client::CloseReason {
+            reason: raw["reason"].as_str().unwrap().into(),
+            exit_code: raw["exit_code"].as_i64().map(|v| v as i32),
+            signal: raw["signal"].as_i64().map(|v| v as i32),
+            raw,
+        };
+        let e = end_of_stream(Some(closed(json!({"reason": "exited", "exit_code": 3}))));
+        assert_eq!(e, LaunchEnd { by: EndedBy::ProgramEnded, reason: Some("exited".into()), exit_code: Some(3), signal: None });
+        let e = end_of_stream(Some(closed(json!({"reason": "killed", "signal": 9}))));
+        assert_eq!((e.reason.as_deref(), e.exit_code, e.signal), (Some("killed"), None, Some(9)));
+        assert_eq!(end_of_stream(None).reason.as_deref(), Some("connection_lost"));
+        assert_eq!(end_of_stream(None).by, EndedBy::ProgramEnded);
+
+        let record = |v: serde_json::Value| serde_json::from_value::<partnerit_core_client::Terminal>(v).unwrap();
+        assert_eq!(end_of_record(Some(record(json!({"address": "t1", "state": "live"})))), None, "still running");
+        let e = end_of_record(Some(record(json!({"address": "t1", "state": "finished", "reason": "exited", "exit_code": 0})))).unwrap();
+        assert_eq!((e.by, e.reason.as_deref(), e.exit_code), (EndedBy::ProgramEnded, Some("exited"), Some(0)));
+        assert_eq!(end_of_record(None).and_then(|e| e.reason).as_deref(), Some("gone"));
+    }
+
+    /// job-8vg.24: an interactive Copilot CLI launch without a first prompt waits for it before its guard deadline
+    /// counts; Claude Code and a Copilot launch given a first prompt count from the start.
+    #[test]
+    fn the_copilot_guard_deadline_counts_from_the_first_prompt() {
+        assert!(deadline_waits_for_prompt(CliKind::Copilot, None));
+        assert!(deadline_waits_for_prompt(CliKind::Copilot, Some("")));
+        assert!(!deadline_waits_for_prompt(CliKind::Copilot, Some("say hi")));
+        assert!(!deadline_waits_for_prompt(CliKind::Claude, None));
+
+        let wait = Duration::from_secs(30);
+        let none = GuardState::default();
+        let hooks_only = GuardState { session_start: true, mcp_initialized: false };
+        let both = GuardState { session_start: true, mcp_initialized: true };
+        // Waiting for the first prompt: checking however long the program has run, unless it ended.
+        assert_eq!(guard_shown(none, false, None, wait), Guard::Checking);
+        assert_eq!(guard_shown(none, true, None, wait), Guard::NotGuarded);
+        // Counting: checking within the wait, not guarded after it, guarded as soon as both signals are there.
+        assert_eq!(guard_shown(hooks_only, false, Some(Duration::from_secs(29)), wait), Guard::Checking);
+        assert_eq!(guard_shown(hooks_only, false, Some(wait), wait), Guard::NotGuarded);
+        assert_eq!(guard_shown(both, false, None, wait), Guard::Guarded);
+        assert_eq!(guard_shown(both, true, Some(Duration::from_secs(99)), wait), Guard::Guarded);
+        // job-k55: the user's own `disableAllHooks: true` also turns off the launch's hooks (probe, Claude Code
+        // 2.1.341): the MCP server starts but no session-start hook arrives, so the launch shows as not guarded.
+        let mcp_only = GuardState { session_start: false, mcp_initialized: true };
+        assert_eq!(guard_shown(mcp_only, false, Some(Duration::from_secs(29)), wait), Guard::Checking);
+        assert_eq!(guard_shown(mcp_only, false, Some(wait), wait), Guard::NotGuarded);
+    }
+
+    /// The page's contract: both directories in the view, and the payload of `agent_ended`.
+    #[test]
+    fn the_page_gets_both_directories_and_the_end_of_a_program() {
+        let v = serde_json::to_value(AgentView {
+            terminal: "t1".into(),
+            conversation: "c1".into(),
+            cli: "copilot",
+            directory: "/w".into(),
+            current_directory: "/w/other".into(),
+            guard: Guard::Guarded,
+            waiting_for_prompt: false,
+            hooks: true,
+            tools: true,
+            ended: false,
+            used: vec![],
+            launch_warnings: vec!["the project settings file /w/.claude/settings.json could not be read".into()],
+        })
+        .unwrap();
+        assert_eq!(v["launch_warnings"], json!(["the project settings file /w/.claude/settings.json could not be read"]));
+        assert_eq!((v["directory"].as_str(), v["current_directory"].as_str()), (Some("/w"), Some("/w/other")));
+        assert_eq!(v["waiting_for_prompt"], json!(false));
+        let e = serde_json::to_value(AgentEnded {
+            terminal: "t1".into(),
+            conversation: "c1".into(),
+            cli: "claude",
+            reason: "exited".into(),
+            exit_code: Some(3),
+            signal: None,
+        })
+        .unwrap();
+        assert_eq!(e, json!({"terminal": "t1", "conversation": "c1", "cli": "claude", "reason": "exited", "exit_code": 3, "signal": null}));
+    }
+
+    #[test]
+    fn unknown_cli_names_are_refused() {
+        assert_eq!(parse_cli("claude").unwrap(), CliKind::Claude);
+        assert_eq!(parse_cli("Claude").unwrap_err().code, "agent_cli_unknown");
+    }
+}

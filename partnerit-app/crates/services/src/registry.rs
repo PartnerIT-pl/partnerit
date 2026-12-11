@@ -1,0 +1,687 @@
+//! The registry of the organisation's systems on the server, as the window uses it (work package 4, job-q45.5): the
+//! upload of the local registry (the `registry` source of the feeder, wired in `sync.rs`), and the download side for
+//! the dialog "name a new system / attach to an existing one". The dialog itself is a separate interface package; this
+//! module gives it the commands and the event below. Nothing here asks the user anything.
+//!
+//! # Event
+//!
+//! `registry_host_observed`, sent after a connect recorded a host the registry did not know (a new host record):
+//!
+//! ```text
+//! {"host_id":"<uuid>","machine_name":"web01"|null,"address":"web01.example.test:22",
+//!  "lookup":{"state":"known","systems":[Candidate…]} | {"state":"unknown"} | {"state":"not_known_now","reason":"…"}}
+//! ```
+//!
+//! A `Candidate` is `{system_id, name, prefix, area, collision, local, hosts:[{host_id, machine_name,
+//! same_machine_name, last_seen_at, last_seen_by_user, last_seen_by_device}]}` (`partnerit_feed::Candidate`): the systems of
+//! the organisation that hold a host with one of this host's fingerprints, with what makes a choice possible.
+//! `collision` means the prefix is used by another system (the same machine in another system is information, not a
+//! collision; job-1tm.2 adds `placed` to the candidate, true when this host already has that system); `local` means this workstation has the system already. Offline the lookup is `not_known_now` and nothing waits.
+//!
+//! # Commands
+//!
+//! - `registry_lookup_host {hostId}` → `{host_id, lookup}` as in the event (asks the server again; for a host
+//!   recorded earlier, or after `not_known_now`).
+//! - `registry_attach_host {hostId, systemId}` → the attach report (`partnerit_feed::AttachReport`): `{system:{id, name,
+//!   prefix, area, created_at, created_by}, created, differs:["name"|"prefix"|"area"], matched_hosts, unreadable_values,
+//!   import:{facts_added, facts_known, facts_older, facts_rejected:[{id, reason}], notes_added, notes_known,
+//!   notes_rejected, secrets:[{rule, kind, key}], truncated_values}, system_document:{path, sha256, changed},
+//!   host_document:{…}}`. The system is created locally with the server's UUID, name, prefix and area, the host is
+//!   assigned to it, the facts and notes of the matching remote host are imported (marked with their origin) and the
+//!   documents are regenerated. Attaching twice changes nothing.
+//!
+//!   Errors (`ApiError.code`, `data.detail` holds the English reason): `login_required` / `services_stopped` (the
+//!   usual ones), `registry_unavailable` (no registry or knowledge base open, or no server address),
+//!   `registry_offline` (the server cannot be asked now; nothing changed), `registry_unknown_system`,
+//!   `registry_unknown_host`, `registry_invalid` (the server's description failed a check, a secret in the name
+//!   included; nothing changed), `registry_prefix_taken` (a local system uses the prefix; `data.prefix`),
+//!   `registry_error` (anything else). A host that is in another system is not an error: the attach adds a placement
+//!   (a host may be in several systems, epic job-1tm).
+//!
+//! In the standalone work mode both commands answer `registry_unavailable` and nothing is sent; the event then carries
+//! `not_known_now` (the dialog can still name a new system locally).
+//!
+//! # Local commands (no server needed)
+//!
+//! Naming a new system and assigning a host to a system of this workstation need no server. They work in the
+//! standalone work mode too, and offline. They need the login (the usual `login_required` / `services_stopped`) and
+//! the registry (`registry_unavailable` when it is not open). The rules (name, prefix, area) are those of `partnerit-systems`; a
+//! host may be in several systems at once (a placement is a pair host and system; nothing is refused because of another
+//! placement); the window adds nothing but the secret check of a name. Text of the registry that goes to
+//! the page (names, machine names) is shown with a detected secret replaced by its marker `[REDACTED:<type>:<n>]`.
+//!
+//! - `registry_systems_list` → `[SystemRow]`, the local systems by name, each with its hosts:
+//!   `SystemRow = {id, name, prefix, area|null, created_at, created_by, hosts:[HostRow]}` and
+//!   `HostRow = {host_id, short_id, machine_name|null, address|null, addresses:[string], first_seen, last_seen,
+//!   system_ids:[uuid]}` (`address` is the one seen last; the times are `YYYY-MM-DDTHH:MM:SS.mmmZ`; hosts by `last_seen`,
+//!   newest first; `system_ids` are all the systems of the host in the order they were added, `[]` for none). A host
+//!   in several systems is listed in `hosts` of each of them, as the same `HostRow`.
+//! - `registry_hosts_unassigned` → `[HostRow]`, the hosts that have no system (the dialog's candidates), newest first.
+//! - `registry_system_create {hostId, name, prefix, area?}` → `{system:{id, name, prefix, area, created_at,
+//!   created_by}, host:HostRow, documents}`: creates a system (new UUID) and assigns the host to it in one step. The
+//!   host is checked first, so a refused host leaves no system behind. `area` is `null` or absent for none. The host
+//!   may already be in other systems: the new system is added to them.
+//! - `registry_host_assign {hostId, systemId}` → `{system:{…}, host:HostRow, documents}`: adds the system to the
+//!   host's systems, whatever other systems it has (a system it already has changes nothing).
+//! - `registry_host_unassign {hostId, systemId}` → `{system:{…}|null, host:HostRow, documents}`: takes the host out of
+//!   that one system and leaves its other placements; `systemId` is required. `system` is the system the host left
+//!   (`null` when the registry does not know it any more). A system the host is not in changes nothing. Issues already
+//!   filed in the system's database stay there. The host's notes in that system stay in it, hidden while the host is
+//!   out, and show again when it returns; they are never moved or deleted.
+//!
+//!   `documents` is `{system:{path, sha256, changed}|null, host:{path, sha256, changed}|null, error:string|null}`: the
+//!   knowledge base's documents of the affected system (the one the host entered or left) and of the host are
+//!   regenerated. The host's facts belong to the host and stay where they are; its unplaced notes (written while it had
+//!   no system) move into the system only when that is its first one. A failure there does not undo the assignment:
+//!   `error` says why and the documents are regenerated at the next connect or collection. Without a knowledge base
+//!   `documents` is `{system:null, host:null, error:null}`.
+//!
+//!   Errors (`data.detail` holds the English reason where there is one): `registry_unavailable`,
+//!   `registry_invalid` (`data.field` names the value: `system name`, `prefix`, `area identifier`, `user
+//!   identifier`; a name that looks like a secret is refused too, nothing stored), `registry_prefix_taken`
+//!   (`data.prefix`), `registry_unknown_host`, `registry_unknown_system`, `registry_error` (anything else, for example a file
+//!   that cannot be written). The error `registry_host_in_other_system` no longer exists.
+//!
+//! What the library records stays as it is: the registry keeps its own change list (`system_created`,
+//! `host_assigned`, `host_unassigned`) and the knowledge base records `host_placed` and `document_regenerated`; the
+//! audit log gets nothing from these commands.
+
+use std::sync::Arc;
+
+use partnerit_feed::partnerit_kb::{DocumentWrite, Kb, Target};
+use partnerit_feed::partnerit_systems::{Host, Registry, System};
+use partnerit_feed::{AttachError, Lookup};
+use partnerit_sync::RegistryClient;
+use serde::Serialize;
+use serde_json::json;
+use crate::rt;
+use crate::ui;
+use std::sync::Weak;
+
+use crate::error::ApiError;
+use crate::services::Services;
+use crate::sync::TicketFileTokens;
+
+pub const OBSERVED_EVENT: &str = "registry_host_observed";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LookupView {
+    pub host_id: String,
+    pub machine_name: Option<String>,
+    pub address: Option<String>,
+    pub lookup: Lookup,
+}
+
+fn detail(code: &'static str, text: impl ToString) -> ApiError {
+    ApiError::with(code, json!({ "detail": text.to_string() }))
+}
+
+/// The client and the token source of the login, or why there are none. The standalone work mode has no server: it
+/// never builds a client, so nothing is sent.
+fn remote(services: &Services) -> Result<(RegistryClient, TicketFileTokens), ApiError> {
+    if services.is_standalone() {
+        return Err(detail("registry_unavailable", "the standalone work mode does not use a server"));
+    }
+    let url = services.server_url().ok_or_else(|| detail("registry_unavailable", "the server address is not known"))?;
+    let client = RegistryClient::new(&url, partnerit_feed::REMOTE_TIMEOUT).map_err(|e| detail("registry_unavailable", e))?;
+    Ok((client, TicketFileTokens::new(services.data_dir())))
+}
+
+fn view_of(host: &Host, lookup: Lookup) -> LookupView {
+    LookupView {
+        host_id: host.id.clone(),
+        machine_name: host.machine_name.clone(),
+        address: host.addresses.last().map(|a| a.address.clone()),
+        lookup,
+    }
+}
+
+fn lookup_blocking(services: &Services, host_id: &str) -> Result<LookupView, ApiError> {
+    let running = services.require_login()?;
+    // The standalone work mode answers like a missing registry: the lookup is a question to the server.
+    if services.is_standalone() {
+        return Err(detail("registry_unavailable", "the standalone work mode does not use a server"));
+    }
+    let systems = running.systems.clone().ok_or_else(|| detail("registry_unavailable", "the registry of hosts and systems is not open"))?;
+    let host = systems.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
+    let lookup = match remote(services) {
+        Ok((client, tokens)) => partnerit_feed::lookup_host(&client, &tokens, &systems, &host),
+        Err(e) => Lookup::NotKnownNow { reason: e.data["detail"].as_str().unwrap_or("unavailable").to_string() },
+    };
+    Ok(view_of(&host, lookup))
+}
+
+/// What the server knows about a host of the local registry.
+pub async fn registry_lookup_host(services: &Arc<Services>, host_id: String) -> Result<LookupView, ApiError> {
+    let services = services.clone();
+    rt::spawn_blocking(move || lookup_blocking(&services, &host_id)).await.map_err(|_| ApiError::new("unknown"))?
+}
+
+/// Attaches a host of the local registry to a system of the organisation (see the module documentation).
+pub async fn registry_attach_host(services: &Arc<Services>, host_id: String, system_id: String) -> Result<partnerit_feed::AttachReport, ApiError> {
+    let services = services.clone();
+    rt::spawn_blocking(move || {
+        let running = services.require_login()?;
+        if services.is_standalone() {
+            return Err(detail("registry_unavailable", "the standalone work mode does not use a server"));
+        }
+        let (Some(systems), Some(kb)) = (running.systems.clone(), running.kb.clone()) else {
+            return Err(detail("registry_unavailable", "the registry of hosts and systems or the knowledge base is not open"));
+        };
+        let (client, tokens) = remote(&services)?;
+        let by = services.user_label();
+        partnerit_feed::attach_host(&client, &tokens, &systems, &kb, &host_id, &system_id, &by).map_err(|e| match e {
+            AttachError::NotKnownNow(r) => detail("registry_offline", r),
+            AttachError::UnknownSystem(_) => ApiError::new("registry_unknown_system"),
+            AttachError::UnknownHost(_) => ApiError::new("registry_unknown_host"),
+            AttachError::Invalid(r) => detail("registry_invalid", r),
+            AttachError::Registry(partnerit_feed::partnerit_systems::Error::DuplicatePrefix(p)) => ApiError::with("registry_prefix_taken", json!({ "prefix": p })),
+            other => detail("registry_error", other),
+        })
+    })
+    .await
+    .map_err(|_| ApiError::new("unknown"))?
+}
+
+/// After a connect recorded a new host: asks the server in the background and sends [`OBSERVED_EVENT`]. Never blocks
+/// the connect; offline the event says `not_known_now`.
+pub fn announce_new_host(services: &Weak<Services>, host: Host) {
+    let services = services.clone();
+    rt::spawn(async move {
+        let Some(services) = services.upgrade() else { return };
+        let ui = services.ui().clone();
+        let id = host.id.clone();
+        let view = rt::spawn_blocking(move || lookup_blocking(&services, &id)).await;
+        let view = match view {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => view_of(&host, Lookup::NotKnownNow { reason: e.code.to_string() }),
+            Err(_) => view_of(&host, Lookup::NotKnownNow { reason: "the lookup was interrupted".into() }),
+        };
+        ui::emit(&*ui, OBSERVED_EVENT, view);
+    });
+}
+
+// ---- local commands
+
+/// A name of the registry as the page shows it: a detected secret is replaced by its marker.
+pub fn shown(s: &str) -> String {
+    if partnerit_secrets::scan(s).is_empty() {
+        s.to_string()
+    } else {
+        partnerit_secrets::redact(s).text
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HostRow {
+    pub host_id: String,
+    pub short_id: String,
+    pub machine_name: Option<String>,
+    /// The address seen last.
+    pub address: Option<String>,
+    pub addresses: Vec<String>,
+    pub first_seen: Option<String>,
+    pub last_seen: Option<String>,
+    /// The systems the host is in, in the order they were added.
+    pub system_ids: Vec<String>,
+    /// The other hosts that share a fingerprint with this one under a different machine name (clones, job-7t6); empty
+    /// when there are none.
+    pub duplicate_of: Vec<DuplicateRow>,
+}
+
+/// One clone of a host: where its keys are duplicated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DuplicateRow {
+    pub host_id: String,
+    pub machine_name: Option<String>,
+    /// The shared fingerprint kinds: `ssh-host-key`, `rdp-certificate`.
+    pub kinds: Vec<partnerit_feed::partnerit_systems::FingerprintKind>,
+}
+
+/// The clones of every host, computed once (see `Registry::clones`).
+pub type Clones = std::collections::HashMap<String, Vec<partnerit_feed::partnerit_systems::CloneOf>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SystemHead {
+    pub id: String,
+    pub name: String,
+    pub prefix: String,
+    pub area: Option<String>,
+    pub created_at: String,
+    pub created_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SystemRow {
+    #[serde(flatten)]
+    pub system: SystemHead,
+    pub hosts: Vec<HostRow>,
+}
+
+/// The documents regenerated by an assignment (see the module documentation).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Documents {
+    pub system: Option<DocumentWrite>,
+    pub host: Option<DocumentWrite>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Placement {
+    pub system: Option<SystemHead>,
+    pub host: HostRow,
+    pub documents: Documents,
+}
+
+pub fn head_of(s: &System) -> SystemHead {
+    SystemHead {
+        id: s.id.clone(),
+        name: shown(&s.name),
+        prefix: s.prefix.clone(),
+        area: s.area.clone(),
+        created_at: s.created_at.clone(),
+        created_by: shown(&s.created_by),
+    }
+}
+
+pub fn host_row(h: &Host, clones: &Clones) -> HostRow {
+    let newest = h.addresses.iter().max_by(|a, b| a.last_seen.cmp(&b.last_seen));
+    HostRow {
+        host_id: h.id.clone(),
+        short_id: h.short_id(),
+        machine_name: h.machine_name.as_deref().map(shown),
+        address: newest.map(|a| a.address.clone()),
+        addresses: h.addresses.iter().map(|a| a.address.clone()).collect(),
+        first_seen: h.addresses.iter().map(|a| a.first_seen.clone()).min(),
+        last_seen: newest.map(|a| a.last_seen.clone()),
+        system_ids: h.systems.clone(),
+        duplicate_of: clones
+            .get(&h.id)
+            .map(|list| list.iter().map(|c| DuplicateRow { host_id: c.host_id.clone(), machine_name: c.machine_name.as_deref().map(shown), kinds: c.kinds.clone() }).collect())
+            .unwrap_or_default(),
+    }
+}
+
+fn newest_first(rows: &mut [HostRow]) {
+    rows.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then_with(|| a.host_id.cmp(&b.host_id)));
+}
+
+/// The local systems with their hosts.
+pub fn systems_list(registry: &Registry) -> Vec<SystemRow> {
+    let hosts = registry.hosts();
+    let clones = registry.clones();
+    let mut rows: Vec<SystemRow> = registry
+        .systems()
+        .iter()
+        .map(|s| {
+            let mut mine: Vec<HostRow> = hosts.iter().filter(|h| h.systems.contains(&s.id)).map(|h| host_row(h, &clones)).collect();
+            newest_first(&mut mine);
+            SystemRow { system: head_of(s), hosts: mine }
+        })
+        .collect();
+    rows.sort_by(|a, b| a.system.name.to_lowercase().cmp(&b.system.name.to_lowercase()).then_with(|| a.system.id.cmp(&b.system.id)));
+    rows
+}
+
+/// The hosts that have no system.
+pub fn hosts_unassigned(registry: &Registry) -> Vec<HostRow> {
+    let mut rows: Vec<HostRow> = {
+        let clones = registry.clones();
+        registry.hosts().iter().filter(|h| h.systems.is_empty()).map(|h| host_row(h, &clones)).collect()
+    };
+    newest_first(&mut rows);
+    rows
+}
+
+/// The page's error for a failure of the registry.
+pub fn registry_error(e: partnerit_feed::partnerit_systems::Error) -> ApiError {
+    use partnerit_feed::partnerit_systems::Error as E;
+    match e {
+        E::Invalid { what, reason, .. } => ApiError::with("registry_invalid", json!({ "detail": format!("{what} is not valid: {reason}"), "field": what })),
+        E::DuplicatePrefix(p) => ApiError::with("registry_prefix_taken", json!({ "prefix": p })),
+        E::UnknownHost(_) => ApiError::new("registry_unknown_host"),
+        E::UnknownSystem(_) => ApiError::new("registry_unknown_system"),
+        other => detail("registry_error", other),
+    }
+}
+
+/// Moves the host's unplaced notes in the knowledge base (when `move_unplaced`; only the first placement does) and
+/// regenerates the documents of the host and of `system`.
+fn regenerate(registry: &Registry, kb: &Kb, host: &str, system: &str, move_unplaced: bool) -> Documents {
+    let run = || -> partnerit_feed::partnerit_kb::Result<Documents> {
+        if move_unplaced {
+            kb.assign_host(host, system)?;
+        }
+        let catalog = partnerit_feed::catalog_of(registry);
+        let system_doc = kb.write_document(&Target::system(system)?, &catalog)?;
+        let host_doc = kb.write_document(&Target::host(host)?, &catalog)?;
+        Ok(Documents { system: Some(system_doc), host: Some(host_doc), error: None })
+    };
+    run().unwrap_or_else(|e| Documents { error: Some(e.to_string()), ..Documents::default() })
+}
+
+/// Adds a placement: the host joins an existing local system, whatever other systems it is in.
+pub fn host_assign(registry: &Registry, kb: Option<&Kb>, host_id: &str, system_id: &str) -> Result<Placement, ApiError> {
+    let first = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?.systems.is_empty();
+    registry.assign(host_id, system_id).map_err(registry_error)?;
+    let system = registry.system(system_id).ok_or_else(|| ApiError::new("registry_unknown_system"))?;
+    let host = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
+    let documents = kb.map(|kb| regenerate(registry, kb, host_id, system_id, first)).unwrap_or_default();
+    Ok(Placement { system: Some(head_of(&system)), host: host_row(&host, &registry.clones()), documents })
+}
+
+/// Names a new system and assigns the host to it. The host is checked before anything is created.
+pub fn system_create(
+    registry: &Registry,
+    kb: Option<&Kb>,
+    host_id: &str,
+    name: &str,
+    prefix: &str,
+    area: Option<&str>,
+    by: &str,
+) -> Result<Placement, ApiError> {
+    registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
+    let area = area.map(str::trim).filter(|a| !a.is_empty());
+    let system = registry.create_system(name, prefix, area, by).map_err(registry_error)?;
+    host_assign(registry, kb, host_id, &system.id)
+}
+
+/// Takes a host out of one system; its other placements stay.
+pub fn host_unassign(registry: &Registry, kb: Option<&Kb>, host_id: &str, system_id: &str) -> Result<Placement, ApiError> {
+    registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
+    registry.unassign(host_id, system_id).map_err(registry_error)?;
+    let host = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
+    let system = registry.system(system_id);
+    // Nothing moves in the knowledge base: the host's notes in the system it left stay there, unshown, and show again
+    // when it returns; its facts belong to the host. Both documents are regenerated without them.
+    let documents = match (kb, &system) {
+        (Some(kb), Some(_)) => regenerate(registry, kb, host_id, system_id, false),
+        _ => Documents::default(),
+    };
+    Ok(Placement { system: system.as_ref().map(head_of), host: host_row(&host, &registry.clones()), documents })
+}
+
+fn local(services: &Services) -> Result<(Arc<Registry>, Option<Arc<Kb>>), ApiError> {
+    let running = services.require_login()?;
+    let systems = running.systems.clone().ok_or_else(|| detail("registry_unavailable", "the registry of hosts and systems is not open"))?;
+    Ok((systems, running.kb.clone()))
+}
+
+/// The local systems with their hosts.
+pub fn registry_systems_list(services: &Arc<Services>) -> Result<Vec<SystemRow>, ApiError> {
+    Ok(systems_list(&local(&services)?.0))
+}
+
+/// The hosts no system has yet.
+pub fn registry_hosts_unassigned(services: &Arc<Services>) -> Result<Vec<HostRow>, ApiError> {
+    Ok(hosts_unassigned(&local(&services)?.0))
+}
+
+/// Names a new system and assigns the observed host to it (see the module documentation).
+pub async fn registry_system_create(services: &Arc<Services>, host_id: String, name: String, prefix: String, area: Option<String>) -> Result<Placement, ApiError> {
+    let services = services.clone();
+    rt::spawn_blocking(move || {
+        let (registry, kb) = local(&services)?;
+        system_create(&registry, kb.as_deref(), &host_id, &name, &prefix, area.as_deref(), &services.user_label())
+    })
+    .await
+    .map_err(|_| ApiError::new("unknown"))?
+}
+
+/// Assigns a host to an existing local system.
+pub async fn registry_host_assign(services: &Arc<Services>, host_id: String, system_id: String) -> Result<Placement, ApiError> {
+    let services = services.clone();
+    rt::spawn_blocking(move || {
+        let (registry, kb) = local(&services)?;
+        host_assign(&registry, kb.as_deref(), &host_id, &system_id)
+    })
+    .await
+    .map_err(|_| ApiError::new("unknown"))?
+}
+
+/// Takes a host out of one system.
+pub async fn registry_host_unassign(services: &Arc<Services>, host_id: String, system_id: String) -> Result<Placement, ApiError> {
+    let services = services.clone();
+    rt::spawn_blocking(move || {
+        let (registry, kb) = local(&services)?;
+        host_unassign(&registry, kb.as_deref(), &host_id, &system_id)
+    })
+    .await
+    .map_err(|_| ApiError::new("unknown"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use partnerit_feed::partnerit_systems::{Evidence, Fingerprint, FingerprintKind, Observation};
+
+    const BY: &str = "alice.example";
+
+    fn host(registry: &Registry, n: u8, name: &str) -> Host {
+        let fp = Fingerprint::new(FingerprintKind::SshHostKey, "SHA256", &format!("SHA256:fakeFingerprint{n}")).unwrap();
+        match registry.observe(&Evidence::new(&format!("{name}.example.test"), 22, Some(name), vec![fp])).unwrap() {
+            Observation::New { host } => host,
+            other => panic!("expected a new host, got {other:?}"),
+        }
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        registry: Registry,
+        kb: Kb,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::open(&dir.path().join("systems")).unwrap();
+        let kb = Kb::open(&dir.path().join("kb")).unwrap();
+        Fixture { _dir: dir, registry, kb }
+    }
+
+    fn code(r: Result<Placement, ApiError>) -> (&'static str, serde_json::Value) {
+        let e = r.expect_err("an error was expected");
+        (e.code, e.data)
+    }
+
+    #[test]
+    fn a_new_system_is_named_and_the_host_goes_into_it() {
+        let f = fixture();
+        let h = host(&f.registry, 1, "web01");
+        assert_eq!(hosts_unassigned(&f.registry).len(), 1);
+        let p = system_create(&f.registry, Some(&f.kb), &h.id, " Example shop ", "shop", Some("retail"), BY).unwrap();
+        let system = p.system.unwrap();
+        assert_eq!((system.name.as_str(), system.prefix.as_str(), system.area.as_deref()), ("Example shop", "shop", Some("retail")));
+        assert_eq!(p.host.system_ids, [system.id.clone()]);
+        assert_eq!(p.documents.error, None);
+        assert!(p.documents.system.is_some() && p.documents.host.is_some());
+        assert!(hosts_unassigned(&f.registry).is_empty());
+        let list = systems_list(&f.registry);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].hosts.len(), 1);
+        assert_eq!(list[0].hosts[0].machine_name.as_deref(), Some("web01"));
+        assert_eq!(list[0].hosts[0].address.as_deref(), Some("web01.example.test:22"));
+        // The host's document is the host's own, whatever systems it is in (layout 2 of the knowledge base).
+        assert!(p.documents.host.unwrap().path.starts_with(f.kb.root().join("hosts").join(&h.id)));
+        assert!(p.documents.system.unwrap().path.starts_with(f.kb.root().join("systems").join(&system.id)));
+    }
+
+    #[test]
+    fn a_refused_creation_leaves_no_system_behind() {
+        let f = fixture();
+        let h = host(&f.registry, 1, "web01");
+        let (c, d) = code(system_create(&f.registry, None, &h.id, "Shop", "Bad Prefix", None, BY));
+        assert_eq!(c, "registry_invalid");
+        assert_eq!(d["field"], "prefix");
+        assert!(d["detail"].as_str().unwrap().contains("prefix"));
+        let (c, _) = code(system_create(&f.registry, None, &h.id, "  ", "shop", None, BY));
+        assert_eq!(c, "registry_invalid");
+        let (c, d) = code(system_create(&f.registry, None, &h.id, "Shop", "shop", Some("Not An Area"), BY));
+        assert_eq!((c, d["field"].as_str()), ("registry_invalid", Some("area identifier")));
+        let (c, _) = code(system_create(&f.registry, None, "no-such-host", "Shop", "shop", None, BY));
+        assert_eq!(c, "registry_unknown_host");
+        assert!(f.registry.systems().is_empty(), "nothing was created");
+        assert_eq!(hosts_unassigned(&f.registry).len(), 1);
+    }
+
+    #[test]
+    fn a_secret_in_a_name_is_refused_and_not_stored() {
+        let f = fixture();
+        let h = host(&f.registry, 1, "web01");
+        let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+        let (c, d) = code(system_create(&f.registry, None, &h.id, &format!("shop {token}"), "shop", None, BY));
+        assert_eq!(c, "registry_invalid");
+        assert!(!d.to_string().contains(&token));
+        assert!(f.registry.systems().is_empty());
+    }
+
+    #[test]
+    fn the_prefix_of_another_system_is_taken() {
+        let f = fixture();
+        let a = host(&f.registry, 1, "web01");
+        let b = host(&f.registry, 2, "web02");
+        system_create(&f.registry, None, &a.id, "Shop", "shop", None, BY).unwrap();
+        let (c, d) = code(system_create(&f.registry, None, &b.id, "Other", "shop", None, BY));
+        assert_eq!((c, d["prefix"].as_str()), ("registry_prefix_taken", Some("shop")));
+        assert_eq!(f.registry.systems().len(), 1);
+    }
+
+    #[test]
+    fn a_host_is_assigned_to_an_existing_system_and_unassigned_from_it() {
+        let f = fixture();
+        let a = host(&f.registry, 1, "web01");
+        let b = host(&f.registry, 2, "db01");
+        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", None, BY).unwrap().system.unwrap();
+        let p = host_assign(&f.registry, Some(&f.kb), &b.id, &shop.id).unwrap();
+        assert_eq!(p.host.system_ids, [shop.id.clone()]);
+        assert_eq!(systems_list(&f.registry)[0].hosts.len(), 2);
+        // Again: no change, no error.
+        host_assign(&f.registry, Some(&f.kb), &b.id, &shop.id).unwrap();
+
+        let p = host_unassign(&f.registry, Some(&f.kb), &b.id, &shop.id).unwrap();
+        assert_eq!(p.system.unwrap().id, shop.id);
+        assert!(p.host.system_ids.is_empty());
+        assert_eq!(p.documents.error, None);
+        assert_eq!(systems_list(&f.registry).iter().find(|s| s.system.id == shop.id).unwrap().hosts.len(), 1);
+        assert_eq!(hosts_unassigned(&f.registry)[0].host_id, b.id);
+        // Leaving a system the host is not in changes nothing and is not an error.
+        host_unassign(&f.registry, Some(&f.kb), &b.id, &shop.id).unwrap();
+        host_unassign(&f.registry, Some(&f.kb), &host(&f.registry, 3, "app01").id, &shop.id).unwrap();
+    }
+
+    #[test]
+    fn a_host_in_two_systems_keeps_the_other_when_it_leaves_one() {
+        let f = fixture();
+        let a = host(&f.registry, 1, "web01");
+        let b = host(&f.registry, 2, "db01");
+        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", None, BY).unwrap().system.unwrap();
+        let other = f.registry.create_system("Other", "other", None, BY).unwrap();
+        // A second system for a host that has one: no refusal; the placements are in the order they were added.
+        let p = host_assign(&f.registry, Some(&f.kb), &a.id, &other.id).unwrap();
+        assert_eq!(p.host.system_ids, [shop.id.clone(), other.id.clone()]);
+        assert_eq!(p.documents.error, None);
+        assert!(p.documents.system.unwrap().path.starts_with(f.kb.root().join("systems").join(&other.id)));
+        for s in &systems_list(&f.registry) {
+            assert_eq!(s.hosts.len(), 1, "the host is under each of its systems: {}", s.system.name);
+            assert_eq!(s.hosts[0].host_id, a.id);
+            assert_eq!(s.hosts[0].system_ids, [shop.id.clone(), other.id.clone()]);
+        }
+        assert_eq!(hosts_unassigned(&f.registry).iter().map(|h| h.host_id.clone()).collect::<Vec<_>>(), [b.id.clone()]);
+
+        let p = host_unassign(&f.registry, Some(&f.kb), &a.id, &shop.id).unwrap();
+        assert_eq!(p.host.system_ids, [other.id.clone()]);
+        let list = systems_list(&f.registry);
+        assert!(list.iter().find(|s| s.system.id == shop.id).unwrap().hosts.is_empty());
+        assert_eq!(list.iter().find(|s| s.system.id == other.id).unwrap().hosts.len(), 1);
+        // And back: the placement returns at the end of the list.
+        let p = host_assign(&f.registry, Some(&f.kb), &a.id, &shop.id).unwrap();
+        assert_eq!(p.host.system_ids, [other.id.clone(), shop.id.clone()]);
+    }
+
+    #[test]
+    fn a_new_system_can_be_named_for_a_host_that_already_has_one() {
+        let f = fixture();
+        let a = host(&f.registry, 1, "web01");
+        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", None, BY).unwrap().system.unwrap();
+        let p = system_create(&f.registry, Some(&f.kb), &a.id, "Billing", "billing", None, BY).unwrap();
+        let billing = p.system.unwrap();
+        assert_eq!(p.host.system_ids, [shop.id.clone(), billing.id.clone()]);
+        assert_eq!(p.documents.error, None);
+        assert_eq!(f.registry.systems().len(), 2);
+    }
+
+    #[test]
+    fn unplaced_notes_move_into_the_first_system_only() {
+        use partnerit_feed::partnerit_kb::{NoteInput, NoteKind};
+        let f = fixture();
+        let a = host(&f.registry, 1, "web01");
+        let input = NoteInput { kind: NoteKind::Observation, text: "Seen at night.".into(), basis: "console".into(), author: "claude:conv-example".into(), refs: vec![] };
+        let t = Target::host(&a.id).unwrap();
+        f.kb.add_note(&t, None, &input).unwrap();
+        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", None, BY).unwrap().system.unwrap();
+        let other = f.registry.create_system("Other", "other", None, BY).unwrap();
+        host_assign(&f.registry, Some(&f.kb), &a.id, &other.id).unwrap();
+        assert_eq!(f.kb.notes_in(&t, Some(&shop.id)).len(), 1);
+        assert!(f.kb.notes_in(&t, Some(&other.id)).is_empty());
+        assert!(f.kb.notes_in(&t, None).is_empty());
+        // The note stays with the system the host leaves, hidden, and is shown again when it returns.
+        host_unassign(&f.registry, Some(&f.kb), &a.id, &shop.id).unwrap();
+        assert_eq!(f.kb.notes_in(&t, Some(&shop.id)).len(), 1);
+        assert!(f.kb.host_notes(&a.id, &[other.id.clone()]).is_empty());
+        host_assign(&f.registry, Some(&f.kb), &a.id, &shop.id).unwrap();
+        assert_eq!(f.kb.host_notes(&a.id, &[other.id.clone(), shop.id.clone()]).len(), 1);
+    }
+
+    #[test]
+    fn unknown_ids_and_a_missing_knowledge_base() {
+        let f = fixture();
+        let a = host(&f.registry, 1, "web01");
+        let (c, _) = code(host_assign(&f.registry, None, &a.id, "0b0e4c1a-5f2d-4c3b-9a1e-7d6c5b4a3f21"));
+        assert_eq!(c, "registry_unknown_system");
+        let (c, _) = code(host_assign(&f.registry, None, "nope", "0b0e4c1a-5f2d-4c3b-9a1e-7d6c5b4a3f21"));
+        assert_eq!(c, "registry_unknown_host");
+        let (c, _) = code(host_unassign(&f.registry, None, "nope", "0b0e4c1a-5f2d-4c3b-9a1e-7d6c5b4a3f21"));
+        assert_eq!(c, "registry_unknown_host");
+        let p = system_create(&f.registry, None, &a.id, "Shop", "shop", None, BY).unwrap();
+        assert_eq!(p.documents, Documents::default());
+    }
+
+    #[test]
+    fn clones_are_marked_in_the_lists_with_the_names_and_kinds_of_the_others() {
+        let f = fixture();
+        let a = host(&f.registry, 1, "web01");
+        // A second host with the same key under another name, as the human's "it is another machine" creates it.
+        let fp = Fingerprint::new(FingerprintKind::SshHostKey, "SHA256", "SHA256:fakeFingerprint1").unwrap();
+        let b = f.registry.create_host(&Evidence::new("web02.example.test", 22, Some("web02"), vec![fp])).unwrap();
+        let lone = host(&f.registry, 2, "db01");
+        let rows = hosts_unassigned(&f.registry);
+        let of = |id: &str| rows.iter().find(|r| r.host_id == id).unwrap().duplicate_of.clone();
+        assert_eq!(of(&a.id), vec![DuplicateRow { host_id: b.id.clone(), machine_name: Some("web02".into()), kinds: vec![FingerprintKind::SshHostKey] }]);
+        assert_eq!(of(&b.id)[0].host_id, a.id, "each lists the other");
+        assert!(of(&lone.id).is_empty());
+        let json = serde_json::to_value(&rows.iter().find(|r| r.host_id == a.id).unwrap()).unwrap();
+        assert_eq!(json["duplicate_of"][0]["kinds"], serde_json::json!(["ssh-host-key"]));
+        // The same rows come with the systems list.
+        let p = system_create(&f.registry, None, &a.id, "Shop", "shop", None, BY).unwrap();
+        assert_eq!(p.host.duplicate_of.len(), 1);
+        assert_eq!(systems_list(&f.registry)[0].hosts[0].duplicate_of[0].host_id, b.id);
+    }
+
+    #[test]
+    fn a_secret_in_a_machine_name_is_shown_as_its_marker() {
+        let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+        // The registry no longer accepts such a name, so the test plays an old file that holds one.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("systems");
+        let id = {
+            let registry = Registry::open(&path).unwrap();
+            host(&registry, 1, "web01").id
+        };
+        let file = path.join(partnerit_feed::partnerit_systems::FILE_NAME);
+        let text = std::fs::read_to_string(&file).unwrap().replace("\"web01\"", &format!("\"web {token}\""));
+        std::fs::write(&file, text).unwrap();
+        let registry = Registry::open(&path).unwrap();
+        let row = host_row(&registry.host(&id).unwrap(), &registry.clones());
+        let name = row.machine_name.unwrap();
+        assert!(!name.contains(&token) && name.contains("[REDACTED:"), "{name}");
+    }
+}

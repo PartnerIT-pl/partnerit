@@ -1,7 +1,7 @@
 //! What this build may do and how it isolates itself. Pure functions, so the rules are unit-tested; the cfg values
 //! are read in one place (`current_*`).
 
-pub use partnerit_services::mode::{isolation, private_dir_name, safe_user, Isolation};
+pub use partnerit_services::mode::{isolation, private_dir_name, Isolation};
 
 pub fn current_isolation() -> Isolation {
     isolation(cfg!(debug_assertions), cfg!(feature = "dev-no-login"), cfg!(feature = "ui-selftest"))

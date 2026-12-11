@@ -28,39 +28,15 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 partnerit-i18n = { path = "../crates/i18n" }
 partnerit-services = { path = "../crates/services" }
-partnerit-core-client = { path = "../crates/core-client" }
 partnerit-sidecar = { path = "../crates/sidecar" }
 partnerit-auth = { path = "../crates/auth" }
-partnerit-audit = { path = "../crates/audit" }
 partnerit-mcp = { path = "../crates/mcp" }
-partnerit-approvals = { path = "../crates/approvals" }
-partnerit-gate = { path = "../crates/gate" }
 partnerit-ssh = { path = "../crates/ssh" }
-partnerit-secrets = { path = "../crates/secrets" }
 partnerit-identity = { path = "../crates/identity" }
-partnerit-agents = { path = "../crates/agents" }
-partnerit-beads = { path = "../crates/beads" }
-partnerit-systems = { path = "../crates/systems" }
-partnerit-sync = { path = "../crates/sync" }
 partnerit-feed = { path = "../crates/feed" }
-partnerit-kb-tools = { path = "../crates/kb-tools" }
-partnerit-rdp = { path = "../crates/rdp" }
-partnerit-lease = { path = "../crates/lease" }
-partnerit-rdp-tools = { path = "../crates/rdp-tools" }
-partnerit-vnc = { path = "../crates/vnc" }
-partnerit-vnc-tools = { path = "../crates/vnc-tools" }
 partnerit-web = { path = "../crates/web" }
-partnerit-web-tools = { path = "../crates/web-tools" }
-# JPEG frames of the RDP view (spike 0.7, docs/spikes/render.md). Pure Rust, no dependencies; licence MIT OR
-# Apache-2.0, and IJG for the parts derived from libjpeg.
-jpeg-encoder = "0.7"
-# The time of a decision on an incident (the version partnerit-secrets uses).
-time = { version = "=0.3.55", default-features = false, features = ["std"] }
-# The conversation identity of an agent launch (the same version as partnerit-mcp and partnerit-systems use).
-getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 # Validation of the server address (the same version that partnerit-auth uses).
 url = "=2.5.9"
 
@@ -69,11 +45,5 @@ url = "=2.5.9"
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "=2.5.5"
 
-# The owner check of the private runtime directory (`geteuid`), see `private_policy` in src/bundled_core.rs.
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 [dev-dependencies]
 tempfile = "=3.27.0"
-# The RDP test against the xrdp container (src/rdp.rs) needs a multi-threaded runtime and TCP.
-tokio = { version = "1", features = ["rt-multi-thread", "net"] }
