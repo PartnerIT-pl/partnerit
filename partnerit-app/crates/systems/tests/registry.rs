@@ -481,3 +481,58 @@ fn a_secret_in_a_system_name_is_refused_by_create_adopt_and_rename() {
     assert_refused(reg.rename_system(&s.id, &bad));
     assert_eq!(reg.system(&s.id).unwrap().name, "Shop");
 }
+
+#[test]
+fn a_secret_in_a_machine_name_a_person_gives_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = open(dir.path());
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let h = host_of(reg.observe(&ev("web1.example", 22, Some("web1"), &["aaa"])).unwrap());
+    let before = reg.last_change();
+    match reg.set_machine_name(&h.id, &format!("web {token}")) {
+        Err(e @ Error::Invalid { what: "machine name", .. }) => assert!(!e.to_string().contains(&token), "the error repeats the secret: {e}"),
+        other => panic!("expected a refusal of the name, got {other:?}"),
+    }
+    assert_eq!(reg.host(&h.id).unwrap().machine_name.as_deref(), Some("web1"));
+    assert_eq!(reg.last_change(), before, "nothing was recorded");
+}
+
+/// A name that comes from observation is dropped, not refused: the host is still recorded by address and fingerprint.
+#[test]
+fn a_secret_in_an_observed_machine_name_is_dropped_and_the_host_is_recorded_without_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = open(dir.path());
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let bad = format!("web {token}");
+
+    // A new host through observe: recorded, without the name.
+    let h = host_of(reg.observe(&ev("web1.example", 22, Some(&bad), &["aaa"])).unwrap());
+    assert_eq!(h.machine_name, None);
+    assert_eq!(h.addresses.len(), 1);
+    assert_eq!(h.fingerprints.len(), 1);
+
+    // The same host again with the same name: known, no name change, nothing set.
+    match reg.observe(&ev("web1.example", 22, Some(&bad), &["aaa"])).unwrap() {
+        Observation::Known { host, name_changed, .. } => assert_eq!((host.machine_name, name_changed.is_none()), (None, true)),
+        o => panic!("{o:?}"),
+    }
+    // A known host that has no name does not take the secret as its name.
+    match reg.observe(&ev("web1b.example", 22, Some(&bad), &["aaa"])).unwrap() {
+        Observation::Known { host, address_added, .. } => assert_eq!((host.machine_name, address_added), (None, true)),
+        o => panic!("{o:?}"),
+    }
+    // A host with a name: the secret name neither raises a name change nor leaks into one.
+    let named = host_of(reg.observe(&ev("db1.example", 22, Some("db1"), &["bbb"])).unwrap());
+    match reg.observe(&ev("db1.example", 22, Some(&bad), &["bbb"])).unwrap() {
+        Observation::Known { host, name_changed, .. } => assert_eq!((host.id, name_changed.is_none()), (named.id.clone(), true)),
+        o => panic!("{o:?}"),
+    }
+    // create_host without matching.
+    let c = reg.create_host(&ev("web2.example", 22, Some(&bad), &["ccc"])).unwrap();
+    assert_eq!(c.machine_name, None);
+
+    // Nothing stored, no change record holds it.
+    let file = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
+    assert!(!file.contains(&token), "the secret reached the registry file");
+    assert!(reg.changes_since(0).iter().all(|c| !format!("{c:?}").contains(&token)));
+}

@@ -635,10 +635,18 @@ mod tests {
     #[test]
     fn a_secret_in_a_machine_name_is_shown_as_its_marker() {
         let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
-        let f = fixture();
-        let h = host(&f.registry, 1, "web01");
-        f.registry.set_machine_name(&h.id, &format!("web {token}")).unwrap();
-        let row = host_row(&f.registry.host(&h.id).unwrap());
+        // The registry no longer accepts such a name, so the test plays an old file that holds one.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("systems");
+        let id = {
+            let registry = Registry::open(&path).unwrap();
+            host(&registry, 1, "web01").id
+        };
+        let file = path.join(partnerit_feed::partnerit_systems::FILE_NAME);
+        let text = std::fs::read_to_string(&file).unwrap().replace("\"web01\"", &format!("\"web {token}\""));
+        std::fs::write(&file, text).unwrap();
+        let registry = Registry::open(&path).unwrap();
+        let row = host_row(&registry.host(&id).unwrap());
         let name = row.machine_name.unwrap();
         assert!(!name.contains(&token) && name.contains("[REDACTED:"), "{name}");
     }

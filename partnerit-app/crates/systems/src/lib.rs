@@ -49,7 +49,7 @@ use time::{OffsetDateTime, UtcOffset};
 
 pub use error::{Error, Result};
 pub use model::{
-    format_address, validate_area, validate_prefix, validate_system_name, validate_text, Adoption, AddressRecord, Change, ChangeKind, Evidence, Fingerprint, FingerprintKind,
+    format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, Adoption, AddressRecord, Change, ChangeKind, Evidence, Fingerprint, FingerprintKind,
     Host, IssueHome, NameChange, Observation, System,
 };
 pub use store::{FILE_NAME, FORMAT_VERSION};
@@ -226,6 +226,7 @@ impl Registry {
 
     /// Matches what a connect learned against the registry; see the crate documentation for the rules.
     pub fn observe(&self, evidence: &Evidence) -> Result<Observation> {
+        let evidence = &evidence.without_secret_name();
         check_address(&evidence.address)?;
         if evidence.fingerprints.is_empty() {
             return Ok(Observation::Unidentified);
@@ -304,6 +305,7 @@ impl Registry {
     /// [`Observation::KeyChanged`], or after a name change of a cloned machine). Requires an address; fingerprints
     /// may be shared with other hosts.
     pub fn create_host(&self, evidence: &Evidence) -> Result<Host> {
+        let evidence = &evidence.without_secret_name();
         check_address(&evidence.address)?;
         self.mutate(|st, now| Ok(create_host_in(st, evidence, now)))
     }
@@ -323,7 +325,7 @@ impl Registry {
 
     /// The human accepted the machine's new name (after `name_changed`).
     pub fn set_machine_name(&self, host: &str, name: &str) -> Result<()> {
-        let name = validate_text("machine name", name)?;
+        let name = validate_machine_name(name)?;
         self.mutate(|st, now| {
             let i = host_index(st, host)?;
             if st.hosts[i].machine_name.as_deref() != Some(name.as_str()) {

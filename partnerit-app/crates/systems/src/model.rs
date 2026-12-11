@@ -118,6 +118,19 @@ pub struct Evidence {
 }
 
 impl Evidence {
+    /// The evidence with a machine name that looks like a secret removed. Decision (job-yw6): a name that arrives from
+    /// observation (a collected hostname, the name of an SSH target) is not a person's input, and refusing the
+    /// observation would lose the rest of it (address, fingerprints), which is what identifies the machine. So the
+    /// host is recorded or matched without a name, as if the machine had not reported one; the secret is never stored,
+    /// never compared, and never echoed in [`NameChange`] or a change record.
+    pub fn without_secret_name(&self) -> Evidence {
+        let mut ev = self.clone();
+        if ev.machine_name.as_deref().is_some_and(looks_like_secret) {
+            ev.machine_name = None;
+        }
+        ev
+    }
+
     pub fn new(host: &str, port: u16, machine_name: Option<&str>, fingerprints: Vec<Fingerprint>) -> Self {
         let machine_name = machine_name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
         Self { address: format_address(host, port), machine_name, fingerprints }
@@ -241,10 +254,25 @@ pub fn validate_area(id: &str) -> Result<()> {
 /// agents and sent to the server). The error does not carry the value, because the value is what looks like a secret.
 pub fn validate_system_name(s: &str) -> Result<String> {
     let name = validate_text("system name", s)?;
-    if !partnerit_secrets::scan(&name).is_empty() {
+    if looks_like_secret(&name) {
         return Err(invalid("system name", "", "must not contain what looks like a secret"));
     }
     Ok(name)
+}
+
+/// The rule for a machine (host) name a person gives (accepting a changed name): [`validate_text`], and the name must
+/// not look like a secret. Same reasons and same empty-value error as [`validate_system_name`]. A name that arrives
+/// from observation is not refused but dropped, see [`Evidence::without_secret_name`].
+pub fn validate_machine_name(s: &str) -> Result<String> {
+    let name = validate_text("machine name", s)?;
+    if looks_like_secret(&name) {
+        return Err(invalid("machine name", "", "must not contain what looks like a secret"));
+    }
+    Ok(name)
+}
+
+fn looks_like_secret(name: &str) -> bool {
+    !partnerit_secrets::scan(name).is_empty()
 }
 
 /// The rule for names (system name, machine name, user identifier): 1 to 100 characters without control characters,
