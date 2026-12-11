@@ -13,7 +13,7 @@ import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
 import { kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, registryPlacement, registrySystem } from '../../db/schema'
 import { isRecord } from '../models/util'
-import { collisionsOf, hostInSystem, hostsOf, placedAnywhere, placedIn, registryOf } from '../registry'
+import { collisionsOf, duplicateOf, hostInSystem, hostsOf, placedAnywhere, placedIn, registryOf } from '../registry'
 import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
 import { contains, flag, iso, known, listParams, pageOf, text, type Query } from './params'
 
@@ -260,7 +260,7 @@ export async function systemDetail(scope: Scope, systemId: string, query: Query)
   const noteCount = new Map(notes.map((r) => [r.id, r.n]))
   const registry = (await registryOf(scope.db, [systemId]))(systemId)
   const hostIds = hostRows.map((h) => h.hostId)
-  const hostInfo = await hostsOf(scope.db, hostIds)
+  const [hostInfo, clones] = await Promise.all([hostsOf(scope.db, hostIds), duplicateOf(scope, hostIds)])
   // Every system of each host (in the order the placements were made) and the other records of the same machine in other
   // systems: what the page's "also in" column shows. One query each, for all hosts at once.
   const placements = hostIds.length
@@ -289,6 +289,7 @@ export async function systemDetail(scope: Scope, systemId: string, query: Query)
       current_facts: hostFacts.get(h.hostId)?.n ?? 0,
       system_ids: placements.filter((p) => p.hostId === h.hostId).map((p) => p.systemId),
       shared: shared.filter((x) => x.host_id === h.hostId),
+      duplicate_of: clones(h.hostId),
     })),
     // The first page of the current facts; GET .../systems/<id>/facts pages and filters them.
     facts: { total: facts.total, limit: facts.limit, items: facts.items },

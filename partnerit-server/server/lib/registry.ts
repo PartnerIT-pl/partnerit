@@ -6,19 +6,25 @@
 //  - prefix: another system uses the same prefix. This is the only collision;
 //  - shared (information, not a collision): a fingerprint of a host placed in this system is also a fingerprint of a
 //    host record placed in another system, and the machine names are equal (case ignored) or one of them is unknown.
-//    Clones of one image (same key, different names) are not reported. Two host records with one fingerprint in the same
+//    Clones of one image (same key, different names) are not in `shared`: they have `duplicate_of` (below). Two host records with one fingerprint in the same
 //    system are not reported either: that is what an attach on a second station makes. Under the owner's decision of
 //    2026-12-10 one machine in several systems is the normal case, so the readers say "also in", not "collision".
+//  - duplicate_of (job-7t6, owner's decision 2026-12-11): a clone stays a separate host, but every host record that shares
+//    a fingerprint of the same kind and value with another record under a different machine name lists those records
+//    (`duplicateOf`). Both names must be known and differ (`sameMachineName`, as the window decides in
+//    `Registry::clones`): an unnamed record may only not be named yet. The registry has no revoked or expired
+//    fingerprints, so every stored fingerprint counts. A record the caller may not read (`refNamesOf`) is counted but
+//    named only as `{hidden: true}`.
 //
 // Device answers (lookup, download) are versioned (`v: 1`) and bounded. Stored payloads passed the intake's secret
 // check; nothing here adds text a client did not upload.
-import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import type { Db } from './db'
 import { kbFact, kbNote, kbSystem, kbSystemUser, registryAddress, registryDownload, registryFingerprint, registryHost, registryPlacement, registrySystem } from '../db/schema'
 import { FINGERPRINT_KINDS } from './models/registry'
 import { isRecord } from './models/util'
-import { namesOf, NotFound, registryVisible, type Scope } from './manager/common'
+import { namesOf, NotFound, refNamesOf, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, pageOf, ParamError, text, type Query } from './manager/params'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 
@@ -98,6 +104,85 @@ export async function collisionsOf(db: Db, systemIds: string[], options: { share
     .limit(1000)
   for (const r of prefixes) of(r.systemId).prefix.push(r.other)
   return out
+}
+
+/**
+ * Whether two machine names are one machine: equal ignoring case, or one is the short form of the other's qualified name
+ * (`web1` and `web1.example`). The same rule as `same_name` of the window's registry (crates/systems/src/lib.rs).
+ */
+export function sameMachineName(a: string, b: string): boolean {
+  const x = a.trim().toLowerCase()
+  const y = b.trim().toLowerCase()
+  if (x === y) return true
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x]
+  return short.length > 0 && !short.includes('.') && long.startsWith(`${short}.`)
+}
+
+/** A host record that has a key of the host too: a clone, or `{hidden: true}` for a record the caller may not read. */
+export type DuplicateOf = { host_id: string; machine_name: string; kinds: string[] } | { hidden: true; kinds: string[] }
+
+export interface FingerprintPair {
+  hostId: string
+  name: string | null
+  otherId: string
+  otherName: string | null
+  kind: string
+}
+
+/**
+ * Folds the pairs "host and another host with one shared fingerprint" into the `duplicate_of` lists: one entry per other
+ * host with the shared kinds, only pairs whose two names are known and differ, the readable entries first (by name, then
+ * id), then the hidden ones (by their id, which is not shown). `nameOf` gives the name of a host the caller may read.
+ */
+export function foldDuplicates(pairs: FingerprintPair[], nameOf: (hostId: string) => string | null): Map<string, DuplicateOf[]> {
+  const byPair = new Map<string, { hostId: string; otherId: string; kinds: Set<string> }>()
+  for (const p of pairs) {
+    if (!p.name || !p.otherName || sameMachineName(p.name, p.otherName)) continue
+    const key = `${p.hostId}\u0000${p.otherId}`
+    const e = byPair.get(key) ?? byPair.set(key, { hostId: p.hostId, otherId: p.otherId, kinds: new Set() }).get(key)!
+    e.kinds.add(p.kind)
+  }
+  const order = (kinds: Set<string>) => [...kinds].sort((a, b) => FINGERPRINT_KINDS.indexOf(a) - FINGERPRINT_KINDS.indexOf(b))
+  const entries = [...byPair.values()].sort((a, b) => (a.otherId < b.otherId ? -1 : a.otherId > b.otherId ? 1 : 0))
+  const readable = new Map<string, Array<{ host_id: string; machine_name: string; kinds: string[] }>>()
+  const hidden = new Map<string, Array<{ hidden: true; kinds: string[] }>>()
+  const push = <T>(m: Map<string, T[]>, hostId: string, item: T) => (m.get(hostId) ?? m.set(hostId, []).get(hostId)!).push(item)
+  for (const e of entries) {
+    const name = nameOf(e.otherId)
+    if (name !== null) push(readable, e.hostId, { host_id: e.otherId, machine_name: name, kinds: order(e.kinds) })
+    else push(hidden, e.hostId, { hidden: true, kinds: order(e.kinds) })
+  }
+  const out = new Map<string, DuplicateOf[]>()
+  for (const hostId of new Set([...readable.keys(), ...hidden.keys()])) {
+    const named = (readable.get(hostId) ?? []).sort((a, b) => a.machine_name.localeCompare(b.machine_name) || (a.host_id < b.host_id ? -1 : 1))
+    out.set(hostId, [...named, ...(hidden.get(hostId) ?? [])])
+  }
+  return out
+}
+
+/**
+ * `duplicate_of` of the given host records, for a whole page at once (one query for all of them, none per row): the hosts
+ * that share a fingerprint with a host under a different machine name. Names and ids only of hosts the caller may read.
+ * Returns the list of a host (empty when it has no clone).
+ */
+export async function duplicateOf(scope: Scope, hostIds: string[]): Promise<(hostId: string) => DuplicateOf[]> {
+  if (hostIds.length === 0) return () => []
+  const fa = alias(registryFingerprint, 'fa')
+  const fb = alias(registryFingerprint, 'fb')
+  const ha = alias(registryHost, 'ha')
+  const hb = alias(registryHost, 'hb')
+  const rows = await scope.db
+    .selectDistinct({ hostId: ha.hostId, name: ha.machineName, otherId: hb.hostId, otherName: hb.machineName, kind: fa.kind })
+    .from(fa)
+    .innerJoin(ha, eq(ha.hostId, fa.hostId))
+    .innerJoin(fb, and(eq(fb.kind, fa.kind), eq(fb.value, fa.value), ne(fb.hostId, fa.hostId)))
+    .innerJoin(hb, eq(hb.hostId, fb.hostId))
+    .where(and(inArray(fa.hostId, hostIds), isNotNull(ha.machineName), isNotNull(hb.machineName), sql`lower(${ha.machineName}) <> lower(${hb.machineName})`))
+    .orderBy(ha.hostId, hb.hostId, fa.kind)
+    .limit(5000)
+  const names = await refNamesOf(scope, [], rows.map((r) => r.otherId))
+  const folded = foldDuplicates(rows, (id) => names.host(id))
+  return (hostId) => folded.get(hostId) ?? []
 }
 
 /** A collision is a prefix used by another system; a machine in several systems is information only. */
@@ -358,7 +443,7 @@ export async function listRegistry(scope: Scope, query: Query) {
       : Promise.resolve([]),
   ])
   const hostIds = [...new Set(placed.map((r) => r.host.hostId))]
-  const info = await hostsOf(scope.db, hostIds)
+  const [info, clones] = await Promise.all([hostsOf(scope.db, hostIds), duplicateOf(scope, hostIds)])
   // Every system of each host, in the order the placements were made.
   const placementRows = hostIds.length
     ? await scope.db.select().from(registryPlacement).where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.hostId, hostIds))).orderBy(asc(registryPlacement.at), asc(registryPlacement.item), asc(registryPlacement.systemId))
@@ -386,7 +471,7 @@ export async function listRegistry(scope: Scope, query: Query) {
         last_seen_at: iso(r.lastSeenAt),
         hosts: placed.filter((x) => x.systemId === r.systemId).map(({ host: h }) => {
           const x = info(h.hostId)
-          return { host_id: h.hostId, machine_name: x.machine_name, addresses: x.addresses, fingerprints: x.fingerprints, last_seen_at: iso(h.lastSeenAt), system_ids: systemsOf(h.hostId) }
+          return { host_id: h.hostId, machine_name: x.machine_name, addresses: x.addresses, fingerprints: x.fingerprints, last_seen_at: iso(h.lastSeenAt), system_ids: systemsOf(h.hostId), duplicate_of: clones(h.hostId) }
         }),
         // `hosts` stays in the answer, always empty, for the pages that read it until package 1tm.5.
         collision: collided(c) ? { hosts: [], prefix: c.prefix } : null,

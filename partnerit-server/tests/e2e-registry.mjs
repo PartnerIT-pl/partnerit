@@ -187,6 +187,22 @@ check(collided.data?.systems?.length === 3 && collided.data.systems.filter((s) =
 const opView = await get('a', '/api/manager/knowledge/registry?limit=200')
 check(opView.data?.items?.map((r) => r.system_id).sort().join() === [S, S3].sort().join(), 'an operator sees the systems they created', opView.text)
 
+// ---- clones: the same key under another machine name is marked on both hosts (job-7t6) ----
+const dupOf = (items, system, host) => items?.find((r) => r.system_id === system)?.hosts?.find((h) => h.host_id === host)?.duplicate_of
+const mgrHX = dupOf(registry.data?.items, S3, HX)
+const mgrHZ = dupOf(registry.data?.items, S5, HZ)
+check(mgrHX?.length === 1 && mgrHX[0].host_id === HZ && mgrHX[0].machine_name === 'app99' && mgrHX[0].kinds.join() === 'ssh-host-key'
+  && mgrHZ?.map((d) => d.host_id).sort().join() === [HX, HY].sort().join() && mgrHZ.every((d) => d.kinds.join() === 'ssh-host-key'),
+  'a manager sees each clone marked with the other hosts that share its key under another name; the same machine under the same name (HX and HY) is not a clone', JSON.stringify([mgrHX, mgrHZ]))
+check(dupOf(registry.data?.items, S, HA)?.length === 0 && Array.isArray(dupOf(registry.data?.items, S, HA)), 'a host without a clone has an empty duplicate_of')
+const opHX = dupOf(opView.data?.items, S3, HX)
+check(opHX?.length === 1 && opHX[0].hidden === true && opHX[0].kinds.join() === 'ssh-host-key' && !('host_id' in opHX[0]) && !('machine_name' in opHX[0]) && !opView.text.includes('app99'),
+  'an operator who may not read the clone sees it counted but without name or id ({hidden: true})', JSON.stringify(opHX))
+// The page of a system (it exists in the knowledge base only for systems with uploaded knowledge: S) carries the field on its host rows.
+const sysPage = await get('mgr', `/api/manager/knowledge/systems/${S}`)
+check(sysPage.status === 200 && sysPage.data?.hosts?.length > 0 && sysPage.data.hosts.every((h) => Array.isArray(h.duplicate_of) && h.duplicate_of.length === 0),
+  'the system page carries duplicate_of on its host rows (empty here: the two records of web01 share a name)', sysPage.text.slice(0, 400))
+
 // ---- one host record in two systems, then taken out of one ----
 const regB2 = [reg('host_assigned', { host_id: HB, system_id: S4 }, '2026-12-06T10:00:00.000Z')]
 check(stored(await send(devB, 'registry', regB2)), 'station B places its host record in a second system as well (nothing is refused because of the first placement)')
