@@ -333,7 +333,9 @@ Content-Security-Policy: only its own scripts and styles, no `style` attributes,
 
 When an agent connects to a remote desktop, the window asks you, never the agent. A new RDP certificate shows its
 fingerprint with Reject and Trust the certificate, the keyboard on Reject; a changed one shows both fingerprints and
-makes Reject the main button. The password goes only to the RDP or VNC client. A VNC question warns when the
+makes Reject the main button. A certificate that a public authority vouches for is trusted without a question, unless
+you trusted another certificate for that host before: then it is a changed certificate too. The password goes only to
+the RDP or VNC client. A VNC question warns when the
 connection is direct and unencrypted, and names the SSH end for a tunnelled one.
 
 Each session has a row in the Sessions panel with these actions:

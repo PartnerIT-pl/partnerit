@@ -318,6 +318,11 @@ export interface RdpQuestion {
   known_fingerprint: string | null
   /** The certificate's subject (Windows puts the computer name there). */
   server_name: string | null
+  /**
+   * `certificate_changed` only: a public authority vouches for the new certificate, but another one was trusted for this
+   * host before. Not shown yet (a designer's follow-up); absent in older windows.
+   */
+  chain_valid?: boolean
   /** `password` only: the account the agent named, shown but not editable. */
   account: string | null
   /** `password` only; absent for a local account. */

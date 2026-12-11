@@ -27,6 +27,8 @@
 //!   trusted certificate the password will go to (`SHA256:<hex>`);
 //! - `known_fingerprint`: the certificate known before (only `certificate_changed`);
 //! - `server_name`: the certificate's subject (Windows puts the computer name there), may be absent;
+//! - `chain_valid`: only `certificate_changed` can have `true`: a public authority vouches for the new certificate,
+//!   but another one was trusted for this host before (job-yd4.5 (5)); `false` for every other question;
 //! - `account`, `domain`: the account the agent named (only `password`; `domain` absent for a local account). The page
 //!   shows the account but the user types only the password: the account is not editable, as in the original
 //!   `rdp.sh connect`, where the agent names the account and the human types the password in the askpass window.
@@ -70,6 +72,8 @@ pub struct RdpQuestionView {
     pub fingerprint: String,
     pub known_fingerprint: Option<String>,
     pub server_name: Option<String>,
+    /// A changed certificate that a public authority vouches for (see the module).
+    pub chain_valid: bool,
     pub account: Option<String>,
     pub domain: Option<String>,
 }
@@ -268,6 +272,7 @@ impl RdpResponder for WindowRdpPrompts {
             fingerprint: q.presented.hex(),
             known_fingerprint: q.known.map(|k| k.hex()),
             server_name: q.subject.clone(),
+            chain_valid: q.chain_valid,
             account: None,
             domain: None,
         };
@@ -289,6 +294,7 @@ impl RdpResponder for WindowRdpPrompts {
             fingerprint: req.fingerprint.hex(),
             known_fingerprint: None,
             server_name: req.server_name,
+            chain_valid: false,
             account: Some(req.account),
             domain: req.domain,
         };
