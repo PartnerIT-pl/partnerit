@@ -3,7 +3,7 @@
 //! `exec`, `worker`, `put`, `read` and `log` (VNC has no channel for a worker or files: commands are typed into a
 //! terminal on the desktop and read off a screenshot), and clipboard tools (the RDP tools have none either).
 //!
-//! Results are JSON objects in English; `tmux_vnc_screenshot` adds the PNG as an image content block. They never
+//! Results are JSON objects in English; `tmux_vnc_screenshot` adds the PNG (or a JPEG, see `desktop_tools::grid::screenshot`) as an image content block. They never
 //! contain what the human typed. Secrets in result text are replaced by `[REDACTED:<type>:<n>]`.
 
 use crate::manager::{Via, VncManager};
@@ -160,14 +160,14 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
                 };
                 let grid = a.get("grid").and_then(Value::as_bool).unwrap_or(true);
                 match m.screenshot(&ctx.conversation, str_arg(&a, "session"), region, grid).await {
-                    Ok((v, png)) => Ok(ToolOutput::text_with_image(serde_json::to_string_pretty(&v).unwrap_or_default(), ToolImage::png(png))),
+                    Ok((v, image)) => Ok(ToolOutput::text_with_image(serde_json::to_string_pretty(&v).unwrap_or_default(), image)),
                     Err(f) => done(Err(f)),
                 }
             })
         });
         reg(
             "tmux_vnc_screenshot",
-            "Take a screenshot of the VNC desktop: a PNG image with a red coordinate grid every 100 px (labels give desktop coordinates; click there). Optional `region` cuts a part at full resolution (the grid keeps desktop coordinates). This is also how you read the output of a command you typed into a terminal; take a screenshot before and after every action. The picture is not checked for secrets (secret detection reads text only), so whatever the desktop shows reaches you as it is and no incident is recorded; do not open a file or a window with credentials to read it off the screen.",
+            "Take a screenshot of the VNC desktop: a PNG image (a JPEG at the best quality that fits only when the PNG would be over the 2 MiB limit; the result says which) with a red coordinate grid every 100 px (labels give desktop coordinates; click there). The picture is never scaled. Optional `region` cuts a part at full resolution (the grid keeps desktop coordinates). This is also how you read the output of a command you typed into a terminal; take a screenshot before and after every action. The picture is not checked for secrets (secret detection reads text only), so whatever the desktop shows reaches you as it is and no incident is recorded; do not open a file or a window with credentials to read it off the screen.",
             schema(
                 json!({
                     "region": {"type": "object", "description": "Part of the desktop: {x, y, width, height} in desktop pixels", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}}},

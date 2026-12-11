@@ -6,7 +6,7 @@
 //! SSH tools), `display`, `view`, `stop`, `targets`, `defaults` (the window), `exec --okno`, `--force` (the user's
 //! approval through the approval gate replaces it: `approval`). `agent` is `tmux_rdp_worker`.
 //!
-//! Results are JSON objects in English; `tmux_rdp_screenshot` adds the PNG as an image content block
+//! Results are JSON objects in English; `tmux_rdp_screenshot` adds the PNG (or a JPEG, see `desktop_tools::grid::screenshot`) as an image content block
 //! (`partnerit_mcp::ToolOutput::text_with_image`). They never contain what the human typed. Secrets in what the server
 //! printed are replaced by `[REDACTED:<type>:<n>]` before the result is returned.
 
@@ -142,14 +142,14 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
                 };
                 let grid = a.get("grid").and_then(Value::as_bool).unwrap_or(true);
                 match m.screenshot(&ctx.conversation, str_arg(&a, "session"), region, grid).await {
-                    Ok((v, png)) => Ok(ToolOutput::text_with_image(serde_json::to_string_pretty(&v).unwrap_or_default(), ToolImage::png(png))),
+                    Ok((v, image)) => Ok(ToolOutput::text_with_image(serde_json::to_string_pretty(&v).unwrap_or_default(), image)),
                     Err(f) => done(Err(f)),
                 }
             })
         });
         reg(
             "tmux_rdp_screenshot",
-            "Take a screenshot of the remote desktop: a PNG image with a red coordinate grid every 100 px (labels give desktop coordinates; click there). Optional `region` cuts a part at full resolution (the grid keeps desktop coordinates). Prefer tmux_rdp_exec to reading text off the screen (its text output is redacted); take a screenshot before and after every GUI action. The picture is not checked for secrets (secret detection reads text only), so whatever the desktop shows reaches you as it is and no incident is recorded; do not open a file or a window with credentials to read it off the screen.",
+            "Take a screenshot of the remote desktop: a PNG image (a JPEG at the best quality that fits only when the PNG would be over the 2 MiB limit; the result says which) with a red coordinate grid every 100 px (labels give desktop coordinates; click there). The picture is never scaled. Optional `region` cuts a part at full resolution (the grid keeps desktop coordinates). Prefer tmux_rdp_exec to reading text off the screen (its text output is redacted); take a screenshot before and after every GUI action. The picture is not checked for secrets (secret detection reads text only), so whatever the desktop shows reaches you as it is and no incident is recorded; do not open a file or a window with credentials to read it off the screen.",
             schema(
                 json!({
                     "region": {"type": "object", "description": "Part of the desktop: {x, y, width, height} in desktop pixels", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}}},

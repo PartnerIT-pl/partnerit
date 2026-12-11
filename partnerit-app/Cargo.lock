@@ -3923,6 +3923,7 @@ dependencies = [
 name = "partnerit-desktop-tools"
 version = "0.1.0"
 dependencies = [
+ "jpeg-encoder",
  "partnerit-approvals",
  "partnerit-audit",
  "partnerit-classify",

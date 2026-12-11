@@ -973,21 +973,22 @@ impl RdpManager {
 
     /// Port of `cmd_screenshot`: the desktop with the coordinate grid as a PNG (returned beside the text, never
     /// written to disk), optionally cut to `region` at full resolution.
-    pub async fn screenshot(&self, who: &ConversationId, name: Option<&str>, region: Option<Region>, grid: bool) -> Result<(Value, Vec<u8>), Fail> {
+    pub async fn screenshot(&self, who: &ConversationId, name: Option<&str>, region: Option<Region>, grid: bool) -> Result<(Value, partnerit_mcp::ToolImage), Fail> {
         let s = self.resolve(who, name)?;
         let sh = self.shield(&s, who, "tmux_rdp_screenshot");
-        let mut png = Vec::new();
+        let mut image = None;
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             self.connected(&s)?;
             let _g = self.action(&s).await?;
             let f = s.rdp.frame();
             let (w, h) = (u32::from(f.width), u32::from(f.height));
-            let (bytes, r) = grid::screenshot_png(w, h, f.rgba, region, grid).map_err(Fail::usage)?;
-            png = bytes;
+            let (bytes, r) = grid::screenshot(w, h, f.rgba, region, grid).map_err(Fail::usage)?;
+            let fmt = bytes.format.clone();
+            image = Some(partnerit_mcp::ToolImage { data: bytes.data, mime_type: bytes.mime_type.into() });
             *s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
             let mut v = json!({
-                "session": s.name(), "desktop": format!("{w}x{h}"), "image": format!("{}x{} PNG", r.width, r.height),
+                "session": s.name(), "desktop": format!("{w}x{h}"), "image": format!("{}x{} {fmt}", r.width, r.height),
                 "region": if region.is_some() { json!(r.to_string()) } else { Value::Null },
                 "grid_step": if grid { json!(grid::GRID_STEP) } else { Value::Null },
                 "control": if s.paused() { "user (paused)" } else { "agent" },
@@ -1000,7 +1001,7 @@ impl RdpManager {
         }
         .await;
         let r = self.done(sh, r)?;
-        Ok((r, png))
+        Ok((r, image.unwrap_or_else(|| partnerit_mcp::ToolImage::png(Vec::new()))))
     }
 
     fn check_xy(s: &RdpSession, x: i64, y: i64) -> Result<(u16, u16), Fail> {

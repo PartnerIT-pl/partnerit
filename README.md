@@ -199,7 +199,7 @@ whose policy refuses the drive.
   <img alt="The window with the Windows 11 desktop of the RDP session ai-192-168-122-232 in a tab, view only: the bar says the agents have control, with the button Take control. The Sessions panel shows the session's card: desktop 1280 × 800, account User, the badge Agents have control, held by the window self-test, and the buttons View desktop, Audit, Take control and Disconnect" src="branding/screenshot-rdp-light.png" width="720">
 </picture>
 
-**VNC** (`partnerit-vnc` on `vnc-rs`): VNC authentication or none, screenshots, pointer, keys, text, clipboard. It
+**VNC** (`partnerit-vnc` on `vnc-rs`): VNC authentication or none, screenshots (as with RDP), pointer, keys, text, clipboard. It
 refuses a non-loopback address unless told otherwise, because VNC is not encrypted; for a remote server the
 application opens an SSH tunnel whose local end is a private Unix socket. VeNCrypt and TLS servers are not supported.
 Tested against TigerVNC containers, directly and through a tunnel.

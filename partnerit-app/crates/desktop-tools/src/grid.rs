@@ -1,4 +1,4 @@
-//! The screenshot: the desktop frame with the original's coordinate grid, optionally cropped, as a PNG.
+//! The screenshot: the desktop frame with the original's coordinate grid, optionally cropped, as a PNG (a JPEG when the PNG is over the image limit).
 //!
 //! Port of `add_grid` (`rdp.sh:1343-1358`), which drew with ImageMagick:
 //!
@@ -181,8 +181,39 @@ impl Canvas {
     }
 }
 
-/// The screenshot as the tool returns it: the frame with the grid, cut to `region` when one is given.
-pub fn screenshot_png(width: u32, height: u32, rgba: Vec<u8>, region: Option<Region>, grid: bool) -> Result<(Vec<u8>, Region), String> {
+/// JPEG qualities tried, best first, when the PNG of a frame is over the limit.
+const JPEG_QUALITIES: [u8; 4] = [90, 80, 65, 50];
+
+/// An encoded screenshot: the bytes, their media type and a short description for the tool result.
+#[derive(Debug)]
+pub struct Screenshot {
+    pub data: Vec<u8>,
+    /// `image/png` or `image/jpeg`.
+    pub mime_type: &'static str,
+    /// For example `PNG` or `JPEG quality 80 (PNG was 3012 KiB)`.
+    pub format: String,
+}
+
+impl Canvas {
+    /// The image as a JPEG at `quality`. Deliberate difference from the original (it always wrote PNG): the chroma is
+    /// not subsampled (4:4:4), so the one-pixel red grid lines and the labels keep their colour and text stays legible.
+    pub fn jpeg(&self, quality: u8) -> Result<Vec<u8>, String> {
+        let rgb: Vec<u8> = self.rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let (w, h) = (u16::try_from(self.width).map_err(|e| e.to_string())?, u16::try_from(self.height).map_err(|e| e.to_string())?);
+        let mut buf = Vec::new();
+        let mut enc = jpeg_encoder::Encoder::new(&mut buf, quality);
+        enc.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+        enc.encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
+        Ok(buf)
+    }
+}
+
+/// The screenshot as the tool returns it: the frame with the grid, cut to `region` when one is given. It is a PNG
+/// (lossless) unless that is over the bridge's size limit; then a 4:4:4 JPEG at the best quality of
+/// [`JPEG_QUALITIES`] that fits. A photo wallpaper makes a 1280x800 PNG over 2 MiB (job-9c0). The picture is never
+/// scaled: the grid labels are desktop coordinates, and a scaled picture would make them lie. Still over the limit
+/// at the lowest quality: refused, and the agent asks for a smaller piece.
+pub fn screenshot(width: u32, height: u32, rgba: Vec<u8>, region: Option<Region>, grid: bool) -> Result<(Screenshot, Region), String> {
     let mut c = Canvas::new(width, height, rgba)?;
     if grid {
         c.add_grid();
@@ -192,14 +223,21 @@ pub fn screenshot_png(width: u32, height: u32, rgba: Vec<u8>, region: Option<Reg
         Some(r) => r.within(width, height)?,
         None => full,
     };
-    let png = if r == full { c.png()? } else { c.crop(r).png()? };
-    // Not scaled: the grid labels are desktop coordinates, and a scaled picture would make them lie. The agent asks
-    // for a smaller piece instead.
-    partnerit_mcp::check_image_size(
-        png.len(),
-        "Ask for a smaller region (region=\"x,y,width,height\"), or drop the grid, and take the screenshot again.",
-    )?;
-    Ok((png, r))
+    let c = if r == full { c } else { c.crop(r) };
+    let png = c.png()?;
+    let hint = "Ask for a smaller region (region=\"x,y,width,height\"), or drop the grid, and take the screenshot again.";
+    if png.len() <= partnerit_mcp::MAX_IMAGE_BYTES {
+        return Ok((Screenshot { data: png, mime_type: "image/png", format: "PNG".into() }, r));
+    }
+    let png_kib = png.len() / 1024;
+    for q in JPEG_QUALITIES {
+        let jpeg = c.jpeg(q)?;
+        if jpeg.len() <= partnerit_mcp::MAX_IMAGE_BYTES {
+            return Ok((Screenshot { data: jpeg, mime_type: "image/jpeg", format: format!("JPEG quality {q} (the PNG was {png_kib} KiB, over the limit)") }, r));
+        }
+    }
+    partnerit_mcp::check_image_size(png.len(), hint)?;
+    Err(format!("The picture is too large to return even as a JPEG. {hint}"))
 }
 
 #[cfg(test)]
@@ -226,9 +264,9 @@ mod tests {
 
     #[test]
     fn lines_and_labels_sit_where_the_original_put_them() {
-        let (png, r) = screenshot_png(1600, 900, white(1600, 900), None, true).unwrap();
+        let (shot, r) = screenshot(1600, 900, white(1600, 900), None, true).unwrap();
         assert_eq!(r, Region { x: 0, y: 0, width: 1600, height: 900 });
-        let img = decode(&png);
+        let img = decode(&shot.data);
         assert_eq!((img.0, img.1), (1600, 900));
         // A line pixel: white under 35 % red.
         let line = [255, 166, 166];
@@ -266,28 +304,66 @@ mod tests {
                 x as u8
             })
             .collect();
-        let e = screenshot_png(w, h, rgba.clone(), None, true).unwrap_err();
+        let e = screenshot(w, h, rgba.clone(), None, true).unwrap_err();
         assert!(e.contains("too large") && e.contains("smaller region"), "{e}");
         let region = Region { x: 0, y: 0, width: 400, height: 300 };
-        let (png, _) = screenshot_png(w, h, rgba, Some(region), true).unwrap();
-        assert!(png.len() <= partnerit_mcp::MAX_IMAGE_BYTES);
+        let (shot, _) = screenshot(w, h, rgba, Some(region), true).unwrap();
+        assert!(shot.data.len() <= partnerit_mcp::MAX_IMAGE_BYTES);
+        assert_eq!(shot.mime_type, "image/png");
+    }
+
+    /// A photo-like frame: a smooth gradient with moderate noise, a few text-like dark bars on top.
+    fn photo(w: u32, h: u32) -> Vec<u8> {
+        let mut x = 0x9e37_79b9u32;
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for py in 0..h {
+            for px in 0..w {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let n = (x % 61) as i32 - 30;
+                let base = [(px * 255 / w) as i32, (py * 255 / h) as i32, ((px + py) * 255 / (w + h)) as i32];
+                for b in base {
+                    out.push((b + n).clamp(0, 255) as u8);
+                }
+                out.push(255);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_full_hd_photo_frame_over_the_limit_as_png_is_returned_as_a_jpeg() {
+        let (w, h) = (1920u32, 1080u32);
+        let rgba = photo(w, h);
+        let mut c = Canvas::new(w, h, rgba.clone()).unwrap();
+        c.add_grid();
+        let png_len = c.png().unwrap().len();
+        assert!(png_len > partnerit_mcp::MAX_IMAGE_BYTES, "the frame must not fit as a PNG: {png_len}");
+        let (shot, r) = screenshot(w, h, rgba, None, true).unwrap();
+        assert_eq!(r, Region { x: 0, y: 0, width: w, height: h });
+        assert_eq!(shot.mime_type, "image/jpeg");
+        assert!(shot.format.starts_with("JPEG quality"), "{}", shot.format);
+        assert!(shot.data.len() <= partnerit_mcp::MAX_IMAGE_BYTES);
+        assert_eq!(&shot.data[..2], &[0xff, 0xd8]);
+        eprintln!("png {} KiB -> {} {} KiB", png_len / 1024, shot.format, shot.data.len() / 1024);
     }
 
     #[test]
     fn a_crop_keeps_desktop_coordinates() {
         let region = Region { x: 150, y: 250, width: 200, height: 100 };
-        let (png, r) = screenshot_png(1600, 900, white(1600, 900), Some(region), true).unwrap();
+        let (shot, r) = screenshot(1600, 900, white(1600, 900), Some(region), true).unwrap();
         assert_eq!(r, region);
-        let img = decode(&png);
+        let img = decode(&shot.data);
         assert_eq!((img.0, img.1), (200, 100));
         // Desktop x = 200 and y = 300 are lines; in the crop they are at 50 and 50.
         assert_eq!(rgb(&img, 50, 10), [255, 166, 166]);
         assert_eq!(rgb(&img, 10, 50), [255, 166, 166]);
         // A region past the edge is clipped; one outside is refused.
-        let (_, r) = screenshot_png(1600, 900, white(1600, 900), Some(Region { x: 1500, y: 800, width: 500, height: 500 }), true).unwrap();
+        let (_, r) = screenshot(1600, 900, white(1600, 900), Some(Region { x: 1500, y: 800, width: 500, height: 500 }), true).unwrap();
         assert_eq!(r, Region { x: 1500, y: 800, width: 100, height: 100 });
-        assert!(screenshot_png(1600, 900, white(1600, 900), Some(Region { x: 1600, y: 0, width: 1, height: 1 }), true).is_err());
-        assert!(screenshot_png(10, 10, vec![0; 3], None, true).is_err());
+        assert!(screenshot(1600, 900, white(1600, 900), Some(Region { x: 1600, y: 0, width: 1, height: 1 }), true).is_err());
+        assert!(screenshot(10, 10, vec![0; 3], None, true).is_err());
     }
 
     #[test]
