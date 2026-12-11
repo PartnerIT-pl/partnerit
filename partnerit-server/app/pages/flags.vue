@@ -1,22 +1,22 @@
 <script setup lang="ts">
-// What the intake noticed while the stations uploaded (GET /api/sync/flags; administrator and manager): a repeat that
-// differs from the stored item, a break in an audit chain, and a payload refused because it held something shaped like
-// a secret. The endpoint pages and counts them; this view still asks for one page of up to a chosen limit and has no pages.
+// What the intake noticed while the stations uploaded (GET /api/sync/flags): a repeat that differs from the stored item,
+// a break in an audit chain, and a payload refused because it held something shaped like a secret. Administrators and
+// managers read every flag; an operator reads the flags raised by their own uploads, from the same address. The server
+// filters, sorts and pages the list.
 import type { Flag, Page } from '~/utils/api-types'
 
 const { t, n } = useI18n()
 const label = useLabel()
+const session = useSession()
 const devices = useDevices()
-const DEFAULT_LIMIT = 100
-const list = useListQuery({ filters: ['kind', 'device', 'limit'], sorts: [], defaultSort: '', defaultOrder: 'desc' })
-const { data, state, detail, busy, reload } = useApi<Page<Flag>>(() => ({ path: '/api/sync/flags', query: list.filterQuery.value }), {
-  announce: (answer) => (answer.items.length ? t('flags.found', { count: n(answer.items.length) }) : t('flags.empty')),
+const list = useListQuery({ filters: ['kind', 'device'], sorts: ['created_at'], defaultSort: 'created_at', defaultOrder: 'desc', descendingFirst: ['created_at'] })
+const { data, state, detail, busy, reload } = useApi<Page<Flag>>(() => ({ path: '/api/sync/flags', query: list.apiQuery.value }), {
+  announce: (answer) => (answer.total ? t('flags.found', { count: n(answer.total) }) : t('flags.empty')),
 })
 
 const kinds = computed(() => FLAG_KINDS.map((value) => ({ value, label: label('flagKind', value) })))
-const limits = ['200', '500'].map((value) => ({ value, label: value }))
-const limit = computed(() => Number(list.values.value.limit) || DEFAULT_LIMIT)
-const deviceName = (id: string | null) => (id ? (devices.value.find((device) => device.value === id)?.label ?? null) : null)
+/** Whose uploads the list holds: everybody's for an administrator or a manager, the visitor's own otherwise. */
+const everybody = computed(() => !session.me.value || session.hasRole('admin', 'manager'))
 const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null)
 /** The record a flag is about, where a page shows it: an audit record by its number; the refused incidents of the device. */
 function target(flag: Flag) {
@@ -29,14 +29,13 @@ function target(flag: Flag) {
 
 <template>
   <div class="page">
-    <PageHead :title="t('flags.title')" :lead="t('flags.lead')" />
+    <PageHead :title="t('flags.title')" :lead="everybody ? t('flags.lead') : t('flags.leadOwn')" />
 
-    <!-- A role the server refuses has nothing to filter. -->
+    <!-- A role the server refuses (a signed-in account without a role) has nothing to filter. -->
     <FilterForm v-if="state !== 'refused'" :list="list" :label="t('flags.filters')">
       <template #default="{ form }">
         <FieldSelect v-model="form.kind" name="kind" :label="t('flags.kind')" :options="kinds" />
         <FieldSelect v-model="form.device" name="device" :label="t('common.device')" :options="devices" :span="2" />
-        <FieldSelect v-model="form.limit" name="limit" :label="t('flags.limit')" :options="limits" :any="String(DEFAULT_LIMIT)" />
       </template>
     </FilterForm>
 
@@ -44,10 +43,10 @@ function target(flag: Flag) {
     <template v-else-if="data">
       <div v-if="data.items.length" class="table-wrap">
         <table class="data-table wide" :aria-busy="busy">
-          <caption>{{ t('flags.caption', { count: n(data.items.length) }) }}</caption>
+          <caption>{{ t('flags.caption', { count: n(data.total) }) }}</caption>
           <thead>
             <tr>
-              <th scope="col">{{ t('flags.raised') }}</th>
+              <SortHeader :list="list" column="created_at" :label="t('flags.raised')" />
               <th scope="col">{{ t('flags.kind') }}</th>
               <th scope="col">{{ t('flags.stream') }}</th>
               <th scope="col" class="num">{{ t('flags.number') }}</th>
@@ -62,9 +61,9 @@ function target(flag: Flag) {
               <td :data-label="t('flags.stream')"><template v-if="flag.stream">{{ label('stream', flag.stream) }}</template><NoValue v-else /></td>
               <td class="num" :data-label="t('flags.number')"><template v-if="flag.number !== null">{{ flag.number }}</template><NoValue v-else /></td>
               <td :data-label="t('common.device')">
-                <template v-if="deviceName(flag.device?.id ?? null)">{{ deviceName(flag.device?.id ?? null) }}</template>
-                <CopyValue v-else-if="flag.device" :value="flag.device.id" :what="t('common.deviceId')" short width="12rem" />
-                <NoValue v-else />
+                <NamedRef :value="flag.device" :what="t('common.deviceId')" />
+                <!-- Whose upload raised it: worth saying only where the list holds everybody's. -->
+                <span v-if="everybody && flag.user" class="cell-sub">{{ flag.user.name ?? t('devices.deletedUser') }}</span>
               </td>
               <td :data-label="t('flags.detail')">
                 <div class="collision">
@@ -106,9 +105,9 @@ function target(flag: Flag) {
           </tbody>
         </table>
       </div>
-      <ListEmpty v-else :list="list" :empty="t('flags.empty')" :hint="t('flags.emptyHint')" />
-      <p v-if="data.items.length >= limit" class="notice notice-info"><AppIcon name="info" /><span>{{ t('flags.limitHint', { limit: n(limit) }) }}</span></p>
-      <p v-if="data.items.length" class="muted">{{ t('common.timesUtc') }}</p>
+      <ListEmpty v-else-if="data.total === 0" :list="list" :empty="t('flags.empty')" :hint="everybody ? t('flags.emptyHint') : t('flags.emptyHintOwn')" />
+      <ListPagination :list="list" :total="data.total" :page="data.page" :limit="data.limit" :shown="data.items.length" />
+      <p v-if="data.total" class="muted">{{ t('common.timesUtc') }}</p>
     </template>
   </div>
 </template>

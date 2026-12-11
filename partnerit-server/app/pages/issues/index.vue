@@ -81,7 +81,7 @@ const detailOf = (row: IssueRow) => `/issues/${segment(row.device?.id ?? '')}/${
               <td :data-label="t('issues.priority')"><template v-if="row.priority !== null">P{{ row.priority }}</template><NoValue v-else /></td>
               <td :data-label="t('issues.type')"><template v-if="row.type">{{ row.type }}</template><NoValue v-else /></td>
               <td class="cell-text" :data-label="t('issues.assignee')"><template v-if="row.assignee">{{ row.assignee }}</template><NoValue v-else /></td>
-              <td :data-label="t('issues.database')"><DatabaseRef :id="row.database_id" :system-id="row.system_id" /></td>
+              <td :data-label="t('issues.database')"><DatabaseRef :id="row.database_id" :system-id="row.system_id" :system-name="row.system_name" :with-id="false" /></td>
               <td :data-label="t('common.device')"><NamedRef :value="row.device" :what="t('common.deviceId')" /></td>
               <td :data-label="t('issues.updated')"><TimeUtc :value="row.updated_at" minutes /></td>
             </tr>

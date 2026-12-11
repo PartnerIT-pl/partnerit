@@ -249,6 +249,29 @@
     word-spacing: 0.25em;
   }
 
+  /* The second factor: the code to scan beside the key to type; the key goes under the code where the row is narrow. */
+  .enrol {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: start;
+    gap: var(--space-4);
+  }
+
+  .enrol-key {
+    display: grid;
+    flex: 1 1 16rem;
+    gap: var(--space-3);
+    min-inline-size: 0;
+  }
+
+  /* Black on white in every theme and in forced colours: a scanner needs the contrast, not the page's colours. */
+  .qr-code {
+    flex: none;
+    inline-size: 11rem;
+    block-size: 11rem;
+    forced-color-adjust: none;
+  }
+
   /* ---- filters ---- */
   .filters {
     container: filters / inline-size;
@@ -1402,6 +1425,23 @@
   }
 
   .action-list > li > .button {
+    flex: none;
+  }
+
+  /* An action that takes a value (the reason of a ban): the field takes the row, the button sits at its end, level with the input. */
+  .action-form {
+    display: flex;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: var(--space-2) var(--space-4);
+  }
+
+  .action-form > .field {
+    flex: 1 1 16rem;
+  }
+
+  .action-form > .button {
     flex: none;
   }
 

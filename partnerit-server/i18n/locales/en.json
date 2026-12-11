@@ -89,7 +89,8 @@
     },
     "invalid": {
       "title": "The server did not accept this request",
-      "text": "A value in the address is not one the server understands. Its answer:"
+      "text": "A value in the address is not one the server understands. Its answer:",
+      "plain": "A value in the address is not one the server understands."
     },
     "error": {
       "title": "The server did not answer",
@@ -146,7 +147,10 @@
     "deviceTitle": "A device asks to sign you in",
     "deviceAsks": "The device \"{name}\" (registered {when}) asks to sign you in. Continue only if you just started this from the application.",
     "deviceKnown": "This device has signed in before.",
-    "deviceNew": "This device has not signed in before; signing in now adds it to your account."
+    "deviceNew": "This device has not signed in before; signing in now adds it to your account.",
+    "tooManyCodes": "Too many wrong codes. Start again with your password.",
+    "locked": "Too many failed attempts: the account is locked for a while. Try again later.",
+    "invalidEmail": "This is not a valid e-mail address."
   },
   "setup": {
     "title": "Set up your account",
@@ -158,7 +162,7 @@
     "enrolIntro": "Your account needs a second factor. Enter your password to start setting up the authenticator application.",
     "currentPassword": "Your password",
     "startEnrol": "Continue",
-    "enrolText": "Add this account to your authenticator application: enter the key below manually or open the link, then type the six-digit code it shows.",
+    "enrolText": "Add this account to your authenticator application: scan the QR code, type the key, or open the link on this device. Then enter the six-digit code the application shows.",
     "secretLabel": "Key",
     "openApp": "Open in the authenticator application",
     "confirm": "Confirm",
@@ -172,7 +176,9 @@
     "keyHint": "The key is shown in groups of four to make it easier to type; the spaces are not part of it.",
     "doneTitle": "Your account is ready",
     "signInHere": "Sign in to the pages of this server",
-    "doneText": "The password and the second factor are set. Return to the application and sign in there."
+    "doneText": "The password and the second factor are set. Return to the application and sign in there.",
+    "tooLong": "The password is too long.",
+    "qrLabel": "QR code with the key for the authenticator application"
   },
   "users": {
     "title": "Users",
@@ -246,7 +252,12 @@
     "confirmRevokeTitle": "End every session of {email}?",
     "confirmBanTitle": "Ban {email}?",
     "confirmDeleteTitle": "Delete {email}?",
-    "invitationCopy": "Copy the link"
+    "invitationCopy": "Copy the link",
+    "banReason": "Reason for the ban",
+    "noBanReason": "none given",
+    "banEnds": "Ban ends",
+    "banNoEnd": "when an administrator lifts it",
+    "banReasonField": "Reason (optional)"
   },
   "userState": {
     "active": "Active",
@@ -274,7 +285,10 @@
     "revokeConfirm": "Revoke the device",
     "revokeNamed": "Revoke {name}",
     "deletedUser": "Deleted user",
-    "noAction": "no action: the device is revoked"
+    "noAction": "no action: the device is revoked",
+    "revokedBy": "revoked by {name}",
+    "revokedWithUser": "revoked when its user was deleted",
+    "revokedByRemoved": "revoked by a deleted account"
   },
   "deviceState": {
     "active": "Active",
@@ -777,9 +791,8 @@
     "title": "Synchronisation flags",
     "lead": "What the intake noticed while stations uploaded: a repeat that differs from what is stored, a break in an audit chain, and a payload refused because it held something shaped like a secret.",
     "filters": "Filters of the flags",
-    "found": "Flags shown: {count}",
-    "caption": "Flags, newest first: {count}",
-    "limitHint": "The newest {limit} flags are shown. Narrow the filters to see older ones.",
+    "found": "Flags found: {count}",
+    "caption": "Synchronisation flags: {count}",
     "empty": "No flag was raised",
     "emptyHint": "Nothing was refused, no audit chain broke and no upload conflicted with a stored one.",
     "kind": "Kind",
@@ -787,7 +800,6 @@
     "number": "Item",
     "raised": "Raised",
     "detail": "What happened",
-    "limit": "Number of flags",
     "storedHash": "stored hash",
     "offeredHash": "offered hash",
     "expectedPrev": "expected previous hash",
@@ -797,7 +809,9 @@
     "secretText": "The payload held something shaped like a secret. The server stored the item's number and nothing of its content.",
     "openRecord": "Open the audit record",
     "rule": "Rule broken:",
-    "openRefused": "Refused incidents of this device"
+    "openRefused": "Refused incidents of this device",
+    "leadOwn": "What the intake noticed while your devices uploaded: a repeat that differs from what is stored, a break in an audit chain, and a payload refused because it held something shaped like a secret.",
+    "emptyHintOwn": "None of your uploads was refused, broke an audit chain or conflicted with a stored one."
   },
   "flagKind": {
     "conflict": "Conflicting repeat",
@@ -815,7 +829,8 @@
     "refused": "The server refused: your role may not do that. Nothing was changed.",
     "missing": "The server did not find the record: it may have been removed in the meantime. Nothing was changed.",
     "invalid": "The server did not accept the request. Nothing was changed. Its answer:",
-    "failed": "The request did not go through: the server did not answer or reported an error. Check whether the change was made before you try again."
+    "failed": "The request did not go through: the server did not answer or reported an error. Check whether the change was made before you try again.",
+    "invalidPlain": "The server did not accept the request. Nothing was changed."
   },
   "chain": {
     "intact": "Continuous",
@@ -827,5 +842,22 @@
     "otherTitle": "The page could not be shown",
     "otherText": "The server reported an error. Try again in a moment; if it keeps happening, tell an administrator.",
     "home": "Go to the start page"
+  },
+  "answer": {
+    "cannotBanSelf": "An administrator cannot ban their own account.",
+    "cannotDeleteSelf": "An administrator cannot delete their own account.",
+    "cannotDropOwnAdmin": "An administrator cannot take the administrator role from their own account.",
+    "invalidEmail": "This is not a valid e-mail address.",
+    "invalidRoles": "Choose at least one role from the list.",
+    "unknownParameter": "The address holds a parameter the server does not know: “{name}”.",
+    "givenOnce": "The parameter “{name}” appears in the address more than once.",
+    "notText": "The parameter “{name}” must be plain text.",
+    "tooLong": "The value of “{name}” is too long: at most {max} characters.",
+    "oneOf": "The value of “{name}” must be one of: {values}.",
+    "date": "The value of “{name}” must be a date (YYYY-MM-DD) or a date with a time.",
+    "integerRange": "The value of “{name}” must be a whole number from {min} to {max}.",
+    "wholeNumber": "The value of “{name}” must be a whole number.",
+    "onOff": "The value of “{name}” must be 1 or 0.",
+    "fromAfterTo": "The start of the period is after its end."
   }
 }

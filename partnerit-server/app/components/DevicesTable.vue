@@ -83,7 +83,13 @@ async function revoke(device: AdminDevice) {
           <td :data-label="t('devices.lastSeen')"><TimeUtc :value="device.lastSeenAt" minutes /></td>
           <td :data-label="t('devices.state')">
             <StateBadge group="deviceState" :value="deviceStateOf(device)" />
-            <span v-if="device.revokedAt" class="cell-sub"><TimeUtc :value="device.revokedAt" minutes /></span>
+            <template v-if="device.revokedAt">
+              <span class="cell-sub"><TimeUtc :value="device.revokedAt" minutes /></span>
+              <!-- Who revoked it: the system when its user was deleted, an administrator by name, or one whose account is gone since. -->
+              <span v-if="device.revokedBy === USER_DELETED_REVOKER" class="cell-sub" data-revoked-by="user-deleted">{{ t('devices.revokedWithUser') }}</span>
+              <span v-else-if="device.revokedByName" class="cell-sub" data-revoked-by="named">{{ t('devices.revokedBy', { name: device.revokedByName }) }}</span>
+              <span v-else-if="device.revokedBy" class="cell-sub" data-revoked-by="removed">{{ t('devices.revokedByRemoved') }} <CopyValue :value="device.revokedBy" :what="t('common.userId')" short width="8rem" /></span>
+            </template>
           </td>
           <td class="actions" :data-label="t('common.actions')">
             <button v-if="!device.revokedAt" type="button" class="button" data-action="revoke-device" :aria-label="t('devices.revokeNamed', { name: device.name })" @click="revoke(device)">{{ t('devices.revoke') }}</button>

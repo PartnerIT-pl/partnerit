@@ -51,8 +51,8 @@ const open = computed(() => navFor(session.me.value?.roles ?? []))
 
   <section v-else-if="state === 'invalid'" class="view-state" :aria-labelledby="id" data-state="invalid">
     <h2 :id="id"><AppIcon name="alert" />{{ t('state.invalid.title') }}</h2>
-    <p>{{ t('state.invalid.text') }}</p>
-    <p v-if="detail" class="server-answer" lang="en">{{ detail }}</p>
+    <p>{{ serverAnswer(detail) ? t('state.invalid.text') : t('state.invalid.plain') }}</p>
+    <ServerAnswer :message="detail" />
     <p v-if="cleared"><NuxtLink class="button" :to="cleared">{{ t('filters.clear') }}</NuxtLink></p>
   </section>
 

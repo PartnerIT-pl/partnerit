@@ -74,7 +74,7 @@ const crumbs = computed(() => [{ to: '/issues', label: t('issues.title') }])
           <dl>
             <dt>{{ t('issues.database') }}</dt>
             <dd>
-              <DatabaseRef :id="issue.database_id" :system-id="issue.system_id" />
+              <DatabaseRef :id="issue.database_id" :system-id="issue.system_id" :system-name="issue.system_name" :with-id="false" />
               <NuxtLink class="cell-sub" :to="{ path: '/issues', query: { database: issue.database_id } }">{{ t('issues.sameDatabase') }}</NuxtLink>
             </dd>
             <dt>{{ t('issues.databaseId') }}</dt>

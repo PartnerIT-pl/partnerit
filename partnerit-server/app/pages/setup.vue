@@ -159,15 +159,19 @@ const verify = () =>
 
   <form v-else-if="stage === 'verify'" class="form form-large" method="post" data-form="verify" @submit.prevent="verify">
     <p>{{ t('setup.enrolText') }}</p>
-    <div class="panel facts">
-      <dl>
-        <dt>{{ t('setup.secretLabel') }}</dt>
-        <dd>
-          <CopyValue :value="secret" :what="t('setup.keyWhat')"><span class="totp-key" data-totp-key>{{ grouped }}</span></CopyValue>
-          <span class="field-hint">{{ t('setup.keyHint') }}</span>
-        </dd>
-      </dl>
-      <p><a :href="uri">{{ t('setup.openApp') }}</a></p>
+    <!-- The same key three ways: the code to scan, the key to type, the link that opens the application on this device. -->
+    <div class="panel enrol">
+      <QrCode :value="uri" :label="t('setup.qrLabel')" />
+      <div class="facts enrol-key">
+        <dl>
+          <dt>{{ t('setup.secretLabel') }}</dt>
+          <dd>
+            <CopyValue :value="secret" :what="t('setup.keyWhat')"><span class="totp-key" data-totp-key>{{ grouped }}</span></CopyValue>
+            <span class="field-hint">{{ t('setup.keyHint') }}</span>
+          </dd>
+        </dl>
+        <p><a :href="uri">{{ t('setup.openApp') }}</a></p>
+      </div>
     </div>
     <div class="field">
       <label for="setup-code">{{ t('login.code') }}</label>

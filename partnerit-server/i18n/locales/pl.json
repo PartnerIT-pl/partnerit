@@ -89,7 +89,8 @@
     },
     "invalid": {
       "title": "Serwer nie przyjął tego żądania",
-      "text": "Któraś wartość w adresie jest dla serwera niezrozumiała. Jego odpowiedź:"
+      "text": "Któraś wartość w adresie jest dla serwera niezrozumiała. Jego odpowiedź:",
+      "plain": "Któraś wartość w adresie jest dla serwera niezrozumiała."
     },
     "error": {
       "title": "Serwer nie odpowiedział",
@@ -146,7 +147,10 @@
     "deviceTitle": "Urządzenie prosi o zalogowanie",
     "deviceAsks": "Urządzenie \"{name}\" (zarejestrowane {when}) prosi o zalogowanie Cię. Kontynuuj tylko wtedy, gdy właśnie uruchomiono to z aplikacji.",
     "deviceKnown": "To urządzenie logowało się już wcześniej.",
-    "deviceNew": "To urządzenie jeszcze się nie logowało; zalogowanie teraz doda je do Twojego konta."
+    "deviceNew": "To urządzenie jeszcze się nie logowało; zalogowanie teraz doda je do Twojego konta.",
+    "tooManyCodes": "Zbyt wiele błędnych kodów. Zacznij od nowa, od hasła.",
+    "locked": "Zbyt wiele nieudanych prób: konto jest na jakiś czas zablokowane. Spróbuj ponownie później.",
+    "invalidEmail": "To nie jest poprawny adres e-mail."
   },
   "setup": {
     "title": "Konfiguracja konta",
@@ -158,7 +162,7 @@
     "enrolIntro": "Twoje konto wymaga drugiego składnika. Podaj hasło, aby zacząć konfigurację aplikacji uwierzytelniającej.",
     "currentPassword": "Twoje hasło",
     "startEnrol": "Dalej",
-    "enrolText": "Dodaj to konto do aplikacji uwierzytelniającej: wpisz poniższy klucz ręcznie albo otwórz odnośnik, a potem wpisz sześciocyfrowy kod, który pokaże aplikacja.",
+    "enrolText": "Dodaj to konto do aplikacji uwierzytelniającej: zeskanuj kod QR, przepisz klucz albo otwórz odnośnik na tym urządzeniu. Potem wpisz sześciocyfrowy kod, który pokaże aplikacja.",
     "secretLabel": "Klucz",
     "openApp": "Otwórz w aplikacji uwierzytelniającej",
     "confirm": "Potwierdź",
@@ -172,7 +176,9 @@
     "keyHint": "Klucz jest pokazany w grupach po cztery znaki, żeby łatwiej go przepisać; odstępy nie są jego częścią.",
     "doneTitle": "Konto jest gotowe",
     "signInHere": "Zaloguj się do stron tego serwera",
-    "doneText": "Hasło i drugi składnik są ustawione. Wróć do aplikacji i zaloguj się w niej."
+    "doneText": "Hasło i drugi składnik są ustawione. Wróć do aplikacji i zaloguj się w niej.",
+    "tooLong": "Hasło jest za długie.",
+    "qrLabel": "Kod QR z kluczem dla aplikacji uwierzytelniającej"
   },
   "users": {
     "title": "Użytkownicy",
@@ -246,7 +252,12 @@
     "confirmRevokeTitle": "Zakończyć wszystkie sesje {email}?",
     "confirmBanTitle": "Zablokować {email}?",
     "confirmDeleteTitle": "Usunąć {email}?",
-    "invitationCopy": "Kopiuj odnośnik"
+    "invitationCopy": "Kopiuj odnośnik",
+    "banReason": "Powód blokady",
+    "noBanReason": "nie podano",
+    "banEnds": "Koniec blokady",
+    "banNoEnd": "gdy administrator ją zdejmie",
+    "banReasonField": "Powód (opcjonalnie)"
   },
   "userState": {
     "active": "Aktywny",
@@ -274,7 +285,10 @@
     "revokeConfirm": "Unieważnij urządzenie",
     "revokeNamed": "Unieważnij {name}",
     "deletedUser": "Usunięty użytkownik",
-    "noAction": "brak czynności: urządzenie jest unieważnione"
+    "noAction": "brak czynności: urządzenie jest unieważnione",
+    "revokedBy": "unieważnione przez {name}",
+    "revokedWithUser": "unieważnione przy usunięciu użytkownika",
+    "revokedByRemoved": "unieważnione przez usunięte konto"
   },
   "deviceState": {
     "active": "Aktywne",
@@ -777,9 +791,8 @@
     "title": "Flagi synchronizacji",
     "lead": "Co serwer zauważył przy przyjmowaniu danych ze stacji: powtórkę inną niż to, co już zapisano, zerwanie łańcucha audytu oraz dane odrzucone, bo zawierały coś, co wygląda jak sekret.",
     "filters": "Filtry flag",
-    "found": "Pokazane flagi: {count}",
-    "caption": "Flagi, od najnowszych: {count}",
-    "limitHint": "Widać {limit} najnowszych flag. Zawęź filtry, żeby zobaczyć starsze.",
+    "found": "Znalezione flagi: {count}",
+    "caption": "Flagi synchronizacji: {count}",
     "empty": "Nie ma żadnej flagi",
     "emptyHint": "Niczego nie odrzucono, żaden łańcuch audytu się nie zerwał i żadne przesłanie nie różniło się od zapisanego.",
     "kind": "Rodzaj",
@@ -787,7 +800,6 @@
     "number": "Pozycja",
     "raised": "Zgłoszono",
     "detail": "Co się stało",
-    "limit": "Liczba flag",
     "storedHash": "zapisany skrót",
     "offeredHash": "przesłany skrót",
     "expectedPrev": "oczekiwany skrót poprzednika",
@@ -797,7 +809,9 @@
     "secretText": "W danych było coś, co wygląda jak sekret. Serwer zapisał numer pozycji i nic z jej treści.",
     "openRecord": "Otwórz zapis audytu",
     "rule": "Złamana reguła:",
-    "openRefused": "Odrzucone incydenty tego urządzenia"
+    "openRefused": "Odrzucone incydenty tego urządzenia",
+    "leadOwn": "Co serwer zauważył przy przyjmowaniu danych z Twoich urządzeń: powtórkę inną niż to, co już zapisano, zerwanie łańcucha audytu oraz dane odrzucone, bo zawierały coś, co wygląda jak sekret.",
+    "emptyHintOwn": "Żadne z Twoich przesłań nie zostało odrzucone, nie zerwało łańcucha audytu ani nie różniło się od zapisanego."
   },
   "flagKind": {
     "conflict": "Powtórka z inną treścią",
@@ -815,7 +829,8 @@
     "refused": "Serwer odmówił: Twoja rola nie pozwala na tę czynność. Nic nie zostało zmienione.",
     "missing": "Serwer nie znalazł tego rekordu: mógł zostać w międzyczasie usunięty. Nic nie zostało zmienione.",
     "invalid": "Serwer nie przyjął żądania. Nic nie zostało zmienione. Jego odpowiedź:",
-    "failed": "Żądanie nie doszło do skutku: serwer nie odpowiedział albo zgłosił błąd. Zanim spróbujesz ponownie, sprawdź, czy zmiana została wprowadzona."
+    "failed": "Żądanie nie doszło do skutku: serwer nie odpowiedział albo zgłosił błąd. Zanim spróbujesz ponownie, sprawdź, czy zmiana została wprowadzona.",
+    "invalidPlain": "Serwer nie przyjął żądania. Nic nie zostało zmienione."
   },
   "chain": {
     "intact": "Ciągły",
@@ -827,5 +842,22 @@
     "otherTitle": "Nie udało się pokazać strony",
     "otherText": "Serwer zgłosił błąd. Spróbuj ponownie za chwilę; jeśli to się powtarza, powiadom administratora.",
     "home": "Przejdź do strony startowej"
+  },
+  "answer": {
+    "cannotBanSelf": "Administrator nie może zablokować własnego konta.",
+    "cannotDeleteSelf": "Administrator nie może usunąć własnego konta.",
+    "cannotDropOwnAdmin": "Administrator nie może odebrać roli administratora własnemu kontu.",
+    "invalidEmail": "To nie jest poprawny adres e-mail.",
+    "invalidRoles": "Wybierz co najmniej jedną rolę z listy.",
+    "unknownParameter": "Adres zawiera parametr, którego serwer nie zna: „{name}”.",
+    "givenOnce": "Parametr „{name}” występuje w adresie więcej niż raz.",
+    "notText": "Parametr „{name}” musi być zwykłym tekstem.",
+    "tooLong": "Wartość „{name}” jest za długa: najwyżej {max} znaków.",
+    "oneOf": "Wartość „{name}” musi być jedną z: {values}.",
+    "date": "Wartość „{name}” musi być datą (RRRR-MM-DD) albo datą z godziną.",
+    "integerRange": "Wartość „{name}” musi być liczbą całkowitą od {min} do {max}.",
+    "wholeNumber": "Wartość „{name}” musi być liczbą całkowitą.",
+    "onOff": "Wartość „{name}” musi wynosić 1 albo 0.",
+    "fromAfterTo": "Początek okresu jest późniejszy niż jego koniec."
   }
 }

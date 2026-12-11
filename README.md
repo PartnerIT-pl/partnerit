@@ -501,7 +501,7 @@ at once. The choice is kept on the server per user (`PUT /api/me/language`, `GET
 | Address | Who | What it shows |
 |---|---|---|
 | `/login` | everybody | sign-in: e-mail and password, then the authenticator code; names the device that asks |
-| `/setup` | everybody | first-login setup from the invitation link |
+| `/setup` | everybody | first-login setup from the invitation link: the password, then the authenticator by QR code or by key |
 | `/incidents`, `/incidents/<device>/<id>` | all roles | incidents of the secret-leak control; one incident with the history of its states |
 | `/incidents/report` | all roles | the incidents of a period as a printable report |
 | `/audit`, `/audit/<device>/<number>` | all roles | the uploaded audit records; one record with its place in the device's chain |
@@ -510,8 +510,8 @@ at once. The choice is kept on the server per user (`PUT /api/me/language`, `GET
 | `/knowledge`, `/knowledge/<system>` | all roles | systems with their hosts, current facts and documents |
 | `/knowledge/documents/<document>`, `…/versions/<n>` | all roles | the versions of a generated description (hash and size) and the notes |
 | `/knowledge/registry`, `/knowledge/downloads` | all roles | the registry of every station, prefix collisions, who downloaded which description |
-| `/flags` | `admin`, `manager` | what the synchronisation intake flagged |
-| `/admin/users`, `/admin/users/<id>` | `admin` | accounts, roles, invitations, sessions, bans |
+| `/flags` | all roles | what the synchronisation intake flagged, by page; an operator sees the flags of their own uploads |
+| `/admin/users`, `/admin/users/<id>` | `admin` | accounts, roles, invitations, sessions, bans with their reason |
 | `/admin/devices` | `admin`, `manager` | the desktop applications that signed in; revoking one |
 | `/admin/settings` | `admin`, `manager` | the lifetime of the offline ticket |
 

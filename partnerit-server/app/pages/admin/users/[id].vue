@@ -83,12 +83,17 @@ async function revokeSessions() {
   if (await action.send('POST', address('/revoke-sessions'), {}, text)) finished(text)
 }
 
+/** What the administrator types as the reason of a ban: kept with the ban and shown on this page (at most 200 characters). */
+const banReason = ref('')
+
 async function ban() {
   done.value = ''
   const confirmed = await dialog.value?.ask({ title: t('users.confirmBanTitle', { email: email.value }), text: t('users.confirmBan'), confirm: t('users.ban'), danger: true })
   if (!confirmed) return
   const text = t('users.banDone', { email: email.value })
-  if (!(await action.send('POST', address('/ban'), {}, text))) return
+  const reason = banReason.value.trim()
+  if (!(await action.send('POST', address('/ban'), reason ? { reason } : {}, text))) return
+  banReason.value = ''
   finished(text)
   await reload()
 }
@@ -136,6 +141,12 @@ async function remove() {
           <dd>{{ user.email }}</dd>
           <dt>{{ t('users.status') }}</dt>
           <dd><StateBadge group="userState" :value="userStateOf(user)" plain /> <span class="muted">{{ t(`users.stateText.${userStateOf(user)}`) }}</span></dd>
+          <template v-if="user.banned">
+            <dt>{{ t('users.banReason') }}</dt>
+            <dd data-ban-reason><template v-if="user.banReason">{{ user.banReason }}</template><span v-else class="muted">{{ t('users.noBanReason') }}</span></dd>
+            <dt>{{ t('users.banEnds') }}</dt>
+            <dd data-ban-expires><TimeUtc v-if="user.banExpires" :value="user.banExpires" zone /><template v-else>{{ t('users.banNoEnd') }}</template></dd>
+          </template>
           <dt>{{ t('users.created') }}</dt>
           <dd><TimeUtc :value="user.createdAt" zone /></dd>
           <dt>{{ t('common.identifier') }}</dt>
@@ -167,7 +178,13 @@ async function remove() {
           </li>
           <li v-if="!self && !user.banned">
             <p>{{ t('users.banText') }}</p>
-            <button type="button" class="button" data-action="ban" @click="ban">{{ t('users.ban') }}</button>
+            <form class="action-form" method="post" novalidate data-form="ban" @submit.prevent="ban">
+              <div class="field">
+                <label for="ban-reason">{{ t('users.banReasonField') }}</label>
+                <input id="ban-reason" v-model="banReason" class="input" name="reason" type="text" maxlength="200" autocomplete="off" />
+              </div>
+              <button type="submit" class="button" data-action="ban">{{ t('users.ban') }}</button>
+            </form>
           </li>
           <li v-if="!self && user.banned">
             <p>{{ t('users.unbanText') }}</p>

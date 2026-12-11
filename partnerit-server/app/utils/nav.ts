@@ -19,7 +19,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { to: '/audit', label: 'nav.audit', roles: ALL },
   { to: '/issues', label: 'nav.issues', roles: ALL },
   { to: '/knowledge', label: 'nav.knowledge', roles: ALL },
-  { to: '/flags', label: 'nav.flags', roles: MANAGE },
+  { to: '/flags', label: 'nav.flags', roles: ALL },
   { to: '/admin/users', label: 'nav.users', roles: ['admin'], groupStart: true },
   { to: '/admin/devices', label: 'nav.devices', roles: MANAGE },
   { to: '/admin/settings', label: 'nav.settings', roles: MANAGE },

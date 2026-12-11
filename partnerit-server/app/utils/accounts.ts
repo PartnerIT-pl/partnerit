@@ -7,6 +7,9 @@ export const userStateOf = (user: { banned: boolean; twoFactorEnabled: boolean }
 
 export const deviceStateOf = (device: { revokedAt: string | null }): 'revoked' | 'active' => (device.revokedAt ? 'revoked' : 'active')
 
+/** The `revokedBy` of a device that was revoked because its user was deleted (server/lib/devices.ts). */
+export const USER_DELETED_REVOKER = 'system:user-deleted'
+
 /** The address pattern the server accepts for a new account (server/api/admin/users/index.post.ts). */
 export const EMAIL_SHAPE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
 

@@ -8,8 +8,15 @@ const TEXT_OF_CODE: Record<string, string> = {
   BANNED_USER: 'login.banned',
   INVALID_CODE: 'login.wrongCode',
   INVALID_TWO_FACTOR_COOKIE: 'login.stepExpired',
+  OTP_HAS_EXPIRED: 'login.wrongCode',
+  TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE: 'login.tooManyCodes',
+  ACCOUNT_TEMPORARILY_LOCKED: 'login.locked',
+  INVALID_EMAIL: 'login.invalidEmail',
   INVALID_TOKEN: 'setup.invalidLink',
+  TOKEN_EXPIRED: 'setup.invalidLink',
   PASSWORD_TOO_SHORT: 'setup.tooShort',
+  PASSWORD_TOO_LONG: 'setup.tooLong',
+  TOTP_ALREADY_ENABLED: 'setup.already',
 }
 
 /** The step between the password and the code ran out, or was never started in this browser. */

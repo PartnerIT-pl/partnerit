@@ -155,7 +155,7 @@ function otherSystems(hostId: string): AlsoIn[] {
                 <tr v-for="fact in facts.data.value.items" :key="fact.fact_id">
                   <th scope="row" :data-label="t('knowledge.key')"><DottedName :value="fact.key" /></th>
                   <td :data-label="t('knowledge.value')"><FactValue :value="fact.value" /></td>
-                  <td :data-label="t('knowledge.host')"><HostRef :id="fact.host_id" :name="machineOf(fact.host_id)" /></td>
+                  <td :data-label="t('knowledge.host')"><HostRef :id="fact.host_id" :name="fact.host_name ?? machineOf(fact.host_id)" :with-id="false" /></td>
                   <td :data-label="t('knowledge.command')">
                     <code v-if="fact.command" class="command">{{ fact.command }}</code>
                     <NoValue v-else />

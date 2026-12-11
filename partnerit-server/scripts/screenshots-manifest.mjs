@@ -275,7 +275,10 @@ export const shots = [
   // ---- synchronisation flags ----
   { name: 'flags', path: '/flags', role: 'manager', variants: MAIN },
   { name: 'flags-filtered', path: '/flags?kind=chain_break', role: 'manager', variants: STATE },
-  { name: 'flags-refused', path: '/flags', role: 'operatorA', variants: STATE },
+  // An operator reads the flags raised by their own uploads (job-vd6).
+  { name: 'flags-operator', path: '/flags', role: 'operatorA', variants: STATE },
+  { name: 'flags-empty', path: '/flags', role: 'newcomer', variants: ONE },
+  { name: 'flags-oldest', path: '/flags?sort=created_at&order=asc&limit=25', role: 'manager', variants: ONE },
 
   // ---- administration ----
   { name: 'users', path: '/admin/users', role: 'admin', variants: MAIN },

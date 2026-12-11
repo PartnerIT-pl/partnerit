@@ -6,7 +6,7 @@
 export interface ActionFailure {
   /** What happened; the catalogue group `action` has the sentence for each. */
   kind: 'refused' | 'missing' | 'invalid' | 'failed'
-  /** The server's own short message for a value it did not accept (English). */
+  /** The server's own short message for a value it did not accept (English; components/ServerAnswer.vue shows it). */
   detail: string
 }
 
@@ -37,7 +37,11 @@ export function useAction() {
         kind: status === 403 ? 'refused' : status === 404 ? 'missing' : status === 400 || status === 422 ? 'invalid' : 'failed',
         detail: (status === 400 || status === 422) && typeof message === 'string' ? message.slice(0, 200) : '',
       }
-      alert(t(`action.${failure.value.kind}`))
+      // A screen reader hears the server's reason too, in the visitor's language when the catalogue knows it.
+      const answer = serverAnswer(failure.value.detail)
+      if (failure.value.kind !== 'invalid') alert(t(`action.${failure.value.kind}`))
+      else if (!answer) alert(t('action.invalidPlain'))
+      else alert(`${t('action.invalid')} ${answer.key ? t(answer.key, answer.params) : answer.text}`)
       return null
     } finally {
       busy.value = false
