@@ -63,14 +63,16 @@ pub struct Replacements {
 
 #[derive(Serialize, Clone, PartialEq, Eq, Debug)]
 pub struct Account {
-    /// What the account bar shows (the page binds it as `id`): the display name from the ticket's `name` claim, else
-    /// the first characters of the user id (a ticket from an older server has no name). Personal data: not logged.
+    /// The first characters of the user id: what records and incidents name the user by.
     pub id: String,
+    /// The display name from the ticket's `name` claim, which the account bar shows instead of `id`; `None` for a
+    /// ticket from an older server. Personal data: not logged.
+    pub name: Option<String>,
     pub roles: Vec<String>,
 }
 
 fn account_of(ticket: partnerit_auth::Ticket) -> Account {
-    Account { id: ticket.name.unwrap_or_else(|| ticket.user_id.chars().take(8).collect()), roles: ticket.roles }
+    Account { id: ticket.user_id.chars().take(8).collect(), name: ticket.name, roles: ticket.roles }
 }
 
 #[derive(Serialize, Clone, PartialEq, Eq, Debug)]
@@ -652,8 +654,10 @@ mod tests {
             issued_at: None,
             expires_at: 100,
         };
-        assert_eq!(account_of(ticket(Some("Visibly Fake"))).id, "Visibly Fake");
-        assert_eq!(account_of(ticket(None)).id, "01234567", "a ticket from an older server has no name");
+        let named = account_of(ticket(Some("Visibly Fake")));
+        assert_eq!((named.id.as_str(), named.name.as_deref()), ("01234567", Some("Visibly Fake")));
+        let older = account_of(ticket(None));
+        assert_eq!((older.id.as_str(), older.name), ("01234567", None), "a ticket from an older server has no name");
     }
 
     #[test]

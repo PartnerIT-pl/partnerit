@@ -28,7 +28,7 @@ export interface AppState {
   screen: Screen
   dev_no_login: boolean
   work_mode: WorkModeState
-  account: { id: string; roles: string[] } | null
+  account: { id: string; name?: string | null; roles: string[] } | null
   /** Why the user is on the login screen: `login.notice.<code>`. */
   notice: string | null
   /** A failed renewal: `login.status.<code>`. */

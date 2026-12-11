@@ -129,7 +129,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
     <button
       id="account-trigger"
       ref="trigger"
-      v-tip="standalone ? t('account.standaloneTip') : state.account ? t('account.signedIn', { id: state.account.id }) : t('account.menu')"
+      v-tip="standalone ? t('account.standaloneTip') : state.account ? t('account.signedIn', { id: state.account.name || state.account.id }) : t('account.menu')"
       type="button"
       class="btn tool account-trigger"
       aria-haspopup="menu"
@@ -162,7 +162,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
         <span class="muted">{{ t('account.standaloneNote') }}</span>
       </div>
       <div v-else-if="state.account" class="menu-head" data-testid="account">
-        <span>{{ t('account.signedIn', { id: state.account.id }) }}</span>
+        <span>{{ t('account.signedIn', { id: state.account.name || state.account.id }) }}</span>
         <span class="muted" data-testid="account-roles">{{ roles }}</span>
       </div>
       <div

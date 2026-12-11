@@ -1159,7 +1159,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const who = incidentCell(row, 'incident-who')
       if (who !== tr('incidents.who.agentUnknown', { id: 'conv-win' })) throw new Error(`who reads "${who}"`)
       const where = incidentCell(row, 'incident-where')
-      if (!where.includes(tr('audit.route.command')) || !/ssh-\d+/.test(where)) throw new Error(`where reads "${where}"`)
+      if (!where.includes(tr('audit.route.command')) || !/ssh-[0-9a-f]{12}\b/.test(where)) throw new Error(`where reads "${where}"`)
       const reached = incidentCell(row, 'incident-reached')
       if (!/:/.test(reached) || incidentCell(row, 'incident-times') !== '1') throw new Error(`reached "${reached}", times "${incidentCell(row, 'incident-times')}"`)
       noSecret('the inbox with one incident')
