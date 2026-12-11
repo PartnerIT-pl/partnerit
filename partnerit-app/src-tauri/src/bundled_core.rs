@@ -268,7 +268,9 @@ fn private_policy(selftest: bool) -> Result<EnvPolicy, ApiError> {
 /// users cannot enter, so a directory of that name made by somebody else cannot be there.
 #[cfg(not(unix))]
 fn private_policy(selftest: bool) -> Result<EnvPolicy, ApiError> {
-    let user = std::env::var("USERNAME").unwrap_or_default();
+    // `USER`, as `prepare_locked` and `services::runtime_dir` read it, so all three name the same directory (Windows has
+    // no `USER`: the directory is then `partnerit-dev-u`).
+    let user = std::env::var("USER").unwrap_or_default();
     let base = std::env::temp_dir().join(mode::private_dir_name(selftest, &user));
     let fail = |why: String| ApiError::with("core_start_failed", json!({ "detail": why }));
     std::fs::create_dir_all(&base).map_err(|e| fail(format!("{}: {e}", base.display())))?;
