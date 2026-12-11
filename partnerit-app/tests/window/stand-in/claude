@@ -8,6 +8,9 @@
 #      sends initialize and tools/list, and prints every tool name as "PARTNERIT-TOOL: <name>";
 #   3. it prints "PARTNERIT-STAND-IN: pid=<pid>" and then reads lines typed in its terminal, keeping the bridge connected, until
 #      it is killed (the window ends it when the tab closes or the login ends) or told to end:
+#        /spawn        starts `sleep 3600` as a child in the same process group, like a tool process of a real CLI, and prints
+#                      "PARTNERIT-CHILD: sleep=<pid>" (the bridge is printed at the start as "PARTNERIT-CHILD: bridge=<pid>"; the
+#                      window must end both when the tab closes, job-8vg.49);
 #        /cd <dir>     changes its working directory, like Copilot CLI's `/cd` (no hook fires for it, as in the real
 #                      CLI; the next hook event carries the new `cwd`), and prints "PARTNERIT-CD: <dir>";
 #        /run <cmd>    sends <cmd> to the PreToolUse hook as a Bash call from the current directory (it never runs it)
@@ -92,6 +95,7 @@ def core_pid():
 def commands(settings, hooks, proc):
     """Reads the lines typed in the terminal until /exit."""
     n = 0
+    spawned = []
     for line in sys.stdin:
         line = line.strip()
         if line.startswith("/cd "):
@@ -103,6 +107,10 @@ def commands(settings, hooks, proc):
         elif line.startswith("/run ") and hooks:
             n += 1
             pre_tool_hook(settings, line[5:].strip(), n)
+        elif line == "/spawn":
+            child = subprocess.Popen(["sleep", "3600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            spawned.append(child)
+            say(f"PARTNERIT-CHILD: sleep={child.pid}")
         elif line.startswith("/signal "):
             name = line[8:].strip().upper().removeprefix("SIG")
             number = getattr(signal, f"SIG{name}", None)
@@ -123,6 +131,8 @@ def commands(settings, hooks, proc):
             if hooks:
                 run_hook(settings, "SessionEnd", {"reason": "prompt_input_exit"})
             proc.terminate()
+            for child in spawned:
+                child.terminate()
             say(f"PARTNERIT-STAND-IN: exit {code}")
             return code
     # The terminal's input ended: wait to be killed, as before.
@@ -163,6 +173,7 @@ def main():
     with open(mcp) as f:
         server = json.load(f)["mcpServers"]["partnerit"]
     proc = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    say(f"PARTNERIT-CHILD: bridge={proc.pid}")
     deadline = time.time() + 20
     rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "partnerit-stand-in", "version": "0"}}})

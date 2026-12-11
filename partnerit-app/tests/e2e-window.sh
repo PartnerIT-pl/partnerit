@@ -104,8 +104,9 @@
 # approved and run once; and Disconnect ends the session (ui/src/selftest-web.ts). It needs an installed Chromium-family browser. Afterwards the fake password
 # must be in no file of the window's data directory.
 #
-# PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login stored ssh
-# sessions audit incidents sync agent kb rdp vnc web revoke offline expired single-instance) runs only those cases; the stored login is made first when
+# PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login-cancel login-timeout
+# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp vnc web revoke agent-revoke
+# offline expired login-grace single-instance) runs only those cases; the stored login is made first when
 # a case of the server mode is among them. Without it every case runs. The paid agent cases are named "agent-paid" (every CLI
 # of PARTNERIT_E2E_CLIS) or "<cli>-agent" (one CLI); each adds the free "agent" case it needs, and "agent" alone is the free case.
 #
@@ -240,7 +241,7 @@ mkdir -p "$PARTNERIT_SELFTEST_DIR"
 # run_case <case> <LANG> [background-script-function]: one process, one JSON object, PASS/FAIL lines.
 run_case() {
   local name=$1 lang=$2 driver=${3:-}
-  if [ -n "$ONLY" ] && ! want "${name%-after}"; then
+  if [ -n "$ONLY" ] && [ -z "${RUN_FORCED:-}" ] && ! want "${name%-after}"; then   # RUN_FORCED=1: a preparation step of a selected case
     # The stored login is the one thing the other cases need; make it once (the work-mode cases do not need it).
     if [ "$name" = seed ] && [ -z "$SEEDED" ] && needs_login; then SEEDED=1; else echo "# case $name skipped (PARTNERIT_E2E_ONLY)"; return; fi
   fi
@@ -248,7 +249,10 @@ run_case() {
   RUN_CODE=""
   echo "# case $name (LANG=$lang)"
   rm -f "$PARTNERIT_SELFTEST_DIR"/signal-*
-  LANG=$lang PARTNERIT_SELFTEST_CASE=$name "${LIM[@]}" "$BIN" >"$out" 2>"$WORK/$name.err" &
+  # RUN_PATH: a PATH for the window alone (the script itself keeps its own, it needs rm, tail and the rest).
+  local runenv=()
+  [ -n "${RUN_PATH:-}" ] && runenv=(env "PATH=$RUN_PATH")
+  LANG=$lang PARTNERIT_SELFTEST_CASE=$name "${LIM[@]}" "${runenv[@]}" "$BIN" >"$out" 2>"$WORK/$name.err" &
   local pid=$!
   [ -n "$driver" ] && "$driver" "$pid"
   wait "$pid"
@@ -261,7 +265,7 @@ run_case() {
 needs_login() {
   local c
   for c in $ONLY; do
-    case $c in mode-choice | standalone | mode-pinned | single-instance) ;; *) return 0 ;; esac
+    case $c in mode-choice | standalone | mode-pinned | single-instance | login-cancel | login-timeout | login-refused | login-address) ;; *) return 0 ;; esac
   done
   return 1
 }
@@ -918,6 +922,44 @@ PY
   export PARTNERIT_SELFTEST_DIR=$MAIN_DIR PARTNERIT_WORK_MODE=server
 fi
 
+# job-8vg.40: the login paths that need no real person, each in a directory of its own (a logged-out start, no stored login). The
+# first two use a browser that does nothing: Cancel ends the wait, and a shortened time limit (tuning login=) ends it by itself.
+# In login-refused the second login of the scripted browser has the device revoked on the server between the login and the token
+# exchange (E2E_BROWSER_REVOKE_SECOND, tests/auth/helper.mjs; the first login makes the device known to the server, which only
+# revokes such a device): the screen says the device is refused, the next login registers a new one.
+# login-address starts without PARTNERIT_SERVER_URL, so the address is typed in the window and must end up in settings.json.
+if want login-cancel || want login-timeout || want login-refused || want login-address; then
+  MAIN_DIR=$PARTNERIT_SELFTEST_DIR
+  IDLE_BROWSER="$APP/tests/window/browser-idle.sh"
+  MAIN_TUNING=$PARTNERIT_SELFTEST_TUNING
+  if want login-cancel; then
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-login-cancel"; mkdir -p "$PARTNERIT_SELFTEST_DIR"
+    PARTNERIT_SELFTEST_BROWSER=$IDLE_BROWSER run_case login-cancel en_US.UTF-8
+  fi
+  if want login-timeout; then
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-login-timeout"; mkdir -p "$PARTNERIT_SELFTEST_DIR"
+    PARTNERIT_SELFTEST_TUNING="$MAIN_TUNING,login=3" PARTNERIT_SELFTEST_BROWSER=$IDLE_BROWSER run_case login-timeout pl_PL.UTF-8
+  fi
+  if want login-refused; then
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-login-refused"; mkdir -p "$PARTNERIT_SELFTEST_DIR"
+    rm -f "$WORK/revoke-counter"
+    E2E_BROWSER_REVOKE_SECOND="$WORK/revoke-counter" run_case login-refused en_US.UTF-8
+    if [ "$(cat "$WORK/revoke-counter" 2>/dev/null)" = 3 ]; then pass "login-refused: the scripted browser was used three times (login, the refused login, the new login)"
+    else fail "login-refused: the scripted browser was used $(cat "$WORK/revoke-counter" 2>/dev/null || echo 0) time(s), expected 3"; fi
+  fi
+  if want login-address; then
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-login-address"; mkdir -p "$PARTNERIT_SELFTEST_DIR"
+    SAVED_URL=$PARTNERIT_SERVER_URL
+    unset PARTNERIT_SERVER_URL
+    PARTNERIT_SELFTEST_SERVER_URL=$E2E_BASE_URL run_case login-address en_US.UTF-8
+    export PARTNERIT_SERVER_URL=$SAVED_URL
+    STORED_URL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("server_url") or "-")' "$PARTNERIT_SELFTEST_DIR/config/settings.json" 2>/dev/null || echo "-")
+    if [ "$STORED_URL" = "$E2E_BASE_URL" ]; then pass "login-address: settings.json holds the address typed in the window ($STORED_URL)"
+    else fail "login-address: settings.json holds server_url $STORED_URL, expected $E2E_BASE_URL"; fi
+  fi
+  export PARTNERIT_SELFTEST_DIR=$MAIN_DIR PARTNERIT_SELFTEST_TUNING=$MAIN_TUNING
+fi
+
 helper ttl 300 >/dev/null || { echo "FAIL: could not set the ticket lifetime"; exit 1; }
 run_case login pl_PL.UTF-8                      # 1, 2, 6: logged-out start, real login, terminals, nine steps, logout
 if want login; then check_login_case; fi
@@ -1030,6 +1072,48 @@ else
   FAILS=$((FAILS+1))
 fi
 fi
+# job-8vg.49 (1), free: three agent cases that need no container and no paid CLI.
+#  agent-missing   PATH without the agent CLIs ("<CLI> is not installed" in the tab, for both) and a copy of the bundled bd that fails
+#                  its checksum (PARTNERIT_SIDECAR_DIR): the tools are offered without bd, the application says so on its stderr.
+#  agent-children  closing a tab ends the program's child processes too (the stand-in's bridge and a process it spawns in its
+#                  group); a launch in ~ (HOME is an empty directory of the run) is guarded and writes nothing into it.
+#  agent-revoke    (further down, it ends the stored login) the end-all of the login when the server revokes it while a launch runs.
+path_without_agent_clis() {
+  local d out=""
+  while IFS= read -r d; do
+    [ -x "$d/claude" ] || [ -x "$d/copilot" ] || out+="${out:+:}$d"
+  done < <(printf '%s\n' "${PATH//:/$'\n'}")
+  printf '%s' "$out"
+}
+if want agent-missing; then
+  wd="$WORK/agent-missing-work"; mkdir -p "$wd"
+  bad_sidecars="$WORK/sidecars-bad-bd"; cp -r "$APP/sidecars/bin" "$bad_sidecars"
+  find "$bad_sidecars" -name bd -type f -exec sh -c 'printf "not the verified bd\n" >"$1"' _ {} \;
+  RUN_PATH="$(path_without_agent_clis)" PARTNERIT_SIDECAR_DIR="$bad_sidecars" PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent-missing en_US.UTF-8
+  if grep -q 'the bundled bd could not be verified' "$WORK/agent-missing.err"; then pass "agent-missing: the application says on its stderr that the bundled bd could not be verified"
+  else fail "agent-missing: no message about the bd that could not be verified on stderr"; fi
+fi
+if want agent-children; then
+  wd="$WORK/agent-children-work"; mkdir -p "$wd/guarded"
+  fake_home="$WORK/agent-home"; mkdir -p "$fake_home"
+  # Only HOME is changed: the WebView and the toolkit keep writing where they always do (the XDG directories of the real home).
+  PATH="$APP/tests/window/stand-in:$PATH" HOME="$fake_home" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}" XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" \
+    XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent-children en_US.UTF-8
+  if python3 - "$WORK/agent-children.json" "$(realpath "$fake_home")" <<'PY'
+import json, sys
+text = [l for l in open(sys.argv[1]).read().splitlines() if l.startswith("{")][-1]
+got = json.loads(text).get("home_directory")
+print(f"  the launch's directory is {got}, expected {sys.argv[2]}")
+sys.exit(0 if got == sys.argv[2] else 1)
+PY
+  then pass "agent-children: the launch started in ~ ran in the home directory"
+  else fail "agent-children: the launch started in ~ did not run in the home directory"; fi
+  if [ -z "$(ls -A "$fake_home")" ]; then pass "agent-children: the launch in ~ wrote nothing into the home directory"
+  else fail "agent-children: the home directory holds: $(ls -A "$fake_home" | tr '\n' ' ')"; fi
+  if pgrep -f -- "$APP/tests/window/stand-in/claude" >/dev/null || pgrep -x -u "$(id -u)" -f '^sleep 3600$' >/dev/null; then
+    fail "agent-children: a stand-in or its spawned process is left"
+  else pass "agent-children: no stand-in and no spawned process is left"; fi
+fi
 if want rdp; then                               # job-yd4.8: the RDP questions, the panel row and the desktop view (free)
   if start_xrdp; then
     RDP_PASSWORD=test-only-fake-password          # visibly fake, from tests/xrdp/Dockerfile
@@ -1072,6 +1156,12 @@ if want web; then                               # job-1sj.5: the new-site questi
 fi
 run_case revoke en_US.UTF-8 revoke_when_ready   # 4: revocation on the server while a terminal is open
 run_case seed en_US.UTF-8
+if want agent-revoke; then                      # job-8vg.49: the server revokes the login while a launch runs (the end-all route of the gate)
+  wd="$WORK/agent-revoke-work"; mkdir -p "$wd/guarded"
+  PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent-revoke en_US.UTF-8 revoke_when_ready
+  if pgrep -f -- "$APP/tests/window/stand-in/claude" >/dev/null; then fail "agent-revoke: a stand-in process is left"; else pass "agent-revoke: no stand-in process is left"; fi
+  RUN_FORCED=1 run_case seed en_US.UTF-8          # the revocation ended the stored login
+fi
 if want offline; then
   fixture_stop_server || FAILS=$((FAILS+1))
   run_case offline en_US.UTF-8                    # 5: server stopped, valid ticket: works offline
@@ -1085,6 +1175,17 @@ if want expired; then
   echo "# waiting for the 60 s ticket to run out"
   sleep 66
   run_case expired en_US.UTF-8                    # 5: server stopped, ticket past its term: the server is needed
+fi
+# job-8vg.40: the end of the offline grace. A ticket of 60 s, a window that starts with it and no server, and a grace of 4 s
+# (tuning grace=): when the ticket has run out and the grace is over, every terminal ends and the login screen says why.
+if want login-grace; then
+  curl -s "$E2E_BASE_URL/api/health" 2>/dev/null | grep -q '"status":"ok"' || fixture_start_server || { echo "FAIL: the server did not start again"; exit 1; }
+  helper ttl 60 >/dev/null || { echo "FAIL: could not set the ticket lifetime"; exit 1; }
+  RUN_FORCED=1 run_case leave en_US.UTF-8
+  RUN_FORCED=1 run_case seed en_US.UTF-8          # a ticket of 60 s
+  fixture_stop_server || FAILS=$((FAILS+1))
+  PARTNERIT_SELFTEST_TUNING="$PARTNERIT_SELFTEST_TUNING,grace=4" run_case login-grace en_US.UTF-8
+  fixture_start_server || { echo "FAIL: the server did not start again"; exit 1; }
 fi
 
 if grep -q . "$WORK/browser.log" 2>/dev/null; then echo "# the scripted browser was used $(wc -l <"$WORK/browser.log") times"; fi

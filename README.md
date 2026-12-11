@@ -464,7 +464,7 @@ answer.
 
 | Script | What it covers |
 |---|---|
-| `e2e-window.sh` | the window's self-test, one process per case: login, terminals, `ssh`, `sessions`, `audit`, `agent`, `incidents`, `sync`, `kb`, `rdp`, `vnc`, `web` and the work-mode cases |
+| `e2e-window.sh` | the window's self-test, one process per case: login (also `login-cancel`, `login-timeout`, `login-refused`, `login-address`, `login-grace`), terminals, `ssh`, `sessions`, `audit`, `agent` (also `agent-missing`, `agent-children`, `agent-revoke`), `incidents`, `sync`, `kb`, `rdp`, `vnc`, `web` and the work-mode cases |
 | `e2e-mode.sh` | the real restart after a change of the work mode, in both directions |
 | `e2e-agents.sh` | Claude Code and Copilot CLI through the headless test driver, including reading a web panel unprompted |
 | `e2e-ssh.sh`, `e2e-rdp.sh`, `e2e-vnc.sh`, `e2e-web.sh` | the session tools against sshd, xrdp, TigerVNC and test-page containers |
@@ -474,7 +474,7 @@ answer.
 | `e2e-auth.sh` | the application's login library |
 
 Useful variables: `PARTNERIT_E2E_ONLY="<case>"` runs only the named cases; `PARTNERIT_E2E_CLIS=` runs no agent case;
-`PARTNERIT_E2E_FRESH=1` ignores saved agent outputs. Saved outputs in `partnerit-app/tmp/e2e*/` are reused only when
+`PARTNERIT_E2E_FRESH=1` ignores saved agent outputs; `FIXTURE_PG_WAIT=<seconds>` (default 90) is how long the server fixture waits for PostgreSQL to answer a query. Saved outputs in `partnerit-app/tmp/e2e*/` are reused only when
 the binaries and the case definition are unchanged (`tests/e2e_cache.sh`). The test driver is behind a compile-time
 feature that release builds do not contain.
 </details>

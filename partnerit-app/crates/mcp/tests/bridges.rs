@@ -13,22 +13,27 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-/// Builds the helpers once and returns their paths.
+/// Builds the helpers once and returns their paths. They go into a target directory of this test's own (a sub-directory of the
+/// shared one): in the shared directory another build of the same helpers (the window's end-to-end script, another test run)
+/// rewrote the executables while this test was starting them, and the test failed on an executable that was being replaced.
 fn helpers() -> &'static (PathBuf, PathBuf) {
     static H: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
     H.get_or_init(|| {
+        let shared = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let own = shared.join("partnerit-mcp-bridges-test");
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let ok = std::process::Command::new(cargo)
             .args(["build", "--quiet", "-p", "partnerit-mcp-bridge", "-p", "partnerit-hook-bridge"])
+            .arg("--target-dir")
+            .arg(&own)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .status()
             .expect("cargo build of the helpers")
             .success();
         assert!(ok, "building the helpers failed");
-        let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
-        let d = target.join("debug");
+        let d = own.join("debug");
         (d.join("partnerit-mcp-bridge"), d.join("partnerit-hook-bridge"))
     })
 }

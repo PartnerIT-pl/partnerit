@@ -90,10 +90,12 @@ pub struct Tuning {
     pub retry: Option<i64>,
     pub leeway: Option<i64>,
     pub grace: Option<i64>,
+    /// How long the window waits for the browser's callback (the product's is 300 s), so the time-out can be driven.
+    pub login: Option<u64>,
 }
 
 impl Tuning {
-    /// Parses `tick=1,renew=3,retry=2,leeway=0,grace=600`; unknown names and bad numbers are ignored.
+    /// Parses `tick=1,renew=3,retry=2,leeway=0,grace=600,login=3`; unknown names and bad numbers are ignored.
     pub fn parse(text: &str) -> Tuning {
         let mut t = Tuning::default();
         for part in text.split(',') {
@@ -108,6 +110,7 @@ impl Tuning {
                 "retry" => t.retry = Some(n),
                 "leeway" => t.leeway = Some(n),
                 "grace" => t.grace = Some(n),
+                "login" if n > 0 => t.login = Some(n as u64),
                 _ => {}
             }
         }
@@ -126,6 +129,9 @@ impl Tuning {
         }
         if let Some(v) = self.grace {
             config.offline_grace_secs = v;
+        }
+        if let Some(v) = self.login {
+            config.login_timeout = Duration::from_secs(v);
         }
     }
 }
@@ -173,10 +179,10 @@ mod tests {
 
     #[test]
     fn tuning_reads_known_names_and_ignores_the_rest() {
-        let t = Tuning::parse("tick=1, renew=3,retry=2,leeway=0,grace=600,nonsense=5,renew=x,bad");
-        assert_eq!(t, Tuning { tick: Some(1), renew: Some(3), retry: Some(2), leeway: Some(0), grace: Some(600) });
+        let t = Tuning::parse("tick=1, renew=3,retry=2,leeway=0,grace=600,login=7,nonsense=5,renew=x,bad");
+        assert_eq!(t, Tuning { tick: Some(1), renew: Some(3), retry: Some(2), leeway: Some(0), grace: Some(600), login: Some(7) });
         assert_eq!(Tuning::parse(""), Tuning::default());
-        assert_eq!(Tuning::parse("tick=0,renew=-4"), Tuning::default());
+        assert_eq!(Tuning::parse("tick=0,renew=-4,login=0"), Tuning::default());
     }
 
     #[test]
@@ -186,17 +192,20 @@ mod tests {
         Tuning::parse("renew=3,leeway=0").apply(&mut config);
         assert_eq!((config.renew_interval_secs, config.leeway_secs), (3, 0));
         assert_eq!((config.retry_interval_secs, config.offline_grace_secs), before);
+        let login_before = config.login_timeout;
+        Tuning::parse("login=3").apply(&mut config);
+        assert_eq!((login_before, config.login_timeout), (Duration::from_secs(300), Duration::from_secs(3)));
     }
 
     #[test]
     fn the_file_store_keeps_a_token_until_it_is_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileTokenStore::new(token_file(dir.path()));
-        assert_eq!(store.load().unwrap(), None);
+        assert!(store.load().unwrap().is_none());
         store.save(&Secret::new("fake-refresh-token")).unwrap();
         assert_eq!(store.load().unwrap().unwrap().expose(), "fake-refresh-token");
         store.delete().unwrap();
         store.delete().unwrap();
-        assert_eq!(store.load().unwrap(), None);
+        assert!(store.load().unwrap().is_none());
     }
 }

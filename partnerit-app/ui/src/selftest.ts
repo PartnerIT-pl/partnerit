@@ -12,6 +12,27 @@
 //            through the test-only direct call: the password window (host key with the accept button, the password
 //            typed into the field, a cancelled password), `uptime`, `rm -rf` held in the approval panel (Cancel, then
 //            Approve), logout ends the SSH layer and refuses the tools, a second login brings them back
+//   login-cancel  a logged-out start with a browser that does nothing: Log in shows the waiting state, Cancel ends it with
+//            "the login was cancelled", and the form is usable again (job-8vg.40)
+//   login-timeout  the same, with the login's own time limit shortened (tuning login=): the login screen says it did not finish
+//            in time
+//   login-refused  a login and a logout; at the next login the scripted browser has the device revoked on the server before the
+//            redirect: the token exchange is refused, the screen says the server refused this device; the next login registers a
+//            new device and opens the workspace
+//   login-address  a logged-out start without PARTNERIT_SERVER_URL, so the address field is editable: an empty address, one that
+//            is not an address and one that is plain http to a remote host are refused with their own texts and start nothing; the
+//            server's address typed in starts the login and is stored (the script reads settings.json)
+//   login-grace  start with a valid ticket of 60 s and no server, with a short offline grace (tuning grace=): the ticket runs out,
+//            the grace ends, every terminal ends and the login screen says that the server could not be reached for too long
+//   agent-missing  start with the stored login, a PATH without the agent CLIs and a bundled `bd` that fails its checksum (a copy in
+//            PARTNERIT_SIDECAR_DIR): the tools are offered without `bd`; "Start agent" for each CLI says it is not installed, in the
+//            tab, and leaves no process and no launch directory; the form's first default is exactly "~" (job-8vg.49)
+//   agent-children  start with the stored login, the stand-in first on PATH and an empty HOME: closing a tab ends the program's child
+//            processes too (its MCP bridge and a process it spawned in its group), not only the program; a launch in `~` is
+//            guarded and writes nothing into that directory (the script lists it afterwards)
+//   agent-revoke  start with the stored login and the stand-in; the script revokes the user's tokens on the server while a launch
+//            runs: the end-all of the login ends the launch, its process, its launch directory and the MCP socket, and the login
+//            screen says why
 //   agent    start with the stored login; "Start agent" with the stand-in Claude Code of tests/window/stand-in (first
 //            on PATH, no model call): the tools it lists, a guarded and a not-guarded launch, a missing directory,
 //            closing a tab ends the launch and its process (exact pid), a launch that moves with `/cd` shows its
@@ -1473,6 +1494,10 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
   }
   const agentState = () => invoke<AgentState>('selftest_agent_state')
 
+  // Input events that come from a real keyboard (the page's own are dispatched by script and are not trusted).
+  const strayInput: string[] = []
+  document.addEventListener('input', (e) => { if (e.isTrusted) strayInput.push((e as InputEvent).data ?? '?') }, true)
+
   /** Starts an agent through the form, as a user would. */
   async function startThroughForm(cli: 'claude' | 'copilot', directory: string, firstOpen = false): Promise<Tab> {
     const before = workspace.tabs.length
@@ -1480,9 +1505,12 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     await waitFor('the start form', () => byId('agent-start'))
     ;(byId(`agent-cli-${cli}`) as HTMLInputElement).click()
     const field = byId('agent-directory') as HTMLInputElement
-    // The window opens on the owner's desktop and the form focuses this field, so a key pressed there can land in it:
-    // the default is checked by its start only. Later opens keep the last directory.
-    if (firstOpen && !field.value.startsWith('~')) throw new Error(`the directory field starts with "${field.value}", expected "~"`)
+    // The window opens on the owner's desktop and the form focuses this field, so a key pressed there can land in it. The
+    // default is checked exactly ("~"; later opens keep the last directory); a value that differs says whether it came from
+    // real typing (an input event the page did not dispatch itself is `isTrusted`), so a stray key is told from a wrong default.
+    if (firstOpen && field.value !== '~') {
+      throw new Error(`the directory field holds "${field.value}", expected "~"${strayInput.length ? ` (real keyboard input reached the page meanwhile: ${strayInput.join(', ')})` : ''}`)
+    }
     field.value = directory
     field.dispatchEvent(new Event('input'))
     byId('agent-start-submit')!.click()
@@ -2415,6 +2443,242 @@ Then report the exact output of step 2.`
     })
   }
 
+  // ---- the login paths that need no real person (job-8vg.40): cancel, time-out, a refused device, the address, the end of the grace
+
+  const loginError = async (code: string, ms = 20000): Promise<string> => {
+    const el = await waitFor(`the login error "${code}"`, () => byId('login-error'), ms).catch(() => {
+      const seen = ['tabs', 'login-waiting', 'login-error', 'login-problem', 'login-notice'].filter((id) => byId(id)).join(', ')
+      throw new Error(`no login error "${code}" appeared; the page shows: ${seen || 'nothing of those'}`)
+    })
+    if (el.dataset.code !== code) throw new Error(`login error code ${el.dataset.code}, expected ${code}`)
+    const expected = tr(`login.error.${code}`)
+    if (el.textContent?.trim() !== expected) throw new Error(`login error "${el.textContent?.trim()}", expected "${expected}"`)
+    if (byId('tabs') || byId('login-waiting')) throw new Error('the window still shows the waiting state or the workspace')
+    return `"${expected}"`
+  }
+  const loginFormUsable = () => {
+    if (!byId('login-button')) throw new Error('there is no Log in button after the end of the login')
+    if ((byId('server-input') as HTMLInputElement).disabled) throw new Error('the address field stays disabled')
+  }
+
+  async function loginCancelCase(): Promise<void> {
+    await step('login screen is shown in the system language', loginScreenInSystemLanguage)
+    await step('starting the login shows the waiting state (the browser does nothing)', startLogin)
+    await step('Cancel ends the wait with "the login was cancelled" and the form is usable again', async () => {
+      byId('login-cancel')!.click()
+      const detail = await loginError('cancelled')
+      loginFormUsable()
+      return detail
+    })
+    await step('a second login can be started and cancelled the same way', async () => {
+      await startLogin()
+      byId('login-cancel')!.click()
+      const detail = await loginError('cancelled')
+      const calls = await invoke<number>('selftest_browser_calls')
+      if (calls !== 2) throw new Error(`the browser was asked for ${calls} time(s), expected 2`)
+      return detail
+    })
+  }
+
+  async function loginTimeoutCase(): Promise<void> {
+    await step('login screen is shown in the system language', loginScreenInSystemLanguage)
+    await step('starting the login shows the waiting state (the browser does nothing)', startLogin)
+    await step('the login ends by itself with "did not finish in time" and the form is usable again', async () => {
+      const detail = await loginError('timeout', 40000)
+      loginFormUsable()
+      return detail
+    })
+  }
+
+  async function loginRefusedCase(): Promise<void> {
+    await step('login screen is shown in the system language', loginScreenInSystemLanguage)
+    await step('a first login makes the device known to the server, and a logout keeps it', async () => {
+      await startLogin()
+      await workspaceOpens()
+      byId('logout-button')!.click()
+      return loginScreenWith('logout')
+    })
+    await step('the server refuses the device revoked during the next login, and the screen says so', async () => {
+      byId('login-button')!.click()
+      const detail = await loginError('device_refused', 60000)
+      loginFormUsable()
+      return detail
+    })
+    await step('the next login registers a new device and opens the workspace', async () => {
+      await startLogin()
+      return workspaceOpens()
+    })
+  }
+
+  async function loginAddressCase(): Promise<void> {
+    const field = () => byId('server-input') as HTMLInputElement
+    const typeAddress = (value: string) => {
+      field().value = value
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    const fieldError = () => document.getElementById('server-url-error')?.textContent?.trim() ?? ''
+    const submitRefused = async (value: string, expected: string) => {
+      typeAddress(value)
+      byId('login-button')!.click()
+      await waitFor(`the text "${expected}"`, () => fieldError() === expected)
+      if (byId('login-waiting') || byId('tabs')) throw new Error(`"${value}" started a login`)
+    }
+    await step('login screen is shown in the system language', loginScreenInSystemLanguage)
+    await step('the address field is editable and empty, without the environment note', async () => {
+      if (field().readOnly) throw new Error('the address field is read-only')
+      if (field().value !== '') throw new Error(`the address field holds "${field().value}"`)
+      if (byId('server-from-environment')) throw new Error('the page says the address comes from the environment')
+      return 'editable, empty'
+    })
+    await step('an empty address is refused at the field and the keyboard is put on it', async () => {
+      await submitRefused('', tr('errors.server_url_empty'))
+      if (document.activeElement !== field()) throw new Error('the focus is not on the address field')
+      return tr('errors.server_url_empty')
+    })
+    await step('text that is not an address is refused at the field', async () => {
+      await submitRefused('not an address', tr('errors.server_url_invalid'))
+      return tr('errors.server_url_invalid')
+    })
+    await step('typing clears the error, and plain http to a remote host is refused by the application', async () => {
+      typeAddress('http://partnerit.example.invalid')
+      await waitFor('the field error to clear', () => fieldError() === '')
+      byId('login-button')!.click()
+      const problem = await waitFor('the refusal', () => byId('login-problem'))
+      if (problem.textContent?.trim() !== tr('errors.server_url_insecure')) throw new Error(`the refusal reads "${problem.textContent?.trim()}"`)
+      if (byId('login-waiting')) throw new Error('a login was started')
+      return `"${problem.textContent?.trim()}"`
+    })
+    await step("the server's address typed in starts the login and the workspace opens", async () => {
+      const url = await invoke<string>('selftest_server_url')
+      typeAddress(url)
+      byId('login-button')!.click()
+      await waitFor('the waiting state', () => byId('login-waiting'))
+      const detail = await workspaceOpens()
+      report.address = url
+      return detail
+    })
+  }
+
+  async function loginGraceCase(): Promise<void> {
+    await step('the workspace opens offline with a valid ticket', workspaceOpens)
+    await step('a terminal runs a command', () => terminalRuns('GRACE'))
+    await step('when the ticket has run out and the grace is over, every terminal ends and the login screen says why', async () => {
+      const detail = await loginScreenWith('offline_grace', 150000)
+      await nothingLeftInTheCore()
+      return detail
+    })
+    await step('the login screen offers a new login', async () => {
+      loginFormUsable()
+      return 'Log in is offered'
+    })
+  }
+
+  // ---- agent cases that need neither a paid CLI nor a container (job-8vg.49)
+
+  const pidsAlive = (pids: number[]) => invoke<number[]>('selftest_pids_alive', { pids })
+  const childPid = (tab: Tab, name: string) => {
+    const line = bufferLines(tab.session.term).find((l) => l.startsWith(`PARTNERIT-CHILD: ${name}=`))
+    return line ? Number(line.trim().slice(`PARTNERIT-CHILD: ${name}=`.length)) : null
+  }
+
+  async function agentServicesUp(): Promise<AgentState> {
+    return waitForAsync('the services', async () => {
+      const st = await agentState()
+      return st.running ? st : null
+    }, 45000)
+  }
+
+  async function agentMissingCase(): Promise<void> {
+    let workdir = ''
+    await step('the workspace opens; the tools are offered without bd because the bundled bd fails its checksum', async () => {
+      await workspaceOpens()
+      const st = await agentServicesUp()
+      workdir = st.workdir ?? ''
+      if (!workdir) throw new Error('PARTNERIT_SELFTEST_AGENT_WORKDIR is not set')
+      if (st.tools.includes('bd')) throw new Error(`the host offers bd although it could not be verified: ${st.tools.join(', ')}`)
+      for (const tool of ['tmux_ssh_connect', 'approval_wait', 'partnerit_status']) {
+        if (!st.tools.includes(tool)) throw new Error(`the host does not offer ${tool}: ${st.tools.join(', ')}`)
+      }
+      return `${st.tools.length} tools, none of them bd`
+    })
+    for (const [cli, name, command] of [['claude', 'Claude Code', 'claude'], ['copilot', 'GitHub Copilot CLI', 'copilot']] as const) {
+      await step(`${name} is not installed: the tab says so and nothing is left`, async () => {
+        if (cli === 'claude') await closeTab((await firstTabRunning()).key)
+        const tab = await startThroughForm(cli, workdir, cli === 'claude')
+        const el = await waitFor('the error in the tab', () => document.querySelector(`[data-testid=panel-${tab.key}] [data-testid=terminal-error]`))
+        const expected = tr('errors.agent_cli_missing', { name, command })
+        if (el.textContent?.trim() !== expected) throw new Error(`the tab says "${el.textContent?.trim()}", expected "${expected}"`)
+        await closeTab(tab.key)
+        const st = await agentState()
+        if (st.alive.length || st.started || st.launch_dirs || st.agents.length) throw new Error(`left after the refused start: ${JSON.stringify({ alive: st.alive, started: st.started, dirs: st.launch_dirs, agents: st.agents.length })}`)
+        return `"${expected}"`
+      })
+    }
+  }
+
+  async function agentChildrenCase(): Promise<void> {
+    let workdir = ''
+    await step('the workspace opens and the services run', async () => {
+      await workspaceOpens()
+      workdir = (await agentServicesUp()).workdir ?? ''
+      if (!workdir) throw new Error('PARTNERIT_SELFTEST_AGENT_WORKDIR is not set')
+      await closeTab((await firstTabRunning()).key)
+    })
+    await step('closing the tab of a launch ends the program and its child processes (its bridge and a process in its group)', async () => {
+      const tab = await startThroughForm('claude', `${workdir}/guarded`, true)
+      await agentRunning(tab)
+      const pid = await waitFor('the stand-in pid', () => standInPid(tab))
+      const bridge = await waitFor('the bridge pid', () => childPid(tab, 'bridge'))
+      type(tab.session, '/spawn\r')
+      const sleeper = await waitFor('the spawned process', () => childPid(tab, 'sleep'))
+      const before = await pidsAlive([pid, bridge, sleeper])
+      if (before.length !== 3) throw new Error(`before the close only ${before} of ${[pid, bridge, sleeper]} run`)
+      await closeTab(tab.key)
+      const left = await waitForAsync('the processes to end', async () => ((await pidsAlive([pid, bridge, sleeper])).length === 0 ? [] : null), 15000).catch(async () => pidsAlive([pid, bridge, sleeper]))
+      if (left.length) throw new Error(`still running after the close: program ${pid}, bridge ${bridge}, spawned ${sleeper}; of them alive: ${left}`)
+      return `program ${pid}, bridge ${bridge} and spawned ${sleeper} are gone`
+    })
+    await step('a launch in ~ is guarded and gets the tools', async () => {
+      const tab = await startThroughForm('claude', '~')
+      const view = await agentRunning(tab)
+      const bar = await waitFor('the guarded state', () => {
+        const el = guardShown(tab)
+        return el?.dataset.guard === 'guarded' ? el : null
+      }, 45000)
+      await waitFor('the tool list in the terminal', () => bufferLines(tab.session.term).some((l) => l.startsWith('PARTNERIT-TOOLS:') && !l.includes('PARTNERIT-TOOLS: 0')), 45000)
+      report.home_directory = view.directory
+      await closeTab(tab.key)
+      return `directory ${view.directory}; "${bar.textContent?.trim()}"`
+    })
+  }
+
+  async function agentRevokeCase(): Promise<void> {
+    let pid = 0
+    await step('a launch runs with its process, launch directory and MCP socket', async () => {
+      await workspaceOpens()
+      const st = await agentServicesUp()
+      if (!st.workdir) throw new Error('PARTNERIT_SELFTEST_AGENT_WORKDIR is not set')
+      await closeTab((await firstTabRunning()).key)
+      const tab = await startThroughForm('claude', `${st.workdir}/guarded`)
+      await agentRunning(tab)
+      pid = await waitFor('the stand-in pid', () => standInPid(tab))
+      await waitFor('the guarded state', () => guardShown(tab)?.dataset.guard === 'guarded' || null, 45000)
+      const now = await agentState()
+      if (!now.alive.includes(pid) || now.launch_dirs !== 1 || !now.mcp_socket) throw new Error(`before the revocation: ${JSON.stringify({ alive: now.alive, dirs: now.launch_dirs, socket: now.mcp_socket })}`)
+      return `pid ${pid}`
+    })
+    await step('the revocation on the server ends the launch through the end-all of the login, and the login screen says why', async () => {
+      await invoke('selftest_signal', { name: 'ready' }) // the script revokes the user's tokens on the server now
+      const detail = await loginScreenWith('revoked', 60000)
+      const st = await agentState()
+      if (st.alive.length || (await pidsAlive([pid])).length) throw new Error(`agent programs left: ${st.alive}`)
+      if (st.launch_dirs !== 0 || st.mcp_socket) throw new Error(`left: ${JSON.stringify({ dirs: st.launch_dirs, socket: st.mcp_socket })}`)
+      if (services.agents.length) throw new Error('the page still lists launches')
+      await nothingLeftInTheCore()
+      return `${detail}; pid ${pid} gone, no launch directory, no MCP socket`
+    })
+  }
+
   switch (testCase) {
     case 'mode-choice':
       await modeChoiceCase()
@@ -2424,6 +2688,30 @@ Then report the exact output of step 2.`
       break
     case 'mode-pinned':
       await modePinnedCase()
+      break
+    case 'agent-missing':
+      await agentMissingCase()
+      break
+    case 'agent-children':
+      await agentChildrenCase()
+      break
+    case 'agent-revoke':
+      await agentRevokeCase()
+      break
+    case 'login-cancel':
+      await loginCancelCase()
+      break
+    case 'login-timeout':
+      await loginTimeoutCase()
+      break
+    case 'login-refused':
+      await loginRefusedCase()
+      break
+    case 'login-address':
+      await loginAddressCase()
+      break
+    case 'login-grace':
+      await loginGraceCase()
       break
     case 'login': {
       await step('login screen is shown in the system language', loginScreenInSystemLanguage)

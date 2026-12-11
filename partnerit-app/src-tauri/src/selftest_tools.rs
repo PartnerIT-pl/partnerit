@@ -275,3 +275,33 @@ pub fn adjust_ssh(settings: &mut SshSettings) {
     .to_vec();
     settings.connect_wait = Duration::from_secs(60);
 }
+
+/// Which of the given process ids still run (a zombie does not count). The agent case uses it for the child processes of an
+/// agent's program: they must be gone after the tab closed, not only the program itself.
+#[tauri::command]
+pub fn selftest_pids_alive(pids: Vec<u32>) -> Result<Vec<u32>, ApiError> {
+    enabled()?;
+    Ok(pids.into_iter().filter(|p| pid_runs(*p)).collect())
+}
+
+fn pid_runs(pid: u32) -> bool {
+    // The state letter follows the command name, which is in parentheses and may itself hold spaces and parentheses.
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().chars().next().is_some_and(|c| c != 'Z' && c != 'X')))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_running_process_is_alive_and_a_gone_one_is_not() {
+        assert!(pid_runs(std::process::id()));
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        assert!(pid_runs(pid));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!pid_runs(pid), "a reaped child is gone");
+        assert!(!pid_runs(u32::MAX - 1));
+    }
+}

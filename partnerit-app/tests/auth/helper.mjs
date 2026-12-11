@@ -93,6 +93,19 @@ async function browser(authorizeUrl, email) {
   }
   const url = step.data?.url
   if (!url || !url.startsWith(redirect)) return { ok: false, stage: 'redirect', status: step.status }
+  // E2E_BROWSER_REVOKE_SECOND names a counter file: at the second login it counts, the administrator revokes the application's device
+  // (the client_id of the URL) before the redirect reaches the application, so its token exchange is refused (window case
+  // login-refused). The first login must have finished before: the server revokes only a device that has logged in once.
+  const counter = process.env.E2E_BROWSER_REVOKE_SECOND
+  if (counter) {
+    const calls = (existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0) + 1
+    writeFileSync(counter, String(calls))
+    if (calls === 2) {
+      const client = new URL(authorizeUrl).searchParams.get('client_id')
+      const revoked = await http('POST', `/api/admin/devices/${client}/revoke`, { jar: await adminJar(), ip: '10.0.0.1', json: {} })
+      if (revoked.status !== 200) return { ok: false, stage: 'revoke', status: revoked.status }
+    }
+  }
   const callback = await fetch(url, { redirect: 'manual' })
   return { ok: callback.status === 200, stage: 'callback', status: callback.status }
 }

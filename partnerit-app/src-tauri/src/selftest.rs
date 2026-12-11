@@ -92,6 +92,17 @@ pub fn selftest_browser_calls() -> Result<usize, crate::error::ApiError> {
     Err(crate::error::ApiError::new("not_available"))
 }
 
+/// The server address the script wants the page to type into the login screen (`PARTNERIT_SELFTEST_SERVER_URL`): the
+/// address case starts without `PARTNERIT_SERVER_URL`, so the field is editable, and the page has no other way to know it.
+#[tauri::command]
+pub fn selftest_server_url() -> Result<String, crate::error::ApiError> {
+    #[cfg(feature = "ui-selftest")]
+    if enabled() {
+        return std::env::var("PARTNERIT_SELFTEST_SERVER_URL").map_err(|_| crate::error::ApiError::new("not_available"));
+    }
+    Err(crate::error::ApiError::new("not_available"))
+}
+
 /// Marks a point of the run for the script that drives it.
 #[tauri::command]
 pub fn selftest_signal(name: String) -> Result<(), crate::error::ApiError> {

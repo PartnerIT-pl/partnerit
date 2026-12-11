@@ -95,6 +95,7 @@ macro_rules! commands {
             selftest::selftest_progress,
             selftest::selftest_leftovers,
             selftest::selftest_browser_calls,
+            selftest::selftest_server_url,
             selftest::selftest_signal,
             services::prompts_pending,
             services::prompt_answer,
@@ -208,7 +209,7 @@ fn main() {
     // The test-only commands of the self-test; the list is kept on one line because the release check looks for the
     // cfg line just before every line that names the module.
     #[cfg(feature = "ui-selftest")]
-    let builder = builder.invoke_handler(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_ssh_state, selftest_tools::selftest_agent_start, selftest_tools::selftest_agent_state));
+    let builder = builder.invoke_handler(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_ssh_state, selftest_tools::selftest_agent_start, selftest_tools::selftest_agent_state, selftest_tools::selftest_pids_alive));
     #[cfg(not(feature = "ui-selftest"))]
     let builder = builder.invoke_handler(commands!());
     let app = builder
