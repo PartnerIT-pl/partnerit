@@ -204,12 +204,9 @@ fn read_loop(mut from_browser: File, conn: std::sync::Weak<Connection>, events: 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::fd::FromRawFd;
-
     fn pipe() -> (File, File) {
-        let mut fds = [0; 2];
-        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
-        unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) }
+        let (r, w) = std::io::pipe().unwrap();
+        (File::from(std::os::fd::OwnedFd::from(r)), File::from(std::os::fd::OwnedFd::from(w)))
     }
 
     /// A fake browser on the other ends: answers every call with its method, sends one event per call, and an error

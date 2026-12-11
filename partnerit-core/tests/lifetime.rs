@@ -14,8 +14,10 @@ const T: Duration = Duration::from_secs(10);
 
 /// A pipe whose ends are close-on-exec and above the descriptors a child is given.
 fn pipe() -> (OwnedFd, OwnedFd) {
-    let mut fds = [0; 2];
-    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // `std::io::pipe` (close-on-exec on every Unix; macOS has no `pipe2`).
+    use std::os::fd::IntoRawFd;
+    let (r, w) = std::io::pipe().unwrap();
+    let fds = [r.into_raw_fd(), w.into_raw_fd()];
     let high = |fd: i32| {
         let h = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10) };
         assert!(h >= 10);

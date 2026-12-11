@@ -425,12 +425,12 @@ struct Spawned {
 
 #[cfg(unix)]
 fn pipe_pair() -> Result<(std::os::fd::RawFd, std::os::fd::RawFd)> {
-    let mut fds = [0; 2];
-    // O_CLOEXEC: the parent's descriptors are not inherited; the child gets its two ends through dup2 in `pre_exec`.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(WebError::LaunchFailed(format!("pipe: {}", std::io::Error::last_os_error())));
-    }
-    Ok((fds[0], fds[1]))
+    // `std::io::pipe` makes both ends close-on-exec on every Unix (pipe2 where it exists, pipe + fcntl elsewhere, for
+    // example on macOS, which has no `pipe2`): the parent's descriptors are not inherited; the child gets its two
+    // ends through dup2 in `pre_exec`.
+    use std::os::fd::IntoRawFd;
+    let (r, w) = std::io::pipe().map_err(|e| WebError::LaunchFailed(format!("pipe: {e}")))?;
+    Ok((r.into_raw_fd(), w.into_raw_fd()))
 }
 
 /// Starts the browser with the pipe on its descriptors 3 and 4.

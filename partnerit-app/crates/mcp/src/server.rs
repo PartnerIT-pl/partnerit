@@ -163,9 +163,25 @@ async fn reply(w: &mut (impl AsyncWriteExt + Unpin), v: Value) {
     let _ = w.flush().await;
 }
 
+#[cfg(not(target_os = "macos"))]
 fn peer_exe(pid: Option<i32>) -> Option<PathBuf> {
     let pid = pid?;
     std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+/// macOS has no `/proc`: `proc_pidpath` returns the executable of a process (a deliberate difference from the Linux path).
+#[cfg(target_os = "macos")]
+fn peer_exe(pid: Option<i32>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let pid = pid?;
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is valid for the stated size; the call writes at most that many bytes.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return None;
+    }
+    buf.truncate(n as usize);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(buf)))
 }
 
 /// The peer must run as the user of the application.

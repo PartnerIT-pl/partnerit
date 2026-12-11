@@ -251,8 +251,12 @@ fn private_policy(selftest: bool) -> Result<EnvPolicy, ApiError> {
         std::fs::DirBuilder::new().mode(0o700).create(&base).map_err(|e| fail(format!("{}: {e}", base.display())))?;
     }
     // The directory name is predictable, so refuse one that somebody else made.
-    if let (Ok(m), Ok(me)) = (std::fs::metadata(&base), std::fs::metadata("/proc/self")) {
-        if m.uid() != me.uid() {
+    // The effective user id comes from `geteuid`, not from the owner of `/proc/self`: macOS has no `/proc`, and the check
+    // must not be skipped there.
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if let Ok(m) = std::fs::metadata(&base) {
+        if m.uid() != me {
             return Err(fail(format!("{} is not owned by the current user", base.display())));
         }
     }
