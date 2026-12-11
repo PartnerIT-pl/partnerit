@@ -362,16 +362,32 @@ pub fn sweep(root: &Path) -> SweepReport {
     report
 }
 
-/// `<pid> <start time>` of a process (the start time from `/proc` on Linux; empty elsewhere).
+/// `<pid> <start time>` of a process (the start time from `/proc` on Linux, `proc_pidinfo` on macOS; empty elsewhere).
 pub(crate) fn owner_stamp(pid: u32) -> Option<String> {
     Some(format!("{pid} {}", start_time(pid).unwrap_or_default()))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn start_time(pid: u32) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // Field 22 counts from the whole line; the name (field 2) may contain spaces, so count after its last ')'.
     let rest = &stat[stat.rfind(')')? + 1..];
     rest.split_whitespace().nth(19).map(str::to_owned)
+}
+
+/// macOS has no `/proc` (a deliberate difference from the Linux path): the start time is the microseconds since the
+/// epoch from `proc_pidinfo(PROC_PIDTBSDINFO)`. A stamp is only compared on the machine that wrote it.
+#[cfg(target_os = "macos")]
+fn start_time(pid: u32) -> Option<String> {
+    let pid = i32::try_from(pid).ok()?;
+    // SAFETY: `info` is plain data, valid for the stated size; the call writes at most that many bytes.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+    if n != size {
+        return None;
+    }
+    Some((info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec).to_string())
 }
 
 /// Whether the owner named by a stamp still runs (the same pid with the same start time).

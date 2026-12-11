@@ -217,7 +217,19 @@ impl Ident {
         stat_of(pid).map(|(_, _, start)| Ident { pid, start })
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// macOS has no `/proc` (a deliberate difference from the Linux path): the start time is the microseconds since the
+    /// epoch from `proc_pidinfo(PROC_PIDTBSDINFO)`. `session_members` and `kill_session` stay empty there, so this
+    /// only lets the anchors be recorded.
+    #[cfg(target_os = "macos")]
+    pub fn of(pid: i32) -> Option<Ident> {
+        // SAFETY: `info` is plain data, valid for the stated size; the call writes at most that many bytes.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+        (n == size).then(|| Ident { pid, start: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn of(_pid: i32) -> Option<Ident> {
         None
     }

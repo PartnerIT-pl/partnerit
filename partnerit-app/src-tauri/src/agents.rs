@@ -194,6 +194,7 @@ impl ProcessId {
 }
 
 /// (start time, state) from `/proc/<pid>/stat`.
+#[cfg(not(target_os = "macos"))]
 fn stat_of(pid: u32) -> Option<(u64, char)> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The command name is in parentheses and may contain spaces: fields are counted after the last `)`.
@@ -202,6 +203,22 @@ fn stat_of(pid: u32) -> Option<(u64, char)> {
     let state = fields.first()?.chars().next()?;
     // Field 3 is the state (index 0 here), field 22 the start time (index 19).
     Some((fields.get(19)?.parse().ok()?, state))
+}
+
+/// (start time, state) from `proc_pidinfo(PROC_PIDTBSDINFO)`. macOS has no `/proc` (a deliberate difference from the
+/// Linux path): the start time is the microseconds since the epoch, the state is `Z` for a zombie.
+#[cfg(target_os = "macos")]
+fn stat_of(pid: u32) -> Option<(u64, char)> {
+    let pid = i32::try_from(pid).ok()?;
+    // SAFETY: `info` is plain data, valid for the stated size; the call writes at most that many bytes.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+    if n != size {
+        return None;
+    }
+    let state = if info.pbi_status == libc::SZOMB { 'Z' } else { 'R' };
+    Some((info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec, state))
 }
 
 /// How a launch whose terminal stream ended ended: from the stream's last item (`None`: the stream stopped without
