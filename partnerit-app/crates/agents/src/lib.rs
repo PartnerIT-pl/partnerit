@@ -101,9 +101,14 @@ const DENIED_BROWSER_PROGRAMS: &[&str] = &[
 const COPILOT_DISABLED_BUILTINS: &[&str] = &["computer-use"];
 
 /// Variables of the launching process that must not reach the agent: those of an enclosing agent session (the
-/// application may itself run inside one during development). (The variables of the terminal core the application
-/// bundled before were stripped here too; `partnerit-core` exports none.)
-const STRIP_PREFIXES: &[&str] = &["CLAUDE_CODE_", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT"];
+/// application may itself run inside one during development), and those of an enclosing terminal multiplexer (tmux,
+/// GNU screen, Zellij), so that an agent started from a terminal inside one (the test driver, a development run)
+/// cannot reach that multiplexer's session through them (owner's decision, 2026-12-11, job-d2o). (The variables of
+/// the terminal core the application bundled before were stripped here too; `partnerit-core` exports none.)
+const STRIP_PREFIXES: &[&str] =
+    &["CLAUDE_CODE_", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "TMUX", "ZELLIJ"];
+/// Variables stripped by their whole name (GNU screen's session name; a prefix would also catch unrelated names).
+const STRIP_NAMES: &[&str] = &["STY"];
 /// Credentials that stay even though they match a prefix above.
 const KEEP: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"];
 
@@ -557,10 +562,15 @@ fn mcp_config(cli: CliKind, helpers: &Helpers, token_file: &Path) -> Value {
 fn stripped_env() -> Vec<String> {
     let mut v: Vec<String> = std::env::vars_os()
         .filter_map(|(k, _)| k.into_string().ok())
-        .filter(|k| STRIP_PREFIXES.iter().any(|p| k.starts_with(p)) && !KEEP.contains(&k.as_str()))
+        .filter(|k| is_stripped(k))
         .collect();
     v.sort();
     v
+}
+
+/// Whether the launching process's variable `k` is kept from the agent.
+fn is_stripped(k: &str) -> bool {
+    (STRIP_PREFIXES.iter().any(|p| k.starts_with(p)) || STRIP_NAMES.contains(&k)) && !KEEP.contains(&k)
 }
 
 /// The MCP server names of Copilot's workspace files (`.mcp.json` and `.github/mcp.json`) from `workdir` up to the
@@ -1205,6 +1215,16 @@ fn process_alive(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_variables_of_an_enclosing_multiplexer_or_agent_session_are_stripped() {
+        for k in ["TMUX", "TMUX_PANE", "TMUX_TMPDIR", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "CLAUDECODE", "AI_AGENT_SESSION_ID"] {
+            assert!(is_stripped(k), "{k}");
+        }
+        for k in ["STYLE", "PATH", "TERM", "CLAUDE_CODE_OAUTH_TOKEN", "HOME"] {
+            assert!(!is_stripped(k), "{k}");
+        }
+    }
 
     #[test]
     fn quoting() {
