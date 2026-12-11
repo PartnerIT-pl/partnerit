@@ -106,6 +106,8 @@ export async function rdpCase(k: RdpKit): Promise<void> {
     ;(inRow('session-desktop') as HTMLButtonElement).click()
     const tab = await waitFor('the desktop tab', () => desktop(), 5000)
     await waitFor('rectangles drawn', () => tab.desktop.stats.rects > 0, 30000)
+    // Rectangles can arrive while the state still says "starting": wait for the state instead of reading a snapshot.
+    await waitFor('the view to be running', () => tab.desktop.state.status === 'running' || tab.desktop.state.status === 'error' || tab.desktop.state.status === 'ended', 15000)
     if (tab.desktop.state.status !== 'running') throw new Error(`the view is ${tab.desktop.state.status}: ${JSON.stringify(tab.desktop.state.error)}`)
     if (bar()?.dataset.control !== 'agent' || !byId('desktop-control-agent')) throw new Error(`the bar says ${bar()?.dataset.control}`)
     const c = canvas()!

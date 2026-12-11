@@ -54,17 +54,26 @@ fn get_locale() -> &'static str {
 
 /// The test replacements of the login, or none (always none without the `ui-selftest` feature).
 #[cfg(feature = "ui-selftest")]
-fn test_replacements() -> Option<(auth::Replacements, std::path::PathBuf)> {
+fn test_replacements() -> Option<auth::Replacements> {
     let o = selftest_login::overrides()?;
     let tuning = o.tuning;
-    Some((
-        auth::Replacements { opener: o.opener, store: o.store, tune: std::sync::Arc::new(move |c| tuning.apply(c)), tick: o.tick },
-        o.dir,
-    ))
+    Some(auth::Replacements { opener: o.opener, store: o.store, tune: std::sync::Arc::new(move |c| tuning.apply(c)), tick: o.tick })
+}
+
+/// The self-test's private directory, whether or not the login is replaced (job-sb5: without
+/// `PARTNERIT_SELFTEST_BROWSER` the directory used to be ignored and the shared temporary one was used).
+#[cfg(feature = "ui-selftest")]
+fn test_dir() -> Option<std::path::PathBuf> {
+    selftest_login::dir()
 }
 
 #[cfg(not(feature = "ui-selftest"))]
-fn test_replacements() -> Option<(auth::Replacements, std::path::PathBuf)> {
+fn test_replacements() -> Option<auth::Replacements> {
+    None
+}
+
+#[cfg(not(feature = "ui-selftest"))]
+fn test_dir() -> Option<std::path::PathBuf> {
     None
 }
 
@@ -216,10 +225,8 @@ fn main() {
         .setup(move |app| {
             let user = std::env::var("USER").unwrap_or_default();
             let platform = app.path().app_config_dir().ok().zip(app.path().app_data_dir().ok());
-            let (replacements, selftest_dir) = match test_replacements() {
-                Some((r, dir)) => (Some(r), Some(dir)),
-                None => (None, None),
-            };
+            let replacements = test_replacements();
+            let selftest_dir = test_dir();
             let paths = auth::app_dirs(mode::current_isolation(), selftest_dir, platform, std::env::temp_dir(), &user)
                 .ok_or("the application's configuration directory is not known")?;
 

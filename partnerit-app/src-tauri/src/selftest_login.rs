@@ -138,18 +138,22 @@ impl Tuning {
 
 /// Everything the self-test replaces.
 pub struct Overrides {
-    pub dir: PathBuf,
     pub opener: Arc<dyn BrowserOpener>,
     pub store: Arc<dyn TokenStore>,
     pub tuning: Tuning,
     pub tick: Option<Duration>,
 }
 
-pub fn overrides() -> Option<Overrides> {
+/// The self-test's private directory: set whenever the self-test is on, with or without the scripted browser.
+pub fn dir() -> Option<PathBuf> {
     if !crate::selftest::enabled() {
         return None;
     }
-    let dir = PathBuf::from(std::env::var_os("PARTNERIT_SELFTEST_DIR")?);
+    std::env::var_os("PARTNERIT_SELFTEST_DIR").map(PathBuf::from)
+}
+
+pub fn overrides() -> Option<Overrides> {
+    let dir = dir()?;
     let program = PathBuf::from(std::env::var_os("PARTNERIT_SELFTEST_BROWSER")?);
     let tuning = Tuning::parse(&std::env::var("PARTNERIT_SELFTEST_TUNING").unwrap_or_default());
     Some(Overrides {
@@ -157,7 +161,6 @@ pub fn overrides() -> Option<Overrides> {
         opener: Arc::new(ScriptedBrowser { program }),
         tick: tuning.tick.map(Duration::from_secs),
         tuning,
-        dir,
     })
 }
 
