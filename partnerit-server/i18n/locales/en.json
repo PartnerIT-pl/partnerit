@@ -564,6 +564,7 @@
     "incident_confirmed": "Incident confirmed",
     "incident_dismissed": "Incident dismissed",
     "work_mode_changed": "Work mode changed",
+    "kb_settings_changed": "Knowledge base collection settings changed",
     "tools_start_failed": "The tools did not start"
   },
   "outcome": {

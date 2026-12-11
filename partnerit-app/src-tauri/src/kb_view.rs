@@ -63,7 +63,9 @@
 //!   of switched-off collector ids (at most 200, each 1 to 100 characters), `collectionDisabled` turns off the
 //!   whole collection of the target. On a host it sets the host's own switches, also when the host is in systems.
 //!   Takes effect at the next collection (it is read every time). The error `kb_settings_host_in_system` no longer
-//!   exists. The application's audit log gets no record of a change.
+//!   exists. A change of the switches is written to the audit log as `kb_settings_changed` (`data`: `target_kind`, `target_id`,
+//!   `target_name`, `from` and `to`, each `{collection_disabled, disabled}`; the user in the record, the host or system in
+//!   its own field); a call that changes nothing writes nothing.
 //!
 //! # Event
 //!
@@ -85,6 +87,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use partnerit_audit::{Context, Event};
 use partnerit_feed::partnerit_kb::{collectors, Change, ChangeEvent, Kb, Note, NoteKind, Target};
 use partnerit_feed::partnerit_systems::{Host, Registry, System};
 use partnerit_kb_tools::{Settings, SettingsTarget, Switches};
@@ -567,6 +570,25 @@ pub(crate) fn settings_set(
     Ok(settings_view(registry, &subject, settings))
 }
 
+/// The audit record kind of a change of the collection switches of a system or a host. Its `data` holds `target_kind`,
+/// `target_id`, `target_name` and `from` / `to`, each `{collection_disabled, disabled}` (collector identifiers only).
+pub const SETTINGS_CHANGED: &str = "kb_settings_changed";
+
+/// The `data` of the audit record for a change of a target's own switches, or `None` when nothing changed.
+pub(crate) fn settings_change(before: &SettingsView, after: &SettingsView) -> Option<serde_json::Value> {
+    if before.switches == after.switches {
+        return None;
+    }
+    let switches = |s: &SwitchesView| json!({ "collection_disabled": s.collection_disabled, "disabled": s.disabled });
+    Some(json!({
+        "target_kind": after.kind,
+        "target_id": after.id,
+        "target_name": after.name,
+        "from": switches(&before.switches),
+        "to": switches(&after.switches),
+    }))
+}
+
 // ---- the event
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -690,7 +712,20 @@ pub fn kb_settings_set(
     collection_disabled: bool,
 ) -> Result<SettingsView, ApiError> {
     let (registry, kb, layer) = context(&services)?;
+    let before = settings_get(&registry, layer.settings(), &kind, &id)?;
     let view = settings_set(&registry, layer.settings(), &kind, &id, disabled, collection_disabled)?;
+    // The change is already stored; a log that cannot be written must not turn it into an error for the user.
+    if let Some(data) = settings_change(&before, &view) {
+        let user_id = Some(services.user_label());
+        let ctx = match view.kind {
+            Kind::System => Context { user_id, system_id: Some(view.id.clone()), ..Context::default() },
+            Kind::Host => Context { user_id, host_id: Some(view.id.clone()), ..Context::default() },
+        };
+        let audit = services.require_login()?.audit().clone();
+        if let Err(e) = audit.append(&ctx, Event::Unknown { kind: SETTINGS_CHANGED.into(), data }) {
+            eprintln!("[PartnerIT] the change of the collection switches could not be written to the audit log: {e}");
+        }
+    }
     send(services.app(), Changed { kb_seq: kb.last_change(), settings: true, ..Changed::default() });
     Ok(view)
 }
@@ -932,6 +967,27 @@ mod tests {
         f.registry.unassign(&a.id, &shop.id).unwrap();
         let o = overview(&f.registry, &f.kb, &f.settings).unwrap();
         assert!(o.systems.iter().all(|s| s.name != "Shop" || s.hosts.is_empty()));
+    }
+
+    #[test]
+    fn a_change_of_the_switches_is_described_for_the_audit_log_and_a_repeat_is_not() {
+        let f = fixture();
+        let a = host(&f.registry, 1, "web01");
+        let before = settings_get(&f.registry, &f.settings, "host", &a.id).unwrap();
+        let after = settings_set(&f.registry, &f.settings, "host", &a.id, vec!["linux.ports".into()], true).unwrap();
+        let data = settings_change(&before, &after).expect("a change");
+        assert_eq!(
+            data,
+            json!({
+                "target_kind": "host",
+                "target_id": a.id,
+                "target_name": "web01",
+                "from": { "collection_disabled": false, "disabled": [] },
+                "to": { "collection_disabled": true, "disabled": ["linux.ports"] },
+            })
+        );
+        let again = settings_set(&f.registry, &f.settings, "host", &a.id, vec!["linux.ports".into()], true).unwrap();
+        assert_eq!(settings_change(&after, &again), None);
     }
 
     #[test]

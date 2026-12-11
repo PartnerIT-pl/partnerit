@@ -93,6 +93,7 @@ export const AUDIT_KINDS = [
   'incident_confirmed',
   'incident_dismissed',
   'work_mode_changed',
+  'kb_settings_changed',
   'tools_start_failed',
 ] as const
 

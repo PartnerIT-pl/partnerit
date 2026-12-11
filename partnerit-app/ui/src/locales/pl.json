@@ -537,7 +537,8 @@
       "ssh_job_result": "Wynik zadania w tle",
       "incident_confirmed": "Incydent potwierdzony",
       "incident_dismissed": "Incydent odrzucony",
-      "work_mode_changed": "Zmiana trybu pracy"
+      "work_mode_changed": "Zmiana trybu pracy",
+      "kb_settings_changed": "Zmiana ustawień zbierania wiedzy"
     },
     "route": {
       "tool_result": "wynik narzędzia",

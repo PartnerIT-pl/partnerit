@@ -537,7 +537,8 @@
       "ssh_job_result": "Background job result",
       "incident_confirmed": "Incident confirmed",
       "incident_dismissed": "Incident dismissed",
-      "work_mode_changed": "Work mode changed"
+      "work_mode_changed": "Work mode changed",
+      "kb_settings_changed": "Knowledge base collection settings changed"
     },
     "route": {
       "tool_result": "result of a tool",

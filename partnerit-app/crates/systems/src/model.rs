@@ -237,6 +237,16 @@ pub fn validate_area(id: &str) -> Result<()> {
     }
 }
 
+/// The rule for a system name: [`validate_text`], and the name must not look like a secret (it is stored, shown to
+/// agents and sent to the server). The error does not carry the value, because the value is what looks like a secret.
+pub fn validate_system_name(s: &str) -> Result<String> {
+    let name = validate_text("system name", s)?;
+    if !partnerit_secrets::scan(&name).is_empty() {
+        return Err(invalid("system name", "", "must not contain what looks like a secret"));
+    }
+    Ok(name)
+}
+
 /// The rule for names (system name, machine name, user identifier): 1 to 100 characters without control characters,
 /// after trimming; returns the trimmed text.
 pub fn validate_text(what: &'static str, s: &str) -> Result<String> {

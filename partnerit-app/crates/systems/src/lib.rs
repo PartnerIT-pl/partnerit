@@ -49,7 +49,7 @@ use time::{OffsetDateTime, UtcOffset};
 
 pub use error::{Error, Result};
 pub use model::{
-    format_address, validate_area, validate_prefix, validate_text, Adoption, AddressRecord, Change, ChangeKind, Evidence, Fingerprint, FingerprintKind,
+    format_address, validate_area, validate_prefix, validate_system_name, validate_text, Adoption, AddressRecord, Change, ChangeKind, Evidence, Fingerprint, FingerprintKind,
     Host, IssueHome, NameChange, Observation, System,
 };
 pub use store::{FILE_NAME, FORMAT_VERSION};
@@ -339,7 +339,7 @@ impl Registry {
     /// Creates a system with a new UUID. The prefix must follow the `partnerit-beads` rule and be unused by every other
     /// system; `area` follows the area rule; `by` is the user identifier given by the caller.
     pub fn create_system(&self, name: &str, prefix: &str, area: Option<&str>, by: &str) -> Result<System> {
-        let name = validate_text("system name", name)?;
+        let name = validate_system_name(name)?;
         validate_prefix(prefix)?;
         if let Some(a) = area {
             validate_area(a)?;
@@ -378,7 +378,7 @@ impl Registry {
     /// Every value passes the same checks as [`Registry::create_system`]; the identifier must be a UUID.
     pub fn adopt_system(&self, id: &str, name: &str, prefix: &str, area: Option<&str>, by: &str) -> Result<Adoption> {
         let id = check_uuid(id)?;
-        let name = validate_text("system name", name)?;
+        let name = validate_system_name(name)?;
         validate_prefix(prefix)?;
         if let Some(a) = area {
             validate_area(a)?;
@@ -420,7 +420,7 @@ impl Registry {
     }
 
     pub fn rename_system(&self, system: &str, name: &str) -> Result<()> {
-        let name = validate_text("system name", name)?;
+        let name = validate_system_name(name)?;
         self.mutate(|st, now| {
             let i = system_index(st, system)?;
             if st.systems[i].name != name {

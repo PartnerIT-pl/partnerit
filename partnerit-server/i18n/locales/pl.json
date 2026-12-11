@@ -564,6 +564,7 @@
     "incident_confirmed": "Incydent potwierdzony",
     "incident_dismissed": "Incydent odrzucony",
     "work_mode_changed": "Zmiana trybu pracy",
+    "kb_settings_changed": "Zmiana ustawień zbierania wiedzy",
     "tools_start_failed": "Narzędzia nie uruchomiły się"
   },
   "outcome": {

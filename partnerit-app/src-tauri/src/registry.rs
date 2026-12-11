@@ -357,14 +357,6 @@ pub(crate) fn system_create(
     by: &str,
 ) -> Result<Placement, ApiError> {
     registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
-    // A secret in a name would be stored, shown to agents and sent to the server; the registry's rules do not look for it.
-    if !partnerit_secrets::scan(name).is_empty() {
-        return Err(registry_error(partnerit_feed::partnerit_systems::Error::Invalid {
-            what: "system name",
-            value: String::new(),
-            reason: "must not contain what looks like a secret",
-        }));
-    }
     let area = area.map(str::trim).filter(|a| !a.is_empty());
     let system = registry.create_system(name, prefix, area, by).map_err(registry_error)?;
     host_assign(registry, kb, host_id, &system.id)

@@ -462,3 +462,22 @@ fn the_change_list() {
     };
     assert_eq!(reopened.changes_since(0).len(), 7);
 }
+
+#[test]
+fn a_secret_in_a_system_name_is_refused_by_create_adopt_and_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = open(dir.path());
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let bad = format!("shop {token}");
+    let assert_refused = |r: Result<(), Error>| match r {
+        Err(e @ Error::Invalid { what: "system name", .. }) => assert!(!e.to_string().contains(&token), "the error repeats the secret: {e}"),
+        other => panic!("expected a refusal of the name, got {other:?}"),
+    };
+    assert_refused(reg.create_system(&bad, "shop", None, "alice.example").map(|_| ()));
+    assert_refused(reg.adopt_system("0b5a1a52-8f5c-4d52-9d58-1b3f6e0c8a11", &bad, "shop", None, "alice.example").map(|_| ()));
+    assert!(reg.systems().is_empty(), "nothing was stored");
+
+    let s = reg.create_system("Shop", "shop", None, "alice.example").unwrap();
+    assert_refused(reg.rename_system(&s.id, &bad));
+    assert_eq!(reg.system(&s.id).unwrap().name, "Shop");
+}
