@@ -416,13 +416,20 @@ publish_all() {
   step gh release create "$version" --repo "$REPO" --verify-tag --title "PartnerIT $version" --notes-file "${notes_file:-<notes from git log>}" ${pre[@]+"${pre[@]}"} "${assets[@]}" || return 1
   if has "$only" server; then
     login_ghcr || { echo "  docker login to ghcr.io failed (the gh token needs the write:packages scope: gh auth refresh -s write:packages)" >&2; return 1; }
+    local rc=0
     if [[ "$PLATFORMS" == *,* ]]; then
-      step docker buildx build --platform "$PLATFORMS" --build-arg "VERSION=$version" -t "$IMAGE:$version" -t "$IMAGE:latest" --push "$ROOT/partnerit-server" || return 1
+      step docker buildx build --platform "$PLATFORMS" --build-arg "VERSION=$version" -t "$IMAGE:$version" -t "$IMAGE:latest" --push "$ROOT/partnerit-server" || rc=1
     else
-      step docker tag "$IMAGE:$version" "$IMAGE:latest" || return 1
-      step docker push "$IMAGE:$version" || return 1
-      step docker push "$IMAGE:latest" || return 1
+      step docker tag "$IMAGE:$version" "$IMAGE:latest" || rc=1
+      # Once more on failure: the first push of v0.1.0 was refused ("denied") while ghcr.io was creating the
+      # package, and the same push went through a minute later.
+      [ "$rc" = 1 ] || step docker push "$IMAGE:$version" || { sleep 30; step docker push "$IMAGE:$version"; } || rc=1
+      [ "$rc" = 1 ] || step docker push "$IMAGE:latest" || { sleep 30; step docker push "$IMAGE:latest"; } || rc=1
     fi
+    # docker login keeps the token in plain text in ~/.docker/config.json when no credential helper is set up.
+    [ "$dry" = 1 ] || docker logout ghcr.io >/dev/null 2>&1 || true
+    [ "$dry" = 1 ] && echo "  + docker logout ghcr.io (the token is not left in ~/.docker/config.json)"
+    return "$rc"
   fi
 }
 
