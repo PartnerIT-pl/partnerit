@@ -715,7 +715,7 @@ impl SshManager {
         *s.baseline.lock().unwrap_or_else(|p| p.into_inner()) = Some((who.clone(), s.term.baseline()));
         s.ctx.set_actor(who);
         if acq.forced || acq.previous_holder.is_some() {
-            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.as_ref().map(|p| p.clone()) });
+            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.clone() });
         }
         Ok(acq.previous_holder)
     }

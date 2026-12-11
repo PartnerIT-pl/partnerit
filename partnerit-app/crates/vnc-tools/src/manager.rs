@@ -344,7 +344,7 @@ impl VncManager {
         let acq = self.book.leases().takeover(&s.id(), who, consent, 0)?;
         s.ctx.set_actor(who);
         if acq.forced || acq.previous_holder.is_some() {
-            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.as_ref().map(|p| p.clone()) });
+            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.clone() });
         }
         Ok(acq.previous_holder)
     }

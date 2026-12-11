@@ -67,6 +67,7 @@
 //! - `{"type":"text","text":"zażółć"}`: inserted into the focused field as text, at most 4096 characters. The page
 //!   sends a character as text when it is not the plain result of a key press: an AltGr character (`ł`, `@` on a
 //!   Polish layout), an input method's result, a paste.
+//!
 //! At most 1024 events a call; a longer list or a longer text refuses the call with `session_failed`, `kind`
 //! `bad_input`.
 //!

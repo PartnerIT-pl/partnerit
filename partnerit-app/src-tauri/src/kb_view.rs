@@ -650,7 +650,10 @@ pub fn watch(app: AppHandle, kb: &Arc<Kb>) -> tauri::async_runtime::JoinHandle<(
 
 // ---- commands
 
-fn context(services: &Services) -> Result<(Arc<Registry>, Arc<Kb>, Arc<partnerit_kb_tools::KnowledgeLayer>), ApiError> {
+/// The registry, the knowledge base and the knowledge layer of the open login.
+type KbContext = (Arc<Registry>, Arc<Kb>, Arc<partnerit_kb_tools::KnowledgeLayer>);
+
+fn context(services: &Services) -> Result<KbContext, ApiError> {
     let running = services.require_login()?;
     let missing = |what: &str| detail("kb_unavailable", format!("{what} is not open"));
     let registry = running.systems.clone().ok_or_else(|| missing("the registry of hosts and systems"))?;

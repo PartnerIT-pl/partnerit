@@ -465,7 +465,7 @@ impl WebManager {
         let acq = self.book.leases().takeover(&s.id(), who, consent, s.ctx.sends())?;
         s.ctx.set_actor(who);
         if acq.forced || acq.previous_holder.is_some() {
-            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.as_ref().map(|p| p.clone()) });
+            event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.clone() });
         }
         self.bump();
         Ok(acq.previous_holder)

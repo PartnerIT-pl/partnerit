@@ -457,12 +457,16 @@ fn enabled_plugin_names(settings: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A JSON settings file: `Ok(None)` when it does not exist, `Err(())` when it exists but cannot be read as JSON.
-fn read_settings(file: &Path) -> Result<Option<Value>, ()> {
+/// A settings file that exists but cannot be read as JSON (it carries no detail: the launch only names the file).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadableSettings;
+
+/// A JSON settings file: `Ok(None)` when it does not exist, `Err(UnreadableSettings)` when it exists but cannot be read as JSON.
+fn read_settings(file: &Path) -> Result<Option<Value>, UnreadableSettings> {
     match std::fs::read_to_string(file) {
-        Ok(text) => serde_json::from_str::<Value>(&strip_jsonc(&text)).map(Some).map_err(|_| ()),
+        Ok(text) => serde_json::from_str::<Value>(&strip_jsonc(&text)).map(Some).map_err(|_| UnreadableSettings),
         Err(_) if !file.exists() => Ok(None),
-        Err(_) => Err(()),
+        Err(_) => Err(UnreadableSettings),
     }
 }
 
@@ -490,7 +494,7 @@ pub fn workspace_enabled_plugins(workdir: &Path, with_local: bool) -> (Vec<Strin
                 }
             }
             Ok(None) => {}
-            Err(()) => unread.push(file),
+            Err(UnreadableSettings) => unread.push(file),
         }
     }
     (names, unread)
@@ -515,7 +519,7 @@ pub struct ClaudeUserChoices {
 
 impl ClaudeUserChoices {
     /// Reads the user's settings file (a missing file chooses nothing).
-    pub fn read(file: &Path) -> Result<ClaudeUserChoices, ()> {
+    pub fn read(file: &Path) -> Result<ClaudeUserChoices, UnreadableSettings> {
         let Some(v) = read_settings(file)? else { return Ok(ClaudeUserChoices::default()) };
         Ok(ClaudeUserChoices {
             plugins: enabled_plugin_names(&v),
@@ -844,7 +848,7 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             // those plugins off by name, unless the user enables the same plugin in their own settings (job-k55).
             let user = if req.user_config {
                 let file = req.claude_user_settings.clone().unwrap_or_else(|| default_claude_user_settings(&req.home));
-                ClaudeUserChoices::read(&file).unwrap_or_else(|()| {
+                ClaudeUserChoices::read(&file).unwrap_or_else(|UnreadableSettings| {
                     launch.warnings.push(format!(
                         "your Claude Code settings file {} could not be read, so plugins and MCP servers the project brings are turned off even where you chose them",
                         file.display()

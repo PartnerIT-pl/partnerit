@@ -518,6 +518,8 @@ pub(crate) async fn settle_web(changes: &mut tokio::sync::watch::Receiver<u64>, 
 
 /// Sends the `sessions` event whenever the list changes (the countdown of a lease is not a change). Holds weak
 /// handles, so it never keeps the services alive.
+// Each argument is a different layer of the services; a parameter struct would only move the list (job-g26).
+#[allow(clippy::too_many_arguments)]
 pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, rdp: &Arc<RdpLayer>, vnc: &Arc<VncLayer>, web: &Arc<WebLayer>, agents: &Arc<Agents>, systems: Option<&Arc<Registry>>) -> tauri::async_runtime::JoinHandle<()> {
     let mut events = host.subscribe();
     // The web manager counts every change of its sessions; the page behind it opens and switches tabs by itself.
