@@ -2,7 +2,7 @@
 import journal from '../../drizzle/meta/_journal.json'
 import { createAuth, type Auth } from '../lib/auth'
 import { createDb, type Db } from '../lib/db'
-import { DEFAULT_REFRESH_REUSE_SECONDS } from '../lib/constants'
+import { DEFAULT_DELEGATION_TICKET_MAX_AGE_SECONDS, DEFAULT_REFRESH_REUSE_SECONDS } from '../lib/constants'
 import { loadEnv, type Env } from '../lib/env'
 import { checkSchema, type SchemaState } from '../lib/schema-check'
 
@@ -22,7 +22,11 @@ async function start(): Promise<App> {
   const state = await checkSchema(db, journal.entries)
   if (!state.ok) throw new Error(state.reason)
   const reuse = Number(process.env.REFRESH_REUSE_SECONDS ?? DEFAULT_REFRESH_REUSE_SECONDS)
-  const auth = createAuth(db, env, { refreshReuseSeconds: Number.isFinite(reuse) && reuse >= 0 ? reuse : DEFAULT_REFRESH_REUSE_SECONDS })
+  const maxAge = Number(process.env.DELEGATION_MAX_TICKET_AGE_SECONDS ?? DEFAULT_DELEGATION_TICKET_MAX_AGE_SECONDS)
+  const auth = createAuth(db, env, {
+    refreshReuseSeconds: Number.isFinite(reuse) && reuse >= 0 ? reuse : DEFAULT_REFRESH_REUSE_SECONDS,
+    delegationTicketMaxAgeSeconds: Number.isFinite(maxAge) && maxAge > 0 ? maxAge : DEFAULT_DELEGATION_TICKET_MAX_AGE_SECONDS,
+  })
   return { env, db, auth }
 }
 

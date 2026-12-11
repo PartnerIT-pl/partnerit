@@ -37,3 +37,31 @@ export const device = pgTable(
   },
   (table) => [index('device_user_id_idx').on(table.userId), index('device_created_at_idx').on(table.createdAt)],
 )
+
+/**
+ * One delegated sign-in: a signed-in core (`from_client_id`) asked for a one-time authorization code for another core
+ * (`to_client_id`) of the same user. Written together with the code, never with the code itself: `code_hash` is the
+ * identifier the authorization server stores the code under (a hash), and `session_id` is the short session the grant
+ * needs. `redeemed_at` is set when the target exchanged the code for its own tokens. The manager's device data reads
+ * "signed in through <device>" from the newest redeemed row. No foreign keys: the record outlives the devices and the
+ * user it names.
+ */
+export const deviceDelegation = pgTable(
+  'device_delegation',
+  {
+    id: text('id').primaryKey(),
+    fromClientId: text('from_client_id').notNull(),
+    toClientId: text('to_client_id').notNull(),
+    userId: text('user_id').notNull(),
+    codeHash: text('code_hash').notNull(),
+    sessionId: text('session_id').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    redeemedAt: timestamp('redeemed_at'),
+  },
+  (table) => [
+    index('device_delegation_from_idx').on(table.fromClientId),
+    index('device_delegation_to_idx').on(table.toClientId),
+    index('device_delegation_user_idx').on(table.userId),
+    index('device_delegation_code_idx').on(table.codeHash),
+  ],
+)

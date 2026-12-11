@@ -1,3 +1,4 @@
+import { purgeGrantSessions } from '../lib/delegation-records'
 import { cleanupAbandonedDevices } from '../lib/devices'
 
 // Nitro opens the port before an asynchronous plugin finishes (seen in the spike, docs/spikes/oauth.md), so nothing here
@@ -5,7 +6,8 @@ import { cleanupAbandonedDevices } from '../lib/devices'
 export default defineNitroPlugin(() => {
   getApp()
     .then(({ db }) => {
-      const sweep = () => cleanupAbandonedDevices(db).catch((error) => console.error('device clean-up failed:', error.message))
+      const sweep = () =>
+        Promise.all([cleanupAbandonedDevices(db), purgeGrantSessions(db)]).catch((error) => console.error('device clean-up failed:', error.message))
       sweep()
       setInterval(sweep, 10 * 60 * 1000).unref()
     })

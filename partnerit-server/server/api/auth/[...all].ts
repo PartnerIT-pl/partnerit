@@ -1,4 +1,5 @@
 import { CLIENT_IP_HEADER } from '../../lib/constants'
+import { finishDelegatedRedemption } from '../../lib/delegation-records'
 import { markDeviceSeen } from '../../lib/devices'
 import { carriesOauthQuery, forwardedCookies } from '../../lib/request-guard'
 
@@ -9,7 +10,7 @@ import { carriesOauthQuery, forwardedCookies } from '../../lib/request-guard'
 // sent by the client in our own header is discarded.
 //
 // After a successful token request it also records the device: a new login binds the device to the user and sets
-// "first seen", a refresh moves "last seen". This runs here, around the library, so that it does not depend on
+// "first seen" (a device keeps the first user who signs in on it), a refresh moves "last seen". This runs here, around the library, so that it does not depend on
 // how the provider's endpoint hands back its response.
 async function tokenRequestFields(request: Request): Promise<{ clientId?: string; grant?: string }> {
   const text = await request.clone().text()
@@ -56,7 +57,10 @@ export default defineEventHandler(async (event) => {
   const forwarded = new Request(request, { headers })
   const response = await auth.handler(forwarded)
   if (isTokenRequest && response.status === 200 && fields.clientId && (fields.grant === 'authorization_code' || fields.grant === 'refresh_token')) {
-    await markDeviceSeen(db, fields.clientId, fields.grant === 'authorization_code', await subjectOfTokenResponse(response)).catch((error: Error) => console.error('could not record the device:', error.message))
+    const newLogin = fields.grant === 'authorization_code'
+    await markDeviceSeen(db, fields.clientId, newLogin, await subjectOfTokenResponse(response)).catch((error: Error) => console.error('could not record the device:', error.message))
+    // A delegated code (POST /api/auth/device/delegate) redeemed: one live refresh family per core, and the grant's session goes.
+    if (newLogin) await finishDelegatedRedemption(db, fields.clientId).catch((error: Error) => console.error('could not finish the delegated sign-in:', error.message))
   }
   return response
 })

@@ -73,7 +73,7 @@ echo "# building the server"
 cat >"$TMP/serve.sh" <<SERVE
 #!/usr/bin/env bash
 cd "$PWD"
-exec env NITRO_HOST=127.0.0.1 NITRO_PORT=$SERVER_PORT TRUST_PROXY=true REFRESH_REUSE_SECONDS=3 ${LIM[*]:-} node .output/server/index.mjs
+exec env NITRO_HOST=127.0.0.1 NITRO_PORT=$SERVER_PORT TRUST_PROXY=true REFRESH_REUSE_SECONDS=3 DELEGATION_MAX_TICKET_AGE_SECONDS=20 ${LIM[*]:-} node .output/server/index.mjs
 SERVE
 chmod +x "$TMP/serve.sh"
 
@@ -142,6 +142,10 @@ E2E_BASE_URL="$B" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" "${LIM[@]}" node tests/e
 
 # The registry of systems: upload, the device lookup and download, the manager's registry views (it runs a rebuild).
 E2E_BASE_URL="$B" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" "${LIM[@]}" node tests/e2e-registry.mjs
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
+
+# Single sign-on by delegation: the endpoint, its refusals, the withdrawal of open codes (the server runs with a 20 s age limit).
+E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" "${LIM[@]}" node tests/e2e-delegation.mjs
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # The models the intake built, item by item, over every scenario above, against a rebuild from the stored items alone.

@@ -550,6 +550,7 @@ npm run create-admin                  # first administrator: asks for e-mail and
 npm run build                         # Nuxt 4, output in .output/
 npm run typecheck && npm run check:i18n && npm run check:contrast
 npm run test:e2e                      # PostgreSQL container + production build + login, sync, manager API (needs Docker)
+bash tests/e2e-delegation.sh          # single sign-on by delegation on its own server fixture (needs Docker)
 NITRO_HOST=127.0.0.1 NITRO_PORT=3000 node .output/server/index.mjs   # GET /api/health reports database and schema
 ```
 
@@ -570,6 +571,21 @@ control and markup characters and anything that looks like a secret, and the dev
 is a PartnerIT core, on a workstation or on a jumphost. The device page shows the host and account each core reported,
 under a header that says whose word they are; an audit record names the core that wrote it (host, account, instance)
 in the list and on the record's page.
+
+One sign-in signs in every core of a user: a signed-in core asks `POST /api/auth/device/delegate` (bearer access token;
+body `client_id` of the target core, `code_challenge`, `code_challenge_method` `S256`) for a one-time authorization code
+for another core, and that core redeems it at the standard token endpoint (`/api/auth/oauth2/token`, no `redirect_uri`,
+`resource=urn:partnerit:api`) with its own PKCE verifier. The answer carries only `{code, expires_in, resource}`; no
+token ever goes to the delegating core. The code lives 60 seconds and works for one client only. The target must be a
+core that is not revoked, is not the caller and either has no user yet or belongs to the caller's user; every other case
+is the same `403 invalid_target`. The delegating core's access token must be at most two minutes old (`401 stale_ticket`:
+the core renews it first, which needs its refresh token), and a core may delegate 10 times a minute and 100 times a
+day (`429`); the address limit is 10 requests a minute as well. Every delegation is recorded (from, to, user, time);
+the device list says `signedInThrough` (`{id, name}`) for a core that signed in this way. Redeeming a delegated code
+revokes the target's older refresh tokens, so a core keeps one live refresh family. A core belongs to the first user who
+signs in on it for good; revoking the issuing core, the target or the user withdraws the codes that are still open.
+`DELEGATION_MAX_TICKET_AGE_SECONDS` (default 120)
+changes the age limit; the end-to-end test shortens it.
 
 `npm run preview:pages` shows the pages with made-up data without a deployment (on `:38493`; `-- code <account>` prints a sign-in, `-- rebuild` and `-- stop` manage it). `npm run shots`, with the
 preview running, screenshots every page and state and checks headings, landmarks, labels, clipped text and target

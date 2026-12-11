@@ -2,6 +2,7 @@ import { and, count, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import type { Db } from './db'
 import { device, oauthClient } from '../db/schema'
 import { MAX_PENDING_DEVICES, PENDING_DEVICE_TTL_SECONDS } from './constants'
+import { withdrawOpenCodes } from './delegation-records'
 import { revokeRefreshTokens } from './revocation'
 
 /** Removes registrations that never completed a login (and their OAuth clients). */
@@ -28,8 +29,11 @@ export async function canRegisterAnotherDevice(db: Db): Promise<boolean> {
 }
 
 /**
- * Records a completed token request of a device. A new login (`authorization_code`) binds the device to the user who
- * logged in; a refresh only moves the "last seen" time. A revoked device is never touched again.
+ * Records a completed token request of a device. A device belongs to the first user who completes a login on it (an
+ * interactive one or a delegated one) and never changes owner afterwards (a revoked device is
+ * registered again and appears as a new one). A refresh only moves the "last seen" time. A revoked
+ * device is never touched again. When the device has just been bound, the open delegation codes that name it for any
+ * other user are withdrawn.
  * `userId` is the `sub` of the access token that the request returned: it names the user of exactly this token request.
  * Without it the newest refresh token of the device is used, which can be the wrong one when two logins fall in the same
  * second (`created_at` has a resolution of one second); the caller passes it whenever the response carries a token.
@@ -38,14 +42,16 @@ export async function markDeviceSeen(db: Db, clientId: string, newLogin: boolean
   const latestUser = userId
     ? sql`(select id from "user" where id = ${userId})`
     : sql`(select user_id from oauth_refresh_token where client_id = ${clientId} order by created_at desc limit 1)`
-  await db
+  const [row] = await db
     .update(device)
     .set({
-      userId: newLogin ? sql`coalesce(${latestUser}, ${device.userId})` : sql`coalesce(${device.userId}, ${latestUser})`,
+      userId: sql`coalesce(${device.userId}, ${latestUser})`,
       firstSeenAt: sql`coalesce(${device.firstSeenAt}, now())`,
       lastSeenAt: sql`now()`,
     })
     .where(and(eq(device.clientId, clientId), isNull(device.revokedAt)))
+    .returning({ userId: device.userId })
+  if (newLogin && row?.userId) await withdrawOpenCodes(db, { targetClientId: clientId, ownerId: row.userId })
 }
 
 /**
@@ -61,6 +67,7 @@ export async function revokeDevice(db: Db, clientId: string, revokedBy: string):
   if (updated.length === 0) return false
   await db.update(oauthClient).set({ disabled: true }).where(eq(oauthClient.clientId, clientId))
   await revokeRefreshTokens(db, { clientId })
+  await withdrawOpenCodes(db, { clientId })
   return true
 }
 
@@ -82,5 +89,6 @@ export async function revokeDevicesOfUser(db: Db, userId: string, revokedBy: str
     await db.update(oauthClient).set({ disabled: true }).where(eq(oauthClient.clientId, clientId))
     await revokeRefreshTokens(db, { clientId })
   }
+  await withdrawOpenCodes(db, { userId })
   return rows.length
 }

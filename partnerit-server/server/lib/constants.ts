@@ -51,3 +51,19 @@ export const SYNC_RATE_LIMIT_WINDOW_SECONDS = 60
 /** Read side: default and largest page. */
 export const SYNC_DEFAULT_PAGE = 100
 export const SYNC_MAX_PAGE = 500
+
+/**
+ * Single sign-on by delegation (server/lib/delegation.ts): a signed-in core asks for a one-time code for another core of
+ * the same user. The code lives one minute; the short session the grant needs lives twice as long.
+ */
+export const DELEGATION_CODE_SECONDS = 60
+export const DELEGATION_SESSION_SECONDS = 120
+/**
+ * The delegating core's ticket must be at most this old (`iat`): a ticket alone must not turn into a 90-day refresh family
+ * of another core, so the core renews it first, which needs its refresh token. Overridable with
+ * DELEGATION_MAX_TICKET_AGE_SECONDS (the end-to-end test shortens it).
+ */
+export const DEFAULT_DELEGATION_TICKET_MAX_AGE_SECONDS = 120
+/** Requests to the delegation endpoint per delegating core: a short and a daily limit, in addition to the limit per address. */
+export const DELEGATION_MAX_PER_MINUTE = 10
+export const DELEGATION_MAX_PER_DAY = 100

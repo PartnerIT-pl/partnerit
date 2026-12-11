@@ -22,6 +22,8 @@ export interface Principal {
   userId: string
   deviceId: string
   roles: string[]
+  /** `iat` of the access token (seconds since the epoch): when the ticket was issued. */
+  issuedAt: number
 }
 
 const b64 = (part: string) => Buffer.from(part, 'base64url')
@@ -114,7 +116,7 @@ export async function authenticateBearer(db: Db, keys: KeyCache, issuer: string,
   if (row.boundUser === null) throw new AuthFailure('unknown_device', 'this device is not registered to this user')
   if (row.revokedAt) throw new AuthFailure('device_revoked', 'this device was revoked')
   // Roles come from the user row, not from the token, so a role change applies at once.
-  return { userId, deviceId, roles: String(row.role ?? '').split(',').map((r) => r.trim()).filter(Boolean) }
+  return { userId, deviceId, roles: String(row.role ?? '').split(',').map((r) => r.trim()).filter(Boolean), issuedAt: typeof claims.iat === 'number' ? claims.iat : 0 }
 }
 
 /** A sliding-window counter per key (the device); in memory, which is enough for a single server process. */

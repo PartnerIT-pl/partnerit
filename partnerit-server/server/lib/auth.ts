@@ -6,15 +6,17 @@ import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { APIError, createAuthEndpoint, createAuthMiddleware } from 'better-auth/api'
 import { admin, jwt, twoFactor } from 'better-auth/plugins'
-import { oauthProvider } from '@better-auth/oauth-provider'
+import { oauthProvider, type OAuthOptions, type Scope } from '@better-auth/oauth-provider'
 import { z } from 'zod'
 import type { Db } from './db'
 import type { Env } from './env'
 import * as schema from '../db/schema'
 import {
   CLIENT_IP_HEADER,
+  DEFAULT_DELEGATION_TICKET_MAX_AGE_SECONDS,
   DEFAULT_REFRESH_REUSE_SECONDS,
   DEFAULT_TICKET_SECONDS,
+  DELEGATION_MAX_PER_MINUTE,
   INVITATION_SECONDS,
   MIN_PASSWORD_LENGTH,
   REFRESH_TOKEN_SECONDS,
@@ -23,6 +25,8 @@ import {
 } from './constants'
 import { ACCOUNT_MAX, checkLabel, HOST_MAX, LabelError } from './device-labels'
 import { canRegisterAnotherDevice,revokeDevicesOfUser, REVOKED_BY_USER_DELETION } from './devices'
+import { delegateEndpoint } from './delegation'
+import { withdrawOpenCodes } from './delegation-records'
 import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
 import { revokeRefreshTokens } from './revocation'
 
@@ -55,7 +59,7 @@ const DISABLED_PATHS = [
   '/admin/has-permission',
 ]
 
-function deviceRegistrationPlugin(db: Db, env: Env) {
+function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope[]>, delegationTicketMaxAgeSeconds: number) {
   const requireResource = {
     matcher: (ctx: { path?: string }) => ctx.path === '/oauth2/authorize' || ctx.path === '/oauth2/token',
     handler: createAuthMiddleware(async (ctx) => {
@@ -127,8 +131,13 @@ function deviceRegistrationPlugin(db: Db, env: Env) {
   return {
     id: 'partnerit-device',
     hooks: { before: [requireResource, freshLoginOnly, noTrustedDevices, requireSameFlow], after: [bindChallengeToFlow] },
-    rateLimit: [{ pathMatcher: (path: string) => path === '/device/register', window: 60, max: 10 }],
+    rateLimit: [
+      { pathMatcher: (path: string) => path === '/device/register', window: 60, max: 10 },
+      // Per address; the endpoint adds a counter per delegating core (server/lib/delegation.ts).
+      { pathMatcher: (path: string) => path === '/device/delegate', window: 60, max: DELEGATION_MAX_PER_MINUTE },
+    ],
     endpoints: {
+      delegateDevice: delegateEndpoint(db, env.baseUrl, { provider, ticketMaxAgeSeconds: delegationTicketMaxAgeSeconds }),
       registerDevice: createAuthEndpoint(
         '/device/register',
         {
@@ -196,10 +205,47 @@ function deviceRegistrationPlugin(db: Db, env: Env) {
 export interface AuthOptions {
   /** Seconds a rotated refresh token may be presented again (see constants.ts). */
   refreshReuseSeconds?: number
+  /** Seconds the delegating core's access token may be old (see constants.ts). */
+  delegationTicketMaxAgeSeconds?: number
 }
 
 export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
   const useSecureCookies = env.baseUrl.startsWith('https://')
+  // One options object for the provider and for the delegation endpoint, which stores its codes the way the provider does.
+  const providerOptions: OAuthOptions<Scope[]> = {
+    loginPage: '/login',
+    consentPage: '/consent',
+    scopes: SCOPES,
+    accessTokenExpiresIn: DEFAULT_TICKET_SECONDS,
+    refreshTokenExpiresIn: REFRESH_TOKEN_SECONDS,
+    refreshTokenReuseInterval: options.refreshReuseSeconds ?? DEFAULT_REFRESH_REUSE_SECONDS,
+    // The ticket lifetime is `access_token_ttl` of the resource row, which a manager changes at run time.
+    resources: [{ identifier: RESOURCE_ID, name: 'PartnerIT API', accessTokenTtl: DEFAULT_TICKET_SECONDS }],
+    resourceSeedMode: 'insertOnly',
+    enforcePerClientResources: false,
+    // Devices are created by /device/register only; no user may create or edit OAuth clients.
+    clientPrivileges: () => false,
+    // TOTP is mandatory: a user who has a password but no enrolled TOTP is sent to the setup page instead of getting a code.
+    postLogin: {
+      page: '/setup',
+      consentReferenceId: () => undefined,
+      shouldRedirect: ({ user }) => user.twoFactorEnabled !== true,
+    },
+    customAccessTokenClaims: ({ user, metadata }) => ({
+      // The user's display name (the `name` column; the account has no separate login name), for the window's
+      // account bar. Not a secret but personal data: it is in the signed ticket only and never logged. Left out
+      // when empty, so the window falls back to the short user id.
+      ...(typeof (user as { name?: unknown } | null | undefined)?.name === 'string' && (user as { name: string }).name.trim()
+        ? { name: (user as { name: string }).name.trim() }
+        : {}),
+      // Roles are read from the user row at every issue, so a role change shows up at the next refresh.
+      roles: String((user as { role?: string } | null | undefined)?.role ?? 'operator')
+        .split(',')
+        .map((role) => role.trim())
+        .filter(Boolean),
+      device_id: metadata?.device_id,
+    }),
+  }
   return betterAuth({
     database: drizzleAdapter(db, { provider: 'pg', schema }),
     secret: env.authSecret,
@@ -230,7 +276,10 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
         update: {
           // Banning only ends browser sessions; the refresh tokens of the OAuth provider would stay valid (see docs/spikes/oauth.md).
           after: async (updated) => {
-            if ((updated as { banned?: boolean } | null)?.banned === true && updated) await revokeRefreshTokens(db, { userId: updated.id })
+            if ((updated as { banned?: boolean } | null)?.banned === true && updated) {
+              await revokeRefreshTokens(db, { userId: updated.id })
+              await withdrawOpenCodes(db, { userId: updated.id })
+            }
           },
         },
         delete: {
@@ -248,41 +297,8 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
       twoFactor({ issuer: 'PartnerIT' }),
       // Signing key: Ed25519, public keys at /api/auth/jwks; the private key is stored encrypted with AUTH_SECRET.
       jwt({ disableSettingJwtHeader: true, jwks: { keyPairConfig: { alg: 'EdDSA', crv: 'Ed25519' } }, jwt: { issuer: env.baseUrl } }),
-      oauthProvider({
-        loginPage: '/login',
-        consentPage: '/consent',
-        scopes: SCOPES,
-        accessTokenExpiresIn: DEFAULT_TICKET_SECONDS,
-        refreshTokenExpiresIn: REFRESH_TOKEN_SECONDS,
-        refreshTokenReuseInterval: options.refreshReuseSeconds ?? DEFAULT_REFRESH_REUSE_SECONDS,
-        // The ticket lifetime is `access_token_ttl` of the resource row, which a manager changes at run time.
-        resources: [{ identifier: RESOURCE_ID, name: 'PartnerIT API', accessTokenTtl: DEFAULT_TICKET_SECONDS }],
-        resourceSeedMode: 'insertOnly',
-        enforcePerClientResources: false,
-        // Devices are created by /device/register only; no user may create or edit OAuth clients.
-        clientPrivileges: () => false,
-        // TOTP is mandatory: a user who has a password but no enrolled TOTP is sent to the setup page instead of getting a code.
-        postLogin: {
-          page: '/setup',
-          consentReferenceId: () => undefined,
-          shouldRedirect: ({ user }) => user.twoFactorEnabled !== true,
-        },
-        customAccessTokenClaims: ({ user, metadata }) => ({
-          // The user's display name (the `name` column; the account has no separate login name), for the window's
-          // account bar. Not a secret but personal data: it is in the signed ticket only and never logged. Left out
-          // when empty, so the window falls back to the short user id.
-          ...(typeof (user as { name?: unknown } | null | undefined)?.name === 'string' && (user as { name: string }).name.trim()
-            ? { name: (user as { name: string }).name.trim() }
-            : {}),
-          // Roles are read from the user row at every issue, so a role change shows up at the next refresh.
-          roles: String((user as { role?: string } | null | undefined)?.role ?? 'operator')
-            .split(',')
-            .map((role) => role.trim())
-            .filter(Boolean),
-          device_id: metadata?.device_id,
-        }),
-      }),
-      deviceRegistrationPlugin(db, env),
+      oauthProvider(providerOptions),
+      deviceRegistrationPlugin(db, env, providerOptions, options.delegationTicketMaxAgeSeconds ?? DEFAULT_DELEGATION_TICKET_MAX_AGE_SECONDS),
     ],
   })
 }
