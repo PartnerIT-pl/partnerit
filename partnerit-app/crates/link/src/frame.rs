@@ -1,5 +1,5 @@
 //! Frames: `[u32 channel LE][u8 kind][u32 length LE][payload]`, the format of the pseudo-terminal protocol
-//! (`partnerit-core/PROTOCOL.md`, section 3) with the kinds of the link (`PROTOCOL.md` of this crate, section 2).
+//! (`partnerit-core/PROTOCOL.md`, section 3) with the kinds of the link (`PROTOCOL.md` of this crate, section 3).
 
 use std::fmt;
 use std::io;

@@ -1,22 +1,119 @@
 # The link between a window and a core
 
 A PartnerIT window and a `partnerit-core` exchange everything over one byte stream: the link. This document describes
-what travels on it once the handshake is done: the frames, the five classes of traffic and the order in which they are
-written. The crate `partnerit-link` implements both ends; the core program, the window and a headless test client use
-the same types.
+how a link opens (the handshake that proves the window's key) and what travels on it then: the frames, the five classes
+of traffic and the order in which they are written. The crate `partnerit-link` implements both ends; the core program,
+the window and a headless test client use the same types.
 
-The handshake (hello, nonce, the window key's signature, the version check) runs before the first frame and is
-described in its own section once it is implemented. Files, the clipboard, compression and the relay of the browser's
-DevTools protocol are later additions to this protocol.
+Files, the clipboard, compression and the relay of the browser's DevTools protocol are later additions to this protocol.
 
 ## 1. Transport
 
 Any reliable, ordered byte stream in both directions: a Unix socket, a named pipe, the standard streams of `ssh`, a TLS
-stream, an RDP dynamic virtual channel. The crate takes one `AsyncRead + AsyncWrite` stream (`CoreEnd::new`,
-`WindowEnd::new`) or a separate read half and write half (`from_parts`). Either end may close the stream; the other
-end then fails every waiting call, ends every channel with the reason "lost" and ends its receivers.
+stream, an RDP dynamic virtual channel. The crate takes one `AsyncRead + AsyncWrite` stream (`Acceptor::accept_stream`,
+`connect_stream`) or a separate read half and write half (`Acceptor::accept`, `connect`). Either end may close the
+stream; the other end then fails every waiting call, ends every channel with the reason "lost" and ends its receivers.
 
-## 2. Frames
+## 2. Handshake
+
+Every link opens with a handshake, and nothing else of the window is read before it ends. Its messages use the frame
+format of section 3: each is one DATA frame on channel 0 holding one JSON object whose `type` names it, at most 64 KiB
+of payload. They are not JSON-RPC. The core's end of the link (`CoreEnd`) exists only after the core has sent its
+welcome (`Verified::welcome`), so no call, subscription, terminal, relay or view of a window is acted on before its key
+has been proved and accepted. A frame of any other shape where a handshake message is due (a `ui.call`, a
+`terminal.attach`) ends the handshake with a refusal.
+
+```
+accepting side -> core   {"type":"transport","transport":"ssh"}
+window -> core           {"type":"hello","version":"0.1.0","window":{"id":"w-…","key":"<public key>"},
+                          "resume":{"session":"ws-…","token":"<resume token>"},"desktop":{…},"x11":{…}}
+core -> window           {"type":"challenge","nonce":"<32 random bytes>","instance":"<core instance id>"}
+window -> core           {"type":"proof","signature":"<64 bytes>"}
+core -> window           {"type":"welcome","core":{"instance":"…","host":"…","account":"…","version":"0.1.0"},
+                          "transport":"ssh","window_session":"ws-…","resume_token":"<fresh token>","generation":7,
+                          "outlives_logout":true,"transports":["local","ssh"]}
+either step, core -> window  {"type":"refused","code":"…","message":"…","versions":{"core":"…","window":"…"}}
+```
+
+Keys, nonces and signatures are written in URL-safe base64 without padding.
+
+**The transport.** The accepting side, the process that receives the window's connection on the core's computer,
+writes the statement as the first frame on the core's stream before it passes on any byte of the window
+(`state_transport`): the window itself for a local link (`local`), `partnerit-core stdio` for SSH (`ssh`), the
+PowerShell worker for RDP (`rdp`). A window behind `stdio` or the worker cannot choose the label: its own first frame
+reaches the core after the statement and is read as the hello. A core that takes a WSS connection terminates TLS itself
+and knows the transport (`Stated::ByCore`); `wss` stated on a stream is refused (`transport_refused`). The label is an
+audit field and a switch, not a protection: any process of the account can connect to the core's socket and state
+any other label.
+
+**The hello.** `version` is the PartnerIT version of the window. `window.id` names the window installation and
+`window.key` is the public half of its Ed25519 window key. `resume` asks to resume a window session with the token the
+last welcome gave. `desktop` (the person's `DISPLAY` or `WAYLAND_DISPLAY`, `XAUTHORITY` and session bus, for a local
+core) and `x11` (the X11 forwarding settings of an SSH link) are passed to the core's program as they are.
+
+**The version.** The core reads the hello's `version` before the rest of it. When it differs from the core's, the core
+refuses with `version_mismatch` and both versions in `versions`, and the window tells the person which side to update.
+There is no negotiation: the two ends must be the same version of PartnerIT.
+
+**The challenge and the proof.** The core answers a well-formed hello with 32 fresh random bytes from the system's
+generator and its instance id. The window signs, with the secret half of its window key:
+
+```
+"PartnerIT link: window key proof\0"
+|| u32 LE length || the window's public key (32 bytes)
+|| u32 LE length || the nonce (32 bytes)
+|| u32 LE length || the core's instance id (UTF-8)
+|| u32 LE length || the transport's binding value
+```
+
+The binding value is the TLS exporter value of the connection on WSS, computed by each end from its own TLS session,
+and empty on the other transports, whose own authentication (the socket's owner, `sshd`, the RDP logon) carries the
+link. A signature therefore opens no other handshake: not one with another nonce, not one of another core instance,
+not one over another TLS connection. The core checks it strictly (Ed25519 without malleable or non-canonical
+signatures, no weak keys), and only then asks its program whether it accepts the key (`WindowKeys`: the keys in
+`authorized_windows`). A key that is not accepted is refused with `window_key_not_accepted`; the key store is never
+asked about a key whose holder has not proved it.
+
+**The welcome.** `core` names the core: its instance id, host, account and version. `transport` is the one the
+accepting side stated. `window_session` is the window session the link is attached to: the resumed one, or a new one.
+`resume_token` is a fresh token for that session. `generation` is the link's generation, which grows with every link to
+the core. `outlives_logout` says whether the core will outlive the account's logout. `transports` lists the transports
+the core offers. The window checks that `core.instance` is the one it signed and that `core.version` is its own. The
+link's frames (section 3) start with the next byte in both directions; a window may send its first call right behind
+its proof, and the core reads it once the welcome has gone out.
+
+The core's program may still refuse a proved window (`Verified::refuse`) with a code and a message of its own.
+
+**Resume tokens are secrets.** Neither end logs or formats them (`Debug` shows `Secret(hidden)`). Each end builds the
+hello and the welcome in a buffer reserved in advance that never grows, and zeroes it once written; received handshake
+messages are zeroed after parsing.
+
+**Limits.** The core counts handshakes per source (the peer's address on WSS, the transport elsewhere; the program
+names it):
+
+- a handshake must reach a checked signature within 10 seconds (`CoreConfig::time_limit`); a slower one is refused with
+  `handshake_timeout` and closed;
+- a message longer than 64 KiB is refused from its header, before its payload is read;
+- after 10 failed handshakes of a source within 60 seconds, new handshakes from it are refused at once with
+  `too_many_attempts` until the oldest failure is 60 seconds old; at most 8 handshakes of a source are open at a time
+  (`AttemptLimits`).
+
+The window gives up after 30 seconds by default (the accepting side may have to start the core first).
+
+**Refusals.** After a refusal the core shuts the stream down.
+
+| `code` | when |
+|---|---|
+| `malformed_handshake` | a message is not the one due, has the wrong shape, or is too long |
+| `transport_refused` | `wss` was stated on a stream |
+| `version_mismatch` | the hello's version is not the core's; `versions` names both |
+| `bad_signature` | the signature does not check |
+| `window_key_not_accepted` | the signature checks, but the core does not accept the key |
+| `too_many_attempts` | the source is over its limit |
+| `handshake_timeout` | the time limit passed |
+| any other | the core's program refused the proved window |
+
+## 3. Frames
 
 ```
 [u32 channel, little-endian][u8 kind][u32 length, little-endian][payload: length bytes]
@@ -40,7 +137,7 @@ either end accepts is 16 MiB; a larger frame ends the link.
 | 7 | ACK | Frame stream, window to core: u32 LE, binary messages the window has drawn. |
 | 8 | PART | Frame stream, core to window: a part of a binary message that is not its last; the message ends with a DATA frame. |
 
-## 3. Channel 0
+## 4. Channel 0
 
 Requests carry an `id` and get exactly one reply with the same `id`, with `result` or `error`. Replies may come in
 another order than the requests. Notifications carry no `id` and get no reply.
@@ -62,9 +159,9 @@ Errors:
 
 A message on channel 0 that is not JSON is ignored and logged by its length.
 
-## 4. The five classes
+## 5. The five classes
 
-### 4.1 Commands
+### 5.1 Commands
 
 ```json
 {"jsonrpc":"2.0","id":3,"method":"ui.call","params":{"command":"ssh_connect","args":{...}}}
@@ -74,7 +171,7 @@ A message on channel 0 that is not JSON is ignored and logged by its length.
 is the command's result. Arguments and results pass through the link as the JSON text the sender wrote: neither end
 parses or rewrites them, so the page keeps its contracts. A failed command answers with the `api` error above.
 
-### 4.2 Events
+### 5.2 Events
 
 `ui.subscribe` (no parameters) answers `{"channel":N,"seq":S}`: the events channel and the sequence number of the last
 event before it. Then the channel carries JSON lines, each ending with `\n`, in DATA frames (a line may be split across
@@ -87,14 +184,14 @@ frames):
 
 `seq` grows by one for every event the core emits on the link, whether or not a subscription is open. `event` and
 `payload` are the name and the JSON payload the services emitted (`approvals`, `kb_changed`, session rows, the sync
-status), passed through. Flow control is CREDIT by whole lines (section 6): with more than 1 MiB of lines waiting, the
+status), passed through. Flow control is CREDIT by whole lines (section 7): with more than 1 MiB of lines waiting, the
 waiting lines are dropped, and once the window returns credit it gets one `missed` line with the `seq` of the last event
 dropped; it should then load its state again. CLOSE from the window ends the subscription.
 
-### 4.3 Byte streams
+### 5.3 Byte streams
 
 `terminal.attach` and `relay.open` take parameters the core's program interprets and answer
-`{"channel":N,"result":{...}}`. Both directions carry DATA, metered by CREDIT (section 6).
+`{"channel":N,"result":{...}}`. Both directions carry DATA, metered by CREDIT (section 7).
 
 A **terminal**: the core queues, in this order, the reply on channel 0, then exactly one DATA frame with the paint, then
 the terminal's bytes from the moment of the paint on. The window sends typed input as DATA, input on the person's behalf
@@ -107,7 +204,7 @@ A **relay** (`relay.open {target:"server"}` for the login view; in the local-bro
 origin approved in that session; the core's program refuses every other target): relayed bytes in both directions.
 Nothing is dropped: a sender that is ahead of the receiver's credit waits.
 
-### 4.4 Frame streams
+### 5.4 Frame streams
 
 `view.open {session}` answers `{"channel":N,"result":{...}}` (the result of `crates/services/src/desktop_view.rs`:
 view, size, control). The core sends the messages of `desktop_view.rs` unchanged: its JSON control messages (`size`,
@@ -121,7 +218,7 @@ message of its channel that has not started to go out; TEXT messages stay, in or
 binary messages it may send again (`ViewEvent::Released`): one for each acknowledged by the window and one for each
 replaced, so the window of `desktop_view.rs` and the link's window agree.
 
-### 4.5 Questions
+### 5.5 Questions
 
 ```json
 {"jsonrpc":"2.0","method":"question","params":{"id":"q4","kind":"ssh_password","core":"...","session":"s1","payload":{...}}}
@@ -141,7 +238,7 @@ reads channel 0 without a buffering layer, parses the value straight into the `S
 `Debug` output, zeroed when dropped) and zeroes the frame's buffer after parsing. Copies made outside the crate (the
 TLS layer, the kernel) and serde_json's scratch buffer for a string with escapes are not zeroed.
 
-## 5. Scheduling
+## 6. Scheduling
 
 Each end writes its frames in three tiers; a tier is served only when the tiers above it have nothing ready:
 
@@ -153,28 +250,32 @@ Within a tier frames keep the order in which they were queued. So the reply that
 channel's first frame, a question or an answer is never behind a picture, and a terminal's bytes are never behind a
 picture. Binary messages longer than 64 KiB go out in 64 KiB parts and the tiers above are looked at again between two
 parts: on a slow transport a picture delays a question by one part, not by the picture. A frame channel never holds more
-than the latest whole picture behind the ones in flight (section 4.4).
+than the latest whole picture behind the ones in flight (section 5.4).
 
 The receiving end never waits on its program: it hands every frame to the channel's queue at once, so a window that is
 slow to draw a view does not hold up the terminal bytes, events or answers that follow on the link. The queues stay
 bounded by the credit (byte streams, events) and by the window of three (frame streams).
 
-## 6. Flow control
+## 7. Flow control
 
 A sender may have at most 256 KiB of DATA (and AUTOMATIC_INPUT) on a byte stream or events channel that the receiver
 has not returned as CREDIT. The receiver returns CREDIT when its program takes the bytes, not when they arrive. What
 does not fit waits on the channel:
 
-- a terminal's output: over 4 MiB waiting, everything waiting is dropped and a paint replaces it (4.3); the paint is
+- a terminal's output: over 4 MiB waiting, everything waiting is dropped and a paint replaces it (5.3); the paint is
   sent whatever the credit;
 - relayed bytes: the sender waits while one window of bytes is waiting;
 - event lines: whole lines only; a line goes out whole once any credit is left (the credit may go below zero by one
-  line), over 1 MiB waiting the waiting lines are dropped and `missed` follows (4.2).
+  line), over 1 MiB waiting the waiting lines are dropped and `missed` follows (5.2).
 
-Frame streams are metered by ACK instead (4.4).
+Frame streams are metered by ACK instead (5.4).
 
-## 7. Logging
+## 8. Logging
 
 Each end may be given a log function. A log line names channels, kinds, lengths, methods, numeric request ids and
 question ids. It never holds a payload, terminal content, command arguments, an answer's value or the text of a parse
 error (which can quote the input). `Debug` of the crate's types follows the same rule.
+
+The handshake logs, through `CoreConfig::log`, each refusal with its source and code, and each verified window with its
+source, transport and public key. The secret half of a window key never appears in `Debug` output (`WindowKeyPair`
+shows its public half), and neither do resume tokens or the hello's desktop and X11 values (shown by length).

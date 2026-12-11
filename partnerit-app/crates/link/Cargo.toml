@@ -18,6 +18,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # The version already in the workspace lock file (partnerit-credentials pins it).
 zeroize = "=1.9.2"
+# The handshake: the window key (Ed25519, the version crates/auth uses), the core's nonce, keys and signatures as text.
+ed25519-dalek = "3"
+getrandom = "0.3"
+base64 = "0.23"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util"] }

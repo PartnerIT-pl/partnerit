@@ -1,5 +1,7 @@
 //! Both ends of a link over in-memory byte streams: every class of traffic, the scheduling and the secret answer.
 
+mod common;
+
 use partnerit_link::*;
 use serde_json::json;
 use serde_json::value::RawValue;
@@ -12,19 +14,19 @@ fn raw(s: &str) -> Box<RawValue> {
     RawValue::from_string(s.to_string()).unwrap()
 }
 
-fn pair() -> (CoreEnd, Requests, WindowEnd, Questions) {
-    pair_with(Options::default(), Options::default())
+async fn pair() -> (CoreEnd, Requests, WindowEnd, Questions) {
+    pair_with(Options::default(), Options::default()).await
 }
 
-fn pair_with(core: Options, window: Options) -> (CoreEnd, Requests, WindowEnd, Questions) {
+async fn pair_with(core: Options, window: Options) -> (CoreEnd, Requests, WindowEnd, Questions) {
     let (a, b) = tokio::io::duplex(256 * 1024);
-    let (c, requests) = CoreEnd::new(a, core);
-    let (w, questions) = WindowEnd::new(b, window);
-    (c, requests, w, questions)
+    let (core_r, core_w) = tokio::io::split(a);
+    let (window_r, window_w) = tokio::io::split(b);
+    common::open(core_r, core_w, window_r, window_w, core, window).await
 }
 
 /// A link whose core-to-window direction carries about `bytes_per_sec`: a slow network.
-fn throttled_pair(bytes_per_sec: usize) -> (CoreEnd, Requests, WindowEnd, Questions) {
+async fn throttled_pair(bytes_per_sec: usize) -> (CoreEnd, Requests, WindowEnd, Questions) {
     let (core_w, mut pump_in) = tokio::io::duplex(16 * 1024);
     let (mut pump_out, window_r) = tokio::io::duplex(16 * 1024);
     let (window_w, core_r) = tokio::io::duplex(256 * 1024);
@@ -47,9 +49,7 @@ fn throttled_pair(bytes_per_sec: usize) -> (CoreEnd, Requests, WindowEnd, Questi
     let (_, core_w) = tokio::io::split(core_w);
     let (window_r, _) = tokio::io::split(window_r);
     let (_, window_w) = tokio::io::split(window_w);
-    let (c, requests) = CoreEnd::from_parts(core_r, core_w, Options::default());
-    let (w, questions) = WindowEnd::from_parts(window_r, window_w, Options::default());
-    (c, requests, w, questions)
+    common::open(core_r, core_w, window_r, window_w, Options::default(), Options::default()).await
 }
 
 async fn next_request(r: &mut Requests) -> Request {
@@ -72,7 +72,7 @@ fn picture(whole: bool, extra: usize, mark: u8) -> Vec<u8> {
 
 #[tokio::test]
 async fn commands_return_the_result_or_the_api_error() {
-    let (_core, mut requests, window, _q) = pair();
+    let (_core, mut requests, window, _q) = pair().await;
     let server = tokio::spawn(async move {
         for _ in 0..3 {
             let Request::Call(c) = next_request(&mut requests).await else { panic!("a call") };
@@ -97,9 +97,7 @@ async fn commands_return_the_result_or_the_api_error() {
 
 #[tokio::test]
 async fn an_unknown_method_is_refused() {
-    let (a, b) = tokio::io::duplex(64 * 1024);
-    let (_core, _requests) = CoreEnd::new(a, Options::default());
-    let (mut r, mut w) = tokio::io::split(b);
+    let (_core, _requests, mut r, mut w) = common::raw_window(Options::default()).await;
     let msg = br#"{"jsonrpc":"2.0","id":4,"method":"nope","params":{}}"#;
     w.write_all(&frame::encode(0, frame::DATA, msg)).await.unwrap();
     let f = frame::read_frame(&mut r).await.unwrap().unwrap();
@@ -110,7 +108,7 @@ async fn an_unknown_method_is_refused() {
 
 #[tokio::test]
 async fn events_carry_seq_and_a_slow_subscriber_hears_missed() {
-    let (core, _requests, window, _q) = pair();
+    let (core, _requests, window, _q) = pair().await;
     core.emit("before", &raw("1"));
     let mut events = window.subscribe().await.unwrap();
     assert_eq!(events.seq, 1);
@@ -150,7 +148,7 @@ async fn events_carry_seq_and_a_slow_subscriber_hears_missed() {
 
 #[tokio::test]
 async fn a_terminal_attach_sends_the_paint_first_then_live_bytes_and_takes_input() {
-    let (_core, mut requests, window, _q) = pair();
+    let (_core, mut requests, window, _q) = pair().await;
     let server = tokio::spawn(async move {
         let Request::Attach(open) = next_request(&mut requests).await else { panic!("an attach") };
         assert_eq!(open.params.get(), r#"{"terminal":"t1"}"#);
@@ -191,7 +189,7 @@ async fn a_terminal_attach_sends_the_paint_first_then_live_bytes_and_takes_input
 
 #[tokio::test]
 async fn a_terminal_that_overflows_is_repainted_once_credit_returns() {
-    let (_core, mut requests, window, _q) = pair();
+    let (_core, mut requests, window, _q) = pair().await;
     let server = tokio::spawn(async move {
         let Request::Attach(open) = next_request(&mut requests).await else { panic!() };
         let s = open.accept(&raw("{}"));
@@ -226,7 +224,7 @@ async fn a_terminal_that_overflows_is_repainted_once_credit_returns() {
 
 #[tokio::test]
 async fn a_relay_carries_megabytes_both_ways_without_loss() {
-    let (_core, mut requests, window, _q) = pair();
+    let (_core, mut requests, window, _q) = pair().await;
     let size = 3 * 1024 * 1024;
     let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
     let expected = data.clone();
@@ -261,7 +259,7 @@ async fn a_relay_carries_megabytes_both_ways_without_loss() {
 
 #[tokio::test]
 async fn a_view_carries_text_and_large_binary_messages_and_acknowledgements() {
-    let (_core, mut requests, window, _q) = pair();
+    let (_core, mut requests, window, _q) = pair().await;
     let big = picture(false, 3 * PIECE + 5, 7);
     let sent = big.clone();
     let server = tokio::spawn(async move {
@@ -291,7 +289,7 @@ async fn a_view_carries_text_and_large_binary_messages_and_acknowledgements() {
 
 #[tokio::test]
 async fn a_slow_frame_reader_does_not_delay_terminal_bytes_or_a_question() {
-    let (core, mut requests, window, mut questions) = pair();
+    let (core, mut requests, window, mut questions) = pair().await;
     let (_, mut view) = {
         let w = window.clone();
         let open = tokio::spawn(async move { w.view(&raw("{}")).await.unwrap() });
@@ -341,7 +339,7 @@ async fn a_slow_frame_reader_does_not_delay_terminal_bytes_or_a_question() {
 #[tokio::test]
 async fn on_a_slow_transport_a_question_overtakes_large_pictures() {
     // About 1 MiB/s from the core to the window; three pictures of 1 MiB each would take three seconds.
-    let (core, mut requests, window, mut questions) = throttled_pair(1024 * 1024);
+    let (core, mut requests, window, mut questions) = throttled_pair(1024 * 1024).await;
     let w = window.clone();
     let open = tokio::spawn(async move { w.view(&raw("{}")).await.unwrap() });
     let Request::View(o) = next_request(&mut requests).await else { panic!() };
@@ -360,7 +358,7 @@ async fn on_a_slow_transport_a_question_overtakes_large_pictures() {
 
 #[tokio::test]
 async fn the_latest_whole_picture_replaces_unsent_ones() {
-    let (_core, mut requests, window, _q) = throttled_pair(2 * 1024 * 1024);
+    let (_core, mut requests, window, _q) = throttled_pair(2 * 1024 * 1024).await;
     let w = window.clone();
     let open = tokio::spawn(async move { w.view(&raw("{}")).await.unwrap() });
     let Request::View(o) = next_request(&mut requests).await else { panic!() };
@@ -399,7 +397,7 @@ async fn a_secret_answer_reaches_the_asker_and_no_log_or_debug_output() {
         Arc::new(move |l: &str| lines.lock().unwrap().push(format!("{side}: {l}")))
     };
     let (core, mut requests, window, mut questions) =
-        pair_with(Options { log: Some(log("core")), verbose: true }, Options { log: Some(log("window")), verbose: true });
+        pair_with(Options { log: Some(log("core")), verbose: true }, Options { log: Some(log("window")), verbose: true }).await;
     let mut shown = Vec::<String>::new();
 
     let mut asked = core.ask("ssh_password", Some("core-1"), Some("s1"), &raw(r#"{"prompt":"Password:"}"#)).unwrap();
@@ -425,9 +423,7 @@ async fn a_secret_answer_reaches_the_asker_and_no_log_or_debug_output() {
     call.await.unwrap().unwrap();
 
     // A malformed answer sent as raw frames on a second link: its parse error must not be logged with its text.
-    let (a, b) = tokio::io::duplex(64 * 1024);
-    let (_core2, _r2) = CoreEnd::new(a, Options { log: Some(log("core2")), verbose: true });
-    let (_rd, mut wr) = tokio::io::split(b);
+    let (_core2, _r2, _rd, mut wr) = common::raw_window(Options { log: Some(log("core2")), verbose: true }).await;
     for bad in [format!(r#"{{"jsonrpc":"2.0","method":"answer","params":{{"id":7,"choice":"ok","value":"{SECRET}"}}}}"#), format!(r#"{{"jsonrpc":"2.0","method":"answer","params":{{"id":"q1","value":"{SECRET}"}}}}"#), format!(r#"{{"jsonrpc":"2.0","method":"answer","params":{{"id":"q1","choice":"ok","value":{{"{SECRET}":1}}}}}}"#), format!("{{\"broken {SECRET}")] {
         wr.write_all(&frame::encode(0, frame::DATA, bad.as_bytes())).await.unwrap();
     }
@@ -446,7 +442,7 @@ async fn a_secret_answer_reaches_the_asker_and_no_log_or_debug_output() {
 
 #[tokio::test]
 async fn a_dropped_question_is_withdrawn_and_a_lost_link_ends_everything() {
-    let (core, mut requests, window, mut questions) = pair();
+    let (core, mut requests, window, mut questions) = pair().await;
     let asked = core.ask("approval", None, None, &raw("{}")).unwrap();
     let id = asked.id().to_string();
     let Some(QuestionEvent::Asked(_)) = questions.recv().await else { panic!() };

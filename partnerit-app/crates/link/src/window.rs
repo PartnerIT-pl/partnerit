@@ -40,18 +40,15 @@ struct Opened {
     result: Box<RawValue>,
 }
 
-impl WindowEnd {
-    /// The window's end over one byte stream. Frames start at its first byte (the handshake runs before this).
-    pub fn new<S>(stream: S, opts: Options) -> (WindowEnd, Questions)
-    where
-        S: AsyncRead + AsyncWrite + Send + 'static,
-    {
-        let (r, w) = tokio::io::split(stream);
-        WindowEnd::from_parts(r, w, opts)
+impl std::fmt::Debug for WindowEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowEnd").field("closed", &self.is_closed()).finish()
     }
+}
 
-    /// The window's end over a separate read and write half (ssh's standard streams, a pair of pipes).
-    pub fn from_parts<R, W>(read: R, write: W, opts: Options) -> (WindowEnd, Questions)
+impl WindowEnd {
+    /// The window's end over a stream whose handshake is done; [`crate::connect`] opens one.
+    pub(crate) fn from_parts<R, W>(read: R, write: W, opts: Options) -> (WindowEnd, Questions)
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,

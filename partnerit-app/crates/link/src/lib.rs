@@ -14,7 +14,13 @@
 //!    [`WindowEnd::answer`]).
 //!
 //! Scheduling: channel 0, CREDIT and ACK go first, then terminal, relay and event bytes, then frames (`PROTOCOL.md`,
-//! section 5).
+//! section 6).
+//!
+//! Every link opens with a handshake (`PROTOCOL.md`, section 2): the accepting side states the transport
+//! ([`state_transport`]), the window sends its hello and signs the core's nonce, its instance id and the transport's
+//! binding value with its window key ([`WindowKeyPair`]), and the core checks the version, the signature and whether it
+//! accepts the key ([`Acceptor::accept`], [`WindowKeys`]). The core's end exists only after that
+//! ([`Verified::welcome`]); the window opens its end with [`connect`].
 //!
 //! Both ends ([`CoreEnd`], [`WindowEnd`]) run over any `AsyncRead + AsyncWrite` (a Unix socket, a named pipe, ssh's
 //! standard streams, a TLS stream, an RDP virtual channel) inside a tokio runtime, and depend on no window: the core
@@ -24,6 +30,8 @@ mod conn;
 mod core;
 mod flow;
 pub mod frame;
+mod handshake;
+mod key;
 mod msg;
 mod sched;
 mod stream;
@@ -32,6 +40,11 @@ mod window;
 pub use crate::conn::{Log, Options, EVENTS_BACKLOG, MAX_VIEW_MESSAGE, TERMINAL_BACKLOG};
 pub use crate::core::{Asked, Call, CoreEnd, OpenStream, OpenView, Reply, Request, Requests};
 pub use crate::flow::WINDOW as CREDIT_WINDOW;
+pub use crate::handshake::{
+    connect, connect_stream, state_transport, window_handshake, Acceptor, AttemptLimits, Attempts, CoreConfig, CoreInfo, HandshakeError, Hello, Incoming,
+    Resume, Stated, Transport, Verified, Welcome, Welcomed, WindowHello, WindowKeys, CORE_TIME_LIMIT, MAX_HANDSHAKE_MESSAGE, VERSION, WINDOW_TIME_LIMIT,
+};
+pub use crate::key::{WindowKey, WindowKeyPair};
 pub use crate::msg::{Answer, CallError, CloseReason, EventItem, Lost, Question, QuestionEnded, QuestionEvent, StreamItem, ViewEvent, ViewItem, ViewMessage};
 pub use crate::sched::{is_whole_picture, PIECE, VIEW_WINDOW};
 pub use crate::stream::{ByteReceiver, ByteSender, ByteStream, CoreView, EventReceiver, FrameSender, PushError, WindowView};

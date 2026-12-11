@@ -1,0 +1,885 @@
+//! The handshake that opens every link (`PROTOCOL.md`, section 2): the accepting side's statement of the transport,
+//! the window's hello, the core's nonce and instance id, the window key's signature over them and the transport's
+//! binding value, and the core's welcome. The core's end of a link exists only after it ([`Verified::welcome`]), so no
+//! call or stream of a window is acted on before its key has been proved.
+
+use crate::conn::{Log, Options};
+use crate::core::{CoreEnd, Requests};
+use crate::frame::{self, DATA, HEADER_LEN};
+use crate::key::{self, WindowKey, WindowKeyPair};
+use crate::msg::SecretIn;
+use crate::window::{Questions, WindowEnd};
+use partnerit_credentials::Secret;
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::value::RawValue;
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::time::timeout;
+use zeroize::Zeroizing;
+
+/// The version of PartnerIT this crate belongs to. Both ends of a link must have the same one; there is no negotiation.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The longest handshake message either end accepts, in bytes of payload. A longer one ends the handshake before it is
+/// read, so an unauthenticated peer cannot make the core allocate the link's 16 MiB frame limit.
+pub const MAX_HANDSHAKE_MESSAGE: usize = 64 * 1024;
+/// How long the core gives a window from the connection to a checked signature, by default.
+pub const CORE_TIME_LIMIT: Duration = Duration::from_secs(10);
+/// How long a window waits for the core's welcome, by default (the accepting side may have to start the core first).
+pub const WINDOW_TIME_LIMIT: Duration = Duration::from_secs(30);
+
+/// What the window signs: this context, then the window's public key, the nonce, the core's instance id and the
+/// transport's binding value, each preceded by its length (u32 little-endian). The public key is included so a
+/// signature names the key it was made for; the context keeps the signature from meaning anything outside this step.
+const PROOF_CONTEXT: &[u8] = b"PartnerIT link: window key proof\0";
+/// How long a refusal may take to write before the connection is dropped without it.
+const REFUSAL_WRITE_LIMIT: Duration = Duration::from_secs(1);
+const MAX_LABEL: usize = 128;
+
+/// How the window reached the core. The accepting side states it ([`state_transport`]) or the core knows it because it
+/// accepted the connection itself; the window never chooses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    Local,
+    Ssh,
+    Wss,
+    Rdp,
+}
+
+impl Transport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Transport::Local => "local",
+            Transport::Ssh => "ssh",
+            Transport::Wss => "wss",
+            Transport::Rdp => "rdp",
+        }
+    }
+}
+
+impl fmt::Display for Transport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Why a handshake did not open a link. [`HandshakeError::code`] is the stable code a refusal carries on the wire.
+#[derive(Debug)]
+pub enum HandshakeError {
+    /// The stream failed or ended during the handshake.
+    Io(io::Error),
+    /// The handshake took longer than its time limit.
+    Timeout,
+    /// A message did not have the expected shape (the text names the step, never the input).
+    Malformed(&'static str),
+    /// The two ends are different versions of PartnerIT.
+    VersionMismatch { core: String, window: String },
+    /// The signature does not check against the window's key, nonce, instance id and binding value.
+    BadSignature,
+    /// The signature checks, but the core does not accept the window's key.
+    KeyNotAccepted,
+    /// Too many failed or open handshakes from this source; try again later.
+    TooManyAttempts,
+    /// The transport was stated on the stream where only the core may know it (`wss`).
+    TransportRefused,
+    /// The core refused the link: a refusal received by the window, or one the core's program gave
+    /// ([`Verified::refuse`]).
+    Refused { code: String, message: String },
+}
+
+impl HandshakeError {
+    pub fn code(&self) -> &str {
+        match self {
+            HandshakeError::Io(_) => "link_lost",
+            HandshakeError::Timeout => "handshake_timeout",
+            HandshakeError::Malformed(_) => "malformed_handshake",
+            HandshakeError::VersionMismatch { .. } => "version_mismatch",
+            HandshakeError::BadSignature => "bad_signature",
+            HandshakeError::KeyNotAccepted => "window_key_not_accepted",
+            HandshakeError::TooManyAttempts => "too_many_attempts",
+            HandshakeError::TransportRefused => "transport_refused",
+            HandshakeError::Refused { code, .. } => code,
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            HandshakeError::Io(e) => format!("the link ended during the handshake: {}", e.kind()),
+            HandshakeError::Timeout => "the handshake took too long".into(),
+            HandshakeError::Malformed(what) => format!("malformed handshake: {what}"),
+            HandshakeError::VersionMismatch { core, window } => {
+                format!("the core is PartnerIT {core} and the window is PartnerIT {window}; both sides must be the same version")
+            }
+            HandshakeError::BadSignature => "the window key's signature does not check".into(),
+            HandshakeError::KeyNotAccepted => "this core does not accept the window's key; pair the window first".into(),
+            HandshakeError::TooManyAttempts => "too many handshakes; try again later".into(),
+            HandshakeError::TransportRefused => "the transport cannot be stated on the stream".into(),
+            HandshakeError::Refused { message, .. } => message.clone(),
+        }
+    }
+}
+
+impl fmt::Display for HandshakeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code(), self.message())
+    }
+}
+
+impl std::error::Error for HandshakeError {}
+
+fn io_error(e: io::Error) -> HandshakeError {
+    HandshakeError::Io(e)
+}
+
+/// A request to resume a window session: its id and the resume token the core gave with the last welcome.
+#[derive(Debug, Clone)]
+pub struct Resume {
+    pub session: String,
+    pub token: Secret,
+}
+
+/// The core's facts as the welcome states them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreInfo {
+    pub instance: String,
+    pub host: String,
+    pub account: String,
+    pub version: String,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Messages on the wire. Each is one DATA frame on channel 0 with a JSON object whose `type` names it.
+
+#[derive(Deserialize)]
+struct TypeIn {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StatementMsg {
+    #[serde(rename = "type")]
+    kind: String,
+    transport: Transport,
+}
+
+#[derive(Deserialize)]
+struct VersionIn {
+    version: String,
+}
+
+#[derive(Deserialize)]
+struct HelloIn {
+    window: WindowIn,
+    #[serde(default)]
+    resume: Option<ResumeIn>,
+    #[serde(default)]
+    desktop: Option<Box<RawValue>>,
+    #[serde(default)]
+    x11: Option<Box<RawValue>>,
+}
+
+#[derive(Deserialize)]
+struct WindowIn {
+    id: String,
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct ResumeIn {
+    session: String,
+    token: SecretIn,
+}
+
+#[derive(Serialize)]
+struct HelloOut<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    version: &'static str,
+    window: WindowOut<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume: Option<ResumeOut<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    desktop: Option<&'a RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x11: Option<&'a RawValue>,
+}
+
+#[derive(Serialize)]
+struct WindowOut<'a> {
+    id: &'a str,
+    key: String,
+}
+
+#[derive(Serialize)]
+struct ResumeOut<'a> {
+    session: &'a str,
+    #[serde(serialize_with = "expose")]
+    token: &'a Secret,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ChallengeMsg {
+    #[serde(rename = "type")]
+    kind: String,
+    nonce: String,
+    instance: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ProofMsg {
+    #[serde(rename = "type")]
+    kind: String,
+    signature: String,
+}
+
+#[derive(Serialize)]
+struct WelcomeOut<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    core: &'a CoreInfo,
+    transport: Transport,
+    window_session: &'a str,
+    #[serde(serialize_with = "expose")]
+    resume_token: &'a Secret,
+    generation: u64,
+    outlives_logout: bool,
+    transports: &'a [Transport],
+}
+
+#[derive(Deserialize)]
+struct WelcomeIn {
+    core: CoreInfo,
+    transport: Transport,
+    window_session: String,
+    resume_token: SecretIn,
+    generation: u64,
+    outlives_logout: bool,
+    transports: Vec<Transport>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RefusedMsg {
+    #[serde(rename = "type")]
+    kind: String,
+    code: String,
+    message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    versions: Option<Versions>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Versions {
+    core: String,
+    window: String,
+}
+
+fn expose<S: Serializer>(v: &&Secret, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(v.expose())
+}
+
+/// An `io::Write` into a buffer reserved in advance that refuses to grow it: a grown buffer would leave a copy of a
+/// token in the freed allocation.
+struct Bounded<'a>(&'a mut Vec<u8>);
+
+impl io::Write for Bounded<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.0.len() + buf.len() > self.0.capacity() {
+            return Err(io::Error::other("handshake message too long"));
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Writes one handshake message as a DATA frame on channel 0. The frame is built in a buffer that never grows and is
+/// zeroed after writing, since a hello and a welcome carry resume tokens.
+async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, msg: &T) -> Result<(), HandshakeError> {
+    let mut buf = Zeroizing::new(frame::header_in_place(0, DATA, MAX_HANDSHAKE_MESSAGE));
+    serde_json::to_writer(Bounded(&mut buf), msg).map_err(|_| HandshakeError::Malformed("an outgoing handshake message is too long"))?;
+    frame::finish_in_place(&mut buf);
+    w.write_all(&buf).await.map_err(io_error)?;
+    w.flush().await.map_err(io_error)
+}
+
+/// Reads one handshake message: exactly one frame, read straight from the stream with no buffering layer, so the bytes
+/// after it stay in the stream for the link. Its payload is zeroed when dropped.
+async fn read_message<R: AsyncRead + Unpin>(r: &mut R) -> Result<Zeroizing<Vec<u8>>, HandshakeError> {
+    let mut h = [0u8; HEADER_LEN];
+    r.read_exact(&mut h).await.map_err(io_error)?;
+    let channel = u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
+    let len = u32::from_le_bytes([h[5], h[6], h[7], h[8]]) as usize;
+    if channel != 0 || h[4] != DATA {
+        return Err(HandshakeError::Malformed("a handshake message is one DATA frame on channel 0"));
+    }
+    if len > MAX_HANDSHAKE_MESSAGE {
+        return Err(HandshakeError::Malformed("a handshake message is too long"));
+    }
+    let mut payload = Zeroizing::new(vec![0u8; len]);
+    r.read_exact(&mut payload).await.map_err(io_error)?;
+    Ok(payload)
+}
+
+fn message_type(payload: &[u8]) -> Option<String> {
+    serde_json::from_slice::<TypeIn>(payload).ok().map(|t| t.kind)
+}
+
+fn refusal_of(payload: &[u8]) -> Option<HandshakeError> {
+    if message_type(payload).as_deref() != Some("refused") {
+        return None;
+    }
+    let r: RefusedMsg = serde_json::from_slice(payload).ok()?;
+    Some(match (r.code.as_str(), r.versions) {
+        ("version_mismatch", Some(v)) => HandshakeError::VersionMismatch { core: v.core, window: v.window },
+        _ => HandshakeError::Refused { code: r.code, message: r.message },
+    })
+}
+
+fn proof_message(key: &WindowKey, nonce: &[u8; 32], instance: &str, binding: &[u8]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(PROOF_CONTEXT.len() + 16 + 64 + instance.len() + binding.len());
+    m.extend_from_slice(PROOF_CONTEXT);
+    for part in [key.as_bytes().as_slice(), nonce.as_slice(), instance.as_bytes(), binding] {
+        m.extend_from_slice(&(part.len() as u32).to_le_bytes());
+        m.extend_from_slice(part);
+    }
+    m
+}
+
+fn label_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= MAX_LABEL && !s.chars().any(char::is_control)
+}
+
+/// The accepting side's statement of the transport: the first frame on the core's stream, written before any byte of
+/// the window is passed on. The window, as the accepting side of a local link, writes `local` itself; `partnerit-core
+/// stdio` writes `ssh` and the PowerShell worker `rdp`. `wss` cannot be stated: only a core that accepted a TLS
+/// connection itself knows it ([`Stated::ByCore`]), and a core refuses it on the stream.
+pub async fn state_transport<W: AsyncWrite + Unpin>(w: &mut W, transport: Transport) -> io::Result<()> {
+    let msg = StatementMsg { kind: "transport".into(), transport };
+    match write_message(w, &msg).await {
+        Ok(()) => Ok(()),
+        Err(HandshakeError::Io(e)) => Err(e),
+        Err(e) => Err(io::Error::other(e.to_string())),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The core's side.
+
+/// How the core says whether it accepts a window key (the store of keys, `authorized_windows`, is the core program's).
+/// It is asked only after the window has proved that it holds the key.
+pub trait WindowKeys: Send + Sync {
+    fn accepts(&self, key: &WindowKey) -> bool;
+}
+
+impl<F: Fn(&WindowKey) -> bool + Send + Sync> WindowKeys for F {
+    fn accepts(&self, key: &WindowKey) -> bool {
+        self(key)
+    }
+}
+
+/// The core's facts and limits for every handshake it accepts.
+#[derive(Clone)]
+pub struct CoreConfig {
+    /// The core's instance id: in the challenge (so the window signs it) and in the welcome.
+    pub instance: String,
+    pub host: String,
+    pub account: String,
+    /// Whether the core outlives the account's logout (lingering, `KillUserProcesses`).
+    pub outlives_logout: bool,
+    /// The transports the core offers.
+    pub transports: Vec<Transport>,
+    /// From the connection to a checked signature; a slower handshake is closed.
+    pub time_limit: Duration,
+    /// Where refusals and verified keys are logged (the source, the transport, the code, the public key).
+    pub log: Option<Log>,
+}
+
+impl CoreConfig {
+    pub fn new(instance: &str, host: &str, account: &str) -> CoreConfig {
+        CoreConfig {
+            instance: instance.into(),
+            host: host.into(),
+            account: account.into(),
+            outlives_logout: true,
+            transports: vec![Transport::Local],
+            time_limit: CORE_TIME_LIMIT,
+            log: None,
+        }
+    }
+}
+
+impl fmt::Debug for CoreConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CoreConfig")
+            .field("instance", &self.instance)
+            .field("host", &self.host)
+            .field("account", &self.account)
+            .field("outlives_logout", &self.outlives_logout)
+            .field("transports", &self.transports)
+            .field("time_limit", &self.time_limit)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where the transport of an incoming connection comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stated {
+    /// The accepting side's statement is the first frame on the stream (the core's socket or named pipe).
+    OnStream,
+    /// The core accepted the connection itself (a WSS connection handed over by the front listener).
+    ByCore(Transport),
+}
+
+/// One incoming connection, as the core's program describes it.
+#[derive(Clone, Debug)]
+pub struct Incoming {
+    pub stated: Stated,
+    /// The transport's binding value: the TLS exporter on WSS, empty elsewhere. The window signs it, so a signature
+    /// made for one TLS connection does not open another.
+    pub binding: Vec<u8>,
+    /// Who the attempt limits count against: the peer's address on WSS, the transport's name elsewhere.
+    pub source: String,
+}
+
+/// Limits on handshakes per source.
+#[derive(Clone, Copy, Debug)]
+pub struct AttemptLimits {
+    /// Failed handshakes allowed within `period`; past it new handshakes from the source are refused at once.
+    pub max_failures: usize,
+    pub period: Duration,
+    /// Handshakes of the source in progress at the same time.
+    pub max_open: usize,
+}
+
+impl Default for AttemptLimits {
+    fn default() -> AttemptLimits {
+        AttemptLimits { max_failures: 10, period: Duration::from_secs(60), max_open: 8 }
+    }
+}
+
+/// The attempt counter of one core, shared by all its acceptors.
+#[derive(Clone, Default)]
+pub struct Attempts {
+    limits: AttemptLimits,
+    sources: Arc<Mutex<HashMap<String, SourceState>>>,
+}
+
+#[derive(Default)]
+struct SourceState {
+    failures: VecDeque<Instant>,
+    open: usize,
+}
+
+impl Attempts {
+    pub fn new(limits: AttemptLimits) -> Attempts {
+        Attempts { limits, sources: Default::default() }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, SourceState>> {
+        self.sources.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn begin(&self, source: &str) -> Option<Slot> {
+        let mut map = self.lock();
+        let s = map.entry(source.to_string()).or_default();
+        let now = Instant::now();
+        while s.failures.front().is_some_and(|t| now.duration_since(*t) >= self.limits.period) {
+            s.failures.pop_front();
+        }
+        if s.failures.len() >= self.limits.max_failures || s.open >= self.limits.max_open {
+            return None;
+        }
+        s.open += 1;
+        Some(Slot { attempts: self.clone(), source: source.to_string() })
+    }
+
+    fn failed(&self, source: &str) {
+        self.lock().entry(source.to_string()).or_default().failures.push_back(Instant::now());
+    }
+}
+
+/// One handshake in progress; it stops counting as open when dropped.
+struct Slot {
+    attempts: Attempts,
+    source: String,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut map = self.attempts.lock();
+        if let Some(s) = map.get_mut(&self.source) {
+            s.open = s.open.saturating_sub(1);
+            if s.open == 0 && s.failures.is_empty() {
+                map.remove(&self.source);
+            }
+        }
+    }
+}
+
+/// What a window said in its hello, once its key is proved.
+pub struct Hello {
+    pub window_id: String,
+    pub key: WindowKey,
+    pub resume: Option<Resume>,
+    /// The person's desktop for a local core (`DISPLAY` or `WAYLAND_DISPLAY`, `XAUTHORITY`, the session bus), as the
+    /// window sent it.
+    pub desktop: Option<Box<RawValue>>,
+    /// The X11 forwarding settings of an SSH link, as the window sent them.
+    pub x11: Option<Box<RawValue>>,
+}
+
+impl fmt::Debug for Hello {
+    // The desktop and X11 values are shown by length only, like every payload of the link.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hello")
+            .field("window_id", &self.window_id)
+            .field("key", &self.key)
+            .field("resume", &self.resume)
+            .field("desktop", &self.desktop.as_ref().map(|d| d.get().len()))
+            .field("x11", &self.x11.as_ref().map(|d| d.get().len()))
+            .finish()
+    }
+}
+
+/// Accepts links for one core.
+#[derive(Clone)]
+pub struct Acceptor {
+    config: Arc<CoreConfig>,
+    keys: Arc<dyn WindowKeys>,
+    attempts: Attempts,
+}
+
+impl fmt::Debug for Acceptor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Acceptor").field("config", &self.config).finish_non_exhaustive()
+    }
+}
+
+impl Acceptor {
+    pub fn new(config: CoreConfig, keys: Arc<dyn WindowKeys>, attempts: Attempts) -> Acceptor {
+        Acceptor { config: Arc::new(config), keys, attempts }
+    }
+
+    fn log(&self, line: &str) {
+        if let Some(l) = &self.config.log {
+            l(line);
+        }
+    }
+
+    /// [`Acceptor::accept`] over one byte stream.
+    pub async fn accept_stream<S>(&self, stream: S, incoming: Incoming) -> Result<Verified<ReadHalf<S>, WriteHalf<S>>, HandshakeError>
+    where
+        S: AsyncRead + AsyncWrite + Send + 'static,
+    {
+        let (r, w) = tokio::io::split(stream);
+        self.accept(r, w, incoming).await
+    }
+
+    /// Runs the core's side of the handshake: the statement (when on the stream), the hello and the version check, the
+    /// challenge, the signature and the key check, within the time limit. Nothing but these messages is read, and
+    /// nothing but the challenge or a refusal is written. On failure the refusal is written (when the stream takes it)
+    /// and the stream is shut down.
+    pub async fn accept<R, W>(&self, mut read: R, mut write: W, incoming: Incoming) -> Result<Verified<R, W>, HandshakeError>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let Some(slot) = self.attempts.begin(&incoming.source) else {
+            let e = HandshakeError::TooManyAttempts;
+            self.log(&format!("handshake from {} refused: {}", incoming.source, e.code()));
+            refuse_and_close(&mut write, &e).await;
+            return Err(e);
+        };
+        let outcome = match timeout(self.config.time_limit, self.steps(&mut read, &mut write, &incoming)).await {
+            Ok(r) => r,
+            Err(_) => Err(HandshakeError::Timeout),
+        };
+        drop(slot);
+        match outcome {
+            Ok((transport, hello)) => {
+                self.log(&format!("handshake from {} over {transport}: window key {} verified", incoming.source, hello.key));
+                Ok(Verified { read, write, hello, transport, config: self.config.clone() })
+            }
+            Err(e) => {
+                self.attempts.failed(&incoming.source);
+                self.log(&format!("handshake from {} refused: {}", incoming.source, e.code()));
+                refuse_and_close(&mut write, &e).await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn steps<R, W>(&self, read: &mut R, write: &mut W, incoming: &Incoming) -> Result<(Transport, Hello), HandshakeError>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let transport = match incoming.stated {
+            Stated::ByCore(t) => t,
+            Stated::OnStream => {
+                let m = read_message(read).await?;
+                let s: StatementMsg = serde_json::from_slice(&m).map_err(|_| HandshakeError::Malformed("expected the transport statement"))?;
+                if s.kind != "transport" {
+                    return Err(HandshakeError::Malformed("expected the transport statement"));
+                }
+                if s.transport == Transport::Wss {
+                    return Err(HandshakeError::TransportRefused);
+                }
+                s.transport
+            }
+        };
+
+        // The version first, read on its own: a window of another version may send a hello of another shape, and is
+        // told the two versions rather than that its hello is malformed.
+        let m = read_message(read).await?;
+        if message_type(&m).as_deref() != Some("hello") {
+            return Err(HandshakeError::Malformed("expected the hello"));
+        }
+        let v: VersionIn = serde_json::from_slice(&m).map_err(|_| HandshakeError::Malformed("the hello has no version"))?;
+        if v.version != VERSION {
+            if !label_ok(&v.version) {
+                return Err(HandshakeError::Malformed("the hello's version is not a version"));
+            }
+            return Err(HandshakeError::VersionMismatch { core: VERSION.into(), window: v.version });
+        }
+        let h: HelloIn = serde_json::from_slice(&m).map_err(|_| HandshakeError::Malformed("the hello does not have the expected shape"))?;
+        drop(m);
+        if !label_ok(&h.window.id) {
+            return Err(HandshakeError::Malformed("the window id is empty, too long or has control characters"));
+        }
+        let key = WindowKey::from_text(&h.window.key).ok_or(HandshakeError::Malformed("the window key is not an Ed25519 public key"))?;
+        let resume = match h.resume {
+            Some(r) if label_ok(&r.session) => Some(Resume { session: r.session, token: r.token.0 }),
+            Some(_) => return Err(HandshakeError::Malformed("the resumed session id is empty, too long or has control characters")),
+            None => None,
+        };
+
+        let nonce = key::random32().map_err(|_| io_error(io::Error::other("the system random generator failed")))?;
+        let challenge = ChallengeMsg { kind: "challenge".into(), nonce: key::encode(&nonce), instance: self.config.instance.clone() };
+        write_message(write, &challenge).await?;
+
+        let m = read_message(read).await?;
+        let p: ProofMsg = serde_json::from_slice(&m).map_err(|_| HandshakeError::Malformed("expected the proof"))?;
+        if p.kind != "proof" {
+            return Err(HandshakeError::Malformed("expected the proof"));
+        }
+        let signature: [u8; 64] = key::decode(&p.signature).ok_or(HandshakeError::BadSignature)?;
+        if !key.verify(&proof_message(&key, &nonce, &self.config.instance, &incoming.binding), &signature) {
+            return Err(HandshakeError::BadSignature);
+        }
+        if !self.keys.accepts(&key) {
+            return Err(HandshakeError::KeyNotAccepted);
+        }
+        Ok((transport, Hello { window_id: h.window.id, key, resume, desktop: h.desktop, x11: h.x11 }))
+    }
+}
+
+async fn refuse_and_close<W: AsyncWrite + Unpin>(write: &mut W, e: &HandshakeError) {
+    if !matches!(e, HandshakeError::Io(_)) {
+        let versions = match e {
+            HandshakeError::VersionMismatch { core, window } => Some(Versions { core: core.clone(), window: window.clone() }),
+            _ => None,
+        };
+        let msg = RefusedMsg { kind: "refused".into(), code: e.code().into(), message: e.message(), versions };
+        let _ = timeout(REFUSAL_WRITE_LIMIT, write_message(write, &msg)).await;
+    }
+    let _ = timeout(REFUSAL_WRITE_LIMIT, write.shutdown()).await;
+}
+
+/// The per-link part of the welcome, chosen by the core's program (its window sessions).
+#[derive(Debug)]
+pub struct Welcome {
+    /// The window session the link is attached to: the resumed one, or a new one.
+    pub window_session: String,
+    /// A fresh resume token for that session; the window presents it in the hello of its next link.
+    pub resume_token: Secret,
+    /// The link's generation: it grows with every link to the core.
+    pub generation: u64,
+}
+
+/// A handshake whose window key is proved and accepted. The core's program reads the hello, decides on the window
+/// session and then opens the link ([`Verified::welcome`]) or refuses it.
+pub struct Verified<R, W> {
+    read: R,
+    write: W,
+    hello: Hello,
+    transport: Transport,
+    config: Arc<CoreConfig>,
+}
+
+impl<R, W> fmt::Debug for Verified<R, W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Verified").field("transport", &self.transport).field("hello", &self.hello).finish_non_exhaustive()
+    }
+}
+
+impl<R, W> Verified<R, W>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    pub fn hello(&self) -> &Hello {
+        &self.hello
+    }
+
+    pub fn transport(&self) -> Transport {
+        self.transport
+    }
+
+    /// Sends the welcome and opens the link: from here on the core's end reads the window's frames. Returns the hello
+    /// with the core's end.
+    pub async fn welcome(mut self, welcome: Welcome, opts: Options) -> Result<(Hello, CoreEnd, Requests), HandshakeError> {
+        let core = CoreInfo { instance: self.config.instance.clone(), host: self.config.host.clone(), account: self.config.account.clone(), version: VERSION.into() };
+        let msg = WelcomeOut {
+            kind: "welcome",
+            core: &core,
+            transport: self.transport,
+            window_session: &welcome.window_session,
+            resume_token: &welcome.resume_token,
+            generation: welcome.generation,
+            outlives_logout: self.config.outlives_logout,
+            transports: &self.config.transports,
+        };
+        write_message(&mut self.write, &msg).await?;
+        let (end, requests) = CoreEnd::from_parts(self.read, self.write, opts);
+        Ok((self.hello, end, requests))
+    }
+
+    /// Refuses the link with a code and a message the window shows, and closes the stream.
+    pub async fn refuse(mut self, code: &str, message: &str) {
+        refuse_and_close(&mut self.write, &HandshakeError::Refused { code: code.into(), message: message.into() }).await;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The window's side.
+
+/// What a window sends in its hello.
+#[derive(Clone, Copy)]
+pub struct WindowHello<'a> {
+    /// The window installation's id.
+    pub id: &'a str,
+    pub key: &'a WindowKeyPair,
+    pub resume: Option<&'a Resume>,
+    pub desktop: Option<&'a RawValue>,
+    pub x11: Option<&'a RawValue>,
+}
+
+impl fmt::Debug for WindowHello<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WindowHello")
+            .field("id", &self.id)
+            .field("key", &self.key)
+            .field("resume", &self.resume)
+            .field("desktop", &self.desktop.map(|d| d.get().len()))
+            .field("x11", &self.x11.map(|d| d.get().len()))
+            .finish()
+    }
+}
+
+/// The core's welcome, as the window receives it.
+#[derive(Debug)]
+pub struct Welcomed {
+    pub core: CoreInfo,
+    /// The transport the accepting side stated (or the core knew).
+    pub transport: Transport,
+    pub window_session: String,
+    pub resume_token: Secret,
+    pub generation: u64,
+    pub outlives_logout: bool,
+    pub transports: Vec<Transport>,
+}
+
+/// Runs the window's side of the handshake on a stream and leaves the stream at the link's first frame. `binding` is
+/// the transport's binding value (the TLS exporter on WSS, empty elsewhere). A window that is the accepting side (a
+/// local link) writes its [`state_transport`] first.
+pub async fn window_handshake<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, binding: &[u8], time_limit: Duration) -> Result<Welcomed, HandshakeError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    match timeout(time_limit, window_steps(read, write, hello, binding)).await {
+        Ok(r) => r,
+        Err(_) => Err(HandshakeError::Timeout),
+    }
+}
+
+async fn window_steps<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, binding: &[u8]) -> Result<Welcomed, HandshakeError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let key = hello.key.public();
+    let msg = HelloOut {
+        kind: "hello",
+        version: VERSION,
+        window: WindowOut { id: hello.id, key: key.to_text() },
+        resume: hello.resume.map(|r| ResumeOut { session: &r.session, token: &r.token }),
+        desktop: hello.desktop,
+        x11: hello.x11,
+    };
+    write_message(write, &msg).await?;
+
+    let m = read_message(read).await?;
+    if let Some(e) = refusal_of(&m) {
+        return Err(e);
+    }
+    let c: ChallengeMsg = serde_json::from_slice(&m).map_err(|_| HandshakeError::Malformed("expected the challenge"))?;
+    if c.kind != "challenge" || !label_ok(&c.instance) {
+        return Err(HandshakeError::Malformed("expected the challenge"));
+    }
+    let nonce: [u8; 32] = key::decode(&c.nonce).ok_or(HandshakeError::Malformed("the nonce is not 32 bytes"))?;
+    let signature = hello.key.sign(&proof_message(&key, &nonce, &c.instance, binding));
+    write_message(write, &ProofMsg { kind: "proof".into(), signature: key::encode(&signature) }).await?;
+
+    let m = read_message(read).await?;
+    if let Some(e) = refusal_of(&m) {
+        return Err(e);
+    }
+    if message_type(&m).as_deref() != Some("welcome") {
+        return Err(HandshakeError::Malformed("expected the welcome"));
+    }
+    let w: WelcomeIn = serde_json::from_slice(&m).map_err(|_| HandshakeError::Malformed("the welcome does not have the expected shape"))?;
+    if w.core.instance != c.instance {
+        return Err(HandshakeError::Malformed("the welcome names another core instance than the challenge"));
+    }
+    if w.core.version != VERSION {
+        return Err(HandshakeError::VersionMismatch { core: w.core.version, window: VERSION.into() });
+    }
+    Ok(Welcomed {
+        core: w.core,
+        transport: w.transport,
+        window_session: w.window_session,
+        resume_token: w.resume_token.0,
+        generation: w.generation,
+        outlives_logout: w.outlives_logout,
+        transports: w.transports,
+    })
+}
+
+/// Runs the window's side of the handshake and opens the link.
+pub async fn connect<R, W>(mut read: R, mut write: W, hello: &WindowHello<'_>, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let welcomed = window_handshake(&mut read, &mut write, hello, binding, time_limit).await?;
+    let (end, questions) = WindowEnd::from_parts(read, write, opts);
+    Ok((welcomed, end, questions))
+}
+
+/// [`connect`] over one byte stream.
+pub async fn connect_stream<S>(stream: S, hello: &WindowHello<'_>, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (r, w) = tokio::io::split(stream);
+    connect(r, w, hello, binding, time_limit, opts).await
+}

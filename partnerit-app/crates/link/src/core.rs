@@ -188,18 +188,16 @@ impl Drop for EndInner {
     }
 }
 
-impl CoreEnd {
-    /// The core's end over one byte stream. Frames start at its first byte (the handshake runs before this).
-    pub fn new<S>(stream: S, opts: Options) -> (CoreEnd, Requests)
-    where
-        S: AsyncRead + AsyncWrite + Send + 'static,
-    {
-        let (r, w) = tokio::io::split(stream);
-        CoreEnd::from_parts(r, w, opts)
+impl fmt::Debug for CoreEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CoreEnd").field("closed", &self.is_closed()).finish()
     }
+}
 
-    /// The core's end over a separate read and write half (ssh's standard streams, a pair of pipes).
-    pub fn from_parts<R, W>(read: R, write: W, opts: Options) -> (CoreEnd, Requests)
+impl CoreEnd {
+    /// The core's end over a stream whose handshake is done: only [`crate::Verified::welcome`] opens one, so no
+    /// frame of a window is read before its key has been proved.
+    pub(crate) fn from_parts<R, W>(read: R, write: W, opts: Options) -> (CoreEnd, Requests)
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
