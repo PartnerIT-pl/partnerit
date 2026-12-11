@@ -493,7 +493,8 @@ answer.
 | `e2e-gate.sh` | hold, measured impact, Cancel, Approve, single use, time-out |
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |
 | `e2e-sync.sh`, `e2e-feed.sh`, `e2e-registry.sh` | synchronisation with a real server: exactly-once delivery, the producers, two stations sharing a registry |
-| `e2e-auth.sh` | the application's login library |
+| `e2e-auth.sh` | the application's login library against the real server: login, offline use, renewal, rotation, revocation, logout; the login page and the return page in headless Chromium; login, refresh and refusal over HTTPS (a TLS terminator in a container, a throwaway CA given through `SSL_CERT_FILE`; the application has no other way to add a root) |
+| `e2e-keystore.sh` | the real key store: `KeyringTokenStore` against gnome-keyring in a private D-Bus session with throwaway directories (the owner's keyring is never reached), and the `storage` error without a Secret Service or without a session bus (the application then keeps the token in memory for the run). Linux only; Windows Credential Manager and macOS Keychain are not exercised yet |
 
 Useful variables: `PARTNERIT_E2E_ONLY="<case>"` runs only the named cases; `PARTNERIT_E2E_CLIS=` runs no agent case;
 `PARTNERIT_E2E_FRESH=1` ignores saved agent outputs; `FIXTURE_PG_WAIT=<seconds>` (default 90) is how long the server fixture waits for PostgreSQL to answer a query. `PARTNERIT_E2E_NESTED=1` makes `e2e-window.sh` and `e2e-mode.sh` open their windows on a private Xvnc display (`tests/e2e_nested.sh`) instead of the desktop, so no window appears and no keyboard focus is taken; unset, the windows open on the current desktop. Saved outputs in `partnerit-app/tmp/e2e*/` are reused only when

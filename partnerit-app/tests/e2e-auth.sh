@@ -5,8 +5,10 @@
 # assertion; exits 0 only when every assertion passed. Takes about two minutes: the ticket lifetime is set to 60 s and
 # the test waits for it to run out.
 #
-# The key store is a file in a temporary directory; the owner's key store is not touched. The container and the server
-# are removed at the end, also after a failure.
+# The key store is a file in a temporary directory; the owner's key store is not touched (the real key stores are
+# exercised by tests/e2e-keystore.sh). Phases `browser-login` (headless Chromium plays the person) and `tls-*` (the
+# server behind a TLS terminator in the container partnerit-test-auth-tls, certificate from a throwaway CA) come after
+# `logout`. The containers and the servers are removed at the end, also after a failure.
 set -uo pipefail
 APP=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$APP/.." && pwd)
@@ -17,7 +19,12 @@ LIM=()
 # shellcheck source=/dev/null
 source "$SERVER/tests/fixture.sh"
 WORK=$(mktemp -d)
-cleanup() { fixture_down; rm -rf "$WORK"; }
+cleanup() {
+  docker rm -f partnerit-test-auth-tls >/dev/null 2>&1
+  [ -n "${TLS_SERVER_PID:-}" ] && kill -- -"$TLS_SERVER_PID" 2>/dev/null
+  fixture_down
+  rm -rf "$WORK"
+}
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
@@ -32,7 +39,12 @@ DRIVER=$(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-auth --example e2e
 
 fixture_up || { echo "FAIL: the server fixture did not start"; exit 1; }
 
+# E2E_ONLY="browser-login tls-login" runs only the named phases (those that need no earlier phase: browser-login and the
+# tls-* ones; run tls-login before tls-untrusted and tls-logout).
+wanted() { [ -z "${E2E_ONLY:-}" ] || [[ " $E2E_ONLY " == *" $1 "* ]]; }
+
 phase() {
+  wanted "$1" || return 0
   echo "# phase $1"
   "${LIM[@]}" "$DRIVER" "$1" 2>&1 | tee -a "$LOG"
   [ "${PIPESTATUS[0]}" -eq 0 ] || FAILS=$((FAILS+1))
@@ -54,6 +66,65 @@ phase crash-recover
 phase revoke-device
 phase revoke-sessions
 phase logout
+
+# ---- the real browser: headless Chromium plays the person (the login page, the two steps, the return page)
+if command -v "${E2E_CHROMIUM:-chromium}" >/dev/null 2>&1; then
+  phase browser-login
+else
+  echo "SKIP: Chromium is not installed (E2E_CHROMIUM names its path); the real-browser phase did not run"
+fi
+
+# ---- TLS: the same server behind a TLS terminator in a container, with a certificate from a throwaway CA. The
+# application trusts it through SSL_CERT_FILE (the platform verifier of rustls reads it on Linux; there is no other way
+# to add a root in the application), the test helper through NODE_EXTRA_CA_CERTS. A second server process serves the
+# same database under an https address (the issuer of the tickets is the server's address).
+TLS_DIR="$WORK/tls"
+TLS_PORT=${E2E_TLS_PORT:-38483}
+TLS_BACKEND_PORT=${E2E_TLS_BACKEND_PORT:-38482}
+TLS_CONTAINER=partnerit-test-auth-tls
+TLS_URL="https://127.0.0.1:$TLS_PORT"
+tls_ready=0
+tls_certificates() {
+  mkdir -p "$TLS_DIR" || return 1
+  local name
+  for name in ca other-ca; do
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=PartnerIT test CA $name" \
+      -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign -keyout "$TLS_DIR/$name.key" -out "$TLS_DIR/$name.pem" 2>/dev/null || return 1
+  done
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=127.0.0.1" -keyout "$TLS_DIR/leaf.key" -out "$TLS_DIR/leaf.csr" 2>/dev/null || return 1
+  printf 'subjectAltName=IP:127.0.0.1,DNS:localhost\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n' >"$TLS_DIR/leaf.ext"
+  openssl x509 -req -in "$TLS_DIR/leaf.csr" -CA "$TLS_DIR/ca.pem" -CAkey "$TLS_DIR/ca.key" -CAcreateserial -days 2 -extfile "$TLS_DIR/leaf.ext" -out "$TLS_DIR/leaf.pem" 2>/dev/null || return 1
+  chmod 644 "$TLS_DIR"/*.pem "$TLS_DIR/leaf.key"
+}
+if command -v openssl >/dev/null 2>&1 && tls_certificates; then
+  docker rm -f "$TLS_CONTAINER" >/dev/null 2>&1
+  if docker run -d --name "$TLS_CONTAINER" --network host -v "$TLS_DIR:/tls:ro" -v "$APP/tests/auth/tls-proxy.py:/tls-proxy.py:ro" python:3-alpine python /tls-proxy.py "$TLS_PORT" "$TLS_BACKEND_PORT" /tls/leaf.pem /tls/leaf.key >/dev/null; then
+    TLS_SERVER_LOG="$WORK/tls-server.log"
+    setsid env NITRO_HOST=127.0.0.1 NITRO_PORT="$TLS_BACKEND_PORT" BASE_URL="$TLS_URL" TRUST_PROXY=true "${LIM[@]}" bash -c "cd '$SERVER' && exec node .output/server/index.mjs" >"$TLS_SERVER_LOG" 2>&1 &
+    TLS_SERVER_PID=$!
+    for _ in $(seq 1 80); do
+      curl -s --cacert "$TLS_DIR/ca.pem" "$TLS_URL/api/health" 2>/dev/null | grep -q '"status":"ok"' && { tls_ready=1; break; }
+      sleep 0.5
+    done
+  fi
+fi
+if [ $tls_ready -eq 1 ]; then
+  tls_phase() { # <phase> <variable=value>...
+    local name=$1; shift
+    wanted "$name" || return 0
+    echo "# phase $name ($*)"
+    env E2E_BASE_URL="$TLS_URL" NODE_EXTRA_CA_CERTS="$TLS_DIR/ca.pem" "$@" "${LIM[@]}" "$DRIVER" "$name" 2>&1 | tee -a "$LOG"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || FAILS=$((FAILS+1))
+  }
+  tls_phase tls-login SSL_CERT_FILE="$TLS_DIR/ca.pem"
+  tls_phase tls-untrusted SSL_CERT_FILE="$TLS_DIR/other-ca.pem" E2E_TLS_CASE=wrong-ca
+  tls_phase tls-untrusted E2E_TLS_CASE=no-ca
+  tls_phase tls-logout SSL_CERT_FILE="$TLS_DIR/ca.pem"
+else
+  echo "FAIL: the TLS terminator or the https server did not start (openssl, docker or the image python:3-alpine missing?)"
+  FAILS=$((FAILS+1))
+  [ -f "${TLS_SERVER_LOG:-/nonexistent}" ] && tail -5 "$TLS_SERVER_LOG"
+fi
 
 if grep -q '^FAIL:' "$LOG"; then FAILS=$((FAILS+1)); fi
 echo "# $(grep -c '^PASS:' "$LOG") passed, $(grep -c '^FAIL:' "$LOG") failed"

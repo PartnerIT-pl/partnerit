@@ -95,7 +95,9 @@ pub struct FakeState {
     pub reuse_window_open: bool,
     /// When set, the token endpoint answers with this status and body instead of working.
     pub token_override: Option<(u16, String)>,
-    pub token_delay_ms: u64,
+    /// While set, the token endpoint holds every request (it answers when the test clears the flag): a test decides
+    /// when the answer comes, so it does not depend on how fast the machine is.
+    pub token_hold: bool,
     pub revocation_endpoint: bool,
     pub revoked: Vec<String>,
 }
@@ -129,7 +131,7 @@ impl Fake {
             last_answer: None,
             reuse_window_open: true,
             token_override: None,
-            token_delay_ms: 0,
+            token_hold: false,
             revocation_endpoint: true,
             revoked: vec![],
         }));
@@ -273,9 +275,8 @@ fn route(state: &Arc<Mutex<FakeState>>, clock: &ManualClock, issuer: &str, metho
             (200, "{}".into())
         }
         ("POST", "/api/auth/oauth2/token") => {
-            let delay = state.lock().unwrap().token_delay_ms;
-            if delay > 0 {
-                std::thread::sleep(Duration::from_millis(delay));
+            while state.lock().unwrap().token_hold {
+                std::thread::sleep(Duration::from_millis(2));
             }
             let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
             let mut s = state.lock().unwrap();

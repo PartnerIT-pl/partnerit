@@ -3,6 +3,7 @@ mod common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::{Rig, START};
 use partnerit_auth::{Clock, AuthError, AuthEvent, AuthManager, EndReason, MemoryTokenStore, Refusal, Secret, SessionState, TokenStore};
@@ -447,17 +448,25 @@ fn two_concurrent_renewals_send_one_request() {
     let manager = Arc::new(rig.manager());
     rig.login(&manager);
     let base = refresh_requests(&rig);
-    rig.fake.state.lock().unwrap().token_delay_ms = 400;
+    // The server holds the answer until the request has arrived and all four callers are on their way into the
+    // renewal: the answer is released by state, not after a guessed time.
+    rig.fake.state.lock().unwrap().token_hold = true;
+    let entered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let results = Arc::new(Mutex::new(vec![]));
     let threads: Vec<_> = (0..4)
         .map(|_| {
-            let (m, r) = (manager.clone(), results.clone());
+            let (m, r, e) = (manager.clone(), results.clone(), entered.clone());
             std::thread::spawn(move || {
+                e.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let result = m.renew_now();
                 r.lock().unwrap().push(result);
             })
         })
         .collect();
+    while entered.load(std::sync::atomic::Ordering::SeqCst) < 4 || refresh_requests(&rig) == base {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    rig.fake.state.lock().unwrap().token_hold = false;
     for t in threads {
         t.join().unwrap();
     }

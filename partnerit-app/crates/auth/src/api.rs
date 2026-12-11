@@ -45,10 +45,25 @@ pub(crate) struct Api {
     base: String,
 }
 
+/// True when the TLS handshake failed because the server's certificate was not accepted (an unknown issuer, an expired
+/// or a wrong-name certificate). Only a yes/no comes out: the texts of the chain may name the host.
+fn certificate_refused(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut link = Some(error);
+    while let Some(current) = link {
+        if matches!(current.downcast_ref::<rustls::Error>(), Some(rustls::Error::InvalidCertificate(_))) || current.to_string().to_ascii_lowercase().contains("certificate") {
+            return true;
+        }
+        link = current.source();
+    }
+    false
+}
+
 fn network(error: reqwest::Error) -> AuthError {
     let error = error.without_url();
     let kind = if error.is_timeout() {
         "timeout"
+    } else if certificate_refused(&error) {
+        "the TLS certificate of the server was not accepted"
     } else if error.is_connect() {
         "connection failed"
     } else {

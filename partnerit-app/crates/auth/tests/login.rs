@@ -69,10 +69,25 @@ fn a_second_login_registers_nothing_new() {
 #[test]
 fn a_callback_with_the_wrong_state_is_refused_and_never_reaches_the_token_endpoint() {
     let rig = Rig::new();
-    let (result, browser) = try_login(&rig, Behaviour::WrongState { then_normal: false }, |c| c.login_timeout = Duration::from_millis(600));
-    assert_eq!(result.unwrap_err(), AuthError::LoginTimeout, "the listener keeps waiting: a stray request cannot end a login");
+    let manager = rig.manager();
+    let browser = Arc::new(TestBrowser::new(&rig.fake, Behaviour::WrongState { then_normal: false }));
+    let cancel = CancelToken::new();
+    // The login is ended by the cancellation once the listener has answered the stray request: by state, not after a
+    // guessed time.
+    let (b, c) = (browser.clone(), cancel.clone());
+    let watcher = std::thread::spawn(move || {
+        while b.pages.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        c.cancel();
+    });
+    let result = manager.login(&*browser, &cancel);
+    watcher.join().unwrap();
+    browser.join();
+    assert_eq!(result.unwrap_err(), AuthError::LoginCancelled, "the listener keeps waiting: a stray request cannot end a login");
     assert_eq!(rig.fake.token_requests(), 0);
     let pages = browser.pages.lock().unwrap();
+    assert_eq!(pages.len(), 1);
     assert_eq!(pages[0].0, 400);
     assert!(!pages[0].1.contains("evil") && !pages[0].1.contains("script"), "the page must not echo the request");
 }

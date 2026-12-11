@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -77,12 +77,21 @@ impl TokenStore for FileStore {
 /// very login is about to serve.
 struct HelperBrowser {
     email: String,
+    /// The helper command that plays the browser: `browser` (plain HTTP requests) or `chromium` (headless Chromium).
+    command: &'static str,
     children: Mutex<Vec<Child>>,
+    /// The answers of the helper processes, in the order `finish` collected them.
+    answers: Mutex<Vec<Value>>,
+    opened: AtomicUsize,
 }
 
 impl HelperBrowser {
     fn new(email: &str) -> Self {
-        HelperBrowser { email: email.into(), children: Mutex::new(vec![]) }
+        Self::with_command("browser", email)
+    }
+
+    fn with_command(command: &'static str, email: &str) -> Self {
+        HelperBrowser { email: email.into(), command, children: Mutex::new(vec![]), answers: Mutex::new(vec![]), opened: AtomicUsize::new(0) }
     }
 
     /// Waits for the helper processes and returns whether all of them completed the callback.
@@ -92,6 +101,7 @@ impl HelperBrowser {
             let output = child.wait_with_output().expect("the helper ends");
             let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
             all_ok &= answer["ok"] == true;
+            self.answers.lock().unwrap().push(answer.clone());
             if answer["ok"] != true {
                 println!("# the browser helper reported: {}", String::from_utf8_lossy(&output.stdout).trim());
                 println!("# {}", String::from_utf8_lossy(&output.stderr).trim());
@@ -103,7 +113,8 @@ impl HelperBrowser {
 
 impl BrowserOpener for HelperBrowser {
     fn open(&self, url: &str) -> Result<(), String> {
-        let child = Command::new(env("E2E_NODE")).arg(env("E2E_HELPER")).args(["browser", url, &self.email]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        let child = Command::new(env("E2E_NODE")).arg(env("E2E_HELPER")).args([self.command, url, &self.email]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
         self.children.lock().unwrap().push(child);
         Ok(())
     }
@@ -314,6 +325,73 @@ fn phase_logout() {
     check(p.manager(false).state() == SessionState::LoggedOut, "a restart after the logout finds nothing to restore");
 }
 
+/// The login in a real browser: headless Chromium opens the authorization URL, the server's login page renders, the two
+/// steps are completed and the browser lands on the application's return page.
+fn phase_browser_login() {
+    let p = Profile::new("chromium");
+    let m = p.manager(false);
+    let browser = HelperBrowser::with_command("chromium", "alice@example.invalid");
+    let result = m.login(&browser, &CancelToken::new());
+    let completed = browser.finish();
+    let answer = browser.answers.lock().unwrap().first().cloned().unwrap_or(Value::Null);
+    check(completed, &format!("headless Chromium went through the login page to the return page (answer: {})", if completed { "ok".to_string() } else { answer.to_string() }));
+    let seen = &answer["seen"];
+    check(seen["login"]["heading"] == "Sign in" && seen["login"]["title"].as_str().is_some_and(|t| t.contains("Sign in")), &format!("the login page rendered with its heading and title ({})", seen["login"]["heading"]));
+    check(seen["login"]["device_notice"] == true, "the login page names the device that asks (the notice is in the rendered page)");
+    check(seen["login"]["step"].as_str().is_some_and(|t| t.contains("Step 1 of 2")), "the first step is the password");
+    check(seen["code_step"].as_str().is_some_and(|t| t.contains("Step 2 of 2")), "the second step, the code, followed the password in the same page");
+    check(seen["return"]["path"] == "/callback" && seen["return"]["heading"] == "Signed in", &format!("the application's return page rendered its success heading ({})", seen["return"]["heading"]));
+    check(seen["return"]["text"].as_str().is_some_and(|t| t.contains("You can close this tab")), "the return page tells the user to close the tab");
+    check(seen["exceptions"] == 0, "the login page threw no script exception");
+    match result {
+        Ok(ticket) => check(m.state() == SessionState::Valid && ticket.device_id.starts_with("partnerit_dev_"), "the application's login completed: a valid ticket for the registered device"),
+        Err(e) => check(false, &format!("the application's login completed ({})", e.code())),
+    }
+}
+
+/// Login and refresh over HTTPS. The server's address is https and its certificate is signed by a throwaway CA that the
+/// script put into SSL_CERT_FILE (the platform verifier of rustls reads it on Linux).
+fn phase_tls_login() {
+    check(env("E2E_BASE_URL").starts_with("https://"), "the server is reached over https");
+    let p = Profile::new("tls");
+    let m = p.manager(false);
+    let Ok(ticket) = login(&p, &m, "alice@example.invalid") else { return check(false, "the login over TLS succeeded") };
+    check(m.state() == SessionState::Valid && ticket.device_id.starts_with("partnerit_dev_"), "the full login over TLS (registration, key set, code exchange) gave a valid ticket");
+    check(p.data_path("jwks.json").exists() && p.token().is_some(), "the key set was fetched and the refresh token stored over TLS");
+    let before = p.token();
+    check(m.renew_now().is_ok() && p.token() != before && p.token().is_some(), "the refresh over TLS renewed the ticket and rotated the token");
+    p.save_copy("rt-tls");
+}
+
+fn phase_tls_logout() {
+    let p = Profile::new("tls");
+    let m = p.manager(false);
+    check(m.logout().is_ok_and(|o| o.server_revoked), "the logout over TLS revoked the token at the server");
+    check(p.token().is_none(), "the stored token is gone after the logout");
+}
+
+/// The same server, a certificate the application does not trust (a CA that did not sign it, or none given): the
+/// requests are refused as a network error and nothing stored is touched.
+fn phase_tls_untrusted() {
+    let case = std::env::var("E2E_TLS_CASE").unwrap_or_default();
+    let p = Profile::new(&format!("tls-bad-{case}"));
+    let m = p.manager(false);
+    let browser = HelperBrowser::new("alice@example.invalid");
+    let before = browser_runs();
+    let error = m.login(&browser, &CancelToken::new()).err();
+    println!("# {case}: the login was refused with: {error:?}");
+    check(error.as_ref().is_some_and(|e| e.code() == "network"), &format!("{case}: the login to a server with an untrusted certificate fails with the error code \"network\""));
+    check(error.as_ref().is_some_and(|e| e.to_string().contains("certificate")), &format!("{case}: the message names the certificate"));
+    check(browser.opened.load(Ordering::SeqCst) == 0 && browser_runs() == before, &format!("{case}: no browser was opened for a server that cannot be trusted"));
+    check(p.token().is_none() && m.state() == SessionState::LoggedOut, &format!("{case}: nothing was stored"));
+    // The installation that logged in over TLS earlier: its renewal is refused the same way and its token is left alone.
+    let known = Profile::new("tls");
+    let kept = known.token();
+    let manager = known.manager(false);
+    let renewal = manager.renew_now().err();
+    check(renewal.as_ref().is_some_and(|e| e.code() == "network") && kept.is_some() && known.token() == kept, &format!("{case}: a renewal over an untrusted certificate is a network error and leaves the stored token alone"));
+}
+
 fn main() {
     let phase = std::env::args().nth(1).unwrap_or_default();
     match phase.as_str() {
@@ -326,6 +404,10 @@ fn main() {
         "revoke-device" => phase_revoke_device(),
         "revoke-sessions" => phase_revoke_sessions(),
         "logout" => phase_logout(),
+        "browser-login" => phase_browser_login(),
+        "tls-login" => phase_tls_login(),
+        "tls-untrusted" => phase_tls_untrusted(),
+        "tls-logout" => phase_tls_logout(),
         other => {
             eprintln!("unknown phase {other:?}");
             std::process::exit(2);
