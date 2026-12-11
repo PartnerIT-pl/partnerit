@@ -17,6 +17,7 @@ FIXTURE_ROOT=$(cd "$FIXTURE_SERVER_DIR/.." && pwd)
 FIXTURE_PG=${FIXTURE_PG:-partnerit-test-auth-pg}
 FIXTURE_PG_PORT=${FIXTURE_PG_PORT:-54881}
 FIXTURE_SERVER_PORT=${FIXTURE_SERVER_PORT:-38481}
+FIXTURE_PG_WAIT=${FIXTURE_PG_WAIT:-90}   # seconds to wait for PostgreSQL to answer a query
 FIXTURE_TMP=""
 FIXTURE_SERVER_PID=""
 # One run at a time: the container name and the ports are fixed, so a second run waits for the first (up to
@@ -108,11 +109,21 @@ fixture_up() {
   echo "# starting PostgreSQL ($FIXTURE_PG, 127.0.0.1:$FIXTURE_PG_PORT)"
   docker rm -f "$FIXTURE_PG" >/dev/null 2>&1
   docker run -d --name "$FIXTURE_PG" -p "127.0.0.1:$FIXTURE_PG_PORT:5432" -e POSTGRES_PASSWORD=test-only-fake-pg-password -e POSTGRES_DB=partnerit_test postgres:17-alpine >/dev/null || { echo "fixture: PostgreSQL did not start" >&2; return 1; }
-  # Readiness is asked over TCP (`-h 127.0.0.1`), not over the Unix socket: the image first runs a temporary server
-  # for its initialisation, which listens on the socket only and is then restarted. A check on the socket succeeded
-  # during that phase, and the migration then met the restart ("migration failed ... CREATE SCHEMA", seen under load).
-  for _ in $(seq 1 60); do docker exec "$FIXTURE_PG" pg_isready -h 127.0.0.1 -U postgres -d partnerit_test >/dev/null 2>&1 && break; sleep 0.5; done
-  docker exec "$FIXTURE_PG" pg_isready -h 127.0.0.1 -U postgres -d partnerit_test >/dev/null 2>&1 || { echo "fixture: PostgreSQL is not ready" >&2; return 1; }
+  # Readiness is a real query over TCP (`-h 127.0.0.1`), not pg_isready and not the Unix socket: the image first runs a
+  # temporary server for its initialisation, which listens on the socket only and is then restarted, and pg_isready
+  # can pass in the gap before that restart ("migration failed ... CREATE SCHEMA", seen twice under load). A query that
+  # returns a row over TCP can only be answered by the final server. The limit is FIXTURE_PG_WAIT seconds (default 90:
+  # a loaded workstation needed more than the former 30).
+  local waited=0
+  until docker exec "$FIXTURE_PG" psql -h 127.0.0.1 -U postgres -d partnerit_test -tAc 'select 1' 2>/dev/null | grep -qx 1; do
+    waited=$((waited + 1))
+    if [ "$waited" -gt $((FIXTURE_PG_WAIT * 2)) ]; then
+      echo "fixture: PostgreSQL did not answer a query within $FIXTURE_PG_WAIT s (FIXTURE_PG_WAIT)" >&2
+      docker logs --tail 20 "$FIXTURE_PG" >&2 2>&1
+      return 1
+    fi
+    sleep 0.5
+  done
 
   local stale=""
   if [ -f "$FIXTURE_SERVER_DIR/.output/server/index.mjs" ]; then

@@ -59,8 +59,11 @@ echo "# starting PostgreSQL ($PG, 127.0.0.1:$PG_PORT)"
 docker rm -f "$PG" >/dev/null 2>&1
 docker run -d --name "$PG" -p "127.0.0.1:$PG_PORT:5432" -e POSTGRES_PASSWORD=test-only-fake-pg-password -e POSTGRES_DB=partnerit_test postgres:17-alpine >/dev/null || { echo "FAIL: PostgreSQL did not start"; exit 1; }
 # Over TCP, not the Unix socket: see the same wait in tests/fixture.sh (the image's temporary initialisation server).
-for _ in $(seq 1 60); do docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -d partnerit_test >/dev/null 2>&1 && break; sleep 0.5; done
-docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -d partnerit_test >/dev/null 2>&1 || { echo "FAIL: PostgreSQL is not ready"; exit 1; }
+# Readiness is a real query over TCP: pg_isready can pass in the gap before the image's restart after its
+# initialisation, and the migration then fails. The limit is PARTNERIT_PG_WAIT seconds (default 90).
+PG_WAIT=${PARTNERIT_PG_WAIT:-90}
+for _ in $(seq 1 $((PG_WAIT * 2))); do docker exec "$PG" psql -h 127.0.0.1 -U postgres -d partnerit_test -tAc 'select 1' 2>/dev/null | grep -qx 1 && PG_UP=1 && break; sleep 0.5; done
+[ -n "${PG_UP:-}" ] || { echo "FAIL: PostgreSQL did not answer a query within $PG_WAIT s"; exit 1; }
 
 echo "# building the server"
 "${HEAVY[@]}" npx nuxt build >"$TMP/build.log" 2>&1 || { echo "FAIL: build"; tail -30 "$TMP/build.log"; exit 1; }
