@@ -481,6 +481,30 @@
   flex-shrink: 1;
 }
 
+/* A cramped bar lays its tools out as one line of text that may break between any two tools (job-osn). As flex items
+   the groups wrapped as blocks: the second group went whole to a row of its own and wrapped there again, three rows
+   of tools at 200 % text in an 800x600 window, where two rows hold them all. The groups keep their elements, roles and
+   names; only their boxes become inline, and the DOM order stays the reading and the focus order (css-layout: no
+   visual reordering of interactive content). The second group keeps its start padding, so the groups stay told apart
+   where they share a row. The width the tools need is measured the same way in either
+   layout (TerminalWorkspace.vue), so the bar does not flip between the two. */
+.topbar[data-cramped='true'] .toolbar {
+  display: block;
+  /* The lines are as tall as the tools; no strut of text adds to them. */
+  line-height: 0;
+}
+
+.topbar[data-cramped='true'] .toolbar-group {
+  display: inline;
+}
+
+.topbar[data-cramped='true'] .toolbar .tool {
+  margin-block: calc(var(--space-1) / 2);
+  margin-inline-end: var(--space-1);
+  vertical-align: middle;
+}
+
+
 /* In a cramped bar the selected tab's mark keeps its icon only, as the other tabs do, so its title stays readable;
    the words stay in the tab's accessible name. */
 .topbar[data-cramped='true'] .tab-flag-label {

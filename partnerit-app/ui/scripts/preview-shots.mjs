@@ -673,10 +673,15 @@ const check = (ok, what, detail) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}: keys: ${what}${ok ? '' : ` (${detail})`}`)
   if (!ok) keyFailures++
 }
-/** One group of checks: a step that throws (a wait that timed out) is a failure of that group, and the rest goes on. */
+/**
+ * One group of checks: a step that throws (a wait that timed out) is a failure of that group, and the rest goes on.
+ * Each group sets up its own state, so that any group runs alone (--keys): it starts in the default window and opens
+ * its own page; nothing carries over from the group before it, not even a window size left by one that failed.
+ */
 async function group(mode, title, fn) {
   if (onlyKeys && !title.includes(onlyKeys)) return
   try {
+    await setup({})
     await fn((ok, what, detail) => check(ok, `${mode}: ${what}`, detail))
   } catch (e) {
     check(false, `${mode}: ${title}`, String(e.message ?? e).slice(0, 200))
@@ -704,6 +709,7 @@ async function keyChecks(mode, extra) {
   })
 
   await group(mode, 'the tab strip', async (ok) => {
+    await open(`tab=1${extra}`)
     await evaluate(`document.querySelector('[role=tab][aria-selected=true]').focus()`)
     await key('ArrowRight')
     const sel = await evaluate(`document.activeElement.getAttribute('role') + ':' + document.activeElement.getAttribute('aria-selected') + ':' + document.activeElement.dataset.key`)
@@ -869,6 +875,7 @@ async function keyChecks(mode, extra) {
   })
 
   await group(mode, 'a side panel', async (ok) => {
+    await open(`tab=1${extra}`)
     await evaluate(`document.querySelector('[data-testid=sessions-entry]').focus()`)
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=sessions-panel]').getClientRects().length`)
@@ -880,6 +887,7 @@ async function keyChecks(mode, extra) {
   })
 
   await group(mode, 'the audit view', async (ok) => {
+    await open(`tab=1${extra}`)
     await evaluate(`document.querySelector('[data-testid=audit-entry]').focus()`)
     await key('Enter')
     await waitFor(`document.activeElement?.id === 'audit-title'`)
@@ -906,6 +914,7 @@ async function keyChecks(mode, extra) {
   })
 
   await group(mode, 'the account menu', async (ok) => {
+    await open(`tab=1${extra}`)
     await evaluate(`document.getElementById('account-trigger').focus()`)
     await key('ArrowDown')
     await sleep(300)
@@ -958,6 +967,7 @@ async function keyChecks(mode, extra) {
   })
 
   await group(mode, 'the host-key question', async (ok) => {
+    await open(`tab=1${extra}`)
     await evaluate(`window.__preview.ask('hostkey')`)
     await waitFor(`document.querySelector('[data-testid=prompt-dialog]')`)
     await sleep(100)
@@ -975,6 +985,7 @@ async function keyChecks(mode, extra) {
   })
 
   await group(mode, 'the password questions', async (ok) => {
+    await open(`tab=1${extra}`)
     // The kinds are told apart by heading and field label.
     const seen = []
     for (const kind of ['password', 'passphrase', 'code', 'su']) {

@@ -1314,6 +1314,14 @@ input[type='checkbox'] {
     clip-path: inset(50%);
     white-space: nowrap;
   }
+
+  /* A tool that shows its icon alone is an icon button: square at its target size, its count close to the icon. The
+     padding a label needs would make each tool a third wider, which at a large text size wraps the bar onto another
+     row (job-osn). */
+  .tool {
+    gap: var(--space-1);
+    padding-inline: var(--space-1);
+  }
 }
 
 @media (forced-colors: active) {
