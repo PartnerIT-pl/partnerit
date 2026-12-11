@@ -281,7 +281,7 @@ the panel the keyboard starts on Cancel.
 
 The window follows the system's light or dark appearance and forced colours, takes its text size from the WebView,
 and holds its layout from 800 × 600 and at twice the default text size. The page runs under a strict
-Content-Security-Policy: only its own scripts and styles, no remote content, no `eval`.
+Content-Security-Policy: only its own scripts and styles, no `style` attributes, no remote content, no `eval`.
 </details>
 
 <details>
@@ -447,9 +447,10 @@ npm run check:contrast                           # colour pairs of both themes a
 
 The preview takes the state from the address (for example `?view=audit`, `?panel=approvals&holds=2`, `lang=pl`,
 `fallback=1` to force the CSS and script fallbacks); the picture at the top of this file is
-`?tab=2&panel=approvals`. `npm run build` fails when anything of the preview reaches `dist/`. `npm run screenshots`
-renders every view in light, dark, 800 × 600, 2560 × 1080, twice the text size, fallbacks, forced colours and Polish,
-looks for clipped or covered controls and low contrast, runs the keyboard checks, and exits 1 on any finding.
+`?tab=2&panel=approvals`. `npm run build` fails when anything of the preview reaches `dist/` or the bundle writes a `style` attribute, which
+the window's policy blocks. `npm run screenshots` renders every view in light, dark, 800 × 600, 2560 × 1080, twice the
+text size, fallbacks, forced colours and Polish under the window's style policy, looks for clipped or covered controls,
+low contrast and policy violations, runs the keyboard checks, and exits 1 on any finding.
 </details>
 
 ### Server

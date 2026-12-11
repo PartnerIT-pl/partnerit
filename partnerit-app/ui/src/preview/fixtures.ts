@@ -346,6 +346,9 @@ export const SHELL_OUTPUT = [
   'drwxr-xr-x  5 fake-user fake-user 4096 Dec  8 09:12 \x1b[1;34msrc\x1b[0m',
   '-rwxr-xr-x  1 fake-user fake-user  220 Dec  2 11:05 \x1b[1;32mdeploy.sh\x1b[0m',
   '\x1b[33mwarning:\x1b[0m 2 files changed since the last deploy',
+  // 24-bit colour (SGR 38;2), as the agent CLIs print it: the terminal paints it through the path that once set a style
+  // attribute, which the window's CSP blocks (vite.config.ts); the preview fails on such a violation.
+  '\x1b[38;2;64;160;43m✓\x1b[0m lint passed, \x1b[38;2;64;160;43m0\x1b[0m problems',
   '\x1b[1;32mfake-user@workstation\x1b[0m:\x1b[1;34m~/projects/demo-site\x1b[0m$ ',
 ].join('\r\n')
 

@@ -6,12 +6,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build && node scripts/check-no-preview.mjs",
+    "build": "vue-tsc --noEmit && vite build && node scripts/check-no-preview.mjs && node scripts/check-csp-bundle.mjs",
     "preview": "vite preview",
     "preview:ui": "vite --host 127.0.0.1 --port 5174 --strictPort",
     "check:i18n": "node scripts/check-i18n.mjs",
     "check:contrast": "node scripts/check-contrast.mjs",
     "check:no-preview": "node scripts/check-no-preview.mjs",
+    "check:csp-bundle": "node scripts/check-csp-bundle.mjs",
     "screenshots": "node scripts/preview-shots.mjs"
   },
   "dependencies": {

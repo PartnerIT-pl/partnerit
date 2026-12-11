@@ -12,7 +12,9 @@
 // Every screenshot is followed by a layout check of the same page (`LINT` lines): a control outside the window or
 // covered by something else, a control smaller than 24 px, a button without a name, text clipped without an ellipsis,
 // a page that scrolls sideways. The keyboard checks (`PASS`/`FAIL` lines) run in the normal mode and with every newer
-// platform feature switched off. The script exits 1 when a keyboard check fails or the layout check finds something.
+// platform feature switched off. Every page runs under the window's style policy (vite.config.ts sends it), and a
+// violation of it on any page is a `FAIL: csp:` line. The script exits 1 when a keyboard check fails, the layout check
+// finds something or the policy was violated.
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -133,6 +135,21 @@ const page = (method, params) => send(method, params, sessionId)
 await page('Page.enable')
 await page('Runtime.enable')
 
+// The window forbids style attributes (`style-src-attr 'none'`); the preview's pages get the same style policy from the
+// Vite server, and each page records what the policy blocked. open() collects the record of the page it leaves.
+const policy = (await fetch(BASE)).headers.get('content-security-policy') ?? ''
+if (!policy.includes("style-src-attr 'none'")) throw new Error(`the preview is not served with the window's style policy (got "${policy}")`)
+await page('Page.addScriptToEvaluateOnNewDocument', {
+  source: `window.__cspViolations = []
+document.addEventListener('securitypolicyviolation', (e) => window.__cspViolations.push(e.violatedDirective + ' blocked ' + (e.blockedURI || 'inline') + (e.sourceFile ? ' in ' + e.sourceFile.replace(location.origin, '').replace(/\\?.*$/, '') + ':' + e.lineNumber + ':' + e.columnNumber : '')))`,
+})
+const cspSeen = new Map()
+let cspPage = null
+async function collectCsp() {
+  if (cspPage === null) return
+  for (const v of (await evaluate('(window.__cspViolations ?? []).splice(0)').catch(() => [])) ?? []) cspSeen.set(v, [...(cspSeen.get(v) ?? []), cspPage])
+}
+
 const evaluate = async (expression) => {
   const r = await page('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
   if (r.exceptionDetails) throw new Error(`${expression.slice(0, 200)}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`)
@@ -161,6 +178,8 @@ async function setup({ width = 1280, height = 800, dark = false, forced = false,
 }
 
 async function open(query) {
+  await collectCsp()
+  cspPage = query
   await page('Page.navigate', { url: `${BASE}?${query}` })
   await waitFor(`document.querySelector('#app')?.children.length`)
   await waitFor('window.__preview?.ready')
@@ -1443,7 +1462,10 @@ if (!args.includes('--no-keys')) {
 
 const features = await evaluate(`import('/src/features.ts').then((m) => m.featureReport())`).catch(() => null)
 if (features) console.log(`# chromium features: ${Object.entries(features).map(([k, v]) => `${k}=${v ? 'yes' : 'no'}`).join(' ')}`)
+await collectCsp()
+for (const [v, where] of cspSeen) console.log(`FAIL: csp: ${v} [${where.length} page(s): ${where.slice(0, 4).join(' | ')}${where.length > 4 ? ' | …' : ''}]`)
+console.log(cspSeen.size ? `csp: ${cspSeen.size} kind(s) of violation` : `csp: no violation of the window's style policy (${policy})`)
 ws.close()
 cleanup()
 if (!args.includes('--no-keys')) console.log(keyFailures ? `keys: ${keyFailures} failure(s)` : 'keys: all checks passed')
-process.exit(keyFailures || lintFindings ? 1 : 0)
+process.exit(keyFailures || lintFindings || cspSeen.size ? 1 : 0)
