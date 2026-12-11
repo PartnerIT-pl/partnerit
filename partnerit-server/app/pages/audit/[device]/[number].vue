@@ -111,7 +111,9 @@ const prevHash = computed(() => (typeof data.value?.payload?.prev === 'string' ?
           <dt>{{ t('audit.ownHash') }}</dt>
           <dd><CopyValue v-if="record.hash" :value="record.hash" :what="t('audit.ownHash')" /><NoValue v-else /></dd>
           <dt>{{ t('common.deviceId') }}</dt>
-          <dd><CopyValue :value="device" :what="t('common.deviceId')" /></dd>
+          <!-- The identifier is the device's OAuth client id (`partnerit_dev_…`), which looks like a token: the note says
+               what it is (job-22h). -->
+          <dd><CopyValue :value="device" :what="t('common.deviceId')" /><span class="cell-sub">{{ t('common.deviceIdHint') }}</span></dd>
         </dl>
       </section>
 

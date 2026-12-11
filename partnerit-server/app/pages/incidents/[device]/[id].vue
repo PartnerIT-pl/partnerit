@@ -108,7 +108,9 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
           <dt>{{ t('common.device') }}</dt>
           <dd><NamedRef :value="incident.device" :what="t('common.deviceId')" /></dd>
           <dt>{{ t('common.deviceId') }}</dt>
-          <dd><CopyValue :value="device" :what="t('common.deviceId')" /></dd>
+          <!-- The identifier is the device's OAuth client id (`partnerit_dev_…`), which looks like a token: the note says
+               what it is (job-22h). -->
+          <dd><CopyValue :value="device" :what="t('common.deviceId')" /><span class="cell-sub">{{ t('common.deviceIdHint') }}</span></dd>
           <dt>{{ t('common.uploadedBy') }}</dt>
           <dd><NamedRef :value="incident.uploaded_by" :what="t('common.userId')" /></dd>
           <template v-if="refused">

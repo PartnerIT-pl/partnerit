@@ -15,6 +15,7 @@
     "timesUtc": "All times are UTC.",
     "device": "Device",
     "deviceId": "Device identifier",
+    "deviceIdHint": "The public OAuth client ID of the device. It is not a secret.",
     "user": "User",
     "userId": "User identifier",
     "system": "System",
@@ -106,6 +107,7 @@
     "any": "Any",
     "from": "From (UTC date)",
     "to": "To (UTC date)",
+    "dateFormat": "As YYYY-MM-DD, for example 2026-12-01.",
     "identifier": "The exact identifier.",
     "noMatch": "Nothing matches these filters",
     "noMatchHint": "Change a filter or clear them all."
