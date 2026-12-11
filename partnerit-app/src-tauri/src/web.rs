@@ -85,7 +85,8 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tauri::ipc::{Channel, InvokeResponseBody, Response};
+use partnerit_services::ui::FrameSink;
+use tauri::ipc::Response;
 use tauri::State;
 
 /// The web part of one login.
@@ -132,7 +133,7 @@ impl WebLayer {
     }
 
     /// Starts sending the session's page to `channel`.
-    pub fn open_view(&self, session: Arc<partnerit_web_tools::Session>, channel: Channel<InvokeResponseBody>) -> ViewOpened {
+    pub fn open_view(&self, session: Arc<partnerit_web_tools::Session>, channel: Arc<dyn FrameSink>) -> ViewOpened {
         let paused = session.paused();
         let settings = self.mgr.settings();
         let (source, state) = WebSource::new(session.clone(), settings.viewport, settings.device_scale);
@@ -157,7 +158,7 @@ pub(crate) fn failed(f: Fail) -> ApiError {
 
 fn emit_rows(services: &Services) {
     if let Some(r) = services.running() {
-        crate::sessions::emit(services.app(), crate::sessions::rows_of(&r));
+        crate::sessions::emit(services.ui(), crate::sessions::rows_of(&r));
     }
 }
 
@@ -407,6 +408,7 @@ mod tests {
     use crate::desktop_view::{FLAG_LAST, FORMAT_JPEG, HEADER, WINDOW};
     use crate::sessions::{web_rows_with, HolderView};
     use crate::web_prompts::WebChoice;
+    use partnerit_services::ui::{Frame, SinkClosed};
     use partnerit_approvals::{Approvals, Config as ApprovalsConfig};
     use partnerit_audit::{SystemClock, WriterConfig};
     use partnerit_identity::ConversationId;
@@ -638,10 +640,10 @@ mod tests {
 
         // 3. The view: at most WINDOW pictures unacknowledged, then pictures go on once the page acknowledges.
         layer.mgr.navigate(&who, Some(&name), &format!("http://127.0.0.1:{}/anim", c.http)).await.expect("anim");
-        let msgs = Arc::new(Mutex::new(Vec::<InvokeResponseBody>::new()));
+        let msgs = Arc::new(Mutex::new(Vec::<Frame>::new()));
         let ch = {
             let msgs = msgs.clone();
-            Channel::new(move |m| {
+            Arc::new(move |m: Frame| -> Result<(), SinkClosed> {
                 msgs.lock().unwrap().push(m);
                 Ok(())
             })
@@ -650,7 +652,7 @@ mod tests {
         let opened = layer.open_view(s.clone(), ch);
         assert_eq!(opened.control, "agent");
         tokio::time::sleep(Duration::from_millis(2000)).await;
-        let raw_of = |m: &InvokeResponseBody| if let InvokeResponseBody::Raw(b) = m { Some(b.clone()) } else { None };
+        let raw_of = |m: &Frame| if let Frame::Raw(b) = m { Some(b.clone()) } else { None };
         let before = msgs.lock().unwrap().iter().filter_map(raw_of).count();
         assert!((1..=WINDOW).contains(&before), "the window bounds the unacknowledged pictures: {before}");
         let mut acked = 0usize;
@@ -672,9 +674,9 @@ mod tests {
         {
             let msgs = msgs.lock().unwrap();
             // The pointer may come first; the size comes before the first picture.
-            let first_picture = msgs.iter().position(|m| matches!(m, InvokeResponseBody::Raw(_))).unwrap();
+            let first_picture = msgs.iter().position(|m| matches!(m, Frame::Raw(_))).unwrap();
             assert!(
-                msgs[..first_picture].iter().any(|m| matches!(m, InvokeResponseBody::Json(j) if j.starts_with(r#"{"type":"size","width":"#))),
+                msgs[..first_picture].iter().any(|m| matches!(m, Frame::Json(j) if j.starts_with(r#"{"type":"size","width":"#))),
                 "the size comes before the first picture"
             );
         }
@@ -697,10 +699,10 @@ mod tests {
         assert_eq!((resized[4], resized[5]), (900, 500), "the pictures follow the panel's size");
 
         // A second view of the session replaces the first, and the first one's end does not stop the second.
-        let msgs2 = Arc::new(Mutex::new(Vec::<InvokeResponseBody>::new()));
+        let msgs2 = Arc::new(Mutex::new(Vec::<Frame>::new()));
         let ch2 = {
             let msgs2 = msgs2.clone();
-            Channel::new(move |m| {
+            Arc::new(move |m: Frame| -> Result<(), SinkClosed> {
                 msgs2.lock().unwrap().push(m);
                 Ok(())
             })
@@ -838,7 +840,7 @@ mod tests {
         let during = browsers_using(&profiles);
         assert!(!during.is_empty(), "a browser runs on the session's profile");
         let view3 = {
-            let ch3 = Channel::new(|_m: InvokeResponseBody| Ok(()));
+            let ch3 = Arc::new(|_m: Frame| -> Result<(), SinkClosed> { Ok(()) });
             layer.open_view(s.clone(), ch3)
         };
         let _ = view3;

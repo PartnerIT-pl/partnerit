@@ -59,10 +59,9 @@ use crate::bundled_core::{Core, Manager};
 use crate::error::ApiError;
 use crate::gate::{refusal_for_agent, Gate};
 use crate::mode::{self, Isolation};
-use crate::prompts::{self, Choice, PromptsView, Typed, WindowPrompts};
+use crate::prompts::{Choice, PromptsView, Typed, WindowPrompts};
 use crate::sync::{SyncParts, SyncRun, SyncView};
 use partnerit_approvals::{Approvals, ApprovalId, Config as ApprovalsConfig, Panel, PanelDecision, Status};
-use crate::settings::WorkMode;
 use crate::tools_status::{self, StartFailure, ToolsStatus};
 use partnerit_audit::{Context, Event, SystemClock, Writer, WriterConfig};
 use partnerit_mcp::{Host, HostConfig, HostEvent, PeerCheck, ServerHandle};
@@ -79,10 +78,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
+use partnerit_services::rt;
+use partnerit_services::ui::{self, QuestionQueue, UiPort};
 use tauri::{AppHandle, Manager as _, State};
 
-/// The event that carries the pending holds to the page.
-pub const APPROVALS_EVENT: &str = "approvals";
 /// Longest wait for the user on one question of `ssh` or `su`.
 const ASK_TIMEOUT: Duration = Duration::from_secs(120);
 /// Longest time the end of the SSH sessions may take when the login ends.
@@ -127,24 +126,24 @@ pub struct Running {
     /// base is not open.
     pub knowledge: Option<Arc<partnerit_kb_tools::KnowledgeLayer>>,
     /// Sends the `kb_changed` event when the knowledge base changes.
-    kb_watcher: Option<tauri::async_runtime::JoinHandle<()>>,
+    kb_watcher: Option<tokio::task::JoinHandle<()>>,
     /// The MCP socket; taken (and so stopped) first when the services stop.
     server: Mutex<Option<ServerHandle>>,
     pub mcp_dir: PathBuf,
     panel: Arc<Panel>,
     prompts: Arc<WindowPrompts>,
     askpass_dir: PathBuf,
-    watcher: tauri::async_runtime::JoinHandle<()>,
+    watcher: tokio::task::JoinHandle<()>,
     /// Records the hosts of successful SSH connects in the registry.
-    observer: Option<tauri::async_runtime::JoinHandle<()>>,
+    observer: Option<tokio::task::JoinHandle<()>>,
     /// Sends the `sessions` event when the list of sessions changes.
-    sessions_watcher: tauri::async_runtime::JoinHandle<()>,
+    sessions_watcher: tokio::task::JoinHandle<()>,
     audit: Arc<Writer>,
     incidents: Arc<IncidentStore>,
     /// The synchronisation, or why it did not start (shown in its status).
     sync: Result<Arc<SyncRun>, String>,
     /// Sends the `sync` event when the status changes.
-    sync_watcher: tauri::async_runtime::JoinHandle<()>,
+    sync_watcher: tokio::task::JoinHandle<()>,
     /// The standalone work mode: the status of the synchronisation is `disabled`.
     standalone: bool,
     /// The logged-in user whose `Login` record was written; the `Logout` record names the same user. `None` without
@@ -191,9 +190,43 @@ fn sync_view_of(sync: &Result<Arc<SyncRun>, String>, standalone: bool) -> SyncVi
     }
 }
 
+/// Adjustments only the window's self-test build makes (`selftest_tools.rs`); every field is `None` otherwise.
+#[derive(Clone, Default)]
+pub struct TestHooks {
+    /// The self-test's `ssh`: nothing of the owner's SSH configuration, keys or known hosts.
+    pub adjust_ssh: Option<Arc<dyn Fn(&mut SshSettings) + Send + Sync>>,
+    /// A shorter wait for an agent launch's guard.
+    pub adjust_guard_wait: Option<Arc<dyn Fn(&mut Duration) + Send + Sync>>,
+    /// The self-test's own conversations (shown as such in the sessions panel).
+    pub test_conversation: Option<crate::agents::TestConversation>,
+}
+
+/// What the services are made with.
+pub struct ServicesConfig {
+    /// The person's side: the page of the window.
+    pub ui: Arc<dyn UiPort>,
+    pub gate: Arc<Gate>,
+    /// The terminal core (the PTY host) the SSH layer and the agent launches run their terminals in.
+    pub manager: Arc<Manager>,
+    /// The data directory of the work mode in force (`settings::data_dir_for`).
+    pub data_dir: PathBuf,
+    /// The runtime directory ([`runtime_dir`]).
+    pub runtime_dir: PathBuf,
+    /// Where the bundle keeps its resources (the bundled `bd`), when known.
+    pub resource_dir: Option<PathBuf>,
+    /// The standalone work mode: no login, no server, no synchronisation.
+    pub standalone: bool,
+    pub hooks: TestHooks,
+}
+
 /// The owner of the services (managed by Tauri as `Arc<Services>`).
 pub struct Services {
-    app: AppHandle,
+    ui: Arc<dyn UiPort>,
+    /// This owner, for the tasks that need it later (the announcement of a new host).
+    me: Weak<Services>,
+    manager: Arc<Manager>,
+    resource_dir: Option<PathBuf>,
+    hooks: TestHooks,
     gate: Arc<Gate>,
     /// Everything the application records goes below it: the data directory of the work mode in force.
     data_dir: PathBuf,
@@ -314,9 +347,14 @@ fn end_code(reason: partnerit_auth::EndReason) -> &'static str {
 
 impl Services {
     /// `data_dir` is the directory of the work mode in force (`settings::data_dir_for`).
-    pub fn new(app: AppHandle, gate: Arc<Gate>, data_dir: PathBuf, runtime_dir: PathBuf, standalone: bool) -> Arc<Services> {
-        Arc::new(Services {
-            app,
+    pub fn new(config: ServicesConfig) -> Arc<Services> {
+        let ServicesConfig { ui, gate, manager, data_dir, runtime_dir, resource_dir, standalone, hooks } = config;
+        Arc::new_cyclic(|me| Services {
+            ui,
+            me: me.clone(),
+            manager,
+            resource_dir,
+            hooks,
             gate,
             data_dir,
             runtime_dir,
@@ -370,8 +408,8 @@ impl Services {
         if let Some(r) = slot.as_ref() {
             return r.clone();
         }
-        let resource_dir = self.app.path().resource_dir().ok();
-        let r = tauri::async_runtime::spawn_blocking(move || partnerit_beads::VerifiedBd::locate(resource_dir.as_deref()).map_err(|e| e.to_string()))
+        let resource_dir = self.resource_dir.clone();
+        let r = rt::spawn_blocking(move || partnerit_beads::VerifiedBd::locate(resource_dir.as_deref()).map_err(|e| e.to_string()))
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
         *slot = Some(r.clone());
@@ -471,11 +509,11 @@ impl Services {
         create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = dir.join(format!("{}.json", file_name_of(device)));
         let store = Arc::new(IncidentStore::open(&path, Some(audit.clone())).map_err(|e| e.to_string())?);
-        let app = self.app.clone();
+        let ui = self.ui.clone();
         let weak = Arc::downgrade(&store);
         store.set_listener(move || {
             if let Some(store) = weak.upgrade() {
-                crate::inbox::emit(&app, &store);
+                crate::inbox::emit(&*ui, &store);
             }
         });
         *slot = Some((device.to_string(), store.clone()));
@@ -547,7 +585,7 @@ impl Services {
         if last.as_ref() != Some(&status) {
             *last = Some(status.clone());
             drop(last);
-            crate::page::emit(&self.app, tools_status::EVENT, status);
+            ui::emit(&*self.ui, tools_status::EVENT, status);
         }
     }
 
@@ -571,9 +609,9 @@ impl Services {
         self.require()
     }
 
-    /// The window's handle, for the events of the commands in other modules.
-    pub fn app(&self) -> &AppHandle {
-        &self.app
+    /// The person's side, for the events of the commands in other modules.
+    pub fn ui(&self) -> &Arc<dyn UiPort> {
+        &self.ui
     }
 
     /// Who the user is in the audit records of their own actions (the sessions panel's pause, resume, disconnect).
@@ -598,7 +636,7 @@ impl Services {
     /// being left, so that the manager sees in the log of the server mode that the workstation left it. The kind is
     /// open (like every kind the models do not name); the server takes any kind. Without a login in the server mode
     /// the device of the log is not known, and nothing is written.
-    pub(crate) fn record_work_mode_change(&self, from: WorkMode, to: WorkMode) -> Result<(), String> {
+    pub(crate) fn record_work_mode_change(&self, from: &str, to: &str) -> Result<(), String> {
         let (user, device) = match self.gate.account() {
             Some((user, device)) => (Some(user), device),
             None if self.gate.allows_all() => (None, self.local_device()),
@@ -606,7 +644,7 @@ impl Services {
         };
         let audit = self.audit_for(&device).map_err(|f| f.detail)?;
         let ctx = Context { user_id: user, ..Context::default() };
-        let data = json!({ "from": from.as_str(), "to": to.as_str() });
+        let data = json!({ "from": from, "to": to });
         audit.append(&ctx, Event::Unknown { kind: WORK_MODE_CHANGED.into(), data }).map(|_| ()).map_err(|e| e.to_string())
     }
 
@@ -652,7 +690,7 @@ impl Services {
         if self.closing.load(Ordering::SeqCst) || !self.wanted.load(Ordering::SeqCst) || self.running().is_some() || self.gate.may_start_work().is_err() {
             return;
         }
-        let core = match self.app.state::<Manager>().core_now() {
+        let core = match self.manager.core_now() {
             Ok(core) => core,
             Err(e) => {
                 eprintln!("[PartnerIT] the tools are not started: the terminal service is not ready ({})", e.code);
@@ -672,14 +710,14 @@ impl Services {
                 *lock(&self.running) = Some(running.clone());
                 self.publish_tools_status();
                 self.record_login(&running);
-                emit_prompts(&self.app, running.prompts.view());
-                emit_approvals(&self.app, &running.panel, &running.ssh, &running.rdp.mgr, &running.vnc.mgr, &running.web.mgr);
-                crate::page::emit(&self.app, crate::rdp_prompts::EVENT, running.rdp.prompts.view());
-                crate::page::emit(&self.app, crate::vnc_prompts::EVENT, running.vnc.prompts.view());
-                crate::page::emit(&self.app, crate::web_prompts::EVENT, running.web.prompts.view());
-                crate::sessions::emit(&self.app, crate::sessions::rows_of(&running));
-                crate::page::emit(&self.app, crate::sync::EVENT, running.sync_view());
-                crate::inbox::emit(&self.app, running.incident_store());
+                emit_prompts(&*self.ui, running.prompts.view());
+                emit_approvals(&*self.ui, &running.panel, &running.ssh, &running.rdp.mgr, &running.vnc.mgr, &running.web.mgr);
+                ui::questions(&*self.ui, QuestionQueue::Rdp, running.rdp.prompts.view());
+                ui::questions(&*self.ui, QuestionQueue::Vnc, running.vnc.prompts.view());
+                ui::questions(&*self.ui, QuestionQueue::Web, running.web.prompts.view());
+                crate::sessions::emit(&self.ui, crate::sessions::rows_of(&running));
+                ui::emit(&*self.ui, crate::sync::EVENT, running.sync_view());
+                crate::inbox::emit(&*self.ui, running.incident_store());
             }
             Err(failure) => {
                 let previous = lock(&self.failure).replace(failure.clone());
@@ -734,8 +772,8 @@ impl Services {
         host.enable_approvals(approvals.clone()).map_err(|e| format!("approval_wait: {e:?}"))?;
         let panel = Arc::new(panel);
 
-        let app = self.app.clone();
-        let prompts = Arc::new(WindowPrompts::new(move |view| emit_prompts(&app, view)));
+        let ui = self.ui.clone();
+        let prompts = Arc::new(WindowPrompts::new(move |view| emit_prompts(&*ui, view)));
         let askpass_dir = self.runtime_dir.join("askpass");
         let helper = askpass_helper(std::env::current_exe().ok().as_deref());
         if !helper.is_file() {
@@ -749,20 +787,20 @@ impl Services {
         .map_err(|e| format!("the password endpoint {}: {e}", askpass_dir.display()))?;
         *lock(&self.last_socket) = Some(askpass.socket_path().to_path_buf());
 
-        #[allow(unused_mut)] // changed only by the self-test build
         let mut settings = SshSettings::from_environment();
         settings.user_id = user.clone();
-        #[cfg(feature = "ui-selftest")]
-        crate::selftest_tools::adjust_ssh(&mut settings);
+        if let Some(adjust) = &self.hooks.adjust_ssh {
+            adjust(&mut settings);
+        }
         let ssh = SshManager::new(core.client.clone(), askpass, audit.clone(), settings);
         ssh.set_approvals(approvals.clone());
         partnerit_ssh::register_tools(host.registry(), &ssh).map_err(|e| format!("the SSH tools: {e:?}"))?;
 
         // RDP (work package 2.3, `rdp.rs`): the same approvals as SSH; the incident sink is set below with SSH's.
         let rdp = {
-            let app = self.app.clone();
+            let ui = self.ui.clone();
             let settings = crate::rdp::settings(&self.runtime_dir, &self.data_dir, user.clone());
-            Arc::new(crate::rdp::RdpLayer::new(audit.clone(), settings, move |view| crate::page::emit(&app, crate::rdp_prompts::EVENT, view))?)
+            Arc::new(crate::rdp::RdpLayer::new(audit.clone(), settings, move |view| ui::questions(&*ui, QuestionQueue::Rdp, view))?)
         };
         rdp.mgr.set_approvals(approvals.clone());
         partnerit_rdp_tools::register_tools(host.registry(), &rdp.mgr).map_err(|e| format!("the RDP tools: {e:?}"))?;
@@ -770,9 +808,9 @@ impl Services {
         // Web (work package 8.3, `web.rs`): the same approvals; the incident sink is set below with SSH's. The manager
         // sweeps the profiles that earlier runs left (a killed window leaves them) when it is made.
         let web = {
-            let app = self.app.clone();
+            let ui = self.ui.clone();
             let settings = crate::web::settings(&self.runtime_dir, &self.data_dir, user.clone());
-            Arc::new(crate::web::WebLayer::new(audit.clone(), settings, move |view| crate::page::emit(&app, crate::web_prompts::EVENT, view))?)
+            Arc::new(crate::web::WebLayer::new(audit.clone(), settings, move |view| ui::questions(&*ui, QuestionQueue::Web, view))?)
         };
         web.mgr.set_approvals(approvals.clone());
         partnerit_web_tools::register_tools(host.registry(), &web.mgr).map_err(|e| format!("the web tools: {e:?}"))?;
@@ -780,9 +818,9 @@ impl Services {
         // VNC (work package 3.3, `vnc.rs`): the same approvals as SSH and RDP; a remote server is reached through a tunnel
         // the SSH layer opens (`via`); the incident sink is set below with SSH's.
         let vnc = {
-            let app = self.app.clone();
+            let ui = self.ui.clone();
             let settings = crate::vnc::settings(user.clone());
-            Arc::new(crate::vnc::VncLayer::new(audit.clone(), settings, move |view| crate::page::emit(&app, crate::vnc_prompts::EVENT, view)))
+            Arc::new(crate::vnc::VncLayer::new(audit.clone(), settings, move |view| ui::questions(&*ui, QuestionQueue::Vnc, view)))
         };
         vnc.mgr.set_approvals(approvals);
         #[cfg(unix)]
@@ -807,7 +845,7 @@ impl Services {
                 None
             }
         };
-        let observer = systems.as_ref().map(|s| observe_connects(&self.app, &host, &ssh, s));
+        let observer = systems.as_ref().map(|s| observe_connects(&self.me, &host, &ssh, s));
         let kb_beads = beads.clone();
 
         // The synchronisation, then the sink chain of the incident routes: the queue first, then the store with its audit
@@ -840,8 +878,8 @@ impl Services {
                     Ok(layer) => {
                         // The layer records a new host while the connect runs (its `knowledge` field), before the
                         // observer below sees the connect finish; it announces the host, the observer then finds it known.
-                        let app = self.app.clone();
-                        layer.on_new_host(Arc::new(move |host| announce_recorded(&app, host)));
+                        let me = self.me.clone();
+                        layer.on_new_host(Arc::new(move |host| announce_recorded(&me, host)));
                         Some(layer)
                     }
                     Err(e) => {
@@ -855,7 +893,7 @@ impl Services {
                 None
             }
         };
-        let kb_watcher = kb.as_ref().map(|kb| crate::kb_view::watch(self.app.clone(), kb));
+        let kb_watcher = kb.as_ref().map(|kb| crate::kb_view::watch(self.ui.clone(), kb));
 
         // The MCP socket of the agents, in its own 0700 directory. Only the helpers next to this executable may connect
         // (the peer check, as in the test driver); a missing helper makes every agent start fail with a clear error.
@@ -869,43 +907,49 @@ impl Services {
         let mcp_dir = self.runtime_dir.join("mcp");
         let server = partnerit_mcp::serve(host.clone(), &mcp_dir, PeerCheck { mcp_exe: Some(mcp_exe), hook_exe: Some(hook_exe) })
             .map_err(|e| format!("the MCP socket in {}: {e}", mcp_dir.display()))?;
+        let mut guard_wait = crate::agents::GUARD_WAIT;
+        if let Some(adjust) = &self.hooks.adjust_guard_wait {
+            adjust(&mut guard_wait);
+        }
         let agents = Agents::new(
-            self.app.clone(),
+            self.ui.clone(),
             host.clone(),
             core.client.clone(),
             server.socket_path().to_path_buf(),
             self.runtime_dir.clone(),
             self.started_agents.clone(),
+            guard_wait,
+            self.hooks.test_conversation.clone(),
         );
 
         let watcher = {
-            let app = self.app.clone();
+            let ui = self.ui.clone();
             let panel = panel.clone();
             let ssh = Arc::downgrade(&ssh);
             let rdp = Arc::downgrade(&rdp);
             let vnc = Arc::downgrade(&vnc);
             let web = Arc::downgrade(&web);
             let mut changes = panel.subscribe();
-            tauri::async_runtime::spawn(async move {
+            rt::spawn(async move {
                 while changes.changed().await.is_ok() {
                     let (Some(ssh), Some(rdp), Some(vnc), Some(web)) = (ssh.upgrade(), rdp.upgrade(), vnc.upgrade(), web.upgrade()) else { return };
-                    emit_approvals(&app, &panel, &ssh, &rdp.mgr, &vnc.mgr, &web.mgr);
+                    emit_approvals(&*ui, &panel, &ssh, &rdp.mgr, &vnc.mgr, &web.mgr);
                 }
             })
         };
-        let sessions_watcher = crate::sessions::watch(self.app.clone(), &host, &ssh, &rdp, &vnc, &web, &agents, systems.as_ref());
+        let sessions_watcher = crate::sessions::watch(self.ui.clone(), &host, &ssh, &rdp, &vnc, &web, &agents, systems.as_ref());
         let sync_watcher = {
-            let app = self.app.clone();
+            let ui = self.ui.clone();
             let sync = sync.clone();
             let standalone = self.standalone;
-            tauri::async_runtime::spawn(async move {
+            rt::spawn(async move {
                 let mut last: Option<SyncView> = None;
                 let mut tick = tokio::time::interval(Duration::from_millis(500));
                 loop {
                     tick.tick().await;
                     let view = sync_view_of(&sync, standalone);
                     if last.as_ref() != Some(&view) {
-                        crate::page::emit(&app, crate::sync::EVENT, view.clone());
+                        ui::emit(&*ui, crate::sync::EVENT, view.clone());
                         last = Some(view);
                     }
                 }
@@ -971,7 +1015,7 @@ impl Services {
     /// the SSH sessions ended (their closing records come first) and before the last upload.
     pub fn stop_blocking(&self, reason: &str, logout_reason: &str) {
         self.wanted.store(false, Ordering::SeqCst);
-        let stopped = tauri::async_runtime::block_on(async {
+        let stopped = rt::block_on(async {
             let _turn = self.lifecycle.lock().await;
             *lock(&self.failure) = None;
             let Some(r) = lock(&self.running).take() else { return false };
@@ -1057,14 +1101,15 @@ impl Services {
         });
         self.publish_tools_status();
         if stopped {
-            emit_prompts(&self.app, PromptsView::default());
-            crate::page::emit(&self.app, crate::rdp_prompts::EVENT, crate::rdp_prompts::RdpPromptsView::default());
-            crate::page::emit(&self.app, crate::vnc_prompts::EVENT, crate::vnc_prompts::VncPromptsView::default());
-            crate::page::emit(&self.app, crate::web_prompts::EVENT, crate::web_prompts::WebPromptsView::default());
-            crate::page::emit(&self.app, APPROVALS_EVENT, Vec::<HoldView>::new());
-            crate::page::emit(&self.app, crate::agents::AGENTS_EVENT, Vec::<crate::agents::AgentView>::new());
-            crate::page::emit(&self.app, crate::sessions::EVENT, Vec::<crate::sessions::SessionRow>::new());
-            crate::page::emit(&self.app, crate::sync::EVENT, if self.standalone { SyncView::disabled() } else { SyncView::stopped() });
+            let ui = &*self.ui;
+            emit_prompts(ui, PromptsView::default());
+            ui::questions(ui, QuestionQueue::Rdp, crate::rdp_prompts::RdpPromptsView::default());
+            ui::questions(ui, QuestionQueue::Vnc, crate::vnc_prompts::VncPromptsView::default());
+            ui::questions(ui, QuestionQueue::Web, crate::web_prompts::WebPromptsView::default());
+            ui::approvals(ui, Vec::<HoldView>::new());
+            ui::emit(ui, crate::agents::AGENTS_EVENT, Vec::<crate::agents::AgentView>::new());
+            ui::emit(ui, crate::sessions::EVENT, Vec::<crate::sessions::SessionRow>::new());
+            ui::emit(ui, crate::sync::EVENT, if self.standalone { SyncView::disabled() } else { SyncView::stopped() });
         }
     }
 
@@ -1092,21 +1137,21 @@ impl Services {
 
 /// A host the registry recorded for the first time: logged and announced to the page. Called by the knowledge layer
 /// (which records it while the connect runs) or, without the layer, by [`observe_connects`].
-fn announce_recorded(app: &AppHandle, host: partnerit_systems::Host) {
+fn announce_recorded(services: &Weak<Services>, host: partnerit_systems::Host) {
     eprintln!("[PartnerIT] new host recorded: {}", host.short_id());
-    crate::registry::announce_new_host(app, host);
+    crate::registry::announce_new_host(services, host);
 }
 
 /// After every successful `tmux_ssh_connect`, the registry observes the host evidence of every session that has it
 /// (observing a known host again changes nothing), so the hosts the user connects to are recorded. No question is
 /// asked here: a new host is announced to the page with what the server knows about it (`registry.rs`), and the
 /// naming dialog is a separate interface package; a changed key or machine name is only logged.
-fn observe_connects(app: &AppHandle, host: &Host, ssh: &Arc<SshManager>, systems: &Arc<Registry>) -> tauri::async_runtime::JoinHandle<()> {
-    let app = app.clone();
+fn observe_connects(services: &Weak<Services>, host: &Host, ssh: &Arc<SshManager>, systems: &Arc<Registry>) -> tokio::task::JoinHandle<()> {
+    let services = services.clone();
     let mut rx = host.subscribe();
     let ssh = Arc::downgrade(ssh);
     let systems = Arc::downgrade(systems);
-    tauri::async_runtime::spawn(async move {
+    rt::spawn(async move {
         loop {
             match rx.recv().await {
                 Ok(HostEvent::ToolFinished { tool: Some(tool), ok: true, .. }) if tool == CONNECT_TOOL => {}
@@ -1117,7 +1162,7 @@ fn observe_connects(app: &AppHandle, host: &Host, ssh: &Arc<SshManager>, systems
             for session in ssh.list() {
                 let Some(evidence) = ssh.host_evidence(&session.name) else { continue };
                 match systems.observe(&evidence) {
-                    Ok(partnerit_systems::Observation::New { host }) => announce_recorded(&app, host),
+                    Ok(partnerit_systems::Observation::New { host }) => announce_recorded(&services, host),
                     Ok(partnerit_systems::Observation::KeyChanged { host }) => eprintln!(
                         "[PartnerIT] the host key of {} changed (known host {}); nothing recorded",
                         evidence.address,
@@ -1148,15 +1193,15 @@ pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 
 /// Starts the core and then the services. Called when the user may work.
 pub async fn start_work(app: AppHandle) {
-    app.state::<Manager>().start_core().await;
+    app.state::<Arc<Manager>>().start_core().await;
     let services = app.state::<Arc<Services>>().inner().clone();
     services.start().await;
 }
 
 // ---- what the page sees
 
-fn emit_prompts(app: &AppHandle, view: PromptsView) {
-    crate::page::emit(app, prompts::EVENT, view);
+fn emit_prompts(ui: &dyn UiPort, view: PromptsView) {
+    ui::questions(ui, QuestionQueue::Ssh, view);
 }
 
 /// Where a hold came from.
@@ -1287,8 +1332,8 @@ fn holds(panel: &Panel, ssh: &SshManager, rdp: &partnerit_rdp_tools::RdpManager,
     panel.pending().iter().map(|s| hold_view(s, panel.origin(&s.id), &sessions, &rdp, &vnc, &web)).collect()
 }
 
-fn emit_approvals(app: &AppHandle, panel: &Panel, ssh: &SshManager, rdp: &partnerit_rdp_tools::RdpManager, vnc: &partnerit_vnc_tools::VncManager, web: &partnerit_web_tools::WebManager) {
-    crate::page::emit(app, APPROVALS_EVENT, holds(panel, ssh, rdp, vnc, web));
+fn emit_approvals(ui: &dyn UiPort, panel: &Panel, ssh: &SshManager, rdp: &partnerit_rdp_tools::RdpManager, vnc: &partnerit_vnc_tools::VncManager, web: &partnerit_web_tools::WebManager) {
+    ui::approvals(ui, holds(panel, ssh, rdp, vnc, web));
 }
 
 // ---- commands of the page

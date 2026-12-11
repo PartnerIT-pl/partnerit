@@ -93,7 +93,9 @@ use partnerit_feed::partnerit_systems::{Host, Registry, System};
 use partnerit_kb_tools::{Settings, SettingsTarget, Switches};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tauri::{AppHandle, State};
+use partnerit_services::rt;
+use partnerit_services::ui::{self, UiPort};
+use tauri::State;
 
 use crate::error::ApiError;
 use crate::registry::shown;
@@ -618,17 +620,17 @@ pub(crate) fn summarise(changes: &[Change]) -> Changed {
     out
 }
 
-fn send(app: &AppHandle, mut event: Changed) {
+fn send(ui: &dyn UiPort, mut event: Changed) {
     event.revision = REVISION.fetch_add(1, Ordering::SeqCst) + 1;
-    crate::page::emit(app, EVENT, event);
+    ui::emit(ui, EVENT, event);
 }
 
 /// Sends [`EVENT`] whenever the knowledge base's change list grows, until the task is aborted or the knowledge base is
 /// gone. Changes that exist when it starts are not announced.
-pub fn watch(app: AppHandle, kb: &Arc<Kb>) -> tauri::async_runtime::JoinHandle<()> {
+pub fn watch(ui: Arc<dyn UiPort>, kb: &Arc<Kb>) -> tokio::task::JoinHandle<()> {
     let weak = Arc::downgrade(kb);
     let mut seen = kb.last_change();
-    tauri::async_runtime::spawn(async move {
+    rt::spawn(async move {
         let mut tick = tokio::time::interval(POLL);
         loop {
             tick.tick().await;
@@ -638,11 +640,11 @@ pub fn watch(app: AppHandle, kb: &Arc<Kb>) -> tauri::async_runtime::JoinHandle<(
                 continue;
             }
             let from = std::mem::replace(&mut seen, now);
-            let changes = tauri::async_runtime::spawn_blocking(move || kb.changes_since(from)).await;
+            let changes = rt::spawn_blocking(move || kb.changes_since(from)).await;
             match changes {
-                Ok(Ok(changes)) => send(&app, summarise(&changes)),
+                Ok(Ok(changes)) => send(&*ui, summarise(&changes)),
                 // The list could not be read: tell the page that something changed.
-                _ => send(&app, Changed { kb_seq: now, facts: true, ..Changed::default() }),
+                _ => send(&*ui, Changed { kb_seq: now, facts: true, ..Changed::default() }),
             }
         }
     })
@@ -666,7 +668,7 @@ fn context(services: &Services) -> Result<KbContext, ApiError> {
 #[tauri::command]
 pub async fn kb_overview(services: State<'_, Arc<Services>>) -> Result<Overview, ApiError> {
     let services = services.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    rt::spawn_blocking(move || {
         let (registry, kb, layer) = context(&services)?;
         overview(&registry, &kb, layer.settings())
     })
@@ -678,7 +680,7 @@ pub async fn kb_overview(services: State<'_, Arc<Services>>) -> Result<Overview,
 #[tauri::command]
 pub async fn kb_document(services: State<'_, Arc<Services>>, kind: String, id: String) -> Result<DocumentView, ApiError> {
     let services = services.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    rt::spawn_blocking(move || {
         let (registry, kb, _) = context(&services)?;
         document(&registry, &kb, &kind, &id)
     })
@@ -690,7 +692,7 @@ pub async fn kb_document(services: State<'_, Arc<Services>>, kind: String, id: S
 #[tauri::command]
 pub async fn kb_notes(services: State<'_, Arc<Services>>, kind: String, id: String, system: Option<String>) -> Result<NotesView, ApiError> {
     let services = services.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    rt::spawn_blocking(move || {
         let (registry, kb, _) = context(&services)?;
         notes(&registry, &kb, &kind, &id, system.as_deref())
     })
@@ -729,7 +731,7 @@ pub fn kb_settings_set(
             eprintln!("[PartnerIT] the change of the collection switches could not be written to the audit log: {e}");
         }
     }
-    send(services.app(), Changed { kb_seq: kb.last_change(), settings: true, ..Changed::default() });
+    send(&**services.ui(), Changed { kb_seq: kb.last_change(), settings: true, ..Changed::default() });
     Ok(view)
 }
 

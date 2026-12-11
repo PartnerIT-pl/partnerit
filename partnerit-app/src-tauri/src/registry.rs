@@ -94,7 +94,10 @@ use partnerit_feed::{AttachError, Lookup};
 use partnerit_sync::RegistryClient;
 use serde::Serialize;
 use serde_json::json;
-use tauri::{AppHandle, Manager as _, State};
+use partnerit_services::rt;
+use partnerit_services::ui;
+use std::sync::Weak;
+use tauri::State;
 
 use crate::error::ApiError;
 use crate::services::Services;
@@ -153,14 +156,14 @@ fn lookup_blocking(services: &Services, host_id: &str) -> Result<LookupView, Api
 #[tauri::command]
 pub async fn registry_lookup_host(services: State<'_, Arc<Services>>, host_id: String) -> Result<LookupView, ApiError> {
     let services = services.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || lookup_blocking(&services, &host_id)).await.map_err(|_| ApiError::new("unknown"))?
+    rt::spawn_blocking(move || lookup_blocking(&services, &host_id)).await.map_err(|_| ApiError::new("unknown"))?
 }
 
 /// Attaches a host of the local registry to a system of the organisation (see the module documentation).
 #[tauri::command]
 pub async fn registry_attach_host(services: State<'_, Arc<Services>>, host_id: String, system_id: String) -> Result<partnerit_feed::AttachReport, ApiError> {
     let services = services.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    rt::spawn_blocking(move || {
         let running = services.require_login()?;
         if services.is_standalone() {
             return Err(detail("registry_unavailable", "the standalone work mode does not use a server"));
@@ -185,18 +188,19 @@ pub async fn registry_attach_host(services: State<'_, Arc<Services>>, host_id: S
 
 /// After a connect recorded a new host: asks the server in the background and sends [`OBSERVED_EVENT`]. Never blocks
 /// the connect; offline the event says `not_known_now`.
-pub fn announce_new_host(app: &AppHandle, host: Host) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let services = app.state::<Arc<Services>>().inner().clone();
+pub fn announce_new_host(services: &Weak<Services>, host: Host) {
+    let services = services.clone();
+    rt::spawn(async move {
+        let Some(services) = services.upgrade() else { return };
+        let ui = services.ui().clone();
         let id = host.id.clone();
-        let view = tauri::async_runtime::spawn_blocking(move || lookup_blocking(&services, &id)).await;
+        let view = rt::spawn_blocking(move || lookup_blocking(&services, &id)).await;
         let view = match view {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => view_of(&host, Lookup::NotKnownNow { reason: e.code.to_string() }),
             Err(_) => view_of(&host, Lookup::NotKnownNow { reason: "the lookup was interrupted".into() }),
         };
-        crate::page::emit(&app, OBSERVED_EVENT, view);
+        ui::emit(&*ui, OBSERVED_EVENT, view);
     });
 }
 
@@ -428,7 +432,7 @@ pub async fn registry_system_create(
     area: Option<String>,
 ) -> Result<Placement, ApiError> {
     let services = services.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    rt::spawn_blocking(move || {
         let (registry, kb) = local(&services)?;
         system_create(&registry, kb.as_deref(), &host_id, &name, &prefix, area.as_deref(), &services.user_label())
     })
@@ -440,7 +444,7 @@ pub async fn registry_system_create(
 #[tauri::command]
 pub async fn registry_host_assign(services: State<'_, Arc<Services>>, host_id: String, system_id: String) -> Result<Placement, ApiError> {
     let services = services.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    rt::spawn_blocking(move || {
         let (registry, kb) = local(&services)?;
         host_assign(&registry, kb.as_deref(), &host_id, &system_id)
     })
@@ -452,7 +456,7 @@ pub async fn registry_host_assign(services: State<'_, Arc<Services>>, host_id: S
 #[tauri::command]
 pub async fn registry_host_unassign(services: State<'_, Arc<Services>>, host_id: String, system_id: String) -> Result<Placement, ApiError> {
     let services = services.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    rt::spawn_blocking(move || {
         let (registry, kb) = local(&services)?;
         host_unassign(&registry, kb.as_deref(), &host_id, &system_id)
     })

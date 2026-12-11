@@ -439,8 +439,8 @@ pub async fn sync_send_now(services: TauriState<'_, Arc<Services>>) -> Result<Sy
     let r = services.require_login()?;
     let Some(sync) = r.sync_run() else { return Ok(r.sync_view()) };
     let run = sync.clone();
-    tauri::async_runtime::spawn_blocking(move || run.send_now()).await.map_err(|_| ApiError::new("unknown"))?;
+    partnerit_services::rt::spawn_blocking(move || run.send_now()).await.map_err(|_| ApiError::new("unknown"))?;
     let view = r.sync_view();
-    crate::page::emit(services.app(), EVENT, view.clone());
+    partnerit_services::ui::emit(&**services.ui(), EVENT, view.clone());
     Ok(view)
 }

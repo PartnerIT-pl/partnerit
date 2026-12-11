@@ -79,7 +79,7 @@ pub fn selftest_leftovers(app: AppHandle) -> Result<(usize, bool), crate::error:
     if !enabled() {
         return Err(crate::error::ApiError::new("not_available"));
     }
-    Ok(app.state::<Manager>().leftovers())
+    Ok(app.state::<Arc<Manager>>().leftovers())
 }
 
 /// How many times the application asked for a browser in this run.
@@ -210,7 +210,7 @@ fn mode_restart_test(app: AppHandle) {
         wait(&|| controller.snapshot().screen != Screen::Starting);
         let snap = controller.snapshot();
         if snap.work_mode.value == Some(target) {
-            let (processes, socket) = app.state::<Manager>().leftovers();
+            let (processes, socket) = app.state::<Arc<Manager>>().leftovers();
             let replaced = std::env::var("PARTNERIT_SELFTEST_REPLACED_PID").ok().and_then(|v| v.parse::<u32>().ok());
             let report = json!({
                 "mode_restart": "second",
@@ -224,9 +224,9 @@ fn mode_restart_test(app: AppHandle) {
             finish(&app, Some(report), "");
         }
         if snap.work_mode.value != Some(target) && snap.work_mode.value == Some(crate::settings::WorkMode::Standalone) {
-            wait(&|| app.state::<Manager>().leftovers().0 > 0);
+            wait(&|| app.state::<Arc<Manager>>().leftovers().0 > 0);
         }
-        let (processes, socket) = app.state::<Manager>().leftovers();
+        let (processes, socket) = app.state::<Arc<Manager>>().leftovers();
         let names = |dir: std::path::PathBuf| -> Vec<String> {
             let mut v: Vec<String> = std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
             v.sort();
@@ -268,7 +268,7 @@ pub fn shut_down(app: &AppHandle) {
     if let Some(services) = app.try_state::<Arc<Services>>() {
         services.close_blocking("the application window was closed");
     }
-    app.state::<Manager>().stop_blocking();
+    app.state::<Arc<Manager>>().stop_blocking();
 }
 
 /// Keeps a copy of an event sent to the page (self-test runs only).
@@ -314,7 +314,7 @@ fn finish(app: &AppHandle, page: Option<Value>, failure: &str) -> ! {
     // What the SSH layer leaves: measured after its end, before the core (which would end any ssh anyway) is stopped.
     let ssh = ssh_leftovers(app);
     shut_down(app);
-    let (processes, socket) = app.state::<Manager>().leftovers();
+    let (processes, socket) = app.state::<Arc<Manager>>().leftovers();
     // Agent programs the window started that still run after the end (by exact pid and start time, never by name).
     let agents_alive = app.try_state::<Arc<Services>>().map(|s| s.agent_processes_alive()).unwrap_or_default();
     let mut obj = match page {

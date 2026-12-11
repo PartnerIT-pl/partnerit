@@ -67,6 +67,21 @@ fn test_dir() -> Option<std::path::PathBuf> {
     selftest_login::dir()
 }
 
+/// The self-test's adjustments of the services (its `ssh`, its guard wait, its own conversations).
+#[cfg(feature = "ui-selftest")]
+fn test_hooks() -> services::TestHooks {
+    services::TestHooks {
+        adjust_ssh: Some(std::sync::Arc::new(selftest_tools::adjust_ssh)),
+        adjust_guard_wait: Some(std::sync::Arc::new(selftest_tools::adjust_guard_wait)),
+        test_conversation: Some(std::sync::Arc::new(selftest_tools::is_selftest)),
+    }
+}
+
+#[cfg(not(feature = "ui-selftest"))]
+fn test_hooks() -> services::TestHooks {
+    services::TestHooks::default()
+}
+
 #[cfg(not(feature = "ui-selftest"))]
 fn test_replacements() -> Option<auth::Replacements> {
     None
@@ -216,7 +231,7 @@ fn main() {
     // The services run their tasks on Tauri's runtime, as they did when they were part of this crate.
     partnerit_services::rt::set(tauri::async_runtime::handle().inner().clone());
     let gate = Gate::new(cfg!(feature = "dev-no-login"));
-    let builder = single_instance(tauri::Builder::default()).manage(Manager::new()).manage(gate.clone()).manage(std::sync::Arc::new(audit_view::FacetCache::default()));
+    let builder = single_instance(tauri::Builder::default()).manage(std::sync::Arc::new(Manager::new())).manage(gate.clone()).manage(std::sync::Arc::new(audit_view::FacetCache::default()));
     // The test-only commands of the self-test; the list is kept on one line because the release check looks for the
     // cfg line just before every line that names the module.
     #[cfg(feature = "ui-selftest")]
@@ -248,17 +263,20 @@ fn main() {
             // Everything ends with the login (the owner's decision: logout, revocation and the end of the offline
             // time end every session). The hooks run in this order: the services first, because they end their SSH
             // sessions in the core, then the terminals, which stop the core.
-            let services = Services::new(
-                app.handle().clone(),
-                gate.clone(),
-                work_dir,
-                services::runtime_dir(mode::current_isolation(), &user),
+            let services = Services::new(services::ServicesConfig {
+                ui: std::sync::Arc::new(page::WindowUi(app.handle().clone())),
+                gate: gate.clone(),
+                manager: app.state::<std::sync::Arc<Manager>>().inner().clone(),
+                data_dir: work_dir,
+                runtime_dir: services::runtime_dir(mode::current_isolation(), &user),
+                resource_dir: app.path().resource_dir().ok(),
                 standalone,
-            );
+                hooks: test_hooks(),
+            });
             app.manage(services.clone());
             gate.on_end_all(move |reason| services.on_end_all(reason));
             let handle = app.handle().clone();
-            gate.on_end_all(move |_reason| handle.state::<Manager>().end_all_blocking());
+            gate.on_end_all(move |_reason| handle.state::<std::sync::Arc<Manager>>().end_all_blocking());
 
             let controller = auth::Controller::new(app.handle().clone(), gate.clone(), paths, replacements, work);
             app.manage(controller.clone());

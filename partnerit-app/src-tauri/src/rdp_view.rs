@@ -282,7 +282,7 @@ pub(crate) fn no_session(name: &str) -> ApiError {
 pub async fn rdp_view_open(services: State<'_, Arc<Services>>, name: String, on_frame: Channel<InvokeResponseBody>) -> Result<ViewOpened, ApiError> {
     let r = services.require()?;
     let s = r.rdp.mgr.session(&name).ok_or_else(|| no_session(&name))?;
-    Ok(r.rdp.views.open(s.rdp().clone(), s.paused(), on_frame))
+    Ok(r.rdp.views.open(s.rdp().clone(), s.paused(), Arc::new(crate::page::PageChannel(on_frame))))
 }
 
 #[tauri::command]

@@ -116,17 +116,17 @@ impl Manager {
 
     /// Start of the application, before the login screen: find the core's executable and prepare its configuration.
     /// The core itself is started later by [`Manager::start_core`].
-    pub async fn prepare(&self, resource_dir: Option<PathBuf>) {
+    /// `iso` is the isolation of this build (the window's `mode::current_isolation`).
+    pub async fn prepare(&self, resource_dir: Option<PathBuf>, iso: Isolation) {
         let _turn = self.lifecycle.lock().await;
-        if let Err(e) = self.prepare_locked(resource_dir.as_deref()) {
+        if let Err(e) = self.prepare_locked(resource_dir.as_deref(), iso) {
             eprintln!("[PartnerIT] terminals unavailable: {} {}", e.code, e.data);
             *self.prepare_error.lock().unwrap() = Some(e);
         }
     }
 
-    fn prepare_locked(&self, resource_dir: Option<&Path>) -> Result<(), ApiError> {
+    fn prepare_locked(&self, resource_dir: Option<&Path>, iso: Isolation) -> Result<(), ApiError> {
         let exe = sidecar::locate(resource_dir)?;
-        let iso = mode::current_isolation();
         let user = std::env::var("USER").unwrap_or_default();
         // One socket per process: two instances of the window never share a core.
         let socket = crate::services::runtime_dir(iso, &user).join("core").join(format!("{}.sock", std::process::id()));
@@ -197,7 +197,7 @@ impl Manager {
     /// back. Call it from a thread that is not a runtime worker.
     pub fn end_all_blocking(&self) {
         self.wanted.store(false, Ordering::SeqCst);
-        tauri::async_runtime::block_on(async {
+        partnerit_services::rt::block_on(async {
             let _turn = self.lifecycle.lock().await;
             self.phase.send_replace(Phase::Failed(ApiError::new("login_required")));
             self.stop_bounded("at the end of the login").await;
@@ -212,7 +212,7 @@ impl Manager {
         }
         self.wanted.store(false, Ordering::SeqCst);
         self.phase.send_replace(Phase::Failed(ApiError::new("core_stopped")));
-        tauri::async_runtime::block_on(self.stop_bounded("at exit"));
+        partnerit_services::rt::block_on(self.stop_bounded("at exit"));
     }
 
     async fn stop_bounded(&self, when: &str) {

@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 #[cfg_attr(not(unix), allow(unused_imports))]
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use partnerit_services::ui::{Frame, FrameSink};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::State;
 use tokio::sync::{watch, Semaphore};
@@ -149,13 +150,13 @@ fn pieces(bytes: &[u8], max: usize) -> impl Iterator<Item = &[u8]> {
 
 // ---- forwarder
 
-fn send_control(ch: &Channel<InvokeResponseBody>, c: Control) -> bool {
-    ch.send(InvokeResponseBody::Json(serde_json::to_string(&c).expect("control messages serialize"))).is_ok()
+fn send_control(ch: &dyn FrameSink, c: Control) -> bool {
+    ch.send(Frame::Json(serde_json::to_string(&c).expect("control messages serialize"))).is_ok()
 }
 
 /// Sends `bytes` in chunks, each after taking a credit. False when the page is gone or the subscription was replaced.
 async fn send_bytes(
-    ch: &Channel<InvokeResponseBody>,
+    ch: &dyn FrameSink,
     window: &Semaphore,
     cancel: &mut watch::Receiver<()>,
     bytes: &[u8],
@@ -168,7 +169,7 @@ async fn send_bytes(
             },
             _ = cancel.changed() => return false,
         }
-        if ch.send(InvokeResponseBody::Raw(chunk.to_vec())).is_err() {
+        if ch.send(Frame::Raw(chunk.to_vec())).is_err() {
             return false;
         }
     }
@@ -177,7 +178,7 @@ async fn send_bytes(
 
 async fn forward(
     mut sub: Subscription,
-    ch: Channel<InvokeResponseBody>,
+    ch: Arc<dyn FrameSink>,
     window: Arc<Semaphore>,
     mut cancel: watch::Receiver<()>,
 ) {
@@ -203,13 +204,13 @@ async fn forward(
                         None => break,
                     }
                 }
-                send_bytes(&ch, &window, &mut cancel, &bytes).await
+                send_bytes(&*ch, &window, &mut cancel, &bytes).await
             }
             Output::Repaint(bytes) => {
-                send_control(&ch, Control::Repaint) && send_bytes(&ch, &window, &mut cancel, &bytes).await
+                send_control(&*ch, Control::Repaint) && send_bytes(&*ch, &window, &mut cancel, &bytes).await
             }
             Output::Lagged => {
-                let sent = send_control(&ch, Control::Lagged);
+                let sent = send_control(&*ch, Control::Lagged);
                 // This subscriber's own paint: nobody else is affected by a page that fell behind.
                 if let Err(e) = sub.repaint().await {
                     eprintln!("[PartnerIT] repaint after lag failed: {e}");
@@ -217,7 +218,7 @@ async fn forward(
                 sent
             }
             Output::Closed(reason) => {
-                send_control(&ch, reason.into());
+                send_control(&*ch, reason.into());
                 return;
             }
         };
@@ -235,7 +236,7 @@ async fn forward(
 
 /// Resolves when the bundled core has been checked and started, or fails with the reason.
 #[tauri::command]
-pub async fn core_ready(manager: State<'_, Manager>) -> Result<(), ApiError> {
+pub async fn core_ready(manager: State<'_, Arc<Manager>>) -> Result<(), ApiError> {
     manager.ready().await.map(|_| ())
 }
 
@@ -254,7 +255,7 @@ pub struct Opened {
 }
 
 #[tauri::command]
-pub async fn terminal_open(manager: State<'_, Manager>, gate: State<'_, Arc<Gate>>, request: OpenRequest) -> Result<Opened, ApiError> {
+pub async fn terminal_open(manager: State<'_, Arc<Manager>>, gate: State<'_, Arc<Gate>>, request: OpenRequest) -> Result<Opened, ApiError> {
     gate.may_start_work()?;
     let (cols, rows) = clamp_size(request.cols, request.rows);
     let argv = match request.argv.filter(|a| !a.is_empty()) {
@@ -314,7 +315,7 @@ pub struct Subscribed {
 /// Starts (or restarts, after a page reload) the stream of one terminal to the page.
 #[tauri::command]
 pub async fn terminal_subscribe(
-    manager: State<'_, Manager>,
+    manager: State<'_, Arc<Manager>>,
     id: String,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<Subscribed, ApiError> {
@@ -337,13 +338,13 @@ pub async fn terminal_subscribe(
         Some(s) => s,
         None => term.attached.subscribe_with_paint().await?,
     };
-    tauri::async_runtime::spawn(forward(sub, on_data, window, cancel_rx));
+    partnerit_services::rt::spawn(forward(sub, Arc::new(crate::page::PageChannel(on_data)), window, cancel_rx));
     Ok(Subscribed { subscription: generation })
 }
 
 /// The page has written `count` chunks into the terminal view.
 #[tauri::command]
-pub async fn terminal_ack(manager: State<'_, Manager>, id: String, subscription: u64, count: u32) -> Result<(), ApiError> {
+pub async fn terminal_ack(manager: State<'_, Arc<Manager>>, id: String, subscription: u64, count: u32) -> Result<(), ApiError> {
     let core = manager.core_now()?;
     let term = core.term(&id)?;
     if let Some(p) = term.page.lock().unwrap().as_ref().filter(|p| p.generation == subscription) {
@@ -356,7 +357,7 @@ pub async fn terminal_ack(manager: State<'_, Manager>, id: String, subscription:
 
 #[tauri::command]
 pub async fn terminal_input(
-    manager: State<'_, Manager>,
+    manager: State<'_, Arc<Manager>>,
     services: State<'_, Arc<crate::services::Services>>,
     id: String,
     data: String,
@@ -377,7 +378,7 @@ pub async fn terminal_input(
 }
 
 #[tauri::command]
-pub async fn terminal_resize(manager: State<'_, Manager>, id: String, cols: u16, rows: u16) -> Result<(), ApiError> {
+pub async fn terminal_resize(manager: State<'_, Arc<Manager>>, id: String, cols: u16, rows: u16) -> Result<(), ApiError> {
     let term = manager.core_now()?.term(&id)?;
     if term.view_of.is_some() {
         // The session keeps the size the SSH layer gave it (the agent's screen model depends on it).
@@ -391,7 +392,7 @@ pub async fn terminal_resize(manager: State<'_, Manager>, id: String, cols: u16,
 /// Ends the terminal's program if it is still running and forgets the terminal. The terminal of an agent launch ends
 /// its launch first (the program is killed, then the launch's credentials stop working and its directory is removed).
 #[tauri::command]
-pub async fn terminal_close(manager: State<'_, Manager>, services: State<'_, Arc<crate::services::Services>>, id: String) -> Result<(), ApiError> {
+pub async fn terminal_close(manager: State<'_, Arc<Manager>>, services: State<'_, Arc<crate::services::Services>>, id: String) -> Result<(), ApiError> {
     services.close_agent_terminal(&id).await;
     let core = manager.core_now()?;
     // The tab of an SSH session's view: forget the view, leave the session's terminal alone.
@@ -426,7 +427,7 @@ pub struct TerminalInfo {
 
 /// This application's terminals as the core knows them (live and finished).
 #[tauri::command]
-pub async fn terminal_list(manager: State<'_, Manager>) -> Result<Vec<TerminalInfo>, ApiError> {
+pub async fn terminal_list(manager: State<'_, Arc<Manager>>) -> Result<Vec<TerminalInfo>, ApiError> {
     let core = manager.core_now()?;
     let all = core.client.list_owned(true).await?;
     Ok(all

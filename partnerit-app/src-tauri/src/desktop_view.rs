@@ -45,7 +45,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::ipc::{Channel, InvokeResponseBody};
+use partnerit_services::ui::{Frame, FrameSink};
 use tokio::sync::{watch, Semaphore};
 
 /// Binary messages a view may have unacknowledged (spike 0.7: 3 frames in flight).
@@ -71,8 +71,8 @@ enum Control {
     Closed { code: &'static str, reason: String },
 }
 
-fn json_message(c: &Control) -> InvokeResponseBody {
-    InvokeResponseBody::Json(serde_json::to_string(c).expect("control messages serialize"))
+fn json_message(c: &Control) -> Frame {
+    Frame::Json(serde_json::to_string(c).expect("control messages serialize"))
 }
 
 /// A changed rectangle of the desktop, RGBA with alpha 255, or a JPEG picture the source already has.
@@ -291,13 +291,13 @@ impl Views {
     }
 
     /// Starts sending the session's desktop to `channel`.
-    pub fn open<S: Source>(&self, session: S, paused: bool, channel: Channel<InvokeResponseBody>) -> ViewOpened {
+    pub fn open<S: Source>(&self, session: S, paused: bool, channel: Arc<dyn FrameSink>) -> ViewOpened {
         let view = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let window = Arc::new(Semaphore::new(WINDOW));
         let (cancel, cancelled) = watch::channel(());
         let (width, height) = session.size();
         let on_ack = session.ack_hook();
-        tauri::async_runtime::spawn(forward(session, channel, window.clone(), cancelled));
+        partnerit_services::rt::spawn(forward(session, channel, window.clone(), cancelled));
         self.lock().insert(view, PageView { window, on_ack, _cancel: cancel });
         ViewOpened { view, width, height, control: if paused { "user" } else { "agent" } }
     }
@@ -330,7 +330,7 @@ impl Views {
 }
 
 /// Sends the desktop's changes until the session ends, the page goes, or the view is closed.
-async fn forward<S: Source>(session: S, ch: Channel<InvokeResponseBody>, window: Arc<Semaphore>, mut cancelled: watch::Receiver<()>) {
+async fn forward<S: Source>(session: S, ch: Arc<dyn FrameSink>, window: Arc<Semaphore>, mut cancelled: watch::Receiver<()>) {
     let mut stream = session.damage();
     let mut size = (0u16, 0u16);
     let mut pointer: Option<(u16, u16, bool)> = None;
@@ -388,7 +388,7 @@ async fn forward<S: Source>(session: S, ch: Channel<InvokeResponseBody>, window:
                 Ok(m) => m,
                 Err(_) => return,
             };
-            if ch.send(InvokeResponseBody::Raw(msg)).is_err() {
+            if ch.send(Frame::Raw(msg)).is_err() {
                 return;
             }
         }
@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn the_closed_message_carries_code_and_reason() {
-        let InvokeResponseBody::Json(j) = json_message(&Control::Closed { code: "server_ended", reason: "r".into() }) else { panic!() };
+        let Frame::Json(j) = json_message(&Control::Closed { code: "server_ended", reason: "r".into() }) else { panic!() };
         assert_eq!(j, r#"{"type":"closed","code":"server_ended","reason":"r"}"#);
     }
 }

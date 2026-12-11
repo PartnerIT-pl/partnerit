@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tauri::{AppHandle, State};
+use partnerit_services::ui::{self, UiPort};
+use tauri::State;
 use time::OffsetDateTime;
 
 /// The event that tells the page the incidents changed.
@@ -43,9 +44,9 @@ pub fn counts(store: &IncidentStore) -> Counts {
 }
 
 /// Tells the page that something changed.
-pub fn emit(app: &AppHandle, store: &IncidentStore) {
+pub fn emit(ui: &dyn UiPort, store: &IncidentStore) {
     REVISION.fetch_add(1, Ordering::SeqCst);
-    crate::page::emit(app, EVENT, counts(store));
+    ui::emit(ui, EVENT, counts(store));
 }
 
 /// An incident with the CLI of the agent, when it is known.
@@ -117,7 +118,7 @@ pub fn decide(services: &Services, id: &str, decision: Decision) -> Result<Incid
     };
     let data = json!({ "incident_id": incident.id, "rule": incident.rule, "route": incident.route, "by": user });
     let _ = r.audit().append(&ctx, Event::Unknown { kind: kind.into(), data });
-    emit(services.app(), store);
+    emit(&**services.ui(), store);
     Ok(IncidentRow { cli: cli_of(&incident, |c| r.launch_cli(c)), incident })
 }
 

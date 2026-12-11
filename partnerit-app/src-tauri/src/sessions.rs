@@ -77,7 +77,8 @@ use serde::Serialize;
 use serde_json::json;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
-use tauri::{AppHandle, State};
+use partnerit_services::ui::{self, UiPort};
+use tauri::State;
 
 /// The event that carries the sessions to the page.
 pub const EVENT: &str = "sessions";
@@ -241,8 +242,7 @@ fn holder_view(agents: &Agents, c: &ConversationId) -> HolderView {
     if let Some((cli, terminal)) = agents.launch_of(c) {
         return HolderView { kind: "agent", id, cli: Some(cli), terminal: Some(terminal) };
     }
-    #[cfg(feature = "ui-selftest")]
-    if crate::selftest_tools::is_selftest(c) {
+    if agents.is_test_conversation(c) {
         return HolderView { kind: "selftest", id, cli: None, terminal: None };
     }
     HolderView { kind: "other", id, cli: None, terminal: None }
@@ -505,8 +505,8 @@ pub fn rows_of(r: &Running) -> Vec<SessionRow> {
     rows
 }
 
-pub fn emit(app: &AppHandle, rows: Vec<SessionRow>) {
-    crate::page::emit(app, EVENT, rows);
+pub fn emit(ui: &Arc<dyn UiPort>, rows: Vec<SessionRow>) {
+    ui::emit(&**ui, EVENT, rows);
 }
 
 /// Called after a change of the web sessions was seen: waits `quiet`, then marks every change that came meanwhile as
@@ -520,7 +520,7 @@ pub(crate) async fn settle_web(changes: &mut tokio::sync::watch::Receiver<u64>, 
 /// handles, so it never keeps the services alive.
 // Each argument is a different layer of the services; a parameter struct would only move the list (job-g26).
 #[allow(clippy::too_many_arguments)]
-pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, rdp: &Arc<RdpLayer>, vnc: &Arc<VncLayer>, web: &Arc<WebLayer>, agents: &Arc<Agents>, systems: Option<&Arc<Registry>>) -> tauri::async_runtime::JoinHandle<()> {
+pub fn watch(ui: Arc<dyn UiPort>, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, rdp: &Arc<RdpLayer>, vnc: &Arc<VncLayer>, web: &Arc<WebLayer>, agents: &Arc<Agents>, systems: Option<&Arc<Registry>>) -> tokio::task::JoinHandle<()> {
     let mut events = host.subscribe();
     // The web manager counts every change of its sessions; the page behind it opens and switches tabs by itself.
     let mut web_changes = web.mgr.subscribe();
@@ -530,7 +530,7 @@ pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, 
     let rdp: Weak<RdpLayer> = Arc::downgrade(rdp);
     let vnc: Weak<VncLayer> = Arc::downgrade(vnc);
     let web: Weak<WebLayer> = Arc::downgrade(web);
-    tauri::async_runtime::spawn(async move {
+    partnerit_services::rt::spawn(async move {
         let mut last: Option<Vec<SessionRow>> = None;
         let mut tick = tokio::time::interval(TICK);
         loop {
@@ -564,7 +564,7 @@ pub fn watch(app: AppHandle, host: &partnerit_mcp::Host, ssh: &Arc<SshManager>, 
             }
             if last.as_ref() != Some(&compare) {
                 last = Some(compare);
-                emit(&app, now);
+                emit(&ui, now);
             }
         }
     })
@@ -587,7 +587,7 @@ pub fn sessions_list(services: State<'_, Arc<Services>>) -> Vec<SessionRow> {
 pub fn session_pause(services: State<'_, Arc<Services>>, name: String) -> Result<(), ApiError> {
     let r = services.require()?;
     r.ssh.pause(&name, &services.user_label()).map_err(failed)?;
-    emit(services.app(), rows_of(&r));
+    emit(services.ui(), rows_of(&r));
     Ok(())
 }
 
@@ -596,13 +596,13 @@ pub fn session_pause(services: State<'_, Arc<Services>>, name: String) -> Result
 pub fn session_resume(services: State<'_, Arc<Services>>, name: String) -> Result<(), ApiError> {
     let r = services.require()?;
     r.ssh.resume(&name, &services.user_label()).map_err(failed)?;
-    emit(services.app(), rows_of(&r));
+    emit(services.ui(), rows_of(&r));
     Ok(())
 }
 
 /// The user closes the session, whoever holds it. The page asks for confirmation first.
 #[tauri::command]
-pub async fn session_disconnect(services: State<'_, Arc<Services>>, manager: State<'_, Manager>, name: String) -> Result<(), ApiError> {
+pub async fn session_disconnect(services: State<'_, Arc<Services>>, manager: State<'_, Arc<Manager>>, name: String) -> Result<(), ApiError> {
     let r = services.require()?;
     let address = r.ssh.list().into_iter().find(|i| i.name == name).map(|i| i.terminal);
     r.ssh.disconnect_by_user(&name, &services.user_label()).await.map_err(failed)?;
@@ -610,7 +610,7 @@ pub async fn session_disconnect(services: State<'_, Arc<Services>>, manager: Sta
     if let (Some(address), Ok(core)) = (address, manager.core_now()) {
         core.remove(&address);
     }
-    emit(services.app(), rows_of(&r));
+    emit(services.ui(), rows_of(&r));
     Ok(())
 }
 
@@ -626,7 +626,7 @@ pub struct Opened {
 /// Makes the session's terminal available to the page as a terminal of the window (on the SSH layer's own attach).
 /// What the page types in it reaches the session only while the user has paused it (`terminal_input`).
 #[tauri::command]
-pub fn session_view(services: State<'_, Arc<Services>>, manager: State<'_, Manager>, name: String) -> Result<Opened, ApiError> {
+pub fn session_view(services: State<'_, Arc<Services>>, manager: State<'_, Arc<Manager>>, name: String) -> Result<Opened, ApiError> {
     let r = services.require()?;
     let info = r
         .ssh

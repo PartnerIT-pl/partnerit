@@ -205,7 +205,7 @@ pub async fn user_input(mgr: &VncManager, name: &str, input: &[VncInput]) -> Res
 pub async fn vnc_view_open(services: State<'_, Arc<Services>>, name: String, on_frame: Channel<InvokeResponseBody>) -> Result<ViewOpened, ApiError> {
     let r = services.require()?;
     let s = r.vnc.mgr.session(&name).ok_or_else(|| no_session(&name))?;
-    Ok(r.vnc.views.open(s.vnc().clone(), s.paused(), on_frame))
+    Ok(r.vnc.views.open(s.vnc().clone(), s.paused(), Arc::new(crate::page::PageChannel(on_frame))))
 }
 
 #[tauri::command]

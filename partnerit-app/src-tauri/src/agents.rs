@@ -45,9 +45,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tauri::AppHandle;
+use partnerit_services::rt;
+use partnerit_services::ui::{self, UiPort};
 
 /// The event that carries the agent launches to the page.
+/// Tells whether a conversation is one of the self-test's own (only the self-test build passes one).
+pub type TestConversation = Arc<dyn Fn(&ConversationId) -> bool + Send + Sync>;
+
 pub const AGENTS_EVENT: &str = "agents";
 
 /// The event that tells the page that the program of an agent's tab ended by itself ([`AgentEnded`]). Sent once per
@@ -360,7 +364,7 @@ pub struct Launch {
 
 /// The agent launches of one login. Owned by the services of that login.
 pub struct Agents {
-    app: AppHandle,
+    ui: Arc<dyn UiPort>,
     host: Arc<Host>,
     client: Client,
     socket: PathBuf,
@@ -370,26 +374,29 @@ pub struct Agents {
     next: AtomicU64,
     /// Every program started, for the self-test's check that none is left (also after this login).
     started: Arc<Mutex<Vec<ProcessId>>>,
-    tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Tells the self-test's own conversations apart (only the self-test build sets it).
+    test_conversation: Option<TestConversation>,
     /// The latest [`AgentEnded`] of this login, for the self-test ([`ENDED_KEPT`] at most).
     ended: Mutex<Vec<AgentEnded>>,
 }
 
 impl Agents {
+    /// `guard_wait` is [`GUARD_WAIT`] unless the self-test shortened it; `test_conversation` is set only by the self-test.
+    // Each argument is a different part of the launches; a parameter struct would only move the list.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        app: AppHandle,
+        ui: Arc<dyn UiPort>,
         host: Arc<Host>,
         client: Client,
         socket: PathBuf,
         runtime_dir: PathBuf,
         started: Arc<Mutex<Vec<ProcessId>>>,
+        guard_wait: Duration,
+        test_conversation: Option<TestConversation>,
     ) -> Arc<Agents> {
-        #[allow(unused_mut)] // changed only by the self-test build
-        let mut guard_wait = GUARD_WAIT;
-        #[cfg(feature = "ui-selftest")]
-        crate::selftest_tools::adjust_guard_wait(&mut guard_wait);
         let agents = Arc::new(Agents {
-            app,
+            ui,
             host,
             client,
             socket,
@@ -399,6 +406,7 @@ impl Agents {
             next: AtomicU64::new(1),
             started,
             tasks: Mutex::new(Vec::new()),
+            test_conversation,
             ended: Mutex::new(Vec::new()),
         });
         // Launch directories an earlier run of the application left when it ended without removing them (a crash, a
@@ -409,7 +417,7 @@ impl Agents {
         // The host's events of a launch change what the page shows.
         let weak = Arc::downgrade(&agents);
         let mut rx = agents.host.subscribe();
-        let watcher = tauri::async_runtime::spawn(async move {
+        let watcher = rt::spawn(async move {
             loop {
                 let e = match rx.recv().await {
                     Ok(e) => e,
@@ -422,6 +430,11 @@ impl Agents {
         });
         lock(&agents.tasks).push(watcher);
         agents
+    }
+
+    /// A conversation of the self-test itself (its direct tool calls), shown as such in the sessions panel.
+    pub fn is_test_conversation(&self, c: &ConversationId) -> bool {
+        self.test_conversation.as_ref().is_some_and(|f| f(c))
     }
 
     /// Where the launch directories go.
@@ -499,7 +512,7 @@ impl Agents {
     }
 
     pub fn emit(&self) {
-        crate::page::emit(&self.app, AGENTS_EVENT, self.views());
+        ui::emit(&*self.ui, AGENTS_EVENT, self.views());
     }
 
     /// The latest launches of this login whose program ended by itself, oldest first (read by the self-test).
@@ -633,7 +646,7 @@ impl Agents {
             let launch = Arc::downgrade(launch);
             let host = Arc::downgrade(&self.host);
             let wait = self.guard_wait;
-            tauri::async_runtime::spawn(async move {
+            rt::spawn(async move {
                 let conversation = match launch.upgrade() {
                     Some(l) => l.conversation.clone(),
                     None => return,
@@ -666,7 +679,7 @@ impl Agents {
             let agents = Arc::downgrade(self);
             let launch = launch.clone();
             let client = self.client.clone();
-            tauri::async_runtime::spawn(async move {
+            rt::spawn(async move {
                 let end = if let Some(mut sub) = attached {
                     loop {
                         match sub.recv().await {
@@ -687,7 +700,7 @@ impl Agents {
                 let Some(a) = agents.upgrade() else { return };
                 // In a task of its own: `end_all` aborts the watchers, and an end cut off half-way would leave the
                 // launch's credentials working. This task is not in `tasks`, so it always completes.
-                tauri::async_runtime::spawn(async move { a.program_ended(&launch, end).await });
+                rt::spawn(async move { a.program_ended(&launch, end).await });
             })
         };
         lock(&self.tasks).extend([guard, ended]);
@@ -720,7 +733,7 @@ impl Agents {
             let over = kept.len().saturating_sub(ENDED_KEPT);
             kept.drain(..over);
         }
-        crate::page::emit(&self.app, AGENT_ENDED_EVENT, ended);
+        ui::emit(&*self.ui, AGENT_ENDED_EVENT, ended);
         self.emit();
     }
 
@@ -811,7 +824,7 @@ pub async fn start_with(
 #[tauri::command]
 pub async fn agent_start(
     services: tauri::State<'_, Arc<crate::services::Services>>,
-    manager: tauri::State<'_, Manager>,
+    manager: tauri::State<'_, Arc<Manager>>,
     gate: tauri::State<'_, Arc<Gate>>,
     request: StartRequest,
 ) -> Result<AgentView, ApiError> {

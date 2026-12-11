@@ -323,7 +323,7 @@ pub fn dialog_answer(mgr: &WebManager, name: &str, accept: bool, text: Option<&s
 pub async fn web_view_open(services: State<'_, Arc<Services>>, name: String, on_frame: Channel<InvokeResponseBody>) -> Result<ViewOpened, ApiError> {
     let r = services.require()?;
     let s = r.web.mgr.session(&name).ok_or_else(|| no_session(&name))?;
-    Ok(r.web.open_view(s, on_frame))
+    Ok(r.web.open_view(s, Arc::new(crate::page::PageChannel(on_frame))))
 }
 
 #[tauri::command]

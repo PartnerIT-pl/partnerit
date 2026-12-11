@@ -96,7 +96,7 @@ pub(crate) fn failed(f: Fail) -> ApiError {
 
 fn emit_rows(services: &Services) {
     if let Some(r) = services.running() {
-        crate::sessions::emit(services.app(), crate::sessions::rows_of(&r));
+        crate::sessions::emit(services.ui(), crate::sessions::rows_of(&r));
     }
 }
 
@@ -183,7 +183,7 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    use tauri::ipc::{Channel, InvokeResponseBody};
+    use partnerit_services::ui::{Frame, SinkClosed};
 
     const IMAGE: &str = "partnerit-rdp-xrdp:test";
     /// The visibly fake password of the test image (`tests/xrdp/Dockerfile`).
@@ -332,10 +332,10 @@ mod tests {
         assert!(row.paused.is_none() && row.jobs.is_empty() && row.last_command.is_none());
 
         // 3. The view: at most WINDOW rectangles unacknowledged, then the whole desktop once the page acknowledges.
-        let msgs = Arc::new(Mutex::new(Vec::<InvokeResponseBody>::new()));
+        let msgs = Arc::new(Mutex::new(Vec::<Frame>::new()));
         let ch = {
             let msgs = msgs.clone();
-            Channel::new(move |m| {
+            Arc::new(move |m: Frame| -> Result<(), SinkClosed> {
                 msgs.lock().unwrap().push(m);
                 Ok(())
             })
@@ -345,7 +345,7 @@ mod tests {
         let opened = layer.views.open(s.rdp().clone(), s.paused(), ch);
         assert_eq!((opened.control, opened.width, opened.height), ("agent", desktop.width, desktop.height));
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        let raw_of = |m: &InvokeResponseBody| if let InvokeResponseBody::Raw(b) = m { Some(b.clone()) } else { None };
+        let raw_of = |m: &Frame| if let Frame::Raw(b) = m { Some(b.clone()) } else { None };
         assert!(msgs.lock().unwrap().iter().filter_map(raw_of).count() <= WINDOW, "the window bounds the unacknowledged rectangles");
         let full = u64::from(desktop.width) * u64::from(desktop.height);
         let (mut acked, mut area, mut bytes, mut raw, mut jpeg) = (0usize, 0u64, 0usize, 0usize, 0usize);
@@ -375,7 +375,7 @@ mod tests {
         println!("view: whole desktop {}x{} in {:?}, {acked} rectangles ({raw} raw, {jpeg} JPEG), {bytes} bytes", desktop.width, desktop.height, opened_at.elapsed());
         {
             let msgs = msgs.lock().unwrap();
-            let InvokeResponseBody::Json(first) = &msgs[0] else { panic!("the size comes first") };
+            let Frame::Json(first) = &msgs[0] else { panic!("the size comes first") };
             assert_eq!(*first, format!(r#"{{"type":"size","width":{},"height":{}}}"#, desktop.width, desktop.height));
             assert!(msgs.iter().filter_map(raw_of).any(|b| b[1] == FLAG_LAST), "an update ends with the last-rectangle flag");
         }
