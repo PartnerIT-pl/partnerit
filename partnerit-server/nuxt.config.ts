@@ -27,8 +27,9 @@ export default defineNuxtConfig({
   },
   css: ['~/assets/css/tokens.css', '~/assets/css/base.css', '~/assets/css/components.css', '~/assets/css/print.css'],
   i18n: {
-    // The language is not chosen by the visitor: app/plugins/locale.ts sets it from the server's
-    // LANG at runtime, so routing, browser detection and cookies are all switched off.
+    // The language is resolved by the server for every request (server/middleware/locale.ts: the user's stored choice,
+    // the cookie of that choice, the browser's Accept-Language) and set by app/plugins/locale.ts, so the module's own
+    // routing, browser detection and cookies are all switched off.
     strategy: 'no_prefix',
     defaultLocale: 'en',
     locales: [

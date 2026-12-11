@@ -54,9 +54,10 @@ async function http(method, path, { jar, json, form, headers = {}, ip = freshIp(
 }
 
 /** A GET the way a browser navigation sends it: no fetch metadata, redirects not followed, cookies of `jar` sent. */
-function navigate(path, { jar } = {}) {
+function navigate(path, { jar, language } = {}) {
   return new Promise((resolve, reject) => {
     const headers = { 'x-forwarded-for': freshIp(), accept: 'text/html' }
+    if (language) headers['accept-language'] = language
     if (jar) headers.cookie = jar.header()
     const req = httpRequest(B + path, { method: 'GET', headers }, (res) => {
       let text = ''
@@ -377,7 +378,7 @@ async function main() {
   check(afterBrowser.status === 200 && adminAfter.status === 200 && adminPage.status === 200, 'the browser session keeps working for the administration pages and routes', `${afterBrowser.status},${adminAfter.status},${adminPage.status}`)
   // ---- the pages a person opens ----
   // The views read the API in the browser after the page is shown, so the response to a navigation is the frame of
-  // the page: the document language (it follows the server's LANG), a title and the main landmark, and no data.
+  // the page: the document language, a title and the main landmark, and no data.
   const PAGES = [
     '/', '/admin', '/incidents', '/incidents/report', '/incidents/no-device/no-incident', '/audit', '/audit/chains', '/audit/no-device/1',
     '/issues', '/issues/no-device/no-database/no-issue', '/knowledge', '/knowledge/registry', '/knowledge/downloads', '/knowledge/no-system',
@@ -392,6 +393,45 @@ async function main() {
   const lostPage = await navigate('/no-such-page', { jar: adminJar })
   check(lostPage.status === 404 && lostPage.text.includes('data-error-page="missing"') && /<html[^>]* lang="(en|pl)"/.test(lostPage.text) && !/<title>[^<]*Nuxt/.test(lostPage.text),
     'an address that is no page answers 404 with the server\'s own "page does not exist" page', `${lostPage.status}`)
+  // ---- the interface language: the browser's Accept-Language, the user's stored choice, the cookie of that choice ----
+  const docLang = (page) => /<html[^>]* lang="(en|pl)"/.exec(page.text)?.[1]
+  const withHeader = async (language, jar) => docLang(await navigate('/login', { language, jar }))
+  check((await withHeader('pl-PL,pl;q=0.9,en;q=0.8')) === 'pl', 'without a stored choice a page follows Accept-Language: Polish first gives Polish')
+  check((await withHeader('en-US,pl;q=0.9')) === 'en', 'without a stored choice English first gives English, although Polish is accepted too')
+  check((await withHeader('en;q=0.5,pl;q=0.9')) === 'pl', 'the q-values of Accept-Language decide the order')
+  check((await withHeader(undefined)) === 'en', 'without an Accept-Language header a page is English')
+  const unsigned = await http('PUT', '/api/me/language', { json: { language: 'pl' } })
+  check(unsigned.status === 401, 'setting the language needs a signed-in user', `${unsigned.status}`)
+  const invalidLanguage = await http('PUT', '/api/me/language', { jar: adminJar, json: { language: 'fr' } })
+  const missingLanguage = await http('PUT', '/api/me/language', { jar: adminJar, json: {} })
+  check(invalidLanguage.status === 400 && missingLanguage.status === 400, 'the language endpoint rejects a value other than pl, en or auto', `${invalidLanguage.status},${missingLanguage.status}`)
+  const crossOrigin = await http('PUT', '/api/me/language', { jar: adminJar, json: { language: 'pl' }, headers: { origin: 'http://evil.invalid' } })
+  check(crossOrigin.status === 403, 'the language endpoint refuses a request from another origin', `${crossOrigin.status}`)
+  const chooseEn = await http('PUT', '/api/me/language', { jar: adminJar, json: { language: 'en' }, headers: { 'accept-language': 'pl' } })
+  check(chooseEn.status === 200 && chooseEn.data?.language === 'en' && chooseEn.data?.locale === 'en' && adminJar.cookies.get('partnerit_lang') === 'en',
+    'storing "en" answers with the effective language and writes the cookie', JSON.stringify(chooseEn.data))
+  check((await withHeader('pl-PL', adminJar)) === 'en' && docLang(await navigate('/admin', { language: 'pl-PL', jar: adminJar })) === 'en',
+    'a stored choice overrides a Polish Accept-Language on the sign-in page and on an administration page')
+  const onlySession = new Jar()
+  for (const [k, v] of adminJar.cookies) if (k !== 'partnerit_lang') onlySession.cookies.set(k, v)
+  check((await withHeader('pl-PL', onlySession)) === 'en', 'a browser that has the session but not the cookie still gets the stored choice')
+  const cookieOnly = new Jar()
+  cookieOnly.cookies.set('partnerit_lang', 'en')
+  check((await withHeader('pl-PL', cookieOnly)) === 'en', 'the sign-in page of a signed-out browser follows the cookie of an earlier choice')
+  const choosePl = await http('PUT', '/api/me/language', { jar: adminJar, json: { language: 'pl' }, headers: { 'accept-language': 'en' } })
+  check(choosePl.status === 200 && (await withHeader('en-US', adminJar)) === 'pl', 'a stored "pl" overrides an English Accept-Language')
+  const stored = sql(`select language from user_preference where user_id = (select id from "user" where email = '${ADMIN_EMAIL}')`)
+  check(stored === 'pl', 'the choice is stored on the server, in the user_preference table', stored)
+  const getBack = await http('GET', '/api/me/language', { jar: adminJar })
+  check(getBack.status === 200 && getBack.data?.language === 'pl' && getBack.data?.locale === 'pl', 'GET /api/me/language returns the stored choice and the effective language', JSON.stringify(getBack.data))
+  const chooseAuto = await http('PUT', '/api/me/language', { jar: adminJar, json: { language: 'auto' }, headers: { 'accept-language': 'pl-PL' } })
+  check(chooseAuto.status === 200 && chooseAuto.data?.language === 'auto' && chooseAuto.data?.locale === 'pl' && !adminJar.cookies.has('partnerit_lang'),
+    '"auto" answers with the browser\'s language and removes the cookie', JSON.stringify(chooseAuto.data))
+  check((await withHeader('en-US', adminJar)) === 'en' && (await withHeader('pl', adminJar)) === 'pl', 'with "auto" a signed-in user follows the header again')
+  const staleCookie = new Jar()
+  for (const [k, v] of adminJar.cookies) staleCookie.cookies.set(k, v)
+  staleCookie.cookies.set('partnerit_lang', 'en')
+  check((await withHeader('pl', staleCookie)) === 'pl', 'a signed-in user on "auto" ignores an older cookie')
   // The sign-in and setup forms: a password field is a password field with the right autocomplete value, the code
   // field takes a one-time code, and every form posts, so that a form sent without scripts never puts what was typed
   // into the address.

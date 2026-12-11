@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Preview of the server's pages with realistic data: a throwaway PostgreSQL container, the migration step, the server
-# bound to 127.0.0.1 in English and in Polish, and the data of tests/preview-data.mjs loaded through the real
+# bound to 127.0.0.1, and the data of tests/preview-data.mjs loaded through the real
 # endpoints. Everything is removed when the preview stops. Nothing here is for production.
 #
-#   npm run preview:pages                 production build, English on :38493 and Polish on :38494; stops with Ctrl-C
-#   npm run preview:pages -- --dev        `nuxt dev` instead of the build (one language: PREVIEW_LANG, English by default)
+#   npm run preview:pages                 production build on :38493; stops with Ctrl-C. The language of the pages follows
+#                                         the browser's Accept-Language, or the choice stored for the signed-in account.
+#   npm run preview:pages -- --dev        `nuxt dev` instead of the build
 #   npm run preview:pages -- rebuild      rebuild and restart the servers of a running preview (the data stays)
 #   npm run preview:pages -- stop         stop a preview that runs in another terminal
 #   npm run preview:pages -- code <name>  address, fake password and current code of a preview account (admin, manager,
@@ -18,7 +19,6 @@ ROOT=$(cd .. && pwd)
 PG=partnerit-preview-pg
 PG_PORT=54893
 PORT_EN=38493
-PORT_PL=38494
 DIR="$PWD/tmp/preview"   # git-ignored: the state of the running preview, the server logs
 STATE="$DIR/state.json"
 
@@ -63,7 +63,7 @@ trap cleanup EXIT
 trap 'exit 0' INT TERM
 
 port_free() { ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
-for port in "$PG_PORT" "$PORT_EN" "$PORT_PL"; do port_free "$port" || { echo "port $port is in use"; exit 1; }; done
+for port in "$PG_PORT" "$PORT_EN"; do port_free "$port" || { echo "port $port is in use"; exit 1; }; done
 
 # Values that exist only for this preview: a fake database password and a random secret kept in memory.
 export DATABASE_URL="postgres://postgres:preview-only-fake-pg-password@127.0.0.1:$PG_PORT/partnerit_preview"
@@ -83,27 +83,21 @@ build() {
   "${HEAVY[@]}" npx nuxt build >"$DIR/build.log" 2>&1 || { echo "the build failed"; tail -30 "$DIR/build.log"; return 1; }
 }
 
-# One server process per language: the interface language comes from LANG of the process (app/plugins/locale.ts).
 # TRUST_PROXY lets the data loader and the screenshot script name a different client address per sign-in, so that the
 # rate limiter does not count them as one visitor.
-start_server() { # <port> <LANG> <log>
-  local port=$1 lang=$2 log=$3
+start_server() { # <port> <log>
+  local port=$1 log=$2
   if [ "$DEV" = 1 ]; then
-    BASE_URL="http://127.0.0.1:$port" LANG="$lang" TRUST_PROXY=true setsid "${LIM[@]}" npx nuxt dev --host 127.0.0.1 --port "$port" >"$log" 2>&1 &
+    BASE_URL="http://127.0.0.1:$port" TRUST_PROXY=true setsid "${LIM[@]}" npx nuxt dev --host 127.0.0.1 --port "$port" >"$log" 2>&1 &
   else
-    BASE_URL="http://127.0.0.1:$port" LANG="$lang" NITRO_HOST=127.0.0.1 NITRO_PORT="$port" TRUST_PROXY=true setsid "${LIM[@]}" node .output/server/index.mjs >"$log" 2>&1 &
+    BASE_URL="http://127.0.0.1:$port" NITRO_HOST=127.0.0.1 NITRO_PORT="$port" TRUST_PROXY=true setsid "${LIM[@]}" node .output/server/index.mjs >"$log" 2>&1 &
   fi
   SERVERS+=($!)
   for _ in $(seq 1 240); do curl -s "http://127.0.0.1:$port/api/health" 2>/dev/null | grep -Eq '"status": ?"ok"' && return 0; sleep 0.5; done
   echo "the server on port $port did not become healthy"; tail -20 "$log"; return 1
 }
 start_servers() {
-  if [ "$DEV" = 1 ]; then
-    start_server "$PORT_EN" "${PREVIEW_LANG:-en_US.UTF-8}" "$DIR/server-en.log" || return 1
-  else
-    start_server "$PORT_EN" en_US.UTF-8 "$DIR/server-en.log" || return 1
-    start_server "$PORT_PL" pl_PL.UTF-8 "$DIR/server-pl.log" || return 1
-  fi
+  start_server "$PORT_EN" "$DIR/server-en.log" || return 1
 }
 
 build || exit 1
@@ -115,7 +109,7 @@ echo "# loading the preview data"
 PREVIEW_BASE_URL="http://127.0.0.1:$PORT_EN" PREVIEW_ADMIN_TOTP_FILE="$DIR/admin-totp" PREVIEW_STATE_FILE="$STATE" "${LIM[@]}" node tests/preview-data.mjs load || exit 1
 
 ready() {
-  echo "# ready: http://127.0.0.1:$PORT_EN (English)$([ "$DEV" = 1 ] || echo ", http://127.0.0.1:$PORT_PL (Polish)")"
+  echo "# ready: http://127.0.0.1:$PORT_EN"
   echo "# sign-in details of a preview account: npm run preview:pages -- code manager"
 }
 ready

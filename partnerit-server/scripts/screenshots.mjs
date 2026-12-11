@@ -31,7 +31,6 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const OUT = join(ROOT, 'tmp', 'shots')
 const STATE_FILE = process.env.PREVIEW_STATE_FILE ?? join(ROOT, 'tmp', 'preview', 'state.json')
 const CHROMIUM = process.env.CHROMIUM ?? '/usr/sbin/chromium'
-const POLISH = process.env.PREVIEW_PL_URL ?? 'http://127.0.0.1:38494'
 
 const VARIANTS = {
   light: { width: 1280, height: 800, scheme: 'light' },
@@ -191,8 +190,9 @@ async function openPage(cdp, { cookies, base, variant, ip }) {
       { name: 'prefers-reduced-motion', value: 'reduce' },
     ],
   })
-  // Each shot is its own visitor for the rate limit of the sign-in (the preview trusts this header).
-  await send('Network.setExtraHTTPHeaders', { headers: { 'x-forwarded-for': ip } })
+  // Each shot is its own visitor for the rate limit of the sign-in (the preview trusts this header). The language of
+  // the pages follows the browser's Accept-Language, so the Polish variants ask for Polish.
+  await send('Network.setExtraHTTPHeaders', { headers: { 'x-forwarded-for': ip, 'accept-language': variant.polish ? 'pl-PL,pl;q=0.9' : 'en-US,en;q=0.9' } })
 
   async function evaluate(expression) {
     const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
@@ -460,7 +460,7 @@ for (const group of [plan.filter((item) => !item.variant.fontSize), plan.filter(
   const browser = await launch(size ? [`--blink-settings=defaultFontSize=${size},defaultFixedFontSize=${Math.round(size * 0.8125)}`] : [])
   try {
     for (const { shot, name, variant } of group) {
-      const base = variant.polish ? POLISH : state.base
+      const base = state.base
       const file = join(OUT, name, `${shot.name}.png`)
       mkdirSync(join(OUT, name), { recursive: true })
       let page = null

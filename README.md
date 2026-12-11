@@ -84,7 +84,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Knowledge base | collected facts and a generated architecture description per system, as agent memory | in progress: Linux collectors verified; Systems view built |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; the issue panel in the window is not built |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
-| Interface language | English, or Polish when the system language (app) or `LANG` (server) is Polish | works on Linux |
+| Interface language | English, or Polish when the system language (app) is Polish; the server's pages follow the browser's `Accept-Language` or a language chosen per user | works on Linux (app); server in progress: the setting's control |
 
 <details>
 <summary><b>Agents in terminals</b>: launch, your own configuration, what stays out</summary>
@@ -469,7 +469,7 @@ NITRO_HOST=127.0.0.1 NITRO_PORT=3000 node .output/server/index.mjs   # GET /api/
 ```
 
 Configuration (environment): `DATABASE_URL`, `AUTH_SECRET` (at least 32 random characters; keep it stable, it
-encrypts the signing keys), `BASE_URL`, and optionally `TRUST_PROXY`, `REFRESH_REUSE_SECONDS` (default 60) and `LANG`.
+encrypts the signing keys), `BASE_URL`, and optionally `TRUST_PROXY`, and `REFRESH_REUSE_SECONDS` (default 60).
 The built server does not read `.env`, and refuses to start when the secret is missing or a placeholder or the schema
 differs from the build. Behind a reverse proxy set `TRUST_PROXY=true` and make the proxy overwrite `X-Forwarded-For`
 with the client address, or the rate limiter sees the proxy's address for every client.
@@ -479,16 +479,18 @@ a password and enrol the authenticator. The desktop application registers once p
 (`POST /api/auth/device/register`) and then uses the authorization code flow with PKCE; every authorization shows the
 login page and needs the password and TOTP code, so a device can only be enrolled by the user typing them.
 
-`npm run preview:pages` shows the pages with made-up data without a deployment (English on `:38493`, Polish on
-`:38494`; `-- code <account>` prints a sign-in, `-- rebuild` and `-- stop` manage it). `npm run shots`, with the
+`npm run preview:pages` shows the pages with made-up data without a deployment (on `:38493`; `-- code <account>` prints a sign-in, `-- rebuild` and `-- stop` manage it). `npm run shots`, with the
 preview running, screenshots every page and state and checks headings, landmarks, labels, clipped text and target
 sizes.
 
 <details>
 <summary><b>Pages of the server</b></summary>
 
-The pages are in English or Polish by the server's `LANG`, light or dark by the system's setting, usable with the
-keyboard alone; times are in UTC.
+The pages are in English or Polish, light or dark by the system's setting, usable with the
+keyboard alone; times are in UTC. The language comes from the browser's `Accept-Language` (Polish when its first
+language is Polish, English otherwise). A signed-in user can store their own choice (`pl`, `en` or `auto` = follow the
+browser) with `PUT /api/me/language` (`GET` reads it); the choice is kept on the server per user and also written to a
+plain `partnerit_lang` cookie, so that the sign-in page follows it too. The settings control for it is in progress.
 
 | Address | Who | What it shows |
 |---|---|---|
@@ -590,8 +592,8 @@ overrides the value in the file. `partnerit-server/.env.example` is for developm
   terminal session down.
 - Heavy builds (the window, the Nuxt server) run one after another: `scripts/run-limited.sh --heavy <command>` waits
   for a lock shared by every checkout and worktree; a cap above the default implies it.
-- Force the interface language for one run: `LANG=pl_PL.UTF-8 node .output/server/index.mjs` for the server,
-  `LC_ALL=pl_PL.UTF-8 LANGUAGE= ./partnerit-app` for the window. Text for agents, audit records and logs stay in
+- Force the interface language for one run: send `Accept-Language: pl` (or set the browser's language) for the server's
+  pages, `LC_ALL=pl_PL.UTF-8 LANGUAGE= ./partnerit-app` for the window. Text for agents, audit records and logs stay in
   English.
 - The bundled `bd` (1.3.4) and a `bd` you installed yourself may have different database schemas: do not open the
   application's Beads databases with another version.

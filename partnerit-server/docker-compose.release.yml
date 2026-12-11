@@ -43,10 +43,6 @@ x-partnerit-environment: &partnerit-environment
   # Seconds a rotated refresh token may be presented again and get the same answer.
   REFRESH_REUSE_SECONDS: ${REFRESH_REUSE_SECONDS:-60}
 
-  # Language of the interface: pl_PL.UTF-8 gives Polish, anything else English. Set here, or as
-  # PARTNERIT_LANG in .env; the host shell's own LANG is deliberately not used.
-  LANG: ${PARTNERIT_LANG:-en_US.UTF-8}
-
 services:
   db:
     image: postgres:17
