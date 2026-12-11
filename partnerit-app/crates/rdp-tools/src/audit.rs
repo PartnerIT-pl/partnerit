@@ -4,7 +4,7 @@
 //! | kind | the original's label | data |
 //! |---|---|---|
 //! | `rdp_connect` | `POŁĄCZENIE` | session, target, account, domain |
-//! | `rdp_certificate_prompt`, `rdp_password_prompt` | — | session, fingerprint, outcome (never the password) |
+//! | `rdp_certificate_prompt`, `rdp_password_prompt` | — | session, fingerprint, changed, chain_valid, outcome (never the password) |
 //! | `rdp_connected` | `WYNIK połączono` | session, target, server name, certificate fingerprint, NLA, TLS, desktop |
 //! | `rdp_connect_failed` | `WYNIK połączenie nieudane` | session, target, reason |
 //! | `session_opened` / `session_closed` | `EKRAN-START` / `ROZŁĄCZONO`, `EKRAN-STOP` | transport `rdp`, reason |

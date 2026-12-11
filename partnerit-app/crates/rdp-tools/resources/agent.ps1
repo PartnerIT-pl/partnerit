@@ -13,9 +13,10 @@
 # (runspace) refreshes agent.alive every second (heartbeat: "<epoch_s> <generation> <pid> idle|busy:<id>"), also
 # during a long command, so the application can tell a busy worker from a dead one.
 #
-# Generation: the application writes a number to agent.gen at every worker start; the worker remembers its own at
-# start and ENDS when the number changes (a new worker after a hung command, a stop). A worker hung on a command sees
-# that only after the command ends; until then it takes no new jobs, and the new worker serves them.
+# Generation: the application writes a new id to agent.gen at every worker start (<epoch_s>-<8 hex digits>); the
+# worker remembers its own at start and ENDS when the id changes (a new worker after a hung command, a stop). A worker
+# hung on a command sees that only after the command ends; until then it takes no new jobs, and the new worker serves
+# them.
 #
 # Variable names start with __ai: jobs run in the same scope, so ordinary names ($job, $out) could be overwritten by
 # the user's command.

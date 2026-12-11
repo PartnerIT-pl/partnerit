@@ -1566,12 +1566,13 @@ impl TrustDecision for Trust {
     fn ask(&self, question: TrustQuestion) -> TrustFuture {
         let presented = question.presented.hex();
         let changed = question.known.is_some();
+        let chain_valid = question.chain_valid;
         let fut = self.responder.certificate(CertificateRequest { session: self.ctx.name(), purpose: self.purpose.clone(), question });
         let audit = self.audit.clone();
         let ctx = self.ctx.clone();
         Box::pin(async move {
             let a = fut.await;
-            record(&audit, &ctx, "rdp_certificate_prompt", json!({"fingerprint": presented, "changed": changed, "outcome": format!("{a:?}")}));
+            record(&audit, &ctx, "rdp_certificate_prompt", json!({"fingerprint": presented, "changed": changed, "chain_valid": chain_valid, "outcome": format!("{a:?}")}));
             a
         })
     }

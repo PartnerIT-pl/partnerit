@@ -86,6 +86,23 @@ fn epoch_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// A new worker generation: `<epoch seconds>-<8 hex digits>` (job-yd4.9 (4)).
+///
+/// Deliberate difference: the original's generation was the epoch seconds alone (`date +%s`), so two worker starts in
+/// one second (a start retried at once after a failed one) shared it, and the old worker did not see that it had to
+/// end. The random part makes each start's generation distinct; a process-wide counter is the fallback when the
+/// system's random source fails, which still separates starts of this process. The length is fixed (10 + 1 + 8), as
+/// `agent.ps1`'s heartbeat writes the fields `<epoch> <generation>` in place and relies on a fixed length.
+pub fn new_generation() -> String {
+    static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
+    let mut b = [0u8; 4];
+    let tail = match getrandom::fill(&mut b) {
+        Ok(()) => u32::from_be_bytes(b),
+        Err(_) => NEXT_GEN.fetch_add(1, Ordering::Relaxed) as u32,
+    };
+    format!("{:010}-{tail:08x}", epoch_secs())
+}
+
 /// A new job id: `x`, then digits only.
 pub fn new_job_id() -> String {
     format!("x{}{:04}", epoch_secs(), NEXT_JOB.fetch_add(1, Ordering::Relaxed) % 10_000)
@@ -240,7 +257,7 @@ impl Share {
             fs::write(self.path(LEDGER_FILE), b"")?;
         }
         fs::write(self.path(script_name), script)?;
-        let gen = epoch_secs().to_string();
+        let gen = new_generation();
         fs::write(self.path(GEN_FILE), format!("{gen}\n"))?;
         if self.path(ALIVE_FILE).exists() {
             fs::write(self.path(ALIVE_FILE), format!("0000000000 {gen} 0 {STATE_EXIT}\n"))?;
@@ -492,6 +509,10 @@ mod tests {
         let h = Heartbeat::parse("1733650000 1733649990 4242 busy:x17336500000001\n").unwrap();
         assert_eq!(h.busy_with(), Some("x17336500000001"));
         assert_eq!(Heartbeat::parse("0000000000 1 2 exit").unwrap().epoch, 0);
+        // Two generations made in the same second differ, have the same length and parse back from a heartbeat.
+        let (a, b) = (new_generation(), new_generation());
+        assert!(a != b && a.len() == 19 && b.len() == 19 && !a.contains(char::is_whitespace), "{a} {b}");
+        assert_eq!(Heartbeat::parse(&format!("1765000000 {a} 42 idle")).unwrap().generation, a);
         assert!(Heartbeat::parse("").is_none());
         let a = new_job_id();
         let b = new_job_id();
