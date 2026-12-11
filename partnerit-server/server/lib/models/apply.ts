@@ -11,7 +11,7 @@ import { and, asc, eq, getTableColumns, inArray, lt, sql } from 'drizzle-orm'
 import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres'
 import type { PgDatabase, PgTable } from 'drizzle-orm/pg-core'
 import type * as schema from '../../db/schema'
-import { auditRecord, beadsDatabase, beadsIssue, incident, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, syncItem } from '../../db/schema'
+import { auditRecord, beadsDatabase, beadsIssue, incident, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, syncItem } from '../../db/schema'
 import { foldAudit } from './audit'
 import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, type DatabaseState, type IssueState } from './beads'
 import { foldIncident, type IncidentRow } from './incidents'
@@ -148,6 +148,16 @@ async function applyBeadsDatabase(conn: Conn, deviceId: string, databaseId: stri
 /** The system id of "no system" in the application's change list. */
 const NIL = '00000000-0000-0000-0000-000000000000'
 
+/** The time each fact was first reported gone: the same result for the reports in any order. */
+export function earliestGone(reports: Array<{ factId: string; at: Date }>): Map<string, Date> {
+  const out = new Map<string, Date>()
+  for (const { factId, at } of reports) {
+    const known = out.get(factId)
+    if (!known || at < known) out.set(factId, at)
+  }
+  return out
+}
+
 /**
  * Facts, notes and documents of the application's change list (crates/kb/src/changes.rs): seq, at, system_id, kind, ...
  *
@@ -255,7 +265,16 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
   }
   await upsertPlacements(conn, placements)
   for (const part of chunks(facts)) await conn.insert(kbFact).values(part).onConflictDoNothing()
-  for (const entry of gone) await conn.update(kbFact).set({ goneAt: entry.at }).where(eq(kbFact.factId, entry.factId))
+  // A fact reported gone stays gone whichever of the two reaches the server first (the devices upload independently):
+  // the time is kept in kb_fact_gone (the earliest report wins) and copied to the fact rows that exist.
+  const goneAt = earliestGone(gone)
+  for (const part of chunks([...goneAt].map(([factId, at]) => ({ factId, goneAt: at })))) {
+    await conn.insert(kbFactGone).values(part).onConflictDoUpdate({ target: kbFactGone.factId, set: { goneAt: sql`least(${kbFactGone.goneAt}, excluded.gone_at)` } })
+  }
+  const touched = [...new Set([...facts.map((f) => f.factId), ...goneAt.keys()])]
+  for (const part of chunks(touched)) {
+    await conn.execute(sql`update kb_fact set gone_at = g.gone_at from kb_fact_gone g where kb_fact.fact_id = g.fact_id and kb_fact.fact_id in (${sql.join(part.map((id) => sql`${id}`), sql`, `)})`)
+  }
   for (const part of chunks(notes)) await conn.insert(kbNote).values(part).onConflictDoNothing()
   for (const move of moves) {
     await conn

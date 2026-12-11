@@ -194,6 +194,15 @@ export const kbFact = pgTable(
   (t) => [index('kb_fact_host_key_idx').on(t.hostId, t.key), index('kb_fact_system_idx').on(t.systemId), index('kb_fact_user_idx').on(t.userId)],
 )
 
+/**
+ * The time a fact was reported gone, kept apart from `kb_fact` so that it does not depend on which arrives first, the
+ * fact or its `fact_gone` (two devices upload in any order). The earliest report wins; `kb_fact.gone_at` is copied from here.
+ */
+export const kbFactGone = pgTable('kb_fact_gone', {
+  factId: text('fact_id').primaryKey(),
+  goneAt: timestamp('gone_at').notNull(),
+})
+
 export const kbNote = pgTable(
   'kb_note',
   {

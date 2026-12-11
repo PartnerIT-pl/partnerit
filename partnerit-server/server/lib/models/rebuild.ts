@@ -4,19 +4,19 @@
 import { asc, gt, sql } from 'drizzle-orm'
 import type { Db } from '../db'
 import {
-  auditRecord, beadsDatabase, beadsIssue, incident, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, readModelState, registryAddress,
+  auditRecord, beadsDatabase, beadsIssue, incident, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, readModelState, registryAddress,
   registryFingerprint, registryHost, registryPlacement, registrySystem, syncItem,
 } from '../../db/schema'
 import { applyItems, type Conn } from './apply'
 import type { ModelItem } from './util'
 
 /** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. */
-export const MODELS_VERSION = 3
+export const MODELS_VERSION = 4
 const STATE_NAME = 'sync-models'
 const PAGE = 500
 
 /** Every table that is a model (for the rebuild and for the equality test). */
-export const MODEL_TABLES = [incident, auditRecord, beadsDatabase, beadsIssue, kbSystem, kbSystemUser, kbHost, kbFact, kbNote, kbDocumentVersion,
+export const MODEL_TABLES = [incident, auditRecord, beadsDatabase, beadsIssue, kbSystem, kbSystemUser, kbHost, kbFact, kbFactGone, kbNote, kbDocumentVersion,
   registrySystem, registryHost, registryFingerprint, registryAddress, registryPlacement] as const
 
 const lock = (shared: boolean) => (shared ? sql`select pg_advisory_xact_lock_shared(hashtextextended('sync-models', 0))` : sql`select pg_advisory_xact_lock(hashtextextended('sync-models', 0))`)

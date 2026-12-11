@@ -7,13 +7,13 @@
 // the database. Run by tests/e2e.sh as `npx tsx tests/registry-fold.ts` (DATABASE_URL set); one PASS/FAIL line per assertion.
 import { and, eq, inArray } from 'drizzle-orm'
 import { createDb, type Db } from '../server/lib/db'
-import { applyItems } from '../server/lib/models/apply'
+import { applyItems, earliestGone } from '../server/lib/models/apply'
 import { rebuildModels } from '../server/lib/models/rebuild'
 import { applyRegistry } from '../server/lib/models/registry'
 import { collisionsOf, describe, listRegistry, lookup, parseLookup } from '../server/lib/registry'
 import { systemDetail } from '../server/lib/manager/knowledge'
 import type { ModelItem } from '../server/lib/models/util'
-import { kbHost, kbNote, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryPlacement, registrySystem, syncItem } from '../server/db/schema'
+import { kbFact, kbFactGone, kbHost, kbNote, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryPlacement, registrySystem, syncItem } from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -309,6 +309,13 @@ await inRollback(async (tx) => {
   const down = await describe(dbx, { userId: 'user-of-manager', deviceId: 'dev-fold-y' }, S3, {})
   check(down.hosts.map((h) => h.host_id).join() === HK7 && down.facts.total === 1 && down.notes.map((n) => n.note_id).join() === 'fold-n6' && down.notes_total === 1,
     'the download of a system holds the host, the host\'s facts and only the notes of that system', JSON.stringify(down.notes))
+  const np1 = await describe(dbx, { userId: 'user-of-manager', deviceId: 'dev-fold-y' }, S1, { notes_limit: '1' })
+  const np2 = await describe(dbx, { userId: 'user-of-manager', deviceId: 'dev-fold-y' }, S1, { notes_limit: '1', notes_page: '2' })
+  const np3 = await describe(dbx, { userId: 'user-of-manager', deviceId: 'dev-fold-y' }, S1, { notes_limit: '1', notes_page: '3' })
+  check(np1.notes.length === 1 && np2.notes.length === 1 && np3.notes.length === 0 && np1.notes[0]!.note_id !== np2.notes[0]!.note_id && np1.notes_total === 2 && np2.notes_page === 2 && np2.notes_limit === 1,
+    'the notes of a download are paged by notes_page and notes_limit, and notes_total counts them all', JSON.stringify([np1.notes.length, np2.notes.length, np3.notes.length, np1.notes_total]))
+  const badNotes = await describe(dbx, { userId: 'user-of-manager', deviceId: 'dev-fold-y' }, S1, { notes_limit: '501' }).then(() => false, () => true)
+  check(badNotes, 'a notes_limit above the maximum is refused')
   const found = await lookup(dbx, parseLookup({ v: 1, fingerprints: [{ kind: 'ssh-host-key', value: FP2 }], machine_name: 'app07' }))
   check(found.systems.map((s) => s.system_id).sort().join() === [S1, S2, S3].sort().join() && found.systems.every((s) => s.collision === false) &&
     found.systems.find((s) => s.system_id === S1)?.hosts.map((h) => h.host_id).join() === HK7 && found.systems.find((s) => s.system_id === S2)?.hosts.map((h) => h.host_id).join() === HK8,
@@ -327,6 +334,44 @@ await inRollback(async (tx) => {
   check(back3.hosts.map((h) => h.host_id).join() === HK7 && back3.system.notes === 1 && back3.documents.find((d) => d.document_id === `host:${HK7}`)?.notes === 1,
     'when the host returns to the system its notes show again', JSON.stringify(back3.system))
 })
+
+// ---- a fact reported gone stays gone whichever of the fact and its fact_gone arrives first ----
+{
+  const HG = 'f01d0000-0000-4000-8000-0000000000d1'
+  const goneDrafts = (device: string): Draft[] => [
+    kb(device, 'fact_gone', S1, '2026-12-09T10:05:00Z', { fact_id: 'fold-g1', host_id: HG, gone_at: '2026-12-09T10:05:00Z' }),
+    kb(`${device}-b`, 'fact_gone', S1, '2026-12-09T10:03:00Z', { fact_id: 'fold-g1', host_id: HG, gone_at: '2026-12-09T10:03:00Z' }),
+    factAdded(`${device}-c`, S1, HG, 'fold-g1', '2026-12-09T10:00:00Z'),
+    factAdded(`${device}-c`, S1, HG, 'fold-g2', '2026-12-09T10:01:00Z'),
+  ]
+  const goneState = async (tx: any) => JSON.stringify([
+    (await tx.select({ id: kbFact.factId, goneAt: kbFact.goneAt }).from(kbFact).where(inArray(kbFact.factId, ['fold-g1', 'fold-g2'])).orderBy(kbFact.factId)),
+    (await tx.select().from(kbFactGone).where(inArray(kbFactGone.factId, ['fold-g1', 'fold-g2'])).orderBy(kbFactGone.factId)),
+  ])
+  const goneFirst = await inRollback(async (tx) => {
+    for (const item of await store(tx, goneDrafts('dev-gone-a'))) await applyItems(tx, [item])
+    return { state: await goneState(tx), n: await tx.select().from(kbFact).where(and(eq(kbFact.factId, 'fold-g1'))) }
+  })
+  const factFirst = await inRollback(async (tx) => {
+    for (const item of (await store(tx, goneDrafts('dev-gone-a'))).reverse()) await applyItems(tx, [item])
+    return goneState(tx)
+  })
+  const oneBatch = await inRollback(async (tx) => {
+    await applyItems(tx, await store(tx, goneDrafts('dev-gone-a')))
+    return goneState(tx)
+  })
+  const rebuiltGone = await inRollback(async (tx) => {
+    for (const item of await store(tx, goneDrafts('dev-gone-a'))) await applyItems(tx, [item])
+    await rebuildModels(tx as unknown as Db)
+    return goneState(tx)
+  })
+  check(goneFirst.n[0]?.goneAt?.toISOString() === '2026-12-09T10:03:00.000Z', 'a fact that arrives after its fact_gone is gone, from the earliest report', JSON.stringify(goneFirst.n[0]?.goneAt))
+  check(goneFirst.state.includes('"fold-g2","goneAt":null'), 'a fact nobody reported gone stays current', goneFirst.state)
+  check(goneFirst.state === factFirst && goneFirst.state === oneBatch && goneFirst.state === rebuiltGone,
+    'the gone state does not depend on the order of the items, on the batches, nor on a rebuild', `${goneFirst.state}\n${factFirst}\n${oneBatch}\n${rebuiltGone}`)
+  const earliest = earliestGone([{ factId: 'x', at: new Date('2026-12-09T10:05:00Z') }, { factId: 'x', at: new Date('2026-12-09T10:03:00Z') }, { factId: 'y', at: new Date('2026-12-09T10:01:00Z') }])
+  check(earliest.get('x')?.toISOString() === '2026-12-09T10:03:00.000Z' && earliest.size === 2, 'the earliest report of a fact wins, whatever the order of the reports')
+}
 
 await pool.end()
 process.exit(fails > 0 ? 1 : 0)

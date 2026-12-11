@@ -28,6 +28,7 @@ export const LOOKUP_MAX_FINGERPRINTS = 20
 export const LOOKUP_MAX_SYSTEMS = 20
 export const DESCRIBE_MAX_HOSTS = 1000
 export const DESCRIBE_MAX_FACTS_PAGE = 500
+/** The most notes in one page of a download; the next ones come with `notes_page`, as facts come with `page`. */
 export const DESCRIBE_MAX_NOTES = 500
 const SYSTEM_ID = /^[0-9a-f-]{1,64}$/i
 
@@ -242,13 +243,15 @@ async function hostIdsOf(db: Db, systemId: string): Promise<string[]> {
 /**
  * The description of a system for a device (GET /api/sync/registry/systems/<id>): the registry entry with its hosts,
  * the current facts (not gone) of those hosts, one page at a time, and the system's notes and the notes of its hosts in
- * this system. The first page is recorded in registry_download.
+ * this system, also one page at a time (`notes_page`, `notes_limit`). The first page is recorded in registry_download.
  */
 export async function describe(db: Db, who: { userId: string; deviceId: string }, systemIdParam: string, query: Query) {
   const systemId = systemIdParam.toLowerCase()
   if (!SYSTEM_ID.test(systemId)) throw new BadRequest('the system identifier is not valid')
   const page = intParam(query.page, 1, 1_000_000, 'page') ?? 1
   const limit = intParam(query.limit, 1, DESCRIBE_MAX_FACTS_PAGE, 'limit') ?? DESCRIBE_MAX_FACTS_PAGE
+  const notesPage = intParam(query.notes_page, 1, 1_000_000, 'notes_page') ?? 1
+  const notesLimit = intParam(query.notes_limit, 1, DESCRIBE_MAX_NOTES, 'notes_limit') ?? DESCRIBE_MAX_NOTES
   const [reg] = await db.select().from(registrySystem).where(eq(registrySystem.systemId, systemId))
   const [kb] = reg ? [undefined] : await db.select().from(kbSystem).where(eq(kbSystem.systemId, systemId))
   if (systemId === UNASSIGNED || (!reg && !kb)) throw new NotFound('system not found')
@@ -269,7 +272,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   const documents = [`system:${systemId}`, ...ids.map((id) => `host:${id}`)]
   const notesWhere = and(inArray(kbNote.documentId, documents), eq(kbNote.systemId, systemId))
   const [notes, [notesTotal]] = await Promise.all([
-    db.select().from(kbNote).where(notesWhere).orderBy(asc(kbNote.createdAt), asc(kbNote.itemId)).limit(DESCRIBE_MAX_NOTES),
+    db.select().from(kbNote).where(notesWhere).orderBy(asc(kbNote.createdAt), asc(kbNote.itemId), asc(kbNote.noteId)).limit(notesLimit).offset((notesPage - 1) * notesLimit),
     db.select({ n: count() }).from(kbNote).where(notesWhere),
   ])
   const names = await namesOf(db, [], facts.map((f) => f.deviceId))
@@ -302,6 +305,8 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
       note_id: n.noteId, document_id: n.documentId, kind: n.kind, text: n.text, basis: n.basis, author: n.author, created_at: iso(n.createdAt),
       refs: Array.isArray(n.refs) ? n.refs : [],
     })),
+    notes_page: notesPage,
+    notes_limit: notesLimit,
     notes_total: notesTotal?.n ?? 0,
   }
 }
