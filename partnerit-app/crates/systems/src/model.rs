@@ -93,6 +93,16 @@ pub(crate) fn short_id(uuid: &str) -> String {
     uuid.chars().filter(|c| *c != '-').take(8).collect()
 }
 
+/// Another host record that shares a fingerprint with a host under a different machine name: the two look like clones
+/// of one image (job-7t6). See [`crate::Registry::clones`] for the rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneOf {
+    pub host_id: String,
+    pub machine_name: Option<String>,
+    /// Which kinds of fingerprint the two hosts share, in a fixed order (SSH host key first).
+    pub kinds: Vec<FingerprintKind>,
+}
+
 /// A named group of hosts with its own issue database.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct System {

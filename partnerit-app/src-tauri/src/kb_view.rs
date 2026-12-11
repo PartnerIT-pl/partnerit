@@ -252,7 +252,7 @@ fn host_entry(kb: &Kb, settings: &Settings, h: &Host, system: Option<&str>) -> R
     if facts == 0 && notes == 0 {
         return Ok(None);
     }
-    let row = crate::registry::host_row(h);
+    let row = crate::registry::host_row(h, &Default::default()); // only the identity fields are used below: no clones needed
     Ok(Some(HostEntry {
         host_id: row.host_id,
         short_id: row.short_id,

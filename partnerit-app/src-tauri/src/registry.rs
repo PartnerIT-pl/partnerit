@@ -223,7 +223,22 @@ pub struct HostRow {
     pub last_seen: Option<String>,
     /// The systems the host is in, in the order they were added.
     pub system_ids: Vec<String>,
+    /// The other hosts that share a fingerprint with this one under a different machine name (clones, job-7t6); empty
+    /// when there are none.
+    pub duplicate_of: Vec<DuplicateRow>,
 }
+
+/// One clone of a host: where its keys are duplicated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DuplicateRow {
+    pub host_id: String,
+    pub machine_name: Option<String>,
+    /// The shared fingerprint kinds: `ssh-host-key`, `rdp-certificate`.
+    pub kinds: Vec<partnerit_feed::partnerit_systems::FingerprintKind>,
+}
+
+/// The clones of every host, computed once (see `Registry::clones`).
+pub(crate) type Clones = std::collections::HashMap<String, Vec<partnerit_feed::partnerit_systems::CloneOf>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SystemHead {
@@ -268,7 +283,7 @@ pub(crate) fn head_of(s: &System) -> SystemHead {
     }
 }
 
-pub(crate) fn host_row(h: &Host) -> HostRow {
+pub(crate) fn host_row(h: &Host, clones: &Clones) -> HostRow {
     let newest = h.addresses.iter().max_by(|a, b| a.last_seen.cmp(&b.last_seen));
     HostRow {
         host_id: h.id.clone(),
@@ -279,6 +294,10 @@ pub(crate) fn host_row(h: &Host) -> HostRow {
         first_seen: h.addresses.iter().map(|a| a.first_seen.clone()).min(),
         last_seen: newest.map(|a| a.last_seen.clone()),
         system_ids: h.systems.clone(),
+        duplicate_of: clones
+            .get(&h.id)
+            .map(|list| list.iter().map(|c| DuplicateRow { host_id: c.host_id.clone(), machine_name: c.machine_name.as_deref().map(shown), kinds: c.kinds.clone() }).collect())
+            .unwrap_or_default(),
     }
 }
 
@@ -289,11 +308,12 @@ fn newest_first(rows: &mut [HostRow]) {
 /// The local systems with their hosts.
 pub(crate) fn systems_list(registry: &Registry) -> Vec<SystemRow> {
     let hosts = registry.hosts();
+    let clones = registry.clones();
     let mut rows: Vec<SystemRow> = registry
         .systems()
         .iter()
         .map(|s| {
-            let mut mine: Vec<HostRow> = hosts.iter().filter(|h| h.systems.contains(&s.id)).map(host_row).collect();
+            let mut mine: Vec<HostRow> = hosts.iter().filter(|h| h.systems.contains(&s.id)).map(|h| host_row(h, &clones)).collect();
             newest_first(&mut mine);
             SystemRow { system: head_of(s), hosts: mine }
         })
@@ -304,7 +324,10 @@ pub(crate) fn systems_list(registry: &Registry) -> Vec<SystemRow> {
 
 /// The hosts that have no system.
 pub(crate) fn hosts_unassigned(registry: &Registry) -> Vec<HostRow> {
-    let mut rows: Vec<HostRow> = registry.hosts().iter().filter(|h| h.systems.is_empty()).map(host_row).collect();
+    let mut rows: Vec<HostRow> = {
+        let clones = registry.clones();
+        registry.hosts().iter().filter(|h| h.systems.is_empty()).map(|h| host_row(h, &clones)).collect()
+    };
     newest_first(&mut rows);
     rows
 }
@@ -343,7 +366,7 @@ pub(crate) fn host_assign(registry: &Registry, kb: Option<&Kb>, host_id: &str, s
     let system = registry.system(system_id).ok_or_else(|| ApiError::new("registry_unknown_system"))?;
     let host = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
     let documents = kb.map(|kb| regenerate(registry, kb, host_id, system_id, first)).unwrap_or_default();
-    Ok(Placement { system: Some(head_of(&system)), host: host_row(&host), documents })
+    Ok(Placement { system: Some(head_of(&system)), host: host_row(&host, &registry.clones()), documents })
 }
 
 /// Names a new system and assigns the host to it. The host is checked before anything is created.
@@ -374,7 +397,7 @@ pub(crate) fn host_unassign(registry: &Registry, kb: Option<&Kb>, host_id: &str,
         (Some(kb), Some(_)) => regenerate(registry, kb, host_id, system_id, false),
         _ => Documents::default(),
     };
-    Ok(Placement { system: system.as_ref().map(head_of), host: host_row(&host), documents })
+    Ok(Placement { system: system.as_ref().map(head_of), host: host_row(&host, &registry.clones()), documents })
 }
 
 fn local(services: &Services) -> Result<(Arc<Registry>, Option<Arc<Kb>>), ApiError> {
@@ -633,6 +656,27 @@ mod tests {
     }
 
     #[test]
+    fn clones_are_marked_in_the_lists_with_the_names_and_kinds_of_the_others() {
+        let f = fixture();
+        let a = host(&f.registry, 1, "web01");
+        // A second host with the same key under another name, as the human's "it is another machine" creates it.
+        let fp = Fingerprint::new(FingerprintKind::SshHostKey, "SHA256", "SHA256:fakeFingerprint1").unwrap();
+        let b = f.registry.create_host(&Evidence::new("web02.example.test", 22, Some("web02"), vec![fp])).unwrap();
+        let lone = host(&f.registry, 2, "db01");
+        let rows = hosts_unassigned(&f.registry);
+        let of = |id: &str| rows.iter().find(|r| r.host_id == id).unwrap().duplicate_of.clone();
+        assert_eq!(of(&a.id), vec![DuplicateRow { host_id: b.id.clone(), machine_name: Some("web02".into()), kinds: vec![FingerprintKind::SshHostKey] }]);
+        assert_eq!(of(&b.id)[0].host_id, a.id, "each lists the other");
+        assert!(of(&lone.id).is_empty());
+        let json = serde_json::to_value(&rows.iter().find(|r| r.host_id == a.id).unwrap()).unwrap();
+        assert_eq!(json["duplicate_of"][0]["kinds"], serde_json::json!(["ssh-host-key"]));
+        // The same rows come with the systems list.
+        let p = system_create(&f.registry, None, &a.id, "Shop", "shop", None, BY).unwrap();
+        assert_eq!(p.host.duplicate_of.len(), 1);
+        assert_eq!(systems_list(&f.registry)[0].hosts[0].duplicate_of[0].host_id, b.id);
+    }
+
+    #[test]
     fn a_secret_in_a_machine_name_is_shown_as_its_marker() {
         let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
         // The registry no longer accepts such a name, so the test plays an old file that holds one.
@@ -646,7 +690,7 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap().replace("\"web01\"", &format!("\"web {token}\""));
         std::fs::write(&file, text).unwrap();
         let registry = Registry::open(&path).unwrap();
-        let row = host_row(&registry.host(&id).unwrap());
+        let row = host_row(&registry.host(&id).unwrap(), &registry.clones());
         let name = row.machine_name.unwrap();
         assert!(!name.contains(&token) && name.contains("[REDACTED:"), "{name}");
     }

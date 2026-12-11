@@ -571,3 +571,41 @@ fn a_secret_in_an_observed_machine_name_is_dropped_and_the_host_is_recorded_with
     assert!(!file.contains(&token), "the secret reached the registry file");
     assert!(reg.changes_since(0).iter().all(|c| !format!("{c:?}").contains(&token)));
 }
+
+#[test]
+fn clones_list_each_other_by_shared_fingerprint_and_ignore_same_names_and_unnamed_hosts() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let a = host_of(r.observe(&ev("a.example", 22, Some("web1"), &["cloned", "onlya"])).unwrap());
+    // The same key under another name: the human said it is a separate machine.
+    let b = r.create_host(&ev("b.example", 22, Some("web2"), &["cloned"])).unwrap();
+    // The same key and the same machine under its qualified name: one machine, not a clone of a.
+    let c = r.create_host(&ev("c.example", 22, Some("WEB1.example"), &["cloned"])).unwrap();
+    // The same key, no name yet: not reported.
+    let d = r.create_host(&ev("d.example", 22, None, &["cloned"])).unwrap();
+    // A different key: unrelated.
+    let e = r.create_host(&ev("e.example", 22, Some("db1"), &["other"])).unwrap();
+    let clones = r.clones();
+    let ids = |h: &partnerit_systems::Host| clones.get(&h.id).map(|l| l.iter().map(|c| c.host_id.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    assert!(ids(&a).contains(&b.id) && !ids(&a).contains(&c.id), "a lists b, not its own qualified twin");
+    assert!(ids(&b).contains(&a.id), "each lists the other");
+    assert_eq!(clones[&a.id].iter().find(|x| x.host_id == b.id).unwrap().machine_name.as_deref(), Some("web2"));
+    assert_eq!(clones[&a.id][0].kinds, vec![FingerprintKind::SshHostKey]);
+    assert!(!clones.contains_key(&d.id), "an unnamed host is not a clone");
+    assert!(!clones.contains_key(&e.id));
+}
+
+#[test]
+fn clones_need_a_shared_fingerprint_of_the_same_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let a = host_of(r.observe(&ev("a.example", 22, Some("web1"), &["k1"])).unwrap());
+    let b = r.create_host(&ev("b.example", 22, Some("web2"), &["k2"])).unwrap();
+    assert!(r.clones().is_empty(), "different keys");
+    // An RDP certificate with the digest of an SSH key is another fingerprint: the kind differs.
+    let rdp = Fingerprint::new(FingerprintKind::RdpCertificate, "RSA", "SHA256:k1").unwrap();
+    r.add_fingerprints(&b.id, &[rdp.clone()]).unwrap();
+    assert!(r.clones().is_empty(), "same value, other kind");
+    r.add_fingerprints(&a.id, &[rdp]).unwrap();
+    assert_eq!(r.clones()[&a.id][0].kinds, vec![FingerprintKind::RdpCertificate]);
+}

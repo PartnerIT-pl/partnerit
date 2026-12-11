@@ -252,6 +252,11 @@ work. From there, or from the Systems view (Ctrl+Shift+K), you name a new system
 host to an existing one, attach it to a system another station already named (the window asks the server about the
 host), or decide later. A host may be in several systems. The registry is shared through the server.
 
+Clones (hosts that share an SSH host key or an RDP certificate under different machine names, for example copies of
+one image) stay separate hosts. Each of them is marked with the other hosts that share its key. Status: in progress.
+The window's host rows and the server's registry and system-page host rows already carry the list (`duplicate_of`; a
+host the viewer may not read is counted but not named); the icon and tooltip in the interface are not built yet.
+
 The knowledge layer runs read-only collectors through the host's guarded SSH session (`kb_collect`), visible in the
 terminal and audited command by command; `kb_system`, `kb_search` and `kb_note` read and annotate the knowledge base,
 and `tmux_ssh_connect` returns a digest with the open issues of the host's systems. The Linux collectors are verified in

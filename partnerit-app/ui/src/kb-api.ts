@@ -51,6 +51,15 @@ export interface HostRow {
   last_seen: string | null
   /** Every system of the host, in the order they were added; empty for none. */
   system_ids: string[]
+  /** Other hosts that share an SSH host key or an RDP certificate with this one under a different machine name (clones); empty for none. */
+  duplicate_of: DuplicateRow[]
+}
+
+export interface DuplicateRow {
+  host_id: string
+  machine_name: string | null
+  /** The shared fingerprint kinds. */
+  kinds: ('ssh-host-key' | 'rdp-certificate')[]
 }
 
 export interface SystemHead {

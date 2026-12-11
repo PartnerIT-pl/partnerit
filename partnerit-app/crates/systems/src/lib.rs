@@ -49,7 +49,7 @@ use time::{OffsetDateTime, UtcOffset};
 
 pub use error::{Error, Result};
 pub use model::{
-    format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, Adoption, AddressRecord, Change, ChangeKind, Evidence, Fingerprint, FingerprintKind,
+    format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, Adoption, AddressRecord, Change, ChangeKind, CloneOf, Evidence, Fingerprint, FingerprintKind,
     Host, IssueHome, NameChange, Observation, System,
 };
 pub use store::{FILE_NAME, FORMAT_VERSION};
@@ -173,6 +173,32 @@ fn touch_address(host: &mut Host, address: &str, now: &str) -> bool {
             true
         }
     }
+}
+
+fn clones_in(hosts: &[Host]) -> std::collections::HashMap<String, Vec<CloneOf>> {
+    let mut out: std::collections::HashMap<String, Vec<CloneOf>> = std::collections::HashMap::new();
+    for h in hosts {
+        let Some(name) = h.machine_name.as_deref() else { continue };
+        for other in hosts.iter().filter(|o| o.id != h.id) {
+            let Some(other_name) = other.machine_name.as_deref() else { continue };
+            if same_name(name, other_name) {
+                continue;
+            }
+            let mut kinds: Vec<FingerprintKind> = Vec::new();
+            for kind in [FingerprintKind::SshHostKey, FingerprintKind::RdpCertificate] {
+                if h.fingerprints.iter().any(|f| f.kind == kind && other.fingerprints.iter().any(|o| o.same(f))) {
+                    kinds.push(kind);
+                }
+            }
+            if !kinds.is_empty() {
+                out.entry(h.id.clone()).or_default().push(CloneOf { host_id: other.id.clone(), machine_name: other.machine_name.clone(), kinds });
+            }
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by(|a, b| a.machine_name.cmp(&b.machine_name).then_with(|| a.host_id.cmp(&b.host_id)));
+    }
+    out
 }
 
 fn create_host_in(st: &mut State, ev: &Evidence, now: &str) -> Host {
@@ -469,6 +495,19 @@ impl Registry {
 
     pub fn hosts(&self) -> Vec<Host> {
         self.read(|st| st.hosts.clone())
+    }
+
+    /// For each host that has clones, the other hosts that share at least one fingerprint with it under a different
+    /// machine name (job-7t6, owner's decision 2026-12-11: a clone stays a separate host, but is marked). Hosts without a
+    /// clone are absent from the map. Decisions:
+    /// - "different name" means both hosts have a name and [`same_name`] says they differ. A host without a name is not
+    ///   reported as a clone (it may simply not have been named yet), and `web1` / `web1.example` are one machine;
+    /// - the window has no revoked or expired evidence: a fingerprint on a host record stays until the record is
+    ///   changed (a reinstalled machine's new key is *added* by the human, see [`Registry::add_fingerprints`]), so
+    ///   every fingerprint on a record counts;
+    /// - the list of a host is sorted by the other host's name and id, so the answer is stable.
+    pub fn clones(&self) -> std::collections::HashMap<String, Vec<CloneOf>> {
+        self.read(|st| clones_in(&st.hosts))
     }
 
     pub fn host(&self, id: &str) -> Option<Host> {

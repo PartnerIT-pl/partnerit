@@ -19,7 +19,7 @@ const ago = (h: number) => new Date(Date.parse('2026-12-09T09:30:00.000Z') - h *
 
 function host(id: string, name: string | null, systems: string[], last: number, address?: string): HostRow {
   const a = address ?? (name ? `${name}:22` : '192.0.2.40:22')
-  return { host_id: id, short_id: id.slice(0, 8), machine_name: name, address: a, addresses: [a], first_seen: ago(last + 200), last_seen: ago(last), system_ids: systems }
+  return { host_id: id, short_id: id.slice(0, 8), machine_name: name, address: a, addresses: [a], first_seen: ago(last + 200), last_seen: ago(last), system_ids: systems, duplicate_of: [] }
 }
 
 /** Every host the preview's registry knows; `system_ids` says where each is listed. */
