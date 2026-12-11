@@ -575,6 +575,9 @@ Both repositories are signed with one project key (`packaging/partnerit.gpg.asc`
 `dnf` checks the signature of every package and of the repository metadata (`gpgcheck=1`, `repo_gpgcheck=1`), `apt` checks
 the signed `InRelease` file and the hashes it lists. The first `dnf` command asks you to confirm the key.
 
+The key's fingerprint is `BE95 BD2F E561 FCF3 B985  80D3 5E04 87A3 C99A 2DA3` (RSA 4096, valid until 2029-12-10).
+Compare it with the one `dnf` shows, or with `gpg --show-keys packaging/partnerit.gpg.asc`.
+
 How it is hosted (everything on GitHub, nothing to run):
 
 - **DNF**: the metadata is on GitHub Pages (`https://partnerit-pl.github.io/partnerit/rpm/<arch>/`, the branch `gh-pages`);
@@ -590,7 +593,8 @@ How it is hosted (everything on GitHub, nothing to run):
   install, upgrade to a newer version, refusal of a tampered index, packages fetched from the real v0.1.1 GitHub assets.
   Run it with `scripts/run-limited.sh bash scripts/e2e-repos.sh`.
 
-**One-time setup by the owner** (the scripts and the workflows fail with a message that names what is missing):
+**One-time setup by the owner** (the scripts and the workflows fail with a message that names what is missing). Steps 1-3
+are done (2026-12-11); steps 4 and 5 follow with the first release made with the key:
 
 1. Generate the signing key on a trusted machine (RSA 4096 works with every `dnf` and `apt` in use; a validity of 3 years
    needs a reminder to extend it, `gpg --edit-key <fingerprint> expire`):
