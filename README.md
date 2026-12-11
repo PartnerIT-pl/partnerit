@@ -559,17 +559,25 @@ scripts/release.sh v0.1.0 --publish                     # everything, then publi
 | Option | Meaning |
 |---|---|
 | `--only app,core,server` | what to build; default all three |
-| `--os linux,windows,macos` | for which systems; default all three |
+| `--os linux,linux-arm64,windows,macos` | for which systems; default all four. `linux` is x86_64, `linux-arm64` is aarch64 (Raspberry Pi 4/5) |
 | `--publish` | tag, GitHub release with the files and `SHA256SUMS`, and the image on GHCR |
 | `--dry-run` | print what would be done |
 
 Files go to `dist/release/<version>/`. The window's installers include its helpers and the pinned `bd`: Linux gives
 `.deb`, `.rpm` and `.AppImage`, macOS a `.dmg`. The terminal core is also published alone: on Linux as `partnerit-core_<version>_amd64.deb` and
-`partnerit-core-<version>-1.x86_64.rpm` (built with `cargo-deb` and `cargo-generate-rpm`, `cargo install cargo-deb
+`partnerit-core-<version>-1.x86_64.rpm` (and `_arm64.deb` and `-1.aarch64.rpm` for the Raspberry Pi) (built with `cargo-deb` and `cargo-generate-rpm`, `cargo install cargo-deb
 cargo-generate-rpm --locked`; the metadata is in `partnerit-core/Cargo.toml`), on macOS as an archive. The window's
 packages carry their own private copy of the core in the window's resource directory (`/usr/lib/partnerit/core/` in the
 `.deb` and `.rpm`, `Contents/Resources/core/` in the `.dmg`), so they do not conflict with the standalone core package
 and neither depends on the other. The standalone package installs `/usr/bin/partnerit-core` for use outside the window.
+**Raspberry Pi (Linux aarch64)**: `--os linux-arm64` builds the window (`.deb`, `.rpm`, `.AppImage`) and the core (`.deb`,
+`.rpm`) for 64-bit Raspberry Pi OS or Ubuntu on a Pi 4 or 5. The build runs natively in the workflow on GitHub's arm64
+runner `ubuntu-22.04-arm` (an AppImage cannot be cross-compiled), with the `bd` for aarch64 from `sidecars/manifest.json`.
+Status: in progress until the first workflow run and a test of the `.deb` on a real Pi or an arm64 machine are done.
+32-bit Raspberry Pi OS (armv7) is not built: the pinned `bd` has no armv7 build and the window needs WebKitGTK 4.1, which
+32-bit systems do not carry reliably. The server image is built for `linux/amd64` only; to add `linux/arm64` set
+`PARTNERIT_IMAGE_PLATFORMS=linux/amd64,linux/arm64` (needs `docker buildx` with QEMU emulation, e.g.
+`docker run --privileged --rm tonistiigi/binfmt --install arm64`; the image is then built and pushed with buildx on `--publish`).
 This machine's system is built locally; the others are built by the GitHub Actions workflow `.github/workflows/release.yml`,
 which the script starts and waits for (the commit must be on `origin/main`). The Tauri CLI (`cargo install tauri-cli
 --version '^2' --locked`) is needed for the window. The window and the core are **in progress for Windows**: the

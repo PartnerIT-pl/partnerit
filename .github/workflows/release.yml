@@ -10,6 +10,9 @@
 #     files to the release, which it creates when it is missing. It does nothing when a dispatched run of the same
 #     version is already going, so the script's own tag push does not start a second build.
 #
+# linux-arm64 (Raspberry Pi 4/5) runs on GitHub's native arm64 runner ubuntu-22.04-arm, free for public repositories;
+# the old Ubuntu keeps the glibc requirement of the packages low (Raspberry Pi OS Bookworm has glibc 2.36).
+#
 # Windows is expected to fail today (no Windows implementation of the terminal core, Unix-only helpers): its job runs
 # the script, which stops at once and prints the reason, and the other systems carry on.
 name: Release
@@ -32,7 +35,7 @@ on:
       os:
         description: "Systems, comma separated"
         required: false
-        default: "linux,windows,macos"
+        default: "linux,linux-arm64,windows,macos"
         type: string
       only:
         description: "Components built here, comma separated (app, core)"
@@ -77,7 +80,7 @@ jobs:
         run: |
           set -eu
           if [ "$EVENT" = push ]; then
-            version="$REF_NAME"; sha="$GITHUB_SHA_"; oses="linux,windows,macos"; only="app,core"; publish=true
+            version="$REF_NAME"; sha="$GITHUB_SHA_"; oses="linux,linux-arm64,windows,macos"; only="app,core"; publish=true
           else
             version="$IN_VERSION"; sha="${IN_SHA:-$GITHUB_SHA_}"; oses="$IN_OS"; only="$IN_ONLY"; publish="$IN_PUBLISH"
           fi
@@ -96,6 +99,7 @@ jobs:
           for os in ${oses//,/ }; do
             case "$os" in
               linux) entry='{"os":"linux","runner":"ubuntu-22.04","blocked":false}' ;;
+              linux-arm64) entry='{"os":"linux-arm64","runner":"ubuntu-22.04-arm","blocked":false}' ;;
               macos) entry='{"os":"macos","runner":"macos-latest","blocked":false}' ;;
               windows) entry='{"os":"windows","runner":"windows-latest","blocked":true}' ;;
               *) echo "::error::unknown system '$os'"; exit 1 ;;
@@ -144,7 +148,7 @@ jobs:
             partnerit-core
 
       - name: Linux libraries for the window
-        if: ${{ matrix.os == 'linux' }}
+        if: ${{ startsWith(matrix.os, 'linux') }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config file patchelf \
@@ -157,7 +161,7 @@ jobs:
       # The terminal core's .deb and .rpm are made by cargo-deb and cargo-generate-rpm (Linux only). The cache action
       # keeps ~/.cargo/bin between runs, so they are compiled only when the cache is cold.
       - name: Packaging tools for the core
-        if: ${{ matrix.os == 'linux' && contains(needs.plan.outputs.only, 'core') }}
+        if: ${{ startsWith(matrix.os, 'linux') && contains(needs.plan.outputs.only, 'core') }}
         run: |
           cargo deb --version >/dev/null 2>&1 || cargo install cargo-deb --version 3.8.0 --locked
           cargo generate-rpm --version >/dev/null 2>&1 || cargo install cargo-generate-rpm --version 0.21.1 --locked

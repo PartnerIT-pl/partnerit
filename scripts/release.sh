@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the compiled versions of PartnerIT for a release and, with --publish, publishes them on GitHub.
 #
-# Usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|windows|macos[,...]] [--publish] [--dry-run]
+# Usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|linux-arm64|windows|macos[,...]] [--publish] [--dry-run]
 #   <version>   vMAJOR.MINOR.PATCH, optionally with a pre-release part (v0.1.0, v0.2.0-rc.1)
 #   --only      components to build (default: app,core,server)
 #                 app     the window (partnerit-app) as installers, with its sidecars: the terminal core, the pinned bd
@@ -10,9 +10,11 @@
 #                 core    the terminal core (partnerit-core) alone: linux .deb and .rpm (they install /usr/bin/partnerit-core;
 #                         the window carries its own private copy, so the two do not conflict), macos a .tar.gz
 #                 server  the container image ghcr.io/partnerit-pl/partnerit-server:<version> (Linux; --os does not apply)
-#   --os        operating systems to build for (default: linux,windows,macos). The host's system is built here; the
-#               others are built by the GitHub Actions workflow .github/workflows/release.yml, which this script starts
-#               and waits for (needs gh, and the commit pushed to origin/main).
+#   --os        operating systems to build for (default: linux,linux-arm64,windows,macos). linux is Linux x86_64 and
+#               linux-arm64 is Linux aarch64 (Raspberry Pi 4/5 with a 64-bit system). The host's system is built here
+#               (an x86_64 Linux machine builds linux, an aarch64 one linux-arm64); the others are built by the GitHub
+#               Actions workflow .github/workflows/release.yml, which this script starts and waits for (needs gh, and
+#               the commit pushed to origin/main). linux-arm64 runs there on a native arm64 runner.
 #   --publish   publish: the tag (pushed), the GitHub release with the files and SHA256SUMS, the image on GHCR.
 #               Refused when the working tree is dirty, when the commit is not on origin/main or when the version is not
 #               greater than the last tag. Without it nothing leaves the machine except the workflow's own run.
@@ -35,10 +37,10 @@ LIMITED=("$ROOT/scripts/run-limited.sh" --)
 HEAVY=("$ROOT/scripts/run-limited.sh" -m 6G --heavy --)
 
 die() { echo "release.sh: $*" >&2; exit 1; }
-usage_error() { echo "release.sh: $*" >&2; echo "usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|windows|macos[,...]] [--publish] [--dry-run]" >&2; exit 2; }
+usage_error() { echo "release.sh: $*" >&2; echo "usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|linux-arm64|windows|macos[,...]] [--publish] [--dry-run]" >&2; exit 2; }
 
 # ---------------------------------------------------------------- arguments
-version=""; only="app,core,server"; oses="linux,windows,macos"; publish=0; dry=0
+version=""; only="app,core,server"; oses="linux,linux-arm64,windows,macos"; publish=0; dry=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --only) [ $# -ge 2 ] || usage_error "--only needs a value"; only="$2"; shift 2 ;;
@@ -69,11 +71,11 @@ normalise_list() { # <what> <allowed words> <list>
   echo "$out"
 }
 only="$(normalise_list component "app core server" "$only")" || exit 2
-oses="$(normalise_list "operating system" "linux windows macos" "$oses")" || exit 2
+oses="$(normalise_list "operating system" "linux linux-arm64 windows macos" "$oses")" || exit 2
 has() { case ",$1," in *",$2,"*) return 0 ;; esac; return 1; }
 
 case "$(uname -s)" in
-  Linux) host_os=linux ;;
+  Linux) case "$(uname -m)" in aarch64|arm64) host_os=linux-arm64 ;; *) host_os=linux ;; esac ;;
   Darwin) host_os=macos ;;
   MINGW*|MSYS*|CYGWIN*) host_os=windows ;;
   *) die "unsupported host: $(uname -s)" ;;
@@ -84,6 +86,9 @@ OUT="$ROOT/dist/release/$version"
 WORK=""
 cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
 trap cleanup EXIT
+
+# The system without the architecture: linux-arm64 is built the same way as linux, only on an aarch64 machine.
+os_family() { echo "${1%-arm64}"; }
 
 # Why a component cannot be built for an operating system yet (empty when it can).
 blocked_reason() { # <component> <os>
@@ -210,9 +215,10 @@ bundle_targets() { # <os>
 
 # The window's installers for the host's system.
 build_app() { # <os>
-  local os="$1" triple="$host_triple" ext="" bundle="$PA/target/release/bundle" overlay
+  local os triple="$host_triple" ext="" bundle="$PA/target/release/bundle" overlay
+  os="$(os_family "$1")"
   [ "$os" != windows ] || ext=".exe"
-  echo "== window ($os, $triple)"
+  echo "== window ($1, $triple)"
   if [ "$dry" = 0 ]; then
     tauri_cli || { echo "  the Tauri CLI is missing: install it with 'cargo install tauri-cli --version ^2 --locked' or set PARTNERIT_TAURI_CLI" >&2; return 1; }
   else
@@ -264,8 +270,9 @@ EOF
 
 # The terminal core alone: .deb and .rpm on Linux, an archive on the other systems.
 build_core() { # <os>
-  local os="$1" triple="$host_triple"
-  echo "== core ($os, $triple)"
+  local os triple="$host_triple"
+  os="$(os_family "$1")"
+  echo "== core ($1, $triple)"
   build_core_binary "$triple" || return 1
   if [ "$os" = linux ]; then build_core_packages; else build_core_archive "$triple"; fi
 }
