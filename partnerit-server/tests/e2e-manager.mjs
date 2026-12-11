@@ -209,13 +209,14 @@ const unknownRoute = await http('GET', '/api/manager/no-such-thing', { jar: jars
 check(unknownRoute.status === 404 && unknownRoute.data?.v === 1 && unknownRoute.data.error === 'not_found' && typeof unknownRoute.data.message === 'string', 'an unknown path under /api/manager is a JSON 404 in the error shape', `${unknownRoute.status} ${unknownRoute.text.slice(0, 120)}`)
 {
   // One error shape for the whole API: {v: 1, error: <code>, message}, the status set (the pages read `message`, the application `error`).
-  const shape = (res, status, code) => res.status === status && res.data?.v === 1 && res.data.error === code && typeof res.data.message === 'string' && res.data.message.length > 0 && Object.keys(res.data).sort().join() === 'error,message,v'
+  // A refusal that names a parameter has `param` (and `details` for numbers or a list); any other has only v, error and message.
+  const shape = (res, status, code, param) => res.status === status && res.data?.v === 1 && res.data.error === code && typeof res.data.message === 'string' && res.data.message.length > 0 && res.data.param === param && Object.keys(res.data).every((key) => ['v', 'error', 'message', 'param', 'details'].includes(key)) && (param !== undefined || Object.keys(res.data).sort().join() === 'error,message,v')
   const bad = await get('mgr', '/api/manager/incidents?limit=0')
   const missing = await get('mgr', `/api/manager/incidents/${devA.deviceId}/nothing`)
   const anon = await get(null, '/api/manager/incidents')
   const nobody = await get('norole', '/api/manager/incidents')
   const lifetime = await http('PUT', '/api/manager/settings/ticket-lifetime', { jar: jars.mgr, json: { seconds: 1 } })
-  check(shape(bad, 400, 'invalid_request') && shape(missing, 404, 'not_found') && shape(anon, 401, 'unauthorized') && shape(nobody, 403, 'forbidden') && shape(lifetime, 400, 'invalid_request'),
+  check(shape(bad, 400, 'out_of_range', 'limit') && bad.data.details?.min === 1 && bad.data.details.max === 200 && shape(missing, 404, 'not_found') && shape(anon, 401, 'unauthorized') && shape(nobody, 403, 'forbidden') && shape(lifetime, 400, 'out_of_range', 'seconds'),
     'the manager API answers 400, 404, 401, 403 (also from the shared settings handler) in one shape {v, error, message}', [bad, missing, anon, nobody, lifetime].map((r) => r.text.slice(0, 90)).join(' | '))
 }
 
@@ -246,10 +247,11 @@ check(sortRule[0] === 'inc-a2' && sortRule.at(-1) === 'inc-a-refused', 'a row wi
 const pg1 = await get('mgr', '/api/manager/incidents?limit=3&sort=detected_at&order=asc')
 const pg2 = await get('mgr', '/api/manager/incidents?limit=3&page=2&sort=detected_at&order=asc')
 check(pg1.data.items.length === 3 && pg2.data.items.length === 1 && pg1.data.total === 4 && pg2.data.page === 2 && new Set([...ids(pg1, 'incident_id'), ...ids(pg2, 'incident_id')]).size === 4, 'paging: pages of three and one, the total is 4, no row twice')
-for (const [q, what] of [['limit=500', 'a page size above the bound'], ['limit=0', 'page size 0'], ['page=x', 'a page that is not a number'], ['sort=nonsense', 'an unknown sort'], ['order=up', 'an unknown order'], ['state=bogus', 'an unknown state'],
-  ['from=yesterday', 'a time that is not ISO 8601'], ['from=2026-12-05&to=2026-12-01', 'a period that ends before it starts'], ['stat=open', 'an unknown parameter'], ['rule=a&rule=b', 'a repeated parameter'], ['reached_model=maybe', 'an unknown reach value'], [`rule=${'x'.repeat(201)}`, 'a value that is too long']]) {
+for (const [q, what, code, param] of [['limit=500', 'a page size above the bound', 'out_of_range', 'limit'], ['limit=0', 'page size 0', 'out_of_range', 'limit'], ['page=x', 'a page that is not a number', 'out_of_range', 'page'], ['sort=nonsense', 'an unknown sort', 'invalid_choice', 'sort'], ['order=up', 'an unknown order', 'invalid_choice', 'order'], ['state=bogus', 'an unknown state', 'invalid_choice', 'state'],
+  ['from=yesterday', 'a time that is not ISO 8601', 'invalid_date', 'from'], ['from=2026-12-05&to=2026-12-01', 'a period that ends before it starts', 'from_after_to', undefined], ['stat=open', 'an unknown parameter', 'unknown_parameter', 'stat'], ['rule=a&rule=b', 'a repeated parameter', 'given_once', 'rule'], ['reached_model=maybe', 'an unknown reach value', 'invalid_choice', 'reached_model'], [`rule=${'x'.repeat(201)}`, 'a value that is too long', 'too_long', 'rule']]) {
   const r = await get('mgr', `/api/manager/incidents?${q}`)
   check(r.status === 400 && typeof r.data?.message === 'string' && r.data.message.length < 100 && !/[<>]/.test(r.data.message), `${what} is refused with 400 and a short message`, `${r.status} ${r.text.slice(0, 120)}`)
+  check(r.data?.error === code && r.data.param === param, `${what} has the code ${code}${param ? ` and the parameter name ${param}` : ''}`, r.text.slice(0, 160))
 }
 const detail = await get('mgr', `/api/manager/incidents/${devA.deviceId}/inc-a1`)
 check(detail.data?.v === 1 && detail.data.incident.state === 'confirmed' && detail.data.history.map((h) => `${h.number}:${h.kind}:${h.state}`).join() === '1:incident:open,3:incident_state:confirmed' && detail.data.history[1].by === 'user-a',

@@ -206,7 +206,7 @@ const flagPage1 = await http('GET', '/api/sync/flags?limit=1', { jar: sessions.a
 const flagPage2 = await http('GET', '/api/sync/flags?limit=1&page=2', { jar: sessions.alice })
 check(flagPage1.data?.items?.length === 1 && flagPage1.data.total === allFlags.data.total && flagPage1.data.page === 1 && flagPage2.data?.page === 2 && flagPage2.data.items[0]?.id < flagPage1.data.items[0].id, 'the flags are paged with a total, newest first', JSON.stringify([flagPage1.data?.total, flagPage2.data?.items?.[0]?.id, flagPage1.data?.items?.[0]?.id]))
 const badKind = await http('GET', '/api/sync/flags?kind=bogus', { jar: sessions.alice })
-check(badKind.status === 400 && badKind.data?.v === 1 && badKind.data.error === 'invalid_request', 'an unknown flag kind is a 400 in the shaped error', JSON.stringify(badKind.data))
+check(badKind.status === 400 && badKind.data?.v === 1 && badKind.data.error === 'invalid_choice' && badKind.data.param === 'kind', 'an unknown flag kind is a 400 in the shaped error', JSON.stringify(badKind.data))
 check((await http('GET', '/api/sync/flags', { jar: adminJar })).status === 200, 'read side: the administrator reads the flags')
 check((await http('GET', '/api/sync/items')).status === 401 && (await http('GET', '/api/sync/flags')).status === 401, 'read side: without a session both routes answer 401')
 check((await http('GET', '/api/sync/items', { headers: bearer(devA.token) })).status === 401, 'read side: the application token does not open the browser routes (401)')

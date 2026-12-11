@@ -2,7 +2,20 @@
 // Every failure is a ParamError; the handler wrapper (server/utils/manager.ts) answers it with 400 and the message.
 import { sql, type SQL } from 'drizzle-orm'
 
-export class ParamError extends Error {}
+/**
+ * A parameter the endpoint did not accept. `code` says what is wrong with it (the page has a sentence for each),
+ * `param` is its name and `details` the numbers or the list the sentence needs.
+ */
+export class ParamError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string = 'invalid_request',
+    public readonly param?: string,
+    public readonly details?: Record<string, string | number>,
+  ) {
+    super(message)
+  }
+}
 
 export const DEFAULT_PAGE_SIZE = 50
 export const MAX_PAGE_SIZE = 200
@@ -13,7 +26,7 @@ export type Query = Record<string, unknown>
 /** Refuses a parameter that the endpoint does not know (a typo would otherwise silently widen a filter). */
 export function known(query: Query, names: readonly string[]): void {
   for (const name of Object.keys(query)) {
-    if (!names.includes(name) && !LIST_PARAMS.includes(name)) throw new ParamError(`unknown parameter "${name.slice(0, 40)}"`)
+    if (!names.includes(name) && !LIST_PARAMS.includes(name)) throw new ParamError(`unknown parameter "${name.slice(0, 40)}"`, 'unknown_parameter', name.slice(0, 40))
   }
 }
 
@@ -22,21 +35,21 @@ const LIST_PARAMS = ['page', 'limit', 'sort', 'order']
 function single(query: Query, name: string): string | undefined {
   const value = query[name]
   if (value === undefined) return undefined
-  if (Array.isArray(value)) throw new ParamError(`${name} must be given once`)
-  if (typeof value !== 'string') throw new ParamError(`${name} must be a string`)
+  if (Array.isArray(value)) throw new ParamError(`${name} must be given once`, 'given_once', name)
+  if (typeof value !== 'string') throw new ParamError(`${name} must be a string`, 'not_text', name)
   return value === '' ? undefined : value
 }
 
 export function text(query: Query, name: string, max = MAX_TEXT): string | undefined {
   const value = single(query, name)
-  if (value !== undefined && value.length > max) throw new ParamError(`${name} is at most ${max} characters`)
+  if (value !== undefined && value.length > max) throw new ParamError(`${name} is at most ${max} characters`, 'too_long', name, { max })
   return value
 }
 
 export function oneOf<T extends string>(query: Query, name: string, allowed: readonly T[]): T | undefined {
   const value = single(query, name)
   if (value === undefined) return undefined
-  if (!(allowed as readonly string[]).includes(value)) throw new ParamError(`${name} must be one of: ${allowed.join(', ')}`)
+  if (!(allowed as readonly string[]).includes(value)) throw new ParamError(`${name} must be one of: ${allowed.join(', ')}`, 'invalid_choice', name, { values: allowed.join(', ') })
   return value as T
 }
 
@@ -45,7 +58,7 @@ export function time(query: Query, name: string): Date | undefined {
   const value = single(query, name)
   if (value === undefined) return undefined
   const date = /^\d{4}-\d{2}-\d{2}([T ][0-9:.]+(Z|[+-]\d{2}:?\d{2})?)?$/.test(value) ? new Date(value) : new Date(Number.NaN)
-  if (Number.isNaN(date.getTime())) throw new ParamError(`${name} must be an ISO 8601 date or date-time`)
+  if (Number.isNaN(date.getTime())) throw new ParamError(`${name} must be an ISO 8601 date or date-time`, 'invalid_date', name)
   return date
 }
 
@@ -64,7 +77,7 @@ export function integer(query: Query, name: string, min: number, max: number): n
   const value = single(query, name)
   if (value === undefined) return undefined
   const number = Number(value)
-  if (!/^-?\d+$/.test(value) || !Number.isSafeInteger(number) || number < min || number > max) throw new ParamError(`${name} must be an integer from ${min} to ${max}`)
+  if (!/^-?\d+$/.test(value) || !Number.isSafeInteger(number) || number < min || number > max) throw new ParamError(`${name} must be an integer from ${min} to ${max}`, 'out_of_range', name, { min, max })
   return number
 }
 
@@ -73,7 +86,7 @@ export function flag(query: Query, name: string): boolean {
   const value = single(query, name)
   if (value === undefined || ['0', 'false', 'no'].includes(value)) return false
   if (['1', 'true', 'yes'].includes(value)) return true
-  throw new ParamError(`${name} must be 1 or 0`)
+  throw new ParamError(`${name} must be 1 or 0`, 'not_flag', name)
 }
 
 export interface ListParams<S extends string> {

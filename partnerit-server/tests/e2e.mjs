@@ -484,6 +484,7 @@ async function main() {
   check(setShort.status === 200, 'a manager can change the ticket lifetime', String(setShort.status))
   const badTtl = await http('PUT', '/api/admin/settings/ticket-lifetime', { jar: markJar, json: { seconds: 5 } })
   check(badTtl.status === 400, 'a ticket lifetime outside the allowed range is refused (400)', String(badTtl.status))
+  check(badTtl.data?.v === 1 && badTtl.data.error === 'out_of_range' && badTtl.data.param === 'seconds' && badTtl.data.details?.min === 60 && badTtl.data.details.max === 2592000, 'the refused lifetime is out_of_range with the parameter name and the bounds in separate fields', JSON.stringify(badTtl.data))
   const devE = await registerDevice('alice-laptop-expiring')
   const loginE = await login({ deviceId: devE, email: 'alice@example.invalid', secret: alice.secret })
   const claimsE = decodeJwt(loginE.tokens.access_token).payload
@@ -555,7 +556,7 @@ async function main() {
   const byText = await adminCall('GET', '/api/admin/users?q=BOB@EXAMPLE')
   check(adminsOnly.data?.items?.length >= 1 && adminsOnly.data.items.every((u) => u.roles.includes('admin')) && byText.data?.total === 1 && byText.data.items[0].id === bob.id, 'the user list filters by role and by part of the name or address, any case')
   const badFilter = await adminCall('GET', '/api/admin/users?role=root')
-  check(badFilter.status === 400 && badFilter.data?.error === 'invalid_request', 'an unknown role in the filter is a 400 in the shaped error', JSON.stringify(badFilter.data))
+  check(badFilter.status === 400 && badFilter.data?.error === 'invalid_choice' && badFilter.data.param === 'role', 'an unknown role in the filter is a 400 invalid_choice in the shaped error, with the parameter name', JSON.stringify(badFilter.data))
   const bobDevices = await adminCall('GET', `/api/admin/devices?user=${bob.id}`)
   check(bobDevices.data?.items?.length >= 1 && bobDevices.data.items.every((d) => d.userId === bob.id) && bobDevices.data.items.some((d) => d.id === devI) && bobDevices.data.total === bobDevices.data.items.length, 'the device list filters by owner')
   const revokedOnly = await adminCall('GET', '/api/admin/devices?state=revoked&sort=name&order=asc&limit=200')
@@ -565,6 +566,17 @@ async function main() {
   check(deviceText.data?.items?.length === 1 && deviceText.data.items[0].id === devI, 'the device list filters by part of the device name, any case')
   const deleteSelf = await adminCall('DELETE', `/api/admin/users/${(await http('GET', '/api/me', { jar: adminJar })).data.id}`)
   check(deleteSelf.status === 400, 'an administrator cannot delete their own account (400)', String(deleteSelf.status))
+  check(deleteSelf.data?.error === 'cannot_delete_self' && deleteSelf.data.v === 1, 'deleting oneself is the code cannot_delete_self', JSON.stringify(deleteSelf.data))
+  const myId = (await http('GET', '/api/me', { jar: adminJar })).data.id
+  const banSelf = await adminCall('POST', `/api/admin/users/${myId}/ban`, {})
+  const dropAdmin = await adminCall('PUT', `/api/admin/users/${myId}/roles`, { roles: ['operator'] })
+  check(banSelf.status === 400 && banSelf.data?.error === 'cannot_ban_self' && dropAdmin.status === 400 && dropAdmin.data?.error === 'cannot_drop_own_admin', 'banning oneself is cannot_ban_self, dropping one\'s own admin role is cannot_drop_own_admin', `${JSON.stringify(banSelf.data)} ${JSON.stringify(dropAdmin.data)}`)
+  const taken = await adminCall('POST', '/api/admin/users', { email: 'alice@example.invalid', name: 'again', roles: ['operator'] })
+  check(taken.status === 400 && taken.data?.v === 1 && taken.data.error === 'email_taken' && typeof taken.data.message === 'string' && Object.keys(taken.data).sort().join() === 'error,message,v', 'creating a user with an e-mail that exists is 400 email_taken in the error shape (the better-auth refusal reaches the page with its code)', JSON.stringify(taken.data))
+  const badEmail = await adminCall('POST', '/api/admin/users', { email: 'not-an-address', roles: ['operator'] })
+  check(badEmail.status === 400 && badEmail.data?.error === 'invalid_email' && badEmail.data.param === 'email', 'an address that is not one is invalid_email with the parameter name', JSON.stringify(badEmail.data))
+  const unknownUser = await adminCall('POST', '/api/admin/users/no-such-user/ban', {})
+  check(unknownUser.status >= 400 && unknownUser.status < 500 && unknownUser.data?.v === 1 && /^[a-z][a-z_]+$/.test(unknownUser.data?.error ?? '') && unknownUser.data.error !== 'invalid_request', 'a better-auth refusal of an unknown user keeps its own code in lower case, not a bare Server Error', JSON.stringify(unknownUser.data))
   const devDel = await registerDevice('rita-laptop-del')
   const delUser = await createUser('erin@example.invalid', ['operator'])
   const loginDel = await login({ deviceId: devDel, email: 'erin@example.invalid', secret: delUser.secret })
@@ -590,7 +602,7 @@ async function main() {
     'a role change is visible in the token after the next refresh', JSON.stringify(decodeJwt(refreshJ.data?.access_token ?? 'e30.e30.x').payload.roles))
   check(JSON.stringify(decodeJwt(loginJ.tokens.access_token).payload.roles) === JSON.stringify(['operator']), 'the token issued before the role change keeps its roles until it expires')
   const badRole = await adminCall('PUT', `/api/admin/users/${rolf.id}/roles`, { roles: ['root'] })
-  check(badRole.status === 400, 'an unknown role is refused (400)', String(badRole.status))
+  check(badRole.status === 400 && badRole.data?.error === 'invalid_roles' && badRole.data.param === 'roles', 'an unknown role is refused: 400 invalid_roles with the parameter name', JSON.stringify(badRole.data))
 
   // ---- abandoned registrations ----
   const abandoned = await registerDevice('abandoned')

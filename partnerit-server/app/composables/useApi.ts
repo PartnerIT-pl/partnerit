@@ -3,10 +3,12 @@
 //
 //   refused   the server answered 403: this role may not read the view (the pages never guess this themselves)
 //   missing   404: no such record, or not among the records this visitor may read
-//   invalid   400: the server did not accept a parameter; `detail` is the server's own short message
+//   invalid   400: the server did not accept a parameter; `detail` is its refusal (code, message, parameter), if it gave one
 //   error     anything else, including no answer
 //
 // A 401 means the session ended: the page leaves for the sign-in page.
+
+import type { ServerRefusal } from '~/utils/server-answer'
 
 export type ApiState = 'loading' | 'ready' | 'refused' | 'missing' | 'invalid' | 'error'
 
@@ -26,7 +28,7 @@ export function useApi<T>(request: () => ApiRequest | null, options: ApiOptions<
   const { announce, alert } = useAnnounce()
   const data = shallowRef<T | null>(null)
   const state = ref<ApiState>('loading')
-  const detail = ref('')
+  const detail = shallowRef<ServerRefusal | null>(null)
   /** True while a read is under way, also when older data is still shown. */
   const busy = ref(false)
   let mounted = false
@@ -53,7 +55,7 @@ export function useApi<T>(request: () => ApiRequest | null, options: ApiOptions<
       if (mine !== run) return
       data.value = value
       state.value = 'ready'
-      detail.value = ''
+      detail.value = null
       if (options.announce) announce(options.announce(value))
     } catch (error) {
       if (mine !== run) return
@@ -64,8 +66,7 @@ export function useApi<T>(request: () => ApiRequest | null, options: ApiOptions<
       }
       data.value = null
       state.value = status === 403 ? 'refused' : status === 404 ? 'missing' : status === 400 ? 'invalid' : 'error'
-      const message = (error as { data?: { message?: unknown } })?.data?.message
-      detail.value = status === 400 && typeof message === 'string' ? message.slice(0, 200) : ''
+      detail.value = status === 400 ? refusalOfError(error) : null
       alert(t(`state.${state.value}.title`))
     } finally {
       if (mine === run) busy.value = false

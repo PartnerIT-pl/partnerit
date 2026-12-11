@@ -849,6 +849,7 @@
     "cannotDropOwnAdmin": "Administrator nie może odebrać roli administratora własnemu kontu.",
     "invalidEmail": "To nie jest poprawny adres e-mail.",
     "invalidRoles": "Wybierz co najmniej jedną rolę z listy.",
+    "emailTaken": "Konto z tym adresem e-mail już istnieje.",
     "unknownParameter": "Adres zawiera parametr, którego serwer nie zna: „{name}”.",
     "givenOnce": "Parametr „{name}” występuje w adresie więcej niż raz.",
     "notText": "Parametr „{name}” musi być zwykłym tekstem.",

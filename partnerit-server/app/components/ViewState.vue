@@ -4,11 +4,12 @@
 // server's (403): the pages never work a role out themselves, so this text is the only place that names roles.
 import type { RouteLocationRaw } from 'vue-router'
 import type { ApiState } from '~/composables/useApi'
+import type { ServerRefusal } from '~/utils/server-answer'
 
 defineProps<{
   state: ApiState
-  /** The server's own short message for a parameter it did not accept. */
-  detail?: string
+  /** The server's refusal of a parameter it did not accept. */
+  detail?: ServerRefusal | string | null
   /** Where the filters are cleared (a list), offered next to a refused parameter. */
   cleared?: RouteLocationRaw
   /** Where the visitor goes from a record that does not exist. */
@@ -52,7 +53,7 @@ const open = computed(() => navFor(session.me.value?.roles ?? []))
   <section v-else-if="state === 'invalid'" class="view-state" :aria-labelledby="id" data-state="invalid">
     <h2 :id="id"><AppIcon name="alert" />{{ t('state.invalid.title') }}</h2>
     <p>{{ serverAnswer(detail) ? t('state.invalid.text') : t('state.invalid.plain') }}</p>
-    <ServerAnswer :message="detail" />
+    <ServerAnswer :refusal="detail" />
     <p v-if="cleared"><NuxtLink class="button" :to="cleared">{{ t('filters.clear') }}</NuxtLink></p>
   </section>
 

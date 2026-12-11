@@ -59,7 +59,7 @@ function conditions(scope: Scope, query: Query, period: boolean): SQL[] {
   const model = oneOf(query, 'reached_model', REACH)
   const hostReach = oneOf(query, 'reached_host', REACH)
   const disk = oneOf(query, 'reached_disk', REACH)
-  if (from && to && from > to) throw new ParamError('from is after to')
+  if (from && to && from > to) throw new ParamError('from is after to', 'from_after_to')
   const all: Array<SQL | undefined> = [
     own(scope, incident.userId),
     state === 'rejected' ? sql`${incident.rejectedRule} is not null` : state ? and(eq(incident.state, state), sql`${incident.rejectedRule} is null`) : undefined,

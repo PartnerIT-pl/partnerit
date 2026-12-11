@@ -13,6 +13,6 @@ const sentence = computed(() => (props.failure?.kind === 'invalid' && !serverAns
   <div v-if="failure" class="notice notice-danger" data-failure>
     <AppIcon name="alert" />
     <p>{{ sentence }}</p>
-    <ServerAnswer :message="failure.detail" />
+    <ServerAnswer :refusal="failure.detail" />
   </div>
 </template>

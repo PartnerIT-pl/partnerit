@@ -42,7 +42,7 @@ export async function listAudit(scope: Scope, query: Query) {
   const p = listParams(query, SORTS, 'ts')
   const from = time(query, 'from')
   const to = timeEnd(query, 'to')
-  if (from && to && from > to) throw new ParamError('from is after to')
+  if (from && to && from > to) throw new ParamError('from is after to', 'from_after_to')
   const outcome = oneOf(query, 'outcome', OUTCOMES)
   const [kind, user, dev, conversation, system, host, session, tool] = ['kind', 'user', 'device', 'conversation', 'system', 'host', 'session', 'tool'].map((n) => text(query, n))
   const where = and(
