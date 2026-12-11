@@ -1,5 +1,5 @@
 //! Transport abstraction. The core is reached over a Unix socket on Linux and macOS and over a named pipe on Windows
-//! (`partnerit-core/src/socket/`).
+//! (`partnerit-app/crates/pty/src/socket/`).
 
 use std::future::Future;
 use std::io;
