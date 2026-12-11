@@ -450,6 +450,16 @@ protocol in [`partnerit-core/PROTOCOL.md`](partnerit-core/PROTOCOL.md)): the win
 (on Windows a named pipe only the same user can open, with a random name per start), and it ends every program of its
 terminals when the window ends, also after a crash. It keeps nothing on disk.
 
+The services behind the window live in one library without a window, `partnerit-app/crates/services`
+(`partnerit-services`): the MCP host and its tools, the approval gate, the audit log, the leases, secret detection, the
+SSH, RDP, VNC and web sessions, the knowledge base, Beads, the registry of hosts and systems, the synchronisation, the
+agent launches and the lifecycle of the terminal core. They reach a person only through one interface, `UiPort`
+(events, open questions including password answers, the approval panel), and send terminal bytes and desktop pictures
+to a stream sink the window hands in when the page opens a view. The window implements that interface on its page and
+keeps a thin Tauri command for each of the library's functions; it still runs the services in its own process. The
+library is the first step towards running the same services in a core on another computer (a jumphost), which is in
+progress.
+
 The guards are a port of proven shell drivers and approval hooks. A test on a shared corpus keeps the command patterns
 consistent with the original; where the port is deliberately stricter, the difference is listed with its reason. It
 catches destructive commands in any order and form of their options (`rm -r -f /x`, `rm /x -rf`, `rm --recursive /x`),

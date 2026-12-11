@@ -109,17 +109,7 @@ pub trait FrameSink: Send + Sync + 'static {
     fn send(&self, frame: Frame) -> Result<(), SinkClosed>;
 }
 
-/// A sink that keeps every frame (tests).
-#[derive(Default)]
-pub struct RecordingSink(pub std::sync::Mutex<Vec<Frame>>);
-
-impl FrameSink for RecordingSink {
-    fn send(&self, frame: Frame) -> Result<(), SinkClosed> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(frame);
-        Ok(())
-    }
-}
-
+/// A closure is a sink (the tests record frames this way).
 impl<F> FrameSink for F
 where
     F: Fn(Frame) -> Result<(), SinkClosed> + Send + Sync + 'static,
