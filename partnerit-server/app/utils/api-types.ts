@@ -189,6 +189,10 @@ export interface HostRow {
   first_seen_at: string | null
   last_seen_at: string | null
   current_facts: number
+  /** Every system this host is placed in, in the order they were added (this one included). */
+  system_ids?: string[]
+  /** Other records of the same machine placed in other systems (information, not a collision). */
+  shared?: RegistryShared[]
 }
 
 export interface Fact {

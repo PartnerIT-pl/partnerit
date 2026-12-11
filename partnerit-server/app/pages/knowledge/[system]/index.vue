@@ -2,10 +2,9 @@
 // One system of the knowledge base: its hosts, its facts with the command each was read with and when, and its
 // documents (GET /api/manager/knowledge/systems/<system>; the facts with their filters and pages come from
 // GET .../systems/<system>/facts). The system is named by the registry when a station uploaded an entry for it.
-// A host may be in several systems: the other systems of each host come from the registry's row of this system
-// (GET /api/manager/knowledge/registry, which carries the placements; the system's own answer does not) and are shown
-// as information, "also in". The collision badge means only that another system uses the prefix.
-import type { Fact, Page, RegistryRow, SystemDetail } from '~/utils/api-types'
+// A host may be in several systems: the other systems of each host (`system_ids`, `shared`) come in the system's own
+// answer and are shown as information, "also in". The collision badge means only that another system uses the prefix.
+import type { Fact, Page, SystemDetail } from '~/utils/api-types'
 import type { AlsoIn } from '~/utils/knowledge'
 
 const { t, n } = useI18n()
@@ -34,13 +33,9 @@ const machineOf = (hostId: string | null) => data.value?.hosts.find((host) => ho
 const withState = computed(() => list.values.value.history !== '' || list.values.value.include_gone !== '')
 const superseded = computed(() => new Set((facts.data.value?.items ?? []).map((fact) => fact.supersedes).filter(Boolean)))
 
-/** The registry's row of this system, for the other systems of its hosts; none for the hosts without a system. */
-const registry = useApi<Page<RegistryRow>>(() => (id.value === UNASSIGNED_SYSTEM ? null : { path: '/api/manager/knowledge/registry', query: { q: id.value, limit: 200 } }))
-const registryRow = computed(() => registry.data.value?.items.find((row) => row.system_id === id.value) ?? null)
 function otherSystems(hostId: string): AlsoIn[] {
-  const row = registryRow.value
-  const host = row?.hosts.find((h) => h.host_id === hostId)
-  return row && host ? alsoIn(row, host) : []
+  const host = data.value?.hosts.find((h) => h.host_id === hostId)
+  return host ? alsoIn({ system_id: id.value, shared: host.shared }, { host_id: host.host_id, system_ids: host.system_ids }) : []
 }
 </script>
 

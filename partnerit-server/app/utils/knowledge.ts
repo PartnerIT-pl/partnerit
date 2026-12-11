@@ -35,7 +35,7 @@ export interface AlsoIn {
 
 /** The other systems of a host of a registry row: its own record's other placements first, then the systems other
  *  records of the same machine are placed in (`shared`). Each system once per record. */
-export function alsoIn(row: RegistryRow, host: RegistryHost): AlsoIn[] {
+export function alsoIn(row: Pick<RegistryRow, 'system_id' | 'shared'>, host: { host_id: string; system_ids?: string[] }): AlsoIn[] {
   const out: AlsoIn[] = (host.system_ids ?? []).filter((id) => id !== row.system_id).map((id) => ({ system_id: id, other_host_id: null }))
   for (const s of row.shared ?? []) {
     if (s.host_id !== host.host_id || out.some((o) => o.system_id === s.other_system_id && o.other_host_id === s.other_host_id)) continue
