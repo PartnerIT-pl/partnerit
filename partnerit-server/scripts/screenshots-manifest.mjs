@@ -244,6 +244,9 @@ export const shots = [
   { name: 'audit-record-refused', path: record('refusedRecord'), role: 'manager', variants: STATE },
   { name: 'audit-record-withheld', path: record('withheldRecord', 'a2'), role: 'manager', variants: STATE },
   { name: 'audit-record-missing', path: record(99999), role: 'manager', variants: ONE },
+  // Records of a core on a jumphost: the list names the core under the device, the record has a "Core" fact.
+  { name: 'audit-core', path: (context) => `/audit?device=${encodeURIComponent(context.state.devices.core)}`, role: 'manager', variants: [...MAIN, 'pl-dark'] },
+  { name: 'audit-record-core', path: record(3, 'core'), role: 'manager', variants: [...MAIN, 'pl-dark'] },
 
   // ---- issues ----
   { name: 'issues', path: '/issues', role: 'manager', variants: MAIN },
@@ -342,6 +345,8 @@ export const shots = [
   { name: 'devices', path: '/admin/devices', role: 'admin', variants: MAIN },
   { name: 'devices-manager', path: '/admin/devices', role: 'manager', variants: ONE },
   { name: 'devices-filtered', path: '/admin/devices?state=revoked', role: 'admin', variants: STATE },
+  // A search by a reported host: the filter matches the host and account a core reported, not only its name.
+  { name: 'devices-reported', path: '/admin/devices?q=example.test', role: 'admin', variants: [...MAIN, 'pl-dark'] },
   { name: 'devices-refused', path: '/admin/devices', role: 'operatorA', variants: ONE },
   // Ordered by user: the two revoked devices of the deleted user come last, together, with the stored identifier.
   { name: 'devices-by-user', path: '/admin/devices?sort=user', role: 'admin', variants: ['light', 'dark', 'pl', 'pl-dark', 'small', 'scale'] },

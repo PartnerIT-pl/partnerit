@@ -463,6 +463,11 @@
     font-size: var(--text-xs);
   }
 
+  /* A note under a column header (whose word the column's values are) is secondary: it does not take the header's weight. */
+  thead .cell-sub {
+    font-weight: normal;
+  }
+
   .cell-stack {
     display: flex;
     flex-wrap: wrap;
@@ -490,6 +495,8 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     justify-items: start;
+    /* Beside a taller label (a table read as cards) the parts stay together at the top instead of spreading out. */
+    align-content: start;
     gap: 0.125rem;
   }
 

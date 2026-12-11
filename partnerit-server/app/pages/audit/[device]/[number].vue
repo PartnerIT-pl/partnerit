@@ -94,7 +94,20 @@ const prevHash = computed(() => (typeof data.value?.payload?.prev === 'string' ?
               <NoValue v-else />
             </dd>
             <dt>{{ t('common.device') }}</dt>
-            <dd><NamedRef :value="record.device" :what="t('common.deviceId')" /></dd>
+            <dd>
+              <NamedRef :value="record.device" :what="t('common.deviceId')" />
+            </dd>
+            <!-- The core that wrote the record, as the core put it into the record: labels it reported, not checked. -->
+            <template v-if="record.core">
+              <dt>{{ t('audit.core') }}</dt>
+              <dd data-core>
+                <template v-if="record.core.host">{{ record.core.host }}</template>
+                <NoValue v-else :text="t('audit.coreNoHost')" />
+                <span v-if="record.core.account" class="cell-sub">{{ t('devices.reportedAccount', { account: record.core.account }) }}</span>
+                <span v-if="record.core.instance" class="cell-sub">{{ t('audit.coreInstance') }} <CopyValue :value="record.core.instance" :what="t('audit.coreInstance')" short width="12rem" /></span>
+                <span class="cell-sub">{{ t('audit.coreReported') }}</span>
+              </dd>
+            </template>
             <dt>{{ t('common.uploadedBy') }}</dt>
             <dd><NamedRef :value="record.uploaded_by" :what="t('common.userId')" /></dd>
           </dl>

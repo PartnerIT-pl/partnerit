@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The devices of the administration as a table, with the one action a device has: revoking it. Revoking is for good
-// (the application has to register again and comes back as a new device), so the page asks first, in a dialog that
+// (the core has to register again and comes back as a new device), so the page asks first, in a dialog that
 // opens on "Cancel". After the server's answer the focus stays in the row, whose button is gone.
 import type { AdminDevice } from '~/utils/api-types'
 import type { ConfirmAsker } from '~/utils/confirm'
@@ -49,6 +49,7 @@ async function revoke(device: AdminDevice) {
         <tr>
           <SortHeader v-if="list" :list="list" column="name" :label="t('devices.name')" />
           <th v-else scope="col">{{ t('devices.name') }}</th>
+          <th scope="col">{{ t('devices.reported') }}<span class="cell-sub">{{ t('devices.reportedBy') }}</span></th>
           <template v-if="users">
             <SortHeader v-if="list" :list="list" column="user" :label="t('devices.user')" />
             <th v-else scope="col">{{ t('devices.user') }}</th>
@@ -65,8 +66,19 @@ async function revoke(device: AdminDevice) {
         <tr v-for="device in props.devices" :key="device.id" :data-device="device.id">
           <th scope="row" tabindex="-1" :data-label="t('devices.name')">
             {{ device.name }}
-            <span class="cell-sub"><CopyValue :value="device.id" :what="t('common.deviceId')" short width="14rem" /></span>
+            <span class="cell-sub"><CopyValue :value="device.id" :what="t('common.deviceId')" short :width="users ? '11rem' : '14rem'" /></span>
           </th>
+          <!-- What the core said about itself when it registered: the host it runs on and the account it runs as. The
+               server checks the shape of that text, not its truth, so the column header says whose word it is. Host and
+               account are one part of the cell, so on a narrow screen they stay together beside the label; the host
+               breaks only after a dot, never inside a name. -->
+          <td :data-label="t('devices.reportedLabel')">
+            <span v-if="device.host || device.account" class="cell-lines">
+              <span v-if="device.host" class="dotted" data-reported="host"><template v-for="(part, index) in device.host.split('.')" :key="index">{{ part }}<template v-if="index < device.host.split('.').length - 1">.<wbr /></template></template></span>
+              <span v-if="device.account" class="cell-sub cell-text" data-reported="account">{{ t('devices.reportedAccount', { account: device.account }) }}</span>
+            </span>
+            <NoValue v-else :text="t('devices.reportedNone')" />
+          </td>
           <td v-if="users" :data-label="t('devices.user')">
             <!-- The user was deleted: the device keeps the stored identifier, and there is no page to link to. -->
             <template v-if="device.userId && device.userName === null">

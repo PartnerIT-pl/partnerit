@@ -22,6 +22,8 @@ const { data, state, detail, busy, reload } = useApi<Page<AuditRow>>(() => ({ pa
 const kinds = computed(() => AUDIT_KINDS.map((value) => ({ value, label: label('auditKind', value) })))
 const outcomes = computed(() => AUDIT_OUTCOMES.map((value) => ({ value, label: label('outcome', value) })))
 const section = computed(() => ({ label: t('nav.audit'), views: [{ to: '/audit', label: t('audit.records') }, { to: '/audit/chains', label: t('audit.chains') }] }))
+/** Where the core of a record runs: its host, or its instance when it reported no host. */
+const coreWhere = (core: NonNullable<AuditRow['core']>) => core.host ?? core.instance ?? ''
 const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${row.number}`
 </script>
 
@@ -77,7 +79,11 @@ const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${r
               <td class="cell-text" :data-label="t('audit.user')"><template v-if="row.user">{{ row.user }}</template><NoValue v-else /></td>
               <td :data-label="t('audit.tool')"><code v-if="row.tool">{{ row.tool }}</code><NoValue v-else /></td>
               <td :data-label="t('common.system')"><SystemRef :id="row.system" :name="row.system_name" :with-id="false" /></td>
-              <td :data-label="t('common.device')"><NamedRef :value="row.device" :what="t('common.deviceId')" /></td>
+              <td :data-label="t('common.device')">
+                <NamedRef :value="row.device" :what="t('common.deviceId')" />
+                <!-- The core that wrote the record, as the core reported it: where it runs and as whom. -->
+                <span v-if="row.core && coreWhere(row.core)" class="cell-sub" data-core>{{ row.core.account ? t('audit.coreOnAs', { where: coreWhere(row.core), account: row.core.account }) : t('audit.coreOn', { where: coreWhere(row.core) }) }}</span>
+              </td>
             </tr>
           </tbody>
         </table>

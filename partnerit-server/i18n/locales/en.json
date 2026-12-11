@@ -274,15 +274,15 @@
     "lastSeen": "Last seen",
     "revoke": "Revoke",
     "empty": "No device has signed in yet.",
-    "confirmRevoke": "Its sign-in ends for good and cannot be restored. The application on it has to register again, and then appears here as a new device.",
+    "confirmRevoke": "Its sign-in ends for good and cannot be restored. The core has to register again, and then appears here as a new device.",
     "caption": "Devices: {count}",
     "state": "State",
     "revokedDone": "{name} was revoked.",
-    "filter": "Device or user contains",
+    "filter": "Device, user, host or account contains",
     "filters": "Filter of devices",
-    "lead": "Every desktop application that has signed in. Revoking a device ends its sign-in for good: the application has to register again and comes back as a new device.",
+    "lead": "Every PartnerIT core that has signed in, on an administrator's workstation or on a jumphost. Revoking a device ends its sign-in for good: the core has to register again and comes back as a new device.",
     "found": "Devices found: {count}",
-    "emptyHint": "A device appears here after a desktop application has signed in for the first time.",
+    "emptyHint": "A device appears here after a PartnerIT core has signed in for the first time.",
     "confirmTitle": "Revoke the device {name}?",
     "revokeConfirm": "Revoke the device",
     "revokeNamed": "Revoke {name}",
@@ -290,7 +290,12 @@
     "noAction": "no action: the device is revoked",
     "revokedBy": "revoked by {name}",
     "revokedWithUser": "revoked when its user was deleted",
-    "revokedByRemoved": "revoked by a deleted account"
+    "revokedByRemoved": "revoked by a deleted account",
+    "reported": "Host and account",
+    "reportedBy": "as the core reported them",
+    "reportedLabel": "Host and account, as the core reported them",
+    "reportedAccount": "account {account}",
+    "reportedNone": "the core reported no host or account"
   },
   "deviceState": {
     "active": "Active",
@@ -488,7 +493,13 @@
     "withheldText": "The station kept the content of this record back, so the server never received it. The rest of the record is as the station wrote it.",
     "timeLong": "Time on the station",
     "sameConversation": "Records of this conversation",
-    "chainNot": "This record does not continue the chain: {reason}."
+    "chainNot": "This record does not continue the chain: {reason}.",
+    "core": "Core",
+    "coreOn": "through the core on {where}",
+    "coreOnAs": "through the core on {where}, account {account}",
+    "coreNoHost": "the core reported no host",
+    "coreInstance": "Instance",
+    "coreReported": "as the core wrote it into the record"
   },
   "auditKind": {
     "tool_call_started": "Tool call started",

@@ -274,15 +274,15 @@
     "lastSeen": "Ostatnia aktywność",
     "revoke": "Unieważnij",
     "empty": "Żadne urządzenie jeszcze się nie zalogowało.",
-    "confirmRevoke": "Jego logowanie kończy się na stałe i nie da się go przywrócić. Aplikacja na tym urządzeniu musi zarejestrować się ponownie i pojawi się tutaj jako nowe urządzenie.",
+    "confirmRevoke": "Jego logowanie kończy się na stałe i nie da się go przywrócić. Rdzeń musi zarejestrować się ponownie i pojawi się tutaj jako nowe urządzenie.",
     "caption": "Urządzenia: {count}",
     "state": "Stan",
     "revokedDone": "Urządzenie {name} zostało unieważnione.",
-    "filter": "Urządzenie albo użytkownik zawiera",
+    "filter": "Urządzenie, użytkownik, host albo konto zawiera",
     "filters": "Filtr urządzeń",
-    "lead": "Każda aplikacja, która się zalogowała. Unieważnienie urządzenia kończy jego logowanie na stałe: aplikacja musi zarejestrować się ponownie i wraca jako nowe urządzenie.",
+    "lead": "Każdy rdzeń PartnerIT, który się zalogował: na stacji roboczej administratora albo na serwerze pośredniczącym (jumphoście). Unieważnienie urządzenia kończy jego logowanie na stałe: rdzeń musi zarejestrować się ponownie i wraca jako nowe urządzenie.",
     "found": "Znalezione urządzenia: {count}",
-    "emptyHint": "Urządzenie pojawia się tutaj, gdy aplikacja zaloguje się po raz pierwszy.",
+    "emptyHint": "Urządzenie pojawia się tutaj, gdy rdzeń PartnerIT zaloguje się po raz pierwszy.",
     "confirmTitle": "Unieważnić urządzenie {name}?",
     "revokeConfirm": "Unieważnij urządzenie",
     "revokeNamed": "Unieważnij {name}",
@@ -290,7 +290,12 @@
     "noAction": "brak czynności: urządzenie jest unieważnione",
     "revokedBy": "unieważnione przez {name}",
     "revokedWithUser": "unieważnione przy usunięciu użytkownika",
-    "revokedByRemoved": "unieważnione przez usunięte konto"
+    "revokedByRemoved": "unieważnione przez usunięte konto",
+    "reported": "Host i konto",
+    "reportedBy": "według rdzenia",
+    "reportedLabel": "Host i konto według rdzenia",
+    "reportedAccount": "konto {account}",
+    "reportedNone": "rdzeń nie podał hosta ani konta"
   },
   "deviceState": {
     "active": "Aktywne",
@@ -488,7 +493,13 @@
     "withheldText": "Stacja zatrzymała treść tego zapisu, więc serwer nigdy jej nie otrzymał. Pozostałe dane zapisu są takie, jak zapisała je stacja.",
     "timeLong": "Czas na stacji",
     "sameConversation": "Zapisy tej rozmowy",
-    "chainNot": "Ten zapis nie jest ciągiem dalszym łańcucha: {reason}."
+    "chainNot": "Ten zapis nie jest ciągiem dalszym łańcucha: {reason}.",
+    "core": "Rdzeń",
+    "coreOn": "przez rdzeń na {where}",
+    "coreOnAs": "przez rdzeń na {where}, konto {account}",
+    "coreNoHost": "rdzeń nie podał hosta",
+    "coreInstance": "Instancja",
+    "coreReported": "tak, jak rdzeń podał to w zapisie"
   },
   "auditKind": {
     "tool_call_started": "Początek wywołania narzędzia",

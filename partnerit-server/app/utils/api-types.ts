@@ -7,6 +7,21 @@ export interface Named {
   name: string | null
 }
 
+/**
+ * A device (a core) as the manager and registry views name it: the host and account it reported when it registered. `host` and `account` are untrusted labels.
+ */
+export interface NamedDevice extends Named {
+  host?: string | null
+  account?: string | null
+}
+
+/** The core that wrote an audit record, as the core reported it in the record's context. Untrusted labels. */
+export interface CoreContext {
+  instance: string | null
+  host: string | null
+  account: string | null
+}
+
 export interface Page<T> {
   v: number
   items: T[]
@@ -81,7 +96,7 @@ export interface IncidentSummary {
 
 // ---- audit ----
 export interface AuditRow {
-  device: Named | null
+  device: NamedDevice | null
   number: number
   seq: number | null
   ts: string | null
@@ -102,6 +117,8 @@ export interface AuditRow {
   withheld: string | null
   /** The intake refused the record: the rule it broke. */
   rejected_rule: string | null
+  /** The core that wrote the record; null when the record names none. */
+  core?: CoreContext | null
   uploaded_by: Named | null
 }
 
@@ -357,6 +374,9 @@ export interface AdminUser {
 export interface AdminDevice {
   id: string
   name: string
+  /** What the device reported at registration; null when it reported nothing. Untrusted labels. */
+  host?: string | null
+  account?: string | null
   userId: string | null
   userName: string | null
   userEmail: string | null

@@ -89,13 +89,17 @@ const accounts = {
 }
 
 // ---- devices ----
-const enrol = async (name, user) => {
-  const deviceId = await registerDevice(name)
+// `labels` are the optional host and account a core reports at registration (the computer it runs on and the account
+// it runs as); a core that reports none shows a dash on the device page.
+const enrol = async (name, user, labels = null) => {
+  const deviceId = labels ? (await http('POST', '/api/auth/device/register', { json: { name, ...labels }, ip: freshIp() })).data?.device_id : await registerDevice(name)
   return { deviceId, name, token: (await login({ deviceId, email: user.email, secret: user.secret })).access_token, next: { audit: 1, beads: 1, incidents: 1, kb: 1, registry: 1 } }
 }
 const devA = await enrol('preview-laptop-a', accounts.operatorA)
-const devA2 = await enrol('preview-workstation-a', accounts.operatorA)
-const devB = await enrol('preview-laptop-b', accounts.operatorB)
+const devA2 = await enrol('preview-workstation-a', accounts.operatorA, { host: 'ws-a.office.example.test', account: 'operator-a' })
+// A core on a jumphost, signed in as operator A: its audit records name the core in their context.
+const devCore = await enrol('jump01 (operations)', accounts.operatorA, { host: 'jump01.dc1.example.test', account: 'ops-a' })
+const devB = await enrol('preview-laptop-b', accounts.operatorB, { host: 'lt-b.office.example.test', account: 'operator-b' })
 const devOld = await enrol('preview-retired-laptop-b', accounts.operatorB)
 const devBanned = await enrol('preview-laptop-of-banned', accounts.banned)
 // A user who is deleted further down: the two devices stay in the list, revoked, with only the stored user identifier.
@@ -225,6 +229,9 @@ const auditA = auditChain(devA, [
 const auditA2 = auditChain(devA2, workingDays('operator-a', 'w', 6, 10)).map((record, i) => (i === 20 ? { ...record, data: {}, withheld: { reason: 'oversized', bytes: 912344 } } : record))
 const auditB = auditChain(devB, workingDays('operator-b', 'b', 2, 5))
 const auditOld = auditChain(devOld, workingDays('operator-b', 'r', 1, 2))
+// The core's records carry `data.context.core` (server/lib/device-labels.ts, coreOf): which core instance wrote them, where.
+const CORE = { instance: 'core-7f3a9c2e', host: 'jump01.dc1.example.test', account: 'ops-a' }
+const auditCore = auditChain(devCore, workingDays('operator-a', 'c', 1, 4).map((spec) => ({ ...spec, data: { ...(spec.data ?? {}), context: { core: CORE } } })))
 
 // ---- beads (crates/feed/src/beads.rs) ----
 const header = (database, prefix, kind, seq, extra = {}) => ({ v: 1, kind, database_id: database, scope: database.startsWith('system:') ? 'system' : database === 'general' ? 'general' : 'area', scope_id: database === 'general' ? null : database.split(':')[1], prefix, project_id: `proj-${database}`, seq, ...extra })
@@ -369,6 +376,7 @@ await send(devA, 'audit', auditA)
 await send(devA2, 'audit', auditA2)
 await send(devB, 'audit', auditB)
 await send(devOld, 'audit', auditOld)
+await send(devCore, 'audit', auditCore)
 await send(devA, 'beads', beadsA)
 await send(devA, 'beads', beadsRefused)
 await send(devB, 'beads', beadsB)
@@ -389,7 +397,7 @@ must(await http('DELETE', `/api/admin/users/${departed.id}`, { jar: admin, ip: '
 const state = {
   base: B,
   accounts,
-  devices: { a: devA.deviceId, a2: devA2.deviceId, b: devB.deviceId, old: devOld.deviceId, banned: devBanned.deviceId, departed: devDeparted.deviceId, departed2: devDeparted2.deviceId },
+  devices: { a: devA.deviceId, a2: devA2.deviceId, b: devB.deviceId, old: devOld.deviceId, banned: devBanned.deviceId, departed: devDeparted.deviceId, departed2: devDeparted2.deviceId, core: devCore.deviceId },
   systems: { s1: S1, s2: S2, s3: S3, s5: S5, s6: S6, unassigned: NIL },
   hosts: { h1: H(1), h2: H(2), h3: H(3) },
   database: DB1,
@@ -398,4 +406,4 @@ const state = {
   withheldRecord: 21,
 }
 writeFileSync(STATE_FILE, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
-console.log(`preview data loaded: ${Object.keys(accounts).length} accounts, 7 devices (2 of a deleted user), ${incidentsA.length + incidentsA2.length + incidentsB.length} incident items, ${auditA.length + auditA2.length + auditB.length + auditOld.length} audit records`)
+console.log(`preview data loaded: ${Object.keys(accounts).length} accounts, 8 devices (2 of a deleted user, 1 on a jumphost), ${incidentsA.length + incidentsA2.length + incidentsB.length} incident items, ${auditA.length + auditA2.length + auditB.length + auditOld.length + auditCore.length} audit records`)

@@ -567,7 +567,9 @@ may also carry `host` and `account`: labels the device (a core) reports about it
 account it runs as. The route is public, so the server treats them as untrusted text: it refuses over-long values,
 control and markup characters and anything that looks like a secret, and the device list (`GET /api/admin/devices`;
 `q` also matches the host and the account) and the audit views return them as "reported by the device". Every device
-is a PartnerIT core, on a workstation or on a jumphost. The pages that show them are in progress.
+is a PartnerIT core, on a workstation or on a jumphost. The device page shows the host and account each core reported,
+under a header that says whose word they are; an audit record names the core that wrote it (host, account, instance)
+in the list and on the record's page.
 
 `npm run preview:pages` shows the pages with made-up data without a deployment (on `:38493`; `-- code <account>` prints a sign-in, `-- rebuild` and `-- stop` manage it). `npm run shots`, with the
 preview running, screenshots every page and state and checks headings, landmarks, labels, clipped text and target
@@ -597,7 +599,7 @@ at once. The choice is kept on the server per user (`PUT /api/me/language`, `GET
 | `/knowledge/registry`, `/knowledge/downloads` | all roles | the registry of every station, prefix collisions, who downloaded which description |
 | `/flags` | all roles | what the synchronisation intake flagged, by page; an operator sees the flags of their own uploads |
 | `/admin/users`, `/admin/users/<id>` | `admin` | accounts, roles, invitations, sessions, bans with their reason |
-| `/admin/devices` | `admin`, `manager` | the desktop applications that signed in; revoking one |
+| `/admin/devices` | `admin`, `manager` | the PartnerIT cores that signed in, with the host and account they reported; revoking one |
 | `/admin/settings` | `admin`, `manager` | the lifetime of the offline ticket |
 
 An `operator` opens the same views as a manager, limited to what the operator's own devices uploaded. The server checks
