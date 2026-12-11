@@ -524,6 +524,11 @@ const VIEWS = [
   ['shortcuts', 'dialog=shortcuts'],
   ['disconnect', 'dialog=disconnect'],
   ['account-menu', 'menu=account'],
+  // The account's display name near its limit of about 80 characters, in words and as one word (job-e9n).
+  ['account-menu-long', 'menu=account&account=long'],
+  ['account-menu-longword', 'menu=account&account=longword'],
+  ['account-tip-long', 'tip=account&account=long'],
+  ['account-tip-longword', 'tip=account&account=longword'],
   ['toast-hold', 'toast=hold'],
   ['toast-incident', 'toast=incident'],
   ['toast-sync', 'toast=sync'],
@@ -584,7 +589,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
+const CRAMPED = new Set(['account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {

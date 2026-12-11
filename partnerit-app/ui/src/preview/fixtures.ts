@@ -19,6 +19,12 @@ import type {
 } from '../api'
 
 export const ACCOUNT = 'fake-user-0001'
+/** Display names of the account near the server's limit of about 80 characters (job-e9n): one in words, and one
+ *  without a space, the way an address used as a name comes. The default account has no name and shows its id. */
+export const ACCOUNT_NAMES: Record<string, string> = {
+  long: 'Demo Administrator with a Deliberately Long Display Name, Infrastructure Operations',
+  longword: 'demo.administrator.with.a.deliberately.long.display.name@operations.example.test',
+}
 const now = Date.now()
 const iso = (msAgo: number) => new Date(now - msAgo).toISOString()
 

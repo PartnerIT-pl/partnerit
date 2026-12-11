@@ -1450,6 +1450,11 @@
   font-size: var(--text-sm);
 }
 
+/* A piece of a rule's id between its dots stays one word: no break at a hyphen, nor anywhere for lack of room. */
+.rule-part {
+  white-space: nowrap;
+}
+
 /* Two or three exclusive choices as buttons in a group; the chosen one is pressed. */
 .segmented {
   display: inline-flex;

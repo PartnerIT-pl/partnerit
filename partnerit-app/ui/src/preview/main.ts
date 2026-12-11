@@ -158,8 +158,15 @@ const workMode: WorkModeState = {
   error: q.get('modeerror') === '1' ? 'work_mode_env_invalid' : null,
 }
 /** The state of the application in the chosen work mode: the standalone mode has no account. */
+// `account=long|longword`: the account has a long display name (fixtures.ts); without it the account has none.
+const accountName = F.ACCOUNT_NAMES[q.get('account') ?? ''] ?? null
 const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppState =>
-  F.appState(name, { work_mode: workMode, ...(standalone ? { account: null } : {}), ...extra })
+  F.appState(name, {
+    work_mode: workMode,
+    ...(accountName && name === 'workspace' ? { account: { id: F.ACCOUNT, name: accountName, roles: ['admin', 'operator'] } } : {}),
+    ...(standalone ? { account: null } : {}),
+    ...extra,
+  })
 /** The Systems view and the question about a new host: their commands and parameters are in kb-mock.ts. */
 const kbMock = kbPreview(q, standalone)
 let prompts = F.prompts(dialog === 'again' ? 'password' : dialog && dialog in F.questions ? dialog : null)
@@ -603,6 +610,12 @@ async function workspaceScenario(): Promise<void> {
   if (q.get('menu') === 'account') {
     await until(() => document.getElementById('account-trigger'))
     document.getElementById('account-trigger')?.click()
+  }
+  // `tip=account`: the account button's hint shown, where the hint is a popover (tooltip.ts); elsewhere it is a title.
+  if (q.get('tip') === 'account') {
+    await until(() => document.getElementById('account-trigger'))
+    const tip = document.getElementById('account-trigger')?.getAttribute('interestfor')
+    if (tip) document.getElementById(tip)?.showPopover()
   }
   if (toast === 'incident') {
     incidents = [{ ...incidents[0], id: 'inc-demo-0003', detected_at: new Date().toISOString() }, ...incidents]

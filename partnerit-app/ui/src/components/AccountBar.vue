@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// The account menu at the end of the top bar (ui-components/menu): the account's id and roles, the keyboard
+// The account menu at the end of the top bar (ui-components/menu): the account's display name (its id when it has
+// none; a long name wraps in the menu head and the hint, components.css) and roles, the keyboard
 // shortcuts, the settings and "Log out". In the standalone work mode there is no account: the same place says that
 // the application works standalone, and its menu has the shortcuts and the settings but no "Log out". The menu is a
 // `popover="auto"` placed under its button with anchor positioning; without popover support it is a plain hidden element that this script opens, places and closes (Escape, a click outside,

@@ -60,7 +60,8 @@ function ruleName(i: Incident): string | null {
   return i.secret_type === 'unchecked' ? t('incidents.ruleName.unchecked') : null
 }
 
-/** A rule's name in the pieces a narrow cell may break it between: after a dot or an underscore, not inside a word. */
+/** A rule's name in the pieces a narrow cell may break it between: after a dot or an underscore, not inside a word.
+ *  Each piece is set unbreakable, so a hyphen inside it (`too-large`) is no break either (job-on9). */
 const ruleParts = (rule: string) => rule.match(/[^._]+[._]*|[._]+/g) ?? [rule]
 
 const reached = (i: Incident) => t('incidents.reached', { model: word('reach', i.reached.model), host: word('reach', i.reached.host), disk: word('reach', i.reached.disk) })
@@ -183,7 +184,7 @@ onBeforeUnmount(() => closeInbox())
             <td :data-label="t('incidents.col.rule')">
               <span class="rule-cell">
                 <span v-if="ruleName(i)" data-testid="incident-rule-name">{{ ruleName(i) }}</span>
-                <code data-testid="incident-rule"><template v-for="(part, n) in ruleParts(i.rule)" :key="n"><wbr v-if="n" />{{ part }}</template></code>
+                <code data-testid="incident-rule"><template v-for="(part, n) in ruleParts(i.rule)" :key="n"><wbr v-if="n" /><span class="rule-part">{{ part }}</span></template></code>
               </span>
             </td>
             <td :data-label="t('incidents.col.reached')" data-testid="incident-reached">{{ reached(i) }}</td>
