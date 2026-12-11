@@ -1,0 +1,25 @@
+# The jumphost of the jumphost tests (`tests/e2e-jumphost.sh`): the machine that reaches the targets and that runs
+# `partnerit-core` for the window. It carries the operator account (a key and a visibly fake password), `sshd`, the
+# programs the core starts for the agents (Chromium, `Xvnc`, a terminal multiplexer) and the directory where the
+# later packages install `partnerit-core`, the helpers and `bd`. Run it only through the script, on the networks
+# `partnerit-jh-*`, and remove it after the test.
+FROM debian:stable-slim
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        openssh-server openssh-client sudo ca-certificates curl procps psmisc iproute2 netcat-openbsd tmux git \
+        chromium tigervnc-standalone-server tigervnc-common xterm x11-utils xdotool dbus-x11 fonts-dejavu-core locales \
+    && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
+# The operator account. The password exists only in this test image; the key comes in through AUTHORIZED_KEY.
+# The group "operator" exists in the base image, so the account joins "users" instead of a group of its own.
+RUN useradd -m -N -g users -s /bin/bash operator \
+    && echo 'operator:fake-operator-password-0003' | chpasswd \
+    && echo 'root:fake-root-password-0004' | chpasswd \
+    && mkdir -p /home/operator/.ssh /home/operator/.config /opt/partnerit/bin \
+    && chmod 700 /home/operator/.ssh \
+    && chown -R operator:users /home/operator /opt/partnerit
+# /opt/partnerit/bin is where a later package puts `partnerit-core`, the helpers and `bd` (docker cp).
+ENV PATH=/opt/partnerit/bin:$PATH
+COPY sshd_config /etc/ssh/sshd_config.d/partnerit-test.conf
+COPY entrypoint-core.sh /entrypoint.sh
+RUN chmod 755 /entrypoint.sh
+EXPOSE 22
+ENTRYPOINT ["/entrypoint.sh"]

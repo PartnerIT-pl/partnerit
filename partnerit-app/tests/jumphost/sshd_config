@@ -1,0 +1,8 @@
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+PermitRootLogin no
+AllowUsers operator
+UsePAM yes
+PerSourcePenalties no
+LogLevel VERBOSE
