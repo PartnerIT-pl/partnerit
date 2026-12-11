@@ -6,6 +6,7 @@ mod audit_view;
 mod auth;
 mod browser;
 mod bundled_core;
+mod desktop_theme;
 mod desktop_view;
 mod error;
 mod gate;
@@ -72,6 +73,9 @@ macro_rules! commands {
     ($($extra:path),*) => {
         tauri::generate_handler![
             get_locale,
+            desktop_theme::desktop_theme_get,
+            desktop_theme::desktop_theme_settings,
+            desktop_theme::desktop_theme_set_enabled,
             auth::app_state,
             auth::login_start,
             auth::login_cancel,
@@ -217,6 +221,9 @@ fn main() {
             };
             let paths = auth::app_dirs(mode::current_isolation(), selftest_dir, platform, std::env::temp_dir(), &user)
                 .ok_or("the application's configuration directory is not known")?;
+
+            // The desktop theme (Omarchy): reads the palette and watches for a switch; inert on other desktops.
+            desktop_theme::start(app.handle(), paths.config_dir.clone());
 
             // The work mode of this process: the environment, else the settings file (a change restarts the application,
             // so it is read once). The development build without login ignores it. The standalone mode records

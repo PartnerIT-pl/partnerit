@@ -21,6 +21,7 @@ import TerminalWorkspace from './components/TerminalWorkspace.vue'
 import LoadingState from './components/ui/LoadingState.vue'
 import Icon from './components/ui/Icon.vue'
 import BrandLockup from './components/ui/BrandLockup.vue'
+import { initDesktopTheme } from './desktop-theme'
 import { initKb, resetKb } from './kb'
 import { initRegistry, resetRegistry } from './registry'
 import { initTools } from './tools'
@@ -29,6 +30,8 @@ const { t, te } = useI18n()
 const failure = ref<string | null>(null)
 
 onMounted(async () => {
+  // Following the desktop theme is optional: a failure here must not stop the window.
+  void initDesktopTheme().catch(() => {})
   try {
     await initAppState()
     await initServices()
