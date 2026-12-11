@@ -317,8 +317,13 @@ const kbB = knowledge([
 // application), so the pages show its identifier. Station B then attaches to system 1 and places its mail host in it
 // too (one host record in two systems), makes a second system with the same prefix (a prefix collision), and records
 // the mail host a second time in it (another record of the same machine: "also in", information).
+// Clones (job-7t6): station A records web2, a copy of web1's disk image (web1's SSH host key) that also carries db1's
+// RDP certificate, and in a system of its own that operator B cannot read, build7 with mail1's SSH host key. The
+// manager sees every clone by name; operator B sees build7 only counted ("1 other host").
 const S5 = '55555555-5555-4555-8555-555555555555'
+const S6 = '66666666-6666-4666-8666-666666666666'
 const fingerprint = (label) => ({ kind: 'ssh-host-key', algorithm: 'ED25519', value: `SHA256:${Buffer.from(`preview-fake-fingerprint-${label}`).toString('base64').replace(/=+$/, '')}` })
+const certificate = (label) => ({ kind: 'rdp-certificate', algorithm: null, value: `SHA256:${Buffer.from(`preview-fake-certificate-${label}`).toString('base64').replace(/=+$/, '')}` })
 function registry(entries) {
   let seq = 0
   return entries.map(([kind, body, at]) => ({ seq: ++seq, at, kind, ...body }))
@@ -328,8 +333,13 @@ const registryA = registry([
   ['host_created', { host_id: H(1), machine_name: 'web1', address: 'web1.example.test:22', fingerprints: [fingerprint('web1')] }, '2026-11-20T11:01:00.000Z'],
   ['host_assigned', { host_id: H(1), system_id: S1 }, '2026-11-20T11:02:00.000Z'],
   ['host_address_added', { host_id: H(1), address: '192.0.2.10:22' }, '2026-11-20T11:03:00.000Z'],
-  ['host_created', { host_id: H(2), machine_name: 'db1', address: 'db1.example.test:22', fingerprints: [fingerprint('db1'), { kind: 'rdp-certificate', algorithm: null, value: `SHA256:${Buffer.from('preview-fake-certificate-db1').toString('base64').replace(/=+$/, '')}` }] }, '2026-11-21T11:01:00.000Z'],
+  ['host_created', { host_id: H(2), machine_name: 'db1', address: 'db1.example.test:22', fingerprints: [fingerprint('db1'), certificate('db1')] }, '2026-11-21T11:01:00.000Z'],
   ['host_assigned', { host_id: H(2), system_id: S1 }, '2026-11-21T11:02:00.000Z'],
+  ['host_created', { host_id: H(6), machine_name: 'web2', address: 'web2.example.test:22', fingerprints: [fingerprint('web1'), certificate('db1')] }, '2026-11-22T11:01:00.000Z'],
+  ['host_assigned', { host_id: H(6), system_id: S1 }, '2026-11-22T11:02:00.000Z'],
+  ['system_created', { system_id: S6, name: 'Build farm', prefix: 'bld', area: 'engineering', created_by: 'operator-a' }, '2026-11-23T11:00:00.000Z'],
+  ['host_created', { host_id: H(7), machine_name: 'build7', address: 'build7.example.test:22', fingerprints: [fingerprint('mail1')] }, '2026-11-23T11:01:00.000Z'],
+  ['host_assigned', { host_id: H(7), system_id: S6 }, '2026-11-23T11:02:00.000Z'],
 ])
 const registryRefused = [{ seq: registryA.length + 1, at: '2026-12-04T10:00:00.000Z', kind: 'system_renamed', system_id: S1, name: `Billing ${BEARER}` }]
 const registryB = registry([
@@ -380,7 +390,7 @@ const state = {
   base: B,
   accounts,
   devices: { a: devA.deviceId, a2: devA2.deviceId, b: devB.deviceId, old: devOld.deviceId, banned: devBanned.deviceId, departed: devDeparted.deviceId, departed2: devDeparted2.deviceId },
-  systems: { s1: S1, s2: S2, s3: S3, s5: S5, unassigned: NIL },
+  systems: { s1: S1, s2: S2, s3: S3, s5: S5, s6: S6, unassigned: NIL },
   hosts: { h1: H(1), h2: H(2), h3: H(3) },
   database: DB1,
   brokenRecord: 4,

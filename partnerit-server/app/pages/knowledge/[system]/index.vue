@@ -96,8 +96,9 @@ function otherSystems(hostId: string): AlsoIn[] {
               <tr v-for="host in data.hosts" :key="host.host_id">
                 <th scope="row" :data-label="t('knowledge.host')">
                   <span class="cell-lines">
-                    <span v-if="host.machine_name">{{ host.machine_name }}</span>
+                    <span v-if="host.machine_name">{{ host.machine_name }}<HostClones :of="host.duplicate_of" mark /></span>
                     <CopyValue :value="host.host_id" :what="t('common.hostId')" short width="14rem" />
+                    <HostClones :of="host.duplicate_of" />
                   </span>
                 </th>
                 <td :data-label="t('knowledge.identity')"><HostIdentity :addresses="host.addresses" :fingerprints="host.fingerprints" /></td>

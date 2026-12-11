@@ -8,8 +8,12 @@
 //     shown item is marked with aria-current. A host in several systems is listed under each of them, with the others
 //     named in its line ("also in"); only the row it was chosen in is marked. Hosts without a system have their own
 //     group: it is where a host waits when its question was put off ("decide later");
-//   - the detail: the name with what identifies it, the actions of the registry (choose a system, add to one more,
-//     and per system "take out of"; the hint says the notes there are kept, hidden while the host is out), and three
+//     A host that is a clone (it shares an SSH host key or an RDP certificate with a host of another name, job-7t6) has
+//     a warning-coloured mark after its name; its row's hint (v-tip: the title, or a hint popover shown on hover and
+//     on keyboard focus where the platform has interest invokers) names the hosts and the shared keys;
+//   - the detail: the name with what identifies it (for a clone also the duplicate keys, in words, each other host a
+//     way to it: ui-components/tooltip keeps what a person needs in order to act out of a hint), the actions of the
+//     registry (choose a system, add to one more, and per system "take out of"; the hint says the notes there are kept, hidden while the host is out), and three
 //     tabs (ui-components/tabs: selection follows focus) for the generated document, the notes and the settings of
 //     the collection.
 // A compact window shows one pane at a time, with a way back to the list.
@@ -21,6 +25,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { HostRow, SystemRow, Target } from '../kb-api'
 import { closeKb, hostEntry, hostEntryIn, hostRow, kb, KB_TABS, reloadKb, sameTarget, selectTarget, systemEntry, systemRow, type KbTab } from '../kb'
+import { cloneGroups, listNames, listParts } from '../clones'
 import { kbErrorText, shortId, when } from '../kb-text'
 import { withKeys } from '../keyboard'
 import { notify, withdraw } from '../notify'
@@ -38,7 +43,7 @@ import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 
-const { t, te } = useI18n()
+const { t, te, locale } = useI18n()
 const heading = ref<HTMLElement | null>(null)
 const detailHeading = ref<HTMLElement | null>(null)
 const list = ref<HTMLElement | null>(null)
@@ -62,6 +67,16 @@ const selHost = computed<HostRow | undefined>(() => (sel.value?.kind === 'host' 
 const hostSystems = computed(() => (selHost.value?.system_ids ?? []).map((id) => systemRow(id) ?? { id, name: shortId(id), prefix: '' }))
 const selName = computed(() => (selSystem.value ? selSystem.value.name : selHost.value ? hostLabel(selHost.value) : ''))
 const current = (target: Target) => sameTarget(kb.selected, target)
+/** The hosts that share a key with the shown host, by the keys they share. */
+const selClones = computed(() => cloneGroups(selHost.value?.duplicate_of))
+/** The hint of a host's row: the duplicate keys and the hosts that have them too; '' for a host that is no clone. */
+function cloneTip(h: HostRow): string {
+  const groups = cloneGroups(h.duplicate_of)
+  if (!groups.length) return ''
+  const details = groups.map((g) => t(`kb.clones.${g.clause}`, { hosts: listNames(locale.value, g.hosts.map((x) => x.name)) }))
+  return t('kb.clones.tip', { details: details.join(' ') })
+}
+const cloneNames = (g: { hosts: { name: string }[] }) => listParts(locale.value, g.hosts.map((x) => x.name))
 /** The row of the shown host that is marked: the one it was chosen in, else its first system's (null: no system). */
 const markedVia = computed(() => {
   const ids = selHost.value?.system_ids ?? []
@@ -139,6 +154,12 @@ function show(target: Target, via: string | null = null): void {
   void nextTick(() => {
     if (getComputedStyle(list.value ?? document.body).display === 'none') detailHeading.value?.focus()
   })
+}
+
+/** Shows another host of a clone from the detail; the keyboard goes to its heading, since the link is replaced. */
+function showClone(id: string): void {
+  show({ kind: 'host', id })
+  void nextTick(() => detailHeading.value?.focus())
 }
 
 function backToList(): void {
@@ -285,6 +306,7 @@ watch(() => kb.unassigned, pruneWaiting)
               <ul v-if="s.hosts.length" class="kb-items kb-subitems">
                 <li v-for="h in s.hosts" :key="h.host_id">
                   <button
+                    v-tip="cloneTip(h)"
                     type="button"
                     class="kb-item kb-item-host"
                     data-kb-item
@@ -292,12 +314,13 @@ watch(() => kb.unassigned, pruneWaiting)
                     :data-id="h.host_id"
                     :data-system="s.id"
                     :data-systems="h.system_ids.length"
+                    :data-clones="h.duplicate_of?.length || undefined"
                     :aria-current="currentHost(h.host_id, s.id) ? 'true' : undefined"
                     @click="show({ kind: 'host', id: h.host_id }, s.id)"
                   >
                     <Icon name="server" />
                     <span class="kb-item-text">
-                      <span class="kb-item-name">{{ hostLabel(h) }}</span>
+                      <span class="kb-item-name">{{ hostLabel(h) }}<Icon v-if="h.duplicate_of?.length" name="copy" class="kb-clone-mark" data-testid="kb-host-clone" /></span>
                       <span class="kb-item-line">{{ hostLine(h, s.id) }}</span>
                     </span>
                   </button>
@@ -312,17 +335,19 @@ watch(() => kb.unassigned, pruneWaiting)
           <ul v-else class="kb-items">
             <li v-for="h in kb.unassigned" :key="h.host_id">
               <button
+                v-tip="cloneTip(h)"
                 type="button"
                 class="kb-item kb-item-host"
                 data-kb-item
                 data-testid="kb-unassigned-host"
                 :data-id="h.host_id"
+                :data-clones="h.duplicate_of?.length || undefined"
                 :aria-current="current({ kind: 'host', id: h.host_id }) ? 'true' : undefined"
                 @click="show({ kind: 'host', id: h.host_id })"
               >
                 <Icon name="server" />
                 <span class="kb-item-text">
-                  <span class="kb-item-name">{{ hostLabel(h) }}</span>
+                  <span class="kb-item-name">{{ hostLabel(h) }}<Icon v-if="h.duplicate_of?.length" name="copy" class="kb-clone-mark" data-testid="kb-host-clone" /></span>
                   <span class="kb-item-line">{{ hostLine(h, null) }}</span>
                 </span>
                 <StatusBadge v-if="isNew(h.host_id)" tone="info" data-testid="kb-host-new">{{ t('kb.list.new') }}</StatusBadge>
@@ -362,6 +387,29 @@ watch(() => kb.unassigned, pruneWaiting)
               <template v-if="hostEntry(selHost.host_id)?.last_collected">
                 <dt>{{ t('kb.detail.lastCollected') }}</dt>
                 <dd>{{ when(hostEntry(selHost.host_id)!.last_collected) }}</dd>
+              </template>
+              <template v-if="selClones.length">
+                <dt class="kb-clones-term"><Icon name="copy" class="kb-clone-mark" />{{ t('kb.clones.title') }}</dt>
+                <dd class="kb-clones" data-testid="kb-clones" :data-count="selHost.duplicate_of.length">
+                  <p v-for="g in selClones" :key="g.clause" :data-clause="g.clause">
+                    <i18n-t :keypath="`kb.clones.${g.clause}`" tag="span" scope="global">
+                      <template #hosts>
+                        <template v-for="(p, i) in cloneNames(g)" :key="i">
+                          <button
+                            v-if="p.type === 'element' && hostRow(g.hosts[p.index]!.id)"
+                            type="button"
+                            class="btn-link"
+                            data-testid="kb-clone-link"
+                            :data-id="g.hosts[p.index]!.id"
+                            @click="showClone(g.hosts[p.index]!.id)"
+                          >{{ p.value }}</button>
+                          <template v-else>{{ p.value }}</template>
+                        </template>
+                      </template>
+                    </i18n-t>
+                  </p>
+                  <p class="field-hint">{{ t('kb.clones.hint') }}</p>
+                </dd>
               </template>
             </template>
           </dl>

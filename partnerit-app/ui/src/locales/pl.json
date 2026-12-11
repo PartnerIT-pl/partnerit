@@ -1113,6 +1113,14 @@
       "title": "Systemy tego hosta",
       "hint": "Po wyjęciu hosta z systemu jego notatki zostają w tym systemie: są ukryte, dopóki host jest poza nim, i wracają razem z nim. Fakty zostają przy hoście."
     },
+    "clones": {
+      "title": "Zduplikowane klucze",
+      "tip": "Zduplikowane klucze. {details}",
+      "ssh": "Klucz hosta SSH jest taki sam jak na {hosts}.",
+      "rdp": "Certyfikat RDP jest taki sam jak na {hosts}.",
+      "both": "Klucz hosta SSH i certyfikat RDP są takie same jak na {hosts}.",
+      "hint": "Zwykle to kopie jednego obrazu dysku. W rejestrze każdy host pozostaje osobny."
+    },
     "effective": {
       "title": "Obowiązuje na tym hoście",
       "hint": "Zbieranie uwzględnia razem przełączniki samego hosta i każdego z jego systemów: to, co wyłączy którykolwiek z nich, nie działa. Przełączniki systemu zmienia się w systemie.",

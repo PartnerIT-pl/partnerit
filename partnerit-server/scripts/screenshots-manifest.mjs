@@ -261,6 +261,8 @@ export const shots = [
   { name: 'knowledge-empty', path: '/knowledge', role: 'newcomer', variants: ONE },
   { name: 'registry', path: '/knowledge/registry', role: 'manager', variants: MAIN },
   { name: 'registry-collisions', path: '/knowledge/registry?collisions=1', role: 'manager', variants: STATE },
+  // An operator sees a clone they may not read only counted (job-7t6): mail1 shares its key with build7 of station A.
+  { name: 'registry-operator', path: '/knowledge/registry', role: 'operatorB', variants: ONE },
   { name: 'downloads', path: '/knowledge/downloads', role: 'manager', variants: MAIN },
   { name: 'system', path: system('s1'), role: 'manager', variants: MAIN },
   { name: 'system-history', path: (context) => `${system('s1')(context)}?history=1&include_gone=1`, role: 'manager', variants: STATE },

@@ -45,6 +45,7 @@ const pairs = [
   ['danger', 'bg', TEXT, 'an error message on the page background'],
   ['danger', 'danger-soft', TEXT, 'a danger state label'],
   ['warning', 'surface', TEXT, 'a warning on a surface'],
+  ['warning', 'surface-2', TEXT, 'a warning in a hovered row (the duplicate keys of a host)'],
   ['warning', 'warning-soft', TEXT, 'a warning state label'],
   ['success', 'surface', TEXT, 'a success message on a surface'],
   ['success', 'success-soft', TEXT, 'a success state label'],

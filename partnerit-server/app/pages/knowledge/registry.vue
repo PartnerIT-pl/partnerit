@@ -3,7 +3,9 @@
 // the systems it made or attached to. The server merges nothing. A machine may be in several systems (owner's decision,
 // 2026-12-10): under each host the other systems it is in are named as information ("also in"), with the other
 // station's host record when it is another record of the same machine. The only collision is a prefix used by two
-// systems; this view names both sides of it, so that a person can decide what to do on the stations.
+// systems; this view names both sides of it, so that a person can decide what to do on the stations. A host that is a
+// clone (same SSH host key or RDP certificate as a host of another name, job-7t6) is marked after its name and says
+// which hosts share its keys (HostClones.vue).
 import type { Page, RegistryRow } from '~/utils/api-types'
 
 const { t, n } = useI18n()
@@ -76,9 +78,10 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
               <td :data-label="t('knowledge.hosts')">
                 <ul v-if="row.hosts.length" class="plain-list hosts-list">
                   <li v-for="host in row.hosts" :key="host.host_id">
-                    <strong v-if="host.machine_name">{{ host.machine_name }}</strong>
+                    <span v-if="host.machine_name"><strong>{{ host.machine_name }}</strong><HostClones :of="host.duplicate_of" mark /></span>
                     <CopyValue :value="host.host_id" :what="t('common.hostId')" short width="10rem" />
                     <HostIdentity :addresses="host.addresses" :fingerprints="host.fingerprints" />
+                    <HostClones :of="host.duplicate_of" />
                     <p v-if="alsoIn(row, host).length" class="also-in" data-also-in>
                       <span class="muted">{{ t('knowledge.alsoIn') }}</span>
                       <span v-for="other in alsoIn(row, host)" :key="`${other.system_id}/${other.other_host_id ?? ''}`" class="also-in-item">

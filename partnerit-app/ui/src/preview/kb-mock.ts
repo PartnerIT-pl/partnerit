@@ -4,7 +4,7 @@
 // Query parameters (with the others of preview/main.ts):
 //   view=kb               the Systems view
 //   kb=empty|fail|error   a new installation (nothing); the registry cannot be read; the knowledge base cannot be read
-//   kbsel=shop|web01|db01|mail01|bare   the item shown (default: the first system)
+//   kbsel=shop|web01|db01|mail01|bare|web02|web04   the item shown (default: the first system); web02 and web04 are clones
 //   kbtab=document|notes|collection     the tab of the detail
 //   kbplain=1             the document as plain text
 //   kbchange=1            a collector switched off and not saved; kbsave=error: saving it is refused
@@ -146,6 +146,8 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
     db01: { kind: 'host', id: K.DB01 },
     mail01: { kind: 'host', id: K.MAIL01 },
     bare: { kind: 'host', id: K.BARE },
+    web02: { kind: 'host', id: K.WEB02 },
+    web04: { kind: 'host', id: K.WEB04 },
   }
 
   async function scenario(): Promise<void> {

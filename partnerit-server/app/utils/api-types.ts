@@ -201,7 +201,12 @@ export interface HostRow {
   system_ids?: string[]
   /** Other records of the same machine placed in other systems (information, not a collision). */
   shared?: RegistryShared[]
+  /** Clones: records with the same SSH host key or RDP certificate under another machine name; absent from an older server. */
+  duplicate_of?: DuplicateOf[]
 }
+
+/** A clone of a host record (job-7t6): named when the reader may read it, otherwise only counted. */
+export type DuplicateOf = { host_id: string; machine_name: string; kinds: string[] } | { hidden: true; kinds: string[] }
 
 export interface Fact {
   fact_id: string
@@ -285,6 +290,8 @@ export interface RegistryHost {
   last_seen_at: string | null
   /** Every system this host record is placed in, in the order they were added (this one included). */
   system_ids: string[]
+  /** Clones: records with the same SSH host key or RDP certificate under another machine name; absent from an older server. */
+  duplicate_of?: DuplicateOf[]
 }
 
 /** Information, not a collision: another host record of the same machine is placed in another system. */

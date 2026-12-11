@@ -781,7 +781,15 @@
     "noteWithoutText": "Notatkę przesłano bez treści.",
     "factsEmptyHint": "Fakty pojawią się tutaj, gdy stacja zbierze je na hoście tego systemu i wyśle na serwer.",
     "alsoIn": "Także w:",
-    "alsoInColumn": "Także w"
+    "alsoInColumn": "Także w",
+    "clones": {
+      "title": "Zduplikowane klucze",
+      "tip": "Zduplikowane klucze. {details}",
+      "ssh": "Klucz hosta SSH jest taki sam jak na {hosts}.",
+      "rdp": "Certyfikat RDP jest taki sam jak na {hosts}.",
+      "both": "Klucz hosta SSH i certyfikat RDP są takie same jak na {hosts}.",
+      "more": "1 innym hoście | {n} innych hostach"
+    }
   },
   "confidence": {
     "read": "Odczytane z hosta",

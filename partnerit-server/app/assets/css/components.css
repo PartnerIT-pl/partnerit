@@ -559,6 +559,31 @@
     color: var(--text-muted);
   }
 
+  /* Clones (job-7t6): the mark after a host's name and the line that says which hosts share its keys. The mark is the
+     shape of a copy in the warning colour; the words of the line say it too, so it does not rest on the colour or on
+     the mark's hover title. */
+  .clone-mark {
+    display: inline-flex;
+    margin-inline-start: var(--space-1);
+    color: var(--warning);
+    vertical-align: -0.125em;
+  }
+
+  .clones {
+    display: grid;
+    gap: 0.125rem;
+    margin: 0;
+    font-size: var(--text-xs);
+    font-weight: 400;
+    white-space: normal;
+  }
+
+  .clones-title {
+    color: var(--warning);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
   .fingerprint {
     display: inline-flex;
     flex-wrap: wrap;

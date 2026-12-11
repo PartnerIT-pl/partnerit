@@ -781,7 +781,15 @@
     "noteWithoutText": "The note was uploaded without text.",
     "factsEmptyHint": "Facts appear here once a station has collected them on a host of this system and uploaded them.",
     "alsoIn": "Also in:",
-    "alsoInColumn": "Also in"
+    "alsoInColumn": "Also in",
+    "clones": {
+      "title": "Duplicate keys",
+      "tip": "Duplicate keys. {details}",
+      "ssh": "The SSH host key is the same as on {hosts}.",
+      "rdp": "The RDP certificate is the same as on {hosts}.",
+      "both": "The SSH host key and the RDP certificate are the same as on {hosts}.",
+      "more": "1 other host | {n} other hosts"
+    }
   },
   "confidence": {
     "read": "Read from the host",

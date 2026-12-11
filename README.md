@@ -253,9 +253,11 @@ host to an existing one, attach it to a system another station already named (th
 host), or decide later. A host may be in several systems. The registry is shared through the server.
 
 Clones (hosts that share an SSH host key or an RDP certificate under different machine names, for example copies of
-one image) stay separate hosts. Each of them is marked with the other hosts that share its key. Status: in progress.
-The window's host rows and the server's registry and system-page host rows already carry the list (`duplicate_of`; a
-host the viewer may not read is counted but not named); the icon and tooltip in the interface are not built yet.
+one image) stay separate hosts. Each of them is marked with a copy icon after its name. In the window's Systems view
+the row's hint names the hosts and the keys they share ("Duplicate keys. The SSH host key is the same as on web02 and
+web03."), and the host's detail says the same under "Duplicate keys", each other host a link to it. The server's
+registry list and system page show the mark with the same words as its hover title and as a line under the host; a
+host the viewer may not read is counted ("and 1 other host") but not named.
 
 The knowledge layer runs read-only collectors through the host's guarded SSH session (`kb_collect`), visible in the
 terminal and audited command by command; `kb_system`, `kb_search` and `kb_note` read and annotate the knowledge base,

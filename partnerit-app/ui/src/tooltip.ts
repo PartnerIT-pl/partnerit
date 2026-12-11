@@ -2,7 +2,8 @@
 // `title` attribute, which every WebView shows and reads as the description. Where interest invokers, hint popovers
 // and anchor positioning all exist, it becomes a `popover="hint"` tied to the control with `interestfor`, so it also
 // appears on keyboard focus. The hint element lives in <body>, outside the control, so it never adds to the control's
-// text. There is no hand-made hover script.
+// text. There is no hand-made hover script. An empty text means no hint: a row that has one only in some states (a
+// host that is a clone) binds the directive always and gives it '' otherwise.
 import type { Directive } from 'vue'
 import { has } from './features'
 
@@ -11,7 +12,18 @@ let next = 0
 
 const enhanced = () => has('interestFor') && has('popoverHint') && has('anchorPositioning')
 
+function clear(el: WithTip): void {
+  el.removeAttribute('title')
+  if (!el._tip) return
+  el._tip.remove()
+  el._tip = undefined
+  el.style.removeProperty('anchor-name')
+  el.removeAttribute('interestfor')
+  el.removeAttribute('aria-describedby')
+}
+
 function apply(el: WithTip, text: string): void {
+  if (!text) return clear(el)
   if (!enhanced()) {
     el.title = text
     return

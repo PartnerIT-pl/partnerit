@@ -226,8 +226,8 @@ const LINT = `(() => {
     return null
   }
   // What lies over the page by design: an open panel, view, menu or popover covers what is under it, and the window's
-  // list of a web page's drop-down covers the page.
-  const OVERLAY = '.side-panel, .main-view, .popover-panel, .menu, dialog, .web-select'
+  // list of a web page's drop-down covers the page; an open hint (tooltip.ts) lies over what is next to its control.
+  const OVERLAY = '.side-panel, .main-view, .popover-panel, .menu, dialog, .web-select, .tip:popover-open'
   const controls = [...scope.querySelectorAll('button, input, select, textarea, a[href], [role=tab], [tabindex="0"]')].filter((e) => visible(e) && !e.closest('.xterm'))
   for (const e of controls) {
     const r = e.getBoundingClientRect()
@@ -547,6 +547,11 @@ const VIEWS = [
   ['kb-multi-add', 'view=kb&kbsel=web01&kbadd=1'],
   ['kb-multi-out', 'view=kb&kbsel=web01&kbout=1'],
   ['kb-unassigned', 'view=kb&kbsel=bare'],
+  // Clones (job-7t6): the marks in the list, a clone's detail with its duplicate keys, and the hint of a clone's row
+  // shown by keyboard focus (where the platform has interest invokers; the fallback is the row's title).
+  ['kb-clone', 'view=kb&kbsel=web02'],
+  ['kb-clone-unassigned', 'view=kb&kbsel=web04'],
+  ['kb-clone-tip', 'view=kb&kbsel=web02'],
   ['kb-empty', 'view=kb&kb=empty'],
   ['kb-no-description', 'view=kb&kb=error&kbsel=db01'],
   ['kb-fail', 'view=kb&kb=fail'],
@@ -589,7 +594,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
+const CRAMPED = new Set(['kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -623,6 +628,10 @@ if (!args.includes('--no-shots')) {
       if (view === 'audit-launch-warnings') {
         await evaluate(`document.querySelector('[data-testid=audit-row][data-kind=agent_launch_warnings]')?.scrollIntoView({ block: 'center' })`)
         await sleep(200)
+      }
+      if (view === 'kb-clone-tip') {
+        await evaluate(`document.querySelector('[data-testid=kb-host][data-clones][aria-current=true]')?.focus()`)
+        await sleep(400)
       }
       if (view === 'agent-warnings-open') {
         await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-warnings-toggle]')?.click()`)

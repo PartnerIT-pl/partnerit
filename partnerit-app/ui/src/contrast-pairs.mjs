@@ -58,6 +58,7 @@ export const PAIRS = [
   ['accent-fill', 'surface', NON_TEXT, 'primary button against panels'],
   ['accent-fill', 'bg', NON_TEXT, 'primary button against the window'],
   ['warning', 'bg', NON_TEXT, 'the boundary of a tool that waits for the user'],
+  ['warning', 'surface-3', NON_TEXT, 'the duplicate-keys mark of the shown host in the Systems list'],
   ['danger', 'surface', NON_TEXT, 'the mark of a row or card that needs a decision'],
   ['term-cursor', 'term-bg', NON_TEXT, 'terminal cursor'],
 ]

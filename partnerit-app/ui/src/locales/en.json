@@ -1113,6 +1113,14 @@
       "title": "Systems of this host",
       "hint": "Taking the host out of a system keeps its notes there: they are hidden while it is out and show again when it returns. Its facts stay with the host."
     },
+    "clones": {
+      "title": "Duplicate keys",
+      "tip": "Duplicate keys. {details}",
+      "ssh": "The SSH host key is the same as on {hosts}.",
+      "rdp": "The RDP certificate is the same as on {hosts}.",
+      "both": "The SSH host key and the RDP certificate are the same as on {hosts}.",
+      "hint": "Usually copies of one disk image. Each host stays separate in the registry."
+    },
     "effective": {
       "title": "In effect on this host",
       "hint": "A collection uses the host’s own switches and those of each of its systems together: what any of them switches off does not run. A system’s switches are changed on the system.",

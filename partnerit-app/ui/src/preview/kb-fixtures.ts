@@ -1,7 +1,8 @@
 // PREVIEW-ONLY: fake data of the registry of systems and of the knowledge base for the development preview. Hosts are in
 // example.test, identifiers are visibly made up, and a secret appears only as the marker the application would send.
 // web01 is in two systems (Shop and Billing): it is listed under both, its notes belong to one or the other, and the
-// switches of both apply to it together with its own.
+// switches of both apply to it together with its own. web02, web03 and web04 are clones (job-7t6): copies of one disk
+// image with the same SSH host key under three names, and web02 and web04 also share an RDP certificate.
 import type { AttachReport, CollectorInfo, DocumentView, HostRow, LookupView, NotesView, Overview, SettingsView, SystemRow, SystemSwitches } from '../kb-api'
 
 export const SHOP = '5f1c2a9e-0000-4000-8000-00000000a001'
@@ -11,16 +12,22 @@ export const DB01 = '1a3b5c7d-0000-4000-8000-00000000b002'
 export const PAY01 = '2b4c6d8e-0000-4000-8000-00000000b003'
 export const MAIL01 = '3c5d7e9f-0000-4000-8000-00000000b004'
 export const BARE = '4d6e8fa0-0000-4000-8000-00000000b005'
+export const WEB02 = '5e7f9ab1-0000-4000-8000-00000000b006'
+export const WEB03 = '6f80abc2-0000-4000-8000-00000000b007'
+export const WEB04 = '7091bcd3-0000-4000-8000-00000000b008'
 const REMOTE = '9e8d7c6b-0000-4000-8000-00000000c001'
 const REMOTE2 = '9e8d7c6b-0000-4000-8000-00000000c002'
 
 const hour = 3600_000
 const ago = (h: number) => new Date(Date.parse('2026-12-09T09:30:00.000Z') - h * hour).toISOString()
 
-function host(id: string, name: string | null, systems: string[], last: number, address?: string): HostRow {
+function host(id: string, name: string | null, systems: string[], last: number, address?: string, duplicateOf: HostRow['duplicate_of'] = []): HostRow {
   const a = address ?? (name ? `${name}:22` : '192.0.2.40:22')
-  return { host_id: id, short_id: id.slice(0, 8), machine_name: name, address: a, addresses: [a], first_seen: ago(last + 200), last_seen: ago(last), system_ids: systems, duplicate_of: [] }
+  return { host_id: id, short_id: id.slice(0, 8), machine_name: name, address: a, addresses: [a], first_seen: ago(last + 200), last_seen: ago(last), system_ids: systems, duplicate_of: duplicateOf }
 }
+const SSH = 'ssh-host-key' as const
+const RDP = 'rdp-certificate' as const
+const clone = (id: string, name: string, kinds: (typeof SSH | typeof RDP)[]) => ({ host_id: id, machine_name: name, kinds })
 
 /** Every host the preview's registry knows; `system_ids` says where each is listed. */
 export const hosts: HostRow[] = [
@@ -29,6 +36,9 @@ export const hosts: HostRow[] = [
   host(DB01, 'db01.example.test', [SHOP], 20),
   host(PAY01, 'pay01.example.test', [BILLING], 30),
   host(BARE, null, [], 50, '192.0.2.40:2222'),
+  host(WEB02, 'web02.example.test', [SHOP], 5, undefined, [clone(WEB03, 'web03.example.test', [SSH]), clone(WEB04, 'web04.example.test', [SSH, RDP])]),
+  host(WEB03, 'web03.example.test', [BILLING], 6, undefined, [clone(WEB02, 'web02.example.test', [SSH]), clone(WEB04, 'web04.example.test', [SSH])]),
+  host(WEB04, 'web04.example.test', [], 7, undefined, [clone(WEB02, 'web02.example.test', [SSH, RDP]), clone(WEB03, 'web03.example.test', [SSH])]),
 ]
 
 /** The systems without their hosts (the mock lists each host under each of its systems). */
