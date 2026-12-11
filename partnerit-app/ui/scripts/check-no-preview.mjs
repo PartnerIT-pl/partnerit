@@ -2,8 +2,10 @@
 // dist/. Run after `vite build` (`npm run build` does).
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const dist = new URL('../dist/', import.meta.url).pathname
+// fileURLToPath, not URL.pathname: on Windows the pathname is /C:/..., which node reads as C:\C:\... (job-hfs.10).
+const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 // Markers that only the preview holds: its file marker, its fake hosts and names, its mock layer.
 const MARKERS = ['PREVIEW-ONLY', 'web-01.example.test', 'db-01.example.test', 'fake-user-0001', 'fakehash0', 'conv-demo-0001', 'preview: no mock for', 'mockIPC']
 const files = []

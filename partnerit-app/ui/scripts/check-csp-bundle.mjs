@@ -6,8 +6,10 @@
 // this text search cannot see.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const dist = new URL('../dist/', import.meta.url).pathname
+// fileURLToPath, not URL.pathname: on Windows the pathname is /C:/..., which node reads as C:\C:\... (job-hfs.10).
+const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 const conf = JSON.parse(readFileSync(new URL('../../src-tauri/tauri.conf.json', import.meta.url), 'utf8'))
 const attr = conf.app?.security?.csp?.['style-src-attr']
 if (attr !== "'none'") {

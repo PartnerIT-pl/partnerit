@@ -1,0 +1,117 @@
+//! A command loop on the Windows 11 test VM for build work (job-hfs.10): one RDP session through [`RdpManager`] with the
+//! worker `agent.ps1`, kept open while a developer (or an agent) drops PowerShell scripts into a directory of this
+//! workstation. `#[ignore]`d, and SKIP unless both `PARTNERIT_RDP_WIN_HOST` and `PARTNERIT_RDP_WIN_SHELL_DIR` are set.
+//! It is a test target, so no build of the application contains it.
+//!
+//! ```sh
+//! PARTNERIT_RDP_WIN_HOST=<address> PARTNERIT_RDP_WIN_SHELL_DIR=<dir> \
+//!   cargo test -p partnerit-rdp-tools --test windows_shell -- --ignored --nocapture
+//! ```
+//!
+//! Protocol of `<dir>`:
+//! - `drive`: written at start, the path of the session's share on this workstation (`\\tsclient\ai` in Windows), so
+//!   large files (a source archive) can be copied there directly;
+//! - `in/<name>.ps1`: a script to run. It is copied to the share and run as `& \\tsclient\ai\<name>.ps1`, in name order;
+//!   the file is removed when it is taken;
+//! - `out/<name>.txt`: written when the job ends: the first line `rc=<exit code>`, then the output;
+//! - `stop`: ends the loop, stops the worker and disconnects.
+//!
+//! Every job goes through the same guard and audit as `tmux_rdp_exec` (the audit log is `<dir>/audit.jsonl`). The guard
+//! sees only the `& <script>` line, not the script's content: the scripts are the developer's own, written for the VM
+//! the owner named for this work. Long jobs should start a background process on Windows and be polled, since one job
+//! may take at most `PARTNERIT_RDP_WIN_SHELL_TIMEOUT` seconds (default 1800).
+#![cfg(target_os = "linux")]
+
+use partnerit_audit::{SystemClock, Writer, WriterConfig};
+use partnerit_identity::ConversationId;
+use partnerit_rdp::{Secret, TrustAnswer, TrustFuture};
+use partnerit_rdp_tools::{CertificateRequest, PasswordAnswer, PasswordFuture, PasswordRequest, RdpManager, RdpResponder, RdpSettings};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+const SESSION: &str = "ai-win11-shell";
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+struct Answers {
+    password: String,
+}
+
+impl RdpResponder for Answers {
+    fn certificate(&self, _req: CertificateRequest) -> TrustFuture {
+        Box::pin(async { TrustAnswer::Accept })
+    }
+
+    fn password(&self, _req: PasswordRequest) -> PasswordFuture {
+        let p = Secret::new(self.password.clone());
+        Box::pin(async move { PasswordAnswer::Password(p) })
+    }
+}
+
+/// The next script of `in/`, by name.
+fn next_job(dir: &Path) -> Option<std::path::PathBuf> {
+    let mut v: Vec<_> = std::fs::read_dir(dir.join("in")).ok()?.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "ps1")).collect();
+    v.sort();
+    v.into_iter().next()
+}
+
+#[test]
+#[ignore = "needs the Windows test VM: PARTNERIT_RDP_WIN_HOST and PARTNERIT_RDP_WIN_SHELL_DIR (see the module documentation)"]
+fn windows_shell() {
+    let (Some(host), Some(work)) = (env("PARTNERIT_RDP_WIN_HOST"), env("PARTNERIT_RDP_WIN_SHELL_DIR")) else {
+        println!("SKIP: PARTNERIT_RDP_WIN_HOST or PARTNERIT_RDP_WIN_SHELL_DIR is not set");
+        return;
+    };
+    let work = Path::new(&work).to_path_buf();
+    std::fs::create_dir_all(work.join("in")).unwrap();
+    std::fs::create_dir_all(work.join("out")).unwrap();
+    let _ = std::fs::remove_file(work.join("stop"));
+    let port: i64 = env("PARTNERIT_RDP_WIN_PORT").map(|p| p.parse().expect("PARTNERIT_RDP_WIN_PORT")).unwrap_or(3389);
+    let user = env("PARTNERIT_RDP_WIN_USER").unwrap_or_else(|| "User".into());
+    // The VM's visibly test-only password (owner's decision of 2026-12-11, see `crates/rdp/tests/windows.rs`).
+    let password = env("PARTNERIT_RDP_WIN_PASSWORD").unwrap_or_else(|| "testtest".into());
+    let job_timeout = Duration::from_secs(env("PARTNERIT_RDP_WIN_SHELL_TIMEOUT").map(|t| t.parse().expect("PARTNERIT_RDP_WIN_SHELL_TIMEOUT")).unwrap_or(1800));
+    let tmp = tempfile::tempdir().unwrap();
+    let audit = Arc::new(
+        Writer::open(work.join("audit.jsonl"), WriterConfig { device_id: "device-test-windows-shell".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap(),
+    );
+    let mut settings = RdpSettings::new(tmp.path().join("drives"), tmp.path().join("known_hosts"));
+    settings.ready_wait = Duration::from_secs(120);
+    settings.user_id = Some("user-test-windows-shell".into());
+    let who = ConversationId::external("conversation-test-windows-shell").unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    rt.block_on(async {
+        let mgr = RdpManager::new(audit, Arc::new(Answers { password }), settings);
+        let v = mgr.connect(&who, &host, Some(port), &user, None, Some(SESSION)).await.unwrap_or_else(|f| panic!("connect: {f:?}"));
+        println!("connected: {v}");
+        assert_eq!(v["worker"], true, "the worker must start: {v}");
+        let drive = mgr.session(SESSION).expect("session").drive_dir().to_path_buf();
+        std::fs::write(work.join("drive"), drive.to_string_lossy().as_bytes()).unwrap();
+        loop {
+            if work.join("stop").exists() {
+                break;
+            }
+            let Some(job) = next_job(&work) else {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            };
+            let name = job.file_name().unwrap().to_string_lossy().into_owned();
+            let stem = job.file_stem().unwrap().to_string_lossy().into_owned();
+            std::fs::copy(&job, drive.join(&name)).unwrap();
+            std::fs::remove_file(&job).unwrap();
+            println!("job {name}");
+            let text = match mgr.exec(&who, Some(SESSION), &format!(r"& \\tsclient\ai\{name}"), Some(job_timeout), None).await {
+                Ok(v) => format!("rc={}\n{}", v["exit_code"], v["output"].as_str().unwrap_or_default()),
+                // Any failure of the tool (a refusal, a time limit, no worker): its code and message say which.
+                Err(f) => format!("rc=error\n{f:?}"),
+            };
+            std::fs::write(work.join("out").join(format!("{stem}.tmp")), text).unwrap();
+            std::fs::rename(work.join("out").join(format!("{stem}.tmp")), work.join("out").join(format!("{stem}.txt"))).unwrap();
+        }
+        let _ = mgr.worker(&who, Some(SESSION), "stop").await;
+        println!("ended {} session(s)", mgr.end_all("shell stopped").await);
+    });
+}
