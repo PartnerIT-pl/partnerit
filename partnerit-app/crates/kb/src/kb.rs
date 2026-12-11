@@ -95,6 +95,11 @@ pub(crate) struct HostState {
     pub current: BTreeMap<String, Fact>,
     /// Last run per collector.
     pub runs: BTreeMap<String, Run>,
+    /// Lines of the host's `facts.jsonl` (see `history.rs`).
+    pub records: usize,
+    /// Lines the file had after its last compaction (0 before the first); the next one is due when it has grown to
+    /// twice this and to the minimum.
+    pub compact_floor: usize,
 }
 
 #[derive(Default)]
@@ -105,6 +110,9 @@ pub(crate) struct Inner {
     /// `(host:<h>, Some(s))` for the placement (h, s), `(host:<h>, None)` for unplaced notes, `(area:<a>, None)`.
     pub notes: BTreeMap<(String, Option<String>), Vec<Note>>,
     pub last_seq: u64,
+    /// A run's facts were written but its changes were not (the write failed); set until the knowledge base is opened
+    /// again, whose recovery writes them. The history is not compacted meanwhile.
+    pub changes_pending: bool,
 }
 
 impl Inner {
@@ -238,10 +246,13 @@ impl Kb {
                 inner.notes.insert((document_id, system.map(str::to_string)), notes);
             }
         };
+        let mut histories: Vec<(String, Vec<Record>)> = Vec::new();
         for (h, dir) in store::subdirs(&root.join("hosts"), is_uuid)? {
             let mut hs = HostState::default();
-            for r in store::read_lines::<Record>(&dir.join(FACTS))? {
-                match r {
+            let records = store::read_lines::<Record>(&dir.join(FACTS))?;
+            hs.records = records.len();
+            for r in &records {
+                match r.clone() {
                     Record::Fact(f) => {
                         hs.current.insert(f.key.clone(), f);
                     }
@@ -255,6 +266,7 @@ impl Kb {
                     }
                 }
             }
+            histories.push((h.clone(), records));
             if !hs.current.is_empty() || !hs.runs.is_empty() {
                 inner.hosts.insert(h.clone(), hs);
             }
@@ -280,8 +292,13 @@ impl Kb {
             }
         }
         inner.notes.retain(|_, v| !v.is_empty());
-        inner.last_seq = store::read_lines::<Change>(&root.join(CHANGES))?.last().map_or(0, |c| c.seq);
-        Ok(Kb { root: root.to_path_buf(), inner: Mutex::new(inner), clock, _lock: lock })
+        let changes = store::read_lines::<Change>(&root.join(CHANGES))?;
+        inner.last_seq = changes.last().map_or(0, |c| c.seq);
+        let missing = crate::history::unsynced_events(&histories, &changes);
+        drop(histories);
+        let kb = Kb { root: root.to_path_buf(), inner: Mutex::new(inner), clock, _lock: lock };
+        kb.finish_open(missing)?;
+        Ok(kb)
     }
 
     pub fn root(&self) -> &Path {
@@ -462,6 +479,7 @@ impl Kb {
         store::append_lines(&host_dir(&self.root, &host).join(FACTS), &lines)?;
 
         let state = inner.hosts.entry(host.clone()).or_default();
+        state.records += lines.len();
         for f in &new_facts {
             state.current.insert(f.key.clone(), f.clone());
         }
@@ -479,7 +497,12 @@ impl Kb {
         for g in gone {
             events.push((system_id.clone(), ChangeEvent::FactGone { fact_id: g.fact_id, host_id: g.host_id, key: g.key, collector: g.collector, gone_at: g.gone_at }));
         }
+        // The facts are on disk, the changes are not yet: a failure here leaves facts the next open repairs.
+        inner.changes_pending = true;
         self.push_changes(&mut inner, &now, events)?;
+        inner.changes_pending = false;
+        // The run is recorded; a failed compaction is not its failure, and is tried again when due.
+        let _ = self.compact_if_due(&mut inner, &host);
         Ok(out)
     }
 

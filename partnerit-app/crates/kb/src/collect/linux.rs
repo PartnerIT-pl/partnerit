@@ -136,8 +136,8 @@ echo '== admin-groups'; getent group sudo wheel admin 2>/dev/null | awk -F: '{pr
         c(
             "linux.updates",
             "Counts the pending package updates from the local package cache (no download; the cache may be old).",
-            "if command -v apt >/dev/null 2>&1; then echo '== apt'; apt list --upgradable 2>/dev/null | grep -c upgradable; \
-elif command -v dnf >/dev/null 2>&1; then echo '== dnf'; dnf -q -C check-update 2>/dev/null | grep -c -E '^[[:alnum:]]'; fi; echo '== end'"
+            "if command -v apt >/dev/null 2>&1; then echo '== apt'; LC_ALL=C apt list --upgradable 2>/dev/null | grep -c upgradable; \
+elif command -v dnf >/dev/null 2>&1; then echo '== dnf'; LC_ALL=C dnf -q -C check-update 2>/dev/null | grep -c -E '^[[:alnum:]]'; fi; echo '== end'"
                 .into(),
             false,
             60,

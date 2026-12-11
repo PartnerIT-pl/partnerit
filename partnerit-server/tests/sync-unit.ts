@@ -59,6 +59,11 @@ check([0, 1, 2].every((i) => limiter.take('d', 100 + i) === 0) && limiter.take('
   'the rate limiter allows 3 per window per device, refuses the 4th with a wait, and recovers after the window')
 
 const fakeJwt = `eyJ${'a'.repeat(12)}.eyJ${'b'.repeat(12)}.${'c'.repeat(16)}`
+const kbFact = (command: string) => ({
+  seq: 3, at: '2026-12-08T10:00:00.000Z', system_id: '00000000-0000-0000-0000-000000000000', kind: 'fact_added',
+  fact_id: '11111111-1111-4111-8111-111111111111', host_id: '22222222-2222-4222-8222-222222222222',
+  fact: { id: '11111111-1111-4111-8111-111111111111', host_id: '22222222-2222-4222-8222-222222222222', key: 'os.release.name', value: 'Debian', collector: 'linux.identity', command, collected_at: '2026-12-08T10:00:00.000Z', confidence: 'read' },
+})
 const rules: Array<[string, unknown, string | null]> = [
   ['a private key block', { text: 'x\n-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA' }, 'private_key_block'],
   ['an RSA private key block in a nested array', { a: [{ b: '-----BEGIN RSA PRIVATE KEY-----' }] }, 'private_key_block'],
@@ -70,6 +75,11 @@ const rules: Array<[string, unknown, string | null]> = [
   ['a Bearer value in free text', { text: 'curl -H "Authorization: Bearer fakefakefakefakefakefake1234"' }, 'bearer_value'],
   ['a JWT-shaped value', { text: fakeJwt }, 'jwt_value'],
   ['the word Bearer in prose', { text: 'the Bearer of this note' }, null],
+  // A knowledge-base fact carries the command that produced it; the check looks into that field like any other string.
+  ['a Bearer value in the command of a fact_added change', kbFact('curl -H "Authorization: Bearer fakefakefakefakefakefake1234" https://example.test'), 'bearer_value'],
+  ['a private key block in the command of a fact_superseded change', { ...kbFact('x'), kind: 'fact_superseded', fact: { ...kbFact('x').fact, command: 'echo -----BEGIN RSA PRIVATE KEY-----' } }, 'private_key_block'],
+  ['a JWT in the command of a fact', kbFact(`echo ${fakeJwt}`), 'jwt_value'],
+  ['an ordinary fact with its command', kbFact("echo '== os-release'; cat /etc/os-release; echo '== end'"), null],
   ['an ordinary audit record', { v: 1, seq: 4, kind: 'tool_call_started', data: { tool: 'tmux_ssh_run', arguments_summary: 'uptime' } }, null],
 ]
 for (const [name, payload, expected] of rules) check(findSecret(payload) === expected, `secret check: ${name} -> ${expected ?? 'nothing'}`, String(findSecret(payload)))

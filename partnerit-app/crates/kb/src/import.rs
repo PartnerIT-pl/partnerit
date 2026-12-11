@@ -274,6 +274,7 @@ impl Kb {
             let lines: Vec<String> = accepted.iter().cloned().map(Record::Fact).map(|r| line(&r)).collect();
             store::append_lines(&dir.join(FACTS), &lines)?;
             let state = inner.hosts.entry(host.clone()).or_default();
+            state.records += lines.len();
             for f in &accepted {
                 state.current.insert(f.key.clone(), f.clone());
             }

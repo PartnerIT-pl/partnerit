@@ -3,8 +3,10 @@
 //! with `docker exec` (as user 65534 unless the collector needs root), then parse, store and render. The document
 //! must name the container's real OS version and the server's port.
 //!
-//! Without Docker (or without the image and no way to pull it) the test prints why and passes. With
-//! `PARTNERIT_KB_SAVE_OUTPUTS=<dir>` it also writes each raw output to `<dir>/<collector>.out` (how the fixtures in
+//! The test is `#[ignore]`d: it needs Docker and an image, so a plain `cargo test` does not run it (and cannot pass
+//! without exercising anything). Run it with
+//! `cargo test -p partnerit-kb --test live_container -- --ignored`; without Docker (or without the image and no way
+//! to pull it) it then fails with the reason. With `PARTNERIT_KB_SAVE_OUTPUTS=<dir>` it also writes each raw output to `<dir>/<collector>.out` (how the fixtures in
 //! `tests/fixtures/linux-*` were captured, before they were checked and scrubbed).
 
 use std::process::{Command, Output};
@@ -38,15 +40,14 @@ fn exec(name: &str, user: &str, timeout: u32, script: &str) -> Output {
 }
 
 #[test]
+#[ignore = "needs Docker and a Debian image (PARTNERIT_KB_LIVE_IMAGE); run with --ignored"]
 fn collectors_work_in_a_linux_container() {
     if !ok(&["version", "--format", "{{.Server.Version}}"]) {
-        eprintln!("skipped: Docker is not available");
-        return;
+        panic!("Docker is not available (this test is ignored by default; run it only where Docker works)");
     }
     let image = std::env::var("PARTNERIT_KB_LIVE_IMAGE").unwrap_or_else(|_| "debian:stable-slim".into());
     if !ok(&["image", "inspect", &image]) && !ok(&["pull", "-q", &image]) {
-        eprintln!("skipped: the image {image} is not available and could not be pulled");
-        return;
+        panic!("the image {image} is not available and could not be pulled");
     }
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
     let name = format!("partnerit-kb-live-{}-{nanos}", std::process::id());
