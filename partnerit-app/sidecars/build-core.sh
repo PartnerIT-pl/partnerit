@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Builds the terminal core (partnerit-core/, a Cargo workspace of its own) in release mode for one target triple and
-# installs it as sidecars/bin/partnerit-core-<triple> (with `.exe` on Windows): the name Tauri's `bundle > externalBin`
-# expects. The window's
-# build (src-tauri/build.rs, through tauri-build) copies that file next to the window's executable and fails when it
+# Builds the terminal core (partnerit-core/, a member of the application's workspace; it links the library
+# crates/pty) in release mode for one target triple and installs it as sidecars/bin/partnerit-core-<triple> (with `.exe` on Windows): the name Tauri's `bundle > externalBin`
+# expects. The window's build (src-tauri/build.rs, through tauri-build) copies that file next to the window's executable and fails when it
 # is missing, so run this before building the window. The tests and the test driver start the core from the same file.
 #
 # Usage: sidecars/build-core.sh [<target triple>]   (default: the host triple of rustc)

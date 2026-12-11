@@ -3881,6 +3881,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "partnerit-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "partnerit-core-client",
+ "partnerit-pty",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "vt100",
+]
+
+[[package]]
 name = "partnerit-core-client"
 version = "0.1.0"
 dependencies = [
@@ -4053,6 +4066,19 @@ version = "0.1.0"
 dependencies = [
  "regex",
  "serde_json",
+]
+
+[[package]]
+name = "partnerit-pty"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "memchr",
+ "serde",
+ "serde_json",
+ "tokio",
+ "vt100",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

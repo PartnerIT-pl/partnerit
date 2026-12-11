@@ -232,7 +232,7 @@ impl Core {
         loop {
             match listener.accept().await {
                 Ok((r, w)) => {
-                    tokio::spawn(self.clone().connection(r, w));
+                    tokio::spawn(self.clone().serve_connection(r, w));
                 }
                 Err(e) => {
                     crate::log(&format!("accept failed: {e}"));
@@ -242,7 +242,8 @@ impl Core {
         }
     }
 
-    async fn connection<R, W>(self: Arc<Self>, r: R, mut w: W)
+    /// Serves one client over any pair of byte streams: the hello, then frames until either side ends.
+    pub async fn serve_connection<R, W>(self: Arc<Self>, r: R, mut w: W)
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,

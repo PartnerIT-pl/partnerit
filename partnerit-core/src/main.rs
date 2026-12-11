@@ -5,35 +5,9 @@
 //! HUP) or `server.stop`; then it ends every program it started, removes the socket and exits. It keeps nothing on
 //! disk and never detaches from its parent.
 
-mod events;
-mod flow;
-mod frame;
-mod lifetime;
-mod pty;
-mod rpc;
-mod screen;
-mod server;
-mod socket;
-mod terminal;
-
+use partnerit_pty::{debug, lifetime, log, server, set_verbose, socket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-
-static VERBOSE: AtomicBool = AtomicBool::new(false);
-
-/// A line on standard error. Never terminal content or a program's arguments: those may hold anything the user
-/// typed or a program printed.
-pub fn log(msg: &str) {
-    eprintln!("partnerit-core[{}]: {msg}", std::process::id());
-}
-
-/// A line on standard error with `--verbose` only.
-pub fn debug(msg: &str) {
-    if VERBOSE.load(Ordering::Relaxed) {
-        log(msg);
-    }
-}
 
 #[cfg(unix)]
 const HELP: &str = "\
@@ -89,7 +63,7 @@ fn args() -> Result<Args, String> {
         match a.to_str() {
             Some(f) if f == ENDPOINT_FLAG => socket = Some(PathBuf::from(it.next().ok_or(format!("{ENDPOINT_FLAG} needs a value"))?)),
             Some("--no-parent-watch") => parent_watch = false,
-            Some("--verbose") => VERBOSE.store(true, Ordering::Relaxed),
+            Some("--verbose") => set_verbose(true),
             Some("--version") => {
                 println!("{} {}", server::NAME, server::VERSION);
                 std::process::exit(0);

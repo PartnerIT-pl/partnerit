@@ -1,9 +1,16 @@
 [workspace]
 resolver = "2"
-members = ["src-tauri", "crates/*", "helpers/*", "tests/driver"]
+members = ["src-tauri", "crates/*", "helpers/*", "tests/driver", "../partnerit-core"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
+
+# The emulator parses every byte a program prints; unoptimised it is slower than a flood of output.
+[profile.dev.package.vt100]
+opt-level = 3
+
+[profile.dev.package.partnerit-pty]
+opt-level = 1

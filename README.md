@@ -445,7 +445,7 @@ partnerit-server  (Nuxt 4 + Drizzle + PostgreSQL)
 ```
 
 An agent is an ordinary CLI in one of the application's terminals; it sees the application's tools the same way it
-sees its built-in ones. The terminal core is the project's own ([`partnerit-core/README.md`](partnerit-core/README.md),
+sees its built-in ones. The terminal core is the project's own (the library `partnerit-app/crates/pty` and the program in [`partnerit-core/`](partnerit-core/README.md),
 protocol in [`partnerit-core/PROTOCOL.md`](partnerit-core/PROTOCOL.md)): the window starts it on a private socket
 (on Windows a named pipe only the same user can open, with a random name per start), and it ends every program of its
 terminals when the window ends, also after a crash. It keeps nothing on disk.
@@ -487,9 +487,9 @@ for the login; `scripts/check-release-has-no-test-driver.sh` (in `partnerit-app/
 reach a default build.
 
 A new checkout has no `sidecars/bin/` (it is ignored by git): run `sidecars/fetch.sh` and `sidecars/build-core.sh`
-first, and `build-core.sh` again after a change in `partnerit-core/`. `fetch.sh` supports Linux and macOS. On Windows
+first, and `build-core.sh` again after a change in `partnerit-core/` or `partnerit-app/crates/pty/`. `fetch.sh` supports Linux and macOS. On Windows
 `build-core.sh` runs in Git Bash with the MSVC toolchain and installs `partnerit-core-x86_64-pc-windows-msvc.exe`. The core's
-own tests: `scripts/run-limited.sh -- cargo test --manifest-path partnerit-core/Cargo.toml` from the repository root.
+own tests: `scripts/run-limited.sh -- cargo test --manifest-path partnerit-app/Cargo.toml -p partnerit-pty -p partnerit-core` from the repository root.
 
 <details>
 <summary><b>End-to-end tests</b> (<code>partnerit-app/tests/e2e-*.sh</code>)</summary>

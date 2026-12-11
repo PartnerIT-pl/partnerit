@@ -6,41 +6,21 @@ license = "AGPL-3.0-only"
 publish = false
 description = "Terminal core of the PartnerIT application: pseudo-terminals, screen models and attach streams over one Unix socket (a named pipe on Windows)"
 
-# Its own workspace for now, so nothing outside this directory changes.
-[workspace]
+# A member of the application's workspace; the program is the library's server on a private socket or pipe.
+workspace = "../partnerit-app"
 
 [[bin]]
 name = "partnerit-core"
 path = "src/main.rs"
 
 [dependencies]
+partnerit-pty = { path = "../partnerit-app/crates/pty" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "process", "macros", "signal"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-# The same emulator the guard's screen model uses (`crates/term-proto`), so a paint rebuilds the same screen there.
-vt100 = "0.18"
-memchr = "2"
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-# ConPTY, job objects, the named pipe's security descriptor and the parent pipe (src/pty/windows.rs,
-# src/socket/windows.rs, src/lifetime/windows.rs). The version tokio already uses.
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_Storage_FileSystem",
-    "Win32_System_Console",
-    "Win32_System_JobObjects",
-    "Win32_System_Pipes",
-    "Win32_System_Threading",
-] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "net"] }
 tempfile = "3"
+serde_json = "1"
 vt100 = "0.18"
 # The application's client library, used by the integration tests exactly as the application uses it. The path and the
 # package name are the only place that names it; the rename of the application's directories changes this line only.
@@ -80,10 +60,3 @@ assets = [
 
 [package.metadata.generate-rpm.requires]
 glibc = "*"
-
-[profile.dev]
-opt-level = 1
-
-# The emulator parses every byte a program prints; unoptimised it is slower than a flood of output.
-[profile.dev.package."*"]
-opt-level = 3

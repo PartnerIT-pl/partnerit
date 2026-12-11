@@ -327,8 +327,9 @@ build_core_packages() {
   else
     rpmroot="<tmp>/core-rpm"
   fi
-  # cargo-deb takes the binary from partnerit-core/target/release (build-core.sh put it there) and strips a copy.
-  step_in "$core" env -u CARGO_TARGET_DIR cargo deb --no-build --deb-version "$pkgver" -o "$OUT/" || return 1
+  # cargo-deb takes the binary from partnerit-core/target/release (build-core.sh put it there; the program is a member of
+  # the application's workspace, so the target directory is named explicitly) and strips a copy.
+  step_in "$core" env CARGO_TARGET_DIR="$core/target" cargo deb --no-build --deb-version "$pkgver" -o "$OUT/" || return 1
   # cargo-generate-rpm packs the file as it is: give it a stripped copy in a directory of its own.
   echo "  + strip a copy of partnerit-core into $rpmroot/release/"
   if [ "$dry" = 0 ]; then

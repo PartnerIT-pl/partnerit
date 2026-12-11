@@ -1,0 +1,35 @@
+[package]
+name = "partnerit-pty"
+description = "Pseudo-terminals of the PartnerIT application: programs on pseudo-terminals, screen models and attach streams over any byte stream"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "process", "macros", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The same emulator the guard's screen model uses (`crates/term-proto`), so a paint rebuilds the same screen there.
+vt100 = "0.18"
+memchr = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# ConPTY, job objects, the named pipe's security descriptor and the parent pipe (src/pty/windows.rs,
+# src/socket/windows.rs, src/lifetime/windows.rs). The version tokio already uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "net"] }

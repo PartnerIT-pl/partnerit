@@ -8,12 +8,11 @@ as events.
 
 Status: in progress. The core and its tests are complete for Linux, and the application's window and test driver
 start it as their terminal core. The window's build gets it from `partnerit-app/sidecars/build-core.sh`, which builds
-this workspace and installs the executable as a Tauri sidecar (see "Building and testing" in the repository's README).
-macOS is expected to work and is not verified. Windows runs on ConPTY with a named pipe (`src/pty/windows.rs`,
-`src/socket/windows.rs`, `src/lifetime/windows.rs`); its tests (`tests/windows.rs`) pass on a Windows 11 virtual
+this program and installs the executable as a Tauri sidecar (see "Building and testing" in the repository's README).
+macOS is expected to work and is not verified. Windows runs on ConPTY with a named pipe (`partnerit-app/crates/pty/src/pty/windows.rs`,
+`socket/windows.rs`, `lifetime/windows.rs` beside it); its tests (`tests/windows.rs`) pass on a Windows 11 virtual
 machine. The window does not run on Windows yet (other parts of it are Unix-only), so the Windows core has been
-driven by its tests and the client library's, not by the window. The platform code sits behind `src/pty/`,
-`src/socket/` and `src/lifetime/`.
+driven by its tests and the client library's, not by the window. The platform code sits behind `pty/`, `socket/` and `lifetime/` in the library.
 
 The application starts the core as its child: `partnerit-core --socket <private dir>/core.sock` (on Windows
 `--pipe \\.\pipe\partnerit-core-<pid>-<random>`), with a pipe as standard input. When the application ends, even by
@@ -22,13 +21,15 @@ SIGKILL, the pipe closes and the core ends every program it started, removes its
 
 ## Build and test
 
-The directory is a Cargo workspace of its own. On the owner's workstation, run builds and tests through the memory cap
-from the repository root:
+The code is the library `partnerit-app/crates/pty` (`partnerit-pty`: pseudo-terminals, screen models, attach streams, the
+server over any byte stream, the private socket or pipe, the parent watch). This directory is the `partnerit-core` program:
+its command line and the integration tests; it is a member of the application's workspace. On the owner's workstation,
+run builds and tests through the memory cap from the repository root:
 
 ```
-scripts/run-limited.sh -- cargo build --manifest-path partnerit-core/Cargo.toml
-scripts/run-limited.sh -- cargo test --manifest-path partnerit-core/Cargo.toml
-scripts/run-limited.sh -- cargo clippy --manifest-path partnerit-core/Cargo.toml --all-targets
+scripts/run-limited.sh -- cargo build --manifest-path partnerit-app/Cargo.toml -p partnerit-core
+scripts/run-limited.sh -- cargo test --manifest-path partnerit-app/Cargo.toml -p partnerit-pty -p partnerit-core
+scripts/run-limited.sh -- cargo clippy --manifest-path partnerit-app/Cargo.toml -p partnerit-pty -p partnerit-core --all-targets
 ```
 
 The integration tests in `tests/` start the built core as a child, in a private temporary directory, and drive it with
@@ -38,5 +39,5 @@ socket rules and the core ending when its parent is killed. They are Unix-only; 
 PowerShell session (write, read, resize, kill), `cmd.exe` by `argv` with its exit code and last output, the pipe's
 rules (a second core on the same name, a client that finds another process serving the pipe), and the core ending its
 programs when the parent pipe closes, on `server.stop` and when the core itself is killed. On Windows build and test
-from a Developer PowerShell or Git Bash with the MSVC toolchain (`cargo test --manifest-path partnerit-core/Cargo.toml`). `echo_round_trip_is_fast` prints the measured key-echo
+from a Developer PowerShell or Git Bash with the MSVC toolchain (`cargo test --manifest-path partnerit-app/Cargo.toml -p partnerit-pty -p partnerit-core`). `echo_round_trip_is_fast` prints the measured key-echo
 latency (`cargo test --test attach echo_round_trip -- --nocapture`).
