@@ -354,6 +354,10 @@ launch directory under `$XDG_RUNTIME_DIR/partnerit/launches/` that only you can 
 launch ends; it is started with `--sync-session=off`. Export commands such as `/share` write wherever you tell them,
 outside the redaction.
 
+Secret detection reads text only. When a tool hands the agent an image, such as a PDF page that Claude Code's Read
+tool returns as a picture or a screenshot from a tool other than the application's own, a secret visible in that
+image reaches the model unchecked and is not recorded as an incident. Hand text to the agent where you can.
+
 ## Architecture
 
 ```
