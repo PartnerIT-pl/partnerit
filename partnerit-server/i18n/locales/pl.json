@@ -48,6 +48,18 @@
     "noRole": "brak",
     "signOut": "Wyloguj"
   },
+  "language": {
+    "legend": "Język tych stron",
+    "auto": "Automatycznie",
+    "autoHint": "Automatycznie – jak w przeglądarce, obecnie {language}.",
+    "saved": "Zapisano język.",
+    "failed": "Nie udało się zapisać języka. Spróbuj ponownie.",
+    "offline": "Serwer nie odpowiedział. Język nie został zapisany.",
+    "name": {
+      "en": "angielski",
+      "pl": "polski"
+    }
+  },
   "nav": {
     "incidents": "Incydenty",
     "audit": "Audyt",

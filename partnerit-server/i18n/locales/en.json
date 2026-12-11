@@ -48,6 +48,18 @@
     "noRole": "none",
     "signOut": "Sign out"
   },
+  "language": {
+    "legend": "Language of these pages",
+    "auto": "Automatic",
+    "autoHint": "Automatic follows the browser, now {language}.",
+    "saved": "Language saved.",
+    "failed": "The language was not saved. Try again.",
+    "offline": "The server did not answer. The language was not saved.",
+    "name": {
+      "en": "English",
+      "pl": "Polish"
+    }
+  },
   "nav": {
     "incidents": "Incidents",
     "audit": "Audit",

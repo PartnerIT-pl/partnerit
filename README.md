@@ -84,7 +84,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Knowledge base | collected facts and a generated architecture description per system, as agent memory | in progress: Linux collectors verified; Systems view built |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; the issue panel in the window is not built |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
-| Interface language | English, or Polish when the system language (app) is Polish; the server's pages follow the browser's `Accept-Language` or a language chosen per user | works on Linux (app); server in progress: the setting's control |
+| Interface language | English, or Polish when the system language (app) is Polish; the server's pages follow the browser's `Accept-Language` or a language chosen per user | works on Linux (app); server: works, the choice is in the account panel |
 
 <details>
 <summary><b>Agents in terminals</b>: launch, your own configuration, what stays out</summary>
@@ -491,9 +491,10 @@ sizes.
 
 The pages are in English or Polish, light or dark by the system's setting, usable with the
 keyboard alone; times are in UTC. The language comes from the browser's `Accept-Language` (Polish when its first
-language is Polish, English otherwise). A signed-in user can store their own choice (`pl`, `en` or `auto` = follow the
-browser) with `PUT /api/me/language` (`GET` reads it); the choice is kept on the server per user and also written to a
-plain `partnerit_lang` cookie, so that the sign-in page follows it too. The settings control for it is in progress.
+language is Polish, English otherwise). A signed-in user chooses their own language in the account panel (the button
+with their name at the top right): Automatic (follow the browser), Polski or English, then Save; the open page switches
+at once. The choice is kept on the server per user (`PUT /api/me/language`, `GET` reads it) and also written to a plain
+`partnerit_lang` cookie, so that the sign-in page follows it too.
 
 | Address | Who | What it shows |
 |---|---|---|

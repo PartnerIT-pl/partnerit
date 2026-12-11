@@ -8,6 +8,10 @@ export interface Me {
   name: string
   roles: string[]
   twoFactorEnabled: boolean
+  /** The stored language of the server's pages: "pl", "en" or "auto" (follow the browser). */
+  language: LanguageChoice
+  /** The language this browser's Accept-Language gives: what "auto" means for this person now. */
+  browserLocale: AppLocale
 }
 
 export type SessionState = 'unknown' | 'signed-in' | 'leaving' | 'failed'

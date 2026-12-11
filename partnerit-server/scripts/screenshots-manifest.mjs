@@ -176,7 +176,7 @@ export const shots = [
 
   // ---- the shell ----
   { name: 'shell-menu', path: '/incidents', role: 'admin', variants: ['small', 'scale'], full: false, steps: (page) => page.click('.nav-toggle'), keyboard: false },
-  { name: 'shell-account', path: '/incidents', role: 'lead', variants: ['light', 'dark', 'small', 'forced'], full: false, steps: (page) => page.click('.account-toggle'), keyboard: false },
+  { name: 'shell-account', path: '/incidents', role: 'lead', variants: ['light', 'dark', 'small', 'scale', 'forced', 'pl', 'pl-dark'], full: false, steps: (page) => page.click('.account-toggle'), keyboard: false },
   { name: 'home-operator', path: '/', role: 'operatorA', variants: ONE, ready: `location.pathname === '/incidents'` },
   { name: 'home-admin', path: '/admin', role: 'admin', variants: ONE, ready: `location.pathname === '/admin/users'` },
   { name: 'home-signed-out', path: '/', role: null, variants: ONE, ready: `location.pathname === '/login'` },
@@ -379,4 +379,20 @@ export const shots = [
       await page.waitFor(`document.querySelector('[data-invitation]')`, 'the invitation')
     },
   },
+  // The language of the pages, chosen in the account panel: Polish stored over an English browser, the page switched
+  // without a reload. The second shot goes back to "Automatic", so the account is left as the shots above expect it.
+  ...['pl', 'auto'].map((language) => ({
+    name: `shell-language-${language}`,
+    path: '/incidents',
+    role: 'lead',
+    variants: language === 'pl' ? ['light', 'dark'] : ONE,
+    full: false,
+    keyboard: false,
+    async steps(page) {
+      await page.click('.account-toggle')
+      await page.click(`input[name="language"][data-language="${language}"]`)
+      await page.click('[data-action="language-save"]')
+      await page.waitFor(`document.documentElement.lang === '${language === 'pl' ? 'pl' : 'en'}' && !document.querySelector('[data-action="language-save"]').disabled`, 'the page in the chosen language')
+    },
+  })),
 ]

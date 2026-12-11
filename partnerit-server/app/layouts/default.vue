@@ -69,7 +69,8 @@ watch(() => route.fullPath, closePanels)
             <dt>{{ t('shell.roles') }}</dt>
             <dd>{{ session.me.value.roles.map((role) => label('role', role)).join(', ') || t('shell.noRole') }}</dd>
           </dl>
-          <button type="button" class="button" data-action="sign-out" @click="session.signOut()">{{ t('shell.signOut') }}</button>
+          <LanguageForm />
+          <button type="button" class="button account-sign-out" data-action="sign-out" @click="session.signOut()">{{ t('shell.signOut') }}</button>
         </div>
       </div>
     </header>
