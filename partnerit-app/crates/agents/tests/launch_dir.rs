@@ -1,4 +1,6 @@
 //! Generated launch directories: modes, contents, command lines, and removal at the end.
+// Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
+#![cfg(unix)]
 
 use partnerit_agents::{prepare, Helpers, LaunchRequest, Mode, CLAUDE_EVENTS, COPILOT_EVENTS, INSTRUCTIONS};
 use partnerit_identity::ConversationId;

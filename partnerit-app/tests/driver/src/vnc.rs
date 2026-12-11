@@ -57,9 +57,13 @@ impl Vnc {
         let mgr = VncManager::new(app.audit.clone(), script.clone(), settings);
         mgr.set_approvals(app.approvals.clone());
         mgr.set_incident_sink(app.incidents.clone());
+        // SSH tunnels exist on Unix only (`partnerit_vnc_tools::Tunnels` for `SshManager`, job-8vg.26).
+        #[cfg(unix)]
         if let Some(s) = ssh {
             mgr.set_tunnels(s.mgr.clone());
         }
+        #[cfg(not(unix))]
+        let _ = ssh;
         partnerit_vnc_tools::register_tools(app.host.registry(), &mgr).map_err(|e| format!("register the vnc tools: {e:?}"))?;
         Ok(Vnc { mgr, script })
     }
@@ -98,6 +102,7 @@ async fn wait_sockets(base: usize) -> usize {
 /// What the tunnel's local end `local` is (job-rrg.3): whether it is a Unix socket of this user with mode 0600 in a
 /// directory of this user with mode 0700, and the inodes of the listening TCP sockets held by the processes started
 /// with the tunnel's `-L` argument (`<local>:localhost:5901`), with the number of such processes.
+#[cfg(unix)]
 fn tunnel_end(local: &str) -> (bool, Value) {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let path = Path::new(local);
@@ -112,6 +117,12 @@ fn tunnel_end(local: &str) -> (bool, Value) {
         private_socket && procs == 1 && tcp.is_empty(),
         json!({"local": local, "socket_mode": sock.map(|m| format!("{:o}", m.mode() & 0o7777)), "dir_mode": dir.map(|m| format!("{:o}", m.mode() & 0o7777)), "ssh_processes": procs, "ssh_tcp_listeners": tcp}),
     )
+}
+
+/// The test driver runs on Linux only (job-8vg.26); on Windows the check fails with a reason.
+#[cfg(not(unix))]
+fn tunnel_end(local: &str) -> (bool, Value) {
+    (false, json!({"local": local, "error": "not supported on Windows"}))
 }
 
 /// The processes started with the argument `arg` and the listening TCP sockets (`/proc/net/tcp`, `/proc/net/tcp6`,

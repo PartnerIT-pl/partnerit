@@ -1,5 +1,7 @@
 //! The MCP server and the hook endpoint through the real helper executables (`partnerit-mcp-bridge`, `partnerit-hook-bridge`).
 //! No agent CLI is involved.
+// Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
+#![cfg(unix)]
 
 use partnerit_audit::{Event, Filter, Record, RecordReader, SystemClock, Writer, WriterConfig};
 use partnerit_identity::ConversationId;

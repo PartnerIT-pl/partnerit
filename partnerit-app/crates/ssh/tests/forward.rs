@@ -7,6 +7,8 @@
 //!
 //! Every password is a visibly fake value of the container. Skipped with a printed reason when Docker or the bundled
 //! core is missing.
+// Unix-only test: Unix permissions, sockets or signals (job-8vg.26).
+#![cfg(unix)]
 
 mod common;
 

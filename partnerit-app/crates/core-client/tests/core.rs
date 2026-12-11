@@ -1,6 +1,8 @@
 //! Integration tests against the bundled `partnerit-core`. Each test starts its own core as a child, in a private
 //! temporary directory, and ends by stopping it and checking that it ended cleanly. The core's own behaviour is tested
 //! in `partnerit-core/tests`; these cover the client and the launcher.
+// Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
+#![cfg(unix)]
 
 mod common;
 

@@ -82,6 +82,18 @@ pub struct Share {
 
 static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
 
+/// Creates one directory only this user may open (mode 0700). Windows has no mode bits: the directory keeps the access
+/// it inherits from the user's profile (job-8vg.26).
+fn private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(dir)
+}
+
 fn epoch_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -247,12 +259,12 @@ impl Share {
     /// The first part of `worker_start`: the queue (0700), the ledger, the worker script, a new generation, and the
     /// heartbeat overwritten with an "exit" beat (see the module). Returns the generation.
     pub fn prepare_start(&self, script_name: &str, script: &[u8]) -> io::Result<String> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let q = self.queue();
         if !q.exists() {
-            fs::DirBuilder::new().mode(0o700).create(&q)?;
+            private_dir(&q)?;
         }
-        let _ = fs::set_permissions(&q, fs::Permissions::from_mode(0o700));
+        #[cfg(unix)]
+        let _ = fs::set_permissions(&q, std::os::unix::fs::PermissionsExt::from_mode(0o700));
         if !self.path(LEDGER_FILE).exists() {
             fs::write(self.path(LEDGER_FILE), b"")?;
         }
@@ -283,8 +295,7 @@ impl Share {
         let tmp = self.result_file(id, "tmp");
         fs::write(&tmp, job_script(command))?;
         if !self.queue().exists() {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new().mode(0o700).create(self.queue())?;
+            private_dir(&self.queue())?;
         }
         fs::rename(&tmp, self.job_file(id, JOB_EXT))?;
         let mut ledger = fs::OpenOptions::new().create(true).append(true).open(self.path(LEDGER_FILE))?;
@@ -585,8 +596,11 @@ mod tests {
         assert_eq!(fs::read_to_string(share.path(LEDGER_FILE)).unwrap(), format!("{id}\n"));
         assert_eq!(share.owner_of(&id).as_deref(), Some("conv-a"));
         assert!(!share.result_file(&id, "tmp").exists());
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(share.queue()).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(share.queue()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
         assert!(share.withdraw(&id));
         assert!(!share.withdraw(&id));
         assert!(share.stop().unwrap());

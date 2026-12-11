@@ -85,6 +85,7 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
 
 /// The first executable file called `name` in the directories of `path` (the user's `PATH`). The application does not
 /// bundle the agent CLIs.
+#[cfg(unix)]
 pub fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let path = path?;
@@ -92,6 +93,14 @@ pub fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
         .filter(|d| d.is_absolute())
         .map(|d| d.join(name))
         .find(|c| std::fs::metadata(c).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+/// Windows has no execute bit: the program is `<name>.exe` (job-8vg.26; launching an agent stops earlier there,
+/// `partnerit_agents::prepare`).
+#[cfg(not(unix))]
+pub fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    let path = path?;
+    std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(format!("{name}.exe"))).find(|c| c.is_file())
 }
 
 /// The helpers next to the application's executable, where the bundle puts them (like `partnerit-askpass`). Never from
@@ -818,10 +827,11 @@ pub fn agents_list(services: tauri::State<'_, Arc<crate::services::Services>>) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    #[cfg(unix)]
     fn the_cli_is_found_on_path_only_as_an_executable_file() {
+        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let a = d.path().join("a");
         let b = d.path().join("b");

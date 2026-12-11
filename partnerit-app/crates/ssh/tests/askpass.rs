@@ -1,5 +1,7 @@
 //! The askpass endpoint and the real `partnerit-askpass` helper, without `ssh`: the protocol, prompt classification on the way,
 //! the remembered cancel (job-8vg.12), unknown tokens, and questions dropped when their launch or helper goes away.
+// Unix-only test: Unix permissions, sockets or signals (job-8vg.26).
+#![cfg(unix)]
 
 mod common;
 

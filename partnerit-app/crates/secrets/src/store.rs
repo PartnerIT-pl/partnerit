@@ -20,6 +20,8 @@
 //! nothing of its own. A file that cannot be read or understood is a [`StoreError`] at [`IncidentStore::open`]: the store does
 //! not guess, and does not overwrite it.
 
+// Windows: used only by Unix code (job-8vg.26).
+#[cfg_attr(not(unix), allow(unused_imports))]
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};

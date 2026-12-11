@@ -17,6 +17,11 @@
 //! hindrance against a confused agent, not a security boundary (plan, "Protection limits").
 //!
 //! The socket lives in a directory with mode 0700 and has mode 0600.
+//!
+//! Windows: the socket, the peer check and the connection handling are Unix-only (`cfg(unix)`). On Windows [`serve`]
+//! returns an `Unsupported` error, so the window builds there and says that agent launching is not supported yet; the
+//! named-pipe transport with a client token check is job-8vg.26. The wire handling stays compiled but unused there.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use crate::host::Host;
 use crate::launch::CliKind;
@@ -29,11 +34,13 @@ use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinSet;
 
@@ -88,6 +95,7 @@ impl Drop for ServerHandle {
 
 /// Creates `dir` with mode 0700 (checking an existing one is owned by this user and not open to others) and starts
 /// listening on `dir/app.sock`.
+#[cfg(unix)]
 pub fn serve(host: Arc<Host>, dir: &Path, check: PeerCheck) -> io::Result<ServerHandle> {
     prepare_dir(dir)?;
     let socket = dir.join(SOCKET_NAME);
@@ -116,6 +124,13 @@ pub fn serve(host: Arc<Host>, dir: &Path, check: PeerCheck) -> io::Result<Server
     Ok(ServerHandle { socket, accept })
 }
 
+/// Windows has no Unix socket with peer credentials: the helpers cannot reach the application yet (job-8vg.26).
+#[cfg(not(unix))]
+pub fn serve(_host: Arc<Host>, _dir: &Path, _check: PeerCheck) -> io::Result<ServerHandle> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "the agent socket is not supported on Windows yet"))
+}
+
+#[cfg(unix)]
 fn prepare_dir(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {
@@ -163,7 +178,7 @@ async fn reply(w: &mut (impl AsyncWriteExt + Unpin), v: Value) {
     let _ = w.flush().await;
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn peer_exe(pid: Option<i32>) -> Option<PathBuf> {
     let pid = pid?;
     std::fs::read_link(format!("/proc/{pid}/exe")).ok()
@@ -185,16 +200,19 @@ fn peer_exe(pid: Option<i32>) -> Option<PathBuf> {
 }
 
 /// The peer must run as the user of the application.
+#[cfg(unix)]
 fn same_user(peer_uid: u32, me: u32) -> bool {
     peer_uid == me
 }
 
+#[cfg(unix)]
 fn exe_matches(expected: &Option<PathBuf>, pid: Option<i32>) -> bool {
     let Some(expected) = expected else { return true };
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     peer_exe(pid).is_some_and(|actual| canon(&actual) == canon(expected))
 }
 
+#[cfg(unix)]
 async fn connection(host: Arc<Host>, stream: UnixStream, check: &PeerCheck) {
     let cred = match stream.peer_cred() {
         Ok(c) => c,
@@ -281,6 +299,7 @@ async fn connection(host: Arc<Host>, stream: UnixStream, check: &PeerCheck) {
     }
 }
 
+#[cfg(unix)]
 async fn hook(
     host: &Host,
     reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
@@ -403,7 +422,7 @@ impl McpConnection {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::same_user;
 

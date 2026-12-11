@@ -15,6 +15,8 @@
 //! `queued` is the number the queue gave to the last item of that stream that the cursor covers. It is what makes a
 //! restart safe, see the crate documentation.
 
+// Windows: used only by Unix code (job-8vg.26).
+#[cfg_attr(not(unix), allow(unused_imports))]
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},

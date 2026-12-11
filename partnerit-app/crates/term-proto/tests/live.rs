@@ -1,5 +1,7 @@
 //! Live tests on local shells in a private bundled core. Each test has its own core, stops it at the end and
 //! asserts that nothing of it is left.
+// Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
+#![cfg(unix)]
 
 mod common;
 

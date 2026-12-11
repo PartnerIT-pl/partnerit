@@ -649,15 +649,24 @@ impl RdpManager {
     }
 
     fn make_drive_dir(&self, id: u64) -> std::io::Result<PathBuf> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let root = &self.settings.drive_root;
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root)?;
-        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root)?;
+            std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+        }
+        // Windows has no mode bits: the directory keeps the access it inherits from the user's profile (job-8vg.26).
+        #[cfg(not(unix))]
+        std::fs::create_dir_all(root)?;
         let mut b = [0u8; 6];
         getrandom::fill(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
         let suffix: String = b.iter().map(|x| format!("{x:02x}")).collect();
         let dir = root.join(format!("rdp-{id}-{suffix}"));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir)?;
+        #[cfg(not(unix))]
+        std::fs::create_dir(&dir)?;
         Ok(dir)
     }
 

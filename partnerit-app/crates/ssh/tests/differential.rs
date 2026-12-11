@@ -14,6 +14,8 @@
 //! * the private tmux server is ended through its own socket, also when the test panics.
 //!
 //! Skipped (with a message) when `tmux`, Docker, the original driver or the bundled core is missing.
+// Unix-only test: Unix permissions, sockets or signals (job-8vg.26).
+#![cfg(unix)]
 
 mod common;
 

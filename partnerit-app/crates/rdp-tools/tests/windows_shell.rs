@@ -14,10 +14,20 @@
 //! - `in/<name>.ps1`: a script to run. It is copied to the share and run as `& \\tsclient\ai\<name>.ps1`, in name order;
 //!   the file is removed when it is taken;
 //! - `out/<name>.txt`: written when the job ends: the first line `rc=<exit code>`, then the output;
+//! - `in/<name>.shot`: a screenshot of the whole desktop (with the coordinate grid when the file says `grid`), written
+//!   to `out/<name>.png`, with `out/<name>.txt` as for a script;
+//! - `in/<name>.click`: `<x> <y> [label]` in desktop pixels, a left click through `tmux_rdp_click`;
+//! - `in/<name>.key`: key names separated by spaces (`Enter`, `Escape`, `Alt+y`, …) through `tmux_rdp_key`;
 //! - `stop`: ends the loop, stops the worker and disconnects.
 //!
-//! Every job goes through the same guard and audit as `tmux_rdp_exec` (the audit log is `<dir>/audit.jsonl`). The guard
-//! sees only the `& <script>` line, not the script's content: the scripts are the developer's own, written for the VM
+//! Screenshots and input exist so a person-approved prompt on the VM (one UAC consent prompt, job-hfs.10) can be
+//! seen and answered; a script that raises such a prompt has to start it in a detached process, since jobs run one by
+//! one.
+//!
+//! Every script goes through the same guard and audit as `tmux_rdp_exec` (the audit log is `<dir>/audit.jsonl`).
+//! Screenshots, clicks and keys go through the manager's lease and input guard, but they leave no record in that log
+//! (seen 2026-12-11: only connect, worker and exec events are there); the loop prints each job on its standard output.
+//! The guard sees only the `& <script>` line, not the script's content: the scripts are the developer's own, written for the VM
 //! the owner named for this work. Long jobs should start a background process on Windows and be polled, since one job
 //! may take at most `PARTNERIT_RDP_WIN_SHELL_TIMEOUT` seconds (default 1800).
 #![cfg(target_os = "linux")]
@@ -53,7 +63,7 @@ impl RdpResponder for Answers {
 
 /// The next script of `in/`, by name.
 fn next_job(dir: &Path) -> Option<std::path::PathBuf> {
-    let mut v: Vec<_> = std::fs::read_dir(dir.join("in")).ok()?.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "ps1")).collect();
+    let mut v: Vec<_> = std::fs::read_dir(dir.join("in")).ok()?.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| ["ps1", "shot", "click", "key"].iter().any(|k| e == *k))).collect();
     v.sort();
     v.into_iter().next()
 }
@@ -100,13 +110,37 @@ fn windows_shell() {
             };
             let name = job.file_name().unwrap().to_string_lossy().into_owned();
             let stem = job.file_stem().unwrap().to_string_lossy().into_owned();
-            std::fs::copy(&job, drive.join(&name)).unwrap();
-            std::fs::remove_file(&job).unwrap();
+            let ext = job.extension().unwrap().to_string_lossy().into_owned();
+            let body = std::fs::read_to_string(&job).unwrap_or_default();
             println!("job {name}");
-            let text = match mgr.exec(&who, Some(SESSION), &format!(r"& \\tsclient\ai\{name}"), Some(job_timeout), None).await {
-                Ok(v) => format!("rc={}\n{}", v["exit_code"], v["output"].as_str().unwrap_or_default()),
-                // Any failure of the tool (a refusal, a time limit, no worker): its code and message say which.
-                Err(f) => format!("rc=error\n{f:?}"),
+            let text = if ext == "ps1" {
+                std::fs::copy(&job, drive.join(&name)).unwrap();
+                std::fs::remove_file(&job).unwrap();
+                match mgr.exec(&who, Some(SESSION), &format!(r"& \\tsclient\ai\{name}"), Some(job_timeout), None).await {
+                    Ok(v) => format!("rc={}\n{}", v["exit_code"], v["output"].as_str().unwrap_or_default()),
+                    // Any failure of the tool (a refusal, a time limit, no worker): its code and message say which.
+                    Err(f) => format!("rc=error\n{f:?}"),
+                }
+            } else {
+                std::fs::remove_file(&job).unwrap();
+                let words: Vec<String> = body.split_whitespace().map(String::from).collect();
+                let r = match ext.as_str() {
+                    "shot" => mgr.screenshot(&who, Some(SESSION), None, body.trim() == "grid").await.map(|(v, img)| {
+                        std::fs::write(work.join("out").join(format!("{stem}.png")), &img.data).unwrap();
+                        v
+                    }),
+                    "click" => {
+                        let x = words.first().and_then(|w| w.parse().ok()).unwrap_or(-1);
+                        let y = words.get(1).and_then(|w| w.parse().ok()).unwrap_or(-1);
+                        let label = (words.len() > 2).then(|| words[2..].join(" "));
+                        mgr.click(&who, Some(SESSION), x, y, "left", label.as_deref(), None).await
+                    }
+                    _ => mgr.key(&who, Some(SESSION), &words, None).await,
+                };
+                match r {
+                    Ok(v) => format!("rc=0\n{v}"),
+                    Err(f) => format!("rc=error\n{f:?}"),
+                }
             };
             std::fs::write(work.join("out").join(format!("{stem}.tmp")), text).unwrap();
             std::fs::rename(work.join("out").join(format!("{stem}.tmp")), work.join("out").join(format!("{stem}.txt"))).unwrap();

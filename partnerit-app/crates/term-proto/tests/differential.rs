@@ -12,6 +12,8 @@
 //!   panics.
 //!
 //! Skipped (with a message) when `tmux`, the original driver or the bundled core is missing.
+// Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
+#![cfg(unix)]
 
 mod common;
 

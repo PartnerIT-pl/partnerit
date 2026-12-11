@@ -145,6 +145,7 @@ impl std::error::Error for RegisterError {}
 
 type Digest32 = [u8; 32];
 
+#[cfg_attr(not(unix), allow(dead_code))] // Windows: the socket that uses it is Unix-only (job-8vg.26)
 struct Launch {
     cli: CliKind,
     token: Digest32,
@@ -244,6 +245,7 @@ impl LaunchTable {
     }
 
     /// Consumes an MCP token.
+    #[cfg_attr(not(unix), allow(dead_code))] // Windows: the socket that uses it is Unix-only (job-8vg.26)
     pub(crate) fn claim_token(&self, token: &str) -> Result<(ConversationId, CliKind), Refusal> {
         let d = digest(token);
         let mut map = self.lock();

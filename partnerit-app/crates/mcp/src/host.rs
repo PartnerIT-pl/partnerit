@@ -431,6 +431,7 @@ impl Host {
         self.after_transition(conversation, t);
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))] // Windows: the socket that uses it is Unix-only (job-8vg.26)
     pub(crate) fn record_refused(&self, role: &str, reason: &str) {
         let _ = self.audit.append(&self.ctx(None), Event::AppConnectionRefused { role: role.into(), reason: reason.into() });
     }

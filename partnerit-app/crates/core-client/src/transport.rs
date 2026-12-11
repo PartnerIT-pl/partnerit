@@ -3,6 +3,8 @@
 
 use std::future::Future;
 use std::io;
+// Windows: used only by Unix code (job-8vg.26).
+#[cfg_attr(not(unix), allow(unused_imports))]
 use std::path::PathBuf;
 use std::pin::Pin;
 use tokio::io::{AsyncRead, AsyncWrite};

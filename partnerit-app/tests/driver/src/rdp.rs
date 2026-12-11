@@ -350,6 +350,7 @@ pub(crate) async fn cmd_rdp_cases(o: Opts) -> R<()> {
     let asked = rdp.script.asked.lock().unwrap().clone();
     k.check("connect: the certificate question and the password went to the responder", asked.iter().any(|a| a == "certificate_unknown") && asked.iter().any(|a| a.starts_with("password")), json!(asked));
     let drive = rdp.mgr.session(&name).map(|s| s.drive_dir().to_path_buf()).unwrap_or_default();
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&drive).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);

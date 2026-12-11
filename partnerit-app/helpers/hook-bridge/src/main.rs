@@ -34,10 +34,13 @@
 //!
 //! Only JSON built here is printed; no byte of the application's answer is passed through, and the event content
 //! is never written to stderr or to a log.
+// On Windows the exchange with the application is a stub (job-8vg.26); the socket code is Unix-only.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -215,8 +218,15 @@ fn cli_name(cli: Cli) -> &'static str {
     }
 }
 
+/// Windows has no application socket yet (job-8vg.26): every hook fails closed with this reason.
+#[cfg(not(unix))]
+fn exchange(_args: &Args, _started: Instant, _payload: &[u8], _oversized: bool) -> Result<Answer, &'static str> {
+    Err("the PartnerIT hook bridge is not supported on Windows yet")
+}
+
 /// Sends one hook message to the application and reads its answer. `oversized`: `payload` is the bridge's notice
 /// about an event too large to forward, not the event.
+#[cfg(unix)]
 fn exchange(args: &Args, started: Instant, payload: &[u8], oversized: bool) -> Result<Answer, &'static str> {
     let key = match std::fs::read_to_string(&args.key_file) {
         Ok(k) if !k.trim().is_empty() && k.trim().bytes().all(|b| b.is_ascii_hexdigit()) => k.trim().to_string(),

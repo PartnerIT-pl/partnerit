@@ -14,9 +14,12 @@
 //! application then marks its refusal with `"reconnect":true`; the bridge stays up, answers every request with a
 //! JSON-RPC error telling the agent to ask the user to restart the agent from the window, and exits with code 1 when
 //! stdin ends.
+// On Windows only `main` is built (job-8vg.26); the rest is the Unix program.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -75,6 +78,13 @@ fn refuse_requests() {
     }
 }
 
+/// Windows has no application socket yet (job-8vg.26): the bridge exits as when the application is unreachable.
+#[cfg(not(unix))]
+fn main() -> ExitCode {
+    fail("the PartnerIT MCP bridge is not supported on Windows yet; the PartnerIT tools are not available in this session")
+}
+
+#[cfg(unix)]
 fn main() -> ExitCode {
     let args = match parse_args() {
         Ok(a) => a,

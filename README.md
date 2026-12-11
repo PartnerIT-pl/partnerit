@@ -41,7 +41,10 @@ PartnerIT is in pre-release: v0.1.1 is published on GitHub Releases (Linux packa
 for Apple silicon and the server's container image), and it can be built from source. On Linux, SSH work, approvals, secret redaction and the
 audit log work in the window, with the server or without it. Remote desktops (RDP, VNC) and the built-in browser are
 in progress: built and tested against local test containers, never run against a real Windows or macOS server or a
-real web panel. There is no Windows build yet, and the macOS image has not been tested on a Mac.
+real web panel. There is no Windows build to install yet: the window's source compiles on Windows (a debug build on a
+Windows 11 virtual machine), but the terminal core, the agents' connection to the window and the SSH password prompt
+have no Windows implementation, so they report "not supported on Windows yet". The macOS image has not been tested on
+a Mac.
 
 ## What it does
 
@@ -490,7 +493,7 @@ answer.
 | `e2e-agents.sh` | Claude Code and Copilot CLI through the headless test driver, including reading a web panel unprompted |
 | `e2e-ssh.sh`, `e2e-rdp.sh`, `e2e-vnc.sh`, `e2e-web.sh` | the session tools against sshd, xrdp, TigerVNC and test-page containers |
 | `cargo test -p partnerit-rdp -p partnerit-rdp-tools --test windows -- --ignored` | not a script: the RDP client and tools against a Windows machine named in `PARTNERIT_RDP_WIN_HOST` (account and password in `PARTNERIT_RDP_WIN_USER`, `PARTNERIT_RDP_WIN_PASSWORD`); skipped in normal runs |
-| `cargo test -p partnerit-rdp-tools --test windows_shell -- --ignored` | not a check: a command loop on that Windows machine for build work. It runs the PowerShell scripts dropped into `$PARTNERIT_RDP_WIN_SHELL_DIR/in` through the RDP tools and writes the results to `out/`, until a file `stop` appears (see the test's header) |
+| `cargo test -p partnerit-rdp-tools --test windows_shell -- --ignored` | not a check: a command loop on that Windows machine for build work. It runs the PowerShell scripts dropped into `$PARTNERIT_RDP_WIN_SHELL_DIR/in` through the RDP tools and writes the results to `out/`, until a file `stop` appears; `.shot`, `.click` and `.key` files take a screenshot or send a click or keys, so a person-approved prompt can be answered (see the test's header) |
 | `e2e-gate.sh` | hold, measured impact, Cancel, Approve, single use, time-out |
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |
 | `e2e-sync.sh`, `e2e-feed.sh`, `e2e-registry.sh` | synchronisation with a real server: exactly-once delivery, the producers, two stations sharing a registry |

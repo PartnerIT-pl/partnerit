@@ -43,6 +43,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -292,13 +293,45 @@ pub fn sq(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// Agent launching is Unix-only for now: the helpers reach the application over a Unix socket (job-8vg.26).
+#[cfg(unix)]
+fn ensure_supported() -> io::Result<()> {
+    Ok(())
+}
+
+/// On Windows a launch stops here with a clear error instead of preparing files the helpers could not use.
+#[cfg(not(unix))]
+fn ensure_supported() -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "launching an agent is not supported on Windows yet"))
+}
+
+/// A directory builder for directories only this user may open (mode 0700; on Windows the profile's default access,
+/// since a launch never gets that far there, see [`ensure_supported`]).
+fn private_dir_builder() -> std::fs::DirBuilder {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    b.mode(0o700);
+    b
+}
+
+#[cfg(unix)]
+fn symlink(original: &Path, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(original, link)
+}
+
+#[cfg(not(unix))]
+fn symlink(_original: &Path, _link: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "launching an agent is not supported on Windows yet"))
+}
+
 fn private_dir(dir: &Path) -> io::Result<()> {
-    match std::fs::DirBuilder::new().recursive(false).mode(0o700).create(dir) {
+    match private_dir_builder().recursive(false).create(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             std::fs::create_dir_all(dir.parent().unwrap_or(dir))?;
-            std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+            private_dir_builder().create(dir)?;
         }
         Err(e) => return Err(e),
     }
@@ -306,6 +339,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     if !m.is_dir() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a directory", dir.display())));
     }
+    #[cfg(unix)]
     if m.mode() & 0o077 != 0 {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
@@ -313,7 +347,11 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 }
 
 fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
-    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    let mut o = OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    o.mode(0o600);
+    let mut f = o.open(path)?;
     f.write_all(content)?;
     f.sync_all()
 }
@@ -324,7 +362,7 @@ fn new_launch_dir(parent: &Path, conversation: &ConversationId) -> io::Result<Pa
     for n in 0..100u32 {
         let name = format!("launch-{}-{}-{:08x}", conversation.id8(), std::process::id(), nanos.wrapping_add(n));
         let d = parent.join(name);
-        match std::fs::DirBuilder::new().mode(0o700).create(&d) {
+        match private_dir_builder().create(&d) {
             Ok(()) => return Ok(d),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -815,6 +853,7 @@ fn helper_version_line(path: &Path) -> io::Result<String> {
 /// First checks that the hook helper speaks this application's hook protocol ([`check_hook_bridge`]); a mismatch is
 /// an error and nothing is created.
 pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<PreparedLaunch> {
+    ensure_supported()?;
     check_hook_bridge(&req.helpers.hook_bridge)?;
     // The CLI runs in the project directory, so every generated path must be absolute.
     let dir = new_launch_dir(&std::path::absolute(&req.runtime_dir)?, &req.conversation)?;
@@ -1148,11 +1187,11 @@ fn copilot_user_configuration(
                 ));
                 continue;
             }
-            std::os::unix::fs::symlink(e.path(), launch_home.join("hooks").join(&name))?;
+            symlink(&e.path(), &launch_home.join("hooks").join(&name))?;
         }
     }
     if user_home.join("agents").is_dir() {
-        std::os::unix::fs::symlink(user_home.join("agents"), launch_home.join("agents"))?;
+        symlink(&user_home.join("agents"), &launch_home.join("agents"))?;
     }
     let mut skills: Vec<String> = Vec::new();
     if user_home.join("skills").is_dir() {
@@ -1210,10 +1249,18 @@ fn launch_dir_pid(name: &str) -> Option<u32> {
 }
 
 /// Whether a process with this id exists (signal 0: EPERM means it exists under another user).
+#[cfg(unix)]
 fn process_alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
     // SAFETY: kill with signal 0 sends nothing; it only checks the process.
     unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+}
+
+/// Windows (job-8vg.26): no launch directory is made there, and without a check every directory counts as in use, so
+/// nothing is removed.
+#[cfg(not(unix))]
+fn process_alive(_pid: u32) -> bool {
+    true
 }
 
 #[cfg(test)]

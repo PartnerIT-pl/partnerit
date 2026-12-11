@@ -20,6 +20,8 @@ use crate::gate::Gate;
 use partnerit_core_client::{AttachOptions, AttachedTerminal, CloseReason, Output, RunSpec, Subscription};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+// Windows: used only by Unix code (job-8vg.26).
+#[cfg_attr(not(unix), allow(unused_imports))]
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::ipc::{Channel, InvokeResponseBody};

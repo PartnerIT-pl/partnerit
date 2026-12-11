@@ -9,6 +9,8 @@
 //! test ends (also when it panics). The passwords are the images' visibly fake values; `ssh` reads the user password
 //! from a throwaway askpass script in the test's temporary directory, and `su` gets the root password the way a human
 //! types it. Skipped, loudly, when Docker or the bundled core is missing.
+// Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
+#![cfg(unix)]
 
 mod common;
 

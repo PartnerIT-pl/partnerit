@@ -188,8 +188,9 @@ impl LocalExecutor {
             // Untranslated messages: `git clean -n` is read by its `Would remove` lines.
             .env("LC_ALL", "C")
             .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .process_group(0)
             .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
         let mut child = cmd.spawn().map_err(|e| ExecError::Failed(format!("{program}: {e}")))?;
         let pgid = child.id();
         let stdout = child.stdout.take();
@@ -197,7 +198,18 @@ impl LocalExecutor {
         let wait = async {
             let status = tokio::time::timeout(timeout, child.wait()).await;
             // Kill the whole group in both cases, so nothing the command started stays behind.
+            #[cfg(unix)]
             kill_group(pgid);
+            // Windows has no process group to signal (job-8vg.26): only the command itself is killed when it runs
+            // too long, and a process it started may stay behind. Killing the tree by pid after the command ended
+            // could hit a reused pid, so it is not done.
+            #[cfg(not(unix))]
+            {
+                let _ = pgid;
+                if status.is_err() {
+                    let _ = child.start_kill();
+                }
+            }
             match status {
                 Ok(s) => (s, false),
                 Err(_) => (child.wait().await, true),
@@ -231,6 +243,7 @@ impl PosixExecutor for LocalExecutor {
     }
 }
 
+#[cfg(unix)]
 fn kill_group(pgid: Option<u32>) {
     if let Some(pid) = pgid.and_then(|p| i32::try_from(p).ok()) {
         if pid > 0 {
@@ -243,9 +256,16 @@ fn kill_group(pgid: Option<u32>) {
     }
 }
 
+#[cfg(unix)]
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+}
+
+/// Windows always has an exit code; there are no signals.
+#[cfg(not(unix))]
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    status.code().unwrap_or(-1)
 }
 
 /// Reads a stream to its end, keeping at most `cap` bytes (the rest is read and dropped, so the
@@ -268,7 +288,7 @@ async fn read_capped<S: AsyncRead + Unpin>(stream: Option<S>, cap: usize) -> Str
     String::from_utf8_lossy(&kept).into_owned()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

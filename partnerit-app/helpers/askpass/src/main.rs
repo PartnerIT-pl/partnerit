@@ -16,9 +16,12 @@
 //!
 //! Difference from the spike helper: the request also carries the parent process id (`ssh`), so the application can
 //! tie a question to the `ssh` it started (job-8vg.12).
+// On Windows only `main` is built (job-8vg.26); the rest is the Unix program.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::process::exit;
 use std::time::Duration;
@@ -35,6 +38,17 @@ fn wipe(s: &mut String) {
     s.clear();
 }
 
+/// Windows has no askpass endpoint yet (job-8vg.26): `ssh` gets no answer and stops asking.
+#[cfg(not(unix))]
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("partnerit-askpass {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    fail(2, "not supported on Windows yet");
+}
+
+#[cfg(unix)]
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("partnerit-askpass {}", env!("CARGO_PKG_VERSION"));

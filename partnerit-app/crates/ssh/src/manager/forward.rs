@@ -53,6 +53,7 @@ const BIND: &str = "127.0.0.1";
 
 /// The longest socket path accepted. `sun_path` holds 104 bytes on macOS and the BSDs and 108 on Linux, with the
 /// terminating zero, and `ssh` refuses a longer path ("path too long"); a few bytes are kept in reserve.
+#[cfg_attr(not(unix), allow(dead_code))] // Windows: no Unix socket path to check (job-8vg.26)
 const MAX_SOCKET_PATH: usize = 100;
 
 /// Where the tunnel's local end is.

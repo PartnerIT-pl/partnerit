@@ -2,6 +2,8 @@
 //! migrations, the remote line run through a local `bash` as a stand-in session, the PowerShell
 //! flow with a fake worker, the guard check of every generated measurement, and the plan's
 //! criterion for work package 1.7.
+// Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
+#![cfg(unix)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

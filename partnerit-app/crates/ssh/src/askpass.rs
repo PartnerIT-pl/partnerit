@@ -19,10 +19,12 @@
 //!
 //! The answer exists only in memory ([`Secret`]), on the socket and in the helper. It is never logged, never in an
 //! event, never in a tool result.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))] // Windows: only the stubs of job-8vg.26 are used
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::Future;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -30,6 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 
@@ -345,6 +348,12 @@ fn new_token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+#[cfg(not(unix))]
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+#[cfg(unix)]
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let m = std::fs::symlink_metadata(dir)?;
@@ -358,7 +367,14 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 const MAX_REQUEST: u64 = 64 * 1024;
 
 impl AskpassService {
+    /// Windows: no askpass endpoint yet (a named pipe with a client check, job-8vg.26), so SSH cannot ask for a password.
+    #[cfg(not(unix))]
+    pub fn start(_cfg: AskpassConfig, _responder: Arc<dyn PromptResponder>, _observer: Arc<dyn AskpassObserver>) -> std::io::Result<Arc<AskpassService>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the SSH password endpoint is not supported on Windows yet"))
+    }
+
     /// Binds the socket and starts accepting. Needs a Tokio runtime.
+    #[cfg(unix)]
     pub fn start(cfg: AskpassConfig, responder: Arc<dyn PromptResponder>, observer: Arc<dyn AskpassObserver>) -> std::io::Result<Arc<AskpassService>> {
         private_dir(&cfg.dir)?;
         let socket = cfg.dir.join("askpass.sock");
@@ -396,6 +412,13 @@ impl AskpassService {
 
     /// The service's private directory (mode 0700, owned by this user), which also holds the Unix sockets of the SSH
     /// tunnels (job-rrg.3). Checked again on each call: an error means it is missing or no longer private.
+    #[cfg(not(unix))]
+    pub fn private_dir(&self) -> std::io::Result<&Path> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "a private directory is not supported on Windows yet"))
+    }
+
+    /// See the Unix variant above; Unix permissions are what makes the directory private.
+    #[cfg(unix)]
     pub fn private_dir(&self) -> std::io::Result<&Path> {
         use std::os::unix::fs::MetadataExt;
         private_dir(&self.cfg.dir)?;
@@ -486,6 +509,7 @@ impl AskpassService {
         self.observer.event(&AskpassEvent { launch: 0, session: String::new(), conversation: None, kind: None, outcome: "rejected", fingerprint: None });
     }
 
+    #[cfg(unix)]
     async fn serve(self: Arc<Self>, stream: UnixStream) {
         // Same user only.
         let uid = unsafe { libc::getuid() };

@@ -150,8 +150,11 @@ impl std::fmt::Display for ReadError {
 /// the deadline passed: the process and its process group are killed. The output is read on another thread, so a
 /// grandchild that keeps the pipe open after the kill cannot block the caller.
 fn run(name: &'static str, program: &Path, args: &[String], env: &BTreeMap<String, String>, deadline: Instant) -> Result<Option<String>, ReadError> {
-    use std::os::unix::process::CommandExt;
-    let Ok(mut child) = Command::new(program).args(args).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn() else {
+    let mut cmd = Command::new(program);
+    cmd.args(args).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let Ok(mut child) = cmd.spawn() else {
         return Ok(None);
     };
     let pid = child.id() as i32;
@@ -164,7 +167,13 @@ fn run(name: &'static str, program: &Path, args: &[String], env: &BTreeMap<Strin
     });
     let timed_out = |child: &mut std::process::Child| {
         // SAFETY: `pid` is our own child, which leads its own process group (`process_group(0)`).
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL)
+        };
+        // Windows has no process group (job-8vg.26): only the program itself is killed below.
+        #[cfg(not(unix))]
+        let _ = pid;
         let _ = child.kill();
         let _ = child.wait();
         Err(ReadError::TimedOut(name))
@@ -234,7 +243,8 @@ pub(crate) fn read_fingerprints_within(
     Ok(found)
 }
 
-#[cfg(test)]
+// The fixtures are shell scripts made executable with Unix modes (job-8vg.26).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -13,6 +13,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+// Windows: `guard` is used only by the Unix-only test below (job-8vg.26).
+#[cfg_attr(not(unix), allow(unused_imports))]
 use partnerit_beads::{
     guard, Beads, Config, Database, Error, Filter, IssueUpdate, JournalBreak, JournalEvent, JournalPrune, JournalRead,
     NewIssue, Position, Target, VerifiedBd,
@@ -343,6 +345,8 @@ fn the_allow_list_rejects_forbidden_subcommands_and_location_flags_before_bd_sta
 }
 
 #[test]
+// Symbolic links need Unix here (job-8vg.26).
+#[cfg(unix)]
 fn a_database_that_would_be_outside_the_data_root_is_refused() {
     let Some(fx) = Fixture::new() else { return };
     let outside = tempfile::tempdir().unwrap();

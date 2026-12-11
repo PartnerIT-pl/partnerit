@@ -12,10 +12,12 @@
 
 use crate::client::{Client, ClientOptions};
 use crate::error::{Error, Result};
+#[cfg(unix)]
 use crate::transport::UnixTransport;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+#[cfg(unix)]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::process::{Child, ChildStdin, Command};
@@ -103,6 +105,12 @@ impl EnvPolicy {
             vars.insert(k.to_string(), p.to_string_lossy().into_owned());
         }
         Ok(EnvPolicy { vars })
+    }
+
+    /// Windows: the core does not run there yet (job-s3l), so there is no private environment to give it.
+    #[cfg(not(unix))]
+    pub fn private(_base: &Path) -> Result<EnvPolicy> {
+        Err(Error::Unsupported("the PartnerIT core is not supported on Windows yet"))
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -263,9 +271,17 @@ impl CoreProcess {
     }
 
     /// A new connection to this core.
+    #[cfg(unix)]
     pub async fn connect(&self) -> Result<Client> {
         let t = Arc::new(UnixTransport::new(self.socket.clone()));
         Client::connect(t, self.owner.clone(), self.client.clone()).await
+    }
+
+    /// Windows: the core has no Windows transport yet (a named pipe, with ConPTY behind it, job-s3l).
+    #[cfg(not(unix))]
+    pub async fn connect(&self) -> Result<Client> {
+        let _ = (&self.owner, &self.client);
+        Err(Error::Unsupported("the PartnerIT core is not supported on Windows yet"))
     }
 
     /// True while the core process runs.

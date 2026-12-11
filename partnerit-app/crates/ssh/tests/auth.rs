@@ -9,6 +9,8 @@
 //!
 //! Every password, code and seed is a visibly fake value of the container; the key pair is generated here, in a
 //! temporary directory. Skipped with a printed reason when Docker or the bundled core is missing.
+// Unix-only test: Unix permissions, sockets or signals (job-8vg.26).
+#![cfg(unix)]
 
 mod common;
 
