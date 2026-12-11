@@ -7,6 +7,7 @@ import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { stamp } from '../datetime'
 import { asApiError, type Incident } from '../api'
+import { app } from '../state'
 import { closeInbox, decide, inbox, reloadInbox, type InboxFilter } from '../inbox'
 import { withKeys } from '../keyboard'
 import { showView } from '../panels'
@@ -25,17 +26,25 @@ let opener: HTMLElement | null = null
 // A conversation's id is a long generated word: its start is enough to tell it apart. A user's label (the account's
 // name, an e-mail address) is read whole, so it is never cut (job-22h).
 const short = (id: string | null) => (id ?? '').slice(0, 8)
+/** A user as the incidents name them: records keep the user's id. The signed-in user is shown by the account's name
+ *  (or its short id); another user's long generated id by its start, a short label (a test fixture's name) whole. */
+function person(id: string | null): string {
+  const v = id ?? ''
+  const a = app.state?.account
+  if (v && a && a.id && v.startsWith(a.id)) return a.name || a.id
+  return v.length > 16 ? short(v) : v
+}
 const word = (group: string, v: unknown) => (typeof v === 'string' && te(`audit.${group}.${v}`) ? t(`audit.${group}.${v}`) : String(v ?? ''))
 
 const when = (ts: string) => stamp(ts)
 
 function who(i: Incident): string {
-  if (i.route === 'user_prompt') return t('incidents.who.user', { id: i.who.user ?? '' })
+  if (i.route === 'user_prompt') return t('incidents.who.user', { id: person(i.who.user) })
   if (i.who.conversation) {
     const id = short(i.who.conversation)
     return i.cli ? t('incidents.who.agent', { cli: te(`agent.cli.${i.cli}`) ? t(`agent.cli.${i.cli}`) : i.cli, id }) : t('incidents.who.agentUnknown', { id })
   }
-  return i.who.user ? t('incidents.who.user', { id: i.who.user ?? '' }) : t('incidents.who.application')
+  return i.who.user ? t('incidents.who.user', { id: person(i.who.user) }) : t('incidents.who.application')
 }
 
 /** Where it happened: the tool, hook or stream, the route, and the session, host and system when known. */
@@ -71,7 +80,7 @@ const reached = (i: Incident) => t('incidents.reached', { model: word('reach', i
 function state(i: Incident): string {
   const s = i.state
   if (s.state === 'open') return t('incidents.state.open')
-  return t(`incidents.state.${s.state}`, { by: s.by, at: when(s.at) })
+  return t(`incidents.state.${s.state}`, { by: person(s.by), at: when(s.at) })
 }
 
 function close(): void {

@@ -1104,6 +1104,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
   }
   /** The first characters of the user's id, as the account bar and the inbox show it. */
   const me = () => app.state?.account?.id ?? ''
+  const myLabel = () => app.state?.account?.name || me()
 
   /** The filter is a pair of buttons (the redesign of job-4l4): press one and check that it, and only it, is pressed. */
   const setFilter = async (value: 'open' | 'all') => {
@@ -1215,8 +1216,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       await waitFor('one open incident on the entry', () => entryCount() === '1')
       await setFilter('all')
       const after = await waitFor('the confirmed incident under "all"', () => incidentRows().find((r) => r.dataset.id === first.id && r.dataset.state === 'confirmed'))
-      // The decider's label is shown whole (job-22h), not its first eight characters.
-      const prefix = tr('incidents.state.confirmed', { by: me(), at: '§' }).split('§')[0]
+      // The signed-in decider is named by the account's name, or its short id without one (job-22h).
+      const prefix = tr('incidents.state.confirmed', { by: myLabel(), at: '§' }).split('§')[0]
       if (!me() || !incidentCell(after, 'incident-state').startsWith(prefix)) throw new Error(`the state reads "${incidentCell(after, 'incident-state')}", expected "${prefix}…"`)
       if (after.querySelector('[data-testid=incident-confirm]')) throw new Error('a decided incident still offers Confirm')
       return incidentCell(after, 'incident-state')
@@ -1281,7 +1282,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const states = rows.map((r) => r.dataset.state).sort()
       if (states.join() !== 'confirmed,dismissed') throw new Error(`the states are ${states.join()}`)
       for (const r of rows) {
-        if (!r.dataset.rule || !incidentCell(r, 'incident-state').includes(me())) throw new Error(`a row reads "${incidentCell(r, 'incident-state')}"`)
+        if (!r.dataset.rule || !incidentCell(r, 'incident-state').includes(myLabel())) throw new Error(`a row reads "${incidentCell(r, 'incident-state')}"`)
       }
       out.ids = rows.map((r) => r.dataset.id)
       const html = document.documentElement.outerHTML
