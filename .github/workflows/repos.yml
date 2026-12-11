@@ -1,0 +1,115 @@
+# Adds one released version to the package repositories, so that `dnf upgrade` and `apt upgrade` pick it up
+# (scripts/repos.sh does the work, inside the image scripts/repos/Dockerfile):
+#   - DNF: the metadata of every version, signed, is kept on the branch gh-pages and served by GitHub Pages
+#     (https://partnerit-pl.github.io/partnerit/rpm/<arch>/); the packages stay on the GitHub release and the metadata
+#     points at them. The branch also keeps partnerit-release.rpm and .deb and the public key.
+#   - APT: the signed index (Packages, Release, InRelease, Release.gpg) is uploaded as the assets of the rolling GitHub
+#     release "apt" (a flat repository: apt resolves package paths against the index's own host, so the index must live
+#     on github.com next to the packages, not on Pages). A copy is kept on gh-pages as the state of the next run.
+#
+# Runs:
+#   - workflow_call from release.yml, for a version pushed as a tag (the manual route);
+#   - workflow_dispatch, started by scripts/release.sh --publish after the whole release is uploaded, or by hand to
+#     (re)build the indexes of a version that is already released.
+#
+# Needs the repository secrets PARTNERIT_GPG_PRIVATE_KEY (armored private key) and PARTNERIT_GPG_PASSPHRASE, the committed
+# public key packaging/partnerit.gpg.asc, and GitHub Pages enabled with the source "Deploy from a branch: gh-pages, / (root)".
+# It fails with a message that names what is missing. Pre-release versions are skipped by the script.
+name: Repositories
+
+run-name: Repositories ${{ inputs.version }}
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Released version, vMAJOR.MINOR.PATCH"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released version, vMAJOR.MINOR.PATCH (its rpm and deb files must be on the GitHub release)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+# One update at a time: each one reads the state the previous one pushed.
+concurrency:
+  group: repositories
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+      PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the version and the signing key
+        run: |
+          set -eu
+          case "$VERSION" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::the version must look like v0.1.0, got '$VERSION'"; exit 1 ;;
+          esac
+          if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
+            echo "::error::the repository secret PARTNERIT_GPG_PRIVATE_KEY is not set (the armored private signing key; see README, Installing from the package repositories)"
+            exit 1
+          fi
+          scripts/repos.sh check-key
+
+      - name: Fetch the repository state (branch gh-pages)
+        run: |
+          set -eu
+          repo="https://github.com/$GITHUB_REPOSITORY.git"
+          token="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$token"
+          git config --global "http.https://github.com/.extraheader" "AUTHORIZATION: basic $token"
+          if git ls-remote --exit-code --heads "$repo" gh-pages >/dev/null 2>&1; then
+            git clone --quiet --depth 1 --branch gh-pages "$repo" pages
+          else
+            echo "The branch gh-pages does not exist yet: this run starts it."
+            mkdir pages
+            git -C pages init --quiet --initial-branch gh-pages
+            git -C pages remote add origin "$repo"
+          fi
+
+      - name: Fetch the packages of the release
+        run: |
+          set -eu
+          mkdir assets
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir assets --pattern '*.rpm' --pattern '*.deb'
+          ls -l assets
+
+      - name: Update the repositories
+        run: scripts/repos.sh update "$VERSION" --assets "$PWD/assets" --pages "$PWD/pages"
+
+      - name: Publish the DNF index and the state (branch gh-pages)
+        run: |
+          set -eu
+          cd pages
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing changed on gh-pages."; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "Repositories: $VERSION"
+          git push --quiet origin gh-pages
+
+      # After the push: when it fails nothing was published. The index files that name the packages go last, so that
+      # apt never sees a Release file whose Packages file is not there yet.
+      - name: Publish the APT index (release "apt")
+        run: |
+          set -eu
+          if ! gh release view apt --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create apt --repo "$GITHUB_REPOSITORY" --title "PartnerIT APT repository" --latest=false \
+              --notes "The APT index of PartnerIT (a flat repository: Packages, Release, InRelease, Release.gpg). It is replaced by every release; the packages are the assets of the version releases. Do not download from here by hand: install partnerit-release (see the README)."
+          fi
+          cd pages/apt-index
+          gh release upload apt --repo "$GITHUB_REPOSITORY" --clobber -- Packages Packages.xz
+          gh release upload apt --repo "$GITHUB_REPOSITORY" --clobber -- Release Release.gpg InRelease

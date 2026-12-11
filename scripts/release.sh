@@ -20,6 +20,13 @@
 #               greater than the last tag. Without it nothing leaves the machine except the workflow's own run.
 #   --dry-run   print the plan and the commands, run nothing
 #
+# Package repositories (job-g6d, job-075): with --publish, the rpm files built here are signed with the project key before
+# they are uploaded (PARTNERIT_GPG_PRIVATE_KEY and PARTNERIT_GPG_PASSPHRASE in the environment; scripts/repos.sh), and once the
+# release is complete the workflow repos.yml adds the version to the DNF repository (GitHub Pages) and the APT repository
+# (the rolling release "apt"). Without the key the script publishes as before, reports "repositories" as a known blocker
+# (exit code 4) and leaves the rpm files unsigned: sign them and run the workflow later (see README, "Installing from the
+# package repositories"). Pre-releases do not enter the repositories.
+#
 # Files go to dist/release/<version>/. Builds of the window run through scripts/run-limited.sh (memory cap, one heavy
 # build at a time). Environment: PARTNERIT_TAURI_CLI (the command of the Tauri CLI when it is not `cargo tauri`),
 # PARTNERIT_IMAGE (default ghcr.io/partnerit-pl/partnerit-server), PARTNERIT_IMAGE_PLATFORMS (default linux/amd64;
@@ -439,12 +446,50 @@ login_ghcr() {
   gh auth token | docker login ghcr.io -u "$user" --password-stdin >/dev/null
 }
 
+# The rpm files made here are signed before they are uploaded: the signature changes the file, so its checksum in
+# SHA256SUMS and in the DNF index must be the final one. The workflow signs the ones it builds itself.
+have_signing_key() { [ -n "${PARTNERIT_GPG_PRIVATE_KEY:-}" ]; }
+builds_linux_packages() {
+  { has "$only" app || has "$only" core; } && { has "$oses" linux || has "$oses" linux-arm64; }
+}
+sign_local_rpms() {
+  builds_linux_packages || return 0
+  have_signing_key || { echo "  PARTNERIT_GPG_PRIVATE_KEY is not set: the rpm files are published unsigned" >&2; return 0; }
+  step "$ROOT/scripts/repos.sh" sign-rpms "$OUT"
+}
+
+# Adds the version to the DNF and APT repositories: the workflow repos.yml downloads the release's rpm and deb files, signs
+# the indexes and publishes them (GitHub Pages and the release "apt"). Runs after every file of the release is uploaded.
+update_repositories() {
+  builds_linux_packages || return 0
+  case "$version" in *-*) echo "== package repositories: $version is a pre-release, they are not updated"; return 0 ;; esac
+  echo "== package repositories"
+  if ! have_signing_key; then
+    record "repositories" BLOCKED "PARTNERIT_GPG_PRIVATE_KEY is not set, so the rpm files were not signed and the DNF and APT repositories were not updated; sign them and run the workflow repos.yml for $version (README: Installing from the package repositories)"
+    echo "  blocked: PARTNERIT_GPG_PRIVATE_KEY is not set" >&2
+    return 0
+  fi
+  local before id="" i
+  before="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  step gh workflow run repos.yml --repo "$REPO" --ref main -f "version=$version" || { record "repositories" FAILED "could not start repos.yml"; return 0; }
+  [ "$dry" = 0 ] || { echo "  + gh run watch <the new run> --exit-status"; record "repositories" OK; return 0; }
+  for i in $(seq 1 30); do
+    sleep 4
+    id="$(gh run list --repo "$REPO" --workflow repos.yml --event workflow_dispatch --limit 10 --json databaseId,createdAt --jq "[.[] | select(.createdAt >= \"$before\")] | last | .databaseId // empty" 2>/dev/null)"
+    [ -z "$id" ] || break
+  done
+  [ -n "$id" ] || { record "repositories" FAILED "the repos.yml run did not appear"; return 0; }
+  echo "  run $id: https://github.com/$REPO/actions/runs/$id"
+  if gh run watch "$id" --repo "$REPO" --interval 15 --exit-status >/dev/null 2>&1; then record "repositories" OK "run $id"; else record "repositories" FAILED "see gh run view $id --log-failed"; fi
+}
+
 publish_all() {
   echo "== publish $version"
   local any_ok=0 i
   for i in "${!RES_STATUS[@]}"; do [ "${RES_STATUS[$i]}" = OK ] && any_ok=1; done
   if [ "$dry" = 0 ] && [ "$any_ok" = 0 ]; then echo "  nothing was built successfully: not publishing" >&2; return 1; fi
   [ "$dry" = 1 ] || make_notes
+  sign_local_rpms || return 1
   if [ "$dry" = 0 ] && ! git -C "$ROOT" rev-parse -q --verify "refs/tags/$version" >/dev/null; then
     step git -C "$ROOT" tag -a "$version" -m "PartnerIT $version" "$publish_commit" || return 1
   elif [ "$dry" = 1 ]; then echo "  + git tag -a $version -m 'PartnerIT $version' <commit> (when it does not exist)"; fi
@@ -473,13 +518,16 @@ publish_all() {
   fi
 }
 
+published=0
 if [ "$publish" = 1 ]; then
-  if publish_all; then record "publish" OK "$version"; else record "publish" FAILED "see the output above"; fi
+  if publish_all; then record "publish" OK "$version"; published=1; else record "publish" FAILED "see the output above"; fi
 fi
 if [ "$dry" = 0 ]; then
   watch_remote
   [ "$publish" = 1 ] || checksums
 fi
+# The repositories need every file of the release: the workflow's own uploads have finished once watch_remote returns.
+[ "$published" = 0 ] || update_repositories
 
 # ---------------------------------------------------------------- report
 echo

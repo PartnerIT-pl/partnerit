@@ -10,6 +10,12 @@
 #     files to the release, which it creates when it is missing. It does nothing when a dispatched run of the same
 #     version is already going, so the script's own tag push does not start a second build.
 #
+# Package repositories (DNF on GitHub Pages, APT as the release "apt"; repos.yml): the rpm files of the Linux jobs are signed
+# with the project key (secret PARTNERIT_GPG_PRIVATE_KEY, PARTNERIT_GPG_PASSPHRASE) before they are uploaded, and the job
+# "repositories" adds the version to both indexes once every build job is done. A dispatched run leaves that to
+# scripts/release.sh (input repos=false), which starts repos.yml after the files of its own machine are uploaded too. A tag
+# run does it itself.
+#
 # linux-arm64 (Raspberry Pi 4/5) runs on GitHub's native arm64 runner ubuntu-22.04-arm, free for public repositories;
 # the old Ubuntu keeps the glibc requirement of the packages low (Raspberry Pi OS Bookworm has glibc 2.36).
 #
@@ -47,6 +53,11 @@ on:
         required: false
         default: false
         type: boolean
+      repos:
+        description: "After the build, add the version to the package repositories (scripts/release.sh does this itself)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -65,6 +76,7 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       only: ${{ steps.plan.outputs.only }}
       publish: ${{ steps.plan.outputs.publish }}
+      repos: ${{ steps.plan.outputs.repos }}
     steps:
       - id: plan
         env:
@@ -77,12 +89,13 @@ jobs:
           IN_OS: ${{ inputs.os }}
           IN_ONLY: ${{ inputs.only }}
           IN_PUBLISH: ${{ inputs.publish }}
+          IN_REPOS: ${{ inputs.repos }}
         run: |
           set -eu
           if [ "$EVENT" = push ]; then
-            version="$REF_NAME"; sha="$GITHUB_SHA_"; oses="linux,linux-arm64,windows,macos"; only="app,core"; publish=true
+            version="$REF_NAME"; sha="$GITHUB_SHA_"; oses="linux,linux-arm64,windows,macos"; only="app,core"; publish=true; repos=true
           else
-            version="$IN_VERSION"; sha="${IN_SHA:-$GITHUB_SHA_}"; oses="$IN_OS"; only="$IN_ONLY"; publish="$IN_PUBLISH"
+            version="$IN_VERSION"; sha="${IN_SHA:-$GITHUB_SHA_}"; oses="$IN_OS"; only="$IN_ONLY"; publish="$IN_PUBLISH"; repos="$IN_REPOS"
           fi
           case "$version" in
             v[0-9]*.[0-9]*.[0-9]*) ;;
@@ -109,7 +122,7 @@ jobs:
           matrix="$matrix]"
           {
             echo "skip=$skip"; echo "matrix=$matrix"; echo "version=$version"; echo "sha=$sha"
-            echo "only=$only"; echo "publish=$publish"
+            echo "only=$only"; echo "publish=$publish"; echo "repos=$repos"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -178,6 +191,22 @@ jobs:
           path: dist/release/${{ needs.plan.outputs.version }}/*
           if-no-files-found: error
 
+      # The signature changes the rpm file, so it is made before the checksums and the upload. Without the secret the files
+      # go out unsigned (a warning), and the job "repositories" fails with a message that names the secret.
+      - name: Sign the rpm files
+        if: ${{ startsWith(matrix.os, 'linux') && needs.plan.outputs.publish == 'true' }}
+        shell: bash
+        env:
+          PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+          PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
+        run: |
+          set -eu
+          if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
+            echo "::warning::PARTNERIT_GPG_PRIVATE_KEY is not set: the rpm files of ${{ matrix.os }} are published unsigned and cannot enter the DNF repository"
+            exit 0
+          fi
+          scripts/repos.sh sign-rpms "$PWD/dist/release/$VERSION"
+
       - name: Attach the files to the release
         if: ${{ !matrix.blocked && needs.plan.outputs.publish == 'true' }}
         shell: bash
@@ -194,3 +223,16 @@ jobs:
             sleep 30
           done
           gh release upload "$VERSION" --clobber -- *
+
+  # The DNF and APT indexes need the files of every system, so this waits for all the build jobs. Windows is expected to
+  # fail today, hence always(). A dispatched run does not do this (scripts/release.sh starts repos.yml itself, after its own
+  # machine's files are uploaded as well).
+  repositories:
+    needs: [plan, build]
+    if: ${{ always() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.repos == 'true' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/repos.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+    secrets: inherit

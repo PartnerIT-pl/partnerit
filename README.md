@@ -548,6 +548,62 @@ wire format of the two routes the application uses to look up and download a sys
 The application does not upload the text of a generated knowledge document, only its hash and size.
 </details>
 
+## Installing from the package repositories
+
+Status: **in progress** until the first release that carries it (v0.2.0): the repositories are built and tested against
+real `dnf` and `apt` in containers, but the project's signing key does not exist yet and nothing is published. Until then
+install the `.deb`, `.rpm` or `.AppImage` from the GitHub release.
+
+Once published, one small package per system sets the repository up; after that the system's updater keeps `partnerit`
+(the window) and `partnerit-core` (the terminal core alone) current, for x86_64 / amd64 and aarch64 / arm64.
+
+```bash
+# Fedora, RHEL, Rocky, Alma (dnf)
+sudo dnf install https://partnerit-pl.github.io/partnerit/partnerit-release.rpm
+sudo dnf install partnerit            # or partnerit-core
+sudo dnf upgrade                      # later: new versions arrive with the other updates
+
+# Debian, Ubuntu, Raspberry Pi OS (apt)
+curl -fsSLO https://partnerit-pl.github.io/partnerit/partnerit-release.deb
+sudo apt install ./partnerit-release.deb
+sudo apt install partnerit            # or partnerit-core
+sudo apt upgrade
+```
+
+Both repositories are signed with one project key (`packaging/partnerit.gpg.asc`, installed by the release package):
+`dnf` checks the signature of every package and of the repository metadata (`gpgcheck=1`, `repo_gpgcheck=1`), `apt` checks
+the signed `InRelease` file and the hashes it lists. The first `dnf` command asks you to confirm the key.
+
+How it is hosted (everything on GitHub, nothing to run):
+
+- **DNF**: the metadata is on GitHub Pages (`https://partnerit-pl.github.io/partnerit/rpm/<arch>/`, the branch `gh-pages`);
+  every package entry points at the file on its GitHub release, which `dnf` follows.
+- **APT**: a flat repository whose index is the set of assets of one rolling GitHub release (`apt`) and whose packages are
+  the assets of the version releases (`https://github.com/PartnerIT-pl/partnerit/releases/download/`, suite `apt/`). The index
+  cannot be on Pages: `apt` resolves a package path against the index's own host and cannot leave it.
+- `scripts/release.sh --publish` signs the rpm files before they are uploaded and then starts the workflow
+  `.github/workflows/repos.yml`, which adds the version to both repositories (a tag pushed by hand does the same through
+  `release.yml`). `scripts/repos.sh` does the work inside a Debian container (`scripts/repos/Dockerfile`), so only Docker
+  is needed. Pre-releases (`v0.2.0-rc.1`) are not added.
+- `scripts/e2e-repos.sh` proves it with real `dnf` (Fedora, Rocky) and `apt` (Debian) in containers and a throwaway key:
+  install, upgrade to a newer version, refusal of a tampered index, packages fetched from the real v0.1.1 GitHub assets.
+  Run it with `scripts/run-limited.sh bash scripts/e2e-repos.sh`.
+
+**One-time setup by the owner** (the scripts and the workflows fail with a message that names what is missing):
+
+1. Generate the signing key on a trusted machine (RSA 4096 works with every `dnf` and `apt` in use; a validity of 3 years
+   needs a reminder to extend it, `gpg --edit-key <fingerprint> expire`):
+   `gpg --quick-generate-key "PartnerIT Packages <address>" rsa4096 sign 3y`, then set a passphrase.
+2. Commit the public key: `gpg --armor --export <fingerprint> > packaging/partnerit.gpg.asc`.
+3. Store the private key and its passphrase as repository secrets (the variables are `PARTNERIT_GPG_PRIVATE_KEY` and
+   `PARTNERIT_GPG_PASSPHRASE`): `gpg --armor --export-secret-keys <fingerprint> | gh secret set PARTNERIT_GPG_PRIVATE_KEY`
+   and `gh secret set PARTNERIT_GPG_PASSPHRASE`. Keep an offline copy of the private key. To publish from a workstation, export the
+   same two variables in the shell that runs `scripts/release.sh --publish`.
+4. Publish the first release made with the key (`scripts/release.sh v0.2.0 --publish`): the workflow `Repositories`
+   creates the branch `gh-pages` and the release `apt`. (The rpm files of v0.1.1 are unsigned and cannot be added.)
+5. Then, in the repository settings, Pages: source "Deploy from a branch", branch `gh-pages`, folder `/ (root)`. The
+   `partnerit-release` packages and the DNF index answer from the Pages address after its first build.
+
 ## Releases
 
 `scripts/release.sh <version>` builds the compiled versions for a release; versions are `vMAJOR.MINOR.PATCH`.
@@ -563,7 +619,7 @@ scripts/release.sh v0.1.0 --publish                     # everything, then publi
 |---|---|
 | `--only app,core,server` | what to build; default all three |
 | `--os linux,linux-arm64,windows,macos` | for which systems; default all four. `linux` is x86_64, `linux-arm64` is aarch64 (Raspberry Pi 4/5) |
-| `--publish` | tag, GitHub release with the files and `SHA256SUMS`, and the image on GHCR |
+| `--publish` | tag, GitHub release with the files and `SHA256SUMS`, the image on GHCR, and the DNF and APT repositories (see [Installing from the package repositories](#installing-from-the-package-repositories)) |
 | `--dry-run` | print what would be done |
 
 Files go to `dist/release/<version>/`. The window's installers include its helpers and the pinned `bd`: Linux gives
@@ -587,6 +643,13 @@ which the script starts and waits for (the commit must be on `origin/main`). The
 terminal core has no Windows implementation yet, so the script reports Windows as blocked and builds the other systems.
 macOS installers are not signed. `--publish` refuses to run when the working tree is dirty, the commit is not on
 `origin/main` or the version is not greater than the last tag.
+**Signed packages and repositories**: with `--publish` the script signs the `.rpm` files it built with the project's GPG key
+(`PARTNERIT_GPG_PRIVATE_KEY` and `PARTNERIT_GPG_PASSPHRASE` in the environment; the workflow signs the ones it builds from
+the repository secrets of the same names) before they are uploaded, so their checksums in `SHA256SUMS` are final. When
+the release is complete it starts `.github/workflows/repos.yml`, which adds the version to the DNF and APT repositories and
+waits for it. Without the key the release is published as before, the `.rpm` files stay unsigned, and the result table
+reports `repositories` as a known blocker (exit code 4). Pre-releases (`v0.2.0-rc.1`) do not enter the repositories.
+`scripts/repos.sh` (`sign-rpms`, `update`, `check-key`) can be run by hand; it needs Docker and nothing else.
 
 **The server image** is `ghcr.io/partnerit-pl/partnerit-server:<version>` (Node on Debian, runs as the unprivileged
 `node` user, answers `/api/health` for its health check). `partnerit-server/docker-compose.release.yml` (attached to a release as
