@@ -3,6 +3,8 @@
 //! A viewer that joins late or falls behind gets a paint of its own (a private `observe` channel). The first
 //! subscriber of the shared channel must see none of it: no `Repaint`, no gap, no duplicate. Every late viewer's
 //! screen, rebuilt from its paint and the bytes after it, must equal the first subscriber's screen.
+// Unix only: Unix sockets, process groups and /proc. Windows has tests/windows.rs.
+#![cfg(unix)]
 
 mod common;
 

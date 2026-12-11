@@ -2,8 +2,8 @@
 //! this process when the user may work, connect; stop it when the login ends and when the application ends (the
 //! owner decided that closing the application ends every session).
 //!
-//! The core is this process's child on a socket of its own (`<runtime directory>/core/<pid>.sock`), with a pipe as its
-//! standard input. If this process ends without stopping it (a crash, SIGKILL), the pipe closes and the core ends every
+//! The core is this process's child on a socket of its own (`<runtime directory>/core/<pid>.sock`; on Windows a named
+//! pipe with a random name, see `partnerit_core_client::Launcher::start`), with a pipe as its standard input. If this process ends without stopping it (a crash, SIGKILL), the pipe closes and the core ends every
 //! program it started and exits by itself; it keeps nothing on disk. So a start has nothing of an earlier run to close,
 //! and a second instance of the window never touches the first one's terminals (each has its own core and socket).
 
@@ -264,7 +264,13 @@ fn private_policy(selftest: bool) -> Result<EnvPolicy, ApiError> {
     EnvPolicy::private(&base).map_err(ApiError::from)
 }
 
+/// Windows: the private directory is under the user's own temporary directory (`%LOCALAPPDATA%\Temp`), which other
+/// users cannot enter, so a directory of that name made by somebody else cannot be there.
 #[cfg(not(unix))]
-fn private_policy(_selftest: bool) -> Result<EnvPolicy, ApiError> {
-    Err(ApiError::with("core_start_failed", json!({ "detail": "the private environment policy needs Unix" })))
+fn private_policy(selftest: bool) -> Result<EnvPolicy, ApiError> {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    let base = std::env::temp_dir().join(mode::private_dir_name(selftest, &user));
+    let fail = |why: String| ApiError::with("core_start_failed", json!({ "detail": why }));
+    std::fs::create_dir_all(&base).map_err(|e| fail(format!("{}: {e}", base.display())))?;
+    EnvPolicy::private(&base).map_err(ApiError::from)
 }

@@ -418,6 +418,16 @@ impl Term {
         self.done.send_replace(true);
     }
 
+    /// Windows has no process groups: the pseudo-console and the job of the program's terminal take their place
+    /// (`pty/windows.rs`).
+    #[cfg(windows)]
+    fn signal(&self, stop: Stop) {
+        if let Some(m) = self.lock().master.clone() {
+            m.stop(stop);
+        }
+    }
+
+    #[cfg(unix)]
     fn signal(&self, stop: Stop) {
         let fg = self.lock().master.as_ref().and_then(|m| m.foreground_group());
         let leader = self.pid as i32;
@@ -473,7 +483,7 @@ async fn write_input(master: Arc<Master>, mut rx: mpsc::UnboundedReceiver<Vec<u8
 }
 
 /// Reads the program's output until it ends, then finishes the terminal.
-async fn pump(term: Arc<Term>, master: Arc<Master>, mut child: tokio::process::Child) {
+async fn pump(term: Arc<Term>, master: Arc<Master>, mut child: pty::Child) {
     let mut buf = vec![0u8; 64 * 1024];
     // The program's exit is awaited without reaping it (`child.wait` would reap), so the members of its session can
     // be noted while its number is still in use; see `Term::sweep_session`.
@@ -498,11 +508,24 @@ async fn pump(term: Arc<Term>, master: Arc<Master>, mut child: tokio::process::C
     if drain {
         // The program has ended: take what it wrote before that. A process it left behind may still hold the
         // terminal, so this stops after a short quiet time.
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        let deadline = tokio::time::Instant::now() + pty::DRAIN_LIMIT;
         while tokio::time::Instant::now() < deadline {
-            match tokio::time::timeout(Duration::from_millis(30), master.read(&mut buf)).await {
+            match tokio::time::timeout(pty::DRAIN_QUIET, master.read(&mut buf)).await {
                 Ok(Ok(n)) if n > 0 => term.on_output(&buf[..n]),
                 _ => break,
+            }
+        }
+        // Windows: the console host keeps the output open after the program; closing the pseudo-console makes it
+        // write what it still has and close (`pty/windows.rs`). That last output is taken until end-of-file.
+        #[cfg(windows)]
+        {
+            master.program_ended();
+            let deadline = tokio::time::Instant::now() + pty::DRAIN_LIMIT;
+            while let Ok(Ok(n)) = tokio::time::timeout_at(deadline, master.read(&mut buf)).await {
+                if n == 0 {
+                    break;
+                }
+                term.on_output(&buf[..n]);
             }
         }
     }

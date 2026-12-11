@@ -1,5 +1,5 @@
-//! The listening socket: a Unix socket at the path given on the command line, in a directory that only this user
-//! can enter, with mode 0600, removed when the core exits. A named pipe would take its place on Windows.
+//! The listening socket on Linux and macOS: a Unix socket at the path given on the command line, in a directory that
+//! only this user can enter, with mode 0600, removed when the core exits.
 
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -28,7 +28,7 @@ impl Drop for SocketGuard {
 /// Binds the socket after checking the directory: it must be a real directory (not a link), owned by this user and
 /// closed to the group and others. A socket left by a core that was killed is replaced; a socket somebody listens
 /// on, or any other file at the path, is refused.
-pub fn bind_private(path: &Path) -> Result<(tokio::net::UnixListener, SocketGuard), String> {
+pub fn bind_private(path: &Path) -> Result<(Listener, SocketGuard), String> {
     if !path.is_absolute() {
         return Err(format!("the socket path {} is not absolute", path.display()));
     }
@@ -69,5 +69,19 @@ pub fn bind_private(path: &Path) -> Result<(tokio::net::UnixListener, SocketGuar
     let guard = SocketGuard { path: path.to_path_buf(), dev: m.dev(), ino: m.ino() };
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let listener = tokio::net::UnixListener::from_std(listener).map_err(|e| e.to_string())?;
-    Ok((listener, guard))
+    Ok((Listener(listener), guard))
+}
+
+/// The bound socket.
+pub struct Listener(tokio::net::UnixListener);
+
+pub type Reader = tokio::net::unix::OwnedReadHalf;
+pub type Writer = tokio::net::unix::OwnedWriteHalf;
+
+impl Listener {
+    /// The next client, as its two halves.
+    pub async fn accept(&mut self) -> io::Result<(Reader, Writer)> {
+        let (stream, _) = self.0.accept().await?;
+        Ok(stream.into_split())
+    }
 }

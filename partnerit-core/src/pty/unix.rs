@@ -19,9 +19,12 @@ pub struct Master {
     fd: AsyncFd<OwnedFd>,
 }
 
+/// The program of a terminal.
+pub type Child = tokio::process::Child;
+
 pub struct Spawned {
     pub master: Master,
-    pub child: tokio::process::Child,
+    pub child: Child,
     pub pid: u32,
 }
 
@@ -348,6 +351,18 @@ pub fn foreground_info(pgid: i32) -> Option<Foreground> {
     {
         Some(Foreground { pid: pgid as u32, name: String::new(), argv: Vec::new(), cwd: String::new() })
     }
+}
+
+/// The program of `terminal.run` without an `argv`, as the previous core chose it: the `SHELL` of the run's
+/// environment, else the core's, else `/bin/sh`; only an absolute path counts.
+pub fn default_shell(env: &[(OsString, OsString)]) -> String {
+    env.iter()
+        .rev()
+        .find(|(k, _)| k == "SHELL")
+        .map(|(_, v)| v.to_string_lossy().into_owned())
+        .or_else(|| std::env::var("SHELL").ok())
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or_else(|| "/bin/sh".into())
 }
 
 /// How a program ended: (exit code, signal).

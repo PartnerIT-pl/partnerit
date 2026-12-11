@@ -1,4 +1,6 @@
 //! The methods of the core, driven through the application's client library.
+// Unix only: Unix sockets, process groups and /proc. Windows has tests/windows.rs.
+#![cfg(unix)]
 
 mod common;
 

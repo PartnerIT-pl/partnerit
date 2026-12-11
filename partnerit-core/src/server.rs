@@ -13,8 +13,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{watch, OnceCell};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -229,11 +228,11 @@ impl Core {
         }
     }
 
-    pub async fn serve(self: Arc<Self>, listener: tokio::net::UnixListener) {
+    pub async fn serve(self: Arc<Self>, mut listener: crate::socket::Listener) {
         loop {
             match listener.accept().await {
-                Ok((stream, _)) => {
-                    tokio::spawn(self.clone().connection(stream));
+                Ok((r, w)) => {
+                    tokio::spawn(self.clone().connection(r, w));
                 }
                 Err(e) => {
                     crate::log(&format!("accept failed: {e}"));
@@ -243,8 +242,11 @@ impl Core {
         }
     }
 
-    async fn connection(self: Arc<Self>, stream: UnixStream) {
-        let (r, mut w) = stream.into_split();
+    async fn connection<R, W>(self: Arc<Self>, r: R, mut w: W)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         let mut reader = BufReader::new(r);
         // The hello: one JSON-RPC line; the reply is one line too, and frames follow on both sides.
         let mut line = Vec::new();
@@ -428,11 +430,6 @@ impl Core {
             }
             Some(_) => return Err(RpcError::invalid_params("argv must be an array of strings")),
         };
-        if argv.is_empty() {
-            // As the previous core: no program means a shell, the given SHELL, else the core's, else /bin/sh.
-            let shell = env.get("SHELL").cloned().or_else(|| std::env::var("SHELL").ok()).filter(|s| s.starts_with('/'));
-            argv.push(shell.unwrap_or_else(|| "/bin/sh".into()));
-        }
         let cwd = match param(p, "cwd") {
             None => self.cwd.clone(),
             Some(Value::String(s)) => PathBuf::from(s),
@@ -459,6 +456,15 @@ impl Core {
         }
         if !full_env.iter().any(|(k, _)| k == "TERM") {
             full_env.push(("TERM".into(), "xterm-256color".into()));
+        }
+        if argv.is_empty() {
+            // No program means a shell (`pty::default_shell`): on Unix, as the previous core, the given SHELL, else the
+            // core's, else /bin/sh; on Windows PowerShell, found on the program's PATH.
+            #[cfg(unix)]
+            let from: Vec<(OsString, OsString)> = env.iter().map(|(k, v)| (k.into(), v.into())).collect();
+            #[cfg(windows)]
+            let from = full_env.clone();
+            argv.push(crate::pty::default_shell(&from));
         }
         // Under the map's lock: the name check and the insert are one step.
         let mut terms = self.terms.lock().unwrap();

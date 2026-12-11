@@ -35,6 +35,7 @@ pub fn debug(msg: &str) {
     }
 }
 
+#[cfg(unix)]
 const HELP: &str = "\
 partnerit-core: pseudo-terminals for the PartnerIT application
 
@@ -51,7 +52,31 @@ Standard input must be a pipe whose write end the parent keeps open and never wr
 also by SIGKILL, the pipe reaches end-of-file and the core ends every program it started and exits.
 ";
 
+#[cfg(windows)]
+const HELP: &str = "\
+partnerit-core: pseudo-consoles for the PartnerIT application
+
+Usage: partnerit-core --pipe \\\\.\\pipe\\<name> [--no-parent-watch] [--verbose]
+
+  --pipe <name>        Named pipe to listen on, created for this user only and refused when any process already
+                       has a pipe of that name. Choose a name nobody can guess.
+  --no-parent-watch    Do not treat end-of-file on standard input as the parent being gone (manual runs only;
+                       the core then runs until Ctrl+C, Ctrl+Break or server.stop).
+  --verbose            Log connections and lifetime events (never terminal content).
+  --version, --help
+
+Standard input must be a pipe whose write end the parent keeps open and never writes to. When the parent ends,
+also when it is killed, the pipe breaks and the core ends every program it started and exits.
+";
+
+/// The command-line flag that names where the core listens.
+#[cfg(unix)]
+const ENDPOINT_FLAG: &str = "--socket";
+#[cfg(windows)]
+const ENDPOINT_FLAG: &str = "--pipe";
+
 struct Args {
+    /// The Unix socket's path, or on Windows the pipe's name.
     socket: PathBuf,
     parent_watch: bool,
 }
@@ -62,7 +87,7 @@ fn args() -> Result<Args, String> {
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
         match a.to_str() {
-            Some("--socket") => socket = Some(PathBuf::from(it.next().ok_or("--socket needs a path")?)),
+            Some(f) if f == ENDPOINT_FLAG => socket = Some(PathBuf::from(it.next().ok_or(format!("{ENDPOINT_FLAG} needs a value"))?)),
             Some("--no-parent-watch") => parent_watch = false,
             Some("--verbose") => VERBOSE.store(true, Ordering::Relaxed),
             Some("--version") => {
@@ -76,7 +101,7 @@ fn args() -> Result<Args, String> {
             _ => return Err(format!("unknown argument {a:?}; see --help")),
         }
     }
-    Ok(Args { socket: socket.ok_or("--socket <path> is required; see --help")?, parent_watch })
+    Ok(Args { socket: socket.ok_or(format!("{ENDPOINT_FLAG} is required; see --help"))?, parent_watch })
 }
 
 fn main() {
@@ -100,8 +125,42 @@ fn main() {
     std::process::exit(code);
 }
 
-async fn run(args: Args) -> i32 {
+/// Resolves with the name of the first stop signal: SIGTERM, SIGINT or SIGHUP.
+#[cfg(unix)]
+fn stop_signals() -> Option<impl std::future::Future<Output = &'static str>> {
     use tokio::signal::unix::{signal, SignalKind};
+    let (Ok(mut term), Ok(mut int), Ok(mut hup)) =
+        (signal(SignalKind::terminate()), signal(SignalKind::interrupt()), signal(SignalKind::hangup()))
+    else {
+        return None;
+    };
+    Some(async move {
+        tokio::select! {
+            _ = term.recv() => "SIGTERM",
+            _ = int.recv() => "SIGINT",
+            _ = hup.recv() => "SIGHUP",
+        }
+    })
+}
+
+/// Windows: the console's control events stand in for the signals (the application starts the core without a
+/// window, so they come only from a manual run or from the system closing the console).
+#[cfg(windows)]
+fn stop_signals() -> Option<impl std::future::Future<Output = &'static str>> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+    let (Ok(mut c), Ok(mut b), Ok(mut close)) = (ctrl_c(), ctrl_break(), ctrl_close()) else {
+        return None;
+    };
+    Some(async move {
+        tokio::select! {
+            _ = c.recv() => "Ctrl+C",
+            _ = b.recv() => "Ctrl+Break",
+            _ = close.recv() => "console closed",
+        }
+    })
+}
+
+async fn run(args: Args) -> i32 {
     let (listener, guard) = match socket::bind_private(&args.socket) {
         Ok(x) => x,
         Err(e) => {
@@ -109,9 +168,7 @@ async fn run(args: Args) -> i32 {
             return 2;
         }
     };
-    let (Ok(mut term), Ok(mut int), Ok(mut hup)) =
-        (signal(SignalKind::terminate()), signal(SignalKind::interrupt()), signal(SignalKind::hangup()))
-    else {
+    let Some(signals) = stop_signals() else {
         log("cannot install signal handlers");
         return 1;
     };
@@ -127,9 +184,7 @@ async fn run(args: Args) -> i32 {
     };
     let why = tokio::select! {
         _ = parent => "the parent is gone",
-        _ = term.recv() => "SIGTERM",
-        _ = int.recv() => "SIGINT",
-        _ = hup.recv() => "SIGHUP",
+        s = signals => s,
         r = core.exit_requested() => r,
     };
     debug(&format!("stopping: {why}"));

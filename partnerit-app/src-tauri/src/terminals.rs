@@ -87,7 +87,9 @@ impl Term {
 
 // ---- pure helpers
 
-/// The user's shell from `SHELL` when it is an absolute path to a file, else a safe fallback.
+/// The user's shell from `SHELL` when it is an absolute path to a file, else a safe fallback. Windows: PowerShell 7
+/// (`pwsh.exe`) when it is on `PATH`, else Windows PowerShell (the core's own default; `cmd.exe` is chosen by giving
+/// `argv`).
 pub fn default_argv(shell_env: Option<&str>) -> Vec<String> {
     #[cfg(unix)]
     {
@@ -99,7 +101,22 @@ pub fn default_argv(shell_env: Option<&str>) -> Vec<String> {
     #[cfg(not(unix))]
     {
         let _ = shell_env;
-        vec!["powershell.exe".to_string()]
+        vec![windows_shell(std::env::var_os("PATH").as_deref(), std::env::var_os("SystemRoot").as_deref())]
+    }
+}
+
+/// PowerShell 7 from `path` when it is there, else Windows PowerShell under `system_root`, else `powershell.exe` by
+/// name.
+#[cfg(not(unix))]
+fn windows_shell(path: Option<&std::ffi::OsStr>, system_root: Option<&std::ffi::OsStr>) -> String {
+    if let Some(p) = path.into_iter().flat_map(std::env::split_paths).map(|d| d.join("pwsh.exe")).find(|p| p.is_absolute() && p.is_file()) {
+        return p.to_string_lossy().into_owned();
+    }
+    let ps = Path::new(system_root.unwrap_or(std::ffi::OsStr::new(r"C:\Windows"))).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    if ps.is_file() {
+        ps.to_string_lossy().into_owned()
+    } else {
+        "powershell.exe".to_string()
     }
 }
 
@@ -431,6 +448,15 @@ mod tests {
             assert_eq!(default_argv(Some("relative/sh")), vec!["/bin/sh".to_string()]);
             assert_eq!(default_argv(Some("/no/such/shell")), vec!["/bin/sh".to_string()]);
             assert_eq!(default_argv(None), vec!["/bin/sh".to_string()]);
+        }
+        #[cfg(not(unix))]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let empty = std::ffi::OsString::from(dir.path());
+            let root = std::ffi::OsString::from(dir.path().join("no-windows"));
+            assert_eq!(windows_shell(Some(&empty), Some(&root)), "powershell.exe");
+            std::fs::write(dir.path().join("pwsh.exe"), b"").unwrap();
+            assert_eq!(windows_shell(Some(&empty), Some(&root)), dir.path().join("pwsh.exe").to_string_lossy());
         }
     }
 

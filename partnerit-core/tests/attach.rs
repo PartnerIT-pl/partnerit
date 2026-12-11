@@ -1,4 +1,6 @@
 //! Attach: the paint, live bytes, input, size ownership, focus, flow control and the echo latency.
+// Unix only: Unix sockets, process groups and /proc. Windows has tests/windows.rs.
+#![cfg(unix)]
 
 mod common;
 

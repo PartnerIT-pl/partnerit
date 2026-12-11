@@ -7,10 +7,15 @@
 //! involved. The write end must not be inherited by other children of the parent (Rust's standard library opens
 //! pipes close-on-exec, so it is not), or the core lives as long as they do.
 //!
-//! `unix.rs` is Linux and macOS. The Windows counterpart is the same contract on an inherited anonymous pipe as
-//! standard input: `ReadFile` fails with `ERROR_BROKEN_PIPE` once the writer's process has ended (not written yet).
+//! `unix.rs` is Linux and macOS. `windows.rs` is the same contract on an inherited anonymous pipe as standard input:
+//! `ReadFile` fails with `ERROR_BROKEN_PIPE` once the writer's process has ended.
 
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
 pub use unix::*;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;

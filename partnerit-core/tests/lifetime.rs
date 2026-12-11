@@ -1,4 +1,6 @@
 //! The core's lifetime: it ends with its parent, also when the parent is killed, and takes every program with it.
+// Unix only: Unix sockets, process groups and /proc. Windows has tests/windows.rs.
+#![cfg(unix)]
 
 mod common;
 

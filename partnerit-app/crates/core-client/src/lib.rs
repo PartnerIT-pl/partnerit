@@ -6,8 +6,8 @@
 //! * [`Client`] is the typed API over one framed connection: terminals, `server.*`, shared attaches
 //!   ([`AttachedTerminal`]) and events ([`EventStream`]).
 //!
-//! No SSH, agents, guards, UI or VT parsing here. The transport is behind [`Transport`]; only a Unix socket is
-//! implemented.
+//! No SSH, agents, guards, UI or VT parsing here. The transport is behind [`Transport`]: a Unix socket on Linux and
+//! macOS, a named pipe on Windows.
 
 pub mod attach;
 pub mod client;
@@ -24,6 +24,8 @@ pub use client::{Client, ClientOptions, OWNER_LABEL};
 pub use error::{Error, Result, RpcError};
 pub use events::{Event, EventFilter, EventStream, LostReason};
 pub use launcher::{bundled_file_name, CoreProcess, EnvPolicy, Launcher, LauncherConfig, StopReport};
+#[cfg(windows)]
+pub use transport::NamedPipeTransport;
 #[cfg(unix)]
 pub use transport::UnixTransport;
 pub use transport::Transport;
