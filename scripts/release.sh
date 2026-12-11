@@ -385,12 +385,11 @@ watch_remote() {
 }
 
 # ---------------------------------------------------------------- run the builds
+# SHA256SUMS covers the files built on this machine, written once their bytes are final (after the rpm and Arch
+# signatures, before they are uploaded). The workflow writes SHA256SUMS-<os> for its systems (scripts/checksums.sh).
 checksums() {
-  [ "$dry" = 0 ] || { echo "  + write SHA256SUMS in ${OUT#"$ROOT"/}/"; return 0; }
-  ( cd "$OUT" || exit 1
-    rm -f SHA256SUMS
-    if command -v sha256sum >/dev/null; then sha() { sha256sum "$@"; }; else sha() { shasum -a 256 "$@"; }; fi
-    find . -type f ! -name 'SHA256SUMS*' | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do sha "$f"; done > SHA256SUMS )
+  [ "$dry" = 0 ] || { echo "  + scripts/checksums.sh write ${OUT#"$ROOT"/} SHA256SUMS"; return 0; }
+  "$ROOT/scripts/checksums.sh" write "$OUT" SHA256SUMS
 }
 
 # Remote systems first (they take the longest), then the local builds while the workflow runs.

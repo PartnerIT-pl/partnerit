@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Writes and checks the SHA-256 checksum files of a release (SHA256SUMS, SHA256SUMS-<os>).
+#
+# Usage:
+#   scripts/checksums.sh write <dir> <name>
+#       Writes <dir>/<name> with one line per file under <dir> (recursively, names relative to <dir>, sorted), leaving out
+#       every file called SHA256SUMS*. Run it when the files have their final bytes (after the rpm and Arch signatures).
+#   scripts/checksums.sh merge <sums-file> <file>...
+#       For files that reach the release after <sums-file> was uploaded (the aarch64 Arch packages): run in the directory
+#       of the files; adds their lines to <sums-file> (created when missing), replacing a line of the same name.
+#   scripts/checksums.sh verify <dir> <name>...
+#       Checks that the checksum files <name>... in <dir> verify (sha256sum -c) and that every file in <dir> except the
+#       checksum files is named in exactly one of them, once. Used by scripts/e2e-checksums.sh; usable on a downloaded release.
+#
+# Which file covers which asset (the format is the one of sha256sum, so users run sha256sum -c SHA256SUMS-<os>):
+#   SHA256SUMS            the files built on the machine that runs scripts/release.sh (its own system, the server's compose file)
+#   SHA256SUMS-linux, SHA256SUMS-linux-arm64, SHA256SUMS-macos, SHA256SUMS-windows
+#                         the files of that system built by the workflow release.yml; SHA256SUMS-linux-arm64 also holds the
+#                         aarch64 Arch packages, which the workflow job arch-aarch64 adds after it made them (merge)
+# The rolling releases "apt", "arch-x86_64" and "arch-aarch64" carry signed indexes of their own and get no checksum file.
+set -euo pipefail
+
+die() { echo "checksums.sh: $*" >&2; exit 1; }
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum -- "$@"; else shasum -a 256 -- "$@"; fi; }
+sha_check() { if command -v sha256sum >/dev/null 2>&1; then sha256sum -c --quiet -- "$1"; else shasum -a 256 -c -- "$1" >/dev/null; fi; }
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  write)
+    [ $# -eq 2 ] || die "usage: write <dir> <name>"
+    dir="$1"; name="$2"
+    [ -d "$dir" ] || die "no such directory: $dir"
+    tmp="$(mktemp "${TMPDIR:-/tmp}/partnerit-sums.XXXXXX")"
+    ( cd "$dir" && find . -type f ! -name 'SHA256SUMS*' | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do sha "$f"; done ) >"$tmp"
+    mv -f "$tmp" "$dir/$name"
+    ;;
+  merge)
+    [ $# -ge 2 ] || die "usage: merge <sums-file> <file>..."
+    sums="$1"; shift
+    tmp="$(mktemp "${TMPDIR:-/tmp}/partnerit-sums.XXXXXX")"
+    if [ -f "$sums" ]; then cp "$sums" "$tmp"; fi
+    for f in "$@"; do
+      [ -f "$f" ] || die "no such file: $f"
+      # drop an older line of the same name, then add the new one
+      # (the file name starts at column 67, after 64 hex digits and two blanks; compared whole, not as a substring)
+      awk -v n="$f" 'substr($0, 67) != n' "$tmp" >"$tmp.n"
+      mv -f "$tmp.n" "$tmp"
+      sha "$f" >>"$tmp"
+    done
+    LC_ALL=C sort -k2 "$tmp" >"$sums"
+    rm -f "$tmp"
+    ;;
+  verify)
+    [ $# -ge 2 ] || die "usage: verify <dir> <name>..."
+    cd "$1"; shift
+    all="$(mktemp "${TMPDIR:-/tmp}/partnerit-sums.XXXXXX")"; covered="$(mktemp "${TMPDIR:-/tmp}/partnerit-sums.XXXXXX")"
+    for n in "$@"; do
+      [ -f "$n" ] || die "missing checksum file: $n"
+      sha_check "$n" || die "$n does not verify"
+      sed 's/^[0-9a-f]*  //' "$n" >>"$covered"
+    done
+    find . -type f ! -name 'SHA256SUMS*' | sed 's|^\./||' | LC_ALL=C sort >"$all"
+    LC_ALL=C sort "$covered" -o "$covered"
+    if ! diff -u "$all" "$covered" >&2; then
+      rm -f "$all" "$covered"
+      die "the checksum files do not cover every asset exactly once (diff above: - not covered, + extra or repeated)"
+    fi
+    echo "OK: $(wc -l <"$all" | tr -d ' ') assets, each in exactly one of: $*"
+    rm -f "$all" "$covered"
+    ;;
+  *) die "usage: checksums.sh write|merge|verify ..." ;;
+esac

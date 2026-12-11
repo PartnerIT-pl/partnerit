@@ -105,6 +105,9 @@ jobs:
 
       # After the push: when it fails nothing was published. The index files that name the packages go last, so that
       # apt never sees a Release file whose Packages file is not there yet.
+      # The rolling releases "apt", "arch-x86_64" and "arch-aarch64" carry indexes signed with the project key (InRelease,
+      # partnerit.db.sig) and signed packages, so they get no SHA256SUMS file. The release of a version has its own
+      # (scripts/checksums.sh).
       - name: Publish the APT index (release "apt")
         run: |
           set -eu

@@ -234,7 +234,9 @@ jobs:
         run: |
           set -eu
           cd "dist/release/$VERSION"
-          if command -v sha256sum >/dev/null; then sha256sum -- * > "SHA256SUMS-${{ matrix.os }}"; else shasum -a 256 -- * > "SHA256SUMS-${{ matrix.os }}"; fi
+          # The checksum file of this system, from the final bytes (the signatures are done). The aarch64 Arch packages are
+          # made later by the job arch-aarch64, which adds them to SHA256SUMS-linux-arm64.
+          "$GITHUB_WORKSPACE/scripts/checksums.sh" write . "SHA256SUMS-${{ matrix.os }}"
           # The release is made by scripts/release.sh (dispatched run) or here (tag run); wait for it for up to an hour.
           if [ "${{ github.event_name }}" = push ]; then
             gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --verify-tag --title "PartnerIT $VERSION" --generate-notes || true
@@ -272,7 +274,10 @@ jobs:
       - name: Build the aarch64 Arch packages
         run: scripts/arch.sh build "$VERSION" --assets "$PWD/assets" --arch aarch64
 
-      - name: Sign and upload
+      # Every asset of a release is named in exactly one checksum file (scripts/checksums.sh). These files exist only now, after
+      # the job "build linux-arm64" uploaded SHA256SUMS-linux-arm64, so their lines are added to it here, once the signatures
+      # are made (the .sig files are checksummed too). The job "build" has finished, so nothing else touches that file.
+      - name: Sign, upload and add to SHA256SUMS-linux-arm64
         run: |
           set -eu
           if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
@@ -282,6 +287,10 @@ jobs:
           scripts/arch.sh sign "$PWD/assets"
           cd assets
           gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- *.pkg.tar.zst *.pkg.tar.zst.sig
+          mkdir ../sums
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir ../sums --pattern SHA256SUMS-linux-arm64 || echo "No SHA256SUMS-linux-arm64 on the release yet: a new one is made."
+          "$GITHUB_WORKSPACE/scripts/checksums.sh" merge ../sums/SHA256SUMS-linux-arm64 *.pkg.tar.zst *.pkg.tar.zst.sig
+          gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- ../sums/SHA256SUMS-linux-arm64
 
   # The DNF and APT indexes need the files of every system, so this waits for all the build jobs. Windows is expected to
   # fail today, hence always(). A dispatched run does not do this (scripts/release.sh starts repos.yml itself, after its own
