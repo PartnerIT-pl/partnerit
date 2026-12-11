@@ -1,11 +1,12 @@
-// Dates and times in the interface language. `toLocaleString()` without a locale follows the browser's language, which
-// in the system WebView (and in the preview's Chromium) need not be the language the interface speaks: an English
-// window on a Polish system showed "1 lis 2026" (job-l81). Every date or time the window shows goes through here.
+// Dates, times and numbers in the interface language. `toLocaleString()` without a locale follows the browser's
+// language, which in the system WebView (and in the preview's Chromium) need not be the language the interface speaks:
+// an English window on a Polish system showed "1 lis 2026" (job-l81). Every date or time the window shows goes through
+// here, and so does every number with a fraction ("2.1 KB" / "2,1 KB", job-0t3).
 
 let locale = 'en'
 
 /**
- * Sets the locale of every date and time: the interface language (`en`, `pl`), refined by the first of the system's
+ * Sets the locale of every date, time and number: the interface language (`en`, `pl`), refined by the first of the system's
  * preferred languages in that same language, so an English interface on a British system keeps the day-month order
  * and the 24-hour clock of `en-GB`. Called once by `setupI18n`.
  */
@@ -54,4 +55,13 @@ export function logTime(value: string | number | Date): string {
   const d = asDate(value)
   if (!d) return String(value)
   return d.toDateString() === new Date().toDateString() ? timeOfDay(d) : stamp(d)
+}
+
+const numbers = new Map<string, Intl.NumberFormat>()
+/** A number with exactly `digits` fraction digits, in the interface language: "2.1" in English, "2,1" in Polish. */
+export function decimal(value: number, digits: number): string {
+  const key = `${locale}|${digits}`
+  let f = numbers.get(key)
+  if (!f) numbers.set(key, (f = new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits })))
+  return f.format(value)
 }

@@ -457,6 +457,7 @@
       "text": "Text in the summary",
       "from": "From",
       "to": "To",
+      "datesHint": "From and To are local time. The date fields use your system's regional format, which can differ from the interface language.",
       "all": "All",
       "reset": "Clear filters",
       "title": "Filters",

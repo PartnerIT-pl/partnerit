@@ -1262,6 +1262,15 @@
   min-block-size: calc(var(--target-size) + var(--space-1));
 }
 
+/* The hint of the two date fields: after the button, beside it while the row has room and under it when not, so it
+   costs the list no height of its own in a wide window and the fields keep one bottom edge. */
+.filters-note {
+  flex: 1 1 20rem;
+  align-self: center;
+  margin: 0;
+  max-inline-size: var(--measure);
+}
+
 .main-view .table-region {
   flex: 1 1 auto;
   min-block-size: 10rem;

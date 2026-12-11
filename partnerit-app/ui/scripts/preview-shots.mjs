@@ -454,11 +454,15 @@ const VIEWS = [
   ['approvals-none', 'panel=approvals&holds=0'],
   ['sessions', 'panel=sessions'],
   ['sessions-none', 'panel=sessions&empty=1'],
+  // The panel scrolled to its end: the last session's buttons clear of the status bar (job-0t3).
+  ['sessions-end', 'panel=sessions'],
   ['sync', 'panel=sync&sync=offline'],
   ['sync-problem', 'panel=sync&sync=problem'],
   ['audit', 'view=audit&filters=open'],
   ['audit-failed', 'view=audit&filters=open&outcome=failed'],
   ['audit-folded', 'view=audit&filters=closed'],
+  // The last record unfolded and the list scrolled to its end: nothing of it under the status bar (job-0t3).
+  ['audit-end', 'view=audit&filters=closed'],
   ['audit-none', 'view=audit&empty=1'],
   ['audit-launch-warnings', 'view=audit&filters=closed'],
   ['incidents', 'view=incidents'],
@@ -580,7 +584,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
+const CRAMPED = new Set(['sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -594,6 +598,15 @@ if (!args.includes('--no-shots')) {
       // Only the view named 'audit' unfolds a record; 'audit-failed' shows the filtered list whole.
       if (view === 'audit') {
         await evaluate(`document.querySelectorAll('[data-testid=audit-toggle]')[6]?.click()`)
+        await sleep(200)
+      }
+      // A scroll pane's end: the last record unfolded (audit), then every pane that scrolls moved to its end.
+      if (view === 'audit-end') {
+        await evaluate(`[...document.querySelectorAll('[data-testid=audit-toggle]')].pop()?.click()`)
+        await sleep(200)
+      }
+      if (view === 'sessions-end' || view === 'audit-end') {
+        await evaluate(`for (const e of document.querySelectorAll('.side-panel, .main-view, .table-region')) e.scrollTop = e.scrollHeight`)
         await sleep(200)
       }
       // The tunnelled VNC row with the path of its tunnel's local socket unfolded.

@@ -1,6 +1,7 @@
 // Translated texts for things that come from Rust as codes plus data.
 import type { AgentEnded, ApiError, HoldOrigin, HoldSection } from './api'
 import type { CloseInfo } from './terminal-session'
+import { decimal } from './datetime'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
@@ -45,7 +46,10 @@ export function agentEndText(t: T, cli: string, e: Pick<AgentEnded, 'reason' | '
   return t('agent.ended.unknown', { cli })
 }
 
-/** A size in bytes as the gate writes it (`4.0 KB`); units are not translated. */
+/**
+ * A size in bytes in the gate's units (`4.0 KB`), with the decimal separator of the interface language (`4,0 KB` in
+ * Polish); the units themselves are the same in both languages.
+ */
 export function formatSize(bytes: number): string {
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   let n = bytes
@@ -54,7 +58,7 @@ export function formatSize(bytes: number): string {
     n /= 1024
     i++
   }
-  return i === 0 ? `${n} B` : `${n.toFixed(1)} ${units[i]}`
+  return i === 0 ? `${decimal(n, 0)} B` : `${decimal(n, 1)} ${units[i]}`
 }
 
 /** `m:ss`. */

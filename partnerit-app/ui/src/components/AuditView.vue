@@ -408,14 +408,18 @@ onBeforeUnmount(() => {
           </span>
         </FormField>
         <FormField id="audit-filter-from" :label="t('audit.filter.from')">
-          <input id="audit-filter-from" v-model="draft.from" name="audit-from" type="datetime-local" class="input" data-testid="audit-filter-from" />
+          <input id="audit-filter-from" v-model="draft.from" name="audit-from" type="datetime-local" class="input" aria-describedby="audit-filter-dates-hint" data-testid="audit-filter-from" />
         </FormField>
         <FormField id="audit-filter-to" :label="t('audit.filter.to')">
-          <input id="audit-filter-to" v-model="draft.to" name="audit-to" type="datetime-local" class="input" data-testid="audit-filter-to" />
+          <input id="audit-filter-to" v-model="draft.to" name="audit-to" type="datetime-local" class="input" aria-describedby="audit-filter-dates-hint" data-testid="audit-filter-to" />
         </FormField>
         <div class="filters-end">
           <button type="submit" class="btn btn-primary" data-testid="audit-filter-apply"><Icon name="filter" />{{ t('audit.filter.apply') }}</button>
         </div>
+        <!-- The date fields are the system's own controls: their empty pattern ("mm/dd/yyyy", "dd.mm.rrrr") comes from
+             the system's regional settings and the page cannot translate it. A persistent hint says so, instead of a
+             placeholder of our own (forms/forms: format instructions in helper text tied with aria-describedby). -->
+        <p id="audit-filter-dates-hint" class="field-hint filters-note" data-testid="audit-filter-dates-hint">{{ t('audit.filter.datesHint') }}</p>
       </div>
     </form>
 

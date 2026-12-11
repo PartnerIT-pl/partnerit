@@ -457,6 +457,7 @@
       "text": "Tekst w podsumowaniu",
       "from": "Od",
       "to": "Do",
+      "datesHint": "„Od” i „Do” to czas lokalny. Pola dat mają format z ustawień regionalnych systemu, który może się różnić od języka interfejsu.",
       "all": "Wszystko",
       "reset": "Wyczyść filtry",
       "title": "Filtry",
