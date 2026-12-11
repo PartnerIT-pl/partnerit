@@ -72,6 +72,9 @@
 //                         login) or starts the tools (the band goes away)
 //   toolsdetail=open      with tools=<reason>: the technical details unfolded
 //   agenterror=tools      the Copilot tab (tab=3) is refused because the tools did not start
+//   theme=<slug>          the window runs on an Omarchy desktop whose theme is <slug>, one of omarchy-themes.json
+//                         (tokyo-night, catppuccin-latte, gruvbox, rose-pine, legacy-ansi), and follows it
+//   themeoff=1            with theme=<slug>: following the theme is switched off (the window's own colours)
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
@@ -89,6 +92,8 @@ import '../style.css'
 import * as D from './desktop-mock'
 import * as F from './fixtures'
 import { kbPreview } from './kb-mock'
+import OMARCHY_THEMES from './omarchy-themes.json'
+import type { DesktopPalette } from '../desktop-theme'
 
 const q = new URLSearchParams(location.search)
 if (q.get('fallback') === '1') forceFallback()
@@ -150,6 +155,13 @@ let agents: AgentView[] = empty
 let askAgain = dialog === 'again' ? 1 : 0
 const standalone = q.get('mode') === 'standalone'
 const pinned = q.get('pinned') === '1'
+/** The Omarchy theme of theme=<slug> (desktop-theme.ts), and whether the window follows it. */
+const themeSlug = q.get('theme')
+const themeFixture = themeSlug ? (OMARCHY_THEMES as Record<string, { mode: string; colors: Record<string, string> }>)[themeSlug] : undefined
+if (themeSlug && !themeFixture) console.warn(`preview: no Omarchy theme fixture ${themeSlug}`)
+const themeSettings = { detected: Boolean(themeFixture), enabled: q.get('themeoff') !== '1' }
+const themePalette = (): DesktopPalette | null =>
+  themeFixture && themeSettings.enabled ? { source: 'omarchy', name: themeSlug, mode: themeFixture.mode === 'light' ? 'light' : 'dark', colors: { ...themeFixture.colors } } : null
 const syncState = (standalone ? 'disabled' : (q.get('sync') ?? 'up_to_date')) as SyncView['state']
 const workMode: WorkModeState = {
   value: screen === 'mode-choice' ? null : standalone ? 'standalone' : 'server',
@@ -218,6 +230,14 @@ mockIPC(
     switch (cmd) {
       case 'get_locale':
         return q.get('lang') ?? 'en'
+      case 'desktop_theme_get':
+        return themePalette()
+      case 'desktop_theme_settings':
+        return { ...themeSettings }
+      case 'desktop_theme_set_enabled':
+        themeSettings.enabled = Boolean(args.enabled)
+        void emit('desktop_theme_changed', themePalette())
+        return null
       case 'app_state':
         if (screen === 'mode-choice') return state('mode_choice')
         if (screen === 'login') return state('login', { notice: q.get('notice') })

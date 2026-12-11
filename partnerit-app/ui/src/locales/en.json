@@ -171,6 +171,17 @@
       "willRestart": "The change ends every terminal, session and agent and restarts the application. You confirm it in the next step.",
       "change": "Change the mode…",
       "pinned": "The work mode of this installation is set by the PARTNERIT_WORK_MODE environment variable and cannot be changed here."
+    },
+    "theme": {
+      "legend": "Appearance",
+      "follow": "Follow the Omarchy theme",
+      "hint": "The window takes its colours and its light or dark mode from your Omarchy theme, and changes when you switch themes. Colours too close to read are made lighter or darker.",
+      "inUse": "In use now: {name}.",
+      "inUseUnnamed": "The Omarchy theme is in use now.",
+      "off": "Off: the window uses its own colours and follows the system's light or dark setting.",
+      "missing": "The current Omarchy theme could not be read, so the window uses its own colours.",
+      "forced": "The system's contrast colours are on, and they take precedence over the theme.",
+      "unreadable": "Some colours of this theme are too close to each other to be read, so the window keeps its own colours."
     }
   },
   "prompt": {

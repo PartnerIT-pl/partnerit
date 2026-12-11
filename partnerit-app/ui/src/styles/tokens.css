@@ -7,6 +7,9 @@
  *   1. the fallback default (light),
  *   2. the fallback dark values under `prefers-color-scheme: dark` (WebViews without `light-dark()`),
  *   3. `light-dark()` where it is supported (it follows `color-scheme`, which also themes scrollbars and controls).
+ * When the window follows a desktop theme (Omarchy), desktop-theme.ts sets every colour role on the root element from
+ * the theme's palette (desktop-palette.mjs), over these blocks; the raw `-l`/`-d` values stay the fallback of a key the
+ * theme lacks. Forced colours take the roles back.
  * Do not set a font size on the root: the operating system's text scale must reach the page (respect-os-text-scale).
  */
 :root {

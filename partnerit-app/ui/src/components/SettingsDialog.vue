@@ -10,9 +10,14 @@
 // variable PARTNERIT_WORK_MODE pins the mode, the group is disabled, there is no button, and a note says who set it.
 // While the confirmation is open the settings stay open under it but are not painted: one question is on screen, not
 // two dialogs one over the other.
+//
+// The second setting, shown only where the window found an Omarchy desktop, is following its theme: a switch (forms/
+// switch: a native checkbox with the `switch` attribute, `role="switch"` where the WebView does not know it) that takes
+// effect at once, with a line under it that says what the window shows now (desktop-theme.ts, `inForce`).
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { WorkMode } from '../api'
+import { asApiError, type WorkMode } from '../api'
+import { desktopTheme, setDesktopThemeEnabled, themeTitle } from '../desktop-theme'
 import { WORK_MODES } from '../mode'
 import { app } from '../state'
 import { errorText } from '../text'
@@ -33,6 +38,35 @@ const envError = computed(() => (work.value.error ? errorText(t, te, { code: wor
 
 function submit(): void {
   if (work.value.editable && changed.value) asking.value = selected.value
+}
+
+const themeError = ref<string | null>(null)
+/** What the line under the switch says: what the window shows now, and why when it is not the theme. */
+const themeState = computed(() => {
+  const name = themeTitle(desktopTheme.palette)
+  if (!desktopTheme.settings.enabled) return t('settings.theme.off')
+  switch (desktopTheme.inForce) {
+    case 'theme':
+      return name ? t('settings.theme.inUse', { name }) : t('settings.theme.inUseUnnamed')
+    case 'forced':
+      return t('settings.theme.forced')
+    case 'unreadable':
+      return t('settings.theme.unreadable')
+    default:
+      return t('settings.theme.missing')
+  }
+})
+
+async function toggleTheme(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement
+  themeError.value = null
+  try {
+    await setDesktopThemeEnabled(input.checked)
+  } catch (err) {
+    // The switch shows the state in force again.
+    input.checked = desktopTheme.settings.enabled
+    themeError.value = errorText(t, te, asApiError(err))
+  }
 }
 
 /** Cancel changes nothing: the group shows the mode in force again, and the keyboard is on it. */
@@ -87,6 +121,26 @@ async function cancelled(): Promise<void> {
         </template>
         <p v-if="envError" class="quiet-note" data-testid="work-mode-env-error"><Icon name="info" /><span>{{ envError }}</span></p>
       </form>
+      <section v-if="desktopTheme.settings.detected" class="setting" data-testid="desktop-theme-setting" :data-enabled="desktopTheme.settings.enabled" :data-in-force="desktopTheme.inForce" aria-labelledby="desktop-theme-legend">
+        <h3 id="desktop-theme-legend" class="setting-legend">{{ t('settings.theme.legend') }}</h3>
+        <div class="setting-choice">
+          <label class="choice">
+            <input
+              type="checkbox"
+              switch
+              role="switch"
+              :checked="desktopTheme.settings.enabled"
+              aria-describedby="desktop-theme-hint desktop-theme-state"
+              data-testid="desktop-theme-switch"
+              @change="toggleTheme"
+            />
+            <span>{{ t('settings.theme.follow') }}</span>
+          </label>
+          <p id="desktop-theme-hint" class="field-hint">{{ t('settings.theme.hint') }}</p>
+        </div>
+        <p id="desktop-theme-state" class="setting-state" data-testid="desktop-theme-state">{{ themeState }}</p>
+        <p v-if="themeError" class="message" data-tone="danger" role="alert" data-testid="desktop-theme-error"><Icon name="alert" /><span>{{ themeError }}</span></p>
+      </section>
     </div>
   </ModalDialog>
   <WorkModeConfirm v-if="asking" :key="asking" :mode="asking" @cancel="cancelled" />

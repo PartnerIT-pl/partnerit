@@ -3,6 +3,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { markRaw, reactive } from 'vue'
+import { TOKENS_CHANGED_EVENT } from './desktop-theme'
 import { api, asApiError, Channel, type ApiError, type OpenRequest, type StreamMessage } from './api'
 
 export interface CloseInfo {
@@ -57,7 +58,8 @@ function luminance(colour: string): number {
 }
 
 /**
- * The theme from the page's tokens, so the terminal follows the light or dark scheme with the rest of the window. Each
+ * The theme from the page's tokens, so the terminal follows the light or dark scheme, and the desktop theme when the
+ * window follows one (desktop-theme.ts sets the same tokens), with the rest of the window. Each
  * token is resolved through a probe element, which works whether the tokens use `light-dark()` or the media-query
  * fallback.
  *
@@ -99,6 +101,14 @@ function currentTheme(): ITheme {
     for (const [name, token] of THEME_TOKENS) {
       const value = read(`var(${token})`)
       if (value) theme[name] = value
+    }
+    // The terminal's own scrollbar: the control boundary's colour, translucent at rest and firmer under the pointer,
+    // so it follows the scheme and a desktop theme instead of xterm's fixed grey.
+    const thumb = read('var(--border-strong)')
+    if (thumb) {
+      theme.scrollbarSliderBackground = `${thumb}80`
+      theme.scrollbarSliderHoverBackground = `${thumb}b3`
+      theme.scrollbarSliderActiveBackground = `${thumb}e6`
     }
   }
   probe.remove()
@@ -195,6 +205,8 @@ export class TerminalSession {
     this.term.open(host)
     this.fitNow()
     for (const q of WATCHED) q.addEventListener('change', this.onScheme)
+    // The desktop theme (desktop-theme.ts) changed the colour roles: a new theme, the switch, or the theme taken back.
+    window.addEventListener(TOKENS_CHANGED_EVENT, this.onScheme)
     this.observer = new ResizeObserver(() => this.scheduleFit())
     this.observer.observe(host)
     try {
@@ -247,6 +259,7 @@ export class TerminalSession {
     window.clearTimeout(this.resizeTimer)
     this.observer?.disconnect()
     for (const q of WATCHED) q.removeEventListener('change', this.onScheme)
+    window.removeEventListener(TOKENS_CHANGED_EVENT, this.onScheme)
     const id = this.id
     this.term.dispose()
     if (id) await api.close(id).catch(() => {})

@@ -632,6 +632,41 @@ if (!args.includes('--no-shots')) {
       await lint(name)
     }
   }
+  // Omarchy themes (desktop-theme.ts, fixtures in src/preview/omarchy-themes.json): the main views in each, with the
+  // system set to the other scheme than the theme's, so the pictures show that the theme decides; a small window at
+  // 200 % text; the switch off on a light and a dark system; and the system's contrast colours over a theme.
+  const themeModes = JSON.parse(readFileSync(join(ui, 'src/preview/omarchy-themes.json'), 'utf8'))
+  const THEME_VIEWS = [
+    ['terminal', 'tab=1&tabs=mixed'],
+    ['sessions', 'panel=sessions'],
+    ['audit', 'view=audit&filters=open'],
+    ['approvals', 'panel=approvals'],
+    ['settings', 'dialog=settings'],
+  ]
+  const THEME_SHOTS = []
+  for (const slug of ['tokyo-night', 'catppuccin-latte', 'gruvbox', 'rose-pine']) {
+    const otherScheme = { dark: themeModes[slug].mode !== 'dark' }
+    for (const [view, query] of THEME_VIEWS) THEME_SHOTS.push([`theme-${slug}-${view}`, `${query}&theme=${slug}`, otherScheme])
+    for (const view of ['terminal', 'settings'])
+      THEME_SHOTS.push([`theme-${slug}-${view}--text200-narrow`, `${THEME_VIEWS.find(([v]) => v === view)[1]}&theme=${slug}`, { ...otherScheme, width: 800, height: 600, scale: 2 }])
+  }
+  THEME_SHOTS.push(['theme-off-settings--light', 'dialog=settings&theme=tokyo-night&themeoff=1', {}])
+  THEME_SHOTS.push(['theme-off-settings--dark', 'dialog=settings&theme=tokyo-night&themeoff=1', { dark: true }])
+  THEME_SHOTS.push(['theme-off-terminal--dark', 'tab=1&tabs=mixed&theme=tokyo-night&themeoff=1', { dark: true }])
+  THEME_SHOTS.push(['theme-gruvbox-settings--forced', 'dialog=settings&theme=gruvbox', { forced: true, dark: true }])
+  THEME_SHOTS.push(['theme-rose-pine-settings--pl', 'dialog=settings&theme=rose-pine&lang=pl', {}])
+  for (const [name, query, opts] of THEME_SHOTS) {
+    if (only && !name.includes(only)) continue
+    await setup(opts)
+    await open(query)
+    // In a small window at 200 % text the dialog's body scrolls: show its end, where the theme's switch is.
+    if (name.includes('settings--text200-narrow')) {
+      await evaluate(`document.querySelector('[data-testid=desktop-theme-setting]')?.scrollIntoView({ block: 'end' })`)
+      await sleep(200)
+    }
+    await shot(name)
+    await lint(name)
+  }
   console.log(`screenshots: ${files.length} file(s) in ${out}`)
   for (const [finding, where] of lintSeen) console.log(`LINT: ${finding} [${where.length}: ${where.slice(0, 6).join(', ')}${where.length > 6 ? ', …' : ''}]`)
   console.log(lintFindings ? `layout: ${lintSeen.size} kind(s) of finding in ${lintFindings} place(s)` : `layout: nothing found in ${files.length} page(s)`)
@@ -1377,6 +1412,37 @@ async function keyChecks(mode, extra) {
     await open(`mode=standalone&pinned=1&dialog=settings${extra}`)
     ok(await evaluate(`[...document.querySelectorAll('[data-testid=work-mode-setting] input')].every((r) => r.matches(':disabled'))`), 'a mode set by the environment is shown read-only', 'a radio button is enabled')
     ok((await active()) === 'settings-close' && !(await shown('work-mode-change')), 'with the keyboard on Close and no change button', await active())
+  })
+
+  // Following the Omarchy theme (desktop-theme.ts): the switch in the settings, reached and turned with the keyboard.
+  await group(mode, 'following the desktop theme', async (ok) => {
+    const root = (p) => evaluate(`getComputedStyle(document.documentElement).getPropertyValue('${p}').trim()`)
+    const followed = () => evaluate(`document.documentElement.dataset.desktopTheme ?? null`)
+    const setting = (attr) => evaluate(`document.querySelector('[data-testid=desktop-theme-setting]')?.dataset.${attr} ?? null`)
+    await open(`dialog=settings${extra}`)
+    ok(!(await shown('desktop-theme-setting')), 'without an Omarchy desktop the settings have no theme switch', 'the switch is shown')
+    // The system is light, the theme dark: the theme decides.
+    await open(`theme=tokyo-night&dialog=settings${extra}`)
+    ok((await followed()) === 'tokyo-night' && (await root('--surface')) === '#1a1b26' && (await root('color-scheme')) === 'dark', 'a dark Omarchy theme colours the window, also on a light system', `${await followed()} ${await root('--surface')} ${await root('color-scheme')}`)
+    let tabs = 0
+    while ((await active()) !== 'desktop-theme-switch' && tabs < 6) {
+      await key('Tab')
+      tabs++
+    }
+    ok((await active()) === 'desktop-theme-switch', 'Tab reaches the switch after the work mode', await active())
+    ok((await evaluate(`document.activeElement.getAttribute('role') === 'switch' && document.activeElement.checked`)), 'it is a switch, and on', 'not a switch that is on')
+    await key('Space')
+    await sleep(300)
+    ok((await count('desktop_theme_set_enabled')) === 1 && (await setting('enabled')) === 'false', 'Space turns it off, once', `${await count('desktop_theme_set_enabled')} ${await setting('enabled')}`)
+    // The role is the window's own again: its light value, alone or inside light-dark().
+    ok((await followed()) === null && (await root('--surface')).includes(await root('--surface-l')), "and the window's own colours are back", `${await followed()} ${await root('--surface')}`)
+    ok((await active()) === 'desktop-theme-switch', 'with the keyboard still on the switch', await active())
+    await key('Space')
+    await sleep(300)
+    ok((await followed()) === 'tokyo-night' && (await setting('inForce')) === 'theme', 'Space turns it on again', `${await followed()} ${await setting('inForce')}`)
+    await key('Escape')
+    await sleep(300)
+    ok(!(await shown('settings-dialog')) && (await followed()) === 'tokyo-night', 'Escape closes the settings and the theme stays', `${await shown('settings-dialog')} ${await followed()}`)
   })
 
   // The standalone mode: nothing of the synchronisation is shown or reachable.

@@ -6,8 +6,13 @@
 //   - the three blocks which map the roles (light fallback, dark fallback, light-dark()) list the same roles, so the
 //     two ways a WebView may resolve the scheme give the same colours.
 // The rendered check (scripts/preview-shots.mjs) measures the text that is really on each preview page.
-// Usage: node scripts/check-contrast.mjs [--verbose]
+// A third check holds the desktop themes the window can follow to the same pairs: the mapping of a theme's palette onto
+// the roles (src/desktop-palette.mjs, the code the page runs) over the preview's theme fixtures, at the usual limits and
+// at the limits of `prefers-contrast: more`.
+// Usage: node scripts/check-contrast.mjs [--verbose] [--omarchy-dir <dir with <theme>/colors.toml>]
 import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { mapPalette, ROLES } from '../src/desktop-palette.mjs'
 import { PAIRS, ratio, readTokens } from './contrast-pairs.mjs'
 
 const verbose = process.argv.includes('--verbose')
@@ -81,10 +86,57 @@ for (const [block, set] of [['light fallback', light], ['dark fallback', dark], 
   }
 }
 
+// ---- desktop themes: the mapping of a theme's palette onto the roles (src/desktop-palette.mjs) meets the same pairs
+// The mapping sets every plain colour role of tokens.css, and no other.
+const plain = roles.filter((r) => !['backdrop', 'shadow'].includes(r))
+const unmapped = plain.filter((r) => !ROLES.includes(r))
+const unknown = ROLES.filter((r) => !roles.includes(r))
+if (unmapped.length || unknown.length) {
+  failed++
+  lines.push(`FAIL the desktop-theme mapping (src/desktop-palette.mjs ROLES) ${unmapped.length ? `does not set ${unmapped.join(', ')}` : ''}${unknown.length ? ` sets roles tokens.css does not have: ${unknown.join(', ')}` : ''}`)
+}
+// The preview's fixtures (copies of real Omarchy themes, and one in the legacy ANSI form), and with
+// --omarchy-dir <dir> every <dir>/<theme>/colors.toml (for example /usr/share/omarchy/themes), read only.
+const themes = Object.entries(JSON.parse(readFileSync(new URL('../src/preview/omarchy-themes.json', import.meta.url), 'utf8')))
+const dirArg = process.argv.indexOf('--omarchy-dir')
+if (dirArg > 0) {
+  const dir = process.argv[dirArg + 1]
+  for (const name of readdirSync(dir).sort()) {
+    let text
+    try {
+      text = readFileSync(join(dir, name, 'colors.toml'), 'utf8')
+    } catch {
+      continue
+    }
+    const colors = {}
+    let mode = 'dark'
+    for (const m of text.matchAll(/^\s*([A-Za-z0-9_]+)\s*=\s*["']([^"']*)["']/gm)) {
+      if (m[1] === 'mode') mode = m[2].toLowerCase() === 'light' ? 'light' : 'dark'
+      else if (/^#[0-9a-fA-F]{6}$/.test(m[2])) colors[m[1]] = m[2].toLowerCase()
+    }
+    themes.push([`${name} (${dir})`, { mode, colors }])
+  }
+}
+const own = (role, scheme) => raw[scheme].get(role)
+const LIMITS = [
+  ['', {}],
+  [' with more contrast', { text: 7, nonText: 4.5 }],
+]
+let mappings = 0
+for (const [name, palette] of themes) {
+  for (const [label, limits] of LIMITS) {
+    const m = mapPalette(palette, own, limits)
+    mappings++
+    for (const f of m.failures) lines.push(`FAIL theme ${name}${label}: ${f}`)
+    if (m.failures.length) failed++
+    if (verbose && !label) lines.push(`ok   theme ${name}: ${m.scheme}, ${m.adjusted.length} role(s) moved to meet a pair${m.adjusted.length ? ` (${m.adjusted.map((a) => `${a.role} ${a.from}->${a.to}`).join(', ')})` : ''}${m.fallback.length ? `; the window's own value for ${m.fallback.join(', ')}` : ''}`)
+  }
+}
+
 for (const l of lines) console.log(l)
 const measured = PAIRS.length * 2
 if (failed) {
-  console.error(`contrast: ${failed} problem(s) in ${measured} pairs and ${roles.length} roles`)
+  console.error(`contrast: ${failed} problem(s) in ${measured} pairs and ${roles.length} roles, ${mappings} desktop-theme mapping(s)`)
   process.exit(1)
 }
-console.log(`contrast OK: ${measured} pairs (light and dark) meet their limits; ${roles.length} roles mapped in all three blocks; every role a stylesheet uses is measured`)
+console.log(`contrast OK: ${measured} pairs (light and dark) meet their limits; ${roles.length} roles mapped in all three blocks; every role a stylesheet uses is measured; ${themes.length} desktop theme(s) map onto the roles and meet all ${PAIRS.length} pairs, also with more contrast (7:1 and 4.5:1)`)

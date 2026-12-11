@@ -171,6 +171,17 @@
       "willRestart": "Zmiana kończy wszystkie terminale, sesje i agentów oraz uruchamia aplikację ponownie. Potwierdzisz ją w następnym kroku.",
       "change": "Zmień tryb…",
       "pinned": "Tryb pracy tej instalacji ustawia zmienna środowiskowa PARTNERIT_WORK_MODE i nie można go tu zmienić."
+    },
+    "theme": {
+      "legend": "Wygląd",
+      "follow": "Używaj motywu Omarchy",
+      "hint": "Okno bierze kolory oraz tryb jasny lub ciemny z Twojego motywu Omarchy i zmienia się razem z nim. Kolory, które za słabo odcinają się od tła, rozjaśnia lub przyciemnia.",
+      "inUse": "Teraz: {name}.",
+      "inUseUnnamed": "Okno używa teraz motywu Omarchy.",
+      "off": "Wyłączone: okno ma własne kolory i jasny lub ciemny tryb systemu.",
+      "missing": "Nie udało się odczytać bieżącego motywu Omarchy, więc okno ma własne kolory.",
+      "forced": "Włączone są kontrastowe kolory systemu i mają pierwszeństwo przed motywem.",
+      "unreadable": "Część kolorów tego motywu za słabo się od siebie odróżnia, więc okno zostaje przy własnych kolorach."
     }
   },
   "prompt": {

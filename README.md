@@ -108,6 +108,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Knowledge base | collected facts and a generated architecture description per system, as agent memory | in progress: Linux collectors verified; Systems view built |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; the issue panel in the window is not built |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
+| Omarchy theme | on an Omarchy desktop the window takes the colours and the light or dark mode of the current theme and changes with it; colours too close to read are made lighter or darker (WCAG 2.2 limits); "Follow the Omarchy theme" in Settings turns it off | in progress: checked in the page preview with copies of four Omarchy themes, not yet in a window run on Omarchy |
 | Interface language | English, or Polish when the system language (app) is Polish; the server's pages follow the browser's `Accept-Language` or a language chosen per user | works on Linux (app); server: works, the choice is in the account panel |
 
 <details>
@@ -491,7 +492,7 @@ feature that release builds do not contain.
 ```bash
 cd partnerit-app/ui
 npm run preview:ui                               # every view in its states with fake data, http://127.0.0.1:5174/preview.html
-npm run check:contrast                           # colour pairs of both themes against WCAG 2.2
+npm run check:contrast                           # colour pairs of both schemes and of the Omarchy theme fixtures against WCAG 2.2
 ../../scripts/run-limited.sh npm run screenshots # screenshots, layout lint and keyboard checks of every view
 ```
 

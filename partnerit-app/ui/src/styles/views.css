@@ -338,6 +338,24 @@
   font-weight: var(--weight-strong);
 }
 
+/* The next setting: a line between the two, no card around either. */
+.setting + .setting {
+  padding-block-start: var(--space-4);
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+/* A setting with one control has a heading instead of a fieldset's legend, with the legend's look. */
+.setting-legend {
+  margin: 0;
+  font-size: inherit;
+}
+
+/* What the setting does now (the theme in force, or why not): ordinary text, after the control and its hint. */
+.setting-state {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
 .setting-choice + .setting-choice {
   margin-block-start: var(--space-2);
 }
