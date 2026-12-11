@@ -104,6 +104,10 @@ E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" E
 "${LIM[@]}" npx tsx tests/params-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
+# The order of the hosts of a system in a registry lookup (most recently seen first, ties by host id).
+"${LIM[@]}" npx tsx tests/registry-order-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
+
 # Synchronisation intake: checks that need no server (tokens, secret rules, validation), then the HTTP scenarios.
 "${LIM[@]}" npx tsx tests/sync-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))

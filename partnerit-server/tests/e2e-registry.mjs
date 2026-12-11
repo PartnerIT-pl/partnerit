@@ -214,6 +214,10 @@ const dHost = detail.data?.hosts?.find((h) => h.host_id === HA)
 check(detail.data?.system?.name === 'Billing' && dHost?.machine_name === 'web01' && dHost.fingerprints[0].value === FP1 && dHost.addresses.length === 2 && dHost.current_facts === 2,
   'the knowledge detail shows the machine name, addresses and fingerprints of a host', JSON.stringify(detail.data?.hosts))
 
+// A newer value of one fact: the host's last-seen time moves, which must reach the lookup's order the same way at intake and in a rebuild.
+const upKbA2 = await send(devA, 'kb', [{ seq: 7, at: '2026-12-05T11:10:00Z', system_id: S, kind: 'fact_added', fact_id: F('a4'), host_id: HA, fact: fact(F('a4'), HA, 'net.hostname', 'web01-renamed', '2026-12-05T11:10:00Z') }])
+check(stored(upKbA2), 'station A uploads a newer value of one fact', upKbA2.res.text)
+
 // ---- a repeated upload changes nothing ----
 const snapshotRoutes = ['/api/manager/knowledge/registry?limit=200', `/api/manager/knowledge/systems/${S}`, '/api/manager/knowledge/systems?limit=200']
 const before = await Promise.all(snapshotRoutes.map(async (r) => (await get('mgr', r)).text))
@@ -235,8 +239,10 @@ const firstDiff = [...beforeLookup].findIndex((c, i) => c !== rebuiltLookup[i])
 check(before.every((t, i) => t === rebuilt[i]) && rebuiltLookup === beforeLookup,
   'after a rebuild of the models from the stored items every answer is the same', snapshotRoutes.filter((_, i) => before[i] !== rebuilt[i]).join() + (rebuiltLookup === beforeLookup ? '' : ` lookup differs at ${firstDiff}: ${beforeLookup.slice(Math.max(0, firstDiff - 120), firstDiff + 80)} ==> ${rebuiltLookup.slice(Math.max(0, firstDiff - 120), firstDiff + 80)}`))
 
-// (Kept after the rebuild check on purpose: uploading a newer fact before it changes the order of the hosts in the lookup after a
-// rebuild, a separate matter from what these checks cover.)
+const orderOf = (text) => JSON.parse(text).systems.find((s) => s.system_id === S)?.hosts.map((h) => h.host_id).join()
+check(orderOf(rebuiltLookup) === [HB, HA].join() && orderOf(beforeLookup) === orderOf(rebuiltLookup),
+  'the lookup lists the hosts of a system the most recently seen first (HB 2026-12-06 before HA 2026-12-05T11:10), the same after a rebuild', `${orderOf(beforeLookup)} / ${orderOf(rebuiltLookup)}`)
+
 // ---- names behind the references of the rows, the fact history, the registry's knowledge flag ----
 const incidentAt = (id, user, at, ref) => ({
   v: 1, kind: 'incident', incident_id: id, id, who: { user, conversation: 'conv-names' }, where: { system: ref.system, host: ref.host, session: 'sess-names' },
@@ -261,8 +267,6 @@ const days = async (query) => (await get('mgr', `/api/manager/incidents?conversa
 check((await days('to=2026-12-08')) === 2 && (await days('to=2026-12-07')) === 0 && (await days('from=2026-12-08&to=2026-12-08')) === 2 && (await days('to=2026-12-08T09:10:00Z')) === 1,
   'a date alone as `to` includes the whole day; a date-time keeps its exact time')
 
-const upKbA2 = await send(devA, 'kb', [{ seq: 7, at: '2026-12-05T11:10:00Z', system_id: S, kind: 'fact_added', fact_id: F('a4'), host_id: HA, fact: fact(F('a4'), HA, 'net.hostname', 'web01-renamed', '2026-12-05T11:10:00Z') }])
-check(stored(upKbA2), 'station A uploads a newer value of one fact', upKbA2.res.text)
 const hist = (await get('mgr', `/api/manager/knowledge/systems/${S}/facts?history=1&key=net.hostname&sort=collected_at&order=desc`)).data
 const cur = (await get('mgr', `/api/manager/knowledge/systems/${S}/facts?key=net.hostname`)).data
 check(hist?.items?.length === 2 && hist.items[0].fact_id === F('a4') && hist.items[0].current === true && hist.items[1].fact_id === F('a2') && hist.items[1].current === false && hist.items.every((f) => f.host_name === 'web01'),

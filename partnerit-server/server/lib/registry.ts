@@ -167,6 +167,14 @@ export function parseLookup(body: unknown): { fingerprints: Array<{ kind: string
   return { fingerprints, machineName: typeof name === 'string' && name.length > 0 ? name : null }
 }
 
+/**
+ * The order of the hosts of one system in a lookup: the most recently seen first, ties by host id. Without this the order
+ * was the physical order of the placement rows, which differs between rows written at intake and rows a rebuild writes.
+ */
+export function byLastSeen<T extends { hostId: string }>(hosts: T[], seenAt: (hostId: string) => number): T[] {
+  return [...hosts].sort((a, b) => seenAt(b.hostId) - seenAt(a.hostId) || (a.hostId < b.hostId ? -1 : a.hostId > b.hostId ? 1 : 0))
+}
+
 /** The systems that hold a host with one of the fingerprints (POST /api/sync/registry/lookup). */
 export async function lookup(db: Db, request: ReturnType<typeof parseLookup>) {
   const matches = await db
@@ -193,8 +201,9 @@ export async function lookup(db: Db, request: ReturnType<typeof parseLookup>) {
   const sys = new Map(systems.map((s) => [s.systemId, s]))
   const answer = systemIds.map((id) => {
     const s = sys.get(id)
-    const mine = placements.filter((p) => p.systemId === id).map((p) => byHost.get(p.hostId)).filter((h): h is typeof hosts[number] => !!h)
-    const latest = Math.max(...mine.map((h) => seen.get(h.hostId)?.at.getTime() ?? 0))
+    const seenAt = (hostId: string) => seen.get(hostId)?.at.getTime() ?? 0
+    const mine = byLastSeen(placements.filter((p) => p.systemId === id).map((p) => byHost.get(p.hostId)).filter((h): h is typeof hosts[number] => !!h), seenAt)
+    const latest = Math.max(...mine.map((h) => seenAt(h.hostId)))
     return {
       latest,
       system: {
