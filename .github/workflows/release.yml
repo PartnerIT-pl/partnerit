@@ -154,6 +154,14 @@ jobs:
         if: ${{ !matrix.blocked }}
         run: cargo install tauri-cli --version '^2' --locked
 
+      # The terminal core's .deb and .rpm are made by cargo-deb and cargo-generate-rpm (Linux only). The cache action
+      # keeps ~/.cargo/bin between runs, so they are compiled only when the cache is cold.
+      - name: Packaging tools for the core
+        if: ${{ matrix.os == 'linux' && contains(needs.plan.outputs.only, 'core') }}
+        run: |
+          cargo deb --version >/dev/null 2>&1 || cargo install cargo-deb --version 3.8.0 --locked
+          cargo generate-rpm --version >/dev/null 2>&1 || cargo install cargo-generate-rpm --version 0.21.1 --locked
+
       - name: Build
         shell: bash
         run: scripts/release.sh "$VERSION" --only "$ONLY" --os "${{ matrix.os }}"

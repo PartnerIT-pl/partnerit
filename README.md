@@ -559,7 +559,12 @@ scripts/release.sh v0.1.0 --publish                     # everything, then publi
 | `--dry-run` | print what would be done |
 
 Files go to `dist/release/<version>/`. The window's installers include its helpers and the pinned `bd`: Linux gives
-`.deb`, `.rpm` and `.AppImage`, macOS a `.dmg`. The terminal core is also published alone as an archive per system. This
+`.deb`, `.rpm` and `.AppImage`, macOS a `.dmg`. The terminal core is also published alone: on Linux as `partnerit-core_<version>_amd64.deb` and
+`partnerit-core-<version>-1.x86_64.rpm` (built with `cargo-deb` and `cargo-generate-rpm`, `cargo install cargo-deb
+cargo-generate-rpm --locked`; the metadata is in `partnerit-core/Cargo.toml`), on macOS as an archive. The window's
+packages already contain the core at `/usr/bin/partnerit-core`, so the standalone core package conflicts with the
+window's package (`partnerit`) and the two are never installed together; the standalone package is for a machine
+without the window. This
 machine's system is built locally; the others are built by the GitHub Actions workflow `.github/workflows/release.yml`,
 which the script starts and waits for (the commit must be on `origin/main`). The Tauri CLI (`cargo install tauri-cli
 --version '^2' --locked`) is needed for the window. The window and the core are **in progress for Windows**: the
@@ -568,11 +573,15 @@ macOS installers are not signed. `--publish` refuses to run when the working tre
 `origin/main` or the version is not greater than the last tag.
 
 **The server image** is `ghcr.io/partnerit-pl/partnerit-server:<version>` (Node on Debian, runs as the unprivileged
-`node` user, answers `/api/health` for its health check). It reads the same environment variables as `.env.example`.
-`partnerit-server/docker-compose.release.yml` runs it with PostgreSQL: put `POSTGRES_PASSWORD`, `AUTH_SECRET` and
-`BASE_URL` in a `.env` file, run `docker compose -f docker-compose.release.yml up -d` (the schema is migrated before
-every start) and create the first administrator with
-`docker compose -f docker-compose.release.yml run --rm server node scripts/create-admin.mjs`.
+`node` user, answers `/api/health` for its health check). `partnerit-server/docker-compose.release.yml` (attached to a release as
+`partnerit-server-compose-<version>.yml`, with the image tag pinned to that version) runs it with PostgreSQL and
+carries its whole configuration: the `x-partnerit-environment` block lists every variable the server reads, with
+comments and defaults. Edit the three values marked `CHANGE THIS` (`POSTGRES_PASSWORD`, `AUTH_SECRET`, `BASE_URL`;
+`docker compose` refuses to start with a clear message until they are set), run
+`docker compose -f partnerit-server-compose-<version>.yml up -d` (the schema is migrated before every start) and create
+the first administrator with `docker compose -f partnerit-server-compose-<version>.yml run --rm server node
+scripts/create-admin.mjs`. A `.env` file next to the compose file is optional: a variable set there or in the shell
+overrides the value in the file. `partnerit-server/.env.example` is for development.
 
 ## Tips & Tricks
 

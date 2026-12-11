@@ -1,19 +1,58 @@
 # Runs a released PartnerIT server with its PostgreSQL database (not the development database of docker-compose.yml).
 #
-#   1. Create a .env file next to this one with POSTGRES_PASSWORD, AUTH_SECRET and BASE_URL (see .env.example).
-#   2. docker compose -f docker-compose.release.yml up -d
+#   1. Edit the settings below: every value the server reads is in the `x-partnerit-environment` block, and the
+#      three marked CHANGE THIS must be set before the first start. Compose refuses to start until they are.
+#      A `.env` file next to this one is optional: a variable defined there (or in the shell) overrides the value
+#      here, so you can also leave the `${NAME:...}` expressions as they are and put the values in `.env`.
+#   2. docker compose -f partnerit-server-compose-<version>.yml up -d
 #   3. The first administrator, once:
-#      docker compose -f docker-compose.release.yml run --rm server node scripts/create-admin.mjs
+#      docker compose -f partnerit-server-compose-<version>.yml run --rm server node scripts/create-admin.mjs
 #
-# PARTNERIT_VERSION picks the image (default: the latest release); set it to a version such as v0.1.0 to pin one.
 # The migration runs before every start of the server and does nothing when the schema is current.
+# Values are written as `${NAME:-default}` (use the default unless the variable is set) or `${NAME:?message}` (stop
+# with the message unless the variable is set). To edit a value, replace the whole `${...}` expression with it.
+
+# The image. The release script pins the default tag to the version of this file; set PARTNERIT_VERSION to another
+# tag (for example latest) to run a different one.
+x-partnerit-image: &partnerit-image ghcr.io/partnerit-pl/partnerit-server:${PARTNERIT_VERSION:-latest}
+
+# CHANGE THIS. The password of the database account, used by the db service and inside DATABASE_URL below (both read
+# it from here or from the variable, so change it only here). Use letters and digits (for example `openssl rand -hex 24`):
+# it is part of a URL.
+x-partnerit-postgres-password: &postgres-password ${POSTGRES_PASSWORD:?CHANGE THIS - set POSTGRES_PASSWORD (in this file or in .env), the password of the database, letters and digits only, for example openssl rand -hex 24}
+
+# Every variable the server reads.
+x-partnerit-environment: &partnerit-environment
+  # PostgreSQL connection string. The default points at the db service of this file; change it only for an external
+  # database (then the db and migrate services are not needed).
+  DATABASE_URL: ${DATABASE_URL:-postgres://partnerit:${POSTGRES_PASSWORD:?CHANGE THIS - set POSTGRES_PASSWORD}@db:5432/partnerit}
+
+  # CHANGE THIS. Secret of the authorization server; it encrypts the signing keys stored in the database, so keep it
+  # stable for the life of the database. At least 32 characters; generate with: openssl rand -base64 32
+  # The server refuses to start when it is missing, too short or still a placeholder.
+  AUTH_SECRET: ${AUTH_SECRET:?CHANGE THIS - set AUTH_SECRET (in this file or in .env), at least 32 random characters, for example openssl rand -base64 32}
+
+  # CHANGE THIS. The public address of this server as browsers and the desktop application reach it, without a
+  # trailing slash, for example https://login.example.org (http://127.0.0.1:3000 for a trial on this machine).
+  BASE_URL: ${BASE_URL:?CHANGE THIS - set BASE_URL (in this file or in .env), the public address of this server, for example https://login.example.org}
+
+  # Set to true only behind a reverse proxy that overwrites X-Forwarded-For with the real client address; the rate
+  # limiter then keys on that address. Leave false when clients connect directly.
+  TRUST_PROXY: ${TRUST_PROXY:-false}
+
+  # Seconds a rotated refresh token may be presented again and get the same answer.
+  REFRESH_REUSE_SECONDS: ${REFRESH_REUSE_SECONDS:-60}
+
+  # Language of the interface: pl_PL.UTF-8 gives Polish, anything else English.
+  LANG: ${LANG:-en_US.UTF-8}
+
 services:
   db:
     image: postgres:17
     restart: unless-stopped
     environment:
       POSTGRES_USER: partnerit
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: *postgres-password
       POSTGRES_DB: partnerit
     volumes:
       - db-data:/var/lib/postgresql/data
@@ -24,25 +63,21 @@ services:
       retries: 20
 
   migrate:
-    image: ghcr.io/partnerit-pl/partnerit-server:${PARTNERIT_VERSION:-latest}
+    image: *partnerit-image
     command: ["node", "scripts/migrate.mjs"]
     environment:
-      DATABASE_URL: postgres://partnerit:${POSTGRES_PASSWORD}@db:5432/partnerit
+      DATABASE_URL: ${DATABASE_URL:-postgres://partnerit:${POSTGRES_PASSWORD:?CHANGE THIS - set POSTGRES_PASSWORD}@db:5432/partnerit}
     depends_on:
       db:
         condition: service_healthy
     restart: "no"
 
   server:
-    image: ghcr.io/partnerit-pl/partnerit-server:${PARTNERIT_VERSION:-latest}
+    image: *partnerit-image
     restart: unless-stopped
-    environment:
-      DATABASE_URL: postgres://partnerit:${POSTGRES_PASSWORD}@db:5432/partnerit
-      AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET in .env (openssl rand -base64 32)}
-      BASE_URL: ${BASE_URL:?set BASE_URL in .env (the public address of this server)}
-      TRUST_PROXY: ${TRUST_PROXY:-}
-      LANG: ${LANG:-en_US.UTF-8}
+    environment: *partnerit-environment
     ports:
+      # The port on this machine; the server listens on 3000 inside the container.
       - "${PARTNERIT_PORT:-3000}:3000"
     depends_on:
       migrate:

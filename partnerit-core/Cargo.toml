@@ -31,6 +31,42 @@ libc = "0.2"
 # package name are the only place that names it; the rename of the application's directories changes this line only.
 partnerit-client = { package = "partnerit-core-client", path = "../partnerit-app/crates/core-client" }
 
+# Standalone packages of the terminal core, built by scripts/release.sh (`cargo deb`, `cargo generate-rpm`; the script
+# passes the version of the release). The window's own .deb and .rpm already carry this binary at the same path, so the
+# two cannot be installed together: this package declares a conflict with the window's package, `partnerit`, and the
+# release script makes the window's packages declare the reverse. Both packages need only glibc (no `$auto`).
+[package.metadata.deb]
+name = "partnerit-core"
+maintainer = "PartnerIT"
+copyright = "PartnerIT"
+section = "admin"
+priority = "optional"
+extended-description = "The terminal core of PartnerIT: it owns pseudo-terminals, keeps a screen model for each of them and lets clients attach over one Unix socket. The PartnerIT window already contains it; install this package only on a machine without the window."
+depends = "libc6"
+conflicts = "partnerit"
+assets = [
+    ["target/release/partnerit-core", "usr/bin/", "755"],
+    ["../LICENSE", "usr/share/doc/partnerit-core/LICENSE", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "partnerit-core"
+license = "AGPL-3.0-only"
+summary = "Terminal core of PartnerIT: pseudo-terminals, screen models and attach streams over one Unix socket"
+url = "https://github.com/PartnerIT-pl/partnerit"
+vendor = "PartnerIT"
+auto-req = "no"
+assets = [
+    { source = "target/release/partnerit-core", dest = "/usr/bin/partnerit-core", mode = "755" },
+    { source = "../LICENSE", dest = "/usr/share/doc/partnerit-core/LICENSE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+glibc = "*"
+
+[package.metadata.generate-rpm.conflicts]
+partnerit = "*"
+
 [profile.dev]
 opt-level = 1
 

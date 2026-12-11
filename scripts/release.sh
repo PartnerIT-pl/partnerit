@@ -7,7 +7,8 @@
 #                 app     the window (partnerit-app) as installers, with its sidecars: the terminal core, the pinned bd
 #                         and the askpass, MCP bridge and hook bridge helpers
 #                         linux: .deb .rpm .AppImage   macos: .dmg   windows: .msi and an NSIS installer
-#                 core    the terminal core (partnerit-core) alone, as an archive per OS
+#                 core    the terminal core (partnerit-core) alone: linux .deb and .rpm (they conflict with the window's
+#                         package, which already contains the core), macos a .tar.gz
 #                 server  the container image ghcr.io/partnerit-pl/partnerit-server:<version> (Linux; --os does not apply)
 #   --os        operating systems to build for (default: linux,windows,macos). The host's system is built here; the
 #               others are built by the GitHub Actions workflow .github/workflows/release.yml, which this script starts
@@ -242,7 +243,11 @@ build_app() { # <os>
       "../sidecars/bin/partnerit-mcp-bridge",
       "../sidecars/bin/partnerit-hook-bridge"
     ],
-    "resources": { "../sidecars/bin/$triple/bd$ext": "sidecars/bin/$triple/bd$ext" }
+    "resources": { "../sidecars/bin/$triple/bd$ext": "sidecars/bin/$triple/bd$ext" },
+    "linux": {
+      "deb": { "conflicts": ["partnerit-core"] },
+      "rpm": { "conflicts": ["partnerit-core"] }
+    }
   }
 }
 EOF
@@ -259,16 +264,45 @@ EOF
   echo "  $n installer file(s) copied to ${OUT#"$ROOT"/}/"
 }
 
-# The terminal core alone, as an archive.
+# The terminal core alone: .deb and .rpm on Linux, an archive on the other systems.
 build_core() { # <os>
-  local os="$1" triple="$host_triple" stage
+  local os="$1" triple="$host_triple"
   echo "== core ($os, $triple)"
   build_core_binary "$triple" || return 1
+  if [ "$os" = linux ]; then build_core_packages; else build_core_archive "$triple"; fi
+}
+
+build_core_archive() { # <triple>
+  local triple="$1" stage
   echo "  + archive partnerit-core-$version-$triple.tar.gz (partnerit-core, LICENSE)"
   [ "$dry" = 0 ] || return 0
   stage="$WORK/core-$triple/partnerit-core-$version-$triple"
   mkdir -p "$stage" && cp "$PA/sidecars/bin/partnerit-core-$triple" "$stage/partnerit-core" && cp "$ROOT/LICENSE" "$stage/" || return 1
   tar -C "$WORK/core-$triple" -czf "$OUT/partnerit-core-$version-$triple.tar.gz" "partnerit-core-$version-$triple" || return 1
+}
+
+# partnerit-core_<v>_<arch>.deb and partnerit-core-<v>-1.<arch>.rpm from the metadata in partnerit-core/Cargo.toml
+# (cargo-deb and cargo-generate-rpm: cargo install cargo-deb cargo-generate-rpm --locked).
+# A pre-release part is written with a tilde (0.2.0~rc.1), the way both formats sort it before 0.2.0.
+build_core_packages() {
+  local core="$ROOT/partnerit-core" pkgver rpmroot
+  pkgver="${version#v}"; pkgver="${pkgver/-/\~}"
+  if [ "$dry" = 0 ]; then
+    cargo deb --version >/dev/null 2>&1 || { echo "  cargo-deb is missing: cargo install cargo-deb --locked" >&2; return 1; }
+    cargo generate-rpm --version >/dev/null 2>&1 || { echo "  cargo-generate-rpm is missing: cargo install cargo-generate-rpm --locked" >&2; return 1; }
+    rpmroot="$WORK/core-rpm"
+  else
+    rpmroot="<tmp>/core-rpm"
+  fi
+  # cargo-deb takes the binary from partnerit-core/target/release (build-core.sh put it there) and strips a copy.
+  step_in "$core" env -u CARGO_TARGET_DIR cargo deb --no-build --deb-version "$pkgver" -o "$OUT/" || return 1
+  # cargo-generate-rpm packs the file as it is: give it a stripped copy in a directory of its own.
+  echo "  + strip a copy of partnerit-core into $rpmroot/release/"
+  if [ "$dry" = 0 ]; then
+    mkdir -p "$rpmroot/release" && cp "$core/target/release/partnerit-core" "$rpmroot/release/" || return 1
+    strip -s "$rpmroot/release/partnerit-core" 2>/dev/null || echo "  (strip is not available: the .rpm carries the unstripped binary)"
+  fi
+  step_in "$core" env -u CARGO_TARGET_DIR cargo generate-rpm --target-dir "$rpmroot" --auto-req disabled -s "version = \"$pkgver\"" -o "$OUT/" || return 1
 }
 
 # The server's container image. The build context is partnerit-server/ only: nothing outside it can enter the image.
@@ -277,10 +311,11 @@ build_server() {
   if [ "$dry" = 0 ]; then command -v docker >/dev/null || { echo "  docker is required" >&2; return 1; }; fi
   local first="${PLATFORMS%%,*}"
   step docker build --platform "$first" --build-arg "VERSION=$version" -t "$IMAGE:$version" "$ROOT/partnerit-server" || return 1
-  echo "  + copy docker-compose.release.yml and .env.example to ${OUT#"$ROOT"/}/"
+  echo "  + copy docker-compose.release.yml to ${OUT#"$ROOT"/}/partnerit-server-compose-$version.yml, with the image tag pinned to $version"
   if [ "$dry" = 0 ]; then
-    cp "$ROOT/partnerit-server/docker-compose.release.yml" "$OUT/partnerit-server-compose-$version.yml" &&
-      cp "$ROOT/partnerit-server/.env.example" "$OUT/partnerit-server-env-example" || return 1
+    # The compose file carries the whole configuration; only the default of the image tag changes.
+    sed "s|\${PARTNERIT_VERSION:-latest}|\${PARTNERIT_VERSION:-$version}|" "$ROOT/partnerit-server/docker-compose.release.yml" >"$OUT/partnerit-server-compose-$version.yml" || return 1
+    grep -qF "PARTNERIT_VERSION:-$version}" "$OUT/partnerit-server-compose-$version.yml" || { echo "  the image tag was not pinned in the compose file" >&2; return 1; }
   fi
 }
 
@@ -387,7 +422,7 @@ make_notes() {
     done
     if [ -n "$missing" ]; then echo; echo "Not built in this release:"; echo; printf '%s' "$missing"; fi
     if has "$only" server; then
-      echo; echo "Server image: \`$IMAGE:$version\`. Run it with docker-compose.release.yml (attached)."
+      echo; echo "Server image: \`$IMAGE:$version\`. Run it with partnerit-server-compose-$version.yml (attached): edit the three values marked CHANGE THIS in it, then run docker compose up -d."
     fi
   } >"$notes_file"
 }
