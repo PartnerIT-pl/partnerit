@@ -63,7 +63,7 @@ use crate::prompts::{Choice, PromptsView, Typed, WindowPrompts};
 use crate::sync::{SyncParts, SyncRun, SyncView};
 use partnerit_approvals::{Approvals, ApprovalId, Config as ApprovalsConfig, Panel, PanelDecision, Status};
 use crate::tools_status::{self, StartFailure, ToolsStatus};
-use partnerit_audit::{Context, Event, SystemClock, Writer, WriterConfig};
+use partnerit_audit::{Context, CoreContext, Event, SystemClock, Writer, WriterConfig};
 use partnerit_mcp::{Host, HostConfig, HostEvent, PeerCheck, ServerHandle};
 use partnerit_ssh::askpass::{AskpassConfig, AskpassService};
 use partnerit_ssh::audit::AskpassAudit;
@@ -215,6 +215,8 @@ pub struct ServicesConfig {
     /// Where the helpers are (`partnerit-askpass`, `partnerit-mcp-bridge`, `partnerit-hook-bridge`): the directory of the
     /// program's executable ([`helper_dir`]).
     pub helper_dir: PathBuf,
+    /// The core these services run in, named in `data.context.core` of every audit record ([`crate::core_identity`]).
+    pub core: CoreContext,
     /// The standalone work mode: no login, no server, no synchronisation.
     pub standalone: bool,
     pub hooks: TestHooks,
@@ -228,6 +230,7 @@ pub struct Services {
     manager: Arc<Manager>,
     resource_dir: Option<PathBuf>,
     helper_dir: PathBuf,
+    core: CoreContext,
     hooks: TestHooks,
     gate: Arc<Gate>,
     /// Everything the application records goes below it: the data directory of the work mode in force.
@@ -314,11 +317,11 @@ enum OpenError {
 
 /// Opens the audit log of `device` below `data_dir`. A log another process holds is `audit_locked`; every other
 /// failure is `audit_unwritable`.
-fn open_audit(data_dir: &Path, device: &str) -> Result<Writer, StartFailure> {
+fn open_audit(data_dir: &Path, device: &str, core: &CoreContext) -> Result<Writer, StartFailure> {
     let dir = data_dir.join("audit");
     create_private_dir(&dir).map_err(|e| StartFailure::new(tools_status::AUDIT_UNWRITABLE, format!("the audit directory {} could not be created: {e}", dir.display())))?;
     let path = dir.join(format!("{}.jsonl", file_name_of(device)));
-    Writer::open(&path, WriterConfig { device_id: device.to_string() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock))
+    Writer::open_for_core(&path, WriterConfig { device_id: device.to_string() }, core.clone(), Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock))
         .map_err(|e| StartFailure::from_audit(&path, &e))
 }
 
@@ -357,13 +360,14 @@ fn end_code(reason: partnerit_auth::EndReason) -> &'static str {
 impl Services {
     /// `data_dir` is the directory of the work mode in force (`settings::data_dir_for`).
     pub fn new(config: ServicesConfig) -> Arc<Services> {
-        let ServicesConfig { ui, gate, manager, data_dir, runtime_dir, resource_dir, helper_dir, standalone, hooks } = config;
+        let ServicesConfig { ui, gate, manager, data_dir, runtime_dir, resource_dir, helper_dir, core, standalone, hooks } = config;
         Arc::new_cyclic(|me| Services {
             ui,
             me: me.clone(),
             manager,
             resource_dir,
             helper_dir,
+            core,
             hooks,
             gate,
             data_dir,
@@ -760,7 +764,7 @@ impl Services {
                 return Ok(w.clone());
             }
         }
-        let writer = Arc::new(open_audit(&self.data_dir, device)?);
+        let writer = Arc::new(open_audit(&self.data_dir, device, &self.core)?);
         *slot = Some((device.to_string(), writer.clone()));
         Ok(writer)
     }
@@ -1202,6 +1206,12 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
+/// A visibly fake core for the tests.
+#[cfg(test)]
+pub(crate) fn test_core() -> CoreContext {
+    CoreContext { instance: "core-fake-test".into(), host: "host-fake".into(), account: "account-fake".into() }
+}
+
 // ---- what the page sees
 
 fn emit_prompts(ui: &dyn UiPort, view: PromptsView) {
@@ -1504,9 +1514,9 @@ mod tests {
     #[test]
     fn an_audit_log_held_by_another_writer_fails_the_start_and_a_retry_after_the_release_succeeds() {
         let dir = tempfile::tempdir().unwrap();
-        let holder = open_audit(dir.path(), "dev-1").expect("the first open succeeds");
+        let holder = open_audit(dir.path(), "dev-1", &test_core()).expect("the first open succeeds");
 
-        let failure = open_audit(dir.path(), "dev-1").err().expect("the second open is refused");
+        let failure = open_audit(dir.path(), "dev-1", &test_core()).err().expect("the second open is refused");
         assert_eq!(failure.code, tools_status::AUDIT_LOCKED);
         assert!(failure.detail.contains("dev-1.jsonl"), "{}", failure.detail);
         let status = tools_status::status_of(false, false, Some(&failure), true);
@@ -1518,7 +1528,7 @@ mod tests {
         assert_eq!(refusal.data["code"], "audit_locked");
 
         drop(holder);
-        let writer = open_audit(dir.path(), "dev-1").expect("the retry after the release succeeds");
+        let writer = open_audit(dir.path(), "dev-1", &test_core()).expect("the retry after the release succeeds");
         assert_eq!(tools_status::status_of(true, false, None, true).state, "ready");
         drop(writer);
     }
@@ -1526,11 +1536,11 @@ mod tests {
     #[test]
     fn an_audit_log_of_another_device_is_unwritable_not_locked() {
         let dir = tempfile::tempdir().unwrap();
-        let first = open_audit(dir.path(), "dev-1").unwrap();
+        let first = open_audit(dir.path(), "dev-1", &test_core()).unwrap();
         first.append(&Context::default(), Event::Unknown { kind: "x".into(), data: json!({}) }).unwrap();
         drop(first);
         std::fs::rename(dir.path().join("audit/dev-1.jsonl"), dir.path().join("audit/dev-2.jsonl")).unwrap();
-        let failure = open_audit(dir.path(), "dev-2").err().expect("the file belongs to dev-1");
+        let failure = open_audit(dir.path(), "dev-2", &test_core()).err().expect("the file belongs to dev-1");
         assert_eq!(failure.code, tools_status::AUDIT_UNWRITABLE);
     }
 

@@ -38,6 +38,8 @@ jpeg-encoder = "0.7"
 time = { version = "=0.3.55", default-features = false, features = ["std"] }
 # The conversation identity of an agent launch (the same version as partnerit-mcp and partnerit-systems use).
 getrandom = "0.3"
+# `approval_picture` over `ui.call` (src/dispatch.rs): a command result is JSON. The version partnerit-link uses.
+base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 # `raw_value`: an event's payload is serialised once and handed to the UiPort as it is, so the page gets the same bytes
 # as when the window serialised it itself.

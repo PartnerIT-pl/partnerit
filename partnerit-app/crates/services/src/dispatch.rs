@@ -1,0 +1,610 @@
+//! The commands of the services by name: `ui.call {command, args}` of the link (`partnerit-app/crates/link/PROTOCOL.md`,
+//! section 5.1) reaches each of them here.
+//!
+//! `args` is the JSON object the page passes to the command: the argument names of the command functions, multi-word
+//! names in camelCase (`hostId`, `systemId`, `collectionDisabled`), as the page has always written them. The result is
+//! the command's result as JSON, or its [`ApiError`]. Arguments of a wrong shape are `invalid_arguments`, an unknown
+//! command is `unknown_command`.
+//!
+//! What travels on the link's other classes instead:
+//! - `terminal_subscribe` and `terminal_ack`: a terminal is a byte stream (`terminal.attach`), metered by the link's
+//!   CREDIT;
+//! - `rdp_view_open`, `vnc_view_open`, `web_view_open` and their `*_view_ack`: a desktop view is a frame stream
+//!   (`view.open`), acknowledged by the link's ACK.
+//!
+//! Those six answer `stream_command` with the method to use. Every other command, `*_view_close` and `*_view_input`
+//! included, is reached here. `approval_picture` answers `{"png": "<base64>"}`: a command result is JSON.
+
+use crate::agents::StartRequest;
+use crate::audit_view::{AuditFilter, FacetCache};
+use crate::error::ApiError;
+use crate::gate::Gate;
+use crate::pty_host::Manager;
+use crate::services::{Decision, Services};
+use crate::terminals::OpenRequest;
+use crate::{agents, audit_view, inbox, kb_view, rdp, rdp_view, registry, services, sessions, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
+use base64::Engine as _;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use serde_json::value::RawValue;
+use std::sync::Arc;
+
+/// Every command reachable by `ui.call`, in the order of the window's command list.
+pub const COMMANDS: &[&str] = &[
+    "core_ready",
+    "terminal_open",
+    "terminal_subscribe",
+    "terminal_ack",
+    "terminal_input",
+    "terminal_resize",
+    "terminal_close",
+    "terminal_list",
+    "prompts_pending",
+    "prompt_answer",
+    "prompt_notice_dismiss",
+    "approvals_pending",
+    "approval_decide",
+    "tools_status",
+    "tools_retry",
+    "agent_start",
+    "agents_list",
+    "sessions_list",
+    "session_pause",
+    "session_resume",
+    "session_disconnect",
+    "session_view",
+    "rdp_prompts_pending",
+    "rdp_prompt_answer",
+    "rdp_session_pause",
+    "rdp_session_resume",
+    "rdp_session_takeover",
+    "rdp_session_disconnect",
+    "rdp_view_open",
+    "rdp_view_ack",
+    "rdp_view_close",
+    "rdp_view_input",
+    "vnc_prompts_pending",
+    "vnc_prompt_answer",
+    "vnc_session_pause",
+    "vnc_session_resume",
+    "vnc_session_takeover",
+    "vnc_session_disconnect",
+    "vnc_view_open",
+    "vnc_view_ack",
+    "vnc_view_close",
+    "vnc_view_input",
+    "web_prompts_pending",
+    "web_prompt_answer",
+    "web_session_pause",
+    "web_session_resume",
+    "web_session_takeover",
+    "web_session_disconnect",
+    "web_tabs",
+    "web_user_navigate",
+    "web_user_back",
+    "web_user_tab_select",
+    "web_user_tab_close",
+    "web_user_tab_new",
+    "web_status",
+    "approval_picture",
+    "web_view_open",
+    "web_view_ack",
+    "web_view_close",
+    "web_view_input",
+    "web_view_resize",
+    "web_select_options",
+    "web_select_choose",
+    "web_dialog_answer",
+    "audit_page",
+    "audit_facets",
+    "audit_verify",
+    "sync_status",
+    "sync_send_now",
+    "registry_lookup_host",
+    "registry_attach_host",
+    "registry_systems_list",
+    "registry_hosts_unassigned",
+    "registry_system_create",
+    "registry_host_assign",
+    "registry_host_unassign",
+    "kb_overview",
+    "kb_document",
+    "kb_notes",
+    "kb_settings_get",
+    "kb_settings_set",
+    "incidents_list",
+    "incidents_counts",
+    "incident_confirm",
+    "incident_dismiss",
+];
+
+/// What the commands act on.
+#[derive(Clone)]
+pub struct Commands {
+    pub services: Arc<Services>,
+    pub manager: Arc<Manager>,
+    pub gate: Arc<Gate>,
+    pub facets: Arc<FacetCache>,
+}
+
+type Answer = Result<Box<RawValue>, ApiError>;
+
+fn args<T: DeserializeOwned>(raw: &RawValue) -> Result<T, ApiError> {
+    // `null` (no arguments) reads as an empty object, so a command whose arguments are all optional takes it.
+    let text = if raw.get().trim() == "null" { "{}" } else { raw.get() };
+    serde_json::from_str(text).map_err(|e| ApiError::with("invalid_arguments", json!({ "detail": e.to_string() })))
+}
+
+fn ok<T: Serialize>(v: T) -> Answer {
+    serde_json::value::to_raw_value(&v).map_err(|e| ApiError::with("core_error", json!({ "detail": e.to_string() })))
+}
+
+fn done<T: Serialize>(r: Result<T, ApiError>) -> Answer {
+    r.and_then(ok)
+}
+
+fn stream(method: &str) -> Answer {
+    Err(ApiError::with("stream_command", json!({ "method": method })))
+}
+
+#[derive(Deserialize)]
+struct Id {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct NumId {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct Name {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct View {
+    view: u64,
+}
+
+#[derive(Deserialize)]
+struct Takeover {
+    name: String,
+    conversation: String,
+}
+
+#[derive(Deserialize)]
+struct Events<T> {
+    name: String,
+    events: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HostSystem {
+    host_id: String,
+    system_id: String,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    kind: String,
+    id: String,
+}
+
+impl Commands {
+    /// Runs `command` with `args` (see the module documentation).
+    pub async fn call(&self, command: &str, raw: &RawValue) -> Answer {
+        let s = &self.services;
+        let m = &self.manager;
+        match command {
+            // ---- terminals
+            "core_ready" => done(terminals::core_ready(m).await),
+            "terminal_open" => {
+                #[derive(Deserialize)]
+                struct A {
+                    request: OpenRequest,
+                }
+                let a: A = args(raw)?;
+                done(terminals::terminal_open(m, &self.gate, a.request).await)
+            }
+            "terminal_subscribe" | "terminal_ack" => stream("terminal.attach"),
+            "terminal_input" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: String,
+                    data: String,
+                }
+                let a: A = args(raw)?;
+                done(terminals::terminal_input(m, s, a.id, a.data).await)
+            }
+            "terminal_resize" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: String,
+                    cols: u16,
+                    rows: u16,
+                }
+                let a: A = args(raw)?;
+                done(terminals::terminal_resize(m, a.id, a.cols, a.rows).await)
+            }
+            "terminal_close" => {
+                let a: Id = args(raw)?;
+                done(terminals::terminal_close(m, s, a.id).await)
+            }
+            "terminal_list" => done(terminals::terminal_list(m).await),
+
+            // ---- the password questions and the approval gate
+            "prompts_pending" => ok(services::prompts_pending(s)),
+            "prompt_answer" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u64,
+                    choice: crate::prompts::Choice,
+                    #[serde(default)]
+                    value: Option<crate::prompts::Typed>,
+                }
+                let a: A = args(raw)?;
+                done(services::prompt_answer(s, a.id, a.choice, a.value))
+            }
+            "prompt_notice_dismiss" => {
+                let a: NumId = args(raw)?;
+                ok(services::prompt_notice_dismiss(s, a.id))
+            }
+            "approvals_pending" => ok(services::approvals_pending(s)),
+            "approval_decide" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: String,
+                    decision: Decision,
+                }
+                let a: A = args(raw)?;
+                done(services::approval_decide(s, a.id, a.decision))
+            }
+            "tools_status" => ok(tools_status::tools_status(s)),
+            "tools_retry" => done(tools_status::tools_retry(s).await),
+
+            // ---- agents and sessions
+            "agent_start" => {
+                #[derive(Deserialize)]
+                struct A {
+                    request: StartRequest,
+                }
+                let a: A = args(raw)?;
+                done(agents::agent_start(s, m, &self.gate, a.request).await)
+            }
+            "agents_list" => ok(agents::agents_list(s)),
+            "sessions_list" => ok(sessions::sessions_list(s)),
+            "session_pause" => done(sessions::session_pause(s, args::<Name>(raw)?.name)),
+            "session_resume" => done(sessions::session_resume(s, args::<Name>(raw)?.name)),
+            "session_disconnect" => done(sessions::session_disconnect(s, m, args::<Name>(raw)?.name).await),
+            "session_view" => done(sessions::session_view(s, m, args::<Name>(raw)?.name)),
+
+            // ---- RDP
+            "rdp_prompts_pending" => ok(rdp::rdp_prompts_pending(s)),
+            "rdp_prompt_answer" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u64,
+                    choice: crate::rdp_prompts::RdpChoice,
+                    #[serde(default)]
+                    value: Option<crate::rdp_prompts::Password>,
+                }
+                let a: A = args(raw)?;
+                done(rdp::rdp_prompt_answer(s, a.id, a.choice, a.value))
+            }
+            "rdp_session_pause" => done(rdp::rdp_session_pause(s, args::<Name>(raw)?.name).await),
+            "rdp_session_resume" => done(rdp::rdp_session_resume(s, args::<Name>(raw)?.name).await),
+            "rdp_session_takeover" => {
+                let a: Takeover = args(raw)?;
+                done(rdp::rdp_session_takeover(s, a.name, a.conversation).await)
+            }
+            "rdp_session_disconnect" => done(rdp::rdp_session_disconnect(s, args::<Name>(raw)?.name).await),
+            "rdp_view_open" | "rdp_view_ack" => stream("view.open"),
+            "rdp_view_close" => done(rdp_view::rdp_view_close(s, args::<View>(raw)?.view).await),
+            "rdp_view_input" => {
+                let a: Events<rdp_view::UserInput> = args(raw)?;
+                done(rdp_view::rdp_view_input(s, a.name, a.events).await)
+            }
+
+            // ---- VNC
+            "vnc_prompts_pending" => ok(vnc::vnc_prompts_pending(s)),
+            "vnc_prompt_answer" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u64,
+                    choice: crate::vnc_prompts::VncChoice,
+                    #[serde(default)]
+                    value: Option<crate::vnc_prompts::Password>,
+                }
+                let a: A = args(raw)?;
+                done(vnc::vnc_prompt_answer(s, a.id, a.choice, a.value))
+            }
+            "vnc_session_pause" => done(vnc::vnc_session_pause(s, args::<Name>(raw)?.name).await),
+            "vnc_session_resume" => done(vnc::vnc_session_resume(s, args::<Name>(raw)?.name).await),
+            "vnc_session_takeover" => {
+                let a: Takeover = args(raw)?;
+                done(vnc::vnc_session_takeover(s, a.name, a.conversation).await)
+            }
+            "vnc_session_disconnect" => done(vnc::vnc_session_disconnect(s, args::<Name>(raw)?.name).await),
+            "vnc_view_open" | "vnc_view_ack" => stream("view.open"),
+            "vnc_view_close" => done(vnc_view::vnc_view_close(s, args::<View>(raw)?.view).await),
+            "vnc_view_input" => {
+                let a: Events<vnc_view::VncInput> = args(raw)?;
+                done(vnc_view::vnc_view_input(s, a.name, a.events).await)
+            }
+
+            // ---- web
+            "web_prompts_pending" => ok(web::web_prompts_pending(s)),
+            "web_prompt_answer" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u64,
+                    choice: crate::web_prompts::WebChoice,
+                    #[serde(default)]
+                    value: Option<crate::web_prompts::Password>,
+                    #[serde(default)]
+                    account: Option<String>,
+                }
+                let a: A = args(raw)?;
+                done(web::web_prompt_answer(s, a.id, a.choice, a.value, a.account))
+            }
+            "web_session_pause" => done(web::web_session_pause(s, args::<Name>(raw)?.name).await),
+            "web_session_resume" => done(web::web_session_resume(s, args::<Name>(raw)?.name).await),
+            "web_session_takeover" => {
+                let a: Takeover = args(raw)?;
+                done(web::web_session_takeover(s, a.name, a.conversation).await)
+            }
+            "web_session_disconnect" => done(web::web_session_disconnect(s, args::<Name>(raw)?.name).await),
+            "web_tabs" => done(web::web_tabs(s, args::<Name>(raw)?.name)),
+            "web_user_navigate" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    url: String,
+                }
+                let a: A = args(raw)?;
+                done(web::web_user_navigate(s, a.name, a.url).await)
+            }
+            "web_user_back" => done(web::web_user_back(s, args::<Name>(raw)?.name).await),
+            "web_user_tab_select" | "web_user_tab_close" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    tab: String,
+                }
+                let a: A = args(raw)?;
+                if command == "web_user_tab_select" {
+                    done(web::web_user_tab_select(s, a.name, a.tab).await)
+                } else {
+                    done(web::web_user_tab_close(s, a.name, a.tab).await)
+                }
+            }
+            "web_user_tab_new" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    #[serde(default)]
+                    url: Option<String>,
+                }
+                let a: A = args(raw)?;
+                done(web::web_user_tab_new(s, a.name, a.url).await)
+            }
+            "web_status" => ok(web::web_status(s)),
+            "approval_picture" => {
+                let png = web::approval_picture(s, args::<Id>(raw)?.id)?;
+                ok(json!({ "png": base64::engine::general_purpose::STANDARD.encode(png) }))
+            }
+            "web_view_open" | "web_view_ack" => stream("view.open"),
+            "web_view_close" => done(web_view::web_view_close(s, args::<View>(raw)?.view).await),
+            "web_view_input" => {
+                let a: Events<partnerit_web::UserInput> = args(raw)?;
+                done(web_view::web_view_input(s, a.name, a.events).await)
+            }
+            "web_view_resize" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    width: u32,
+                    height: u32,
+                }
+                let a: A = args(raw)?;
+                done(web_view::web_view_resize(s, a.name, a.width, a.height).await)
+            }
+            "web_select_options" => done(web_view::web_select_options(s, args::<Name>(raw)?.name).await),
+            "web_select_choose" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    reference: String,
+                    index: usize,
+                }
+                let a: A = args(raw)?;
+                done(web_view::web_select_choose(s, a.name, a.reference, a.index).await)
+            }
+            "web_dialog_answer" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    accept: bool,
+                    #[serde(default)]
+                    text: Option<String>,
+                }
+                let a: A = args(raw)?;
+                done(web_view::web_dialog_answer(s, a.name, a.accept, a.text).await)
+            }
+
+            // ---- audit, synchronisation, registry, knowledge base, incidents
+            "audit_page" => {
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default)]
+                    filter: Option<AuditFilter>,
+                    #[serde(default)]
+                    before: Option<u64>,
+                    #[serde(default)]
+                    limit: Option<usize>,
+                    #[serde(default)]
+                    after: Option<u64>,
+                }
+                let a: A = args(raw)?;
+                done(audit_view::audit_page(s, a.filter, a.before, a.limit, a.after).await)
+            }
+            "audit_facets" => done(audit_view::audit_facets(s, &self.facets).await),
+            "audit_verify" => done(audit_view::audit_verify(s).await),
+            "sync_status" => done(sync::sync_status(s)),
+            "sync_send_now" => done(sync::sync_send_now(s).await),
+            "registry_lookup_host" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                }
+                done(registry::registry_lookup_host(s, args::<A>(raw)?.host_id).await)
+            }
+            "registry_attach_host" => {
+                let a: HostSystem = args(raw)?;
+                done(registry::registry_attach_host(s, a.host_id, a.system_id).await)
+            }
+            "registry_systems_list" => done(registry::registry_systems_list(s)),
+            "registry_hosts_unassigned" => done(registry::registry_hosts_unassigned(s)),
+            "registry_system_create" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    name: String,
+                    prefix: String,
+                    #[serde(default)]
+                    area: Option<String>,
+                }
+                let a: A = args(raw)?;
+                done(registry::registry_system_create(s, a.host_id, a.name, a.prefix, a.area).await)
+            }
+            "registry_host_assign" => {
+                let a: HostSystem = args(raw)?;
+                done(registry::registry_host_assign(s, a.host_id, a.system_id).await)
+            }
+            "registry_host_unassign" => {
+                let a: HostSystem = args(raw)?;
+                done(registry::registry_host_unassign(s, a.host_id, a.system_id).await)
+            }
+            "kb_overview" => done(kb_view::kb_overview(s).await),
+            "kb_document" => {
+                let a: Target = args(raw)?;
+                done(kb_view::kb_document(s, a.kind, a.id).await)
+            }
+            "kb_notes" => {
+                #[derive(Deserialize)]
+                struct A {
+                    kind: String,
+                    id: String,
+                    #[serde(default)]
+                    system: Option<String>,
+                }
+                let a: A = args(raw)?;
+                done(kb_view::kb_notes(s, a.kind, a.id, a.system).await)
+            }
+            "kb_settings_get" => {
+                let a: Target = args(raw)?;
+                done(kb_view::kb_settings_get(s, a.kind, a.id))
+            }
+            "kb_settings_set" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    kind: String,
+                    id: String,
+                    disabled: Vec<String>,
+                    collection_disabled: bool,
+                }
+                let a: A = args(raw)?;
+                done(kb_view::kb_settings_set(s, a.kind, a.id, a.disabled, a.collection_disabled))
+            }
+            "incidents_list" => {
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default)]
+                    filter: Option<inbox::Filter>,
+                }
+                done(inbox::incidents_list(s, args::<A>(raw)?.filter))
+            }
+            "incidents_counts" => done(inbox::incidents_counts(s)),
+            "incident_confirm" => done(inbox::incident_confirm(s, args::<Id>(raw)?.id)),
+            "incident_dismiss" => done(inbox::incident_dismiss(s, args::<Id>(raw)?.id)),
+            _ => Err(ApiError::new("unknown_command")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::NoUi;
+
+    fn commands() -> Commands {
+        let manager = Arc::new(Manager::new(Vec::new(), std::path::PathBuf::from("/")));
+        let gate = Gate::new(true);
+        let dir = std::env::temp_dir().join(format!("partnerit-dispatch-test-{}", std::process::id()));
+        let services = Services::new(crate::services::ServicesConfig {
+            ui: Arc::new(NoUi),
+            gate: gate.clone(),
+            manager: manager.clone(),
+            data_dir: dir.join("data"),
+            runtime_dir: dir.join("run"),
+            resource_dir: None,
+            helper_dir: dir.join("bin"),
+            core: crate::services::test_core(),
+            standalone: true,
+            hooks: Default::default(),
+        });
+        crate::rt::block_on(manager.start()).unwrap();
+        Commands { services, manager, gate, facets: Arc::new(FacetCache::default()) }
+    }
+
+    fn raw(text: &str) -> Box<RawValue> {
+        RawValue::from_string(text.to_string()).unwrap()
+    }
+
+    /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
+    /// `unknown_command`), the list has the 85 commands of the window, and a name outside it is unknown.
+    #[test]
+    fn every_command_is_reachable_by_name() {
+        let c = commands();
+        assert_eq!(COMMANDS.len(), 85);
+        let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
+        assert_eq!(unique.len(), 85);
+        crate::rt::block_on(async {
+            for name in COMMANDS {
+                // Commands that would start work or wait for it are not run here: the empty object of arguments is
+                // wrong for each of them, which is enough to show the name is known.
+                let r = c.call(name, &raw(r#"{"__no_such_argument": true}"#)).await;
+                if let Err(e) = &r {
+                    assert_ne!(e.code, "unknown_command", "{name}");
+                }
+            }
+            assert_eq!(c.call("no_such_command", &raw("{}")).await.err().map(|e| e.code), Some("unknown_command"));
+        });
+    }
+
+    #[test]
+    fn arguments_keep_the_names_the_page_writes_and_stream_commands_name_their_method() {
+        let c = commands();
+        crate::rt::block_on(async {
+            // camelCase, as the page writes it; the snake_case form is the wrong shape.
+            let e = c.call("registry_lookup_host", &raw(r#"{"host_id":"h"}"#)).await.err().unwrap();
+            assert_eq!(e.code, "invalid_arguments");
+            let e = c.call("registry_lookup_host", &raw(r#"{"hostId":"h"}"#)).await.err().unwrap();
+            assert_ne!(e.code, "invalid_arguments", "{e:?}");
+            let e = c.call("terminal_subscribe", &raw("{}")).await.err().unwrap();
+            assert_eq!((e.code, e.data["method"].as_str()), ("stream_command", Some("terminal.attach")));
+            let e = c.call("web_view_open", &raw("{}")).await.err().unwrap();
+            assert_eq!((e.code, e.data["method"].as_str()), ("stream_command", Some("view.open")));
+            // A command without arguments takes `null`, and its result is JSON.
+            let r = c.call("tools_status", &raw("null")).await.unwrap();
+            let v: serde_json::Value = serde_json::from_str(r.get()).unwrap();
+            assert!(v.get("state").is_some(), "{v}");
+        });
+    }
+}

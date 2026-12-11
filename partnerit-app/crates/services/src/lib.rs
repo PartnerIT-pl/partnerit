@@ -4,19 +4,21 @@
 //! audit writer, the leases, secret detection, the SSH, RDP, VNC and web layers, the knowledge base, Beads, the registry
 //! of hosts and systems, the synchronisation and the agent launches. The services reach a person only through the
 //! [`ui::UiPort`] (events, questions, the approvals panel) and the [`ui::FrameSink`] of each open stream; no type of
-//! Tauri appears here. The window (`partnerit-app`) implements the port on its page and keeps every command and event
-//! contract; a later core program (stage 9) implements it on its link to a window.
+//! Tauri appears here. The program `partnerit-core` composes them with the pseudo-terminals of its own process
+//! ([`pty_host`]) and implements the port on its link to a window; [`dispatch`] reaches every command by name.
 
 pub mod agents;
 pub mod audit_view;
-pub mod pty_host;
+pub mod core_identity;
 pub mod desktop_view;
+pub mod dispatch;
 pub mod error;
 pub mod gate;
 pub mod inbox;
 pub mod kb_view;
 pub mod mode;
 pub mod prompts;
+pub mod pty_host;
 pub mod rdp;
 pub mod rdp_prompts;
 pub mod rdp_view;

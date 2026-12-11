@@ -268,6 +268,14 @@ fn main() {
                 gate: gate.clone(),
                 manager: app.state::<std::sync::Arc<Manager>>().inner().clone(),
                 helper_dir: services::helper_dir(),
+                core: partnerit_services::core_identity::core_context(&work_dir).unwrap_or_else(|e| {
+                    eprintln!("[PartnerIT] the instance id could not be read: {e}");
+                    partnerit_services::core_identity::CoreContext {
+                        instance: "core-unknown".into(),
+                        host: partnerit_services::core_identity::host_name(),
+                        account: partnerit_services::core_identity::account_name(),
+                    }
+                }),
                 data_dir: work_dir,
                 runtime_dir: services::runtime_dir(mode::current_isolation(), &user),
                 resource_dir: app.path().resource_dir().ok(),
