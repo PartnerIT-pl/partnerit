@@ -37,10 +37,11 @@ preview account. In the window choose "Multi-user (server)" and the address `htt
 
 ## Status
 
-There is no release yet: PartnerIT is built from source. On Linux, SSH work, approvals, secret redaction and the
+PartnerIT is in pre-release: v0.1.1 is published on GitHub Releases (Linux packages for x86_64, a macOS disk image
+for Apple silicon and the server's container image), and it can be built from source. On Linux, SSH work, approvals, secret redaction and the
 audit log work in the window, with the server or without it. Remote desktops (RDP, VNC) and the built-in browser are
 in progress: built and tested against local test containers, never run against a real Windows or macOS server or a
-real web panel. Windows and macOS have not been tested.
+real web panel. There is no Windows build yet, and the macOS image has not been tested on a Mac.
 
 ## What it does
 
