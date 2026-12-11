@@ -294,8 +294,11 @@
     overscroll-behavior: contain;
   }
 
+  /* The panel's padding is also its scroll padding: Tab to Sign out in a panel that scrolls brings the button in with
+     room for its focus ring, which the panel's edge would otherwise cut (job-vgj). */
   .account-panel.popover {
     inset-inline-end: var(--page-inline);
+    scroll-padding-block: var(--space-3);
   }
 
   /* At a large text size in a short window the account panel is taller than the room under its button and scrolls

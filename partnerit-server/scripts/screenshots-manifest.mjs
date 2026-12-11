@@ -178,7 +178,8 @@ export const shots = [
   { name: 'shell-menu', path: '/incidents', role: 'admin', variants: ['small', 'scale'], full: false, steps: (page) => page.click('.nav-toggle'), keyboard: false },
   { name: 'shell-account', path: '/incidents', role: 'lead', variants: ['light', 'dark', 'small', 'scale', 'forced', 'pl', 'pl-dark'], full: false, steps: (page) => page.click('.account-toggle'), keyboard: false },
   // The account panel's way out reached with the keyboard (job-vgj): Tab from the open panel's button until Sign out
-  // has the focus; the step fails when the button is not wholly inside both the panel and the window.
+  // has the focus; the step fails when the button and its focus ring (0.25rem of room) are not wholly inside both the
+  // panel and the window.
   {
     name: 'shell-account-sign-out',
     path: '/incidents',
@@ -194,8 +195,9 @@ export const shots = [
       const where = await page.evaluate(`(() => {
         const b = document.activeElement, p = document.getElementById('account-panel')
         if (b?.dataset.action !== 'sign-out') return 'Tab did not reach Sign out'
+        const ring = 0.25 * parseFloat(getComputedStyle(document.documentElement).fontSize)
         const r = b.getBoundingClientRect(), q = p.getBoundingClientRect()
-        return r.top >= q.top - 0.5 && r.bottom <= q.bottom + 0.5 && r.top >= 0 && r.bottom <= innerHeight + 0.5
+        return r.top - ring >= q.top - 0.5 && r.bottom + ring <= q.bottom + 0.5 && r.top >= 0 && r.bottom <= innerHeight + 0.5
           ? 'ok'
           : 'Sign out ' + Math.round(r.top) + '-' + Math.round(r.bottom) + ', panel ' + Math.round(q.top) + '-' + Math.round(q.bottom) + ', window ' + innerHeight
       })()`)
