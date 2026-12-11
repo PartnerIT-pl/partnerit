@@ -474,7 +474,7 @@ answer.
 | `e2e-auth.sh` | the application's login library |
 
 Useful variables: `PARTNERIT_E2E_ONLY="<case>"` runs only the named cases; `PARTNERIT_E2E_CLIS=` runs no agent case;
-`PARTNERIT_E2E_FRESH=1` ignores saved agent outputs; `FIXTURE_PG_WAIT=<seconds>` (default 90) is how long the server fixture waits for PostgreSQL to answer a query. Saved outputs in `partnerit-app/tmp/e2e*/` are reused only when
+`PARTNERIT_E2E_FRESH=1` ignores saved agent outputs; `FIXTURE_PG_WAIT=<seconds>` (default 90) is how long the server fixture waits for PostgreSQL to answer a query. `PARTNERIT_E2E_NESTED=1` makes `e2e-window.sh` and `e2e-mode.sh` open their windows on a private Xvnc display (`tests/e2e_nested.sh`) instead of the desktop, so no window appears and no keyboard focus is taken; unset, the windows open on the current desktop. Saved outputs in `partnerit-app/tmp/e2e*/` are reused only when
 the binaries and the case definition are unchanged (`tests/e2e_cache.sh`). The test driver is behind a compile-time
 feature that release builds do not contain.
 </details>

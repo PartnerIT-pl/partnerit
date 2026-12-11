@@ -22,6 +22,8 @@
 # Code of tests/window/stand-in, put first on PATH for that one run (no model call): the tools it lists through the
 # real partnerit-mcp-bridge, a guarded and a not-guarded launch, closing a tab and logging out end the launches and their
 # processes; the audit log holds the launch records. Paid part, only after the free part passed: one run per CLI of
+# PARTNERIT_E2E_NESTED=1 runs the windows on a private X display (Xvnc, tests/e2e_nested.sh) instead of the desktop: no window, no
+# keyboard focus taken. Unset: the windows open on the current desktop.
 # PARTNERIT_E2E_CLIS (default "claude copilot"; empty: free only) starts the real CLI from the window with a first prompt to
 # connect to the sshd container and run uptime; the page answers the host key and types the fake password. The
 # assertions read the window's audit log (the records of that run), never the agent's answer. Outputs of a paid run are
@@ -123,6 +125,7 @@ set -uo pipefail
 APP=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$APP/.." && pwd)
 source "$APP/tests/e2e_sidecars.sh"
+source "$APP/tests/e2e_nested.sh"   # PARTNERIT_E2E_NESTED=1: the windows open on a private X display
 e2e_require_bd
 SERVER="$ROOT/partnerit-server"
 LIM=()
@@ -178,10 +181,12 @@ cleanup() {
   [ -n "$VNCSSH_PORT" ] && docker stop -t 1 "$VNCSSH" >/dev/null 2>&1
   [ -n "$WEBPAGES_PORT" ] && docker stop -t 1 "$WEBPAGES" >/dev/null 2>&1
   rm -rf "$WORK"
+  e2e_nested_stop
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
+e2e_nested_start
 export E2E_WORK="$WORK" PARTNERIT_E2E_HELPER="$APP/tests/auth/helper.mjs"
 EMAIL=alice@example.invalid
 FAILS=0

@@ -24,6 +24,7 @@ set -uo pipefail
 APP=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$APP/.." && pwd)
 source "$APP/tests/e2e_sidecars.sh"
+source "$APP/tests/e2e_nested.sh"   # PARTNERIT_E2E_NESTED=1: the windows open on a private X display
 e2e_require_bd
 LIM=()
 [ -x "$ROOT/scripts/run-limited.sh" ] && LIM=("$ROOT/scripts/run-limited.sh")
@@ -40,6 +41,7 @@ cleanup() {
   # Only processes this script started, by pid; the second process normally ended long before.
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null && kill "$p" 2>/dev/null; done
   for d in "${DIRS[@]:-}"; do [ -n "$d" ] && rm -rf "$d"; done
+  e2e_nested_stop
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -57,6 +59,7 @@ if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
   rm -f "${TMPDIR:-/tmp}/partnerit-mode-ui.$$.log" "${TMPDIR:-/tmp}/partnerit-mode-cargo.$$.log"
 fi
 [ -x "$BIN" ] || { echo "FAIL: $BIN does not exist"; exit 1; }
+e2e_nested_start
 command -v node >/dev/null && command -v python3 >/dev/null || { echo "FAIL: node and python3 are needed"; exit 1; }
 
 gone() { ! kill -0 "$1" 2>/dev/null; }
