@@ -4032,6 +4032,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "partnerit-link"
+version = "0.1.0"
+dependencies = [
+ "partnerit-credentials",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "partnerit-mcp"
 version = "0.1.0"
 dependencies = [

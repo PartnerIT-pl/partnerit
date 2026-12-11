@@ -1,0 +1,435 @@
+//! One link: the reader task that routes incoming frames, the writer task of the scheduler, and the state both ends
+//! share (the channel table, and per end the pending calls or the open questions).
+
+use crate::flow::{Flow, LineFlow};
+use crate::frame::{self, Frame};
+use crate::msg::{Answer, CallError, CloseReason, EventItem, QuestionEvent, StreamItem, ViewEvent, ViewItem, ViewMessage};
+use crate::sched::{self, Out, Outgoing};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, AtomicU64};
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
+use zeroize::Zeroize;
+
+/// Where the link writes its log lines. A line names channels, kinds, lengths, methods and question ids; it never holds
+/// a payload, terminal content, an answer's value or the text of a parse error (which can quote the input).
+pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Settings of one end.
+#[derive(Clone, Default)]
+pub struct Options {
+    pub log: Option<Log>,
+    /// Also log every frame (channel, kind, length; on channel 0 the method and id).
+    pub verbose: bool,
+}
+
+/// Bytes a terminal may have waiting beyond its credit before they are dropped for a fresh paint.
+pub const TERMINAL_BACKLOG: usize = 4 * 1024 * 1024;
+/// Bytes of event lines a subscriber may have waiting before it is told it missed events.
+pub const EVENTS_BACKLOG: usize = 1024 * 1024;
+/// The largest binary message of a frame stream the window assembles from its parts.
+pub const MAX_VIEW_MESSAGE: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Side {
+    Core,
+    Window,
+}
+
+/// A byte stream, on either end: the sender's flow and the receiver's queue.
+pub(crate) struct ByteShared {
+    pub(crate) flow: Mutex<Flow>,
+    pub(crate) room: Notify,
+    pub(crate) tx: mpsc::UnboundedSender<StreamItem>,
+}
+
+/// An events channel on the core's end.
+pub(crate) struct EventsOut {
+    pub(crate) channel: u32,
+    pub(crate) flow: Mutex<LineFlow>,
+    pub(crate) missed_at: Mutex<Option<u64>>,
+}
+
+/// An events channel on the window's end. Each item carries the bytes it stands for, returned as CREDIT when the
+/// program takes it.
+pub(crate) struct EventsIn {
+    pub(crate) tx: mpsc::UnboundedSender<(EventItem, u32)>,
+    pub(crate) partial: Mutex<Vec<u8>>,
+}
+
+/// A frame stream on the window's end.
+pub(crate) struct ViewIn {
+    pub(crate) tx: mpsc::UnboundedSender<ViewItem>,
+    pub(crate) partial: Mutex<Vec<u8>>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Route {
+    Bytes(Arc<ByteShared>),
+    EventsOut(Arc<EventsOut>),
+    EventsIn(Arc<EventsIn>),
+    /// A frame stream on the core's end: input events, acknowledgements and the window's CLOSE go to the program.
+    ViewOut(mpsc::UnboundedSender<ViewEvent>),
+    ViewIn(Arc<ViewIn>),
+}
+
+pub(crate) type CallResult = Result<Box<RawValue>, CallError>;
+
+pub(crate) struct Pending {
+    pub(crate) tx: oneshot::Sender<CallResult>,
+    /// For a call that opens a channel: the route registered when the reply arrives, before the next frame is read,
+    /// so the channel's first frames cannot be missed.
+    pub(crate) route: Option<Route>,
+}
+
+#[derive(Default)]
+pub(crate) struct EventsHub {
+    pub(crate) seq: u64,
+    pub(crate) subscribers: Vec<Arc<EventsOut>>,
+}
+
+pub(crate) struct Conn {
+    pub(crate) side: Side,
+    pub(crate) out: Out,
+    log: Option<Log>,
+    verbose: bool,
+    pub(crate) routes: Mutex<HashMap<u32, Route>>,
+    closed: watch::Sender<bool>,
+    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    // The window's end.
+    pub(crate) pending: Mutex<HashMap<u64, Pending>>,
+    pub(crate) next_id: AtomicU64,
+    pub(crate) questions: Mutex<Option<mpsc::UnboundedSender<QuestionEvent>>>,
+    // The core's end.
+    pub(crate) requests: Mutex<Option<mpsc::UnboundedSender<crate::core::Request>>>,
+    pub(crate) asked: Mutex<HashMap<String, oneshot::Sender<Answer>>>,
+    pub(crate) next_channel: AtomicU32,
+    pub(crate) next_question: AtomicU64,
+    pub(crate) events: Mutex<EventsHub>,
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Conn {
+    pub(crate) fn start<R, W>(side: Side, read: R, write: W, opts: Options) -> Arc<Conn>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let (closed, _) = watch::channel(false);
+        let conn = Arc::new(Conn {
+            side,
+            out: Out::new(),
+            log: opts.log,
+            verbose: opts.verbose,
+            routes: Mutex::new(HashMap::new()),
+            closed,
+            tasks: Mutex::new(Vec::new()),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            questions: Mutex::new(None),
+            requests: Mutex::new(None),
+            asked: Mutex::new(HashMap::new()),
+            next_channel: AtomicU32::new(1),
+            next_question: AtomicU64::new(1),
+            events: Mutex::new(EventsHub::default()),
+        });
+        let wconn = conn.clone();
+        let writer = tokio::spawn(async move {
+            sched::run_writer(&wconn.out, write).await;
+            wconn.fail_all();
+        });
+        let rconn = conn.clone();
+        let reader = tokio::spawn(async move {
+            let mut read = read;
+            loop {
+                match frame::read_frame(&mut read).await {
+                    Ok(Some(f)) => rconn.dispatch(f),
+                    Ok(None) => break,
+                    Err(e) => {
+                        rconn.log(&format!("link read failed: {e}"));
+                        break;
+                    }
+                }
+            }
+            rconn.fail_all();
+        });
+        lock(&conn.tasks).extend([writer.abort_handle(), reader.abort_handle()]);
+        conn
+    }
+
+    pub(crate) fn log(&self, line: &str) {
+        if let Some(l) = &self.log {
+            l(line);
+        }
+    }
+
+    /// With `verbose`, one line per message on channel 0: its method and, when it is a number, its id.
+    pub(crate) fn log_verbose(&self, method: &str, id: Option<&RawValue>) {
+        if self.verbose {
+            let id = id.map(|i| i.get()).filter(|i| i.bytes().all(|b| b.is_ascii_digit())).unwrap_or("-");
+            self.log(&format!("message in channel=0 method={method} id={id}"));
+        }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        *self.closed.borrow()
+    }
+
+    pub(crate) async fn closed(&self) {
+        let mut rx = self.closed.subscribe();
+        let _ = rx.wait_for(|c| *c).await;
+    }
+
+    /// Writes what is queued, then ends the link.
+    pub(crate) fn close(&self) {
+        self.out.close();
+    }
+
+    /// A JSON-RPC message on channel 0 (control tier).
+    pub(crate) fn send_control(&self, msg: &[u8]) -> bool {
+        if self.verbose {
+            self.log(&format!("frame out channel=0 kind={} len={}", frame::DATA, msg.len()));
+        }
+        self.out.control(Outgoing::plain(frame::encode(0, frame::DATA, msg)))
+    }
+
+    pub(crate) fn send_credit(&self, channel: u32, n: u32) {
+        if n > 0 {
+            self.out.control(Outgoing::plain(frame::encode(channel, frame::CREDIT, &frame::u32_payload(n))));
+        }
+    }
+
+    pub(crate) fn remove_route(&self, channel: u32) -> Option<Route> {
+        lock(&self.routes).remove(&channel)
+    }
+
+    /// The link ended: every waiting call, channel and question learns it, the receivers of requests and questions
+    /// end, and nothing more is written.
+    pub(crate) fn fail_all(&self) {
+        if self.closed.send_replace(true) {
+            return;
+        }
+        self.out.kill();
+        for (_, p) in lock(&self.pending).drain() {
+            let _ = p.tx.send(Err(CallError::Lost));
+        }
+        let routes: Vec<Route> = lock(&self.routes).drain().map(|(_, r)| r).collect();
+        for r in routes {
+            close_route(&r, CloseReason::Lost);
+        }
+        lock(&self.asked).clear();
+        lock(&self.events).subscribers.clear();
+        lock(&self.requests).take();
+        lock(&self.questions).take();
+        for t in lock(&self.tasks).drain(..) {
+            t.abort();
+        }
+    }
+
+    fn dispatch(self: &Arc<Self>, mut f: Frame) {
+        if self.verbose && f.channel != 0 {
+            self.log(&format!("frame in channel={} kind={} len={}", f.channel, f.kind, f.payload.len()));
+        }
+        if f.channel == 0 {
+            if f.kind == frame::DATA {
+                match self.side {
+                    Side::Core => crate::core::on_message(self, &f.payload),
+                    Side::Window => crate::window::on_message(self, &f.payload),
+                }
+            }
+            // A message on channel 0 may carry a secret answer: its buffer is zeroed once it has been read.
+            f.payload.zeroize();
+            return;
+        }
+        let route = lock(&self.routes).get(&f.channel).cloned();
+        // A frame for a channel this end does not know (closed a moment ago, or never opened) is ignored.
+        let Some(route) = route else { return };
+        let ch = f.channel;
+        match route {
+            Route::Bytes(s) => match f.kind {
+                frame::DATA => {
+                    let _ = s.tx.send(StreamItem::Data(f.payload));
+                }
+                frame::AUTOMATIC_INPUT => {
+                    let _ = s.tx.send(StreamItem::AutomaticInput(f.payload));
+                }
+                frame::RESIZE if f.payload.len() >= 4 => {
+                    let cols = u16::from_le_bytes([f.payload[0], f.payload[1]]);
+                    let rows = u16::from_le_bytes([f.payload[2], f.payload[3]]);
+                    let _ = s.tx.send(StreamItem::Resize { cols, rows });
+                }
+                frame::FOCUS if !f.payload.is_empty() => {
+                    let _ = s.tx.send(StreamItem::Focus(f.payload[0] == 1));
+                }
+                frame::CREDIT => {
+                    if let Some(n) = frame::read_u32(&f.payload) {
+                        lock(&s.flow).add_credit(&self.out, ch, n);
+                        s.room.notify_waiters();
+                    }
+                }
+                frame::CLOSE => {
+                    self.remove_route(ch);
+                    lock(&s.flow).closed = true;
+                    close_route(&Route::Bytes(s), CloseReason::Closed(close_payload(&f.payload)));
+                }
+                _ => {}
+            },
+            Route::EventsOut(e) => match f.kind {
+                frame::CREDIT => {
+                    let Some(n) = frame::read_u32(&f.payload) else { return };
+                    lock(&e.flow).add_credit(&self.out, ch, n, || lock(&e.missed_at).take().map(missed_line));
+                }
+                frame::CLOSE => {
+                    self.remove_route(ch);
+                    lock(&self.events).subscribers.retain(|s| s.channel != ch);
+                }
+                _ => {}
+            },
+            Route::EventsIn(e) => match f.kind {
+                frame::DATA => self.event_lines(ch, &e, &f.payload),
+                frame::CLOSE => {
+                    self.remove_route(ch);
+                    close_route(&Route::EventsIn(e), CloseReason::Closed(close_payload(&f.payload)));
+                }
+                _ => {}
+            },
+            Route::ViewOut(tx) => match f.kind {
+                frame::TEXT => {
+                    let _ = tx.send(ViewEvent::Input(String::from_utf8_lossy(&f.payload).into_owned()));
+                }
+                frame::ACK => {
+                    if let Some(n) = frame::read_u32(&f.payload) {
+                        self.out.view_ack(ch, n);
+                    }
+                }
+                frame::CLOSE => {
+                    self.remove_route(ch);
+                    self.out.view_remove(ch);
+                    let _ = tx.send(ViewEvent::Closed(CloseReason::Closed(None)));
+                }
+                _ => {}
+            },
+            Route::ViewIn(v) => match f.kind {
+                frame::PART | frame::DATA => {
+                    let mut partial = lock(&v.partial);
+                    if partial.len() + f.payload.len() > MAX_VIEW_MESSAGE {
+                        partial.clear();
+                        self.log(&format!("view message on channel {ch} exceeds {MAX_VIEW_MESSAGE} bytes; dropped"));
+                        return;
+                    }
+                    if f.kind == frame::PART {
+                        partial.extend_from_slice(&f.payload);
+                        return;
+                    }
+                    let msg = if partial.is_empty() {
+                        f.payload
+                    } else {
+                        partial.extend_from_slice(&f.payload);
+                        std::mem::take(&mut *partial)
+                    };
+                    let _ = v.tx.send(ViewItem::Message(ViewMessage::Binary(msg)));
+                }
+                frame::TEXT => {
+                    let _ = v.tx.send(ViewItem::Message(ViewMessage::Text(String::from_utf8_lossy(&f.payload).into_owned())));
+                }
+                frame::CLOSE => {
+                    self.remove_route(ch);
+                    close_route(&Route::ViewIn(v), CloseReason::Closed(close_payload(&f.payload)));
+                }
+                _ => {}
+            },
+        }
+    }
+
+    /// Event lines of one DATA frame. A line may be split across frames; a complete line goes to the program with
+    /// its length, which the receiver returns as CREDIT when the program takes it.
+    fn event_lines(&self, ch: u32, e: &EventsIn, data: &[u8]) {
+        let mut partial = lock(&e.partial);
+        partial.extend_from_slice(data);
+        let mut start = 0;
+        while let Some(nl) = partial[start..].iter().position(|b| *b == b'\n') {
+            let line = &partial[start..start + nl];
+            let len = (nl + 1) as u32;
+            start += nl + 1;
+            match parse_event_line(line) {
+                Some(item) => {
+                    let _ = e.tx.send((item, len));
+                }
+                None => {
+                    self.log(&format!("malformed event line of {len} bytes on channel {ch}"));
+                    self.send_credit(ch, len);
+                }
+            }
+        }
+        partial.drain(..start);
+    }
+}
+
+fn close_route(r: &Route, why: CloseReason) {
+    match r {
+        Route::Bytes(s) => {
+            lock(&s.flow).closed = true;
+            let _ = s.tx.send(StreamItem::Closed(why));
+            s.room.notify_waiters();
+        }
+        Route::EventsIn(e) => {
+            let _ = e.tx.send((EventItem::Closed(why), 0));
+        }
+        Route::ViewOut(tx) => {
+            let _ = tx.send(ViewEvent::Closed(why));
+        }
+        Route::ViewIn(v) => {
+            let _ = v.tx.send(ViewItem::Closed(why));
+        }
+        Route::EventsOut(_) => {}
+    }
+}
+
+fn close_payload(p: &[u8]) -> Option<Value> {
+    if p.is_empty() {
+        None
+    } else {
+        serde_json::from_slice(p).ok()
+    }
+}
+
+#[derive(Deserialize)]
+struct LineIn {
+    #[serde(rename = "type")]
+    kind: String,
+    seq: u64,
+    #[serde(default)]
+    event: Option<String>,
+    #[serde(default)]
+    payload: Option<Box<RawValue>>,
+}
+
+fn parse_event_line(line: &[u8]) -> Option<EventItem> {
+    let l: LineIn = serde_json::from_slice(line).ok()?;
+    match l.kind.as_str() {
+        "event" => Some(EventItem::Event { seq: l.seq, name: l.event?, payload: l.payload? }),
+        "missed" => Some(EventItem::Missed { seq: l.seq }),
+        _ => None,
+    }
+}
+
+pub(crate) fn event_line(seq: u64, event: &str, payload: &RawValue) -> Vec<u8> {
+    let name = serde_json::to_string(event).expect("a string serialises");
+    // A line ends at its newline. In valid JSON a raw line break can only be whitespace between tokens, so a payload
+    // written with line breaks (pretty-printed) is put on one line by turning them into spaces.
+    let payload = payload.get().replace(['\n', '\r'], " ");
+    let mut l = format!(r#"{{"type":"event","seq":{seq},"event":{name},"payload":{payload}}}"#).into_bytes();
+    l.push(b'\n');
+    l
+}
+
+pub(crate) fn missed_line(seq: u64) -> Vec<u8> {
+    format!("{{\"type\":\"missed\",\"seq\":{seq}}}\n").into_bytes()
+}

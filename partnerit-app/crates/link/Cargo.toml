@@ -1,0 +1,23 @@
+[package]
+name = "partnerit-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The link between a PartnerIT window and a partnerit-core: framing, commands, events, byte streams, frame streams and questions over any byte stream, for both ends"
+
+# Small on purpose: the core program, the window and a headless test client all link it, so it depends on no window,
+# services or protocol crate. Any AsyncRead + AsyncWrite carries it (a Unix socket, a named pipe, ssh's standard
+# streams, a TLS stream, an RDP virtual channel).
+[dependencies]
+partnerit-credentials = { path = "../credentials" }
+tokio = { version = "1", features = ["rt", "io-util", "sync", "time", "macros"] }
+serde = { version = "1", features = ["derive"] }
+# `raw_value`: command arguments, results and event payloads pass through the link as the JSON text they were
+# serialised to, never re-parsed.
+serde_json = { version = "1", features = ["raw_value"] }
+# The version already in the workspace lock file (partnerit-credentials pins it).
+zeroize = "=1.9.2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util"] }

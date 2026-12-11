@@ -1,0 +1,470 @@
+//! Both ends of a link over in-memory byte streams: every class of traffic, the scheduling and the secret answer.
+
+use partnerit_link::*;
+use serde_json::json;
+use serde_json::value::RawValue;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::timeout;
+
+fn raw(s: &str) -> Box<RawValue> {
+    RawValue::from_string(s.to_string()).unwrap()
+}
+
+fn pair() -> (CoreEnd, Requests, WindowEnd, Questions) {
+    pair_with(Options::default(), Options::default())
+}
+
+fn pair_with(core: Options, window: Options) -> (CoreEnd, Requests, WindowEnd, Questions) {
+    let (a, b) = tokio::io::duplex(256 * 1024);
+    let (c, requests) = CoreEnd::new(a, core);
+    let (w, questions) = WindowEnd::new(b, window);
+    (c, requests, w, questions)
+}
+
+/// A link whose core-to-window direction carries about `bytes_per_sec`: a slow network.
+fn throttled_pair(bytes_per_sec: usize) -> (CoreEnd, Requests, WindowEnd, Questions) {
+    let (core_w, mut pump_in) = tokio::io::duplex(16 * 1024);
+    let (mut pump_out, window_r) = tokio::io::duplex(16 * 1024);
+    let (window_w, core_r) = tokio::io::duplex(256 * 1024);
+    tokio::spawn(async move {
+        let chunk = 4096;
+        let pause = Duration::from_secs_f64(chunk as f64 / bytes_per_sec as f64);
+        let mut buf = vec![0u8; chunk];
+        loop {
+            let n = match pump_in.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            if pump_out.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(pause).await;
+        }
+    });
+    let (core_r, _) = tokio::io::split(core_r);
+    let (_, core_w) = tokio::io::split(core_w);
+    let (window_r, _) = tokio::io::split(window_r);
+    let (_, window_w) = tokio::io::split(window_w);
+    let (c, requests) = CoreEnd::from_parts(core_r, core_w, Options::default());
+    let (w, questions) = WindowEnd::from_parts(window_r, window_w, Options::default());
+    (c, requests, w, questions)
+}
+
+async fn next_request(r: &mut Requests) -> Request {
+    timeout(Duration::from_secs(5), r.recv()).await.expect("a request in time").expect("the link is open")
+}
+
+/// A binary message of `desktop_view.rs`: a rectangle at (x, y) of w x h on a desktop of 100 x 100, then `extra` bytes
+/// whose first byte is `mark`.
+fn picture(whole: bool, extra: usize, mark: u8) -> Vec<u8> {
+    let (w, h) = if whole { (100u16, 100u16) } else { (10, 10) };
+    let mut m = vec![0u8; 16 + extra.max(1)];
+    m[0] = 2;
+    m[1] = 1;
+    for (i, v) in [0u16, 0, w, h, 100, 100].into_iter().enumerate() {
+        m[2 + i * 2..4 + i * 2].copy_from_slice(&v.to_le_bytes());
+    }
+    m[16] = mark;
+    m
+}
+
+#[tokio::test]
+async fn commands_return_the_result_or_the_api_error() {
+    let (_core, mut requests, window, _q) = pair();
+    let server = tokio::spawn(async move {
+        for _ in 0..3 {
+            let Request::Call(c) = next_request(&mut requests).await else { panic!("a call") };
+            match c.command.as_str() {
+                "echo" => {
+                    let args = c.args.get().to_string();
+                    c.reply.ok(&raw(&format!(r#"{{"got":{args}}}"#)));
+                }
+                "fail" => c.reply.err("terminal_not_found", json!({"id": "t9"})),
+                _ => drop(c),
+            }
+        }
+    });
+    let r = window.call("echo", &raw(r#"{"b":2,"a":[1,"x"]}"#)).await.unwrap();
+    assert_eq!(r.get(), r#"{"got":{"b":2,"a":[1,"x"]}}"#, "arguments and results pass through as written");
+    let e = window.call("fail", &raw("null")).await.unwrap_err();
+    assert_eq!(e, CallError::Api { code: "terminal_not_found".into(), data: json!({"id": "t9"}) });
+    let e = window.call("dropped", &raw("{}")).await.unwrap_err();
+    assert!(matches!(e, CallError::Api { ref code, .. } if code == "core_error"), "{e:?}");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unknown_method_is_refused() {
+    let (a, b) = tokio::io::duplex(64 * 1024);
+    let (_core, _requests) = CoreEnd::new(a, Options::default());
+    let (mut r, mut w) = tokio::io::split(b);
+    let msg = br#"{"jsonrpc":"2.0","id":4,"method":"nope","params":{}}"#;
+    w.write_all(&frame::encode(0, frame::DATA, msg)).await.unwrap();
+    let f = frame::read_frame(&mut r).await.unwrap().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&f.payload).unwrap();
+    assert_eq!(v["id"], 4);
+    assert_eq!(v["error"]["data"]["kind"], "unknown_method");
+}
+
+#[tokio::test]
+async fn events_carry_seq_and_a_slow_subscriber_hears_missed() {
+    let (core, _requests, window, _q) = pair();
+    core.emit("before", &raw("1"));
+    let mut events = window.subscribe().await.unwrap();
+    assert_eq!(events.seq, 1);
+    core.emit("kb_changed", &raw("{\n  \"path\": \"a.md\"\n}"));
+    core.emit("approvals", &raw("[]"));
+    let Some(EventItem::Event { seq, name, payload }) = events.recv().await else { panic!() };
+    assert_eq!((seq, name.as_str()), (2, "kb_changed"));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(payload.get()).unwrap(), json!({"path": "a.md"}));
+    let Some(EventItem::Event { seq, name, .. }) = events.recv().await else { panic!() };
+    assert_eq!((seq, name.as_str()), (3, "approvals"));
+
+    // The window stops reading: past the credit and the backlog limit, lines are dropped.
+    let big = raw(&format!("\"{}\"", "x".repeat(64 * 1024)));
+    let n = (CREDIT_WINDOW as usize + EVENTS_BACKLOG) / (64 * 1024) + 4;
+    for _ in 0..n {
+        core.emit("sessions", &big);
+    }
+    let last = 3 + n as u64;
+    let mut saw_missed = None;
+    let mut seen = 0;
+    while saw_missed.is_none() {
+        match timeout(Duration::from_secs(5), events.recv()).await.unwrap() {
+            Some(EventItem::Event { seq, .. }) => {
+                seen += 1;
+                assert!(seq <= last);
+            }
+            Some(EventItem::Missed { seq }) => saw_missed = Some(seq),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(seen < n, "some lines were dropped");
+    assert_eq!(saw_missed, Some(last), "missed names the last event dropped");
+    core.emit("after", &raw("true"));
+    let Some(EventItem::Event { seq, .. }) = events.recv().await else { panic!() };
+    assert_eq!(seq, last + 1);
+}
+
+#[tokio::test]
+async fn a_terminal_attach_sends_the_paint_first_then_live_bytes_and_takes_input() {
+    let (_core, mut requests, window, _q) = pair();
+    let server = tokio::spawn(async move {
+        let Request::Attach(open) = next_request(&mut requests).await else { panic!("an attach") };
+        assert_eq!(open.params.get(), r#"{"terminal":"t1"}"#);
+        let mut s = open.accept(&raw(r#"{"cols":80,"rows":24}"#));
+        s.sender.paint(b"PAINT");
+        s.sender.push(b"live-1").unwrap();
+        s.sender.push(b"live-2").unwrap();
+        let mut got = Vec::new();
+        while got.len() < 4 {
+            got.push(s.receiver.recv().await.unwrap());
+        }
+        s.sender.close(Some(&json!({"reason": "exited", "exit_code": 0})));
+        got
+    });
+    let (result, mut s) = window.attach(&raw(r#"{"terminal":"t1"}"#)).await.unwrap();
+    assert_eq!(result.get(), r#"{"cols":80,"rows":24}"#);
+    s.sender.push(b"ls\r").unwrap();
+    s.sender.automatic_input(b"y").unwrap();
+    s.sender.resize(120, 40).unwrap();
+    s.sender.focus(true).unwrap();
+    let mut out = Vec::new();
+    loop {
+        match s.receiver.recv().await.unwrap() {
+            StreamItem::Data(b) => out.push(b),
+            StreamItem::Closed(CloseReason::Closed(Some(r))) => {
+                assert_eq!(r["reason"], "exited");
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(out.concat(), b"PAINTlive-1live-2");
+    assert_eq!(out[0], b"PAINT", "the paint is one DATA frame, the first");
+    assert!(s.receiver.recv().await.is_none());
+    let got = server.await.unwrap();
+    assert_eq!(got, vec![StreamItem::Data(b"ls\r".to_vec()), StreamItem::AutomaticInput(b"y".to_vec()), StreamItem::Resize { cols: 120, rows: 40 }, StreamItem::Focus(true)]);
+}
+
+#[tokio::test]
+async fn a_terminal_that_overflows_is_repainted_once_credit_returns() {
+    let (_core, mut requests, window, _q) = pair();
+    let server = tokio::spawn(async move {
+        let Request::Attach(open) = next_request(&mut requests).await else { panic!() };
+        let s = open.accept(&raw("{}"));
+        let chunk = vec![b'.'; 64 * 1024];
+        let mut overflowed = false;
+        for _ in 0..((CREDIT_WINDOW as usize + TERMINAL_BACKLOG) / chunk.len() + 2) {
+            if s.sender.push(&chunk) == Err(PushError::Overflowed) {
+                overflowed = true;
+                break;
+            }
+        }
+        assert!(overflowed);
+        assert!(s.sender.wait_for_paint().await);
+        s.sender.paint(b"FRESH-PAINT");
+        s.sender.push(b"after").unwrap();
+        s
+    });
+    let (_, mut s) = window.attach(&raw("{}")).await.unwrap();
+    // Read nothing until the core has overflowed; then read everything.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut all = Vec::new();
+    loop {
+        let StreamItem::Data(b) = timeout(Duration::from_secs(5), s.receiver.recv()).await.unwrap().unwrap() else { panic!() };
+        all.extend_from_slice(&b);
+        if all.ends_with(b"FRESH-PAINTafter") {
+            break;
+        }
+    }
+    assert_eq!(all.len(), CREDIT_WINDOW as usize + b"FRESH-PAINTafter".len(), "the window's credit, then the paint");
+    drop(server.await.unwrap());
+}
+
+#[tokio::test]
+async fn a_relay_carries_megabytes_both_ways_without_loss() {
+    let (_core, mut requests, window, _q) = pair();
+    let size = 3 * 1024 * 1024;
+    let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+    let expected = data.clone();
+    let server = tokio::spawn(async move {
+        let Request::Relay(open) = next_request(&mut requests).await else { panic!() };
+        assert_eq!(open.params.get(), r#"{"target":"server"}"#);
+        let mut s = open.accept(&raw("{}"));
+        // Echo everything back, through the metered `write`.
+        let mut n = 0;
+        while n < size {
+            let StreamItem::Data(b) = s.receiver.recv().await.unwrap() else { panic!() };
+            n += b.len();
+            s.sender.write(&b).await.unwrap();
+        }
+    });
+    let (_, s) = window.relay(&raw(r#"{"target":"server"}"#)).await.unwrap();
+    let ByteStream { sender, mut receiver } = s;
+    let writer = tokio::spawn(async move {
+        for piece in data.chunks(100_000) {
+            sender.write(piece).await.unwrap();
+        }
+    });
+    let mut back = Vec::new();
+    while back.len() < size {
+        let StreamItem::Data(b) = timeout(Duration::from_secs(10), receiver.recv()).await.unwrap().unwrap() else { panic!() };
+        back.extend_from_slice(&b);
+    }
+    assert!(back == expected);
+    writer.await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_view_carries_text_and_large_binary_messages_and_acknowledgements() {
+    let (_core, mut requests, window, _q) = pair();
+    let big = picture(false, 3 * PIECE + 5, 7);
+    let sent = big.clone();
+    let server = tokio::spawn(async move {
+        let Request::View(open) = next_request(&mut requests).await else { panic!() };
+        let mut v = open.accept(&raw(r#"{"view":1,"width":100,"height":100}"#));
+        v.sender.send(ViewMessage::Text(r#"{"type":"size","width":100,"height":100}"#.into())).unwrap();
+        v.sender.send(ViewMessage::Binary(sent)).unwrap();
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            got.push(v.events.recv().await.unwrap());
+        }
+        v.sender.close(&json!({"type": "closed", "code": "server_ended"}));
+        got
+    });
+    let (result, mut v) = window.view(&raw(r#"{"session":"rdp-1"}"#)).await.unwrap();
+    assert_eq!(result.get(), r#"{"view":1,"width":100,"height":100}"#);
+    assert_eq!(v.recv().await.unwrap(), ViewItem::Message(ViewMessage::Text(r#"{"type":"size","width":100,"height":100}"#.into())));
+    assert_eq!(v.recv().await.unwrap(), ViewItem::Message(ViewMessage::Binary(big)), "the parts are joined");
+    v.input(r#"{"type":"key","code":28}"#).unwrap();
+    v.ack(1);
+    let ViewItem::Closed(CloseReason::Closed(Some(r))) = v.recv().await.unwrap() else { panic!() };
+    assert_eq!(r["code"], "server_ended");
+    // The ACK goes on the control tier and the input on the streams tier, so either may arrive first.
+    let got = server.await.unwrap();
+    assert!(got.contains(&ViewEvent::Input(r#"{"type":"key","code":28}"#.into())) && got.contains(&ViewEvent::Released(1)), "{got:?}");
+}
+
+#[tokio::test]
+async fn a_slow_frame_reader_does_not_delay_terminal_bytes_or_a_question() {
+    let (core, mut requests, window, mut questions) = pair();
+    let (_, mut view) = {
+        let w = window.clone();
+        let open = tokio::spawn(async move { w.view(&raw("{}")).await.unwrap() });
+        let Request::View(o) = next_request(&mut requests).await else { panic!() };
+        let v = o.accept(&raw("{}"));
+        let opened = open.await.unwrap();
+        // The core sends pictures as fast as it can; the window's view never reads them.
+        let sender = v.sender.clone();
+        tokio::spawn(async move {
+            let _keep = v;
+            for i in 0..50u32 {
+                if sender.send(ViewMessage::Binary(picture(false, 256 * 1024, i as u8))).is_err() {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        opened
+    };
+    let w = window.clone();
+    let attach = tokio::spawn(async move { w.attach(&raw("{}")).await.unwrap() });
+    let Request::Attach(o) = next_request(&mut requests).await else { panic!() };
+    let term = o.accept(&raw("{}"));
+    let (_, mut ts) = attach.await.unwrap();
+    for _ in 0..20 {
+        let start = Instant::now();
+        term.sender.push(b"echo").unwrap();
+        let StreamItem::Data(b) = timeout(Duration::from_secs(2), ts.receiver.recv()).await.unwrap().unwrap() else { panic!() };
+        assert_eq!(b, b"echo");
+        assert!(start.elapsed() < Duration::from_millis(500), "terminal bytes waited {:?}", start.elapsed());
+    }
+    let start = Instant::now();
+    let mut asked = core.ask("ssh_password", None, Some("s1"), &raw("{}")).unwrap();
+    let Some(QuestionEvent::Asked(q)) = timeout(Duration::from_secs(2), questions.recv()).await.unwrap() else { panic!() };
+    window.answer(&q.id, "ok", None).unwrap();
+    let a = timeout(Duration::from_secs(2), asked.answer()).await.unwrap().unwrap();
+    assert_eq!(a.choice, "ok");
+    assert!(start.elapsed() < Duration::from_millis(500), "the question and its answer waited {:?}", start.elapsed());
+    // The view got no more than the window of unacknowledged messages.
+    let mut n = 0;
+    while let Ok(Some(ViewItem::Message(ViewMessage::Binary(_)))) = timeout(Duration::from_millis(100), view.recv()).await {
+        n += 1;
+    }
+    assert_eq!(n, VIEW_WINDOW);
+}
+
+#[tokio::test]
+async fn on_a_slow_transport_a_question_overtakes_large_pictures() {
+    // About 1 MiB/s from the core to the window; three pictures of 1 MiB each would take three seconds.
+    let (core, mut requests, window, mut questions) = throttled_pair(1024 * 1024);
+    let w = window.clone();
+    let open = tokio::spawn(async move { w.view(&raw("{}")).await.unwrap() });
+    let Request::View(o) = next_request(&mut requests).await else { panic!() };
+    let v = o.accept(&raw("{}"));
+    let (_, _view) = open.await.unwrap();
+    for i in 0..3 {
+        v.sender.send(ViewMessage::Binary(picture(false, 1024 * 1024, i))).unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let start = Instant::now();
+    let _asked = core.ask("host_key", None, None, &raw(r#"{"fingerprint":"SHA256:visibly-fake"}"#)).unwrap();
+    let Some(QuestionEvent::Asked(q)) = timeout(Duration::from_secs(5), questions.recv()).await.unwrap() else { panic!() };
+    assert_eq!(q.kind, "host_key");
+    assert!(start.elapsed() < Duration::from_millis(600), "the question waited {:?} behind the pictures", start.elapsed());
+}
+
+#[tokio::test]
+async fn the_latest_whole_picture_replaces_unsent_ones() {
+    let (_core, mut requests, window, _q) = throttled_pair(2 * 1024 * 1024);
+    let w = window.clone();
+    let open = tokio::spawn(async move { w.view(&raw("{}")).await.unwrap() });
+    let Request::View(o) = next_request(&mut requests).await else { panic!() };
+    let mut v = o.accept(&raw("{}"));
+    let (_, mut view) = open.await.unwrap();
+    let total = 30u32;
+    for i in 1..=total {
+        v.sender.send(ViewMessage::Binary(picture(true, 200 * 1024, i as u8))).unwrap();
+    }
+    let mut got = Vec::new();
+    while got.last() != Some(&(total as u8)) {
+        let Some(ViewItem::Message(ViewMessage::Binary(m))) = timeout(Duration::from_secs(10), view.recv()).await.unwrap() else { panic!() };
+        got.push(m[16]);
+        view.ack(1);
+    }
+    assert!(got.len() < total as usize, "unsent pictures were replaced: {got:?}");
+    assert!(got.windows(2).all(|w| w[0] < w[1]), "pictures stay in order: {got:?}");
+    // Every picture comes back as released: drawn by the window or replaced before it went out.
+    let mut released = 0;
+    while released < total {
+        match timeout(Duration::from_secs(5), v.events.recv()).await.unwrap().unwrap() {
+            ViewEvent::Released(n) => released += n,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(released, total);
+}
+
+const SECRET: &str = "visibly-fake-answer-7f3a";
+
+#[tokio::test]
+async fn a_secret_answer_reaches_the_asker_and_no_log_or_debug_output() {
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = |side: &'static str| -> Log {
+        let lines = lines.clone();
+        Arc::new(move |l: &str| lines.lock().unwrap().push(format!("{side}: {l}")))
+    };
+    let (core, mut requests, window, mut questions) =
+        pair_with(Options { log: Some(log("core")), verbose: true }, Options { log: Some(log("window")), verbose: true });
+    let mut shown = Vec::<String>::new();
+
+    let mut asked = core.ask("ssh_password", Some("core-1"), Some("s1"), &raw(r#"{"prompt":"Password:"}"#)).unwrap();
+    let Some(ev) = questions.recv().await else { panic!() };
+    shown.push(format!("{ev:?}"));
+    let QuestionEvent::Asked(q) = ev else { panic!() };
+    assert_eq!((q.kind.as_str(), q.core.as_deref(), q.session.as_deref()), ("ssh_password", Some("core-1"), Some("s1")));
+    let secret = Secret::new(SECRET);
+    window.answer(&q.id, "ok", Some(&secret)).unwrap();
+    // A stray answer and a malformed one, both with the secret in them.
+    window.answer("q999", "ok", Some(&secret)).unwrap();
+    let answer = asked.answer().await.unwrap();
+    assert_eq!(answer.value.as_ref().unwrap().expose(), SECRET);
+    shown.push(format!("{answer:?} {answer:#?}"));
+
+    // A call in the same link still works after the answers, and its Debug output shows no arguments.
+    let w = window.clone();
+    let call = tokio::spawn(async move { w.call("prompt_answer", &raw(&format!(r#"{{"value":"{SECRET}"}}"#))).await });
+    let r = next_request(&mut requests).await;
+    shown.push(format!("{r:?} {r:#?}"));
+    let Request::Call(c) = r else { panic!() };
+    c.reply.ok(&raw("null"));
+    call.await.unwrap().unwrap();
+
+    // A malformed answer sent as raw frames on a second link: its parse error must not be logged with its text.
+    let (a, b) = tokio::io::duplex(64 * 1024);
+    let (_core2, _r2) = CoreEnd::new(a, Options { log: Some(log("core2")), verbose: true });
+    let (_rd, mut wr) = tokio::io::split(b);
+    for bad in [format!(r#"{{"jsonrpc":"2.0","method":"answer","params":{{"id":7,"choice":"ok","value":"{SECRET}"}}}}"#), format!(r#"{{"jsonrpc":"2.0","method":"answer","params":{{"id":"q1","value":"{SECRET}"}}}}"#), format!(r#"{{"jsonrpc":"2.0","method":"answer","params":{{"id":"q1","choice":"ok","value":{{"{SECRET}":1}}}}}}"#), format!("{{\"broken {SECRET}")] {
+        wr.write_all(&frame::encode(0, frame::DATA, bad.as_bytes())).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(window);
+    core.closed().await;
+
+    let lines = lines.lock().unwrap().clone();
+    assert!(lines.iter().any(|l| l.contains("method=answer")), "verbose logging ran: {lines:?}");
+    assert!(lines.iter().any(|l| l.contains("malformed answer")), "the malformed answers were logged: {lines:?}");
+    assert!(lines.iter().any(|l| l.contains("q999")), "the stray answer was logged by id: {lines:?}");
+    for l in lines.iter().chain(shown.iter()) {
+        assert!(!l.contains("visibly-fake-answer"), "the secret leaked into: {l}");
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_question_is_withdrawn_and_a_lost_link_ends_everything() {
+    let (core, mut requests, window, mut questions) = pair();
+    let asked = core.ask("approval", None, None, &raw("{}")).unwrap();
+    let id = asked.id().to_string();
+    let Some(QuestionEvent::Asked(_)) = questions.recv().await else { panic!() };
+    asked.withdraw();
+    let Some(QuestionEvent::Withdrawn { id: w }) = questions.recv().await else { panic!() };
+    assert_eq!(w, id);
+    // An answer to a withdrawn question is ignored.
+    window.answer(&id, "allow", None).unwrap();
+
+    let mut asked = core.ask("approval", None, None, &raw("{}")).unwrap();
+    let w = window.clone();
+    let call = tokio::spawn(async move { w.call("slow", &raw("{}")).await });
+    let Request::Call(_held) = next_request(&mut requests).await else { panic!() };
+    drop(core);
+    assert_eq!(timeout(Duration::from_secs(5), call).await.unwrap().unwrap().unwrap_err(), CallError::Lost);
+    window.closed().await;
+    assert!(window.is_closed());
+    assert_eq!(asked.answer().await.unwrap_err(), QuestionEnded::Lost);
+    assert!(timeout(Duration::from_secs(1), requests.recv()).await.unwrap().is_none(), "the requests end with the link");
+    assert_eq!(window.call("x", &raw("{}")).await.unwrap_err(), CallError::Lost);
+}
