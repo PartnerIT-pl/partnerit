@@ -427,7 +427,12 @@ pub fn claude_settings(
         settings["enabledPlugins"] = Value::Object(plugins);
     }
     if !disabled_mcp.is_empty() {
-        settings["disabledMcpjsonServers"] = json!(disabled_mcp);
+        // Sorted and without duplicates: the names come from a map whose order is not fixed, and the launch's settings
+        // file should be the same for the same project.
+        let mut names: Vec<&String> = disabled_mcp.iter().collect();
+        names.sort();
+        names.dedup();
+        settings["disabledMcpjsonServers"] = json!(names);
     }
     if force_hooks {
         settings["disableAllHooks"] = json!(false);
