@@ -9,11 +9,15 @@
 //!
 //! There is no fingerprint when no entry is found: `StrictHostKeyChecking=no` with `UserKnownHostsFile=/dev/null`,
 //! a known-hosts file `ssh-keygen` cannot read, a file name with a space in it (`ssh -G` prints the files separated
-//! by spaces), or a failed `ssh -G`/`ssh-keygen`. The connect itself is never affected.
+//! by spaces), a failed `ssh -G`/`ssh-keygen` or one that outlasts the time limit. The connect itself is never
+//! affected.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use partnerit_systems::{Fingerprint, FingerprintKind};
 
@@ -59,20 +63,56 @@ pub(crate) fn lookup_names(c: &EffectiveConfig, fallback_host: &str, fallback_po
     names
 }
 
+/// What `ssh-keygen -l -F` listed for one name.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Listed {
+    /// Keys of ordinary entries.
+    pub keys: Vec<Fingerprint>,
+    /// Keys of `@revoked` entries.
+    pub revoked: Vec<Fingerprint>,
+}
+
 /// Output of `ssh-keygen -l -E sha256 -F <name> -f <file>`: `# Host ... found: line N` comments, then
-/// `<name> <ALGORITHM> SHA256:<digest>`.
-pub(crate) fn parse_keygen(output: &str) -> Vec<Fingerprint> {
-    output
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            match f.as_slice() {
-                [_, algorithm, value, ..] => Fingerprint::new(FingerprintKind::SshHostKey, algorithm, value).ok(),
-                _ => None,
-            }
-        })
-        .collect()
+/// `<name> <ALGORITHM> SHA256:<digest>`. The comment of an entry with a marker ends in `REVOKED` (`@revoked`) or
+/// `CA` (`@cert-authority`); the marker itself is not repeated on the key line.
+///
+/// A `@revoked` key is returned apart and never counts as the host's key. A `@cert-authority` entry holds the key of
+/// a certificate authority, not of the host: it is left out.
+pub(crate) fn parse_keygen(output: &str) -> Listed {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Marker {
+        None,
+        Revoked,
+        Authority,
+    }
+    let mut listed = Listed::default();
+    let mut marker = Marker::None;
+    for l in output.lines() {
+        if let Some(comment) = l.strip_prefix('#') {
+            marker = match comment.split_whitespace().last() {
+                Some("REVOKED") => Marker::Revoked,
+                Some("CA") => Marker::Authority,
+                _ => Marker::None,
+            };
+            continue;
+        }
+        let f: Vec<&str> = l.split_whitespace().collect();
+        // Should a version print the marker on the key line itself, honour that too.
+        let (line_marker, f) = match f.split_first() {
+            Some((&"@revoked", rest)) => (Marker::Revoked, rest.to_vec()),
+            Some((&"@cert-authority", rest)) => (Marker::Authority, rest.to_vec()),
+            _ => (Marker::None, f),
+        };
+        let m = if line_marker != Marker::None { line_marker } else { marker };
+        let [_, algorithm, value, ..] = f.as_slice() else { continue };
+        let Ok(fp) = Fingerprint::new(FingerprintKind::SshHostKey, algorithm, value) else { continue };
+        match m {
+            Marker::None => listed.keys.push(fp),
+            Marker::Revoked => listed.revoked.push(fp),
+            Marker::Authority => {}
+        }
+    }
+    listed
 }
 
 /// `ssh-keygen` next to the `ssh` program when that has a directory, otherwise the one on `PATH`.
@@ -83,31 +123,115 @@ fn keygen_program(ssh: &Path) -> PathBuf {
     }
 }
 
-fn run(program: &Path, args: &[String], env: &BTreeMap<String, String>) -> Option<String> {
-    let out = Command::new(program).args(args).env_clear().envs(env).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+/// How long `ssh -G` and all the `ssh-keygen` calls of one [`read_fingerprints`] may take together. Both only read
+/// local files, but `ssh -G` evaluates the `Match exec` lines of the user's configuration, which can run anything
+/// (a command waiting for a network or a prompt); without a limit one such line would hang the end of a login.
+const TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// Why nothing was read.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReadError {
+    /// The named program did not finish within the limit and was killed (with the processes it started).
+    TimedOut(&'static str),
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReadError::TimedOut(program) => write!(
+                f,
+                "`{program}` did not finish in time while reading the host key (a `Match exec` line of the ssh configuration can wait for something); it was stopped and the host is not identified"
+            ),
+        }
+    }
+}
+
+/// Runs a program to its end before `deadline`. `Ok(None)` when it failed or could not start, `Err(TimedOut)` when
+/// the deadline passed: the process and its process group are killed. The output is read on another thread, so a
+/// grandchild that keeps the pipe open after the kill cannot block the caller.
+fn run(name: &'static str, program: &Path, args: &[String], env: &BTreeMap<String, String>, deadline: Instant) -> Result<Option<String>, ReadError> {
+    use std::os::unix::process::CommandExt;
+    let Ok(mut child) = Command::new(program).args(args).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn() else {
+        return Ok(None);
+    };
+    let pid = child.id() as i32;
+    let mut stdout = child.stdout.take().expect("stdout was piped");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
+    });
+    let timed_out = |child: &mut std::process::Child| {
+        // SAFETY: `pid` is our own child, which leads its own process group (`process_group(0)`).
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(ReadError::TimedOut(name))
+    };
+    let left = deadline.saturating_duration_since(Instant::now());
+    let Ok(bytes) = rx.recv_timeout(left) else { return timed_out(&mut child) };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success().then(|| String::from_utf8_lossy(&bytes).into_owned())),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) => return timed_out(&mut child),
+            Err(_) => return Ok(None),
+        }
+    }
 }
 
 /// Reads the fingerprints of the host key of `destination` (`user@host`). `options` are the options of the connect
 /// (`-p`, `-o ...`, the settings' extra arguments). Blocking; call from a blocking context. Empty when nothing is
-/// found.
+/// found; a timeout is printed to the standard error as an observation and gives an empty result too.
 pub(crate) fn read_fingerprints(ssh: &Path, options: &[String], env: &BTreeMap<String, String>, destination: &str, host: &str, port: u16) -> Vec<Fingerprint> {
+    match read_fingerprints_within(ssh, options, env, destination, host, port, TIME_LIMIT) {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("[PartnerIT] {e}");
+            Vec::new()
+        }
+    }
+}
+
+pub(crate) fn read_fingerprints_within(
+    ssh: &Path,
+    options: &[String],
+    env: &BTreeMap<String, String>,
+    destination: &str,
+    host: &str,
+    port: u16,
+    limit: Duration,
+) -> Result<Vec<Fingerprint>, ReadError> {
+    let deadline = Instant::now() + limit;
     let mut args = options.to_vec();
     args.extend(["-G".to_string(), "--".to_string(), destination.to_string()]);
-    let Some(config) = run(ssh, &args, env).map(|o| parse_config(&o)) else { return Vec::new() };
+    let Some(config) = run("ssh", ssh, &args, env, deadline)?.map(|o| parse_config(&o)) else { return Ok(Vec::new()) };
     let keygen = keygen_program(ssh);
     let mut found: Vec<Fingerprint> = Vec::new();
+    let mut revoked: Vec<Fingerprint> = Vec::new();
     for file in config.known_hosts.iter().filter(|f| f.is_file()) {
         for name in lookup_names(&config, host, port) {
             let args = ["-l", "-E", "sha256", "-F", &name, "-f", &file.to_string_lossy()].map(String::from);
-            for f in run(&keygen, &args, env).map(|o| parse_keygen(&o)).unwrap_or_default() {
+            let listed = run("ssh-keygen", &keygen, &args, env, deadline)?.map(|o| parse_keygen(&o)).unwrap_or_default();
+            revoked.extend(listed.revoked);
+            for f in listed.keys {
                 if !found.iter().any(|o| o.value == f.value) {
                     found.push(f);
                 }
             }
         }
     }
-    found
+    // A key revoked in any of the files is revoked for `ssh` too (it refuses it wherever it was listed), so it never
+    // counts as the host's key, also when another file lists it as an ordinary entry.
+    //
+    // Stale entries are kept on purpose. `ssh-keygen -F` returns every entry of a name, so a key the machine had
+    // before a reinstall can be listed next to its current one; nothing in the output says which of them `ssh` just
+    // accepted. Guessing (the last line, the newest algorithm) would be wrong as often as right, and `ssh` itself
+    // verified the server's key against these entries, so the accepted key is among them. The registry takes the
+    // fingerprints as the set of the host's keys; a stale extra only widens what identifies the same host.
+    found.retain(|f| !revoked.iter().any(|r| r.value == f.value));
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -130,11 +254,96 @@ mod tests {
     #[test]
     fn keygen_output() {
         let out = "# Host [127.0.0.1]:2222 found: line 1 \n[127.0.0.1]:2222 ED25519 SHA256:6nyqtZAxVfmwqehJDDocHxArtyqp4wncTMxdiRNULnI\n# Host [127.0.0.1]:2222 found: line 2 \n[127.0.0.1]:2222 RSA SHA256:CSpEMsClO/GtcfEYKLLpX73+a9s4MtfGJbxReDRb0YU\n";
-        let f = parse_keygen(out);
+        let f = parse_keygen(out).keys;
         assert_eq!(f.len(), 2);
         assert_eq!(f[0].algorithm, "ED25519");
         assert_eq!(f[1].value, "SHA256:CSpEMsClO/GtcfEYKLLpX73+a9s4MtfGJbxReDRb0YU");
-        assert!(parse_keygen("").is_empty());
-        assert!(parse_keygen("garbage\n").is_empty());
+        assert_eq!(parse_keygen(""), Listed::default());
+        assert_eq!(parse_keygen("garbage\n"), Listed::default());
+    }
+
+    const OK: &str = "SHA256:6nyqtZAxVfmwqehJDDocHxArtyqp4wncTMxdiRNULnI";
+    const RSA: &str = "SHA256:CSpEMsClO/GtcfEYKLLpX73+a9s4MtfGJbxReDRb0YU";
+    const BAD: &str = "SHA256:Ys8H2hKe4/OGrgFzf7y7WGZ8lvGgc9O+DIGdX5/h9xI";
+
+    #[test]
+    fn revoked_and_authority_entries_are_not_host_keys() {
+        let out = format!("# Host h found: line 1 REVOKED\nh ED25519 {BAD}\n# Host h found: line 2 \nh ED25519 {OK}\n# Host h found: line 3 CA\nh RSA {RSA}\n");
+        let l = parse_keygen(&out);
+        assert_eq!(l.keys.iter().map(|f| f.value.as_str()).collect::<Vec<_>>(), [OK]);
+        assert_eq!(l.revoked.iter().map(|f| f.value.as_str()).collect::<Vec<_>>(), [BAD]);
+        // The marker on the key line itself is honoured too.
+        let l = parse_keygen(&format!("@revoked h ED25519 {BAD}\nh ED25519 {OK}\n"));
+        assert_eq!((l.keys.len(), l.revoked.len()), (1, 1));
+    }
+
+    /// A directory with a stand-in `ssh` and `ssh-keygen`, found next to each other the way the real pair is. The
+    /// default `ssh` prints a configuration that names the directory's `known_hosts`; the default `ssh-keygen`
+    /// prints `listing.txt`.
+    struct Fake {
+        dir: tempfile::TempDir,
+        env: BTreeMap<String, String>,
+    }
+
+    impl Fake {
+        fn new(listing: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path();
+            std::fs::write(p.join("known_hosts"), "h.example.test ssh-ed25519 AAAA\n").unwrap();
+            std::fs::write(p.join("listing.txt"), listing).unwrap();
+            let config = format!("hostname h.example.test\nport 22\nuserknownhostsfile {}\nglobalknownhostsfile none\n", p.join("known_hosts").display());
+            std::fs::write(p.join("config.txt"), config).unwrap();
+            let f = Self { dir, env: BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]) };
+            f.script("ssh", &format!("cat '{}'", f.path("config.txt")));
+            f.script("ssh-keygen", &format!("cat '{}'", f.path("listing.txt")));
+            f
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.dir.path().join(name).display().to_string()
+        }
+
+        fn script(&self, name: &str, body: &str) {
+            use std::os::unix::fs::PermissionsExt;
+            let f = self.dir.path().join(name);
+            std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        fn read(&self, limit: Duration) -> Result<Vec<Fingerprint>, ReadError> {
+            read_fingerprints_within(&self.dir.path().join("ssh"), &[], &self.env, "u@h.example.test", "h.example.test", 22, limit)
+        }
+    }
+
+    #[test]
+    fn a_hung_ssh_is_killed_at_the_limit() {
+        // `Match exec` stand-in: `ssh -G` starts a child that outlives it and keeps the pipe open.
+        let f = Fake::new("");
+        f.script("ssh", "sleep 30 &\nsleep 30");
+        let started = Instant::now();
+        assert_eq!(f.read(Duration::from_millis(500)), Err(ReadError::TimedOut("ssh")));
+        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_hung_ssh_keygen_is_killed_at_the_limit() {
+        let f = Fake::new("");
+        f.script("ssh-keygen", "sleep 30");
+        let started = Instant::now();
+        assert_eq!(f.read(Duration::from_millis(500)), Err(ReadError::TimedOut("ssh-keygen")));
+        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn revoked_keys_never_count_and_other_entries_are_kept() {
+        let f = Fake::new(&format!(
+            "# Host h found: line 1 \nh ED25519 {OK}\n# Host h found: line 2 REVOKED\nh ED25519 {BAD}\n# Host h found: line 3 \nh RSA {BAD}\n# Host h found: line 4 \nh RSA {RSA}\n"
+        ));
+        let got = f.read(Duration::from_secs(10)).unwrap();
+        // The revoked key is gone although another line lists it as ordinary; the other keys stay.
+        assert_eq!(got.iter().map(|f| f.value.as_str()).collect::<Vec<_>>(), [OK, RSA]);
+        // Healthy fakes finish well within the limit.
+        let f = Fake::new(&format!("# Host h found: line 1 \nh ED25519 {OK}\n"));
+        assert_eq!(f.read(Duration::from_secs(10)).unwrap().len(), 1);
     }
 }

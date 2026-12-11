@@ -17,8 +17,10 @@
 //! Cloned machines (two hosts sharing a fingerprint, made with [`Registry::create_host`] after the human said "a
 //! different machine") are told apart by the machine name. When a fingerprint matches several hosts: the hosts whose
 //! name equals the reported one are kept (when any); of those, the ones already reached at the reported address
-//! (when any); of those the oldest record wins. That is deterministic, and a reported name that matches no clone is
-//! returned with `name_changed` so the caller can ask.
+//! (when any). When several hosts still remain after both the name and the address matched, the result is
+//! [`Observation::Ambiguous`] and nothing is recorded. Otherwise the oldest record wins, which is deterministic, and a
+//! reported name that matches no clone is returned with `name_changed` so the caller can ask. A short name and a
+//! qualified one (`web01`, `web01.example.com`) count as the same name.
 //!
 //! A host has zero or more *placements*: the systems it belongs to, in the order they were added
 //! ([`Registry::assign`], [`Registry::unassign`]). A host may belong to several systems at once (part of a machine's
@@ -104,8 +106,17 @@ fn check_uuid(id: &str) -> Result<String> {
     }
 }
 
+/// Names are equal ignoring case and surrounding spaces. A short name and a fully qualified one are the same name
+/// when the short one is the first label of the other (`uname -n` prints `web01` on one machine and `web01.example.com`
+/// on another, or in a changed configuration of the same one); two qualified names that differ in a later label are
+/// different.
 fn same_name(a: &str, b: &str) -> bool {
-    a.trim().eq_ignore_ascii_case(b.trim())
+    let (a, b) = (a.trim().to_ascii_lowercase(), b.trim().to_ascii_lowercase());
+    if a == b {
+        return true;
+    }
+    let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    !short.is_empty() && !short.contains('.') && long.strip_prefix(short.as_str()).is_some_and(|rest| rest.starts_with('.'))
 }
 
 fn push_change(st: &mut State, at: &str, kind: ChangeKind) {
@@ -223,11 +234,13 @@ impl Registry {
             let mut cands: Vec<usize> =
                 st.hosts.iter().enumerate().filter(|(_, h)| evidence.fingerprints.iter().any(|f| h.fingerprints.iter().any(|o| o.same(f)))).map(|(i, _)| i).collect();
             if !cands.is_empty() {
+                let (mut name_matched, mut address_matched) = (false, false);
                 if cands.len() > 1 {
                     if let Some(n) = &evidence.machine_name {
                         let by_name: Vec<usize> = cands.iter().copied().filter(|&i| st.hosts[i].machine_name.as_deref().is_some_and(|m| same_name(m, n))).collect();
                         if !by_name.is_empty() {
                             cands = by_name;
+                            name_matched = true;
                         }
                     }
                 }
@@ -235,7 +248,16 @@ impl Registry {
                     let by_address: Vec<usize> = cands.iter().copied().filter(|&i| st.hosts[i].addresses.iter().any(|a| a.address == evidence.address)).collect();
                     if !by_address.is_empty() {
                         cands = by_address;
+                        address_matched = true;
                     }
+                }
+                // Several hosts still match by fingerprint, by the reported name and by the reported address: they
+                // cannot be told apart, and "the oldest wins" would write this machine's observations onto a
+                // record that may be its twin's. Nothing is recorded; the caller asks the human. (When the name or
+                // the address matched none of them, the oldest wins as before: that case reports the name mismatch
+                // and the caller asks anyway.)
+                if cands.len() > 1 && name_matched && address_matched {
+                    return Ok(Observation::Ambiguous { hosts: cands.iter().map(|&i| st.hosts[i].clone()).collect() });
                 }
                 let i = cands[0];
                 let id = st.hosts[i].id.clone();

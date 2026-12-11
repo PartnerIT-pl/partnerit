@@ -171,6 +171,13 @@ impl KnowledgeLayer {
                     host.short_id()
                 ),
             },
+            Ok(Observation::Ambiguous { hosts }) => HostOf::Refused {
+                status: "host_ambiguous",
+                message: format!(
+                    "The host of session '{session}' matches {} known hosts equally well (clones with the same host key, name and address). The user decides in the application which one it is; until then nothing is read from or written to the knowledge base for it.",
+                    hosts.len()
+                ),
+            },
             Ok(Observation::Unidentified) => HostOf::Refused {
                 status: "host_not_identified",
                 message: format!("The host key of session '{session}' could not be read, so the host cannot be identified and nothing is read from or written to the knowledge base for it."),

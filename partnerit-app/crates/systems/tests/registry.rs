@@ -23,6 +23,7 @@ fn host_of(o: Observation) -> partnerit_systems::Host {
     match o {
         Observation::New { host } | Observation::KeyChanged { host } | Observation::Known { host, .. } => host,
         Observation::Unidentified => panic!("unidentified"),
+        Observation::Ambiguous { .. } => panic!("ambiguous"),
     }
 }
 
@@ -155,10 +156,43 @@ fn cloned_fingerprints_are_told_apart_by_name() {
         Observation::Known { host, .. } => assert_eq!(host.id, a.id, "the oldest record"),
         o => panic!("{o:?}"),
     }
-    // Both match by name and by address (the same name on both clones): the oldest wins.
+    // Both match by name and by address (the same name on both clones): ambiguous, and nothing is recorded.
     let c = r.create_host(&ev("10.0.0.1", 22, Some("node-a"), &["shared"])).unwrap();
     assert_ne!(c.id, a.id);
-    assert_eq!(host_of(r.observe(&ev("10.0.0.1", 22, Some("node-a"), &["shared"])).unwrap()).id, a.id);
+    let changes = r.changes_since(0).len();
+    match r.observe(&ev("10.0.0.1", 22, Some("node-a"), &["shared", "extra"])).unwrap() {
+        Observation::Ambiguous { hosts } => {
+            let mut ids: Vec<_> = hosts.iter().map(|h| h.id.clone()).collect();
+            ids.sort();
+            let mut want = vec![a.id.clone(), c.id.clone()];
+            want.sort();
+            assert_eq!(ids, want);
+        }
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(r.changes_since(0).len(), changes, "nothing was recorded");
+    assert_eq!(r.host(&a.id).unwrap().fingerprints.len(), 1);
+}
+
+#[test]
+fn a_short_name_and_its_qualified_form_are_one_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let a = host_of(r.observe(&ev("10.0.0.1", 22, Some("web01"), &["k"])).unwrap());
+    for reported in ["web01.example.com", "WEB01.Example.COM", "Web01"] {
+        match r.observe(&ev("10.0.0.1", 22, Some(reported), &["k"])).unwrap() {
+            Observation::Known { host, name_changed: None, .. } => assert_eq!(host.id, a.id),
+            o => panic!("{reported}: {o:?}"),
+        }
+    }
+    // Not a first label: still a different name.
+    for reported in ["web010", "web01x.example.com", "xweb01"] {
+        assert!(matches!(r.observe(&ev("10.0.0.1", 22, Some(reported), &["k"])).unwrap(), Observation::Known { name_changed: Some(_), .. }), "{reported}");
+    }
+    // Two qualified names that differ in a later label are different.
+    let b = host_of(r.observe(&ev("10.0.0.2", 22, Some("db.a.example"), &["k2"])).unwrap());
+    assert!(matches!(r.observe(&ev("10.0.0.2", 22, Some("db.b.example"), &["k2"])).unwrap(), Observation::Known { name_changed: Some(_), .. }));
+    assert!(matches!(r.observe(&ev("10.0.0.2", 22, Some("db"), &["k2"])).unwrap(), Observation::Known { name_changed: None, host, .. } if host.id == b.id));
 }
 
 #[test]

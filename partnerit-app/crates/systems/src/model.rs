@@ -142,6 +142,9 @@ pub enum Observation {
     /// with [`crate::Registry::add_fingerprints`]) and a different machine (create a host with
     /// [`crate::Registry::create_host`]).
     KeyChanged { host: Host },
+    /// Several hosts (clones that share a fingerprint, name and address) match equally well. Nothing is recorded;
+    /// the human says which one it is.
+    Ambiguous { hosts: Vec<Host> },
     /// Nothing known: a host record was created.
     New { host: Host },
     /// The evidence has no fingerprint: matched by nothing, nothing recorded.
