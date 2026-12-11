@@ -13,7 +13,7 @@
 //! - it ends when the tab is closed, when the program ends by itself, and for every launch when the login ends or the
 //!   window closes ([`Agents::end_all`], called before the SSH sessions end). Ending kills the terminal's program,
 //!   waits for its pid to go, ends the launch on the host (its credentials stop working, `agent_stopped` is written,
-//!   followed by `agent_stop_reason` with how it ended) and removes the launch directory;
+//!   with how it ended) and removes the launch directory;
 //! - a program that ended by itself (the user typed `/exit`, the CLI crashed) ends its launch the same way, the launch
 //!   leaves the list, and the page gets [`AGENT_ENDED_EVENT`] with the terminal and the exit code, so it can close the
 //!   tab (job-4ga). The terminal itself stays in the core, finished, until the tab is closed.

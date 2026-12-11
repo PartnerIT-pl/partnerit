@@ -523,8 +523,8 @@ def check(cond, what):
     global ok
     print(f"  {'ok' if cond else 'WRONG'}: {what}")
     ok = ok and cond
-in_range = lambda r: any(r.get("session") == g["key"] and r["seq"] >= g["from"] and (g["to"] is None or r["seq"] <= g["to"]) for g in a["session_ranges"])
-in_session = lambda r: (r.get("data") or {}).get("session") == a["session"] or in_range(r)
+# The session key is unique to its session (job-8vg.51): the records with one of the session's keys belong to it.
+in_session = lambda r: (r.get("data") or {}).get("session") == a["session"] or r.get("session") in a["session_keys"]
 n = sum(1 for r in recs if r["seq"] <= a["session_max_seq"] and in_session(r))
 check(n == a["session_rows"] and n > 0, f"session {a['session']}: the page listed {a['session_rows']} rows, the log has {n} up to record {a['session_max_seq']} (of {len(recs)} records; the page's unfiltered list had {a['unfiltered_rows']})")
 check(a["session_rows"] < a["unfiltered_rows"], "the session filter narrowed the list")
@@ -751,15 +751,18 @@ conv = moved[0]["conversation"] if moved else None
 mine = [r for r in recs if conv and r.get("conversation") == conv]
 kinds = [r["kind"] for r in mine]
 held = [r for r in mine if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool" and r["data"].get("gate") == "held"]
-how = [r["data"] for r in mine if r["kind"] == "agent_stop_reason"]
-stopped_then_how = "agent_stopped" in kinds and kinds[kinds.index("agent_stopped") + 1:kinds.index("agent_stopped") + 2] == ["agent_stop_reason"]
-all_how = [r["data"].get("ended_by") for r in recs if r["kind"] == "agent_stop_reason"]
+# job-abp: how a launch ended is in its one agent_stopped record (the separate agent_stop_reason record is no longer written).
+def how_of(d):
+    return {k: d.get(k) for k in ("cli", "ended_by", "reason", "exit_code", "signal")}
+how = [how_of(r["data"]) for r in mine if r["kind"] == "agent_stopped"]
+one_stopped = kinds.count("agent_stopped") == 1 and not any(r["kind"] == "agent_stop_reason" for r in recs)
+all_how = [r["data"].get("ended_by") for r in recs if r["kind"] == "agent_stopped"]
 events = [json.loads(l) for l in open(events_path).read().splitlines() if l.strip()][events_first:]
 ended = [e["payload"] for e in events if e.get("event") == "agent_ended"]
 ok = all([
     say(len(moved) == 1, f"agent_directory_changed from .../guarded to .../moved ({len(moves)} directory records)"),
     say(len(held) == 1, "the pre-tool hook of rm -r victim was held for this launch"),
-    say(stopped_then_how, "agent_stopped of this launch is followed by agent_stop_reason"),
+    say(one_stopped, "this launch has one agent_stopped record and no agent_stop_reason record is written"),
     say(how == [{"cli": "claude", "ended_by": "program_ended", "reason": "exited", "exit_code": 3, "signal": None}],
         f"the launch ended by itself with exit code 3: {how}"),
     say("tab_closed" in all_how and "session_ended" in all_how, f"the other launches ended by tab and by logout: {all_how}"),
@@ -768,15 +771,15 @@ ok = all([
     # The launch the page closes by itself (the self-test's next step): its program exited with code 0.
     say([(e.get("exit_code"), e.get("reason")) for e in ended if e.get("conversation") != conv and e.get("reason") == "exited" and e.get("signal") is None] == [(0, "exited"), (0, "exited")],
         "two more agent_ended events to the page for launches that exited with code 0 (the tab on screen and the tab behind it)"),
-    say(sorted(r["data"]["exit_code"] for r in recs if r["kind"] == "agent_stop_reason" and r["data"].get("ended_by") == "program_ended" and r["data"].get("reason") == "exited" and r["data"].get("exit_code") is not None) == [0, 0, 3],
-        "agent_stop_reason program_ended with reason exited is recorded for exactly those three launches (exit codes 0, 0 and 3)"),
+    say(sorted(r["data"]["exit_code"] for r in recs if r["kind"] == "agent_stopped" and r["data"].get("ended_by") == "program_ended" and r["data"].get("reason") == "exited" and r["data"].get("exit_code") is not None) == [0, 0, 3],
+        "agent_stopped with ended_by program_ended and reason exited is recorded for exactly those three launches (exit codes 0, 0 and 3)"),
 ])
 sys.exit(0 if ok else 1)
 PY
   then pass "agent: a launch that moved with /cd and ended with /exit is recorded with its directory and how it ended"
   else fail "agent: a launch that moved with /cd and ended with /exit is recorded with its directory and how it ended"; fi
   # job-4t5: the ends by a signal and by a lost connection to the terminal core. The window sends agent_ended once, writes
-  # agent_stopped followed by agent_stop_reason with the same conversation, and the two agree. (`gone` is not
+  # one agent_stopped record with the same conversation, and the two agree. (`gone` is not
   # reachable from a window run: it is only the answer of a core that no longer knows the terminal when the watcher
   # starts; its mapping has a unit test in src-tauri/src/agents.rs.)
   if python3 - "$(audit_file)" "$first" "$PARTNERIT_SELFTEST_DIR/events.jsonl" "$events_first" <<'PY'
@@ -797,11 +800,10 @@ for name, pick in (("killed by SIGKILL", lambda e: e.get("signal") == 9), ("conn
         continue
     e = mine[0]
     kinds = [r["kind"] for r in recs if r.get("conversation") == e["conversation"]]
-    i = kinds.index("agent_stopped") if "agent_stopped" in kinds else -1
-    check(i >= 0 and kinds[i + 1:i + 2] == ["agent_stop_reason"] and kinds.count("agent_stopped") == 1, f"{name}: agent_stopped, once, followed by agent_stop_reason")
-    how = [r["data"] for r in recs if r["kind"] == "agent_stop_reason" and r.get("conversation") == e["conversation"]]
+    check(kinds.count("agent_stopped") == 1 and "agent_stop_reason" not in kinds, f"{name}: agent_stopped, once, and no agent_stop_reason")
+    how = [{k: r["data"].get(k) for k in ("cli", "ended_by", "reason", "exit_code", "signal")} for r in recs if r["kind"] == "agent_stopped" and r.get("conversation") == e["conversation"]]
     want = {"cli": "claude", "ended_by": "program_ended", "reason": e["reason"], "exit_code": e["exit_code"], "signal": e["signal"]}
-    check(how == [want], f"{name}: agent_stop_reason agrees with the event: {how}")
+    check(how == [want], f"{name}: agent_stopped agrees with the event: {how}")
     check(e["exit_code"] is None and ((e["signal"] == 9) if name.startswith("killed") else (e["signal"] is None)), f"{name}: no exit code, signal {e['signal']}, reason {e['reason']}")
 sys.exit(0 if ok else 1)
 PY

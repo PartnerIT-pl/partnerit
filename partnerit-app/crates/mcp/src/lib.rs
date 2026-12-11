@@ -34,7 +34,7 @@ pub use approvals::{local_gate, LocalGate, APPROVAL_WAIT_TOOL};
 pub use hooks::{Decision, HookEventKind, OutputFilter, PreToolPolicy, PromptFilter, ShellProgramPolicy, GUARDED_PROGRAMS};
 pub use host::{
     CallCheck, EndedBy, Host, HostConfig, HostEvent, LaunchEnd, CALL_REFUSED, AUDIT_KIND_DIRECTORY, AUDIT_KIND_HOOK, AUDIT_KIND_NOT_GUARDED,
-    AUDIT_KIND_REFUSED, AUDIT_KIND_STOP_REASON, STATUS_TOOL,
+    AUDIT_KIND_REFUSED, STATUS_TOOL,
 };
 pub use images::{attach_image, check_image_size, collect_images, ToolImage, MAX_IMAGE_BYTES};
 pub use placeholder::PassThroughRedactor;

@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-/// The tool family a session belongs to. It names the records (`rdp_…`, `vnc_…`), the session key (`rdp-<id>`,
-/// `vnc-<id>`), the tools (`tmux_rdp_…`, `tmux_vnc_…`) and the texts for the agent.
+/// The tool family a session belongs to. It names the records (`rdp_…`, `vnc_…`), the session key (`rdp-<uid>`,
+/// `vnc-<uid>`), the tools (`tmux_rdp_…`, `tmux_vnc_…`) and the texts for the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     Rdp,
@@ -42,6 +42,8 @@ impl Transport {
 pub struct DesktopCtx {
     pub id: u64,
     pub transport: Transport,
+    /// The unique part of the session key ([`partnerit_audit::new_session_uid`]), drawn once when the session is made.
+    uid: String,
     name: Mutex<String>,
     actor: Mutex<Option<ConversationId>>,
     user_id: Option<String>,
@@ -58,6 +60,7 @@ impl DesktopCtx {
         DesktopCtx {
             id,
             transport,
+            uid: partnerit_audit::new_session_uid(),
             name: Mutex::new(name.to_string()),
             actor: Mutex::new(None),
             user_id,
@@ -99,9 +102,9 @@ impl DesktopCtx {
         self.sends.load(Ordering::SeqCst)
     }
 
-    /// `rdp-<id>` or `vnc-<id>`.
+    /// `rdp-<uid>` or `vnc-<uid>`: unique for the session and fixed for its life (job-8vg.51).
     pub fn session_key(&self) -> String {
-        format!("{}-{}", self.transport.prefix(), self.id)
+        format!("{}-{}", self.transport.prefix(), self.uid)
     }
 
     /// Who and where, for an incident of this session.

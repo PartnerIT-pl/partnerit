@@ -1,0 +1,79 @@
+// How a record reads: its outcome (the badge and the outcome filter) and its summary text. The window derives the same
+// two values for its filters (`outcome_of` and `summary_of` in `src-tauri/src/audit_view.rs`); both implementations run
+// the cases of `tests/fixtures/audit-derive.json` (`cargo test -p partnerit-app audit_view` and `npm run
+// check:audit-rules`), so they cannot drift apart unnoticed (job-8vg.51). This file imports nothing, so a script can run it.
+
+/** The part of a record these rules read. */
+export interface Derivable {
+  kind: string
+  data?: Record<string, unknown> | null
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+
+/**
+ * The outcome of a record, for the kinds that have one. The window derives the same value for its filter
+ * (`outcome_of` in `src-tauri/src/audit_view.rs`); the shared cases of `tests/fixtures/audit-derive.json` keep the two in
+ * step, or the badge and the filter would disagree.
+ *
+ * Without an outcome on purpose: records of something that began or merely happened (`tool_call_started`,
+ * `ssh_connect`, `ssh_command_sent`, sessions, leases, agents, login and logout, pauses, renames, `work_mode_changed`,
+ * incident decisions), the details of a held command whose outcome is on its `approval_*` record (`approval_hold`,
+ * `approval_decision`, `approval_used`), `askpass_prompt` (how a question was answered; the outcome of the connection
+ * or of `su` is on its own record), `secret_detected` (it has its own mark) and `ssh_job_result` (the exit code is
+ * inside a text meant for reading).
+ */
+export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | null {
+  const d = r.data ?? {}
+  switch (r.kind) {
+    case 'tool_call_finished': {
+      const o = d.outcome as { status?: string; code?: string } | undefined
+      if (o?.status === 'ok') return 'ok'
+      if (o?.status === 'refused') return 'refused'
+      if (o?.status === 'error') return o.code === 'held_for_approval' ? 'held' : 'failed'
+      return null
+    }
+    case 'ssh_command_result':
+      return typeof d.exit_code === 'number' ? (d.exit_code === 0 ? 'ok' : 'failed') : null
+    case 'ssh_connect_failed':
+    case 'ticket_renewal_failed':
+      return 'failed'
+    case 'ssh_su': {
+      // One call writes two records: `started`, which has no outcome yet, and then how it ended. Everything that is
+      // not `ok` means the account was not switched (no password question, no answer in time, cancelled, wrong
+      // password, no login shell), as a cancelled or timed-out question does for `ssh_connect_failed`.
+      const o = str(d.outcome)
+      if (!o || o === 'started') return null
+      return o === 'ok' ? 'ok' : 'failed'
+    }
+    case 'ssh_command_blocked':
+    case 'ssh_paused_refused':
+    case 'ssh_lease_refused':
+    case 'ssh_refused':
+    case 'approval_cancelled':
+    case 'approval_timed_out':
+      return 'refused'
+    case 'approval_requested':
+      return 'held'
+    case 'approval_approved':
+      return 'ok'
+    default:
+      return null
+  }
+}
+
+/** The first of these data fields that holds a text (the window's `summary_of` in the same order). */
+const SUMMARY_FIELDS = ['arguments_summary', 'command', 'text', 'impact_summary', 'reason', 'purpose', 'rule', 'tool', 'cli']
+
+export function summaryOf(r: Derivable): string {
+  const d = r.data ?? {}
+  // The same text the window's text filter looks in; the page words a command's exit code itself (AuditView.vue) before
+  // it asks for this one.
+  if (r.kind === 'ssh_command_result' && typeof d.exit_code === 'number') return `exit code ${d.exit_code}`
+  for (const f of SUMMARY_FIELDS) {
+    const v = str(d[f])
+    if (v) return v
+  }
+  return ''
+}
+

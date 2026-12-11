@@ -475,7 +475,7 @@ fn every_event_kind_round_trips() {
         Event::SessionOpened { transport: "ssh".into() },
         Event::SessionClosed { reason: "done".into() },
         Event::AgentLaunched { cli: "claude".into(), guarded: true },
-        Event::AgentStopped { cli: "claude".into(), guarded: true },
+        Event::AgentStopped { cli: "claude".into(), guarded: true, ended_by: None, reason: None, exit_code: None, signal: None },
         Event::Login { method: None },
         Event::Logout { reason: None },
         Event::TicketRenewalFailed { reason: "offline".into() },
@@ -744,11 +744,18 @@ fn own_kinds_are_typed_and_stored_like_unknown() {
             json!({"cli": "copilot", "warnings": ["a", "b"]}),
         ),
         (Event::AppConnectionRefused { role: "mcp".into(), reason: "bad token".into() }, "app_connection_refused", json!({"role": "mcp", "reason": "bad token"})),
+        // The four fields that say how a launch ended are left out when unknown (job-abp).
         (
-            Event::AgentStopReason { cli: "claude".into(), ended_by: "program_ended".into(), reason: None, exit_code: Some(3), signal: None },
-            "agent_stop_reason",
-            json!({"cli": "claude", "ended_by": "program_ended", "reason": null, "exit_code": 3, "signal": null}),
+            Event::AgentStopped { cli: "claude".into(), guarded: true, ended_by: Some("program_ended".into()), reason: None, exit_code: Some(3), signal: None },
+            "agent_stopped",
+            json!({"cli": "claude", "guarded": true, "ended_by": "program_ended", "exit_code": 3}),
         ),
+        (
+            Event::AgentStopped { cli: "copilot".into(), guarded: false, ended_by: Some("tab_closed".into()), reason: Some("killed".into()), exit_code: None, signal: Some(9) },
+            "agent_stopped",
+            json!({"cli": "copilot", "guarded": false, "ended_by": "tab_closed", "reason": "killed", "signal": 9}),
+        ),
+        (Event::AgentStopped { cli: "claude".into(), guarded: true, ended_by: None, reason: None, exit_code: None, signal: None }, "agent_stopped", json!({"cli": "claude", "guarded": true})),
         (
             Event::AgentDirectoryChanged { cli: "claude".into(), directory: "/a".into(), previous: "/b".into() },
             "agent_directory_changed",
@@ -756,7 +763,7 @@ fn own_kinds_are_typed_and_stored_like_unknown() {
         ),
     ];
     let dir = tempfile::tempdir().unwrap();
-    for (typed, kind, data) in cases {
+    for (n, (typed, kind, data)) in cases.into_iter().enumerate() {
         let line_of = |name: &str, event: Event| {
             let path = dir.path().join(name);
             let w = open(&path).unwrap();
@@ -765,10 +772,35 @@ fn own_kinds_are_typed_and_stored_like_unknown() {
             let line = std::fs::read_to_string(&path).unwrap();
             (path, line.split("\"kind\":").nth(1).unwrap().split(",\"hash\"").next().unwrap().to_string())
         };
-        let (path, typed_tail) = line_of(&format!("typed-{kind}.log"), typed.clone());
-        let (_, unknown_tail) = line_of(&format!("unknown-{kind}.log"), Event::Unknown { kind: kind.into(), data });
+        let (path, typed_tail) = line_of(&format!("typed-{n}-{kind}.log"), typed.clone());
+        let (_, unknown_tail) = line_of(&format!("unknown-{n}-{kind}.log"), Event::Unknown { kind: kind.into(), data });
         assert_eq!(typed_tail, unknown_tail, "{kind}");
         let recs = RecordReader::collect_records(&path, Filter::default()).unwrap();
         assert_eq!(recs[0].event, typed, "{kind} reads back typed");
     }
+}
+
+/// The unique part of a session key is 12 lowercase hex digits and differs from call to call (job-8vg.51).
+#[test]
+fn a_session_uid_is_twelve_hex_digits_and_does_not_repeat() {
+    let uids: std::collections::BTreeSet<String> = (0..200).map(|_| new_session_uid()).collect();
+    assert_eq!(uids.len(), 200);
+    assert!(uids.iter().all(|u| u.len() == 12 && u.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))), "{uids:?}");
+}
+
+/// An `agent_stopped` record written before it carried how the launch ended (only `cli` and `guarded`) still reads typed,
+/// and the old separate `agent_stop_reason` record reads as an unknown kind (job-abp).
+#[test]
+fn an_old_agent_stopped_record_reads_and_the_old_stop_reason_kind_is_unknown() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.log");
+    let w = open(&path).unwrap();
+    w.append(&Context::default(), Event::Unknown { kind: "agent_stopped".into(), data: json!({"cli": "claude", "guarded": true}) }).unwrap();
+    let old = json!({"cli": "claude", "ended_by": "program_ended", "reason": null, "exit_code": 3, "signal": null});
+    w.append(&Context::default(), Event::Unknown { kind: "agent_stop_reason".into(), data: old.clone() }).unwrap();
+    drop(w);
+    let recs = RecordReader::collect_records(&path, Filter::default()).unwrap();
+    assert_eq!(recs[0].event, Event::AgentStopped { cli: "claude".into(), guarded: true, ended_by: None, reason: None, exit_code: None, signal: None });
+    assert_eq!(recs[1].event, Event::Unknown { kind: "agent_stop_reason".into(), data: old });
 }

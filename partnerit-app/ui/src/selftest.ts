@@ -851,9 +851,9 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (byId('audit-filter-state')?.dataset.dirty !== 'false') throw new Error('the filter still reads as not applied after Apply')
     }
     /** The names a session's rows show: a session is renamed once after its login, and its key stays. */
-    const sessionNames = (ranges: { key: string }[]) => {
-      const names = new Set<string>([name, ...ranges.map((r) => r.key)])
-      for (const s of audit.facets?.sessions ?? []) if (s.ranges.some((r) => ranges.some((x) => x.key === r.key))) names.add(s.name)
+    const sessionNames = (keys: string[]) => {
+      const names = new Set<string>([name, ...keys])
+      for (const s of audit.facets?.sessions ?? []) if (s.keys.some((k) => keys.includes(k))) names.add(s.name)
       return names
     }
     const kindLabel = (kind: string) => tr(`audit.kind.${kind}`)
@@ -925,7 +925,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       await applyFilters()
       await waitFor('rows of the session', () => rows().length > 0)
       await loadAll()
-      const keys = audit.facets?.sessions.find((s) => s.name === name)?.ranges ?? []
+      const keys = audit.facets?.sessions.find((s) => s.name === name)?.keys ?? []
       const n = rows().length
       if (n >= total) throw new Error(`the session filter shows ${n} of ${total} rows`)
       const known = sessionNames(keys)
@@ -933,8 +933,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         const s = cell(r, 'audit-session')
         if (!known.has(s)) throw new Error(`a row of session "${s}" in the list of ${name}`)
       }
-      Object.assign(out, { session: name, session_ranges: keys, session_rows: n, session_max_seq: seqOf(rows()[0]), unfiltered_rows: total })
-      return `${n} of ${total} rows for ${name} (${keys.length} key range(s))`
+      Object.assign(out, { session: name, session_keys: keys, session_rows: n, session_max_seq: seqOf(rows()[0]), unfiltered_rows: total })
+      return `${n} of ${total} rows for ${name} (${keys.length} session key(s))`
     })
 
     await step('the filter by kind narrows the list; the counts go to the script', async () => {
@@ -1034,7 +1034,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (byId('sessions-panel')!.offsetParent !== null) throw new Error('the sessions panel stayed open over the table')
       await waitFor('the session filter', () => (byId('audit-filter-session') as HTMLSelectElement).value === name)
       await waitFor('rows of the session', () => rows().length > 0 && settled())
-      const keys = audit.facets?.sessions.find((s) => s.name === name)?.ranges ?? []
+      const keys = audit.facets?.sessions.find((s) => s.name === name)?.keys ?? []
       const known = sessionNames(keys)
       for (const r of rows()) {
         const s = cell(r, 'audit-session')
@@ -1072,7 +1072,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
 
   // ---- the incident and synchronisation cases (work package 5.5)
 
-  const emptyFilter = { conversation: null, sessions: [], key_ranges: [], kinds: [], outcomes: [], text: null, from: null, to: null }
+  const emptyFilter = { conversation: null, sessions: [], session_keys: [], kinds: [], outcomes: [], text: null, from: null, to: null }
   /** The newest record of the audit log, as the audit view reads it. */
   const auditHead = async () => (await api.auditPage(emptyFilter, null, 1, null)).head_seq
   const incidentRows = () => [...document.querySelectorAll<HTMLElement>('[data-testid=incident-row]')]
@@ -2504,7 +2504,7 @@ Then report the exact output of step 2.`
         const detail = await nothingLeftInTheCore()
         if (!(await api.list().then(() => false, () => true))) throw new Error('terminal_list answered although the login is required')
         for (const [what, fn] of [
-          ['audit_page', () => api.auditPage({ conversation: null, sessions: [], key_ranges: [], kinds: [], outcomes: [], text: null, from: null, to: null }, null, 10, null)],
+          ['audit_page', () => api.auditPage({ conversation: null, sessions: [], session_keys: [], kinds: [], outcomes: [], text: null, from: null, to: null }, null, 10, null)],
           ['audit_facets', () => api.auditFacets()],
           ['audit_verify', () => api.auditVerify()],
         ] as const) {

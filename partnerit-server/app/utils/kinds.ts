@@ -1,6 +1,7 @@
 // The values the pages offer in filters. The server has no endpoint that lists the kinds, routes or statuses that
 // occur in the data, so the lists are the ones the desktop application writes; a filter field still takes any value,
-// and a value outside these lists is shown as it is.
+// and a value outside these lists is shown as it is. `agent_stop_reason` (how a launch ended, replaced by fields of `agent_stopped` in job-abp) is no longer
+// written, so it is not offered; its labels stay in the catalogues for the records already stored.
 
 /** Kinds of audit records (the catalogue group `auditKind` names them). */
 export const AUDIT_KINDS = [
@@ -21,7 +22,6 @@ export const AUDIT_KINDS = [
   'agent_launched',
   'agent_launch_not_guarded',
   'agent_stopped',
-  'agent_stop_reason',
   'agent_directory_changed',
   'agent_launch_warnings',
   'agent_hook',

@@ -1,15 +1,15 @@
 //! The audit context of one web session and its custom audit records.
 //!
 //! The counterpart of `partnerit_desktop_tools::DesktopCtx` (the RDP and VNC tools' context), which names its session key
-//! after a closed `Transport` enum of the desktop families (`rdp-<id>`, `vnc-<id>`). A web session is not a remote
-//! desktop and its key is `web-<id>`; this package may not change the shared crate, so the context is this crate's
+//! after a closed `Transport` enum of the desktop families (`rdp-<uid>`, `vnc-<uid>`). A web session is not a remote
+//! desktop and its key is `web-<uid>`; this package may not change the shared crate, so the context is this crate's
 //! own, with the same fields and methods (deliberate copy; see the report of work package 8.2).
 //!
 //! # Audit records
 //!
 //! Custom kinds go as `Event::Unknown` (the writer redacts every string in them), as the RDP tools' do. A URL is
 //! always recorded as origin and path ([`partnerit_web::origin_and_path`]): the query and the fragment carry tokens.
-//! Every record carries the acting conversation (when an agent acted), the session key `web-<id>` and the session's
+//! Every record carries the acting conversation (when an agent acted), the session key `web-<uid>` and the session's
 //! name in `data.session`.
 //!
 //! | kind | when | data |
@@ -45,6 +45,8 @@ use std::sync::Mutex;
 /// What audit records and incidents of one web session need.
 pub struct WebCtx {
     pub id: u64,
+    /// The unique part of the session key ([`partnerit_audit::new_session_uid`]), drawn once when the session is made.
+    uid: String,
     name: String,
     actor: Mutex<Option<ConversationId>>,
     user_id: Option<String>,
@@ -62,6 +64,7 @@ impl WebCtx {
     pub fn new(id: u64, name: &str, user_id: Option<String>, origin: &str) -> WebCtx {
         WebCtx {
             id,
+            uid: partnerit_audit::new_session_uid(),
             name: name.to_string(),
             actor: Mutex::new(None),
             user_id,
@@ -107,12 +110,12 @@ impl WebCtx {
         self.sends.load(Ordering::SeqCst)
     }
 
-    /// `web-<id>`.
+    /// `web-<uid>`: unique for the session and fixed for its life (job-8vg.51).
     pub fn session_key(&self) -> String {
-        format!("web-{}", self.id)
+        format!("web-{}", self.uid)
     }
 
-    /// Who and where, for an incident of this session: the web path is the session key `web-<id>` and the page's
+    /// Who and where, for an incident of this session: the web path is the session key `web-<uid>` and the page's
     /// origin as the host (the system, while a web page has no system of its own).
     pub fn incident_parties(&self, who: Option<&ConversationId>) -> (partnerit_secrets::Who, partnerit_secrets::Where) {
         let conversation = match who {

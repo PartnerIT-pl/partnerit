@@ -137,7 +137,8 @@ function sentence(r: AuditRecord): string | null {
     const mode = (v: unknown) => (typeof v === 'string' && te(`mode.name.${v}`) ? t(`mode.name.${v}`) : String(v ?? ''))
     return t('audit.summary.workMode', { from: mode(d.from), to: mode(d.to) })
   }
-  if (r.kind === 'agent_stop_reason' && typeof d.ended_by === 'string') {
+  // `agent_stop_reason` is the separate record older versions wrote; it carries the same fields (job-abp).
+  if ((r.kind === 'agent_stopped' || r.kind === 'agent_stop_reason') && typeof d.ended_by === 'string') {
     // Who it was (the CLI and the conversation) is in the record's own column.
     if (d.ended_by !== 'program_ended') return te(`audit.summary.agentStop.${d.ended_by}`) ? t(`audit.summary.agentStop.${d.ended_by}`) : null
     if (typeof d.signal === 'number') return t('audit.summary.agentStop.signal', { signal: d.signal })

@@ -463,19 +463,13 @@ export type RdpInput =
   | { type: 'text'; text: string }
   | { type: 'combo'; name: string }
 
-export interface KeyRange {
-  key: string
-  from: number
-  to: number | null
-}
-
 /** The filters of the audit view (src-tauri/src/audit_view.rs). An empty field selects everything. */
 export interface AuditFilter {
   conversation: string | null
   /** Session names: a record matches when its `data.session` (or its `session` key) is one of them. */
   sessions: string[]
-  /** Incarnations of session keys, which restart with every login: the records with that key in that span. */
-  key_ranges: KeyRange[]
+  /** Unique session keys (`ssh-<uid>`): the records with one of them also match, whatever their `data.session`. */
+  session_keys: string[]
   kinds: string[]
   outcomes: string[]
   text: string | null
@@ -515,7 +509,8 @@ export interface AuditPage {
 export interface AuditFacets {
   head_seq: number
   conversations: { id: string; cli: string | null; first: string; last: string; records: number }[]
-  sessions: { name: string; named: boolean; ranges: KeyRange[] }[]
+  /** `keys`: the unique keys of the sessions that carried the name; empty for a name seen only in records of older versions. */
+  sessions: { name: string; named: boolean; keys: string[] }[]
   kinds: { kind: string; count: number }[]
 }
 

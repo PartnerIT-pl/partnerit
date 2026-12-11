@@ -24,8 +24,8 @@
 //! | `ssh_session_paused` / `ssh_session_resumed` | `✋ wstrzymaj` / `🤖 wznów` of `ai-sesje` | session, by (the user; no conversation) |
 //! | `ssh_paused_refused` | — | session, tool (the agent's call that was refused because the user paused the session) |
 //!
-//! Every record carries the acting conversation and the session key `ssh-<id>` (fixed for the session's life; its
-//! name can change once, after login).
+//! Every record carries the acting conversation and the session key `ssh-<uid>` (unique to the session and fixed for
+//! its life; its name can change once, after login).
 
 use crate::askpass::{AskpassEvent, AskpassObserver};
 use crate::guard::GUARD_PREFIX;
@@ -70,6 +70,8 @@ pub(crate) fn now_ms() -> u64 {
 /// What audit records of one session need: its fixed id, its current name, the conversation acting on it.
 pub struct SessionCtx {
     pub id: u64,
+    /// The unique part of the session key ([`partnerit_audit::new_session_uid`]), drawn once when the session is made.
+    uid: String,
     name: Mutex<String>,
     actor: Mutex<Option<ConversationId>>,
     /// The application's own probes (identity after login, `su` checks): recorded as internal.
@@ -127,8 +129,14 @@ pub struct CommandLabel {
 
 impl SessionCtx {
     pub(crate) fn new(id: u64, name: &str, user_id: Option<String>, host: &str) -> SessionCtx {
+        SessionCtx::with_uid(id, partnerit_audit::new_session_uid(), name, user_id, host)
+    }
+
+    /// A context of an existing session (same key), for a record written on behalf of someone else.
+    pub(crate) fn with_uid(id: u64, uid: String, name: &str, user_id: Option<String>, host: &str) -> SessionCtx {
         SessionCtx {
             id,
+            uid,
             name: Mutex::new(name.to_string()),
             actor: Mutex::new(None),
             internal: AtomicBool::new(false),
@@ -280,8 +288,15 @@ impl SessionCtx {
         false
     }
 
+    /// `ssh-<uid>`: unique for the session and fixed for its life, also across a rename and a restart of the
+    /// application's numbering (job-8vg.51).
     pub fn session_key(&self) -> String {
-        format!("ssh-{}", self.id)
+        format!("ssh-{}", self.uid)
+    }
+
+    /// The unique part of [`SessionCtx::session_key`].
+    pub(crate) fn uid(&self) -> &str {
+        &self.uid
     }
 
     pub fn audit_context(&self) -> Context {

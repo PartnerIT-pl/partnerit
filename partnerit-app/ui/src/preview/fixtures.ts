@@ -270,10 +270,10 @@ const KINDS = ['session_opened', 'tool_call_started', 'ssh_command_sent', 'ssh_c
 /** Records of an agent launch among the newest: it moved, ended by itself, another one was ended with its tab, and one
  *  launch went on despite warnings. */
 const AGENT_RECORDS: Record<number, { kind: string; data: Record<string, unknown> }> = {
-  159: { kind: 'agent_stop_reason', data: { cli: 'claude', ended_by: 'program_ended', reason: 'exited', exit_code: 3, signal: null } },
+  159: { kind: 'agent_stopped', data: { cli: 'claude', guarded: true, ended_by: 'program_ended', reason: 'exited', exit_code: 3, signal: null } },
   157: { kind: 'agent_directory_changed', data: { cli: 'claude', directory: '/home/fake-user/projects/demo-infra', previous: '/home/fake-user/projects/demo-site' } },
   153: { kind: 'agent_launch_warnings', data: { cli: 'claude', warnings: LAUNCH_WARNINGS } },
-  155: { kind: 'agent_stop_reason', data: { cli: 'claude', ended_by: 'tab_closed', reason: 'killed', exit_code: null, signal: 9 } },
+  155: { kind: 'agent_stopped', data: { cli: 'claude', guarded: true, ended_by: 'tab_closed', reason: 'killed', exit_code: null, signal: 9 } },
 }
 
 function record(seq: number): AuditRecord {
@@ -302,8 +302,8 @@ export const auditFacets: AuditFacets = {
   head_seq: 160,
   conversations: [{ id: 'conv-demo-0001', cli: 'claude', first: iso(9_000_000), last: iso(60_000), records: 80 }],
   sessions: [
-    { name: 'ssh-1', named: true, ranges: [{ key: 'ssh-1', from: 1, to: null }] },
-    { name: 'ssh-2', named: true, ranges: [{ key: 'ssh-2', from: 1, to: null }] },
+    { name: 'ssh-1', named: true, keys: ['ssh-0000000000a1'] },
+    { name: 'ssh-2', named: true, keys: ['ssh-0000000000a2'] },
   ],
   kinds: KINDS.map((kind) => ({ kind, count: 16 })),
 }

@@ -21,8 +21,21 @@ pub struct Context {
     pub system_id: Option<String>,
     /// Host identifier.
     pub host_id: Option<String>,
-    /// Session key.
+    /// Session key. Unique for one session of one workstation and fixed for its life (it survives the session's
+    /// rename): `<transport>-<uid>` with a uid from [`new_session_uid`]. A key never belongs to two sessions, so the
+    /// records of one session are those with its key (job-8vg.51; before, the key was `<transport>-<counter>` and the
+    /// counter restarted with every login). Records of older versions have such keys, which can repeat.
     pub session_key: Option<String>,
+}
+
+/// A new unique part of a session key: 48 random bits from the system random source, as 12 lowercase hex digits.
+///
+/// # Panics
+/// When the system random source fails (as the other random identifiers of the application do).
+pub fn new_session_uid() -> String {
+    let mut b = [0u8; 6];
+    getrandom::fill(&mut b).expect("system random source");
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Outcome of a tool call. The output itself is never recorded, only its size.
@@ -175,12 +188,26 @@ pub enum Event {
         /// Whether the guarded launch checks passed.
         guarded: bool,
     },
-    /// An agent CLI stopped.
+    /// An agent CLI stopped. The four optional fields say how the launch ended; they are absent when the writer did not
+    /// know (the test driver's end of a launch) and in records of versions that wrote them in a separate
+    /// `agent_stop_reason` record (job-abp; no longer written, it reads as an unknown kind).
     AgentStopped {
         /// Which CLI.
         cli: String,
         /// Whether it ran guarded.
         guarded: bool,
+        /// Who or what ended it (`program_ended`, `tab_closed`, `session_ended`, `start_failed`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ended_by: Option<String>,
+        /// The terminal core's word for how the program ended, when known (free text, redacted).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// Exit code, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        /// Signal number, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<i32>,
     },
     /// The user logged in (the window's services started for this login).
     Login {
@@ -258,19 +285,6 @@ pub enum Event {
         role: String,
         /// Why it was refused (free text, redacted).
         reason: String,
-    },
-    /// How an agent launch ended, written right after its [`Event::AgentStopped`].
-    AgentStopReason {
-        /// Which CLI.
-        cli: String,
-        /// Who or what ended it (`program_ended`, `tab_closed`, `session_ended`, `start_failed`).
-        ended_by: String,
-        /// The terminal core's word for how the program ended, when known (free text, redacted).
-        reason: Option<String>,
-        /// Exit code, when known.
-        exit_code: Option<i32>,
-        /// Signal number, when known.
-        signal: Option<i32>,
     },
     /// The CLI of a launch reported another working directory than the one known.
     AgentDirectoryChanged {
@@ -357,7 +371,7 @@ impl Event {
                 apply("role", role);
                 apply("reason", reason);
             }
-            Event::AgentStopReason { reason: Some(reason), .. } => apply("reason", reason),
+            Event::AgentStopped { reason: Some(reason), .. } => apply("reason", reason),
             Event::AgentLaunchWarnings { warnings, .. } => warnings.iter_mut().for_each(|w| apply("warning", w)),
             Event::AgentDirectoryChanged { directory, previous, .. } => {
                 apply("directory", directory);

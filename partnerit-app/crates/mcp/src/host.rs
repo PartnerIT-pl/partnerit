@@ -26,10 +26,6 @@ const PROMPT_POLL: Duration = Duration::from_millis(250);
 pub const AUDIT_KIND_NOT_GUARDED: &str = "agent_launch_not_guarded";
 /// Kind of the audit record of a refused connection to the application socket.
 pub const AUDIT_KIND_REFUSED: &str = "app_connection_refused";
-/// Kind of the audit record that says how a launch ended, written right after its `agent_stopped` (job-4ga).
-/// `AgentStopped` in `partnerit-audit` has no field for it (only `cli` and `guarded`), so it is a record of its own, like
-/// [`AUDIT_KIND_NOT_GUARDED`] next to `agent_launched`.
-pub const AUDIT_KIND_STOP_REASON: &str = "agent_stop_reason";
 /// Kind of the audit record of a launch whose CLI reported another working directory than the one known (job-gpf).
 pub const AUDIT_KIND_DIRECTORY: &str = "agent_directory_changed";
 
@@ -351,7 +347,7 @@ impl Host {
         self.end_launch_with(conversation, None)
     }
 
-    /// [`Host::end_launch`] followed by a record of how the launch ended ([`AUDIT_KIND_STOP_REASON`]).
+    /// [`Host::end_launch`] whose `AgentStopped` record also says how the launch ended.
     pub fn end_launch_as(&self, conversation: &ConversationId, end: &LaunchEnd) -> Option<GuardState> {
         self.end_launch_with(conversation, Some(end))
     }
@@ -361,17 +357,17 @@ impl Host {
         self.secrets.forget(conversation);
         let (cli, state, _) = self.launches.remove(conversation)?;
         let ctx = self.ctx(Some(conversation));
-        let _ = self.audit.append(&ctx, Event::AgentStopped { cli: cli.as_str().into(), guarded: state.guarded() });
-        if let Some(end) = end {
-            let event = Event::AgentStopReason {
-                cli: cli.as_str().into(),
-                ended_by: end.by.as_str().into(),
-                reason: end.reason.clone(),
-                exit_code: end.exit_code,
-                signal: end.signal,
-            };
-            let _ = self.audit.append(&ctx, event);
-        }
+        // One record: whether it ran guarded and, when the caller knows it, how it ended (job-abp; before, the second
+        // part was a record of its own, `agent_stop_reason`).
+        let event = Event::AgentStopped {
+            cli: cli.as_str().into(),
+            guarded: state.guarded(),
+            ended_by: end.map(|e| e.by.as_str().into()),
+            reason: end.and_then(|e| e.reason.clone()),
+            exit_code: end.and_then(|e| e.exit_code),
+            signal: end.and_then(|e| e.signal),
+        };
+        let _ = self.audit.append(&ctx, event);
         Some(state)
     }
 

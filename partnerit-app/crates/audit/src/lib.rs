@@ -96,7 +96,7 @@ mod writer;
 
 pub use error::AuditError;
 pub use lines::MAX_LINE_LEN;
-pub use model::{ConversationId, Context, Event, Outcome, Reach, Reached, Record, SecretRoute};
+pub use model::{new_session_uid, ConversationId, Context, Event, Outcome, Reach, Reached, Record, SecretRoute};
 pub use reader::{Filter, ReadError, ReadErrorKind, RecordReader};
 pub use redact::{format_rfc3339_millis, Clock, Hit, Redacted, Redactor, SystemClock};
 pub use verify::{verify, verify_against, Head, Problem, ProblemKind, VerifyError};

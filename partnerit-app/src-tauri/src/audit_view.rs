@@ -65,9 +65,10 @@ pub struct AuditFilter {
     pub conversation: Option<String>,
     /// Only records that name one of these in `data.session` (a session's name) or in their `session` field.
     pub sessions: Vec<String>,
-    /// Also the records of these incarnations of a session key (`ssh-<id>`, which restarts with every login): the
-    /// records with that key between the two sequence numbers. The facets give them with the session's name.
-    pub key_ranges: Vec<KeyRange>,
+    /// Also the records with one of these session keys. A key is unique to its session (`ssh-<uid>`, see
+    /// [`is_unique_key`]), so it brings in the records that carry only the key (leases, approvals, incidents) and not
+    /// the session's name. The facets give the keys that go with a session's name.
+    pub session_keys: Vec<String>,
     /// Only these kinds.
     pub kinds: Vec<String>,
     /// Only these outcomes: `ok`, `failed`, `refused`, `held` (see [`outcome_of`]).
@@ -80,24 +81,17 @@ pub struct AuditFilter {
     pub to: Option<String>,
 }
 
-/// One incarnation of a session key: it starts at the `ssh_connect` record that took the key.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeyRange {
-    pub key: String,
-    pub from: u64,
-    /// The last record before the next incarnation of the key; none while it is the newest.
-    pub to: Option<u64>,
-}
-
-impl KeyRange {
-    fn holds(&self, key: Option<&str>, seq: u64) -> bool {
-        key == Some(self.key.as_str()) && seq >= self.from && self.to.is_none_or(|t| seq <= t)
-    }
+/// Whether a session key is unique to its session. Keys are `<transport>-<uid>` with a 12-digit hexadecimal uid since
+/// job-8vg.51; records of older versions have `<transport>-<counter>`, and the counter restarted with every login, so
+/// such a key says nothing about which session a record belongs to. Records with an old key are selected by the
+/// session's name only (`data.session`), never by the key.
+pub fn is_unique_key(key: &str) -> bool {
+    key.rsplit_once('-').is_some_and(|(_, uid)| uid.len() == 12 && uid.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 impl AuditFilter {
     fn needs_data(&self) -> bool {
-        !self.sessions.is_empty() || !self.key_ranges.is_empty() || !self.outcomes.is_empty() || self.text.as_ref().is_some_and(|t| !t.is_empty())
+        !self.sessions.is_empty() || !self.session_keys.is_empty() || !self.outcomes.is_empty() || self.text.as_ref().is_some_and(|t| !t.is_empty())
     }
 }
 
@@ -126,12 +120,11 @@ fn str_field<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
 fn data_match(f: &AuditFilter, v: &Value) -> bool {
     let kind = str_field(v, "kind").unwrap_or_default();
     let data = v.get("data").unwrap_or(&Value::Null);
-    if !f.sessions.is_empty() || !f.key_ranges.is_empty() {
+    if !f.sessions.is_empty() || !f.session_keys.is_empty() {
         let key = str_field(v, "session");
         let name = str_field(data, "session");
-        let seq = v.get("seq").and_then(Value::as_u64).unwrap_or(0);
         let named = f.sessions.iter().any(|s| Some(s.as_str()) == key || Some(s.as_str()) == name);
-        if !named && !f.key_ranges.iter().any(|r| r.holds(key, seq)) {
+        if !named && !key.is_some_and(|k| f.session_keys.iter().any(|x| x == k)) {
             return false;
         }
     }
@@ -442,11 +435,11 @@ pub struct ConversationFacet {
 pub struct SessionFacet {
     /// The session's name; for a session seen only by its key, the key.
     pub name: String,
-    /// The name appears in the records' `data.session` (otherwise `name` is a key and only `ranges` select).
+    /// The name appears in the records' `data.session` (otherwise `name` is a key and only `keys` select).
     pub named: bool,
-    /// The incarnations of the keys (`ssh-<id>`) that carried this name. A key is reused after every login, so the
-    /// records that have only the key are told apart by their place in the log.
-    pub ranges: Vec<KeyRange>,
+    /// The unique keys (`ssh-<uid>`) of the sessions that carried this name: they bring in the records that have only
+    /// the key. Empty for a name seen only in records with an old key (see [`is_unique_key`]).
+    pub keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -491,9 +484,8 @@ struct FacetState {
     offset: u64,
     head_seq: u64,
     conversations: BTreeMap<String, ConversationFacet>,
-    /// Every incarnation of a session key, in log order; `open` indexes the newest of each key.
-    incarnations: Vec<(KeyRange, BTreeSet<String>)>,
-    open: BTreeMap<String, usize>,
+    /// Every session key seen and the names it carried (a session is renamed once after login).
+    keys: BTreeMap<String, BTreeSet<String>>,
     kinds: BTreeMap<String, u64>,
 }
 
@@ -517,18 +509,9 @@ impl FacetState {
         }
         let name = l.data.session.as_ref().and_then(Value::as_str).map(str::to_string);
         if let Some(k) = l.session {
-            // `ssh_connect` is the first record of a session; it ends the previous incarnation of the same key.
-            if l.kind == "ssh_connect" {
-                if let Some(i) = self.open.remove(&k) {
-                    self.incarnations[i].0.to = Some(l.seq - 1);
-                }
-            }
-            let i = *self.open.entry(k.clone()).or_insert_with(|| {
-                self.incarnations.push((KeyRange { key: k, from: l.seq, to: None }, BTreeSet::new()));
-                self.incarnations.len() - 1
-            });
+            let names = self.keys.entry(k).or_default();
             if let Some(n) = name {
-                self.incarnations[i].1.insert(n);
+                names.insert(n);
             }
         }
     }
@@ -561,14 +544,17 @@ impl FacetState {
 
     fn view(&self) -> Facets {
         let mut by_name: BTreeMap<String, SessionFacet> = BTreeMap::new();
-        for (range, names) in &self.incarnations {
-            if names.is_empty() {
-                let e = by_name.entry(range.key.clone()).or_insert_with(|| SessionFacet { name: range.key.clone(), named: false, ranges: Vec::new() });
-                e.ranges.push(range.clone());
+        for (key, names) in &self.keys {
+            let unique = is_unique_key(key);
+            // A key without a name is a session of its own to pick, unless the key is an old one (it selects nothing).
+            if names.is_empty() && unique {
+                by_name.entry(key.clone()).or_insert_with(|| SessionFacet { name: key.clone(), named: false, keys: Vec::new() }).keys.push(key.clone());
             }
             for n in names {
-                let e = by_name.entry(n.clone()).or_insert_with(|| SessionFacet { name: n.clone(), named: true, ranges: Vec::new() });
-                e.ranges.push(range.clone());
+                let e = by_name.entry(n.clone()).or_insert_with(|| SessionFacet { name: n.clone(), named: true, keys: Vec::new() });
+                if unique {
+                    e.keys.push(key.clone());
+                }
             }
         }
         let sessions: Vec<SessionFacet> = by_name.into_values().collect();
@@ -711,6 +697,9 @@ mod tests {
     use std::time::Instant;
 
     const DEVICE: &str = "device-fake-1";
+    /// Unique session keys (`<transport>-<12 hex digits>`).
+    const KEY_A: &str = "ssh-aaaaaaaaaaaa";
+    const KEY_B: &str = "ssh-bbbbbbbbbbbb";
 
     /// A valid chained line; `kind_of` and `data_of` choose the record's content from its number.
     fn line(seq: u64, prev: &str, ts: &str, conversation: Option<&str>, session: Option<&str>, kind: &str, data: &Value) -> (String, String) {
@@ -925,9 +914,9 @@ mod tests {
             prev = h;
         };
         put(&mut f, Some("conv-a"), None, "agent_launched", serde_json::json!({"cli": "claude", "guarded": true}));
-        put(&mut f, Some("conv-a"), Some("ssh-1"), "ssh_connect", serde_json::json!({"session": "ai-host-1"}));
-        put(&mut f, Some("conv-a"), Some("ssh-1"), "lease_acquired", serde_json::json!({}));
-        put(&mut f, Some("conv-z"), Some("ssh-9"), "lease_acquired", serde_json::json!({}));
+        put(&mut f, Some("conv-a"), Some(KEY_A), "ssh_connect", serde_json::json!({"session": "ai-host-1"}));
+        put(&mut f, Some("conv-a"), Some(KEY_A), "lease_acquired", serde_json::json!({}));
+        put(&mut f, Some("conv-z"), Some(KEY_B), "lease_acquired", serde_json::json!({}));
         put(&mut f, None, None, "login", serde_json::json!({}));
         let mut state = FacetState::default();
         state.update(&path).unwrap();
@@ -937,12 +926,11 @@ mod tests {
         let a = v.conversations.iter().find(|c| c.id == "conv-a").unwrap();
         assert_eq!((a.cli.as_deref(), a.records, a.first.as_str(), a.last.as_str()), (Some("claude"), 3, ts_of(1).as_str(), ts_of(3).as_str()));
         assert_eq!(v.conversations.iter().find(|c| c.id == "conv-z").unwrap().cli, None);
-        let range = |key: &str, from| KeyRange { key: key.into(), from, to: None };
         assert_eq!(
             v.sessions,
             vec![
-                SessionFacet { name: "ai-host-1".into(), named: true, ranges: vec![range("ssh-1", 2)] },
-                SessionFacet { name: "ssh-9".into(), named: false, ranges: vec![range("ssh-9", 4)] },
+                SessionFacet { name: "ai-host-1".into(), named: true, keys: vec![KEY_A.into()] },
+                SessionFacet { name: KEY_B.into(), named: false, keys: vec![KEY_B.into()] },
             ]
         );
         assert_eq!(v.kinds.iter().find(|k| k.kind == "lease_acquired").unwrap().count, 2);
@@ -955,8 +943,10 @@ mod tests {
         assert_eq!(state.view().conversations.iter().find(|c| c.id == "conv-a").unwrap().records, 4);
     }
 
+    /// A session is renamed once after login; its records that carry only the key (a lease, a closing) still belong
+    /// to it, and another session's do not (job-8vg.51: the key is unique to the session).
     #[test]
-    fn a_reused_session_key_does_not_pull_in_the_records_of_another_session() {
+    fn a_session_is_selected_by_its_name_and_its_unique_key() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("keys.jsonl");
         let mut f = File::create(&path).unwrap();
@@ -968,26 +958,64 @@ mod tests {
             writeln!(f, "{l}").unwrap();
             prev = h;
         };
-        // Two logins: the key ssh-1 belongs to host A, then (after a restart of the numbering) to host B.
-        put("ssh_connect", "ssh-1", serde_json::json!({"session": "ai-host-a"}));
-        put("lease_acquired", "ssh-1", serde_json::json!({}));
-        put("session_closed", "ssh-1", serde_json::json!({"reason": "x"}));
-        put("ssh_connect", "ssh-1", serde_json::json!({"session": "ai-host-b"}));
-        put("lease_acquired", "ssh-1", serde_json::json!({}));
-        put("session_closed", "ssh-1", serde_json::json!({"reason": "x"}));
+        // Session A: named at connect, renamed once; session B on another login; a session that never wrote a name.
+        put("ssh_connect", KEY_A, serde_json::json!({"session": "ssh-host-a"}));
+        put("lease_acquired", KEY_A, serde_json::json!({}));
+        put("ssh_session_renamed", KEY_A, serde_json::json!({"session": "ai-host-a"}));
+        put("session_closed", KEY_A, serde_json::json!({"reason": "x"}));
+        put("ssh_connect", KEY_B, serde_json::json!({"session": "ai-host-b"}));
+        put("lease_acquired", KEY_B, serde_json::json!({}));
+        put("lease_acquired", "rdp-cccccccccccc", serde_json::json!({}));
         let mut state = FacetState::default();
         state.update(&path).unwrap();
         let facets = state.view();
         let of = |n: &str| facets.sessions.iter().find(|s| s.name == n).unwrap().clone();
-        let (a, b) = (of("ai-host-a"), of("ai-host-b"));
-        assert_eq!(a.ranges, vec![KeyRange { key: "ssh-1".into(), from: 1, to: Some(3) }]);
-        assert_eq!(b.ranges, vec![KeyRange { key: "ssh-1".into(), from: 4, to: None }]);
+        assert_eq!(of("ai-host-a").keys, vec![KEY_A.to_string()]);
+        assert_eq!(of("ssh-host-a").keys, vec![KEY_A.to_string()], "the name before the rename selects the same session");
+        assert_eq!(of("ai-host-b").keys, vec![KEY_B.to_string()]);
         let run = |s: &SessionFacet| {
-            let f = AuditFilter { sessions: vec![s.name.clone()], key_ranges: s.ranges.clone(), ..Default::default() };
+            let f = AuditFilter { sessions: if s.named { vec![s.name.clone()] } else { vec![] }, session_keys: s.keys.clone(), ..Default::default() };
             seqs(&page_from(&path, &f, None, None, 100, SCAN_LINES).unwrap())
         };
-        assert_eq!(run(&a), vec![3, 2, 1]);
-        assert_eq!(run(&b), vec![6, 5, 4]);
+        assert_eq!(run(&of("ai-host-a")), vec![4, 3, 2, 1], "the records with the key only come with the name");
+        assert_eq!(run(&of("ai-host-b")), vec![6, 5]);
+        assert_eq!(run(&of("rdp-cccccccccccc")), vec![7]);
+    }
+
+    /// Records of older versions have `<transport>-<counter>` keys that restart with every login: such a key selects
+    /// nothing, the name does (the records that have it).
+    #[test]
+    fn an_old_session_key_is_not_used_to_select_records() {
+        assert!(is_unique_key("ssh-0123456789ab") && is_unique_key("web-ffffffffffff") && !is_unique_key("ssh-1") && !is_unique_key("rdp-123") && !is_unique_key("ssh"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.jsonl");
+        let mut f = File::create(&path).unwrap();
+        let mut prev = chain::genesis_hash(DEVICE);
+        let mut seq = 0;
+        let mut put = |kind: &str, session: &str, data: Value| {
+            seq += 1;
+            let (l, h) = line(seq, &prev, &ts_of(seq), Some("conv-a"), Some(session), kind, &data);
+            writeln!(f, "{l}").unwrap();
+            prev = h;
+        };
+        put("ssh_connect", "ssh-1", serde_json::json!({"session": "ai-host-a"}));
+        put("lease_acquired", "ssh-1", serde_json::json!({}));
+        put("ssh_connect", "ssh-1", serde_json::json!({"session": "ai-host-b"}));
+        put("lease_acquired", "ssh-1", serde_json::json!({}));
+        put("lease_acquired", "ssh-7", serde_json::json!({}));
+        let mut state = FacetState::default();
+        state.update(&path).unwrap();
+        let facets = state.view();
+        assert_eq!(
+            facets.sessions,
+            vec![
+                SessionFacet { name: "ai-host-a".into(), named: true, keys: vec![] },
+                SessionFacet { name: "ai-host-b".into(), named: true, keys: vec![] },
+            ],
+            "a nameless old key is not offered"
+        );
+        let f = AuditFilter { sessions: vec!["ai-host-a".into()], ..Default::default() };
+        assert_eq!(seqs(&page_from(&path, &f, None, None, 100, SCAN_LINES).unwrap()), vec![1]);
     }
 
     #[test]
@@ -1017,6 +1045,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = page_from(&dir.path().join("none.jsonl"), &AuditFilter::default(), None, None, 10, SCAN_LINES).unwrap();
         assert_eq!(p, empty_page());
+    }
+
+    /// The page derives the outcome and the summary again in TypeScript (`ui/src/audit-rules.ts`); the same cases run
+    /// there (`npm run check:audit-rules`), so the two cannot differ without a test failing (job-8vg.51).
+    #[test]
+    fn the_outcome_and_summary_follow_the_cases_the_page_shares() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../../tests/fixtures/audit-derive.json")).unwrap();
+        assert!(cases.len() > 20);
+        for c in cases {
+            let name = c["name"].as_str().unwrap();
+            let (kind, data) = (c["kind"].as_str().unwrap(), &c["data"]);
+            assert_eq!(outcome_of(kind, data), c["outcome"].as_str(), "outcome of: {name}");
+            assert_eq!(summary_of(kind, data), c["summary"].as_str().unwrap(), "summary of: {name}");
+        }
     }
 
     #[test]

@@ -936,7 +936,7 @@ async fn the_current_directory_follows_the_hooks_and_a_held_command_is_measured_
     assert!(summaries.iter().any(|x| x.starts_with("delete 3 files")), "measured in the last known directory: {summaries:?}");
     assert!(work.path().join("moved/build/f0").exists() && work.path().join("again/build/f0").exists());
 
-    // The end says how it ended, right after agent_stopped; the directory is forgotten with the launch.
+    // The end says how it ended, in agent_stopped; the directory is forgotten with the launch.
     let end = LaunchEnd { by: EndedBy::ProgramEnded, reason: Some("exited".into()), exit_code: Some(3), signal: None };
     assert!(app.host.end_launch_as(&conv, &end).is_some());
     assert_eq!(app.host.launch_directory(&conv), None);
@@ -955,17 +955,24 @@ async fn the_current_directory_follows_the_hooks_and_a_held_command_is_measured_
     assert_eq!(moves.len(), 2, "{moves:?}");
     assert_eq!((moves[0]["directory"].as_str(), moves[0]["previous"].as_str()), (Some(moved.as_str()), Some(start.as_str())));
     assert_eq!((moves[1]["directory"].as_str(), moves[1]["cli"].as_str()), (Some(again.as_str()), Some("copilot")));
+    // One agent_stopped record carries how it ended; the separate agent_stop_reason record is gone (job-abp).
     let kinds: Vec<String> = recs.iter().map(|r| r.event.kind().to_string()).collect();
-    let stopped = kinds.iter().position(|k| k == "agent_stopped").expect("agent_stopped");
-    assert_eq!(kinds.get(stopped + 1).map(String::as_str), Some(partnerit_mcp::AUDIT_KIND_STOP_REASON), "{kinds:?}");
-    let how = &custom(partnerit_mcp::AUDIT_KIND_STOP_REASON)[0];
-    assert_eq!(how, &json!({"cli": "copilot", "ended_by": "program_ended", "reason": "exited", "exit_code": 3, "signal": null}));
+    assert_eq!(kinds.iter().filter(|k| *k == "agent_stopped").count(), 1, "{kinds:?}");
+    assert!(!kinds.iter().any(|k| k == "agent_stop_reason"), "{kinds:?}");
+    let how = &custom("agent_stopped")[0];
+    assert_eq!(how, &json!({"cli": "copilot", "guarded": false, "ended_by": "program_ended", "reason": "exited", "exit_code": 3}));
 
-    // The test driver's end_launch writes no such record.
+    // The test driver's end_launch says nothing about how it ended: the fields are absent.
     let (other, _, _) = app.launch("conv-fake-cwd-2", CliKind::Claude);
     app.host.end_launch(&other);
-    assert!(!app.records().iter().any(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(other.as_str())
-        && r.event.kind() == partnerit_mcp::AUDIT_KIND_STOP_REASON));
+    let stopped: Vec<Value> = app
+        .records()
+        .iter()
+        .filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(other.as_str()) && r.event.kind() == "agent_stopped")
+        .map(|r| r.event.data())
+        .collect();
+    assert_eq!(stopped.len(), 1);
+    assert!(stopped[0].get("ended_by").is_none() && stopped[0].get("exit_code").is_none(), "{stopped:?}");
     partnerit_audit::verify(app.dir.path().join("audit.jsonl")).unwrap();
 }
 

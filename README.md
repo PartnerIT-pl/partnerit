@@ -153,7 +153,9 @@ that sends something refuses with `paused_by_user` and the tab takes your keys),
 
 **Audit view.** A full-width table of this workstation's audit records, newest first, with filters (agent, session,
 kind, outcome, text, time), paging that stays fast on a large log, live updates, the raw JSON of each record and the
-verification of the hash chain. A detected secret is shown by its rule and route, never with text. The records of every
+verification of the hash chain. A detected secret is shown by its rule and route, never with text. Every session has a key that
+is unique to it (`ssh-<id>`, `rdp-<id>`, `vnc-<id>`, `web-<id>` with a random part), so the session filter keeps a session's records
+together across its rename and later logins; records written by older versions are matched by the session's name only. The records of every
 device are on the server's `/audit` pages.
 </details>
 

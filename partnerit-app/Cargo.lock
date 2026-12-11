@@ -3846,6 +3846,7 @@ dependencies = [
 name = "partnerit-audit"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
  "partnerit-identity",
  "serde",
  "serde_json",

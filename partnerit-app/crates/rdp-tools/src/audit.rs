@@ -19,7 +19,7 @@
 //!
 //! The input itself (coordinates, key names, the length of typed text) is in the tool call's record, written by the
 //! registry with [`crate::guard::summarise_args`]: one record per call, as the brief asks. Every record carries the
-//! acting conversation and the session key `rdp-<id>`.
+//! acting conversation and the session key `rdp-<uid>`.
 
 use partnerit_audit::{Event, Writer};
 use partnerit_rdp::{Event as RdpEvent, SessionObserver};
@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 pub(crate) use partnerit_desktop_tools::ctx::{event, record, record_with};
 
 /// What audit records and incidents of one session need: `partnerit_desktop_tools::DesktopCtx` with the transport
-/// [`partnerit_desktop_tools::Transport::Rdp`] (session key `rdp-<id>`). Moved there in work package 3.2.
+/// [`partnerit_desktop_tools::Transport::Rdp`] (session key `rdp-<uid>`). Moved there in work package 3.2.
 pub type RdpCtx = partnerit_desktop_tools::DesktopCtx;
 
 /// The session observer of the RDP layer: the session events of `partnerit-rdp` (connected with the certificate's

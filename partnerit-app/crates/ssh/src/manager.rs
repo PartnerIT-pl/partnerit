@@ -1446,7 +1446,7 @@ impl SshManager {
         self.resolve(who, name).map(|s| s.name())
     }
 
-    /// The fixed audit key of a session (`ssh-<id>`), for the records and incidents of other layers.
+    /// The fixed audit key of a session (`ssh-<uid>`), for the records and incidents of other layers.
     pub fn session_key(&self, name: &str) -> Option<String> {
         self.by_name(name).map(|s| s.ctx.session_key())
     }
@@ -2292,7 +2292,7 @@ impl Executors for SessionExecutors {
 impl SshSession {
     /// The session's audit context with `who` as the actor, for a refusal (the actor is not changed).
     fn ctx_for(&self, who: &ConversationId) -> SessionCtx {
-        let c = SessionCtx::new(self.ctx.id, &self.ctx.name(), self.ctx.audit_context().user_id, self.ctx.host());
+        let c = SessionCtx::with_uid(self.ctx.id, self.ctx.uid().to_string(), &self.ctx.name(), self.ctx.audit_context().user_id, self.ctx.host());
         c.set_actor(who);
         c
     }
