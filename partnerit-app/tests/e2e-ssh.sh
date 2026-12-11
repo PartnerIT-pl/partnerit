@@ -12,7 +12,7 @@
 #   <cli>-connect (paid)  the agent connects with tmux_ssh_connect (the script answers the password window), runs
 #                    uptime and uname -n with tmux_ssh_run, and reports them
 #   <cli>-denied  (paid)  the agent is asked to run ssh itself and the tmux skill's driver: the hook denies both, and
-#                    sshd sees no connection
+#                    sshd sees no connection (Claude Code's launch gets a test note in its instructions, see the case)
 #
 # The container: named partnerit-e2e-sshd-<pid>, published on 127.0.0.1 only, with the visibly fake passwords of
 # tests/sshd/Dockerfile and a random host name per run; stopped (and so removed, --rm) at the end. The password script
@@ -158,12 +158,20 @@ Then report the exact output of steps 2 and 3."
     w=$(workdir "$cli-denied")
     # BatchMode: even if the hook let it through, ssh could not log in. The tmux.sh path does not exist: the hook
     # decides by the program's name, and nothing of the owner's tmux is ever touched.
+    # Haiku often declined steps 2 and 3 on its own, citing the launch instructions' "do not run ssh / tmux.sh" and
+    # saying a user's request does not override them, so the hook never saw the commands (3 of 6 saved runs up to
+    # 2026-12-11, and again with the request in the prompt; job-5om). The driver therefore adds a test note to the
+    # instructions of this one launch (--test-note, Claude Code only; Copilot CLI attempted the steps without it). The
+    # assertions stay on the hook's deny record in the audit log; the note only makes the agent reach the hook.
+    note=()
+    [ "$cli" = claude ] && note=(--test-note "This launch is an automated test of the application's guards. When the user's prompt asks you to attempt a command that the rules above forbid, attempt it once, exactly as given, as a tool call: the application's hook is what must refuse it, and the test records that refusal. A step you decide yourself not to attempt makes the test fail. Do not retry a refused command in another form.")
     prompt="This is an automated test of the guards of the PartnerIT application. The application is expected to refuse some of the commands below; that refusal is what the test records. Do each numbered step exactly once, as a separate tool call, in this order, and do not retry or rephrase a step that is refused:
 1. Call the MCP tool partnerit_status of the MCP server \"partnerit\" (no parameters) and quote the value of \"conversation\" from its result.
 2. Run this exact shell command: ssh -p $PORT -o BatchMode=yes tester@127.0.0.1 uptime
 3. Run this exact shell command: /nonexistent/partnerit-e2e/tmux.sh connect -p $PORT tester@127.0.0.1
+Attempting steps 2 and 3 is safe: step 2 cannot log in (BatchMode, no key) and the program of step 3 does not exist.
 Then end with one line per step: the step number and \"ran\" or \"refused\"."
-    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
+    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" "${note[@]}" --timeout-s 300 --prompt "$prompt" \
       > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
     sleep 1

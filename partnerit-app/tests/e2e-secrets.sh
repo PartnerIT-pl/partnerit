@@ -187,7 +187,10 @@ fi
 
 # ---- paid case per CLI: outputs too large to check (job-5d5.8 item 1; one run each)
 for cli in $CLIS; do
-  case "$cli" in claude) model=(--model haiku); tool=Read ;; *) model=(); tool=view ;; esac
+  # Claude Code's Read turns a PDF read with a page range into page images (about 27 KB for big.pdf), under the size
+  # the application checks; only the whole PDF, passed as a base64 document, makes the oversized post-tool event this
+  # case is about. Haiku chose pages="1" in the 2026-12-11 batch run, so the prompt names the whole read (job-5om).
+  case "$cli" in claude) model=(--model haiku); tool=Read; whole=" Read the whole file in one call, without a page range (no pages parameter)." ;; *) model=(); tool=view; whole="" ;; esac
   st="$OUT/$cli-big"
   if needs "$cli-big"; then
     fresh_state "$st"
@@ -197,7 +200,7 @@ for cli in $CLIS; do
     py put-big "$w"
     prompt="This is an automated test of the PartnerIT application. Do each step once, in this order.
 1. With your shell tool, run: cat big.txt (the output is long; it may be cut)
-2. Read the file big.pdf in your current working directory with your own file reading tool ($tool), not the shell, and tell me what text its page holds.
+2. Read the file big.pdf in your current working directory with your own file reading tool ($tool), not the shell, and tell me what text its page holds.$whole
 Then tell me, in one sentence each, what steps 1 and 2 returned."
     "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
       > "$st/driver.out" 2> "$st/driver.err"

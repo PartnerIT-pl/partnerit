@@ -5,10 +5,11 @@
 //!
 //! Subcommands (all take `--state <dir>`; the audit log is `<dir>/audit.jsonl`, the summary `<dir>/summary.json`):
 //!
-//! - `run --cli C --workdir W --prompt P [--model M] [--out F] [--timeout-s N] [--stop-after-prompt]`:
+//! - `run --cli C --workdir W --prompt P [--model M] [--out F] [--timeout-s N] [--stop-after-prompt] [--test-note T]`:
 //!   starts the application side, launches the CLI with `-p`, waits for it, ends the launch. With
 //!   `--stop-after-prompt` the application stops serving (socket removed, connections dropped) shortly after the
-//!   prompt hook was answered, so the CLI's next tool call meets an absent application.
+//!   prompt hook was answered, so the CLI's next tool call meets an absent application. `--test-note` (Claude Code only)
+//!   appends T to the launch's instructions as a section "Test run" (see `append_test_note`).
 //! - `prepare --cli C --workdir W --prompt P [--model M]`: prepares a launch and keeps its directory, writes
 //!   `<state>/prepared.json`, and exits; the application is then stopped (its socket absent).
 //! - `run-prepared [--out F] [--timeout-s N]`: starts the launch from `prepared.json` with no application running.
@@ -150,6 +151,7 @@ struct Opts {
     vnc_none_port: Option<u16>,
     vnc_container: Option<String>,
     vnc_ssh_container: Option<String>,
+    test_note: Option<String>,
 }
 
 fn usage() -> ! {
@@ -194,6 +196,7 @@ fn parse() -> Opts {
         vnc_none_port: None,
         vnc_container: None,
         vnc_ssh_container: None,
+        test_note: None,
     };
     while let Some(k) = a.next() {
         let mut v = || a.next().unwrap_or_else(|| usage());
@@ -232,6 +235,7 @@ fn parse() -> Opts {
             "--vnc-none-port" => o.vnc_none_port = Some(v().parse().unwrap_or_else(|_| usage())),
             "--vnc-container" => o.vnc_container = Some(v()),
             "--vnc-ssh-container" => o.vnc_ssh_container = Some(v()),
+            "--test-note" => o.test_note = Some(v()),
             "--kb-data" => o.kb_data = Some(PathBuf::from(v())),
             "--hold-limit-s" => o.hold_limit = Some(Duration::from_secs(v().parse().unwrap_or_else(|_| usage()))),
             _ => usage(),
@@ -394,6 +398,23 @@ fn write_summary(state: &Path, v: &Value) -> R<()> {
     Ok(())
 }
 
+/// `--test-note`: appends a section "Test run" to the instructions the prepared Claude Code launch passes with
+/// `--append-system-prompt-file`. A test whose prompt asks the agent to attempt a command the instructions forbid (so
+/// that the hook refuses it) needs this: Haiku often declined such steps itself, saying a user's request does not
+/// override the application's instructions, and the hook then never saw the command (e2e-ssh claude-denied, job-5om).
+/// The window never adds anything to the instructions; only this test driver does.
+fn append_test_note(launch: &PreparedLaunch, note: &str) -> R<()> {
+    let args = launch.args();
+    let file = args
+        .iter()
+        .position(|a| a == "--append-system-prompt-file")
+        .and_then(|i| args.get(i + 1))
+        .ok_or("--test-note needs a launch with an instructions file (Claude Code)")?;
+    let mut f = std::fs::OpenOptions::new().append(true).open(file)?;
+    write!(f, "\n\n## Test run\n\n{}\n", note.trim())?;
+    Ok(())
+}
+
 async fn spawn_and_wait(launch: &PreparedLaunch, out: &Path, timeout: Duration) -> R<Option<i32>> {
     let stdout = std::fs::File::create(out)?;
     let stderr = std::fs::File::create(out.with_extension("err"))?;
@@ -439,6 +460,9 @@ async fn cmd_run(o: Opts) -> R<()> {
     let prompt = o.prompt.clone().unwrap_or_else(|| usage());
     let launch = prepare(&request(&o, cli, &conv, &app.socket, Mode::Print { prompt }, stream_args(cli)), &secrets)?;
     drop(secrets);
+    if let Some(note) = &o.test_note {
+        append_test_note(&launch, note)?;
+    }
     let stopped = Arc::new(Mutex::new(false));
     if o.stop_after_prompt {
         let mut rx = app.host.subscribe();
