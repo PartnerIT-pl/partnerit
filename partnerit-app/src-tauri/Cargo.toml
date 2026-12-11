@@ -27,6 +27,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 partnerit-i18n = { path = "../crates/i18n" }
+partnerit-services = { path = "../crates/services" }
 partnerit-core-client = { path = "../crates/core-client" }
 partnerit-sidecar = { path = "../crates/sidecar" }
 partnerit-auth = { path = "../crates/auth" }

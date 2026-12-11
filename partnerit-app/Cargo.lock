@@ -3804,6 +3804,7 @@ dependencies = [
  "partnerit-rdp",
  "partnerit-rdp-tools",
  "partnerit-secrets",
+ "partnerit-services",
  "partnerit-sidecar",
  "partnerit-ssh",
  "partnerit-sync",
@@ -4146,6 +4147,25 @@ dependencies = [
  "tempfile",
  "time",
  "zeroize",
+]
+
+[[package]]
+name = "partnerit-services"
+version = "0.1.0"
+dependencies = [
+ "partnerit-auth",
+ "partnerit-core-client",
+ "partnerit-rdp",
+ "partnerit-rdp-tools",
+ "partnerit-ssh",
+ "partnerit-vnc",
+ "partnerit-vnc-tools",
+ "partnerit-web",
+ "partnerit-web-tools",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

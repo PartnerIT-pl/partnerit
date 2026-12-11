@@ -1,0 +1,26 @@
+[package]
+name = "partnerit-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The application's services without a window: MCP host, gate, audit, leases, secrets, SSH/RDP/VNC/web, knowledge base, Beads, registry, synchronisation and agent launches, reaching a person only through a UiPort"
+
+[dependencies]
+partnerit-auth = { path = "../auth" }
+partnerit-core-client = { path = "../core-client" }
+partnerit-rdp = { path = "../rdp" }
+partnerit-rdp-tools = { path = "../rdp-tools" }
+partnerit-ssh = { path = "../ssh" }
+partnerit-vnc = { path = "../vnc" }
+partnerit-vnc-tools = { path = "../vnc-tools" }
+partnerit-web = { path = "../web" }
+partnerit-web-tools = { path = "../web-tools" }
+serde = { version = "1", features = ["derive"] }
+# `raw_value`: an event's payload is serialised once and handed to the UiPort as it is, so the page gets the same bytes
+# as when the window serialised it itself.
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["sync", "time", "rt", "rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

@@ -213,6 +213,8 @@ fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 }
 
 fn main() {
+    // The services run their tasks on Tauri's runtime, as they did when they were part of this crate.
+    partnerit_services::rt::set(tauri::async_runtime::handle().inner().clone());
     let gate = Gate::new(cfg!(feature = "dev-no-login"));
     let builder = single_instance(tauri::Builder::default()).manage(Manager::new()).manage(gate.clone()).manage(std::sync::Arc::new(audit_view::FacetCache::default()));
     // The test-only commands of the self-test; the list is kept on one line because the release check looks for the
