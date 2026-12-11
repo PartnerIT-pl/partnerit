@@ -153,8 +153,21 @@ pub fn outcome_of(kind: &str, data: &Value) -> Option<&'static str> {
                 _ => None,
             }
         }
-        "ssh_command_result" => data.get("exit_code").and_then(Value::as_i64).map(|c| if c == 0 { "ok" } else { "failed" }),
-        "ssh_connect_failed" | "ticket_renewal_failed" => Some("failed"),
+        "ssh_command_result" | "rdp_exec_result" => data.get("exit_code").and_then(Value::as_i64).map(|c| if c == 0 { "ok" } else { "failed" }),
+        "ssh_connect_failed" | "ticket_renewal_failed" | "rdp_connect_failed" | "vnc_connect_failed" | "rdp_exec_timeout" => Some("failed"),
+        // The PowerShell worker: a start that failed or showed no heartbeat, and one that runs; `start` and `stop` are
+        // steps without an outcome of their own (job-10b).
+        "rdp_worker" => match str_field(data, "what") {
+            Some("start failed") | Some("no heartbeat") => Some("failed"),
+            Some("running") => Some("ok"),
+            _ => None,
+        },
+        // The server's answer to the shared drive (`partnerit_rdp::DriveStatus` in its debug form).
+        "rdp_drive" => match str_field(data, "status") {
+            Some("Accepted") => Some("ok"),
+            Some(s) if s.starts_with("Refused") => Some("failed"),
+            _ => None,
+        },
         // One `su` writes two records: `started`, which has no outcome yet, and then how it ended. Everything that is
         // not `ok` means the account was not switched. The page shows the same badge (`ui/src/audit.ts`, `outcomeOf`).
         "ssh_su" => match str_field(data, "outcome") {
@@ -162,9 +175,8 @@ pub fn outcome_of(kind: &str, data: &Value) -> Option<&'static str> {
             Some("ok") => Some("ok"),
             Some(_) => Some("failed"),
         },
-        "ssh_command_blocked" | "ssh_paused_refused" | "ssh_lease_refused" | "ssh_refused" | "approval_cancelled" | "approval_timed_out" => {
-            Some("refused")
-        }
+        "ssh_command_blocked" | "ssh_paused_refused" | "ssh_lease_refused" | "ssh_refused" | "approval_cancelled" | "approval_timed_out"
+        | "rdp_input_blocked" | "vnc_input_blocked" | "rdp_lease_refused" | "vnc_lease_refused" => Some("refused"),
         "approval_requested" => Some("held"),
         "approval_approved" => Some("ok"),
         _ => None,
@@ -175,7 +187,7 @@ pub fn outcome_of(kind: &str, data: &Value) -> Option<&'static str> {
 /// or the exit code of a command. The page repeats the order (`ui/src/audit.ts`, `summaryOf`).
 pub fn summary_of(kind: &str, data: &Value) -> String {
     const FIELDS: [&str; 9] = ["arguments_summary", "command", "text", "impact_summary", "reason", "purpose", "rule", "tool", "cli"];
-    if kind == "ssh_command_result" {
+    if kind == "ssh_command_result" || kind == "rdp_exec_result" {
         if let Some(c) = data.get("exit_code").and_then(Value::as_i64) {
             return format!("exit code {c}");
         }

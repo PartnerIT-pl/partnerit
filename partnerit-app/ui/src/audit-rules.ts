@@ -21,7 +21,9 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '')
  * incident decisions), the details of a held command whose outcome is on its `approval_*` record (`approval_hold`,
  * `approval_decision`, `approval_used`), `askpass_prompt` (how a question was answered; the outcome of the connection
  * or of `su` is on its own record), `secret_detected` (it has its own mark) and `ssh_job_result` (the exit code is
- * inside a text meant for reading).
+ * inside a text meant for reading). The RDP and VNC kinds follow the same split (job-10b): a failed connection, a
+ * PowerShell command's exit code or time-out, the worker's start, the drive's answer, and the refusals have an outcome;
+ * prompts, connections, sends, ends, pauses, resizes and `rdp_put` do not.
  */
 export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | null {
   const d = r.data ?? {}
@@ -34,10 +36,24 @@ export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | 
       return null
     }
     case 'ssh_command_result':
+    case 'rdp_exec_result':
       return typeof d.exit_code === 'number' ? (d.exit_code === 0 ? 'ok' : 'failed') : null
     case 'ssh_connect_failed':
     case 'ticket_renewal_failed':
+    case 'rdp_connect_failed':
+    case 'vnc_connect_failed':
+    case 'rdp_exec_timeout':
       return 'failed'
+    case 'rdp_worker': {
+      const w = str(d.what)
+      if (w === 'start failed' || w === 'no heartbeat') return 'failed'
+      return w === 'running' ? 'ok' : null
+    }
+    case 'rdp_drive': {
+      const s = str(d.status)
+      if (s === 'Accepted') return 'ok'
+      return s.startsWith('Refused') ? 'failed' : null
+    }
     case 'ssh_su': {
       // One call writes two records: `started`, which has no outcome yet, and then how it ended. Everything that is
       // not `ok` means the account was not switched (no password question, no answer in time, cancelled, wrong
@@ -50,6 +66,10 @@ export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | 
     case 'ssh_paused_refused':
     case 'ssh_lease_refused':
     case 'ssh_refused':
+    case 'rdp_input_blocked':
+    case 'vnc_input_blocked':
+    case 'rdp_lease_refused':
+    case 'vnc_lease_refused':
     case 'approval_cancelled':
     case 'approval_timed_out':
       return 'refused'
@@ -69,7 +89,7 @@ export function summaryOf(r: Derivable): string {
   const d = r.data ?? {}
   // The same text the window's text filter looks in; the page words a command's exit code itself (AuditView.vue) before
   // it asks for this one.
-  if (r.kind === 'ssh_command_result' && typeof d.exit_code === 'number') return `exit code ${d.exit_code}`
+  if ((r.kind === 'ssh_command_result' || r.kind === 'rdp_exec_result') && typeof d.exit_code === 'number') return `exit code ${d.exit_code}`
   for (const f of SUMMARY_FIELDS) {
     const v = str(d[f])
     if (v) return v

@@ -127,7 +127,7 @@ function sentence(r: AuditRecord): string | null {
       disk: word('reach', reached.disk),
     })
   }
-  if (r.kind === 'ssh_command_result' && typeof d.exit_code === 'number') return t('audit.summary.exitCode', { code: d.exit_code })
+  if ((r.kind === 'ssh_command_result' || r.kind === 'rdp_exec_result') && typeof d.exit_code === 'number') return t('audit.summary.exitCode', { code: d.exit_code })
   if (r.kind === 'ssh_connect_failed' && typeof d.reason === 'string') {
     const target = [d.target, d.port].filter((x) => x !== undefined && x !== null && x !== '').join(':')
     const reason = t('audit.summary.connectFailed', { target, reason: word('reason', d.reason) })
