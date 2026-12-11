@@ -1174,10 +1174,18 @@
   padding: var(--space-3) var(--space-4) 0;
   background: var(--bg);
   /* Normally nothing scrolls here: the list takes the room that is left and scrolls in itself. When the head and the
-     open filters leave the list less than its smallest height (a small window at a large text size), the view scrolls
-     as a whole, so the list is never squeezed out of reach. */
+     filters leave the list less than its smallest height (a small window at a large text size), the view scrolls as a
+     whole and the list flows in it without a scroll area of its own (data-flow="whole", set by view-flow.ts): one
+     scroll area, never one inside another (job-j9l). Without the script's measure the view still scrolls as a whole,
+     so the list is never squeezed out of reach. */
   overflow-x: hidden;
   overflow-y: auto;
+}
+
+.main-view[data-flow='whole'] .table-region {
+  flex: none;
+  min-block-size: auto;
+  overflow: visible;
 }
 
 .view-head {
@@ -1343,6 +1351,11 @@
 
 .summary-cell {
   overflow-wrap: anywhere;
+}
+
+/* An agent's conversation id is one word: a narrow column breaks between the words of the agent's name instead. */
+.who-id {
+  white-space: nowrap;
 }
 
 .summary-cell code {

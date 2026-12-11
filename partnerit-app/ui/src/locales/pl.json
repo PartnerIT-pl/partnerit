@@ -332,6 +332,9 @@
       "noTools": "Agent nie połączył się z narzędziami aplikacji.",
       "waiting": "Czeka na Twoją pierwszą wiadomość. {cli} zgłasza się do aplikacji dopiero po jej wysłaniu i wtedy sprawdzimy ochronę.",
       "waitingBadge": "Czeka na Twoją pierwszą wiadomość",
+      "guardedBadge": "Chroniony",
+      "checkingBadge": "Sprawdzanie ochrony",
+      "notGuardedBadge": "Niechroniony",
       "waitingShort": "czeka na Ciebie"
     },
     "directoryLabel": "Katalog:",

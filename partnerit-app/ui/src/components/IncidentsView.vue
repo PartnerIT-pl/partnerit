@@ -12,6 +12,7 @@ import { withKeys } from '../keyboard'
 import { showView } from '../panels'
 import { services } from '../services'
 import { errorText } from '../text'
+import { useViewFlow } from '../view-flow'
 import { focusActiveTerminal } from '../workspace'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
@@ -103,6 +104,9 @@ watch(
     void nextTick(() => requestAnimationFrame(() => heading.value?.focus()))
   },
 )
+const viewEl = ref<HTMLElement | null>(null)
+const listEl = ref<HTMLElement | null>(null)
+const { whole } = useViewFlow(viewEl, listEl)
 onBeforeUnmount(() => closeInbox())
 </script>
 
@@ -110,7 +114,9 @@ onBeforeUnmount(() => closeInbox())
   <section
     v-show="inbox.open"
     id="incidents-view"
+    ref="viewEl"
     class="main-view"
+    :data-flow="whole ? 'whole' : 'list'"
     data-testid="incidents-view"
     aria-labelledby="incidents-title"
     @keydown="onKey"
@@ -146,7 +152,7 @@ onBeforeUnmount(() => closeInbox())
     <p v-if="inbox.problem" class="message" data-tone="danger" role="alert" data-testid="incidents-problem">
       <Icon name="alert" /><span>{{ errorText(t, te, asApiError(inbox.problem)) }}</span>
     </p>
-    <div class="table-region table-region-roomy" tabindex="0" role="region" :aria-label="t('incidents.tableLabel')" data-testid="incidents-scroll">
+    <div ref="listEl" class="table-region table-region-roomy" tabindex="0" role="region" :aria-label="t('incidents.tableLabel')" data-testid="incidents-scroll">
       <table class="data-table" data-testid="incidents-table">
         <caption class="visually-hidden">{{ t('incidents.title') }}</caption>
         <thead>

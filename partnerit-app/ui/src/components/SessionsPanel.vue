@@ -409,12 +409,13 @@ async function handOver(): Promise<void> {
       <p v-if="a.current_directory !== a.directory" class="meta agent-started" data-testid="sessions-agent-started">
         {{ t('agent.startedIn', { directory: a.directory }) }}
       </p>
+      <!-- A badge names the state in a word or two (job-fsz): the sentences stay in the bar above the agent's terminal. -->
       <div class="entry-line">
         <StatusBadge v-if="a.ended" icon="power">{{ t('sessions.agentEnded') }}</StatusBadge>
-        <StatusBadge v-else-if="a.guard === 'guarded'" tone="success" icon="shieldCheck">{{ t('agent.guard.guarded') }}</StatusBadge>
+        <StatusBadge v-else-if="a.guard === 'guarded'" tone="success" icon="shieldCheck">{{ t('agent.guard.guardedBadge') }}</StatusBadge>
         <StatusBadge v-else-if="a.guard === 'checking' && a.waiting_for_prompt" icon="message" data-testid="sessions-agent-waiting">{{ t('agent.guard.waitingBadge') }}</StatusBadge>
-        <StatusBadge v-else-if="a.guard === 'checking'" icon="clock">{{ t('agent.guard.checking') }}</StatusBadge>
-        <StatusBadge v-else tone="danger" icon="shieldOff">{{ t('agent.guard.notGuarded') }}</StatusBadge>
+        <StatusBadge v-else-if="a.guard === 'checking'" icon="clock">{{ t('agent.guard.checkingBadge') }}</StatusBadge>
+        <StatusBadge v-else tone="danger" icon="shieldOff">{{ t('agent.guard.notGuardedBadge') }}</StatusBadge>
       </div>
       <!-- The launch's warnings as the launch wrote them (English), like the sync panel's warnings. -->
       <section v-if="a.launch_warnings.length" class="agent-warnings" :aria-labelledby="`agent-warnings-${a.terminal}`" data-testid="sessions-agent-warnings">

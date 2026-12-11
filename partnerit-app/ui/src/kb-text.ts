@@ -31,7 +31,10 @@ export const shortId = (id: string) => id.slice(0, 8)
 /** A catalogue key cannot hold the dot or the hyphen of a collector's identifier. */
 const keyOf = (id: string) => id.replace(/[^a-z0-9]+/gi, '_')
 
-/** What a collector reads, in the user's language where the page knows the collector; else the application's English. */
+/** What a collector reads, in the user's language where the page knows the collector; else the application's English.
+ *  The catalogues hold `kb.purpose.<id>` and `kb.topic.<topic>` for every collector of the application: the test
+ *  `crates/kb/tests/collector_catalogue.rs` fails when a collector has no English or Polish entry (job-xo7), so the
+ *  English fallback is only for a page older than the application. */
 export function collectorPurpose(t: T, te: Te, c: CollectorInfo): string {
   const key = `kb.purpose.${keyOf(c.id)}`
   return te(key) ? t(key) : c.purpose

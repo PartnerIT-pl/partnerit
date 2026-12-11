@@ -332,6 +332,9 @@
       "noTools": "The agent did not connect to the application's tools.",
       "waiting": "Waiting for your first message. {cli} reports to the application only once you send it, so the guard is checked then.",
       "waitingBadge": "Waiting for your first message",
+      "guardedBadge": "Guarded",
+      "checkingBadge": "Checking the guard",
+      "notGuardedBadge": "Not guarded",
       "waitingShort": "waiting for you"
     },
     "directoryLabel": "Directory:",

@@ -32,6 +32,7 @@ import {
 import { withKeys } from '../keyboard'
 import { announce } from '../notify'
 import { showView } from '../panels'
+import { useViewFlow } from '../view-flow'
 import { focusActiveTerminal } from '../workspace'
 import EmptyState from './ui/EmptyState.vue'
 import FormField from './ui/FormField.vue'
@@ -43,6 +44,9 @@ import StatusBadge from './ui/StatusBadge.vue'
 const { t, te } = useI18n()
 const scroller = ref<HTMLElement | null>(null)
 const heading = ref<HTMLElement | null>(null)
+const viewEl = ref<HTMLElement | null>(null)
+// A small window at a large text size: the whole view scrolls, and the list does not scroll in itself (view-flow.ts).
+const flow = useViewFlow(viewEl, scroller)
 const expanded = ref(new Set<number>())
 const copied = ref<number | null>(null)
 let pollTimer: number | undefined
@@ -76,6 +80,17 @@ function who(r: AuditRecord): string {
   if (w.kind === 'user') return t('audit.who.user')
   if (w.kind === 'application') return t('audit.who.application')
   return w.cli ? t('audit.who.agent', { cli: cliText(w.cli), id: w.id }) : t('audit.who.agentUnknown', { id: w.id })
+}
+
+/** The same text in parts, with an agent's conversation id apart: the cell sets the id as one unbreakable word, so a
+ *  narrow column breaks between the words of the name, never inside the id (job-fsz). The catalogue keeps the order. */
+function whoParts(r: AuditRecord): { before: string; id: string; after: string } {
+  const w = whoOf(r, audit.facets)
+  if (w.kind !== 'agent') return { before: who(r), id: '', after: '' }
+  const mark = '\u0000'
+  const text = w.cli ? t('audit.who.agent', { cli: cliText(w.cli), id: mark }) : t('audit.who.agentUnknown', { id: mark })
+  const at = text.indexOf(mark)
+  return at < 0 ? { before: who(r), id: '', after: '' } : { before: text.slice(0, at), id: w.id, after: text.slice(at + mark.length) }
 }
 
 const isSecret = (r: AuditRecord) => r.kind === 'secret_detected'
@@ -181,16 +196,17 @@ async function copy(r: AuditRecord): Promise<void> {
   copyTimer = window.setTimeout(() => (copied.value = null), 2000)
 }
 
+// "Following" means the start of the list is in sight, in whichever area scrolls (the list, or the whole view).
 function onScroll(): void {
-  audit.following = (scroller.value?.scrollTop ?? 0) < 8
+  audit.following = flow.listStartShown()
   if (audit.following && audit.waiting.length) flushWaiting()
 }
 
 function toTop(): void {
   flushWaiting()
-  scroller.value?.scrollTo({ top: 0 })
+  flow.toListStart()
   audit.following = true
-  scroller.value?.focus()
+  scroller.value?.focus({ preventScroll: true })
 }
 
 const applied = computed(() => JSON.stringify(audit.sel))
@@ -315,10 +331,13 @@ onBeforeUnmount(() => {
   <section
     v-show="audit.open"
     id="audit-view"
+    ref="viewEl"
     class="main-view"
+    :data-flow="flow.whole.value ? 'whole' : 'list'"
     data-testid="audit-view"
     aria-labelledby="audit-title"
     @keydown="onKey"
+    @scroll="onScroll"
   >
     <header class="view-head">
       <h2 id="audit-title" ref="heading" tabindex="-1"><Icon name="list" />{{ t('audit.title') }}</h2>
@@ -464,7 +483,7 @@ onBeforeUnmount(() => {
               @click="onRowClick(r.seq)"
             >
               <td :data-label="t('audit.col.time')" class="cell-fixed" data-testid="audit-time" :title="r.ts">{{ when(r.ts) }}</td>
-              <td :data-label="t('audit.col.who')" data-testid="audit-who">{{ who(r) }}</td>
+              <td :data-label="t('audit.col.who')" data-testid="audit-who"><template v-for="p in [whoParts(r)]" :key="r.seq">{{ p.before }}<span v-if="p.id" class="who-id">{{ p.id }}</span>{{ p.after }}</template></td>
               <td :data-label="t('audit.col.session')" class="cell-fixed" data-testid="audit-session" :data-empty="!sessionOf(r)"><code v-if="sessionOf(r)">{{ sessionOf(r) }}</code></td>
               <td :data-label="t('audit.col.kind')">
                 <span class="kind-cell">
