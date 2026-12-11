@@ -3,10 +3,10 @@
 //! the agent runs that follow can open a copy), and the Beads data root in a temporary directory outside the
 //! repository (never the project's `.beads`). Test code only.
 //!
-//! - `kb-cases --state DIR --core H --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: the free cases without an
+//! - `kb-cases --state DIR --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: the free cases without an
 //!   agent CLI, through the host's tool calls, with two conversations A and B (see [`cmd_kb_cases`]). Writes
 //!   `<state>/kb-cases.json` and keeps the data in `<state>/kb-data`.
-//! - `run ... --kb-data DIR` (with `--core` and `--ssh-script`): the tools are registered for an agent run on the data in
+//! - `run ... --kb-data DIR` (with `--ssh-script`): the tools are registered for an agent run on the data in
 //!   DIR (the script passes a copy of the free cases' data).
 
 use super::beads::{BeadsLayer, TEST_PREFIX};

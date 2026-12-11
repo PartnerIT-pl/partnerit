@@ -82,6 +82,53 @@ impl Term {
     pub fn attached(&self) -> &AttachedTerminal {
         &self.attached
     }
+
+    /// The SSH session this terminal is the view of, if it is one.
+    pub fn view_of(&self) -> Option<u64> {
+        self.view_of
+    }
+
+    /// A subscription for a byte stream of the link: the first one carries the terminal's first paint, a later one gets
+    /// a paint of its own from a private channel (the other subscribers are not disturbed).
+    pub async fn stream_subscription(&self) -> Result<Subscription, ApiError> {
+        let first = self.first.lock().unwrap().take();
+        match first {
+            Some(s) => Ok(s),
+            None => Ok(self.attached.subscribe_with_paint().await?),
+        }
+    }
+
+    /// Whether the window's typed input may reach this terminal now: the view of an SSH session takes it only while the
+    /// person has paused the session (an agent may be using it otherwise).
+    pub fn input_allowed(&self, services: &crate::services::Services) -> Result<(), ApiError> {
+        if let Some(session) = self.view_of {
+            let paused = services.running().is_some_and(|r| r.ssh.list().iter().any(|i| i.id == session && i.paused.is_some()));
+            if !paused {
+                return Err(ApiError::new("session_not_paused"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The window's typed input, when [`Term::input_allowed`] lets it through, in frames the core takes.
+    pub fn input(&self, services: &crate::services::Services, data: &[u8]) -> Result<(), ApiError> {
+        self.input_allowed(services)?;
+        for piece in pieces(data, INPUT_FRAME) {
+            self.attached.send_input(piece)?;
+        }
+        Ok(())
+    }
+
+    /// The window's size for the terminal. The view of an SSH session keeps the size the SSH layer gave it (the agent's
+    /// screen model depends on it).
+    pub fn resize_from_window(&self, cols: u16, rows: u16) -> Result<(), ApiError> {
+        if self.view_of.is_some() {
+            return Ok(());
+        }
+        let (cols, rows) = clamp_size(cols, rows);
+        self.attached.resize(cols, rows)?;
+        Ok(())
+    }
 }
 
 // ---- pure helpers
@@ -347,29 +394,14 @@ pub async fn terminal_ack(manager: &Manager, id: String, subscription: u64, coun
 
 pub async fn terminal_input(manager: &Manager, services: &Arc<crate::services::Services>, id: String, data: String) -> Result<(), ApiError> {
     let term = manager.core_now()?.term(&id)?;
-    // The one place that keeps the page's keys off an SSH session an agent may be using (work package 1.9): the view of
-    // a session takes input only while the user has paused it; the page's own check is only for the display.
-    if let Some(session) = term.view_of {
-        let paused = services.running().is_some_and(|r| r.ssh.list().iter().any(|i| i.id == session && i.paused.is_some()));
-        if !paused {
-            return Err(ApiError::new("session_not_paused"));
-        }
-    }
-    for piece in pieces(data.as_bytes(), INPUT_FRAME) {
-        term.attached.send_input(piece)?;
-    }
-    Ok(())
+    // Keeps the window's keys off an SSH session an agent may be using (work package 1.9): the view of a session takes
+    // input only while the user has paused it; the page's own check is only for the display. The link's terminal
+    // streams ask the same check.
+    term.input(services, data.as_bytes())
 }
 
 pub async fn terminal_resize(manager: &Manager, id: String, cols: u16, rows: u16) -> Result<(), ApiError> {
-    let term = manager.core_now()?.term(&id)?;
-    if term.view_of.is_some() {
-        // The session keeps the size the SSH layer gave it (the agent's screen model depends on it).
-        return Ok(());
-    }
-    let (cols, rows) = clamp_size(cols, rows);
-    term.attached.resize(cols, rows)?;
-    Ok(())
+    manager.core_now()?.term(&id)?.resize_from_window(cols, rows)
 }
 
 /// Ends the terminal's program if it is still running and forgets the terminal. The terminal of an agent launch ends

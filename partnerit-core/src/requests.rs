@@ -1,0 +1,271 @@
+//! The requests of one window's link: commands, terminals and desktop views.
+//!
+//! - `ui.call {command, args}` runs the command by name ([`partnerit_services::dispatch`]).
+//! - `terminal.attach {terminal}` opens a terminal of the core (the address `terminal_open` or `session_view`
+//!   answered) as a byte stream: one paint first, then the bytes from the moment of the paint on. Typed input and the
+//!   size go through the same rules as `terminal_input` and `terminal_resize` (the view of an SSH session takes input
+//!   only while the person has paused the session, and keeps its size). When the window falls behind, the link drops
+//!   what waits and the stream gets a fresh paint once the window returns credit.
+//! - `view.open {session, kind?}` opens the desktop view of an RDP, VNC or web session (`kind` `rdp`, `vnc` or `web`;
+//!   without it the session is looked up in that order) as a frame stream. The window's TEXT messages are input
+//!   events (one event or an array of them), its ACK releases binary messages.
+//! - `relay.open` is refused: no relay target is served yet.
+
+use partnerit_client::Output;
+use partnerit_link::{ByteSender, CoreView, OpenStream, OpenView, PushError, Request, Requests, StreamItem, ViewEvent, ViewMessage};
+use partnerit_services::dispatch::Commands;
+use partnerit_services::error::ApiError;
+use partnerit_services::ui::{Frame, FrameSink, SinkClosed};
+use partnerit_services::{rdp_view, rt, vnc_view, web_view};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::sync::mpsc;
+
+/// Serves the requests of one link until it ends.
+pub async fn serve(commands: Commands, mut requests: Requests) {
+    while let Some(req) = requests.recv().await {
+        let commands = commands.clone();
+        rt::spawn(async move {
+            match req {
+                #[cfg(feature = "test-driver")]
+                Request::Call(call) if call.command == crate::test_driver::COMMAND => match crate::test_driver::call(&commands, &call.args).await {
+                    Ok(result) => call.reply.ok(&result),
+                    Err(e) => call.reply.err(e.code, e.data),
+                },
+                Request::Call(call) => match commands.call(&call.command, &call.args).await {
+                    Ok(result) => call.reply.ok(&result),
+                    Err(e) => call.reply.err(e.code, e.data),
+                },
+                Request::Attach(open) => attach(&commands, open).await,
+                Request::View(open) => view(&commands, open).await,
+                Request::Relay(open) => open.refuse("unknown_target", json!({})),
+            }
+        });
+    }
+}
+
+fn invalid(e: serde_json::Error) -> ApiError {
+    ApiError::with("invalid_arguments", json!({ "detail": e.to_string() }))
+}
+
+// ---- terminals
+
+async fn attach(commands: &Commands, open: OpenStream) {
+    #[derive(Deserialize)]
+    struct Params {
+        terminal: String,
+    }
+    let opened = async {
+        let p: Params = serde_json::from_str(open.params.get()).map_err(invalid)?;
+        let term = commands.manager.core_now()?.term(&p.terminal)?;
+        let sub = term.stream_subscription().await?;
+        Ok::<_, ApiError>((p.terminal, term, sub))
+    }
+    .await;
+    let (address, term, mut sub) = match opened {
+        Ok(o) => o,
+        Err(e) => return open.refuse(e.code, e.data),
+    };
+    let stream = open.accept(&serde_json::value::to_raw_value(&json!({ "terminal": address })).expect("serialises"));
+    let (sender, mut receiver) = (stream.sender, stream.receiver);
+
+    // The window's side: typed input, its size.
+    let services = commands.services.clone();
+    let input_term = term.clone();
+    rt::spawn(async move {
+        while let Some(item) = receiver.recv().await {
+            let refused = match item {
+                StreamItem::Data(b) | StreamItem::AutomaticInput(b) => input_term.input(&services, &b).err(),
+                StreamItem::Resize { cols, rows } => input_term.resize_from_window(cols, rows).err(),
+                StreamItem::Focus(_) => None,
+                StreamItem::Closed(_) => break,
+            };
+            // Input refused (a session view that is not paused) is dropped, as `terminal_input` refuses it.
+            let _ = refused;
+        }
+    });
+
+    // The terminal's side: the paint, then the bytes.
+    let mut skipping = false;
+    loop {
+        match sub.recv().await {
+            Some(Output::Repaint(b)) => {
+                sender.paint(&b);
+                skipping = false;
+            }
+            Some(Output::Data(b)) if !skipping => match sender.push(&b) {
+                Ok(()) => {}
+                Err(PushError::Overflowed) => {
+                    skipping = true;
+                    if !repaint_when_credited(&sender, &sub).await {
+                        break;
+                    }
+                }
+                Err(PushError::Closed) => break,
+            },
+            Some(Output::Data(_)) => {}
+            Some(Output::Lagged) => {
+                skipping = true;
+                if sub.repaint().await.is_err() {
+                    break;
+                }
+            }
+            Some(Output::Closed(reason)) => {
+                let r = if reason.raw.is_object() {
+                    reason.raw.clone()
+                } else {
+                    json!({ "reason": reason.reason, "exit_code": reason.exit_code, "signal": reason.signal })
+                };
+                sender.close(Some(&r));
+                return;
+            }
+            None => break,
+        }
+    }
+    // The window left, or the link ended: the terminal stays.
+    sender.close(None);
+}
+
+/// Waits until the window has returned credit after an overflow, then asks for a fresh paint.
+async fn repaint_when_credited(sender: &ByteSender, sub: &partnerit_client::Subscription) -> bool {
+    sender.wait_for_paint().await && sub.repaint().await.is_ok()
+}
+
+// ---- desktop views
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Rdp,
+    Vnc,
+    Web,
+}
+
+impl Kind {
+    fn parse(s: &str) -> Option<Kind> {
+        match s {
+            "rdp" => Some(Kind::Rdp),
+            "vnc" => Some(Kind::Vnc),
+            "web" => Some(Kind::Web),
+            _ => None,
+        }
+    }
+}
+
+/// Frames the services send before the view's channel is open wait here; the sink closes when the window leaves.
+struct QueueSink(mpsc::UnboundedSender<Frame>);
+
+impl FrameSink for QueueSink {
+    fn send(&self, frame: Frame) -> Result<(), SinkClosed> {
+        self.0.send(frame).map_err(|_| SinkClosed)
+    }
+}
+
+fn no_session(e: &ApiError) -> bool {
+    e.code == "session_failed" && e.data.get("kind").and_then(Value::as_str) == Some("no_session")
+}
+
+async fn open_kind(commands: &Commands, kind: Kind, name: &str, sink: Arc<dyn FrameSink>) -> Result<partnerit_services::desktop_view::ViewOpened, ApiError> {
+    let s = &commands.services;
+    match kind {
+        Kind::Rdp => rdp_view::rdp_view_open(s, name.to_string(), sink).await,
+        Kind::Vnc => vnc_view::vnc_view_open(s, name.to_string(), sink).await,
+        Kind::Web => web_view::web_view_open(s, name.to_string(), sink).await,
+    }
+}
+
+async fn view(commands: &Commands, open: OpenView) {
+    #[derive(Deserialize)]
+    struct Params {
+        session: String,
+        #[serde(default)]
+        kind: Option<String>,
+    }
+    let (tx, mut frames) = mpsc::unbounded_channel();
+    let sink: Arc<dyn FrameSink> = Arc::new(QueueSink(tx));
+    let opened = async {
+        let p: Params = serde_json::from_str(open.params.get()).map_err(invalid)?;
+        let kinds = match p.kind.as_deref() {
+            Some(k) => vec![Kind::parse(k).ok_or_else(|| ApiError::with("invalid_arguments", json!({ "detail": "kind" })))?],
+            None => vec![Kind::Rdp, Kind::Vnc, Kind::Web],
+        };
+        let mut last = None;
+        for kind in kinds {
+            match open_kind(commands, kind, &p.session, sink.clone()).await {
+                Ok(v) => return Ok((kind, p.session, v)),
+                Err(e) if no_session(&e) => last = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| ApiError::new("session_failed")))
+    }
+    .await;
+    drop(sink);
+    let (kind, name, opened) = match opened {
+        Ok(o) => o,
+        Err(e) => return open.refuse(e.code, e.data),
+    };
+    let id = opened.view;
+    let CoreView { sender, mut events } = open.accept(&serde_json::value::to_raw_value(&opened).expect("serialises"));
+
+    // The window's side: input events, released messages, leaving.
+    let services = commands.services.clone();
+    rt::spawn(async move {
+        while let Some(e) = events.recv().await {
+            match e {
+                // Input that does not parse, or that the session refuses (not paused), is dropped, as the commands
+                // `*_view_input` refuse it.
+                ViewEvent::Input(text) => match kind {
+                    Kind::Rdp => {
+                        if let Some(ev) = events_of(&text) {
+                            let _ = rdp_view::rdp_view_input(&services, name.clone(), ev).await;
+                        }
+                    }
+                    Kind::Vnc => {
+                        if let Some(ev) = events_of(&text) {
+                            let _ = vnc_view::vnc_view_input(&services, name.clone(), ev).await;
+                        }
+                    }
+                    Kind::Web => {
+                        if let Some(ev) = events_of(&text) {
+                            let _ = web_view::web_view_input(&services, name.clone(), ev).await;
+                        }
+                    }
+                },
+                ViewEvent::Released(n) => {
+                    let _ = match kind {
+                        Kind::Rdp => rdp_view::rdp_view_ack(&services, id, n).await,
+                        Kind::Vnc => vnc_view::vnc_view_ack(&services, id, n).await,
+                        Kind::Web => web_view::web_view_ack(&services, id, n).await,
+                    };
+                }
+                ViewEvent::Closed(_) => break,
+            }
+        }
+        let _ = match kind {
+            Kind::Rdp => rdp_view::rdp_view_close(&services, id).await,
+            Kind::Vnc => vnc_view::vnc_view_close(&services, id).await,
+            Kind::Web => web_view::web_view_close(&services, id).await,
+        };
+    });
+
+    // The services' side: their messages unchanged, until the view ends.
+    while let Some(frame) = frames.recv().await {
+        let msg = match frame {
+            Frame::Json(t) => ViewMessage::Text(t),
+            Frame::Raw(b) => ViewMessage::Binary(b),
+        };
+        if sender.send(msg).is_err() {
+            return;
+        }
+    }
+    sender.close(&json!({ "reason": "view_closed" }));
+}
+
+/// The input events of one TEXT message: one event or an array of them.
+fn events_of<T: serde::de::DeserializeOwned>(text: &str) -> Option<Vec<T>> {
+    match serde_json::from_str::<Value>(text).ok()? {
+        Value::Array(a) => a.into_iter().map(serde_json::from_value).collect::<Result<Vec<T>, _>>().ok(),
+        v => serde_json::from_value(v).ok().map(|e| vec![e]),
+    }
+}

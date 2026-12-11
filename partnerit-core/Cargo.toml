@@ -4,42 +4,65 @@ version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
-description = "Terminal core of the PartnerIT application: pseudo-terminals, screen models and attach streams over one Unix socket (a named pipe on Windows)"
+description = "The PartnerIT core: pseudo-terminals, the services (SSH, RDP, VNC, web, agents, the approval gate, the audit log) and the link to a window, in one program"
 
-# A member of the application's workspace; the program is the library's server on a private socket or pipe.
+# A member of the application's workspace.
 workspace = "../partnerit-app"
+
+[lib]
+name = "partnerit_core"
+path = "src/lib.rs"
 
 [[bin]]
 name = "partnerit-core"
 path = "src/main.rs"
 
+[features]
+# Test-only: the `test_tool_call` command (src/test_driver.rs), a direct tool call without an agent. It turns on
+# `partnerit-mcp/test-driver`; partnerit-app/scripts/check-release-has-no-test-driver.sh fails when a default-feature
+# build has it.
+test-driver = ["partnerit-mcp/test-driver"]
+
+[[test]]
+name = "ssh_audit"
+required-features = ["test-driver"]
+
 [dependencies]
 partnerit-pty = { path = "../partnerit-app/crates/pty" }
+partnerit-services = { path = "../partnerit-app/crates/services" }
+partnerit-link = { path = "../partnerit-app/crates/link" }
+# The client library of the pseudo-terminals: the terminal streams of the link (src/requests.rs), and the integration
+# tests of the terminal protocol, which use it exactly as the services do.
+partnerit-client = { package = "partnerit-core-client", path = "../partnerit-app/crates/core-client" }
+partnerit-mcp = { path = "../partnerit-app/crates/mcp" }
+partnerit-identity = { path = "../partnerit-app/crates/identity" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "process", "macros", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+getrandom = "0.3"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "net"] }
 tempfile = "3"
+# The SSH settings type of the test's isolation hook (tests/ssh_audit.rs).
+partnerit-ssh = { path = "../partnerit-app/crates/ssh" }
 serde_json = "1"
 vt100 = "0.18"
-# The application's client library, used by the integration tests exactly as the application uses it. The path and the
-# package name are the only place that names it; the rename of the application's directories changes this line only.
-partnerit-client = { package = "partnerit-core-client", path = "../partnerit-app/crates/core-client" }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
 
-# Standalone packages of the terminal core, built by scripts/release.sh (`cargo deb`, `cargo generate-rpm`; the script
-# passes the version of the release). The window's own packages carry a private copy of the core under their resource
-# directory (`/usr/lib/partnerit/core/`), not at `/usr/bin/partnerit-core`, so the two packages do not conflict and
-# neither depends on the other. Both packages need only glibc (no `$auto`).
+# Standalone packages of the core, built by scripts/release.sh (`cargo deb`, `cargo generate-rpm`; the script passes the
+# version of the release). The window's own packages carry a private copy of the core under their resource directory
+# (`/usr/lib/partnerit/core/`), not at `/usr/bin/partnerit-core`, so the two packages do not conflict and neither depends
+# on the other. Both packages need only glibc (no `$auto`).
 [package.metadata.deb]
 name = "partnerit-core"
 maintainer = "PartnerIT"
 copyright = "PartnerIT"
 section = "admin"
 priority = "optional"
-extended-description = "The terminal core of PartnerIT: it owns pseudo-terminals, keeps a screen model for each of them and lets clients attach over one Unix socket. The PartnerIT window carries its own private copy; install this package to use the core outside the window."
+extended-description = "The PartnerIT core: it owns pseudo-terminals, runs the services (SSH, RDP, VNC and web sessions, agents, the approval gate, the audit log) and serves the link to a PartnerIT window on a private Unix socket. The PartnerIT window carries its own private copy; install this package to run the core on its own, for example on a jump host."
 depends = "libc6"
 assets = [
     ["target/release/partnerit-core", "usr/bin/", "755"],
@@ -49,7 +72,7 @@ assets = [
 [package.metadata.generate-rpm]
 name = "partnerit-core"
 license = "AGPL-3.0-only"
-summary = "Terminal core of PartnerIT: pseudo-terminals, screen models and attach streams over one Unix socket"
+summary = "The PartnerIT core: pseudo-terminals, the services and the link to a window"
 url = "https://github.com/PartnerIT-pl/partnerit"
 vendor = "PartnerIT"
 auto-req = "no"

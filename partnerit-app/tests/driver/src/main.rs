@@ -15,16 +15,16 @@
 //! - `run-prepared [--out F] [--timeout-s N]`: starts the launch from `prepared.json` with no application running.
 //! - `copilot-lists --workdir W`: prepares a Copilot launch and runs `copilot skill list`, `plugin list` and
 //!   `mcp list` in its environment (no model call), writing `<state>/copilot-<what>.txt`.
-//! - `interactive --cli C --workdir W --core <partnerit-core> [--seconds N] [--send SECS:TEXT]... [--out F]`: launches the
-//!   CLI interactively in a terminal of a private core started for the run, records every change of the screen, then kills
-//!   the terminal and stops the core.
+//! - `interactive --cli C --workdir W [--seconds N] [--send SECS:TEXT]... [--out F]`: launches the CLI interactively in
+//!   a terminal of the driver's own pseudo-terminals (`pty.rs`), records every change of the screen, then kills the
+//!   terminal and ends the terminals.
 //!
-//! SSH (`tmux_ssh_*` tools): `run` with `--core <partnerit-core> --ssh-script FILE` also starts the SSH layer on a private
-//! core started for the run and registers the tools. FILE (JSON, kept outside the state and launch directories, so the CLI
+//! SSH (`tmux_ssh_*` tools): `run` with `--ssh-script FILE` also starts the SSH layer on the driver's own
+//! pseudo-terminals and registers the tools. FILE (JSON, kept outside the state and launch directories, so the CLI
 //! never sees it) scripts the password window: `{"answers": [{"kind": "host_key_unknown", "answer": "yes"},
 //! {"kind": "password", "answer": "<visibly fake test password>"}]}`; answers per kind are used in order, a question
 //! with no answer left is cancelled. `ssh` gets `-F /dev/null`, a private known-hosts file and one password attempt.
-//! - `ssh-cases --core H --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: driver-only cases without an agent
+//! - `ssh-cases --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: driver-only cases without an agent
 //!   CLI, through the host's tool calls (same checks, same audit records): a wrong password, a connect, a second
 //!   conversation refused, destructive commands held for approval and a secret refused. Writes
 //!   `<state>/ssh-cases.json`.
@@ -40,10 +40,10 @@
 //!   conversations (see `rdp.rs`). Writes `<state>/rdp-cases.json` and the screenshots under `<state>/frames/`.
 //!
 //! VNC (`tmux_vnc_*` tools, work package 3.2, see `vnc.rs`): `run` with `--vnc-script FILE` also starts the VNC layer
-//! and registers the tools; with `--core` and `--ssh-script` the tunnels of `via` go through the SSH layer. FILE (JSON,
+//! and registers the tools; with `--ssh-script` the tunnels of `via` go through the SSH layer. FILE (JSON,
 //! kept outside the state and launch directories) answers the password question in place of the window:
 //! `{"password": "<visibly fake test password>"}`. At the end every VNC session is ended (`end_all`).
-//! - `vnc-cases --vnc-script FILE --vnc-port N --vnc-none-port N --vnc-container C --vnc-ssh-container T --core H
+//! - `vnc-cases --vnc-script FILE --vnc-port N --vnc-none-port N --vnc-container C --vnc-ssh-container T
 //!   --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: driver-only cases of the VNC tools with two
 //!   conversations, directly against the TigerVNC container C (port N with VNC authentication, the other without) and
 //!   through an SSH tunnel to the container T. Writes `<state>/vnc-cases.json` and the screenshots under
@@ -67,14 +67,14 @@
 //! Secrets (work package 6.2): the audit writer and the approval panel redact with `partnerit_secrets::AuditRedactor` (as the
 //! window does), and every incident of the SSH routes and the hooks goes to the audit log and to
 //! `<state>/incidents.jsonl` (the test's record; an incident never holds the secret).
-//! - `secrets-cases --core H --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: driver-only cases of secret leak
+//! - `secrets-cases --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: driver-only cases of secret leak
 //!   control without an agent CLI (see `secrets.rs`): tool results with fake secrets read from files the test put in
 //!   the container, a job printing a token in two halves, commands carrying a token refused, and hook payloads of
 //!   both CLIs fed to the hook handler. Writes `<state>/secrets-cases.json`.
 //!
-//! Knowledge base (work package 4.2, see `kb.rs`): `run` with `--kb-data DIR` (and `--core`, `--ssh-script`) also registers
+//! Knowledge base (work package 4.2, see `kb.rs`): `run` with `--kb-data DIR` (and `--ssh-script`) also registers
 //! the `kb_*` tools and the `bd` tool on the knowledge base and registry in DIR, with the SSH tools' connect digest.
-//! - `kb-cases --core H --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: driver-only cases of the knowledge
+//! - `kb-cases --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: driver-only cases of the knowledge
 //!   tools with two conversations, against the local sshd container. Writes `<state>/kb-cases.json` and keeps the data in
 //!   `<state>/kb-data`.
 //!
@@ -84,7 +84,7 @@
 //! "approve"|"cancel"|"none", "delay_ms": N}]}`; rules are used once each, in order, for a hold whose measurement has
 //! finished; a hold no rule matches stays pending and times out). `--hold-limit-s N` shortens the ten-minute limit. What
 //! the script saw (the holds with their measured reports) and decided is written to `<state>/approvals.json`.
-//! - `gate-cases --core H --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N --workdir W`: driver-only cases of the
+//! - `gate-cases --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N --workdir W`: driver-only cases of the
 //!   approval gate without an agent CLI: SSH holds for `run`, `start` and `send_raw`, Cancel, Approve, redemption with
 //!   another command, conversation or session, single use, a time-out, a secret that is never held, an attempt to decide
 //!   from the agent's side, and the local hook through the real `partnerit-hook-bridge` on `rm -rf build` in W. Writes
@@ -94,7 +94,7 @@ use partnerit_agents::{prepare, Helpers, LaunchRequest, Mode, PreparedLaunch};
 use partnerit_approvals::script::{Rule, Script};
 use partnerit_approvals::{Approvals, Config as ApprovalsConfig};
 use partnerit_audit::{SystemClock, Writer, WriterConfig};
-use partnerit_core_client::{AttachOptions, EnvPolicy, HistoryPolicy, Launcher, LauncherConfig, RunSpec};
+use partnerit_core_client::{AttachOptions, HistoryPolicy, RunSpec};
 use partnerit_identity::ConversationId;
 use partnerit_mcp::{serve, CliKind, HookEventKind, Host, HostConfig, HostEvent, PeerCheck, ServerHandle};
 use partnerit_secrets::{AuditRedactor, AuditSink, Incident, IncidentSink};
@@ -109,6 +109,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod beads;
 mod gate;
 mod kb;
+mod pty;
 mod rdp;
 mod web;
 mod secrets;
@@ -127,7 +128,6 @@ struct Opts {
     out: Option<PathBuf>,
     timeout: Duration,
     stop_after_prompt: bool,
-    core_exe: Option<PathBuf>,
     seconds: u64,
     sends: Vec<(u64, String)>,
     ssh_script: Option<PathBuf>,
@@ -172,7 +172,6 @@ fn parse() -> Opts {
         out: None,
         timeout: Duration::from_secs(300),
         stop_after_prompt: false,
-        core_exe: None,
         seconds: 40,
         sends: Vec::new(),
         ssh_script: None,
@@ -209,7 +208,6 @@ fn parse() -> Opts {
             "--out" => o.out = Some(PathBuf::from(v())),
             "--timeout-s" => o.timeout = Duration::from_secs(v().parse().unwrap_or_else(|_| usage())),
             "--stop-after-prompt" => o.stop_after_prompt = true,
-            "--core" => o.core_exe = Some(PathBuf::from(v())),
             "--seconds" => o.seconds = v().parse().unwrap_or_else(|_| usage()),
             "--send" => {
                 let s = v();
@@ -325,9 +323,13 @@ fn start_app(state: &Path) -> R<App> {
 
 fn start_app_with(state: &Path, rules: Vec<Rule>, hold_limit: Option<Duration>) -> R<App> {
     std::fs::create_dir_all(state)?;
-    let audit = Arc::new(Writer::open(
+    // The records name the driver's process as the core, as a core's records do (`data.context.core`); the instance id
+    // is kept in the state directory.
+    let core = partnerit_services::core_identity::core_context(state)?;
+    let audit = Arc::new(Writer::open_for_core(
         state.join("audit.jsonl"),
         WriterConfig { device_id: "device-test-driver".into() },
+        core,
         Arc::new(AuditRedactor),
         Arc::new(SystemClock),
     )?);
@@ -445,7 +447,7 @@ async fn cmd_run(o: Opts) -> R<()> {
     let beads = if o.beads || o.kb_data.is_some() { Some(beads::BeadsLayer::start_at(&app, o.kb_data.as_ref().map(|d| d.join("registry")))?) } else { None };
     let kb = match (&o.kb_data, &ssh, &beads) {
         (Some(d), Some(s), Some(b)) => Some(kb::KbLayer::start(&app, s, b, d)?),
-        (Some(_), _, _) => return Err("--kb-data needs --core and --ssh-script (the SSH tools are registered next to the knowledge tools)".into()),
+        (Some(_), _, _) => return Err("--kb-data needs --ssh-script (the SSH tools are registered next to the knowledge tools)".into()),
         _ => None,
     };
     let rdp = match &o.rdp_script {
@@ -609,28 +611,19 @@ async fn cmd_copilot_lists(o: Opts) -> R<()> {
 
 async fn cmd_interactive(o: Opts) -> R<()> {
     let cli = o.cli.unwrap_or_else(|| usage());
-    let core_exe = o.core_exe.clone().unwrap_or_else(|| usage());
     let app = start_app(&o.state)?;
     let conv = new_conversation(cli);
     let secrets = app.host.register_launch(&conv, cli)?;
     let launch = prepare(&request(&o, cli, &conv, &app.socket, Mode::Interactive, vec![]), &secrets)?;
     drop(secrets);
 
-    // In /tmp: socket paths are limited to about 100 bytes.
     let base = tempfile::Builder::new().prefix("partnerit-i-").tempdir_in("/tmp")?;
-    let launcher = Launcher::new(LauncherConfig {
-        exe: std::fs::canonicalize(&core_exe)?,
-        socket: base.path().join("run/core.sock"),
-        owner: format!("partnerit-test-driver-{}", std::process::id()),
-        env: EnvPolicy::private(base.path())?,
-        client: Default::default(),
-    })?;
-    let mut core = launcher.start().await?;
+    let pty = pty::Pty::start(base.path()).await?;
     let mut log = String::new();
     let result: R<()> = async {
-        let client = core.connect().await?;
+        let client = pty.client();
         let mut env: BTreeMap<String, String> = launch.env().clone();
-        // The core's environment is private (no bus): pass the session bus so a keyring-backed login can work.
+        // The terminals' environment is private (no bus): pass the session bus so a keyring-backed login can work.
         if let Ok(bus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
             env.insert("DBUS_SESSION_BUS_ADDRESS".into(), bus);
         }
@@ -675,8 +668,7 @@ async fn cmd_interactive(o: Opts) -> R<()> {
         Ok(())
     }
     .await;
-    let stopped = core.stop(Duration::from_secs(15)).await;
-    let left = usize::from(core.is_running());
+    let stopped = pty.stop().await;
     let guard = app.host.guard_state(&conv).unwrap_or_default();
     app.host.end_launch(&conv);
     let out = o.out.clone().unwrap_or_else(|| o.state.join("screens.txt"));
@@ -687,7 +679,7 @@ async fn cmd_interactive(o: Opts) -> R<()> {
         &o.state,
         &json!({
             "conversation": conv.as_str(), "cli": cli.as_str(), "error": result.err().map(|e| e.to_string()),
-            "core_stopped": stopped.as_ref().is_ok_and(|r| !r.killed), "stop_error": stopped.err().map(|e| e.to_string()), "processes_left": left,
+            "core_stopped": stopped.stopped, "processes_left": stopped.programs_left,
             "guarded": guard.guarded(), "missing": guard.missing(), "launch_dir_removed": !dir.exists(),
         }),
     )
@@ -695,6 +687,8 @@ async fn cmd_interactive(o: Opts) -> R<()> {
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
+    // The services' runtime is the driver's: the in-process terminals (`pty.rs`) run their tasks on it.
+    partnerit_services::rt::set(tokio::runtime::Handle::current());
     let o = parse();
     let r = match o.cmd.as_str() {
         "run" => cmd_run(o).await,

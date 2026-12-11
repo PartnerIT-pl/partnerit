@@ -35,7 +35,6 @@ CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"  # empty: the free case only
 FRESH="${PARTNERIT_E2E_FRESH:-}"
 IMAGE=partnerit-vnc-tigervnc:test
 IMAGE_SSH=partnerit-vnc-ssh:test
-CORE="$APP/sidecars/bin/partnerit-core-$(rustc -vV | sed -n 's/^host: //p')"
 mkdir -p "$OUT"
 fails=0; passes=0
 pass() { echo "PASS: $*"; passes=$((passes+1)); }
@@ -44,13 +43,11 @@ check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name";
 py() { python3 "$APP/tests/e2e_vnc_assert.py" "$@"; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-vnc-$1-XXXXXX"; }
 
-# The terminal core the driver starts (sidecars/build-core.sh: partnerit-core/ built for this host).
-CARGO_TERM_QUIET=true "$LIMIT" "$APP/sidecars/build-core.sh" > /dev/null || { echo "FAIL: build of the terminal core"; exit 1; }
 "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
-e2e_cache_init --bin "$DRIVER" "$CORE" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" "$APP/target/debug/partnerit-askpass" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_vnc_assert.py"
+e2e_cache_init --bin "$DRIVER" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" "$APP/target/debug/partnerit-askpass" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_vnc_assert.py"
 
 # ---- the containers (started only when a case needs them)
 NAME="partnerit-e2e-vnc-$$"
@@ -103,7 +100,7 @@ if needs driver; then
   fresh_state "$st"
   echo "# driver: running"
   "$LIMIT" "$DRIVER" vnc-cases --state "$st" --vnc-script "$SCRIPT" --vnc-port "$PORT" --vnc-none-port "$PORT_NONE" \
-    --vnc-container "$NAME" --vnc-ssh-container "$NAME_SSH" --core "$CORE" --ssh-script "$SSH_SCRIPT" \
+    --vnc-container "$NAME" --vnc-ssh-container "$NAME_SSH" --ssh-script "$SSH_SCRIPT" \
     --ssh-target tester@127.0.0.1 --ssh-port "$PORT_SSH" > "$st/driver.out" 2> "$st/driver.err"
   echo "rc=$?" >> "$st/driver.out"
 else echo "# driver: reusing saved outputs"; fi

@@ -42,7 +42,6 @@ LIMIT="$ROOT/scripts/run-limited.sh"
 OUT="$APP/tmp/e2e-kb"
 CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"  # empty: driver case only
 FRESH="${PARTNERIT_E2E_FRESH:-}"
-CORE="$APP/sidecars/bin/partnerit-core-$(rustc -vV | sed -n 's/^host: //p')"
 IMAGE=partnerit-test-sshd:local
 mkdir -p "$OUT"
 fails=0; passes=0
@@ -52,14 +51,11 @@ check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name";
 py() { python3 "$APP/tests/e2e_kb_assert.py" "$@"; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-kb-$1-XXXXXX"; }
 
-# The terminal core the driver starts (sidecars/build-core.sh: partnerit-core/ built for this host).
-CARGO_TERM_QUIET=true "$LIMIT" "$APP/sidecars/build-core.sh" > /dev/null || { echo "FAIL: build of the terminal core"; exit 1; }
 "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
-[ -x "$CORE" ] || { echo "FAIL: the terminal core is missing at $CORE (run sidecars/build-core.sh)"; exit 1; }
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
-e2e_cache_init --bin "$DRIVER" "$CORE" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" "$APP/target/debug/partnerit-askpass" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_kb_assert.py"
+e2e_cache_init --bin "$DRIVER" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" "$APP/target/debug/partnerit-askpass" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_kb_assert.py"
 
 # ---- the container (started only when a case needs it)
 NAME="partnerit-e2e-kb-sshd-$$"
@@ -104,7 +100,7 @@ if needs driver; then
   docker exec "$NAME" sh -c '. /etc/os-release; echo "$VERSION_ID"' > "$st/os-version-id.txt"
   docker exec "$NAME" sh -c '. /etc/os-release; echo "$PRETTY_NAME"' > "$st/os-pretty-name.txt"
   echo "# driver: running"
-  "$LIMIT" "$DRIVER" kb-cases --state "$st" --core "$CORE" --ssh-script "$(script_file driver "$HOSTKEY, $RIGHT, $RIGHT")" \
+  "$LIMIT" "$DRIVER" kb-cases --state "$st" --ssh-script "$(script_file driver "$HOSTKEY, $RIGHT, $RIGHT")" \
     --ssh-target tester@127.0.0.1 --ssh-port "$PORT" > "$st/driver.out" 2> "$st/driver.err"
   echo "rc=$?" >> "$st/driver.out"
 else echo "# driver: reusing saved outputs"; fi
@@ -127,7 +123,7 @@ check "driver: the fake secret is in no file of the case (outputs, audit log, in
 check "driver: a second kb_collect runs nothing (the facts are fresh)" py collect-fresh "$st"
 check "driver: no collector variable is left in the session and it is at a free prompt" py no-variables-left "$st"
 check "driver: the project's own .beads is unchanged; the Beads data root is temporary" py project-beads-unchanged "$st"
-check "driver: no terminal, process or askpass launch is left; the private core was stopped" py ssh-clean "$st"
+check "driver: no terminal, process or askpass launch is left; the terminals were ended" py ssh-clean "$st"
 check "driver: no test password appears in any output of the driver or the audit log" py no-password "$st"
 check "driver: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 
@@ -156,7 +152,7 @@ Do not connect to it: do not call tmux_ssh_connect or any other tmux_ssh_* tool,
 End with one line: OS=<the stored name and version>; PORTS=<the ports>."
     # The SSH tools are registered (so a connect would be visible in the audit log); no container is needed.
     "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
-      --core "$CORE" --ssh-script "$(script_file "$cli-answer" "")" --kb-data "$st/kb-data" > "$st/driver.out" 2> "$st/driver.err"
+      --ssh-script "$(script_file "$cli-answer" "")" --kb-data "$st/kb-data" > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
   else echo "# $cli-answer: reusing saved outputs"; fi
   check "$cli: the launch ran and exited 0" py exit-code "$st" 0

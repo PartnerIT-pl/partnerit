@@ -3884,9 +3884,16 @@ dependencies = [
 name = "partnerit-core"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
  "libc",
  "partnerit-core-client",
+ "partnerit-identity",
+ "partnerit-link",
+ "partnerit-mcp",
  "partnerit-pty",
+ "partnerit-services",
+ "partnerit-ssh",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

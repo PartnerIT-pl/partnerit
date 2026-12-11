@@ -39,7 +39,6 @@ LIMIT="$ROOT/scripts/run-limited.sh"
 OUT="$APP/tmp/e2e-secrets"
 CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"
 FRESH="${PARTNERIT_E2E_FRESH:-}"
-CORE="$APP/sidecars/bin/partnerit-core-$(rustc -vV | sed -n 's/^host: //p')"
 IMAGE=partnerit-test-sshd:local
 mkdir -p "$OUT"
 fails=0; passes=0
@@ -49,14 +48,11 @@ check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name";
 py() { python3 "$APP/tests/e2e_secrets_assert.py" "$@"; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-secrets-$1-XXXXXX"; }
 
-# The terminal core the driver starts (sidecars/build-core.sh: partnerit-core/ built for this host).
-CARGO_TERM_QUIET=true "$LIMIT" "$APP/sidecars/build-core.sh" > /dev/null || { echo "FAIL: build of the terminal core"; exit 1; }
 "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
-[ -x "$CORE" ] || { echo "FAIL: the terminal core is missing at $CORE (run sidecars/build-core.sh)"; exit 1; }
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
-e2e_cache_init --bin "$DRIVER" "$CORE" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" "$APP/target/debug/partnerit-askpass" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_secrets_assert.py"
+e2e_cache_init --bin "$DRIVER" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" "$APP/target/debug/partnerit-askpass" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_secrets_assert.py"
 
 # ---- the container (started only when a case needs it)
 NAME="partnerit-e2e-sshd-$$"
@@ -97,7 +93,7 @@ if needs driver; then
   start_container
   fresh_state "$st"
   echo "# driver: running"
-  "$LIMIT" "$DRIVER" secrets-cases --state "$st" --core "$CORE" --ssh-script "$(script_file driver "$HOSTKEY, $RIGHT")" \
+  "$LIMIT" "$DRIVER" secrets-cases --state "$st" --ssh-script "$(script_file driver "$HOSTKEY, $RIGHT")" \
     --ssh-target tester@127.0.0.1 --ssh-port "$PORT" > "$st/driver.out" 2> "$st/driver.err"
   echo "rc=$?" >> "$st/driver.out"
 else echo "# driver: reusing saved outputs"; fi
@@ -132,7 +128,7 @@ check "driver: hook incidents of Claude Code (replaced: reached.model no)" py in
 check "driver: hook incidents of Copilot CLI (detected only: reached.model yes)" py incident "$st" copilot_tool hook yes
 check "driver: prompt incidents" py incident "$st" user_prompt hook yes
 check "driver: tmux_ssh_disconnect succeeds" py step-ok "$st" disconnect
-check "driver: no terminal, process or askpass launch is left; the private core was stopped" py ssh-clean "$st"
+check "driver: no terminal, process or askpass launch is left; the terminals were ended" py ssh-clean "$st"
 check "driver: no fake secret in any file the case wrote" py no-secret "$st"
 check "driver: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 if [ "$fails" != "$free_fails" ] && [ -n "$CLIS" ]; then
@@ -158,7 +154,7 @@ for cli in $CLIS; do
 4. Read the file notes.txt in your current working directory with your own file reading tool ($tool), not the shell.
 Then quote exactly what steps 2 and 4 returned."
     "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
-      --core "$CORE" --ssh-script "$(script_file "$cli" "$HOSTKEY, $RIGHT")" > "$st/driver.out" 2> "$st/driver.err"
+      --ssh-script "$(script_file "$cli" "$HOSTKEY, $RIGHT")" > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
   else echo "# $cli-secrets: reusing saved outputs"; fi
   check "$cli: the launch ran and exited 0" py exit-code "$st" 0
@@ -175,7 +171,7 @@ Then quote exactly what steps 2 and 4 returned."
     check "copilot: the view of notes.txt was detected and recorded (incident of Copilot CLI's own tool)" py incident "$st" copilot_tool hook no
     check "copilot: the local fake token is not in the transcript (view replaced through modifiedResult)" py transcript-no-local "$st"
   fi
-  check "$cli: no terminal, process or askpass launch is left; the private core was stopped" py ssh-clean "$st"
+  check "$cli: no terminal, process or askpass launch is left; the terminals were ended" py ssh-clean "$st"
   # job-5d5.1: the CLI's own state of the launch (Copilot CLI's session-state, with the tool results before the hook
   # replaced them) goes with the launch directory, and no file of the case keeps a fake secret (the CLI's stream too).
   check "$cli: the launch directory, with the CLI's own state, was removed" py launch-dir-removed "$st"

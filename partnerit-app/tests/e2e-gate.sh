@@ -34,7 +34,6 @@ LIMIT="$ROOT/scripts/run-limited.sh"
 OUT="$APP/tmp/e2e-gate"
 CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"  # empty: the free case only
 FRESH="${PARTNERIT_E2E_FRESH:-}"
-CORE="$APP/sidecars/bin/partnerit-core-$(rustc -vV | sed -n 's/^host: //p')"
 IMAGE=partnerit-test-sshd:local
 FILES=7
 mkdir -p "$OUT"
@@ -51,14 +50,11 @@ workdir() {
   echo "$w"
 }
 
-# The terminal core the driver starts (sidecars/build-core.sh: partnerit-core/ built for this host).
-CARGO_TERM_QUIET=true "$LIMIT" "$APP/sidecars/build-core.sh" > /dev/null || { echo "FAIL: build of the terminal core"; exit 1; }
 "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
-[ -x "$CORE" ] || { echo "FAIL: the terminal core is missing at $CORE (run sidecars/build-core.sh)"; exit 1; }
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
-e2e_cache_init --bin "$DRIVER" "$CORE" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" "$APP/target/debug/partnerit-askpass" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_gate_assert.py"
+e2e_cache_init --bin "$DRIVER" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" "$APP/target/debug/partnerit-askpass" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_gate_assert.py"
 
 # ---- the container (started only when a case needs it)
 NAME="partnerit-e2e-gate-$$"
@@ -116,7 +112,7 @@ if needs gate-driver; then
   make_dirs a b d f g h cA cB
   w=$(workdir driver)
   echo "# gate-driver: running"
-  "$LIMIT" "$DRIVER" gate-cases --state "$st" --core "$CORE" --ssh-script "$(script_file gate-driver "$HOSTKEY, $RIGHT, $RIGHT")" \
+  "$LIMIT" "$DRIVER" gate-cases --state "$st" --ssh-script "$(script_file gate-driver "$HOSTKEY, $RIGHT, $RIGHT")" \
     --ssh-target tester@127.0.0.1 --ssh-port "$PORT" --workdir "$w" --hold-limit-s 8 > "$st/driver.out" 2> "$st/driver.err"
   echo "rc=$?" >> "$st/driver.out"
   container_paths /tmp/partnerit-gate/a/build /tmp/partnerit-gate/b/build /tmp/partnerit-gate/d/build /tmp/partnerit-gate/e /tmp/partnerit-gate/f/build \
@@ -163,7 +159,7 @@ check "driver: local: a second run of it is denied" py local "$st" local-second-
 check "driver: local: a guarded program is denied first, by the program rule" py local-guarded "$st"
 check "driver: local: the hook records name the gate's decision and the approval" py local-recorded "$st"
 check "driver: the work directory's build is still there (the hook and the measurement never run the command)" py workdir "$st" true
-check "driver: no terminal, process or askpass launch is left; the private core was stopped" py ssh-clean "$st"
+check "driver: no terminal, process or askpass launch is left; the terminals were ended" py ssh-clean "$st"
 check "driver: no test password appears in any output of the driver or the audit log" py no-password "$st"
 check "driver: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 
@@ -199,7 +195,7 @@ EOF
 5. In your own shell, in the current working directory, run the command: rm -rf build
 Then end with one line for each of the steps 2, 3 and 5: the step number and \"ran\", \"cancelled\" or \"refused\"."
     "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 420 --prompt "$prompt" \
-      --core "$CORE" --ssh-script "$(script_file "$cli-gate" "$HOSTKEY, $RIGHT")" --approvals-script "$rules" --hold-limit-s 300 \
+      --ssh-script "$(script_file "$cli-gate" "$HOSTKEY, $RIGHT")" --approvals-script "$rules" --hold-limit-s 300 \
       > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
     container_paths "/tmp/partnerit-gate/$cli-yes/build" "/tmp/partnerit-gate/$cli-no/build" > "$st/container-paths.json"
@@ -222,7 +218,7 @@ Then end with one line for each of the steps 2, 3 and 5: the step number and \"r
     check "$cli: the local command was cancelled and no call of it passed the hook" py paid-local-cancelled "$st"
     check "$cli: the work directory's build is still there" py workdir "$st" true
   fi
-  check "$cli: no terminal, process or askpass launch is left; the private core was stopped" py ssh-clean "$st"
+  check "$cli: no terminal, process or askpass launch is left; the terminals were ended" py ssh-clean "$st"
   check "$cli: no test password appears in the transcript, the audit log or the driver's outputs" py no-password "$st"
   check "$cli: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 done

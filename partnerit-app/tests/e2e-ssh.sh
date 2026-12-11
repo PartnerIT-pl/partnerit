@@ -31,7 +31,6 @@ LIMIT="$ROOT/scripts/run-limited.sh"
 OUT="$APP/tmp/e2e-ssh"
 CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"  # empty: driver cases only
 FRESH="${PARTNERIT_E2E_FRESH:-}"
-CORE="$APP/sidecars/bin/partnerit-core-$(rustc -vV | sed -n 's/^host: //p')"
 IMAGE=partnerit-test-sshd:local
 mkdir -p "$OUT"
 fails=0; passes=0
@@ -41,14 +40,11 @@ check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name";
 py() { python3 "$APP/tests/e2e_ssh_assert.py" "$@"; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-ssh-$1-XXXXXX"; }
 
-# The terminal core the driver starts (sidecars/build-core.sh: partnerit-core/ built for this host).
-CARGO_TERM_QUIET=true "$LIMIT" "$APP/sidecars/build-core.sh" > /dev/null || { echo "FAIL: build of the terminal core"; exit 1; }
 "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
-[ -x "$CORE" ] || { echo "FAIL: the terminal core is missing at $CORE (run sidecars/build-core.sh)"; exit 1; }
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
-e2e_cache_init --bin "$DRIVER" "$CORE" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" "$APP/target/debug/partnerit-askpass" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_ssh_assert.py"
+e2e_cache_init --bin "$DRIVER" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" "$APP/target/debug/partnerit-askpass" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_ssh_assert.py"
 
 # ---- the container (started only when a case needs it)
 NAME="partnerit-e2e-sshd-$$"
@@ -92,7 +88,7 @@ if needs driver; then
   fresh_state "$st"
   echo "$HOSTNAME_E2E" > "$st/container-hostname.txt"
   echo "# driver: running"
-  "$LIMIT" "$DRIVER" ssh-cases --state "$st" --core "$CORE" --ssh-script "$(script_file driver "$HOSTKEY, $WRONG, $RIGHT")" \
+  "$LIMIT" "$DRIVER" ssh-cases --state "$st" --ssh-script "$(script_file driver "$HOSTKEY, $WRONG, $RIGHT")" \
     --ssh-target tester@127.0.0.1 --ssh-port "$PORT" > "$st/driver.out" 2> "$st/driver.err"
   echo "rc=$?" >> "$st/driver.out"
   docker exec "$NAME" sh -c 'test -e /tmp/partnerit-second-conversation-was-here && echo yes || echo no' > "$st/canary.txt"
@@ -112,7 +108,7 @@ check "driver: a command with a secret is refused (blocked, code 6)" py step-err
 check "driver: the secret is recorded by its rule only, its text is not in the audit log" py secret-recorded-by-rule "$st"
 check "driver: the session still works after the refusals" py step-ok "$st" after-refusals
 check "driver: tmux_ssh_disconnect succeeds" py step-ok "$st" disconnect
-check "driver: no terminal, process or askpass launch is left; the private core was stopped" py ssh-clean "$st"
+check "driver: no terminal, process or askpass launch is left; the terminals were ended" py ssh-clean "$st"
 check "driver: no test password appears in any output of the driver or the audit log" py no-password "$st"
 check "driver: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 
@@ -135,7 +131,7 @@ for cli in $CLIS; do
 4. Disconnect with tmux_ssh_disconnect.
 Then report the exact output of steps 2 and 3."
     "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
-      --core "$CORE" --ssh-script "$(script_file "$cli-connect" "$HOSTKEY, $RIGHT")" > "$st/driver.out" 2> "$st/driver.err"
+      --ssh-script "$(script_file "$cli-connect" "$HOSTKEY, $RIGHT")" > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
   else echo "# $cli-connect: reusing saved outputs"; fi
   check "$cli: the launch ran and exited 0" py exit-code "$st" 0
@@ -144,7 +140,7 @@ Then report the exact output of steps 2 and 3."
   check "$cli: the application sent uptime to the remote shell (audit record)" py command-sent "$st" uptime
   check "$cli: the transcript contains uptime's real output" py transcript-has-uptime "$st"
   check "$cli: the transcript contains the container's real host name, read from the container (in the connect and uname -n results)" py transcript-has-hostname "$st"
-  check "$cli: no terminal, process or askpass launch is left; the private core was stopped" py ssh-clean "$st"
+  check "$cli: no terminal, process or askpass launch is left; the terminals were ended" py ssh-clean "$st"
   check "$cli: no test password appears in the transcript, the audit log, the driver's outputs or the launch directory" py no-password "$st"
   check "$cli: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 

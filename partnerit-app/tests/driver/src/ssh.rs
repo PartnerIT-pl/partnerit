@@ -1,8 +1,8 @@
-//! The SSH layer of the driver: a private core started for the run, the askpass endpoint answered by a script file in place
-//! of the window, the `tmux_ssh_*` tools on the host. Test code only (this crate is never part of a release).
+//! The SSH layer of the driver: the pseudo-terminals in the driver's process (`pty.rs`), the askpass endpoint answered by
+//! a script file in place of the window, the `tmux_ssh_*` tools on the host. Test code only (this crate is never part of a release).
 
-use super::{new_conversation, start_app, usage, write_summary, App, Opts, R};
-use partnerit_core_client::{Client, CoreProcess, EnvPolicy, Launcher, LauncherConfig};
+use super::{new_conversation, pty::Pty, start_app, usage, write_summary, App, Opts, R};
+use partnerit_core_client::Client;
 use partnerit_identity::ConversationId;
 use partnerit_mcp::CliKind;
 use partnerit_ssh::askpass::{AskpassConfig, AskpassService, PromptAnswer, PromptFuture, PromptRequest, PromptResponder, Secret};
@@ -55,7 +55,7 @@ impl PromptResponder for ScriptFile {
 }
 
 pub(crate) struct Ssh {
-    core: CoreProcess,
+    pty: Pty,
     client: Client,
     askpass: Arc<AskpassService>,
     pub(crate) mgr: Arc<SshManager>,
@@ -64,20 +64,12 @@ pub(crate) struct Ssh {
 }
 
 impl Ssh {
-    pub(crate) async fn start(o: &Opts, script: &Path, app: &App) -> R<Ssh> {
-        let core_exe = o.core_exe.clone().unwrap_or_else(|| usage());
+    pub(crate) async fn start(_o: &Opts, script: &Path, app: &App) -> R<Ssh> {
         let script = Arc::new(ScriptFile::load(script)?);
-        // Short, in /tmp: the askpass and core socket paths must stay under the Unix limit.
+        // Short, in /tmp: the askpass socket path must stay under the Unix limit.
         let dir = tempfile::Builder::new().prefix("partnerit-test-").tempdir_in("/tmp")?;
-        let launcher = Launcher::new(LauncherConfig {
-            exe: std::fs::canonicalize(&core_exe)?,
-            socket: dir.path().join("run/core.sock"),
-            owner: format!("partnerit-test-driver-{}", std::process::id()),
-            env: EnvPolicy::private(dir.path())?,
-            client: Default::default(),
-        })?;
-        let core = launcher.start().await?;
-        let client = core.connect().await?;
+        let pty = Pty::start(dir.path()).await?;
+        let client = pty.client();
         let askpass = AskpassService::start(
             AskpassConfig { dir: dir.path().join("ap"), helper: partnerit_services::services::askpass_helper(std::env::current_exe().ok().as_deref()), ask_timeout: Duration::from_secs(60) },
             script.clone(),
@@ -116,7 +108,7 @@ impl Ssh {
         mgr.set_approvals(app.approvals.clone());
         mgr.set_incident_sink(app.incidents.clone());
         partnerit_ssh::register_tools(app.host.registry(), &mgr).map_err(|e| format!("register the ssh tools: {e:?}"))?;
-        Ok(Ssh { core, client, askpass, mgr, script, _dir: dir })
+        Ok(Ssh { pty, client, askpass, mgr, script, _dir: dir })
     }
 
     /// The next question of `kind` gets `answer` (the scripted answers follow).
@@ -133,8 +125,8 @@ impl Ssh {
         self.client.list_owned(true).await.map(|l| l.len()).unwrap_or(usize::MAX)
     }
 
-    /// Ends every session, stops the core and reports what was left.
-    pub(crate) async fn finish(mut self) -> Value {
+    /// Ends every session, then the terminals' programs, and reports what was left.
+    pub(crate) async fn finish(self) -> Value {
         let sessions_at_end = self.mgr.list().len();
         self.mgr.end_all("the test driver ended").await;
         let terminals_left = self.terminals().await;
@@ -142,10 +134,10 @@ impl Ssh {
         let launches_left = self.askpass.launches();
         drop(self.askpass);
         drop(self.client);
-        let stopped = self.core.stop(Duration::from_secs(15)).await;
+        let stopped = self.pty.stop().await;
         json!({
             "sessions_at_end": sessions_at_end, "terminals_left": terminals_left, "askpass_launches_left": launches_left,
-            "core_stopped": stopped.is_ok_and(|r| !r.killed && !r.socket_left), "processes_left": usize::from(self.core.is_running()),
+            "core_stopped": stopped.stopped, "processes_left": stopped.programs_left,
             "questions_asked": *self.script.asked.lock().unwrap(),
         })
     }

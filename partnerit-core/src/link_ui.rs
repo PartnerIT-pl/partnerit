@@ -1,0 +1,318 @@
+//! The services' UI port on the link to the window.
+//!
+//! - Every event goes to the window's subscriptions (`CoreEnd::emit`), the question queues and the held approvals
+//!   included: their event keeps the window's lists current (an approval's measurement grows, its time runs down).
+//! - Each open question of a queue, each notice of the SSH queue and each held approval is also asked once as a
+//!   question of the link (`question`), and the window's answer goes straight to the services, the typed value as a
+//!   `Secret` that is never formatted or logged. A question that leaves its queue (answered in another way, timed out,
+//!   its session ended) is withdrawn.
+//! - One window is attached at a time: a newer link replaces the previous one, and everything still open is asked
+//!   again on it. Without a link the events are dropped and the questions wait in their queues.
+//!
+//! The kinds of the link's questions: `host_key`, `su_password`, `ssh_password`, `ssh_notice` (choice `dismiss`),
+//! `rdp_certificate`, `rdp_password`, `vnc_password`, `web_<kind of the web question>`, `approval` (choices `approve`
+//! and `cancel`). The choices of the others are those of the queue's answer command (`prompt_answer`,
+//! `rdp_prompt_answer`, `vnc_prompt_answer`, `web_prompt_answer`). The payload is the item of the queue as the event
+//! shows it.
+
+use partnerit_link::{Answer, CoreEnd};
+use partnerit_services::services::{self as svc, Decision, Services};
+use partnerit_services::ui::{QuestionQueue, UiPort, APPROVALS_EVENT};
+use partnerit_services::{rdp, rdp_prompts, rt, vnc, vnc_prompts, web, web_prompts};
+use serde_json::value::RawValue;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use tokio::task::JoinHandle;
+
+/// Where a link question comes from.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    Ssh(u64),
+    SshNotice(u64),
+    Rdp(u64),
+    Vnc(u64),
+    Web(u64),
+    Approval(String),
+}
+
+/// One open item of a queue: what the link asks.
+struct Item {
+    source: Source,
+    kind: String,
+    session: Option<String>,
+    payload: Box<RawValue>,
+}
+
+#[derive(Default)]
+struct State {
+    link: Option<(u64, CoreEnd)>,
+    generation: u64,
+    /// The last view of each queue (and of the holds), to ask again on a new link.
+    views: BTreeMap<&'static str, Vec<Item>>,
+    /// The questions asked on the current link, by source.
+    asked: BTreeMap<Source, JoinHandle<()>>,
+}
+
+/// The port. Made before the services (they take it), told about them with [`LinkUi::set_services`].
+pub struct LinkUi {
+    instance: String,
+    services: OnceLock<Weak<Services>>,
+    state: Mutex<State>,
+    me: Weak<LinkUi>,
+}
+
+impl LinkUi {
+    pub fn new(instance: &str) -> Arc<LinkUi> {
+        Arc::new_cyclic(|me| LinkUi { instance: instance.to_string(), services: OnceLock::new(), state: Mutex::default(), me: me.clone() })
+    }
+
+    pub fn set_services(&self, services: &Arc<Services>) {
+        let _ = self.services.set(Arc::downgrade(services));
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Attaches a window's link: it replaces the previous one, and every open question is asked on it. When the link
+    /// ends, its questions end with it.
+    pub fn attach(&self, end: CoreEnd) {
+        let generation = {
+            let mut st = self.lock();
+            st.generation += 1;
+            let g = st.generation;
+            if let Some((_, old)) = st.link.replace((g, end.clone())) {
+                old.close();
+            }
+            for (_, task) in std::mem::take(&mut st.asked) {
+                task.abort();
+            }
+            let views: Vec<&'static str> = st.views.keys().copied().collect();
+            for v in views {
+                self.ask_new(&mut st, v);
+            }
+            g
+        };
+        let me = self.me.clone();
+        rt::spawn(async move {
+            end.closed().await;
+            if let Some(me) = me.upgrade() {
+                let mut st = me.lock();
+                if st.link.as_ref().is_some_and(|(g, _)| *g == generation) {
+                    st.link = None;
+                    for (_, task) in std::mem::take(&mut st.asked) {
+                        task.abort();
+                    }
+                }
+            }
+        });
+    }
+
+    /// Whether a window is attached.
+    pub fn attached(&self) -> bool {
+        self.lock().link.as_ref().is_some_and(|(_, l)| !l.is_closed())
+    }
+
+    /// Takes a queue's new view: withdraws what left it, asks what is new.
+    fn update(&self, queue: &'static str, items: Vec<Item>) {
+        let mut st = self.lock();
+        let open: Vec<Source> = items.iter().map(|i| i.source.clone()).collect();
+        st.views.insert(queue, items);
+        let gone: Vec<Source> = st.asked.keys().filter(|s| queue_of(s) == queue && !open.contains(s)).cloned().collect();
+        for s in gone {
+            if let Some(task) = st.asked.remove(&s) {
+                // Dropping the question withdraws it on the link.
+                task.abort();
+            }
+        }
+        self.ask_new(&mut st, queue);
+    }
+
+    fn ask_new(&self, st: &mut State, queue: &'static str) {
+        let Some((generation, end)) = st.link.clone() else { return };
+        let Some(items) = st.views.get(queue) else { return };
+        let mut asks = Vec::new();
+        for item in items {
+            if st.asked.contains_key(&item.source) {
+                continue;
+            }
+            let Ok(mut asked) = end.ask(&item.kind, Some(&self.instance), item.session.as_deref(), &item.payload) else { break };
+            let source = item.source.clone();
+            let me = self.me.clone();
+            let services = self.services.get().cloned();
+            let task = rt::spawn(async move {
+                let Ok(answer) = asked.answer().await else { return };
+                if let Some(me) = me.upgrade() {
+                    let mut st = me.lock();
+                    if st.link.as_ref().is_some_and(|(g, _)| *g == generation) {
+                        st.asked.remove(&source);
+                    }
+                }
+                // Applied without the lock: the services answer by emitting the queue's new view.
+                if let Some(services) = services.and_then(|w| w.upgrade()) {
+                    apply(&services, &source, answer);
+                }
+            });
+            asks.push((item.source.clone(), task));
+        }
+        st.asked.extend(asks);
+    }
+}
+
+fn queue_of(s: &Source) -> &'static str {
+    match s {
+        Source::Ssh(_) | Source::SshNotice(_) => "ssh",
+        Source::Rdp(_) => "rdp",
+        Source::Vnc(_) => "vnc",
+        Source::Web(_) => "web",
+        Source::Approval(_) => "approvals",
+    }
+}
+
+/// The choice as the answer command's enum.
+fn choice<T: serde::de::DeserializeOwned>(c: &str) -> Option<T> {
+    serde_json::from_value(Value::String(c.to_string())).ok()
+}
+
+/// Gives the window's answer to the services. A wrong choice leaves the question in its queue (asked again on the next
+/// link); the services log what they refuse.
+fn apply(services: &Arc<Services>, source: &Source, answer: Answer) {
+    let Answer { choice: c, value } = answer;
+    let refused = match source {
+        Source::Ssh(id) => match choice(&c) {
+            Some(ch) => svc::prompt_answer(services, *id, ch, value.map(partnerit_services::prompts::Typed::from_secret)).err(),
+            None => None,
+        },
+        Source::SshNotice(id) => {
+            svc::prompt_notice_dismiss(services, *id);
+            None
+        }
+        Source::Rdp(id) => match choice(&c) {
+            Some(ch) => rdp::rdp_prompt_answer(services, *id, ch, value.map(rdp_prompts::Password::from_secret)).err(),
+            None => None,
+        },
+        Source::Vnc(id) => match choice(&c) {
+            Some(ch) => vnc::vnc_prompt_answer(services, *id, ch, value.map(vnc_prompts::Password::from_secret)).err(),
+            None => None,
+        },
+        // The link's answer has no field for the account a web sign-in question may also take; the window sends it
+        // with `web_prompt_answer` over `ui.call` when the person changes it.
+        Source::Web(id) => match choice(&c) {
+            Some(ch) => web::web_prompt_answer(services, *id, ch, value.map(web_prompts::Password::from_secret), None).err(),
+            None => None,
+        },
+        Source::Approval(id) => {
+            let d = match c.as_str() {
+                "approve" => Some(Decision::Approve),
+                "cancel" => Some(Decision::Cancel),
+                _ => None,
+            };
+            d.and_then(|d| svc::approval_decide(services, id.clone(), d).err())
+        }
+    };
+    if let Some(e) = refused {
+        eprintln!("[PartnerIT] the answer to a {} question was refused: {}", queue_of(source), e.code);
+    }
+}
+
+fn items_of(queue: QuestionQueue, view: &RawValue) -> Vec<Item> {
+    let Ok(v) = serde_json::from_str::<Value>(view.get()) else { return Vec::new() };
+    let mut out = Vec::new();
+    let list = |key: &str| v.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    for q in list("questions") {
+        let Some(id) = q.get("id").and_then(Value::as_u64) else { continue };
+        let kind = q.get("kind").and_then(Value::as_str).unwrap_or("");
+        let (source, kind) = match queue {
+            QuestionQueue::Ssh => {
+                let k = if q.get("host_key").and_then(Value::as_bool) == Some(true) {
+                    "host_key"
+                } else if kind.starts_with("su") {
+                    "su_password"
+                } else {
+                    "ssh_password"
+                };
+                (Source::Ssh(id), k.to_string())
+            }
+            QuestionQueue::Rdp => (Source::Rdp(id), if kind.contains("certificate") { "rdp_certificate" } else { "rdp_password" }.to_string()),
+            QuestionQueue::Vnc => (Source::Vnc(id), "vnc_password".to_string()),
+            QuestionQueue::Web => (Source::Web(id), format!("web_{kind}")),
+        };
+        out.push(item(source, kind, &q));
+    }
+    if queue == QuestionQueue::Ssh {
+        for n in list("notices") {
+            let Some(id) = n.get("id").and_then(Value::as_u64) else { continue };
+            out.push(item(Source::SshNotice(id), "ssh_notice".into(), &n));
+        }
+    }
+    out
+}
+
+fn item(source: Source, kind: String, v: &Value) -> Item {
+    let session = v.get("session").and_then(Value::as_str).map(str::to_string);
+    Item { source, kind, session, payload: serde_json::value::to_raw_value(v).expect("serialises") }
+}
+
+fn queue_name(queue: QuestionQueue) -> &'static str {
+    match queue {
+        QuestionQueue::Ssh => "ssh",
+        QuestionQueue::Rdp => "rdp",
+        QuestionQueue::Vnc => "vnc",
+        QuestionQueue::Web => "web",
+    }
+}
+
+impl UiPort for LinkUi {
+    fn emit(&self, event: &str, payload: &RawValue) {
+        let link = self.lock().link.clone();
+        if let Some((_, end)) = link {
+            end.emit(event, payload);
+        }
+    }
+
+    fn questions(&self, queue: QuestionQueue, view: &RawValue) {
+        self.emit(queue.event(), view);
+        self.update(queue_name(queue), items_of(queue, view));
+    }
+
+    fn approvals(&self, holds: &RawValue) {
+        self.emit(APPROVALS_EVENT, holds);
+        let items = serde_json::from_str::<Vec<Value>>(holds.get())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|h| h.get("id").and_then(Value::as_str).map(|id| item(Source::Approval(id.to_string()), "approval".into(), h)))
+            .collect();
+        self.update("approvals", items);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_items_become_link_questions_of_their_kind() {
+        let ssh = RawValue::from_string(
+            r#"{"questions":[{"id":1,"kind":"password","session":"s","host_key":false},{"id":2,"kind":"su_password","session":"s"},{"id":3,"kind":"host_key","host_key":true}],"notices":[{"id":4,"text":"t","session":"s"}]}"#.into(),
+        )
+        .unwrap();
+        let kinds: Vec<(Source, String, Option<String>)> = items_of(QuestionQueue::Ssh, &ssh).into_iter().map(|i| (i.source, i.kind, i.session)).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (Source::Ssh(1), "ssh_password".into(), Some("s".into())),
+                (Source::Ssh(2), "su_password".into(), Some("s".into())),
+                (Source::Ssh(3), "host_key".into(), None),
+                (Source::SshNotice(4), "ssh_notice".into(), Some("s".into())),
+            ]
+        );
+        let rdp = RawValue::from_string(r#"{"questions":[{"id":7,"kind":"certificate_unknown"},{"id":8,"kind":"password"}]}"#.into()).unwrap();
+        let kinds: Vec<String> = items_of(QuestionQueue::Rdp, &rdp).into_iter().map(|i| i.kind).collect();
+        assert_eq!(kinds, ["rdp_certificate", "rdp_password"]);
+        let web = RawValue::from_string(r#"{"questions":[{"id":9,"kind":"sign_in"}]}"#.into()).unwrap();
+        assert_eq!(items_of(QuestionQueue::Web, &web)[0].kind, "web_sign_in");
+        assert_eq!(choice::<partnerit_services::prompts::Choice>("text"), Some(partnerit_services::prompts::Choice::Text));
+        assert!(choice::<partnerit_services::prompts::Choice>("nonsense").is_none());
+    }
+}

@@ -149,9 +149,10 @@ pub enum WebChoice {
 pub struct Password(Secret);
 
 impl Password {
-    /// The value of an answer that arrived over the link, already a [`Secret`]: moved in, never copied.
-    pub fn from_secret(secret: Secret) -> Password {
-        Password(secret)
+    /// The value of an answer that arrived over the link. The web layer has a secret type of its own: the value is
+    /// copied into it once and the link's secret is zeroed when it drops here.
+    pub fn from_secret(secret: partnerit_ssh::askpass::Secret) -> Password {
+        Password(Secret::new(secret.expose()))
     }
 }
 

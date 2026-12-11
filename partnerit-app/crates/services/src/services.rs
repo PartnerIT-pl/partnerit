@@ -1134,8 +1134,14 @@ impl Services {
     /// password socket and sessions behind a closed window. A stop for the end of a login needs no such mark: there
     /// the login gate refuses the start, and a new login during the stop must be able to start the services.
     pub fn close_blocking(&self, reason: &str) {
+        self.end_blocking(reason, "window_closed");
+    }
+
+    /// Ends the services for good, like [`Services::close_blocking`], with the `logout` record's reason given: the core
+    /// program stopping writes `core_stopped`.
+    pub fn end_blocking(&self, reason: &str, logout_reason: &str) {
         self.closing.store(true, Ordering::SeqCst);
-        self.stop_blocking(reason, "window_closed");
+        self.stop_blocking(reason, logout_reason);
     }
 
     /// The hook of the login gate.

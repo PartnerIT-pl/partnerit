@@ -162,7 +162,7 @@ CLIs.
 <details>
 <summary><b>SSH, approvals, sessions and the audit view</b>: what is built and tested</summary>
 
-**`tmux_ssh_*`.** `ssh` runs in a terminal of the application's terminal core; the questions of `ssh` and `su`
+**`tmux_ssh_*`.** `ssh` runs in a terminal of the application's pseudo-terminals; the questions of `ssh` and `su`
 (password, code, host key) go to the window's password dialog through `partnerit-askpass`. One conversation holds a
 session at a time (others get a twin session or wait); destructive or risky commands are held for approval; commands
 with secrets are refused before they are sent; every call is audited. The terminal protocol is tested on bash, zsh
@@ -403,8 +403,8 @@ to be reached and pressed on purpose.
 
 The guards protect against a mistake of a cooperating agent, against typing a command into the wrong prompt, against
 conversations interfering with each other, and against credentials passing through the model. They are not a security
-boundary against a hostile agent with its own shell or against the user: the agent runs under your account, and the
-terminal core has no authentication of its own. A launch without working guards is visible in the application and to
+boundary against a hostile agent with its own shell or against the user: the agent runs under your account, like
+the core and its pseudo-terminals. A launch without working guards is visible in the application and to
 the manager.
 
 An agent started from the window also runs with your own plugins, hooks, skills and MCP servers. The application does
@@ -435,30 +435,39 @@ partnerit-app  (Tauri 2: Rust + Vue 3)
 ├── Rust libraries: identity and leases · terminal protocol · command patterns and classification ·
 │   gate · audit · SSH / RDP (IronRDP) / VNC / web · MCP server · knowledge base · Beads · secrets · synchronisation
 ├── helper programs: mcp-bridge · askpass · hook-bridge
-└── sidecar processes: the terminal core `partnerit-core` · `bd` (Beads, pinned by version and checksum)
+└── sidecar processes: `partnerit-core` · `bd` (Beads, pinned by version and checksum)
 
-partnerit-core  (Rust, a separate process, the window's child)
-└── pseudo-terminals · screen models · attach streams and events over one private Unix socket (Windows: ConPTY and a named pipe)
+partnerit-core  (Rust, one program: `partnerit-core serve`)
+├── pseudo-terminals · screen models (in the same process, over an in-process stream)
+├── the services of partnerit-app/crates/services
+└── the link to a window: one private Unix socket, window keys listed in authorized_windows
 
 partnerit-server  (Nuxt 4 + Drizzle + PostgreSQL)
 └── OAuth 2.0 authorization server · users and roles · synchronisation intake · manager views
 ```
 
 An agent is an ordinary CLI in one of the application's terminals; it sees the application's tools the same way it
-sees its built-in ones. The terminal core is the project's own (the library `partnerit-app/crates/pty` and the program in [`partnerit-core/`](partnerit-core/README.md),
-protocol in [`partnerit-core/PROTOCOL.md`](partnerit-core/PROTOCOL.md)): the window starts it on a private socket
-(on Windows a named pipe only the same user can open, with a random name per start), and it ends every program of its
-terminals when the window ends, also after a crash. It keeps nothing on disk.
+sees its built-in ones. The pseudo-terminals are the project's own (the library `partnerit-app/crates/pty`, terminal
+protocol in [`partnerit-core/PROTOCOL.md`](partnerit-core/PROTOCOL.md)). The services reach them in their own process
+over an in-process stream, and every program of the terminals ends when that process ends.
+
+`partnerit-core serve --state-dir <dir> --data-dir <dir>` ([`partnerit-core/`](partnerit-core/README.md)) is the one
+program that does the work: the pseudo-terminals, the services and the link to a window
+([`partnerit-app/crates/link/PROTOCOL.md`](partnerit-app/crates/link/PROTOCOL.md)) in one process. The link listens on
+a private socket in the state directory and accepts only a window that proves it holds a key listed in
+`authorized_windows` in the data directory; over it the window calls every command of the services by name, follows
+their events, attaches to terminals, opens desktop views and answers their questions. Every audit record of a core
+names it in `data.context.core` (instance, host, account). Status: in progress. The core runs in the standalone mode on
+Linux; the login through the core, pairing a window and the window as the core's client are still to come.
 
 The services behind the window live in one library without a window, `partnerit-app/crates/services`
 (`partnerit-services`): the MCP host and its tools, the approval gate, the audit log, the leases, secret detection, the
 SSH, RDP, VNC and web sessions, the knowledge base, Beads, the registry of hosts and systems, the synchronisation, the
-agent launches and the lifecycle of the terminal core. They reach a person only through one interface, `UiPort`
+agent launches and the pseudo-terminals they use. They reach a person only through one interface, `UiPort`
 (events, open questions including password answers, the approval panel), and send terminal bytes and desktop pictures
-to a stream sink the window hands in when the page opens a view. The window implements that interface on its page and
-keeps a thin Tauri command for each of the library's functions; it still runs the services in its own process. The
-library is the first step towards running the same services in a core on another computer (a jumphost), which is in
-progress.
+to a stream sink handed in when a view opens. `partnerit-core` implements that interface on the link; the window
+implements it on its page and keeps a thin Tauri command for each of the library's functions, because it still runs
+the services in its own process.
 
 The guards are a port of proven shell drivers and approval hooks. A test on a shared corpus keeps the command patterns
 consistent with the original; where the port is deliberately stricter, the difference is listed with its reason. It
@@ -489,7 +498,9 @@ reach a default build.
 A new checkout has no `sidecars/bin/` (it is ignored by git): run `sidecars/fetch.sh` and `sidecars/build-core.sh`
 first, and `build-core.sh` again after a change in `partnerit-core/` or `partnerit-app/crates/pty/`. `fetch.sh` supports Linux and macOS. On Windows
 `build-core.sh` runs in Git Bash with the MSVC toolchain and installs `partnerit-core-x86_64-pc-windows-msvc.exe`. The core's
-own tests: `scripts/run-limited.sh -- cargo test --manifest-path partnerit-app/Cargo.toml -p partnerit-pty -p partnerit-core` from the repository root.
+own tests: `scripts/run-limited.sh -- cargo test --manifest-path partnerit-app/Cargo.toml -p partnerit-pty -p partnerit-core` from the repository root;
+the SSH case of the whole core over its link (Docker, the test sshd container) needs the test feature:
+`... -p partnerit-core --features test-driver --test ssh_audit`.
 
 <details>
 <summary><b>End-to-end tests</b> (<code>partnerit-app/tests/e2e-*.sh</code>)</summary>
