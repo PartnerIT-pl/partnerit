@@ -993,11 +993,28 @@ mod tests {
         let q = questions();
         assert_eq!(q.iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["origin", "certificate"], "{q:?}");
         assert_eq!(q[0].1, https, "the question is about the redirect's origin, not the typed one");
-        assert!(tabs(&layer).1[0].url.starts_with(&format!("{https}/login")), "{:?}", tabs(&layer).1);
+        // The tab's URL follows the navigation on the browser's own task (job-y1z: a snapshot taken right after the
+        // questions arrived could still show the page before): wait, bounded, for the URL instead of reading it once.
+        let wait_url = |layer: &WebLayer, prefix: String| {
+            let mgr = layer.mgr.clone();
+            let name = name.clone();
+            async move {
+                let until = Instant::now() + Duration::from_secs(20);
+                loop {
+                    let list = mgr.user_tabs(&name).expect("the session").1;
+                    if list[0].url.starts_with(&prefix) {
+                        return;
+                    }
+                    assert!(Instant::now() < until, "the tab did not reach {prefix}: {list:?}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        };
+        wait_url(&layer, format!("{https}/login")).await;
 
         // 5. Back goes to the page before.
         layer.mgr.user_back(&name).await.expect("back");
-        assert!(tabs(&layer).1[0].url.starts_with(&format!("{other}/long")), "{:?}", tabs(&layer).1);
+        wait_url(&layer, format!("{other}/long")).await;
 
         // 6. Tabs: new (empty, then with an address), select, close.
         layer.mgr.user_tab_new(&name, None).await.expect("a new tab");
@@ -1028,14 +1045,22 @@ mod tests {
         let row = web_rows_with(&layer.mgr, |c| HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None }).remove(0);
         assert_eq!(row.web.unwrap().tabs.len(), 1);
 
+        let user = |kind: &str, field: &str, value: &str| {
+            records(&audit_path, kind).into_iter().filter(|v| v.to_string().contains("\"by\":\"user\"") && v.to_string().contains(&format!("\"{field}\":\"{value}\""))).count()
+        };
+        // The browser's events are recorded on the session's own task, as the user's act only while the user has the
+        // control (job-y1z): wait, bounded, until the events of steps 5 and 6 are in the log before control goes back.
+        let until = Instant::now() + Duration::from_secs(20);
+        while user("web_navigated", "url", &format!("{other}/long")) < 2 || user("web_navigated", "url", &format!("{home}/events")) < 1 || user("web_tab", "action", "opened") < 2 {
+            assert!(Instant::now() < until, "the user's navigation and tab records did not arrive: {:?} {:?}", records(&audit_path, "web_navigated"), records(&audit_path, "web_tab"));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
         // 8. Control back to the agents: the user's commands are refused again.
         assert!(layer.mgr.resume_by_user(&name).await.is_some());
         assert_eq!(code_of(layer.mgr.user_navigate(&name, &format!("{home}/long")).await.map_err(user_failed)), "not_in_control");
 
         // 9. The audit log: every user action with the user as the actor, no conversation.
-        let user = |kind: &str, field: &str, value: &str| {
-            records(&audit_path, kind).into_iter().filter(|v| v.to_string().contains("\"by\":\"user\"") && v.to_string().contains(&format!("\"{field}\":\"{value}\""))).count()
-        };
         println!("sample record: {}", records(&audit_path, "web_navigated").last().map(|v| v.to_string()).unwrap_or_default());
         assert!(user("web_origin_allowed", "origin", &other) >= 1, "the typed origin is approved by the user");
         assert!(records(&audit_path, "web_origin_allowed").iter().any(|v| v.to_string().contains(&https) && !v.to_string().contains("\"cause\":\"typed\"")), "the redirect's origin is approved through the question");
