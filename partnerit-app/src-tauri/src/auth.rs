@@ -202,7 +202,7 @@ impl Controller {
                 this.emit_if_changed();
                 return;
             }
-            manager.prepare().await;
+            manager.prepare(this.app.path().resource_dir().ok()).await;
             if this.dev_no_login || this.standalone() {
                 manager.expect_core();
                 this.app.state::<Arc<Services>>().want();

@@ -13,6 +13,7 @@ use crate::sidecar;
 use crate::terminals::Term;
 use partnerit_core_client::{Client, ClientOptions, CoreProcess, EnvPolicy, Launcher, LauncherConfig};
 use serde_json::json;
+use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -115,16 +116,16 @@ impl Manager {
 
     /// Start of the application, before the login screen: find the core's executable and prepare its configuration.
     /// The core itself is started later by [`Manager::start_core`].
-    pub async fn prepare(&self) {
+    pub async fn prepare(&self, resource_dir: Option<PathBuf>) {
         let _turn = self.lifecycle.lock().await;
-        if let Err(e) = self.prepare_locked() {
+        if let Err(e) = self.prepare_locked(resource_dir.as_deref()) {
             eprintln!("[PartnerIT] terminals unavailable: {} {}", e.code, e.data);
             *self.prepare_error.lock().unwrap() = Some(e);
         }
     }
 
-    fn prepare_locked(&self) -> Result<(), ApiError> {
-        let exe = sidecar::locate()?;
+    fn prepare_locked(&self, resource_dir: Option<&Path>) -> Result<(), ApiError> {
+        let exe = sidecar::locate(resource_dir)?;
         let iso = mode::current_isolation();
         let user = std::env::var("USER").unwrap_or_default();
         // One socket per process: two instances of the window never share a core.

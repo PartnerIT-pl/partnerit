@@ -562,10 +562,10 @@ Files go to `dist/release/<version>/`. The window's installers include its helpe
 `.deb`, `.rpm` and `.AppImage`, macOS a `.dmg`. The terminal core is also published alone: on Linux as `partnerit-core_<version>_amd64.deb` and
 `partnerit-core-<version>-1.x86_64.rpm` (built with `cargo-deb` and `cargo-generate-rpm`, `cargo install cargo-deb
 cargo-generate-rpm --locked`; the metadata is in `partnerit-core/Cargo.toml`), on macOS as an archive. The window's
-packages already contain the core at `/usr/bin/partnerit-core`, so the standalone core package conflicts with the
-window's package (`partnerit`) and the two are never installed together; the standalone package is for a machine
-without the window. This
-machine's system is built locally; the others are built by the GitHub Actions workflow `.github/workflows/release.yml`,
+packages carry their own private copy of the core in the window's resource directory (`/usr/lib/partnerit/core/` in the
+`.deb` and `.rpm`, `Contents/Resources/core/` in the `.dmg`), so they do not conflict with the standalone core package
+and neither depends on the other. The standalone package installs `/usr/bin/partnerit-core` for use outside the window.
+This machine's system is built locally; the others are built by the GitHub Actions workflow `.github/workflows/release.yml`,
 which the script starts and waits for (the commit must be on `origin/main`). The Tauri CLI (`cargo install tauri-cli
 --version '^2' --locked`) is needed for the window. The window and the core are **in progress for Windows**: the
 terminal core has no Windows implementation yet, so the script reports Windows as blocked and builds the other systems.

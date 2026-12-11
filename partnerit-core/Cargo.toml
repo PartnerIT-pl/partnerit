@@ -32,18 +32,17 @@ libc = "0.2"
 partnerit-client = { package = "partnerit-core-client", path = "../partnerit-app/crates/core-client" }
 
 # Standalone packages of the terminal core, built by scripts/release.sh (`cargo deb`, `cargo generate-rpm`; the script
-# passes the version of the release). The window's own .deb and .rpm already carry this binary at the same path, so the
-# two cannot be installed together: this package declares a conflict with the window's package, `partnerit`, and the
-# release script makes the window's packages declare the reverse. Both packages need only glibc (no `$auto`).
+# passes the version of the release). The window's own packages carry a private copy of the core under their resource
+# directory (`/usr/lib/partnerit/core/`), not at `/usr/bin/partnerit-core`, so the two packages do not conflict and
+# neither depends on the other. Both packages need only glibc (no `$auto`).
 [package.metadata.deb]
 name = "partnerit-core"
 maintainer = "PartnerIT"
 copyright = "PartnerIT"
 section = "admin"
 priority = "optional"
-extended-description = "The terminal core of PartnerIT: it owns pseudo-terminals, keeps a screen model for each of them and lets clients attach over one Unix socket. The PartnerIT window already contains it; install this package only on a machine without the window."
+extended-description = "The terminal core of PartnerIT: it owns pseudo-terminals, keeps a screen model for each of them and lets clients attach over one Unix socket. The PartnerIT window carries its own private copy; install this package to use the core outside the window."
 depends = "libc6"
-conflicts = "partnerit"
 assets = [
     ["target/release/partnerit-core", "usr/bin/", "755"],
     ["../LICENSE", "usr/share/doc/partnerit-core/LICENSE", "644"],
@@ -63,9 +62,6 @@ assets = [
 
 [package.metadata.generate-rpm.requires]
 glibc = "*"
-
-[package.metadata.generate-rpm.conflicts]
-partnerit = "*"
 
 [profile.dev]
 opt-level = 1

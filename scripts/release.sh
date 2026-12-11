@@ -7,8 +7,8 @@
 #                 app     the window (partnerit-app) as installers, with its sidecars: the terminal core, the pinned bd
 #                         and the askpass, MCP bridge and hook bridge helpers
 #                         linux: .deb .rpm .AppImage   macos: .dmg   windows: .msi and an NSIS installer
-#                 core    the terminal core (partnerit-core) alone: linux .deb and .rpm (they conflict with the window's
-#                         package, which already contains the core), macos a .tar.gz
+#                 core    the terminal core (partnerit-core) alone: linux .deb and .rpm (they install /usr/bin/partnerit-core;
+#                         the window carries its own private copy, so the two do not conflict), macos a .tar.gz
 #                 server  the container image ghcr.io/partnerit-pl/partnerit-server:<version> (Linux; --os does not apply)
 #   --os        operating systems to build for (default: linux,windows,macos). The host's system is built here; the
 #               others are built by the GitHub Actions workflow .github/workflows/release.yml, which this script starts
@@ -229,7 +229,7 @@ build_app() { # <os>
     step cp "$PA/target/release/$h$ext" "$PA/sidecars/bin/$h-$triple$ext" || return 1
   done
   overlay="${WORK:-<tmp>}/tauri-release.json"
-  echo "  + write $overlay (bundling on, sidecars, bd as a resource, version ${version#v})"
+  echo "  + write $overlay (bundling on, sidecars, bd and the core as resources, version ${version#v})"
   if [ "$dry" = 0 ]; then
     cat >"$overlay" <<EOF
 {
@@ -238,15 +238,13 @@ build_app() { # <os>
     "active": true,
     "targets": [$(bundle_targets "$os")],
     "externalBin": [
-      "../sidecars/bin/partnerit-core",
       "../sidecars/bin/partnerit-askpass",
       "../sidecars/bin/partnerit-mcp-bridge",
       "../sidecars/bin/partnerit-hook-bridge"
     ],
-    "resources": { "../sidecars/bin/$triple/bd$ext": "sidecars/bin/$triple/bd$ext" },
-    "linux": {
-      "deb": { "conflicts": ["partnerit-core"] },
-      "rpm": { "conflicts": ["partnerit-core"] }
+    "resources": {
+      "../sidecars/bin/$triple/bd$ext": "sidecars/bin/$triple/bd$ext",
+      "../sidecars/bin/partnerit-core-$triple$ext": "core/partnerit-core$ext"
     }
   }
 }
