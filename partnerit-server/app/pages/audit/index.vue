@@ -21,7 +21,9 @@ const { data, state, detail, busy, reload } = useApi<Page<AuditRow>>(() => ({ pa
 
 const kinds = computed(() => AUDIT_KINDS.map((value) => ({ value, label: label('auditKind', value) })))
 const outcomes = computed(() => AUDIT_OUTCOMES.map((value) => ({ value, label: label('outcome', value) })))
-const section = computed(() => ({ label: t('nav.audit'), views: [{ to: '/audit', label: t('audit.records') }, { to: '/audit/chains', label: t('audit.chains') }] }))
+const section = computed(() => auditSection(t))
+/** The core the list is filtered by: its delegated sign-ins are kept apart from its audit log, and linked from here. */
+const filteredDevice = computed(() => list.values.value.device || null)
 /** Where the core of a record runs: its host, or its instance when it reported no host. */
 const coreWhere = (core: NonNullable<AuditRow['core']>) => core.host ?? core.instance ?? ''
 const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${row.number}`
@@ -48,6 +50,10 @@ const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${r
         <FieldText v-model="form.host" name="host" :label="t('common.host')" :hint="t('filters.identifier')" mono />
       </template>
     </FilterForm>
+
+    <p v-if="filteredDevice" class="muted" data-device-delegations>
+      {{ t('audit.delegationsApart') }} <NuxtLink :to="{ path: '/audit/delegations', query: { device: filteredDevice } }">{{ t('audit.delegationsOfDevice') }}</NuxtLink>
+    </p>
 
     <ViewState v-if="state !== 'ready'" :state="state" :detail="detail" :cleared="list.cleared.value" @retry="reload" />
     <template v-else-if="data">

@@ -21,8 +21,12 @@ const session = useSession()
 const { busy, failure, send } = useAction()
 const dialog = ref<ConfirmAsker | null>(null)
 const table = ref<HTMLElement | null>(null)
-/** Only an administrator can open the page of a user; for anybody else the name is text. */
-const linked = computed(() => session.hasRole('admin'))
+/**
+ * Where the name of a device's user leads: an administrator opens the user's page; a manager, who cannot, opens the
+ * user's cores and application keys under the devices. For anybody else the name is text.
+ */
+const ownerPage = (userId: string) =>
+  session.hasRole('admin') ? `/admin/users/${segment(userId)}` : session.hasRole('manager') ? `/admin/devices/user/${segment(userId)}` : null
 
 async function revoke(device: AdminDevice) {
   const confirmed = await dialog.value?.ask({
@@ -67,6 +71,8 @@ async function revoke(device: AdminDevice) {
           <th scope="row" tabindex="-1" :data-label="t('devices.name')">
             {{ device.name }}
             <span class="cell-sub"><CopyValue :value="device.id" :what="t('common.deviceId')" short :width="users ? '11rem' : '14rem'" /></span>
+            <!-- The core's delegated sign-ins, given and received: a list of their own, beside its audit log. -->
+            <NuxtLink class="cell-sub" :to="{ path: '/audit/delegations', query: { device: device.id } }" :aria-label="t('devices.delegationsOf', { name: device.name })" data-device-delegations>{{ t('devices.delegations') }}</NuxtLink>
           </th>
           <!-- What the core said about itself when it registered: the host it runs on and the account it runs as. The
                server checks the shape of that text, not its truth, so the column header says whose word it is. Host and
@@ -86,7 +92,7 @@ async function revoke(device: AdminDevice) {
               <span class="cell-sub"><CopyValue :value="device.userId" :what="t('common.userId')" short width="10rem" /></span>
             </template>
             <template v-else>
-              <NuxtLink v-if="linked && device.userId" :to="`/admin/users/${segment(device.userId)}`">{{ device.userName }}</NuxtLink>
+              <NuxtLink v-if="device.userId && ownerPage(device.userId)" :to="ownerPage(device.userId)!" data-owner-link>{{ device.userName }}</NuxtLink>
               <template v-else>{{ device.userName }}</template>
               <span class="cell-sub">{{ device.userEmail }}</span>
             </template>
@@ -96,10 +102,13 @@ async function revoke(device: AdminDevice) {
           <td :data-label="t('devices.state')">
             <StateBadge group="deviceState" :value="deviceStateOf(device)" />
             <!-- How its sign-in came: through another core of the same user (delegation), named and linked to that core
-                 in the list of devices. Nothing is shown for a sign-in with a password and a code. -->
+                 in the list of devices, and when this core redeemed that delegation. Nothing is shown for a sign-in with
+                 a password and a code. -->
             <span v-if="device.signedInThrough" class="cell-sub" data-signed-in-through>
               <template v-if="device.signedInThrough.name">{{ t('devices.signedInThrough') }} <NuxtLink class="ref-name" :to="{ path: '/admin/devices', query: { q: device.signedInThrough.id } }" :aria-label="t('devices.signedInThroughNamed', { name: device.signedInThrough.name })">{{ device.signedInThrough.name }}</NuxtLink></template>
               <template v-else>{{ t('devices.signedInThroughRemoved') }} <CopyValue :value="device.signedInThrough.id" :what="t('common.deviceId')" short width="8rem" /></template>
+              <!-- The space is a text node of its own: the template compiler drops whitespace between two tags. -->
+              <template v-if="device.signedInThrough.redeemedAt">{{ ' ' }}<span class="nowrap" data-signed-in-at>{{ t('devices.signedInThroughAt') }} <TimeUtc :value="device.signedInThrough.redeemedAt" minutes /></span></template>
             </span>
             <template v-if="device.revokedAt">
               <span class="cell-sub"><TimeUtc :value="device.revokedAt" minutes /></span>

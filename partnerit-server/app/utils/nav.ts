@@ -37,6 +37,18 @@ export function homeFor(roles: readonly string[]): string {
   return roles.includes('admin') ? '/admin/users' : '/incidents'
 }
 
+/** The views of the audit section, as the links under the heading of each of them. */
+export function auditSection(t: (key: string) => string) {
+  return {
+    label: t('nav.audit'),
+    views: [
+      { to: '/audit', label: t('audit.records') },
+      { to: '/audit/chains', label: t('audit.chains') },
+      { to: '/audit/delegations', label: t('audit.delegations') },
+    ],
+  }
+}
+
 /** The roles a view needs, for the text of a refusal. */
 export function rolesOf(path: string): readonly string[] {
   const item = NAV_ITEMS.filter((candidate) => path === candidate.to || path.startsWith(candidate.to + '/')).sort((a, b) => b.to.length - a.to.length)[0]

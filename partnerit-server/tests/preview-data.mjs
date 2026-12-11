@@ -6,10 +6,10 @@
 //
 //   node tests/preview-data.mjs load            fill the database behind PREVIEW_BASE_URL, write PREVIEW_STATE_FILE
 //   node tests/preview-data.mjs code <account>  print the address, the fake password and the current code of an account
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, sealAudit } from './lib/fake.mjs'
-import { Jar, makeClient } from './lib/client.mjs'
+import { Jar, makeClient, RES } from './lib/client.mjs'
 import { totp } from './lib/totp.mjs'
 
 const STATE_FILE = process.env.PREVIEW_STATE_FILE
@@ -91,12 +91,20 @@ const accounts = {
 // ---- devices ----
 // `labels` are the optional host and account a core reports at registration (the computer it runs on and the account
 // it runs as); a core that reports none shows a dash on the device page.
-const enrol = async (name, user, labels = null) => {
-  const deviceId = labels ? (await http('POST', '/api/auth/device/register', { json: { name, ...labels }, ip: freshIp() })).data?.device_id : await registerDevice(name)
-  return { deviceId, name, token: (await login({ deviceId, email: user.email, secret: user.secret })).access_token, next: { audit: 1, beads: 1, incidents: 1, kb: 1, registry: 1 } }
+// `windowKey` is the public key of the PartnerIT application the sign-in goes through: the server registers it for the user.
+const register = async (name, labels = null) => (labels ? (await http('POST', '/api/auth/device/register', { json: { name, ...labels }, ip: freshIp() })).data?.device_id : await registerDevice(name))
+const enrol = async (name, user, labels = null, windowKey = undefined) => {
+  const deviceId = await register(name, labels)
+  const tokens = await login({ deviceId, email: user.email, secret: user.secret, windowKey })
+  return { deviceId, name, token: tokens.access_token, refreshToken: tokens.refresh_token, next: { audit: 1, beads: 1, incidents: 1, kb: 1, registry: 1 } }
 }
-const devA = await enrol('preview-laptop-a', accounts.operatorA)
-const devA2 = await enrol('preview-workstation-a', accounts.operatorA, { host: 'ws-a.office.example.test', account: 'operator-a' })
+// Operator A's applications, each with its own key (Ed25519, the public key as raw base64url, as the window makes it): the
+// one on the laptop, revoked by the manager further down, and the one on the workstation, which signs a further core in.
+const windowKeyPair = () => { const { publicKey, privateKey } = generateKeyPairSync('ed25519'); return { pub: publicKey.export({ format: 'jwk' }).x, priv: privateKey } }
+const laptopKey = windowKeyPair()
+const workstationKey = windowKeyPair()
+const devA = await enrol('preview-laptop-a', accounts.operatorA, null, laptopKey.pub)
+const devA2 = await enrol('preview-workstation-a', accounts.operatorA, { host: 'ws-a.office.example.test', account: 'operator-a' }, workstationKey.pub)
 // A core on a jumphost, signed in as operator A: its audit records name the core in their context.
 const devCore = await enrol('jump01 (operations)', accounts.operatorA, { host: 'jump01.dc1.example.test', account: 'ops-a' })
 const devB = await enrol('preview-laptop-b', accounts.operatorB, { host: 'lt-b.office.example.test', account: 'operator-b' })
@@ -107,6 +115,30 @@ const devBanned = await enrol('preview-laptop-of-banned', accounts.banned)
 const departed = await account('departed@example.invalid', 'Preview Departed Operator', ['operator'])
 const devDeparted = await enrol('preview-laptop-of-departed', departed)
 const devDeparted2 = await enrol('preview-desktop-of-departed', departed)
+
+// ---- delegated sign-ins ----
+// The workstation's application signs operator A in on a backup core without asking again: the workstation's core
+// renews its ticket, asks for a one-time code with the application's signature (server/lib/window-keys.ts), and the
+// backup core redeems it. A second code, for a lab core, is never redeemed.
+const pkce = () => { const verifier = randomBytes(32).toString('base64url'); return { verifier, challenge: createHash('sha256').update(verifier).digest('base64url') } }
+async function delegateFrom(caller, key, target) {
+  const renewed = must(await http('POST', '/api/auth/oauth2/token', { form: { grant_type: 'refresh_token', refresh_token: caller.refreshToken, client_id: caller.deviceId, resource: RES } }), 'renewal before a delegation')
+  caller.token = renewed.data.access_token
+  caller.refreshToken = renewed.data.refresh_token
+  const code = pkce()
+  const signedAt = Math.floor(Date.now() / 1000)
+  const signed = Buffer.from(`partnerit-delegation-v1\n${caller.deviceId}\n${target}\n${code.challenge}\n${signedAt}`)
+  const issued = must(await http('POST', '/api/auth/device/delegate', {
+    headers: { authorization: `Bearer ${caller.token}` },
+    json: { client_id: target, code_challenge: code.challenge, window_key: key.pub, signature: sign(null, signed, key.priv).toString('base64url'), signed_at: signedAt },
+  }), 'delegation')
+  return { ...code, code: issued.data.code }
+}
+const devBackup = { deviceId: await register('jump02 (backup)', { host: 'jump02.dc1.example.test', account: 'backup-a' }), name: 'jump02 (backup)' }
+const toBackup = await delegateFrom(devA2, workstationKey, devBackup.deviceId)
+must(await http('POST', '/api/auth/oauth2/token', { form: { grant_type: 'authorization_code', code: toBackup.code, code_verifier: toBackup.verifier, client_id: devBackup.deviceId, resource: RES } }), 'redemption of the delegation')
+const devLab = await register('lab03 (test)', { host: 'lab03.lab.example.test', account: 'ops-a' })
+await delegateFrom(devA2, workstationKey, devLab)
 
 /** Uploads payloads as consecutive items of a stream, in batches the intake accepts. */
 async function send(dev, stream, payloads) {
@@ -393,11 +425,19 @@ await send(devB, 'kb', kbB)
 must(await http('POST', `/api/admin/users/${accounts.banned.id}/ban`, { jar: admin, ip: '10.0.0.1', json: { reason: 'preview: left the team' } }), 'ban')
 must(await http('POST', `/api/admin/devices/${devOld.deviceId}/revoke`, { jar: admin, ip: '10.0.0.1', json: {} }), 'revoke')
 must(await http('DELETE', `/api/admin/users/${departed.id}`, { jar: admin, ip: '10.0.0.1' }), 'delete the departed user')
+// The manager revokes the key of operator A's laptop application: the list of keys names who did it.
+{
+  const keys = must(await http('GET', `/api/admin/users/${accounts.operatorA.id}/window-keys`, { jar: admin }), 'the keys of operator A').data.items
+  const laptop = keys.find((key) => key.firstLoginDevice === devA.deviceId)
+  if (!laptop) throw new Error('the laptop key of operator A is missing')
+  const manager = await signIn(accounts.manager.email, USER_PASSWORD, accounts.manager.secret)
+  must(await http('POST', `/api/admin/window-keys/${laptop.id}/revoke`, { jar: manager, ip: '10.0.0.1', json: {} }), 'revoke the laptop key')
+}
 
 const state = {
   base: B,
   accounts,
-  devices: { a: devA.deviceId, a2: devA2.deviceId, b: devB.deviceId, old: devOld.deviceId, banned: devBanned.deviceId, departed: devDeparted.deviceId, departed2: devDeparted2.deviceId, core: devCore.deviceId },
+  devices: { a: devA.deviceId, a2: devA2.deviceId, b: devB.deviceId, old: devOld.deviceId, banned: devBanned.deviceId, departed: devDeparted.deviceId, departed2: devDeparted2.deviceId, core: devCore.deviceId, backup: devBackup.deviceId, lab: devLab },
   systems: { s1: S1, s2: S2, s3: S3, s5: S5, s6: S6, unassigned: NIL },
   hosts: { h1: H(1), h2: H(2), h3: H(3) },
   database: DB1,
@@ -406,4 +446,4 @@ const state = {
   withheldRecord: 21,
 }
 writeFileSync(STATE_FILE, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
-console.log(`preview data loaded: ${Object.keys(accounts).length} accounts, 8 devices (2 of a deleted user, 1 on a jumphost), ${incidentsA.length + incidentsA2.length + incidentsB.length} incident items, ${auditA.length + auditA2.length + auditB.length + auditOld.length + auditCore.length} audit records`)
+console.log(`preview data loaded: ${Object.keys(accounts).length} accounts, 10 devices (2 of a deleted user, 2 on jumphosts, 1 signed in by delegation, 1 with an unused delegation), ${incidentsA.length + incidentsA2.length + incidentsB.length} incident items, ${auditA.length + auditA2.length + auditB.length + auditOld.length + auditCore.length} audit records`)

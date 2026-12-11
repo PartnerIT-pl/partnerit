@@ -388,7 +388,27 @@ export interface AdminDevice {
   /** The name of that administrator; null when the account is gone or the device was revoked by the system. */
   revokedByName?: string | null
   /** The core that signed this device in by delegation (the newest redeemed one); null when it signed in only with a password and a code. `name` is null when that core's record is gone. */
-  signedInThrough?: Named | null
+  signedInThrough?: SignedInThrough | null
+}
+
+/** The core that signed a device in by delegation, and when the device redeemed that delegation. */
+export interface SignedInThrough extends Named {
+  redeemedAt?: string | null
+}
+
+/**
+ * A delegated sign-in (GET /api/manager/delegations): the core `from` asked the server for a one-time code for the core `to`
+ * of the same user. An event of the server, not a record of a core's audit log.
+ */
+export interface DelegationRow {
+  id: string
+  kind: string
+  from: NamedDevice | null
+  to: NamedDevice | null
+  user: Named | null
+  created_at: string
+  /** When the target core exchanged the code; null while it has not (yet or at all). */
+  redeemed_at: string | null
 }
 
 /** A key of the PartnerIT application, registered at an interactive sign-in of the user (GET /api/admin/users/<id>/window-keys). */
@@ -404,6 +424,8 @@ export interface WindowKey {
   revokedAt: string | null
   /** The id of the account that revoked the key. */
   revokedBy: string | null
+  /** The name of that account; null when the account is gone. */
+  revokedByName?: string | null
 }
 
 export interface Invitation {

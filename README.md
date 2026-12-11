@@ -624,13 +624,15 @@ at once. The choice is kept on the server per user (`PUT /api/me/language`, `GET
 | `/incidents/report` | all roles | the incidents of a period as a printable report |
 | `/audit`, `/audit/<device>/<number>` | all roles | the uploaded audit records; one record with its place in the device's chain |
 | `/audit/chains` | all roles | the state of each device's chain: intact, or broken at which record and why |
+| `/audit/delegations` | all roles | the delegated sign-ins: which core signed which other core of the same user in, when the code was issued and when it was used; kept apart from the cores' audit logs and linked from the audit records of a core and from the list of devices |
 | `/issues`, `/issues/<device>/<database>/<id>` | all roles | the Beads issues of every database; one issue with its events |
 | `/knowledge`, `/knowledge/<system>` | all roles | systems with their hosts, current facts and documents |
 | `/knowledge/documents/<document>`, `…/versions/<n>` | all roles | the versions of a generated description (hash and size) and the notes |
 | `/knowledge/registry`, `/knowledge/downloads` | all roles | the registry of every station, prefix collisions, who downloaded which description |
 | `/flags` | all roles | what the synchronisation intake flagged, by page; an operator sees the flags of their own uploads |
-| `/admin/users`, `/admin/users/<id>` | `admin` | accounts, roles, invitations, sessions, bans with their reason; the keys of the PartnerIT application the user signed in with (first sign-in and its core, last use), revoking one |
-| `/admin/devices` | `admin`, `manager` | the PartnerIT cores that signed in, with the host and account they reported and, for a core signed in by delegation, the core it was signed in through; revoking one |
+| `/admin/users`, `/admin/users/<id>` | `admin` | accounts, roles, invitations, sessions, bans with their reason; the keys of the PartnerIT application the user signed in with (first sign-in and its core, last use, who revoked it), revoking one |
+| `/admin/devices` | `admin`, `manager` | the PartnerIT cores that signed in, with the host and account they reported and, for a core signed in by delegation, the core it was signed in through and when; revoking one |
+| `/admin/devices/user/<id>` | `admin`, `manager` | one user's cores and the keys of the PartnerIT application the user signed in with, with who revoked a key; revoking one. A manager opens it from the user's name in the list of devices (the user's account page is the administrator's) |
 | `/admin/settings` | `admin`, `manager` | the lifetime of the offline ticket |
 
 An `operator` opens the same views as a manager, limited to what the operator's own devices uploaded. The server checks

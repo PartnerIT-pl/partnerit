@@ -298,7 +298,10 @@
     "reportedNone": "rdzeń nie podał hosta ani konta",
     "signedInThrough": "zalogowane przez rdzeń",
     "signedInThroughNamed": "Zalogowane przez rdzeń {name}",
-    "signedInThroughRemoved": "zalogowane przez usunięty od tego czasu rdzeń"
+    "signedInThroughRemoved": "zalogowane przez usunięty od tego czasu rdzeń",
+    "delegations": "Delegowane logowania",
+    "delegationsOf": "Delegowane logowania rdzenia {name}",
+    "signedInThroughAt": "dnia"
   },
   "deviceState": {
     "active": "Aktywne",
@@ -324,14 +327,15 @@
     "neverUsed": "jeszcze nie użyty do logowania",
     "state": "Stan",
     "revokedByYou": "unieważniony przez Ciebie",
-    "revokedBy": "unieważniony przez konto",
+    "revokedBy": "unieważniony przez {name}",
     "revoke": "Unieważnij",
     "revokeNamed": "Unieważnij klucz {fingerprint}",
     "revokeConfirm": "Unieważnij klucz",
     "confirmTitle": "Unieważnić klucz {fingerprint}?",
     "confirmRevoke": "Aplikacja z tym kluczem nie zaloguje już użytkownika na kolejnych rdzeniach, a klucza nie da się przywrócić. Rdzenie, które są już zalogowane, pozostają zalogowane. Aplikacja utworzy nowy klucz, gdy użytkownik znów zaloguje się hasłem i kodem.",
     "revokedDone": "Klucz {fingerprint} został unieważniony.",
-    "noAction": "brak czynności: klucz jest unieważniony"
+    "noAction": "brak czynności: klucz jest unieważniony",
+    "revokedByRemoved": "unieważniony przez usunięte konto"
   },
   "settings": {
     "title": "Ustawienia",
@@ -531,7 +535,10 @@
     "coreOnAs": "przez rdzeń na {where}, konto {account}",
     "coreNoHost": "rdzeń nie podał hosta",
     "coreInstance": "Instancja",
-    "coreReported": "tak, jak rdzeń podał to w zapisie"
+    "coreReported": "tak, jak rdzeń podał to w zapisie",
+    "delegations": "Delegowane logowania",
+    "delegationsApart": "Logowania, które ten rdzeń przekazał innym rdzeniom albo od nich otrzymał, nie należą do jego dziennika audytu.",
+    "delegationsOfDevice": "Pokaż jego delegowane logowania"
   },
   "auditKind": {
     "tool_call_started": "Początek wywołania narzędzia",
@@ -913,5 +920,35 @@
     "wholeNumber": "Wartość „{name}” musi być liczbą całkowitą.",
     "onOff": "Wartość „{name}” musi wynosić 1 albo 0.",
     "fromAfterTo": "Początek okresu jest późniejszy niż jego koniec."
+  },
+  "ownerPage": {
+    "lead": "Rdzenie PartnerIT tego użytkownika i klucze aplikacji, w których się logował.",
+    "account": "Użytkownik",
+    "unknown": "Nieznany użytkownik",
+    "backToDevices": "Wróć do listy urządzeń",
+    "userPage": "Otwórz konto tego użytkownika",
+    "accountByAdmin": "Rolami, logowaniem i samym kontem zarządza administrator."
+  },
+  "delegations": {
+    "title": "Delegowane logowania",
+    "lead": "Zalogowany rdzeń może zalogować tego samego użytkownika na innym rdzeniu: prosi o to aplikacja PartnerIT użytkownika, a serwer wydaje jednorazowy kod, który drugi rdzeń wymienia na własne logowanie. Serwer zapisuje tu każdy taki kod, osobno od dzienników audytu rdzeni.",
+    "filters": "Filtr delegowanych logowań",
+    "found": "Znalezione delegowane logowania: {count}",
+    "empty": "Żaden rdzeń nie zalogował jeszcze innego",
+    "emptyHint": "Zapis pojawia się, gdy aplikacja PartnerIT loguje użytkownika na kolejnym rdzeniu bez ponownego pytania o hasło.",
+    "caption": "Delegowane logowania: {count}",
+    "device": "Rdzeń przekazujący albo otrzymujący",
+    "issued": "Wydanie kodu",
+    "redeemed": "Użycie kodu",
+    "notRedeemed": "nieużyty",
+    "fromCore": "Z rdzenia",
+    "toCore": "Na rdzeń",
+    "user": "Użytkownik",
+    "on": "na {host}",
+    "onAs": "na {host}, konto {account}",
+    "state": {
+      "redeemed": "użyty",
+      "unredeemed": "nieużyty"
+    }
   }
 }

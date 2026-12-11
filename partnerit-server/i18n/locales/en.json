@@ -298,7 +298,10 @@
     "reportedNone": "the core reported no host or account",
     "signedInThrough": "signed in through",
     "signedInThroughNamed": "Signed in through {name}",
-    "signedInThroughRemoved": "signed in through a core removed since"
+    "signedInThroughRemoved": "signed in through a core removed since",
+    "delegations": "Delegated sign-ins",
+    "delegationsOf": "Delegated sign-ins of {name}",
+    "signedInThroughAt": "on"
   },
   "deviceState": {
     "active": "Active",
@@ -324,14 +327,15 @@
     "neverUsed": "not used for a sign-in yet",
     "state": "State",
     "revokedByYou": "revoked by you",
-    "revokedBy": "revoked by account",
+    "revokedBy": "revoked by {name}",
     "revoke": "Revoke",
     "revokeNamed": "Revoke the key {fingerprint}",
     "revokeConfirm": "Revoke the key",
     "confirmTitle": "Revoke the key {fingerprint}?",
     "confirmRevoke": "The application that holds this key can no longer sign the user in on further cores, and the key cannot be restored. Cores that are already signed in stay signed in. The application makes a new key when the user signs in again with a password and a code.",
     "revokedDone": "The key {fingerprint} was revoked.",
-    "noAction": "no action: the key is revoked"
+    "noAction": "no action: the key is revoked",
+    "revokedByRemoved": "revoked by a deleted account"
   },
   "settings": {
     "title": "Settings",
@@ -531,7 +535,10 @@
     "coreOnAs": "through the core on {where}, account {account}",
     "coreNoHost": "the core reported no host",
     "coreInstance": "Instance",
-    "coreReported": "as the core wrote it into the record"
+    "coreReported": "as the core wrote it into the record",
+    "delegations": "Delegated sign-ins",
+    "delegationsApart": "Sign-ins this core gave to other cores or received from them are not part of its audit log.",
+    "delegationsOfDevice": "Show its delegated sign-ins"
   },
   "auditKind": {
     "tool_call_started": "Tool call started",
@@ -913,5 +920,35 @@
     "wholeNumber": "The value of “{name}” must be a whole number.",
     "onOff": "The value of “{name}” must be 1 or 0.",
     "fromAfterTo": "The start of the period is after its end."
+  },
+  "ownerPage": {
+    "lead": "The PartnerIT cores of this user and the keys of the applications they signed in with.",
+    "account": "User",
+    "unknown": "Unknown user",
+    "backToDevices": "Back to the devices",
+    "userPage": "Open the account of this user",
+    "accountByAdmin": "Roles, sign-in and the account itself are managed by an administrator."
+  },
+  "delegations": {
+    "title": "Delegated sign-ins",
+    "lead": "A signed-in core can sign the same user in on another core: the user’s PartnerIT application asks for it, and the server issues a one-time code that the other core exchanges for its own sign-in. The server records every such code here, apart from the audit logs of the cores.",
+    "filters": "Filter of the delegated sign-ins",
+    "found": "Delegated sign-ins found: {count}",
+    "empty": "No core has signed another one in yet",
+    "emptyHint": "A record appears when a PartnerIT application signs its user in on a further core without asking for the password again.",
+    "caption": "Delegated sign-ins: {count}",
+    "device": "Core, giving or receiving",
+    "issued": "Code issued",
+    "redeemed": "Code used",
+    "notRedeemed": "not used",
+    "fromCore": "From core",
+    "toCore": "To core",
+    "user": "User",
+    "on": "on {host}",
+    "onAs": "on {host}, account {account}",
+    "state": {
+      "redeemed": "used",
+      "unredeemed": "not used"
+    }
   }
 }

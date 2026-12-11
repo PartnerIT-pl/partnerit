@@ -39,6 +39,7 @@ const record = (which, device = 'a') => (context) => `/audit/${encodeURIComponen
 const system = (which) => (context) => `/knowledge/${encodeURIComponent(context.state.systems[which])}`
 const documentOf = (which, suffix = '') => (context) => `/knowledge/documents/${encodeURIComponent(`system:${context.state.systems[which]}`)}${suffix}`
 const user = (role) => (context) => `/admin/users/${encodeURIComponent(context.state.accounts[role].id)}`
+const owner = (role) => (context) => `/admin/devices/user/${encodeURIComponent(context.state.accounts[role].id)}`
 const dialogOpen = `document.querySelector('dialog[open]')`
 
 async function toCodeStep(page, context, role = 'manager') {
@@ -239,6 +240,11 @@ export const shots = [
   { name: 'audit-empty', path: '/audit', role: 'newcomer', variants: ONE },
   { name: 'chains', path: '/audit/chains', role: 'manager', variants: MAIN },
   { name: 'chains-broken', path: '/audit/chains?broken=1', role: 'manager', variants: STATE },
+  // The delegated sign-ins: events of the server, a list of their own beside the audit records.
+  { name: 'delegations', path: '/audit/delegations', role: 'manager', variants: [...MAIN, 'pl-dark'] },
+  { name: 'delegations-core', path: (context) => `/audit/delegations?device=${encodeURIComponent(context.state.devices.a2)}&state=redeemed`, role: 'manager', variants: STATE },
+  { name: 'delegations-operator', path: '/audit/delegations', role: 'operatorA', variants: ['light', 'small'] },
+  { name: 'delegations-empty', path: '/audit/delegations', role: 'newcomer', variants: ONE },
   { name: 'audit-record', path: record(2), role: 'manager', variants: MAIN },
   { name: 'audit-record-break', path: record('brokenRecord'), role: 'manager', variants: MAIN },
   { name: 'audit-record-refused', path: record('refusedRecord'), role: 'manager', variants: STATE },
@@ -359,6 +365,22 @@ export const shots = [
     keyboard: false,
     async steps(page) {
       await page.click('[data-action="revoke-device"]')
+      await page.waitFor(dialogOpen, 'the question')
+    },
+  },
+  // A user's cores and application keys as a manager opens them from the list of devices (the user's page is the administrator's).
+  { name: 'devices-owner', path: owner('operatorA'), role: 'manager', variants: [...MAIN, 'pl-dark'] },
+  { name: 'devices-owner-admin', path: owner('operatorA'), role: 'admin', variants: ONE },
+  { name: 'devices-owner-missing', path: '/admin/devices/user/no-such-user', role: 'manager', variants: ONE },
+  {
+    name: 'window-key-confirm',
+    path: owner('operatorA'),
+    role: 'manager',
+    variants: ['light', 'dark', 'small', 'pl'],
+    full: false,
+    keyboard: false,
+    async steps(page) {
+      await page.click('[data-action="revoke-window-key"]')
       await page.waitFor(dialogOpen, 'the question')
     },
   },

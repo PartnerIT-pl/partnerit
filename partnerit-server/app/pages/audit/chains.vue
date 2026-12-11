@@ -9,7 +9,7 @@ const list = useListQuery({ filters: ['broken'], sorts: ['device', 'stored'], de
 const { data, state, detail, busy, reload } = useApi<Page<ChainRow>>(() => ({ path: '/api/manager/audit/chains', query: list.apiQuery.value }), {
   announce: (page) => (page.total ? t('audit.chainsFound', { count: n(page.total) }) : t('audit.chainsEmpty')),
 })
-const section = computed(() => ({ label: t('nav.audit'), views: [{ to: '/audit', label: t('audit.records') }, { to: '/audit/chains', label: t('audit.chains') }] }))
+const section = computed(() => auditSection(t))
 const recordOf = (row: ChainRow, number: number) => `/audit/${segment(row.device?.id ?? '')}/${number}`
 </script>
 

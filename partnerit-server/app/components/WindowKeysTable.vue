@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// The keys of the PartnerIT application that a user signed in with (GET /api/admin/users/<id>/window-keys), with the
+// The keys of the PartnerIT application that a user signed in with (GET /api/admin/users/<id>/window-keys; on the user's
+// page and on the manager's page of the user's cores), with the
 // one action a key has: revoking it. A revoked key stays revoked, and the cores it would sign the user in on are
 // refused from then on, so the page asks first, in a dialog that opens on "Cancel". After the server's answer the
 // focus stays in the row, whose button is gone.
@@ -65,7 +66,9 @@ async function revoke(key: WindowKey) {
             <template v-if="key.revokedAt">
               <span class="cell-sub"><TimeUtc :value="key.revokedAt" minutes /></span>
               <span v-if="key.revokedBy && key.revokedBy === session.me.value?.id" class="cell-sub" data-revoked-by="self">{{ t('windowKeys.revokedByYou') }}</span>
-              <span v-else-if="key.revokedBy" class="cell-sub" data-revoked-by="account">{{ t('windowKeys.revokedBy') }} <CopyValue :value="key.revokedBy" :what="t('common.userId')" short width="8rem" /></span>
+              <!-- Another account by its name; one that is gone since by its stored identifier. -->
+              <span v-else-if="key.revokedBy && key.revokedByName" class="cell-sub" data-revoked-by="named">{{ t('windowKeys.revokedBy', { name: key.revokedByName }) }}</span>
+              <span v-else-if="key.revokedBy" class="cell-sub" data-revoked-by="removed">{{ t('windowKeys.revokedByRemoved') }} <CopyValue :value="key.revokedBy" :what="t('common.userId')" short width="8rem" /></span>
             </template>
           </td>
           <td class="actions" :data-label="t('common.actions')">
