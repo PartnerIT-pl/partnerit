@@ -581,8 +581,11 @@ token ever goes to the delegating core. The code lives 60 seconds and works for 
 core that is not revoked, is not the caller and either has no user yet or belongs to the caller's user; every other case
 is the same `403 invalid_target`. The delegating core's access token must be at most two minutes old (`401 stale_ticket`:
 the core renews it first, which needs its refresh token), and a core may delegate 10 times a minute and 100 times a
-day (`429`); the address limit is 10 requests a minute as well. Every delegation is recorded (from, to, user, time);
-the device list says `signedInThrough` (`{id, name}`) for a core that signed in this way. Redeeming a delegated code
+day (`429`); the address limit is 10 requests a minute as well. Every delegation is recorded (from, to, user, time of
+issue, time of redemption). The device list says `signedInThrough` (`{id, name, redeemedAt}`) for a core that signed in this
+way, and `GET /api/manager/delegations` lists the records as `device_delegated` events (filters `device`, `from_device`,
+`to_device`, `user`, `state`, `from`, `to`; managers and administrators see all, an operator the delegations of their own
+user). The list is separate from the audit records, which are the hash-chained streams the devices upload. Redeeming a delegated code
 revokes the target's older refresh tokens, so a core keeps one live refresh family. A core belongs to the first user who
 signs in on it for good; revoking the issuing core, the target or the user withdraws the codes that are still open.
 `DELEGATION_MAX_TICKET_AGE_SECONDS` (default 120)
@@ -596,7 +599,7 @@ a registered key of the caller's user, a `signed_at` (seconds since the epoch, a
 signature (base64url) over the five lines `partnerit-delegation-v1`, caller device, target device, code challenge and
 `signed_at`, joined by `\n`. Every other case is `401` with `signature_required`, `invalid_window_key`,
 `unknown_window_key`, `window_key_revoked`, `stale_signature` or `invalid_signature`. `GET /api/admin/users/<id>/window-keys`
-lists a user's keys (first login with its core, last use, revocation) and `POST /api/admin/window-keys/<id>/revoke` revokes
+lists a user's keys (first login with its core, last use, revocation with the name of who revoked it) and `POST /api/admin/window-keys/<id>/revoke` revokes
 one for good; a window whose key was revoked makes a new key and signs in again.
 
 `npm run preview:pages` shows the pages with made-up data without a deployment (on `:38493`; `-- code <account>` prints a sign-in, `-- rebuild` and `-- stop` manage it). `npm run shots`, with the

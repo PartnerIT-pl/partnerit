@@ -6,7 +6,8 @@
 import { createPublicKey, randomUUID, verify } from 'node:crypto'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import type { Db } from './db'
-import { device, windowKey } from '../db/schema'
+import { alias } from 'drizzle-orm/pg-core'
+import { device, user, windowKey } from '../db/schema'
 import { WINDOW_SIGNATURE_MAX_AGE_SECONDS, WINDOW_SIGNATURE_MAX_SKEW_SECONDS } from './constants'
 
 /** An Ed25519 public key is 32 bytes: 43 characters of base64url without padding. */
@@ -81,8 +82,9 @@ export async function revokeWindowKey(db: Db, id: string, revokedBy: string): Pr
   return rows.length > 0
 }
 
-/** The keys of a user, newest login first, for the manager's views. The key itself is public; `fingerprint` is its short form. */
+/** The keys of a user, newest login first, for the manager's views (`revokedByName` is null while the key is usable and when the revoking account is gone). The key itself is public; `fingerprint` is its short form. */
 export async function listWindowKeys(db: Db, userId: string) {
+  const revoker = alias(user, 'revoker')
   const rows = await db
     .select({
       id: windowKey.id,
@@ -93,9 +95,11 @@ export async function listWindowKeys(db: Db, userId: string) {
       lastUsedAt: windowKey.lastUsedAt,
       revokedAt: windowKey.revokedAt,
       revokedBy: windowKey.revokedBy,
+      revokedByName: revoker.name,
     })
     .from(windowKey)
     .leftJoin(device, eq(device.clientId, windowKey.firstLoginDevice))
+    .leftJoin(revoker, eq(revoker.id, windowKey.revokedBy))
     .where(eq(windowKey.userId, userId))
     .orderBy(desc(windowKey.firstLoginAt))
   return rows.map(({ publicKey, ...row }) => ({ ...row, fingerprint: publicKey.slice(0, 12) }))

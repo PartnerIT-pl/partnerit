@@ -102,6 +102,7 @@ export async function listDevicesPage(db: Db, query: Query) {
         // only ever signed in interactively).
         signedInThroughId: sql<string | null>`(select d.from_client_id from device_delegation d where d.to_client_id = ${device.clientId} and d.redeemed_at is not null order by d.redeemed_at desc limit 1)`,
         signedInThroughName: sql<string | null>`(select f.name from device_delegation d join device f on f.client_id = d.from_client_id where d.to_client_id = ${device.clientId} and d.redeemed_at is not null order by d.redeemed_at desc limit 1)`,
+        signedInThroughAt: sql<Date | null>`(select d.redeemed_at from device_delegation d where d.to_client_id = ${device.clientId} and d.redeemed_at is not null order by d.redeemed_at desc limit 1)`.mapWith(device.firstSeenAt),
       })
       .from(device)
       .leftJoin(user, eq(user.id, device.userId))
@@ -113,5 +114,5 @@ export async function listDevicesPage(db: Db, query: Query) {
       .offset(p.offset),
     db.select({ n: sql<number>`count(*)::int` }).from(device).leftJoin(user, eq(user.id, device.userId)).where(where),
   ])
-  return pageOf(rows.map(({ signedInThroughId, signedInThroughName, ...r }) => ({ ...r, signedInThrough: signedInThroughId ? { id: signedInThroughId, name: signedInThroughName } : null, firstSeenAt: iso(r.firstSeenAt), lastSeenAt: iso(r.lastSeenAt), revokedAt: iso(r.revokedAt) })), count?.n ?? 0, p)
+  return pageOf(rows.map(({ signedInThroughId, signedInThroughName, signedInThroughAt, ...r }) => ({ ...r, signedInThrough: signedInThroughId ? { id: signedInThroughId, name: signedInThroughName, redeemedAt: iso(signedInThroughAt) } : null, firstSeenAt: iso(r.firstSeenAt), lastSeenAt: iso(r.lastSeenAt), revokedAt: iso(r.revokedAt) })), count?.n ?? 0, p)
 }

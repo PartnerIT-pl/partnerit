@@ -8,7 +8,7 @@
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { ADMIN_EMAIL, ADMIN_PASSWORD } from './lib/fake.mjs'
+import { ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD } from './lib/fake.mjs'
 import { makeClient, RES } from './lib/client.mjs'
 
 const B = process.env.E2E_BASE_URL
@@ -112,6 +112,23 @@ check(sql(`select count(*) from device_delegation d join session s on s.id = d.s
 const list = await http('GET', `/api/admin/devices?q=${devB}`, { jar: adminJar })
 const rowB = list.data?.items?.find((item) => item.id === devB)
 check(rowB?.signedInThrough?.id === A.dev && rowB.signedInThrough.name === 'core-A', 'the manager\'s device data says "signed in through" the delegating core', JSON.stringify(rowB?.signedInThrough))
+const redeemedAtDb = sql(`select to_char(max(redeemed_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS') from device_delegation where to_client_id = '${devB}'`)
+check(typeof rowB?.signedInThrough?.redeemedAt === 'string' && rowB.signedInThrough.redeemedAt.startsWith(redeemedAtDb) && rowB.signedInThrough.redeemedAt.endsWith('Z'), '"signed in through" carries the time of the newest redeemed delegation (ISO, UTC)', JSON.stringify(rowB?.signedInThrough))
+// The delegation records (GET /api/manager/delegations): the server's own "device_delegated" events.
+const dl = await http('GET', `/api/manager/delegations?device=${devB}&state=redeemed`, { jar: adminJar })
+const dlItem = dl.data?.items?.[0]
+check(dl.status === 200 && dl.data.total >= 1 && dlItem?.kind === 'device_delegated' && dlItem.from?.id === A.dev && dlItem.from.name === 'core-A' && dlItem.to?.id === devB && dlItem.to.name === 'core-B' && dlItem.user?.id === cA.sub && !!dlItem.created_at && !!dlItem.redeemed_at, 'the manager lists the delegation records of a core', dl.text.slice(0, 300))
+check(!/code_hash|session_id|codeHash|sessionId/.test(dl.text), 'a delegation record carries neither the code nor its session')
+check((await http('GET', `/api/manager/delegations?from_device=${A.dev}&to_device=${devB}`, { jar: adminJar })).data?.items?.every((i) => i.from.id === A.dev && i.to.id === devB), 'the list filters by issuing and target core')
+check((await http('GET', `/api/manager/delegations?user=${cA.sub}`, { jar: adminJar })).data?.total >= 3, 'the list filters by user')
+check((await http('GET', '/api/manager/delegations?state=nonsense', { jar: adminJar })).status === 400, 'a bad filter value: 400')
+const aliceJar = await signIn(alice.email, USER_PASSWORD, alice.secret)
+const bobJar = await signIn(bob.email, USER_PASSWORD, bob.secret)
+const own = await http('GET', '/api/manager/delegations', { jar: aliceJar })
+check(own.status === 200 && own.data.total > 0 && own.data.items.every((i) => i.user.id === cA.sub), 'an operator sees only the delegations of their own user', `${own.status}`)
+const bobs = await http('GET', '/api/manager/delegations', { jar: bobJar })
+check(bobs.status === 200 && bobs.data.total === 0, 'another operator sees none of them', `${bobs.status} ${bobs.data?.total}`)
+check((await http('GET', '/api/manager/delegations', {})).status === 401, 'no session: 401')
 const rowA = (await http('GET', `/api/admin/devices?q=${A.dev}`, { jar: adminJar })).data?.items?.find((item) => item.id === A.dev)
 check(rowA && rowA.signedInThrough === null, 'a core that signed in interactively has no "signed in through"')
 
@@ -247,6 +264,10 @@ check(keysList.status === 200 && keysList.data.items.length === 2 && mine?.first
 check(!JSON.stringify(keysList.data).includes(WK.pub), 'the list carries a fingerprint, not the whole key')
 const rev = await http('POST', `/api/admin/window-keys/${mine?.id}/revoke`, { jar: adminJar, json: {} })
 check(rev.status === 200 && rev.data?.revoked === true, 'the manager revokes a window key', `${rev.status}`)
+const keysAfter = await http('GET', `/api/admin/users/${cA.sub}/window-keys`, { jar: adminJar })
+const revoked = keysAfter.data?.items?.find((item) => item.id === mine?.id)
+const other = keysAfter.data?.items?.find((item) => item.id !== mine?.id)
+check(!!revoked?.revokedAt && revoked.revokedBy === sql(`select id from "user" where email = '${ADMIN_EMAIL}'`) && typeof revoked.revokedByName === 'string' && revoked.revokedByName.length > 0 && other?.revokedByName === null, 'a revoked key names who revoked it; a usable key has no revoker', JSON.stringify(revoked))
 check((await http('POST', '/api/admin/window-keys/nonexistent/revoke', { jar: adminJar, json: {} })).status === 404, 'revoking an unknown key: 404')
 await renew(W3)
 refusal('a delegation signed by a revoked key: 401 window_key_revoked', await delegate(W3.tokens.access_token, devX, pkce().challenge), 401, 'window_key_revoked')
