@@ -77,7 +77,7 @@ pub use guard::{check_index, ITEM_LIMIT};
 pub use incidents::QueueSink;
 pub use registry::registry_item;
 pub use remote::{
-    attach_described, attach_host, catalog_of, download_system, lookup_host, AttachError, AttachReport, Candidate, CandidateHost, Lookup, MAX_FACT_PAGES,
+    attach_described, attach_host, catalog_of, download_system, lookup_host, AttachError, AttachReport, Candidate, CandidateHost, Lookup, MAX_FACT_PAGES, MAX_NOTE_PAGES,
     REMOTE_TIMEOUT,
 };
 

@@ -9,12 +9,14 @@
 //!       "hosts":[{"host_id","machine_name","same_machine_name","matched":[{"kind","value"}],"last_seen_at",
 //!                 "last_seen_by":{"user":{"id","name"},"device":{"id","name"}}}]}]}
 //!
-//! GET /api/sync/registry/systems/<system id>?page=1&limit=500
+//! GET /api/sync/registry/systems/<system id>?page=1&limit=500&notes_page=1&notes_limit=500
 //! 200 {"v":1,"system":{"system_id","name","prefix","area","collision","first_seen_at","last_seen_at"},
 //!      "hosts":[{"host_id","machine_name","addresses":["host:port"],"fingerprints":[{"kind","algorithm","value"}],"last_seen_at"}],
 //!      "facts":{"items":[{"fact_id","host_id","key","value","collector","command","collected_at","confidence",
 //!                         "supersedes","device":{"id","name"}}],"page","limit","total"},
-//!      "notes":[{"note_id","document_id","kind","text","basis","author","created_at","refs"}],"notes_total"}
+//!      "notes":[{"note_id","document_id","kind","text","basis","author","created_at","refs"}],
+//!      "notes_page","notes_limit","notes_total"}      (the three notes_* fields are absent from an older server,
+//!                                                      which ignores the parameters and sends every note)
 //! 404 {"error":"not_found"}     the server knows no such system
 //! ```
 //!
@@ -32,6 +34,8 @@ use crate::transport::TransportError;
 pub const LOOKUP_MAX_FINGERPRINTS: usize = 20;
 /// The largest page of facts the server gives.
 pub const FACTS_MAX_PAGE: u32 = 500;
+/// The largest page of notes the server gives.
+pub const NOTES_MAX_PAGE: u32 = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireFingerprint {
@@ -184,7 +188,8 @@ pub struct RemoteNote {
     pub refs: Vec<String>,
 }
 
-/// One page of a system's description (the hosts and the notes come with every page; the facts are paged).
+/// One page of a system's description (the hosts come with every page; the facts and the notes are paged, each by
+/// its own page number).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SystemDescription {
     pub v: u32,
@@ -194,8 +199,9 @@ pub struct SystemDescription {
     pub facts: FactPage,
     #[serde(default)]
     pub notes: Vec<RemoteNote>,
+    /// The total of the notes; `None` when the server does not page notes (an older one): `notes` is then all of them.
     #[serde(default)]
-    pub notes_total: u64,
+    pub notes_total: Option<u64>,
 }
 
 /// Blocking HTTP client of the two registry requests.
@@ -261,14 +267,20 @@ impl RegistryClient {
         parse(&answer(resp)?)
     }
 
-    /// `GET /api/sync/registry/systems/<id>?page=<page>&limit=<limit>`. `Refused { status: 404, .. }` when the server
-    /// knows no such system.
-    pub fn system(&self, token: &str, system_id: &str, page: u32, limit: u32) -> Result<SystemDescription, TransportError> {
+    /// `GET /api/sync/registry/systems/<id>?page=<page>&limit=<limit>&notes_page=<notes_page>&notes_limit=<notes_limit>`.
+    /// `Refused { status: 404, .. }` when the server knows no such system.
+    pub fn system(&self, token: &str, system_id: &str, page: u32, limit: u32, notes_page: u32, notes_limit: u32) -> Result<SystemDescription, TransportError> {
         // The identifier is checked by the caller (a UUID); it is still encoded so nothing else reaches the path.
         let id: String = system_id.chars().filter(|c| c.is_ascii_hexdigit() || *c == '-').collect();
         let resp = self
             .client
-            .get(format!("{}/api/sync/registry/systems/{id}?page={}&limit={}", self.base, page.max(1), limit.clamp(1, FACTS_MAX_PAGE)))
+            .get(format!("{}/api/sync/registry/systems/{id}?page={}&limit={}&notes_page={}&notes_limit={}",
+                self.base,
+                page.max(1),
+                limit.clamp(1, FACTS_MAX_PAGE),
+                notes_page.max(1),
+                notes_limit.clamp(1, NOTES_MAX_PAGE)
+            ))
             .bearer_auth(token)
             .send()
             .map_err(network)?;

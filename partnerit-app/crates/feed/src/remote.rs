@@ -27,7 +27,7 @@
 use std::time::Duration;
 
 use partnerit_kb::{Catalog, Confidence, DocumentWrite, HostInfo, ImportReport, ImportSet, ImportedFact, ImportedNote, Kb, NoteDocument, NoteKind, SystemInfo, Target, Value};
-use partnerit_sync::{LookupRequest, RegistryClient, RemoteSystem, SystemDescription, TokenSource, TransportError, WireFingerprint, FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS};
+use partnerit_sync::{LookupRequest, RegistryClient, RemoteSystem, SystemDescription, TokenSource, TransportError, WireFingerprint, FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE};
 use partnerit_systems::{Adoption, FingerprintKind, Host, Registry, System};
 use serde::Serialize;
 
@@ -35,6 +35,8 @@ use serde::Serialize;
 pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Pages of facts an attach downloads at most ([`FACTS_MAX_PAGE`] each).
 pub const MAX_FACT_PAGES: u32 = 40;
+/// Pages of notes an attach downloads at most ([`NOTES_MAX_PAGE`] each).
+pub const MAX_NOTE_PAGES: u32 = 40;
 
 /// What the server knows about a host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -210,23 +212,52 @@ fn candidate(s: RemoteSystem, registry: &Registry, placed: &[String]) -> Option<
     })
 }
 
-/// Downloads every page of the description of `system_id`.
+/// Downloads every page of the description of `system_id`: the facts and the notes are paged separately, and one
+/// request carries the next page of each. A server that does not page notes (no `notes_total` in its answer) sends all
+/// of them with every page, so its notes are taken from the first answer only.
 pub fn download_system(client: &RegistryClient, tokens: &dyn TokenSource, system_id: &str) -> Result<SystemDescription, AttachError> {
     let mut first: Option<SystemDescription> = None;
-    for page in 1..=MAX_FACT_PAGES {
-        let d = match with_token(tokens, |t| client.system(t, system_id, page, FACTS_MAX_PAGE)) {
+    let mut facts_done = false;
+    let mut notes_done = false;
+    let mut notes_pages = 0u32;
+    for page in 1..=MAX_FACT_PAGES.max(MAX_NOTE_PAGES) {
+        // A finished side asks for the page after its last one, which is empty and cheap.
+        let notes_page = if notes_done { notes_pages + 1 } else { page };
+        let d = match with_token(tokens, |t| client.system(t, system_id, page, FACTS_MAX_PAGE, notes_page, NOTES_MAX_PAGE)) {
             Ok(d) => d,
             Err(reason) if reason.contains("(404 ") => return Err(AttachError::UnknownSystem(system_id.to_string())),
             Err(reason) => return Err(AttachError::NotKnownNow(reason)),
         };
         let got = d.facts.items.len();
         let total = d.facts.total;
+        let paged_notes = d.notes_total;
+        let got_notes = d.notes.len();
         match &mut first {
             None => first = Some(d),
-            Some(f) => f.facts.items.extend(d.facts.items),
+            Some(f) => {
+                if !facts_done {
+                    f.facts.items.extend(d.facts.items);
+                }
+                if !notes_done && paged_notes.is_some() {
+                    f.notes.extend(d.notes);
+                }
+            }
         }
-        let have = first.as_ref().map_or(0, |f| f.facts.items.len() as u64);
-        if got == 0 || have >= total {
+        let f = first.as_ref().expect("set above");
+        if !facts_done && (got == 0 || f.facts.items.len() as u64 >= total || page >= MAX_FACT_PAGES) {
+            facts_done = true;
+        }
+        if !notes_done {
+            notes_pages = page;
+            if let Some(t) = paged_notes {
+                if got_notes == 0 || got_notes < NOTES_MAX_PAGE as usize || f.notes.len() as u64 >= t || page >= MAX_NOTE_PAGES {
+                    notes_done = true;
+                }
+            } else {
+                notes_done = true;
+            }
+        }
+        if facts_done && notes_done {
             break;
         }
     }

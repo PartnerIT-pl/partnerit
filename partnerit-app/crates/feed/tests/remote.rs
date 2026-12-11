@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::fake_token;
-use partnerit_feed::{attach_host, lookup_host, AttachError, Lookup};
+use partnerit_feed::{attach_host, download_system, lookup_host, AttachError, Lookup};
 use partnerit_kb::{Kb, Target};
 use partnerit_sync::{RegistryClient, TokenSource};
 use partnerit_systems::{Evidence, Fingerprint, FingerprintKind, Observation, Registry};
@@ -274,4 +274,66 @@ fn a_host_in_a_system_is_attached_to_a_second_one() {
     assert!(!again.created && again.import.is_empty() && !again.system_document.changed && !again.host_document.changed, "{again:?}");
     assert_eq!((r.last_change(), kb.last_change()), (registry_seq, kb_seq));
     assert_eq!(r.host(&host.id).unwrap().systems, [first.id, SYS.to_string()]);
+}
+
+fn note(i: usize) -> Value {
+    json!({"note_id": format!("e1000000-0000-4000-8000-{i:012}"), "document_id": format!("system:{SYS}"), "kind": "observation", "text": format!("note {i}"),
+           "basis": "x", "author": "user-a", "created_at": "2026-12-01T12:07:00.000Z", "refs": []})
+}
+
+/// The value of a query parameter of a request path.
+fn param(path: &str, name: &str) -> Option<usize> {
+    path.split_once('?')?.1.split('&').find_map(|p| p.strip_prefix(&format!("{name}="))?.parse().ok())
+}
+
+#[test]
+fn download_pages_the_notes_until_the_total() {
+    // A server that pages notes: 1201 notes at 500 a page are three pages.
+    let (base, seen) = stand_in(Box::new(|path, _| {
+        let (page, limit) = (param(path, "notes_page").unwrap(), param(path, "notes_limit").unwrap());
+        assert_eq!(limit, 500, "{path}");
+        let items: Vec<Value> = (0..1201).skip((page - 1) * limit).take(limit).map(note).collect();
+        let mut d = description("Billing");
+        d["notes"] = Value::Array(items);
+        d["notes_page"] = json!(page);
+        d["notes_limit"] = json!(limit);
+        d["notes_total"] = json!(1201);
+        (200, d)
+    }));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    let d = download_system(&client, &Token, SYS).unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 3, "{:?}", seen.lock().unwrap());
+    assert_eq!(d.notes.len(), 1201);
+    assert_eq!(d.notes[0].text.as_deref(), Some("note 0"));
+    assert_eq!(d.notes[1200].text.as_deref(), Some("note 1200"));
+    assert_eq!(d.facts.items.len(), 4, "the facts came once");
+}
+
+#[test]
+fn download_from_an_older_server_is_one_request() {
+    // An older server ignores the parameters, sends every note and has no notes_total.
+    let (base, seen) = stand_in(Box::new(|_, _| {
+        let mut d = description("Billing");
+        d.as_object_mut().unwrap().remove("notes_total");
+        (200, d)
+    }));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    let d = download_system(&client, &Token, SYS).unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert_eq!((d.notes.len(), d.notes_total), (2, None));
+}
+
+#[test]
+fn download_stops_at_the_page_cap_when_the_server_never_ends() {
+    // A broken server: a full page of notes and a total that is never reached.
+    let (base, seen) = stand_in(Box::new(|_, _| {
+        let mut d = description("Billing");
+        d["notes"] = Value::Array((0..500).map(note).collect());
+        d["notes_total"] = json!(u64::MAX);
+        (200, d)
+    }));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    let d = download_system(&client, &Token, SYS).unwrap();
+    assert_eq!(seen.lock().unwrap().len() as u32, partnerit_feed::MAX_NOTE_PAGES);
+    assert_eq!(d.notes.len() as u32, 500 * partnerit_feed::MAX_NOTE_PAGES);
 }
