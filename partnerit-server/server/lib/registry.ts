@@ -181,6 +181,8 @@ export async function lookup(db: Db, request: ReturnType<typeof parseLookup>) {
     .select()
     .from(registryFingerprint)
     .where(or(...request.fingerprints.map((f) => and(eq(registryFingerprint.kind, f.kind), eq(registryFingerprint.value, f.value)))))
+    // The key order: the `matched` list of a host and the rows kept by the limit must not depend on the physical row order.
+    .orderBy(asc(registryFingerprint.hostId), asc(registryFingerprint.kind), asc(registryFingerprint.value))
     .limit(1000)
   const hostIds = [...new Set(matches.map((m) => m.hostId))]
   // A host record is listed under each system it is currently placed in.
@@ -347,7 +349,7 @@ export async function listRegistry(scope: Scope, query: Query) {
     collisionsOf(scope.db, ids, { shared: true }),
     ids.length
       ? scope.db.select({ systemId: registryPlacement.systemId, host: registryHost }).from(registryPlacement).innerJoin(registryHost, eq(registryHost.hostId, registryPlacement.hostId))
-        .where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.systemId, ids))).orderBy(asc(registryHost.hostId)).limit(5000)
+        .where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.systemId, ids))).orderBy(asc(registryHost.hostId), asc(registryPlacement.systemId)).limit(5000)
       : Promise.resolve([]),
   ])
   const hostIds = [...new Set(placed.map((r) => r.host.hostId))]
