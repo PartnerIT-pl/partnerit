@@ -222,8 +222,13 @@ if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
   # target directory only, after the window (whose build would copy the plain core over it again), so sidecars/bin and
   # every release keep the plain core.
   echo "# building the self-test's core (feature test-driver, target $TARGET)"
-  (cd "$APP" && CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" cargo build --release -p partnerit-core --features test-driver >>"$WORK/cargo-build.log" 2>&1) \
+  # The plain core the window's build left next to the executable goes first, so the build puts the test core in its
+  # place. The build needs the 6 GiB cap: at 4 GiB the linker is killed without a message.
+  rm -f "$TARGET/release/partnerit-core"
+  (cd "$APP" && CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" -m 6G cargo build --release -p partnerit-core --features test-driver >>"$WORK/cargo-build.log" 2>&1) \
     || { echo "FAIL: the self-test's core did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
+  grep -aqF conv-core-test "$TARGET/release/partnerit-core" 2>/dev/null \
+    || { echo "FAIL: the self-test's core ($TARGET/release/partnerit-core) has no test driver after its build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
 else
   # job-26k: a reused build older than the sources tests the sources of an earlier day. Refuse, unless asked on purpose.
   if [ -x "$BIN" ]; then

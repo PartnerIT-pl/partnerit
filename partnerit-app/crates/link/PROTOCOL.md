@@ -382,7 +382,7 @@ are accepted only from the window's authenticated link. A core in the standalone
 |---|---|---|
 | `auth.status` | - | the status (below) |
 | `auth.begin` | - | `{url}`: the authorization request (PKCE, `state`, a loopback redirect nothing serves); the core registers its device first when it has none (named `<host> (<account>)`, with the host and the account as labels) |
-| `auth.complete` | `{callback}`: the address the login view was redirected to | the status; errors `no_login_in_progress`, `not_this_login` (another address or `state`; the login stays open), `owner_mismatch` (another user than the device's owner; nothing is stored), `authorization_denied`, `issuer_mismatch`, `login_timeout`, `rejected`, `network`, `certificate` (the server's TLS certificate was not accepted) |
+| `auth.complete` | `{callback}`: the address the login view was redirected to | the status; errors `no_login_in_progress`, `not_this_login` (another address or `state`; the login stays open), `owner_mismatch` (another user than the device's owner; nothing is stored), `authorization_denied`, `issuer_mismatch`, `login_timeout`, `rejected`, `device_refused` (the server no longer knows the device), `network`, `certificate` (the server's TLS certificate was not accepted) |
 | `auth.logout` | - | `{server_revoked}`; the core's refresh token is revoked and everything the core runs ends |
 | `auth.refresh_token` | - | `{device_id, rotation, refresh_token}`; only a core that keeps its refresh token in memory (else `refresh_token_in_key_store`) |
 

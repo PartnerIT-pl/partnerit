@@ -45,6 +45,8 @@ impl AuthError {
             AuthError::Network(_) => "network",
             AuthError::Certificate => "certificate",
             AuthError::ServerStatus(_) => "server_status",
+            // The server no longer knows the device (revoked or deleted): the window tells it apart from other refusals.
+            AuthError::Rejected { error, .. } if error == "invalid_client" => "device_refused",
             AuthError::Rejected { .. } => "rejected",
             AuthError::Protocol(_) => "protocol",
             AuthError::Ticket(_) => "ticket_invalid",

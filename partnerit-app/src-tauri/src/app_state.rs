@@ -172,6 +172,7 @@ fn login_error_code(core: &str) -> &'static str {
     match core {
         "network" | "server_status" => "unreachable",
         "login_timeout" | "no_login_in_progress" => "timeout",
+        "device_refused" => "device_refused",
         "rejected" | "authorization_denied" => "refused",
         "protocol" | "ticket_invalid" | "issuer_mismatch" => "protocol",
         "certificate" => "certificate",
@@ -749,6 +750,7 @@ mod tests {
         assert_eq!(login_error_code("network"), "unreachable");
         assert_eq!(login_error_code("login_timeout"), "timeout");
         assert_eq!(login_error_code("rejected"), "refused");
+        assert_eq!(login_error_code("device_refused"), "device_refused");
         assert_eq!(login_error_code("issuer_mismatch"), "protocol");
         assert_eq!(login_error_code("owner_mismatch"), "owner_mismatch");
         assert_eq!(login_error_code("certificate"), "certificate");

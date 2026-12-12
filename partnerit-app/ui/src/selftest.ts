@@ -2481,8 +2481,8 @@ Then report the exact output of step 2.`
     })
     await step('the server refuses the device revoked during the next login, and the screen says so', async () => {
       byId('login-button')!.click()
-      // The core reports a refused token exchange as `rejected`, which the window shows as "the server refused the login".
-      const detail = await loginError('refused', 60000)
+      // The core reports the token exchange of a revoked device as `device_refused`, which the page shows as such.
+      const detail = await loginError('device_refused', 60000)
       loginFormUsable()
       return detail
     })
