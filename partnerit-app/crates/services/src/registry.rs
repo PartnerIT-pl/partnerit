@@ -55,7 +55,9 @@
 //!   `HostRow = {host_id, short_id, machine_name|null, address|null, addresses:[string], first_seen, last_seen,
 //!   system_ids:[uuid]}` (`address` is the one seen last; the times are `YYYY-MM-DDTHH:MM:SS.mmmZ`; hosts by `last_seen`,
 //!   newest first; `system_ids` are all the systems of the host in the order they were added, `[]` for none). A host
-//!   in several systems is listed in `hosts` of each of them, as the same `HostRow`.
+//!   in several systems is listed in `hosts` of each of them, as the same `HostRow`. `reachable_from` of a `HostRow` is
+//!   `[{instance, host, account, last_connected}]`, the cores the host is reached from, newest connection first
+//!   (`host` and `account` are those of the core's computer and account; the core of the payload is this core).
 //! - `registry_hosts_unassigned` → `[HostRow]`, the hosts that have no system (the dialog's candidates), newest first.
 //! - `registry_system_create {hostId, name, prefix, area?}` → `{system:{id, name, prefix, area, created_at,
 //!   created_by}, host:HostRow, documents}`: creates a system (new UUID) and assigns the host to it in one step. The
@@ -227,6 +229,19 @@ pub struct HostRow {
     /// The other hosts that share a fingerprint with this one under a different machine name (clones, job-7t6); empty
     /// when there are none.
     pub duplicate_of: Vec<DuplicateRow>,
+    /// The cores the host is reached from, the newest connection first (this core's own entry and the ones the server's
+    /// shared registry gave); empty while no core has connected to it.
+    pub reachable_from: Vec<ReachRow>,
+}
+
+/// One core a host is reached from: the core's instance, the computer and the account it runs under, and the time of
+/// its last connection to the host (`YYYY-MM-DDTHH:MM:SS.mmmZ`). The core's own instance is the one in the payload's `core`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReachRow {
+    pub instance: String,
+    pub host: String,
+    pub account: String,
+    pub last_connected: String,
 }
 
 /// One clone of a host: where its keys are duplicated.
@@ -299,6 +314,12 @@ pub fn host_row(h: &Host, clones: &Clones) -> HostRow {
             .get(&h.id)
             .map(|list| list.iter().map(|c| DuplicateRow { host_id: c.host_id.clone(), machine_name: c.machine_name.as_deref().map(shown), kinds: c.kinds.clone() }).collect())
             .unwrap_or_default(),
+        reachable_from: {
+            let mut list: Vec<ReachRow> =
+                h.reachable_from.iter().map(|r| ReachRow { instance: r.instance.clone(), host: shown(&r.host), account: shown(&r.account), last_connected: r.last_connected.clone() }).collect();
+            list.sort_by(|a, b| b.last_connected.cmp(&a.last_connected).then_with(|| a.instance.cmp(&b.instance)));
+            list
+        },
     }
 }
 
@@ -664,6 +685,19 @@ mod tests {
         let p = system_create(&f.registry, None, &a.id, "Shop", "shop", None, BY).unwrap();
         assert_eq!(p.host.duplicate_of.len(), 1);
         assert_eq!(systems_list(&f.registry)[0].hosts[0].duplicate_of[0].host_id, b.id);
+    }
+
+    #[test]
+    fn the_cores_a_host_is_reached_from_come_with_its_row_newest_first() {
+        let f = fixture();
+        let h = host(&f.registry, 1, "web01");
+        let entry = |i: &str, at: &str| partnerit_feed::partnerit_systems::Reach { instance: i.into(), host: format!("pc-{i}"), account: "account-fake".into(), last_connected: at.into() };
+        f.registry.merge_reach(&h.id, &[entry("core-old", "2026-12-01T10:00:00.000Z"), entry("core-new", "2026-12-02T10:00:00.000Z")]).unwrap();
+        let rows = hosts_unassigned(&f.registry);
+        let row = rows.iter().find(|r| r.host_id == h.id).unwrap();
+        assert_eq!(row.reachable_from.iter().map(|r| r.instance.as_str()).collect::<Vec<_>>(), ["core-new", "core-old"]);
+        let json = serde_json::to_value(row).unwrap();
+        assert_eq!(json["reachable_from"][0], serde_json::json!({"instance": "core-new", "host": "pc-core-new", "account": "account-fake", "last_connected": "2026-12-02T10:00:00.000Z"}));
     }
 
     #[test]

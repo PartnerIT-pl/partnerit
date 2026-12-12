@@ -1298,6 +1298,8 @@ mod tests {
             "kb_system", "kb_search", "kb_collect", "kb_note", "`knowledge` field", "exist only when your tool list has them", "Never put a secret in a note",
             // A host in several systems (job-1tm.2).
             "knowledge.systems", "system_required", "not_in_system",
+            // The cores a host is reached from (job-4lj.72).
+            "`reachable_from`", "`hosts_reachable_from`", "`this_core`", "do not try to connect from this", "which of the listed cores to use",
             // Knowledge from all work (job-4lj.73): facts from every channel, web panels included, the RDP collection, the person decides
             // an ambiguous host.
             "kb_fact", "web administration panel", "Telnet or serial console", "also when your task was about", "serves the panel", "record it at once", "`conflict`", "with the RDP session", "host_ambiguous", "Never put a secret in a note or a fact",

@@ -35,6 +35,7 @@ impl KnowledgeLayer {
             },
             "more": "kb_system gives the whole document of a system or of this host; kb_search finds facts and notes; kb_note records what you learn that is not in the facts (name the system the note is about when the host is in several).",
         });
+        self.add_reach(&mut v, &host);
         if systems.is_empty() {
             // Only a host with no system has a digest and issues of its own.
             let digest = self.kb.system_digest(&Target::Host(host.id.clone()), &self.catalog(), self.options.digest_bytes).unwrap_or_else(|e| format!("(the digest could not be made: {e})"));

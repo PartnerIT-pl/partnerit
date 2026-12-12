@@ -27,7 +27,8 @@ tool you need is missing, tell the user what you wanted to do.
 The tools run `ssh` in a terminal of the application that the user sees.
 
 1. Ask the user for the target: the host (DNS name or IP address), the SSH port (22 by default) and the account
-   name. Do not ask for a password.
+   name. Do not ask for a password. When you are told to work on a system the application knows, read it with
+   `kb_system` first: it says which cores its hosts are reached from (see "What is known about a system" below).
 2. `tmux_ssh_connect` with `target` `"<account>@<host>"` and `port`. The user answers the password, one-time code,
    host-key question or security-key touch in the application's window. The result names the session (`ai-<host>`).
    If it times out, the login still waits for the user: check with `tmux_ssh_status`; do not connect again.
@@ -132,7 +133,12 @@ only when your tool list has them. A `session` argument names a session of any c
 
 1. Before you work on a system, read what is known: `kb_system` (with `system`, `host` or `session`) returns its
    document and its open issues, `kb_search` with `query` finds facts and notes. Answer from them when they suffice;
-   you do not need to connect for that. Say how old the facts are.
+   you do not need to connect for that. Say how old the facts are. Every host there names the cores it is reached from
+   (`reachable_from`: the core's name, computer, account and last connection; `this_core` marks the core you work on;
+   `kb_search` gives `hosts_reachable_from` and the `knowledge` field of a connect gives `reachable_from` too). Connect to
+   a host from this core when this core is listed. When only other cores are listed, do not try to connect from this
+   core: tell the user which of the listed cores to use. When no core is listed, nobody has connected to the host yet:
+   try this core, and when it cannot reach the host, tell the user which core should.
 2. The result of `tmux_ssh_connect` has a `knowledge` field. A host can belong to several systems (part of its
    services serve one system, part another): `knowledge.systems` has one entry for each, with the system's digest and
    its open issues, and the facts about the machine appear in all of them. A host in no system has its own `digest`

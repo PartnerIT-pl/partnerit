@@ -24,6 +24,11 @@
 //! key changed, whose machine name changed, whose key could not be read, or that several hosts match is not collected
 //! and not described until the person decides.
 //!
+//! Every session of the core that is resolved to a host records the core in the host's `reachable_from`
+//! ([`KnowledgeLayer::set_core`], `partnerit_systems::Registry::record_reach`), and `kb_system`, `kb_search` and the
+//! connect digest list the cores a host is reached from with `this_core` marking the core the tools run on, and say
+//! what to do: connect from this core when it is listed, otherwise tell the person which core to use.
+//!
 //! Not here: the window's wiring of the sources (`partnerit-services`) and the view of the documents.
 
 pub mod collect;
@@ -77,7 +82,7 @@ pub fn register_tools_with(
     settings: Settings,
     options: Options,
 ) -> Result<Arc<KnowledgeLayer>, RegistryError> {
-    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), sources: Default::default() });
+    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), sources: Default::default(), core: Default::default() });
     tools::register(registry, &layer)?;
     // Without a hook the connect result is as before; a second layer does not replace the first.
     ssh.set_connect_hook(layer.clone());

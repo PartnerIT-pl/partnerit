@@ -876,7 +876,7 @@ impl Services {
                 None
             }
         };
-        let observer = systems.as_ref().map(|s| observe_connects(&self.me, &host, &ssh, s));
+        let observer = systems.as_ref().map(|s| observe_connects(&self.me, &host, &ssh, s, core_ref(&self.core)));
         let kb_beads = beads.clone();
 
         // The synchronisation, then the sink chain of the incident routes: the queue first, then the store with its audit
@@ -909,6 +909,7 @@ impl Services {
                     Ok(layer) => {
                         // The layer records a new host while the connect runs (its `knowledge` field), before the
                         // observer below sees the connect finish; it announces the host, the observer then finds it known.
+                        layer.set_core(core_ref(&self.core));
                         let me = self.me.clone();
                         layer.on_new_host(Arc::new(move |host| announce_recorded(&me, host)));
                         // The RDP, VNC and web sessions: the tools find their hosts too, and the Windows collectors run
@@ -1241,11 +1242,23 @@ fn announce_recorded(services: &Weak<Services>, host: partnerit_systems::Host) {
     crate::registry::announce_new_host(services, host);
 }
 
+/// The core as the registry's hosts name it.
+fn core_ref(core: &CoreContext) -> partnerit_systems::CoreRef {
+    partnerit_systems::CoreRef { instance: core.instance.clone(), host: core.host.clone(), account: core.account.clone() }
+}
+
+/// Records that this core connected to the host (a first connection, or one after the refresh period, is a change).
+fn record_reach(systems: &Registry, host: &partnerit_systems::Host, core: &partnerit_systems::CoreRef) {
+    if let Err(e) = systems.record_reach(&host.id, core) {
+        eprintln!("[PartnerIT] the core could not be recorded for host {}: {e}", host.short_id());
+    }
+}
+
 /// After every successful `tmux_ssh_connect`, the registry observes the host evidence of every session that has it
 /// (observing a known host again changes nothing), so the hosts the user connects to are recorded. No question is
 /// asked here: a new host is announced to the page with what the server knows about it (`registry.rs`), and the
 /// naming dialog is a separate interface package; a changed key or machine name is only logged.
-fn observe_connects(services: &Weak<Services>, host: &Host, ssh: &Arc<SshManager>, systems: &Arc<Registry>) -> tokio::task::JoinHandle<()> {
+fn observe_connects(services: &Weak<Services>, host: &Host, ssh: &Arc<SshManager>, systems: &Arc<Registry>, core: partnerit_systems::CoreRef) -> tokio::task::JoinHandle<()> {
     let services = services.clone();
     let mut rx = host.subscribe();
     let ssh = Arc::downgrade(ssh);
@@ -1261,7 +1274,10 @@ fn observe_connects(services: &Weak<Services>, host: &Host, ssh: &Arc<SshManager
             for session in ssh.list() {
                 let Some(evidence) = ssh.host_evidence(&session.name) else { continue };
                 match systems.observe(&evidence) {
-                    Ok(partnerit_systems::Observation::New { host }) => announce_recorded(&services, host),
+                    Ok(partnerit_systems::Observation::New { host }) => {
+                        record_reach(&systems, &host, &core);
+                        announce_recorded(&services, host)
+                    }
                     Ok(partnerit_systems::Observation::KeyChanged { host }) => eprintln!(
                         "[PartnerIT] the host key of {} changed (known host {}); nothing recorded",
                         evidence.address,
@@ -1271,6 +1287,7 @@ fn observe_connects(services: &Weak<Services>, host: &Host, ssh: &Arc<SshManager
                         "[PartnerIT] host {} reports another machine name; nothing recorded",
                         host.short_id()
                     ),
+                    Ok(partnerit_systems::Observation::Known { host, .. }) => record_reach(&systems, &host, &core),
                     Ok(_) => {}
                     Err(e) => eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address),
                 }

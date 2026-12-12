@@ -229,3 +229,58 @@ async fn a_name_two_protocols_share_needs_the_protocol() {
     assert!(err, "an unknown protocol is refused: {text}");
     fx.finish().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tools_tell_which_cores_a_host_is_reached_from() {
+    let script = Script::new();
+    let Some(fx) = Fx::new("tools_tell_which_cores_a_host_is_reached_from", script, |_| {}).await else { return };
+    let data = tempfile::tempdir().unwrap();
+    let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
+    std::fs::create_dir_all(data.path().join("registry")).unwrap();
+    let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
+    let host = Host::new(HostConfig { app_version: "test".into(), user_id: None }, fx.audit.clone());
+    let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    layer.set_core(partnerit_systems::CoreRef { instance: "core-aaaa".into(), host: "ws1".into(), account: "account-fake".into() });
+    let panel = systems.create_host(&partnerit_systems::Evidence::new("panel.example.test", 22, Some("panel"), vec![ssh_fp("cGFuZWxmYWtla2V5")])).unwrap();
+    let db = systems.create_host(&partnerit_systems::Evidence::new("db.example.test", 22, Some("db"), vec![ssh_fp("ZGJmYWtla2V5")])).unwrap();
+    let other = |instance: &str, host: &str| partnerit_systems::Reach { instance: instance.into(), host: host.into(), account: "account-fake".into(), last_connected: "2026-12-01T10:00:00.000Z".into() };
+    systems.merge_reach(&panel.id, &[other("core-bbbb", "jump1")]).unwrap();
+    systems.merge_reach(&db.id, &[other("core-bbbb", "jump1"), other("core-cccc", "jump2")]).unwrap();
+    layer.add_session_source(Fake::new("web", vec![("ai-panel", web_far_end("https://panel.example.test/dashboard"))]));
+
+    let call = |args: Value| {
+        let host = host.clone();
+        async move {
+            let (text, is_error) = host.call_tool_direct(&conv(72), CliKind::Claude, "kb_system", args.as_object().cloned()).await;
+            assert!(!is_error, "{text}");
+            serde_json::from_str::<Value>(&text).unwrap()
+        }
+    };
+    let names = |v: &Value| v["reachable_from"].as_array().unwrap().iter().map(|e| (e["instance"].as_str().unwrap().to_string(), e["this_core"].as_bool().unwrap())).collect::<Vec<_>>();
+
+    // A host this core never connected to: the other cores are listed, none is this one, and the advice says to name a core.
+    let v = call(json!({"host": db.id})).await;
+    assert_eq!(names(&v), [("core-bbbb".to_string(), false), ("core-cccc".to_string(), false)]);
+    assert_eq!(v["reachable_from"][0]["name"], "account-fake@jump1");
+    assert!(v["reachable_from_advice"].as_str().unwrap().contains("tell the person which of the listed cores to use"), "{v}");
+    assert!(systems.host(&db.id).unwrap().reachable_from.iter().all(|r| r.instance != "core-aaaa"), "naming a host records no connection");
+
+    // A session of this core that reaches the host records this core, which is then listed first.
+    let v = call(json!({"session": "ai-panel"})).await;
+    assert_eq!(names(&v), [("core-aaaa".to_string(), true), ("core-bbbb".to_string(), false)]);
+    assert!(v["reachable_from_advice"].as_str().unwrap().contains("connect from this core"), "{v}");
+    assert_eq!(systems.host(&panel.id).unwrap().reachable_from.len(), 2);
+
+    // A system lists the cores per host; a search lists them for the hosts of its hits.
+    let shop = systems.create_system("Example shop", "shop", None, "partnerit-test-user").unwrap();
+    systems.assign(&panel.id, &shop.id).unwrap();
+    let v = call(json!({"system": "shop"})).await;
+    assert_eq!(v["hosts_total"], 1);
+    assert_eq!(v["hosts"][0]["reachable_from"][0]["this_core"], true);
+    let (text, err) = host.call_tool_direct(&conv(72), CliKind::Claude, "kb_search", json!({"query": "panel"}).as_object().cloned()).await;
+    assert!(!err, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["hosts_reachable_from"][&panel.id]["reachable_from"][0]["this_core"], true, "{v}");
+    fx.finish().await;
+}

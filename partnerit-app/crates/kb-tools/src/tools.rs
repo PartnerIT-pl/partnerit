@@ -23,6 +23,10 @@ use crate::layer::{clean, host_label, HostOf, KnowledgeLayer, SessionRef};
 /// Names of every tool this module registers.
 pub const TOOL_NAMES: &[&str] = &["kb_collect", "kb_system", "kb_search", "kb_note", "kb_fact"];
 
+/// The most hosts of a system whose cores `kb_system` lists, and of the hits whose cores `kb_search` lists.
+const SYSTEM_HOSTS_SHOWN: usize = 50;
+const SEARCH_HOSTS_SHOWN: usize = 20;
+
 /// Most bytes of a tool result.
 const MAX_RESULT_BYTES: usize = 48 * 1024;
 
@@ -282,6 +286,20 @@ impl KnowledgeLayer {
         }
         if let Some(h) = &r.host {
             v["host_label"] = json!(host_label(h));
+            self.add_reach(&mut v, h);
+        } else if r.system.is_some() {
+            // A system: the cores each of its hosts is reached from (the first hosts only, so the result stays bounded).
+            let shown: Vec<Value> = hosts
+                .iter()
+                .take(SYSTEM_HOSTS_SHOWN)
+                .map(|h| {
+                    let mut e = json!({"host": h.id, "host_label": host_label(h)});
+                    self.add_reach(&mut e, h);
+                    e
+                })
+                .collect();
+            v["hosts"] = Value::Array(shown);
+            v["hosts_total"] = json!(hosts.len());
         }
         if let Some(s) = &r.session {
             v["session"] = json!({"name": s.name, "protocol": s.protocol});
@@ -326,6 +344,24 @@ impl KnowledgeLayer {
         let catalog = self.catalog();
         let res = partnerit_kb::kb_search(&self.kb, &catalog, &KbSearchArgs { query: query.to_string(), system, host, limit }).map_err(|e| fail("invalid_argument", e.to_string()))?;
         let mut v = serde_json::to_value(&res).unwrap_or_default();
+        // The cores the hosts of the hits are reached from (the first hosts only).
+        let mut seen: Vec<&str> = Vec::new();
+        for id in res.hits.iter().filter_map(|h| h.host_id.as_deref()) {
+            if !seen.contains(&id) && seen.len() < SEARCH_HOSTS_SHOWN {
+                seen.push(id);
+            }
+        }
+        let mut reach = Map::new();
+        for id in seen {
+            if let Some(h) = self.systems.host(id) {
+                let mut e = json!({});
+                self.add_reach(&mut e, &h);
+                reach.insert(id.to_string(), e);
+            }
+        }
+        if !reach.is_empty() {
+            v["hosts_reachable_from"] = Value::Object(reach);
+        }
         if res.hits.is_empty() {
             v["note"] = json!("No match. Facts exist only for hosts someone collected (kb_collect); kb_system shows what is known about a system.");
         }
@@ -559,7 +595,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     )?;
     reg(
         "kb_system",
-        "What the knowledge base knows about a system or a host, without connecting to it: a short digest, the generated description document (system version, resources, network, listening ports, services, ... each value with its source command and date; the facts agents recorded, with any conflict with a collected value; then the notes of people and agents), how old the facts are, and the open issues of the system. For a host in several systems the result lists them under `systems`, each with its open issues, and the document groups the host's notes by system. Name the system by its prefix or id, a host by its id or short id, or a connected session; an unknown name returns the list of what exists. Use it before you connect when you are asked about a system.",
+        "What the knowledge base knows about a system or a host, without connecting to it: a short digest, the generated description document (system version, resources, network, listening ports, services, ... each value with its source command and date; the facts agents recorded, with any conflict with a collected value; then the notes of people and agents), how old the facts are, and the open issues of the system. For a host in several systems the result lists them under `systems`, each with its open issues, and the document groups the host's notes by system. Name the system by its prefix or id, a host by its id or short id, or a connected session; an unknown name returns the list of what exists. Use it before you connect when you are asked about a system. `reachable_from` lists the cores the host is reached from (per host under `hosts` for a system) with `this_core` marking this one: connect from this core when it is listed; when only other cores are, tell the person which core to use instead of trying a connection from this one.",
         obj(
             json!({
                 "system": {"type": "string", "description": "The system's prefix (for example web1) or id"},
@@ -575,7 +611,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     )?;
     reg(
         "kb_search",
-        "Search the knowledge base (facts collected from hosts, facts agents recorded, notes, and the names of systems and hosts) for words, for example a package, a port, a service, a version or a host name. Returns the best hits with the system, host, fact key, value excerpt, date and source (the collector, or the agent with the protocol and session).",
+        "Search the knowledge base (facts collected from hosts, facts agents recorded, notes, and the names of systems and hosts) for words, for example a package, a port, a service, a version or a host name. Returns the best hits with the system, host, fact key, value excerpt, date and source (the collector, or the agent with the protocol and session), and `hosts_reachable_from`: for the hosts of the hits, the cores they are reached from (`this_core` marks this one; connect from this core when it is listed, otherwise tell the person which core to use).",
         obj(
             json!({
                 "query": {"type": "string", "description": "Words to look for"},

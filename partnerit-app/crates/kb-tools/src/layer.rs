@@ -3,7 +3,7 @@
 //! of that session, builds the catalogue of names, keeps the knowledge base's placement of a host in step with the
 //! registry, reads the open issues of a system without writing, and says how old the facts are.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use partnerit_audit::Writer;
@@ -11,7 +11,7 @@ use partnerit_beads::{Beads, Filter, Target as BeadsTarget};
 use partnerit_kb::{Catalog, HostInfo, Kb, SystemInfo, Target};
 use partnerit_secrets::IncidentSink;
 use partnerit_ssh::SshManager;
-use partnerit_systems::{Host, Observation, Registry, System};
+use partnerit_systems::{CoreRef, Host, Observation, Reach, Registry, System};
 use serde_json::{json, Value};
 use time::OffsetDateTime;
 
@@ -61,6 +61,8 @@ pub struct KnowledgeLayer {
     pub(crate) new_host: Mutex<Option<NewHostCallback>>,
     /// The sessions of the other protocols (see [`KnowledgeLayer::add_session_source`]).
     pub(crate) sources: Mutex<Vec<Arc<dyn SessionSource>>>,
+    /// This core ([`KnowledgeLayer::set_core`]): the core whose sessions this layer resolves to hosts.
+    pub(crate) core: OnceLock<CoreRef>,
 }
 
 /// A session a tool call means: its protocol and name, and the source that has it (`None` for SSH).
@@ -79,6 +81,9 @@ pub(crate) enum HostOf {
     Known(Host),
     Refused { status: &'static str, message: String },
 }
+
+/// The most cores listed for one host in a result.
+pub(crate) const REACH_SHOWN: usize = 10;
 
 /// How many of a host's systems get their whole digest in one result (see [`KnowledgeLayer::system_entries`]).
 pub(crate) const FULL_DIGESTS: usize = 3;
@@ -150,6 +155,58 @@ impl KnowledgeLayer {
     /// per host, so the function is called exactly once; it must not block. It replaces a function set earlier.
     pub fn on_new_host(&self, f: NewHostCallback) {
         *self.new_host.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
+    }
+
+    /// Names the core this layer works for. From then on every session of the core that is resolved to a host of the
+    /// registry records the core in that host's `reachable_from`, and the tools tell which listed core is this one.
+    /// Set once; a second call is ignored.
+    pub fn set_core(&self, core: CoreRef) {
+        let _ = self.core.set(core);
+    }
+
+    /// Records that this core reached the host, when the core is named and the host is the registry's.
+    fn reached(&self, host: HostOf) -> HostOf {
+        let (HostOf::Known(h), Some(core)) = (&host, self.core.get()) else { return host };
+        match self.systems.record_reach(&h.id, core) {
+            // The host as the registry holds it now, with this core in `reachable_from`.
+            Ok(_) => HostOf::Known(self.systems.host(&h.id).unwrap_or_else(|| h.clone())),
+            Err(e) => {
+                eprintln!("[PartnerIT] the core could not be recorded for host {}: {e}", h.short_id());
+                host
+            }
+        }
+    }
+
+    /// The cores a host is reached from, for an agent: the entries of `Host::reachable_from`, this core first and then
+    /// the newest connection first (at most [`REACH_SHOWN`]), and what to do with them.
+    pub(crate) fn reachable_from(&self, host: &Host) -> (Value, String) {
+        let me = self.core.get().map(|c| c.instance.as_str());
+        let mut list: Vec<&Reach> = host.reachable_from.iter().collect();
+        list.sort_by(|a, b| (Some(b.instance.as_str()) == me).cmp(&(Some(a.instance.as_str()) == me)).then_with(|| b.last_connected.cmp(&a.last_connected)));
+        let this_listed = list.first().is_some_and(|r| Some(r.instance.as_str()) == me);
+        let entries: Vec<Value> = list
+            .iter()
+            .take(REACH_SHOWN)
+            .map(|r| {
+                let (core_host, account) = (clean(&r.host), clean(&r.account));
+                json!({"name": format!("{account}@{core_host}"), "instance": r.instance, "host": core_host, "account": account, "last_connected": r.last_connected, "this_core": Some(r.instance.as_str()) == me})
+            })
+            .collect();
+        let advice = if this_listed {
+            "This core has connected to this host: connect from this core.".to_string()
+        } else if list.is_empty() {
+            "No core is known to have connected to this host yet. Try to connect from this core; when that does not work, tell the person which core should be used.".to_string()
+        } else {
+            "This core has not connected to this host, only the cores listed have. Do not try to connect from this core: tell the person which of the listed cores to use (by its name).".to_string()
+        };
+        (Value::Array(entries), advice)
+    }
+
+    /// Adds `reachable_from` and `reachable_from_advice` for `host` to a result object.
+    pub(crate) fn add_reach(&self, v: &mut Value, host: &Host) {
+        let (list, advice) = self.reachable_from(host);
+        v["reachable_from"] = list;
+        v["reachable_from_advice"] = json!(advice);
     }
 
     pub(crate) fn ssh(&self) -> Option<Arc<SshManager>> {
@@ -239,7 +296,11 @@ impl KnowledgeLayer {
 
     /// The registry's host of a session of any protocol (see [`crate::sources`] for the rules of RDP, VNC and web).
     pub(crate) fn host_of(&self, s: &SessionRef) -> HostOf {
-        let Some(src) = &s.source else { return self.host_of_session(&s.name) };
+        self.reached(self.resolve_host_of(s))
+    }
+
+    fn resolve_host_of(&self, s: &SessionRef) -> HostOf {
+        let Some(src) = &s.source else { return self.resolve_ssh_host(&s.name) };
         let session = &s.name;
         match src.far_end(session) {
             None => HostOf::Refused { status: "unknown_session", message: format!("The {} session '{session}' is no longer open.", s.protocol) },
@@ -310,6 +371,10 @@ impl KnowledgeLayer {
     /// The registry's host of a logged-in SSH session. Observing a known host again changes nothing; a new one is
     /// recorded (as the window does after every connect). Facts are filed only for a host the registry is sure of.
     pub(crate) fn host_of_session(&self, session: &str) -> HostOf {
+        self.reached(self.resolve_ssh_host(session))
+    }
+
+    fn resolve_ssh_host(&self, session: &str) -> HostOf {
         let Some(ssh) = self.ssh() else {
             return HostOf::Refused { status: "no_ssh", message: "The SSH layer is not available.".into() };
         };
