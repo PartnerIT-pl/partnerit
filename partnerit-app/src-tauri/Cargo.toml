@@ -63,3 +63,6 @@ tempfile = "=3.27.0"
 # The list of cores is tested against a core in the test's process that accepts WSS (src/cores.rs).
 partnerit-core = { path = "../../partnerit-core" }
 partnerit-services = { path = "../crates/services" }
+# The in-process fake of the server's OAuth endpoints (crates/auth/tests/common), which src/sso.rs includes for the
+# single sign-on between two cores.
+ed25519-dalek = "3"

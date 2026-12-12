@@ -610,7 +610,7 @@ pub fn core_link_retry(controller: State<'_, Arc<Controller>>) -> Result<View, A
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn paired() -> Paired {
@@ -676,21 +676,28 @@ mod tests {
 
     /// Register, link, unregister against a core in this process that accepts WSS: the window's TCP connection is
     /// handed to the core as the front listener hands it.
-    mod with_a_core {
+    pub(crate) mod with_a_core {
         use super::*;
         use partnerit_core::config::Switches;
+        use partnerit_core::login::LoginSettings;
         use partnerit_core::{Program, Settings};
         use partnerit_link::{CodeFile, WindowKeyPair};
         use partnerit_services::rt;
         use tokio::net::TcpListener;
 
-        struct TestCore {
+        pub(crate) struct TestCore {
             program: Option<Program>,
             dir: tempfile::TempDir,
         }
 
         impl TestCore {
             fn start(server: Option<&str>) -> TestCore {
+                // A server-mode core is only reported here (its work mode), never logged in.
+                TestCore::start_with(server, None)
+            }
+
+            /// A core of the server mode with `server` (`None`: standalone), logged in through `login` when given.
+            pub(crate) fn start_with(server: Option<&str>, login: Option<LoginSettings>) -> TestCore {
                 let dir = tempfile::Builder::new().prefix("pw-").tempdir_in("/tmp").unwrap();
                 let settings = Settings {
                     state_dir: dir.path().join("s"),
@@ -699,9 +706,8 @@ mod tests {
                     resource_dir: None,
                     env: vec![("PATH".into(), "/usr/bin:/bin".into())],
                     hooks: Default::default(),
-                    // A server-mode core is only reported here (its work mode), never logged in.
                     work_mode: partnerit_core::work_mode::WorkModeConfig::fixed(server.map(str::to_string)),
-                    login: None,
+                    login,
                     switches: Switches { ssh: false, wss: true },
                     wss_tls: Default::default(),
                     display: false,
@@ -710,12 +716,12 @@ mod tests {
                 TestCore { program: Some(program), dir }
             }
 
-            fn code(&self) -> PairingCode {
+            pub(crate) fn code(&self) -> PairingCode {
                 CodeFile::in_dir(&self.dir.path().join("s")).issue().unwrap()
             }
 
             /// Hands each window connection to this core, as the front listener does.
-            fn dialer(&self) -> Dialer {
+            pub(crate) fn dialer(&self) -> Dialer {
                 let links = self.program.as_ref().unwrap().wss();
                 Arc::new(move |_t: Target| {
                     let links = links.clone();

@@ -466,6 +466,9 @@ are accepted only from the window's authenticated link. A core in the standalone
 | `auth.status` | - | the status (below) |
 | `auth.begin` | - | `{url}`: the authorization request (PKCE, `state`, a loopback redirect nothing serves); the core registers its device first when it has none (named `<host> (<account>)`, with the host and the account as labels) |
 | `auth.complete` | `{callback}`: the address the login view was redirected to | the status; errors `no_login_in_progress`, `not_this_login` (another address or `state`; the login stays open), `owner_mismatch` (another user than the device's owner; nothing is stored), `authorization_denied`, `issuer_mismatch`, `login_timeout`, `rejected`, `device_refused` (the server no longer knows the device), `network`, `certificate` (the server's TLS certificate was not accepted) |
+| `auth.challenge` | - | `{device_id, code_challenge}`: the target of a delegation registers its device first when it has none and keeps a fresh PKCE verifier (S256); a later `auth.challenge` replaces it |
+| `auth.delegate` | `{client_id, code_challenge, window_key, signed_at, signature}`: the window's signed request (below) | `{code, expires_in}`: a one-time code for the target core; the core renews its own ticket first and passes the request on unchanged; errors `not_logged_in`, the server's refusals `signature_required`, `invalid_window_key`, `unknown_window_key`, `window_key_revoked`, `stale_signature`, `invalid_signature`, `stale_ticket`, `invalid_target`, `rate_limited`, `device_revoked` (`delegation_refused` for another answer), and the network errors of `auth.complete` |
+| `auth.complete_delegated` | `{code}`: the code `auth.delegate` answered on the delegating core | the status; the target redeems the code with its verifier (no `redirect_uri`); errors `no_login_in_progress` (no `auth.challenge`), `login_timeout`, `owner_mismatch`, `rejected` (a spent code, or one for an earlier challenge), `device_refused`, `network`, `certificate` |
 | `auth.logout` | - | `{server_revoked}`; the core's refresh token is revoked and everything the core runs ends |
 | `auth.refresh_token` | - | `{device_id, rotation, refresh_token}`; only a core that keeps its refresh token in memory (else `refresh_token_in_key_store`) |
 
@@ -493,6 +496,18 @@ restart the core holds no token: when a window attaches it asks the question `re
 device_id}`, choices `provide` with the token as the answer's `value`, and `none`). The core takes a copy only while it
 holds none and renews with it at once; a copy the server refuses as out of date is dropped and ends nothing (the core is
 then signed in again by delegation or a new login).
+
+**Single sign-on by delegation.** One interactive login signs in every core the window uses. For a core that is not
+signed in (the target), the window asks it for `auth.challenge`, signs the delegation with its window key, and sends
+the signed request to a signed-in core of the same server and user (`auth.delegate`). The signature is Ed25519 over the
+UTF-8 bytes of five lines joined by `\n`, with no trailing newline: `partnerit-delegation-v1`, the delegating core's
+device id, the target's device id, the target's `code_challenge`, and `signed_at` (seconds since the epoch, at most 60
+seconds old when the server checks it). `window_key` is the window's public key and `signature` the 64 bytes, both
+base64url without padding (`partnerit_link::WindowKeyPair::sign_delegation`). The server accepts a window key only when
+it was registered at an interactive login (the window adds `window_key` to the authorization request in its login
+view). The window then hands the code to the target (`auth.complete_delegated`), which gets its own tokens and refresh
+family; the delegating core never sees them. These three commands, like every `auth.*` command, are window commands
+only: an agent's MCP call cannot reach them.
 
 ### 5.7 The relay to the server
 

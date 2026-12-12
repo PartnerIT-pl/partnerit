@@ -77,21 +77,50 @@ impl Mint {
     }
 }
 
+/// The refresh family of one client (device): its current token, the one rotated last and the answer that rotated it.
+#[derive(Default, Clone)]
+pub struct Family {
+    pub current: Option<String>,
+    pub previous: Option<String>,
+    pub last_answer: Option<String>,
+}
+
+/// An authorization code the fake issued: the challenge it is bound to, the redirect (none for a delegated code), the
+/// client, and the window key the authorization request carried.
+#[derive(Clone)]
+pub struct Code {
+    pub challenge: String,
+    pub redirect: Option<String>,
+    pub client: String,
+    pub window_key: Option<String>,
+}
+
 pub struct FakeState {
     pub requests: Vec<(String, String, String)>,
     pub online: bool,
+    /// The device id the next registration answers.
     pub device_id: String,
+    /// Every device id the fake registered (a client the token endpoint knows); `device_id` is always known.
+    pub known: Vec<String>,
     pub registrations: u32,
     pub keys: Vec<(String, SigningKey)>,
     pub sign_kid: String,
     pub ttl: i64,
     pub roles: Vec<String>,
-    pub codes: HashMap<String, (String, String)>,
+    pub codes: HashMap<String, Code>,
+    pub code_counter: u32,
     pub refresh_counter: u32,
-    pub current: Option<String>,
-    pub previous: Option<String>,
-    pub last_answer: Option<String>,
+    /// The refresh families, per client.
+    pub families: HashMap<String, Family>,
     pub reuse_window_open: bool,
+    /// The window keys registered at an interactive login (a code whose authorization request carried `window_key`).
+    pub window_keys: Vec<String>,
+    /// The access tokens issued, with their client and `iat`: the bearer of a delegation must be one of them.
+    pub access_issued: HashMap<String, (String, i64)>,
+    /// The delegations the fake issued a code for: (from, to).
+    pub delegations: Vec<(String, String)>,
+    /// The oldest bearer (seconds since its `iat`) the delegation endpoint takes, as the server's two minutes.
+    pub delegation_ticket_age: i64,
     /// When set, the token endpoint answers with this status and body instead of working.
     pub token_override: Option<(u16, String)>,
     /// While set, the token endpoint holds every request (it answers when the test clears the flag): a test decides
@@ -120,17 +149,21 @@ impl Fake {
             requests: vec![],
             online: true,
             device_id: "partnerit_dev_test-device".into(),
+            known: vec![],
             registrations: 0,
             keys: vec![("k1".into(), signing_key(1))],
             sign_kid: "k1".into(),
             ttl: 3600,
             roles: vec!["manager".into(), "operator".into()],
             codes: HashMap::new(),
+            code_counter: 0,
             refresh_counter: 0,
-            current: None,
-            previous: None,
-            last_answer: None,
+            families: HashMap::new(),
             reuse_window_open: true,
+            window_keys: vec![],
+            access_issued: HashMap::new(),
+            delegations: vec![],
+            delegation_ticket_age: 120,
             token_override: None,
             token_hold: false,
             revocation_endpoint: true,
@@ -169,21 +202,35 @@ impl Fake {
         self.state.lock().unwrap().requests.iter().rev().find(|(_, p, _)| p == path).map(|(_, _, b)| b.clone())
     }
 
-    /// What the server does when the browser's user has logged in: remembers the PKCE challenge and hands out a code.
+    /// What the server does when the browser's user has logged in: remembers the PKCE challenge and hands out a code
+    /// for the device `device_id` names.
     pub fn issue_code(&self, challenge: &str, redirect_uri: &str) -> String {
+        let client = self.state.lock().unwrap().device_id.clone();
+        self.issue_code_for(&client, challenge, Some(redirect_uri), None)
+    }
+
+    pub fn issue_code_for(&self, client: &str, challenge: &str, redirect_uri: Option<&str>, window_key: Option<&str>) -> String {
         let mut state = self.state.lock().unwrap();
-        let code = format!("fake-code-{}", state.codes.len() + 1);
-        state.codes.insert(code.clone(), (challenge.to_string(), redirect_uri.to_string()));
+        state.code_counter += 1;
+        let code = format!("fake-code-{}", state.code_counter);
+        state.codes.insert(code.clone(), Code { challenge: challenge.to_string(), redirect: redirect_uri.map(str::to_string), client: client.to_string(), window_key: window_key.map(str::to_string) });
         code
     }
 
     pub fn access_token(&self) -> String {
-        let state = self.state.lock().unwrap();
-        issue_access(&state, &self.url, self.clock.now())
+        let mut state = self.state.lock().unwrap();
+        let client = state.device_id.clone();
+        issue_access(&mut state, &self.url, self.clock.now(), &client)
     }
 
+    /// The current refresh token of the device `device_id` names.
     pub fn current_refresh(&self) -> Option<String> {
-        self.state.lock().unwrap().current.clone()
+        let state = self.state.lock().unwrap();
+        state.families.get(&state.device_id).and_then(|f| f.current.clone())
+    }
+
+    pub fn current_refresh_of(&self, client: &str) -> Option<String> {
+        self.state.lock().unwrap().families.get(client).and_then(|f| f.current.clone())
     }
 }
 
@@ -196,24 +243,67 @@ impl Drop for Fake {
     }
 }
 
-fn issue_access(state: &FakeState, issuer: &str, now: i64) -> String {
+fn issue_access(state: &mut FakeState, issuer: &str, now: i64, client: &str) -> String {
     let key = state.keys.iter().find(|(kid, _)| *kid == state.sign_kid).map(|(_, k)| k.clone()).unwrap_or_else(|| signing_key(9));
-    let mut mint = Mint::good(issuer, &state.device_id, now);
+    let mut mint = Mint::good(issuer, client, now);
     mint.sub = state.sub.clone();
     mint.kid = state.sign_kid.clone();
     mint.key = key;
     mint.exp = now + state.ttl;
     mint.roles = state.roles.clone();
-    mint.token()
+    let token = mint.token();
+    state.access_issued.insert(token.clone(), (client.to_string(), now));
+    token
 }
 
-fn issue(state: &mut FakeState, issuer: &str, now: i64) -> String {
+fn issue(state: &mut FakeState, issuer: &str, now: i64, client: &str) -> String {
     state.refresh_counter += 1;
     let refresh = format!("fake-refresh-{}", state.refresh_counter);
-    state.previous = state.current.replace(refresh.clone());
-    let answer = json!({"access_token": issue_access(state, issuer, now), "refresh_token": refresh, "expires_in": state.ttl, "token_type": "Bearer"}).to_string();
-    state.last_answer = Some(answer.clone());
+    let access = issue_access(state, issuer, now, client);
+    let answer = json!({"access_token": access, "refresh_token": refresh, "expires_in": state.ttl, "token_type": "Bearer"}).to_string();
+    let family = state.families.entry(client.to_string()).or_default();
+    family.previous = family.current.replace(refresh);
+    family.last_answer = Some(answer.clone());
     answer
+}
+
+/// `POST /api/auth/device/delegate` as the server answers it (`partnerit-server/server/lib/delegation.ts`): a fresh
+/// bearer of a known client, the window's signature by a key registered at an interactive login, a target that is
+/// another known device; the code is bound to the target and its challenge and carries no redirect.
+fn delegate(state: &Arc<Mutex<FakeState>>, now: i64, bearer: Option<&str>, body: &str) -> (u16, String) {
+    let refuse = |status: u16, error: &str| (status, json!({ "error": error }).to_string());
+    let mut s = state.lock().unwrap();
+    let Some((caller, iat)) = bearer.and_then(|b| s.access_issued.get(b).cloned()) else { return refuse(401, "invalid_token") };
+    if now - iat > s.delegation_ticket_age {
+        return refuse(401, "stale_ticket");
+    }
+    let body: Value = serde_json::from_str(body).unwrap_or_default();
+    let text = |k: &str| body.get(k).and_then(Value::as_str).map(str::to_string);
+    let (Some(target), Some(challenge)) = (text("client_id"), text("code_challenge")) else { return refuse(400, "invalid_request") };
+    let (Some(key), Some(signature), Some(signed_at)) = (text("window_key"), text("signature"), body.get("signed_at").and_then(Value::as_i64)) else { return refuse(401, "signature_required") };
+    if !s.window_keys.contains(&key) {
+        return refuse(401, "unknown_window_key");
+    }
+    if now - signed_at > 60 || signed_at - now > 30 {
+        return refuse(401, "stale_signature");
+    }
+    let message = format!("partnerit-delegation-v1\n{caller}\n{target}\n{challenge}\n{signed_at}");
+    let verified = (|| {
+        let key = ed25519_dalek::VerifyingKey::from_bytes(&URL_SAFE_NO_PAD.decode(&key).ok()?.try_into().ok()?).ok()?;
+        let signature = ed25519_dalek::Signature::from_slice(&URL_SAFE_NO_PAD.decode(&signature).ok()?).ok()?;
+        key.verify_strict(message.as_bytes(), &signature).ok()
+    })();
+    if verified.is_none() {
+        return refuse(401, "invalid_signature");
+    }
+    if target == caller || !(s.known.contains(&target) || s.device_id == target) {
+        return refuse(403, "invalid_target");
+    }
+    s.code_counter += 1;
+    let code = format!("fake-delegated-{}", s.code_counter);
+    s.codes.insert(code.clone(), Code { challenge, redirect: None, client: target.clone(), window_key: None });
+    s.delegations.push((caller, target));
+    (200, json!({ "code": code, "expires_in": 60, "resource": RESOURCE }).to_string())
 }
 
 fn serve(mut stream: TcpStream, state: Arc<Mutex<FakeState>>, clock: Arc<ManualClock>, issuer: &str) {
@@ -244,7 +334,12 @@ fn serve(mut stream: TcpStream, state: Arc<Mutex<FakeState>>, clock: Arc<ManualC
     let mut first = head.lines().next().unwrap_or("").split(' ');
     let (method, path) = (first.next().unwrap_or("").to_string(), first.next().unwrap_or("").to_string());
     state.lock().unwrap().requests.push((method.clone(), path.clone(), body.clone()));
-    let (status, text) = route(&state, &clock, issuer, &method, &path, &body);
+    let bearer = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("authorization")).and_then(|(_, v)| v.trim().strip_prefix("Bearer ").map(str::to_string)));
+    let (status, text) = if (method.as_str(), path.as_str()) == ("POST", "/api/auth/device/delegate") {
+        delegate(&state, clock.now(), bearer.as_deref(), &body)
+    } else {
+        route(&state, &clock, issuer, &method, &path, &body)
+    };
     let response = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
     let _ = stream.write_all(response.as_bytes());
 }
@@ -255,7 +350,11 @@ fn route(state: &Arc<Mutex<FakeState>>, clock: &ManualClock, issuer: &str, metho
         ("POST", "/api/auth/device/register") => {
             let mut s = state.lock().unwrap();
             s.registrations += 1;
-            (200, json!({"device_id": s.device_id, "redirect_uris": ["http://127.0.0.1/callback", "http://[::1]/callback"]}).to_string())
+            let id = s.device_id.clone();
+            if !s.known.contains(&id) {
+                s.known.push(id.clone());
+            }
+            (200, json!({"device_id": id, "redirect_uris": ["http://127.0.0.1/callback", "http://[::1]/callback"]}).to_string())
         }
         ("GET", "/api/auth/jwks") => (200, jwks_json(&state.lock().unwrap().keys)),
         ("GET", "/.well-known/oauth-authorization-server") => {
@@ -271,8 +370,10 @@ fn route(state: &Arc<Mutex<FakeState>>, clock: &ManualClock, issuer: &str, metho
             let mut s = state.lock().unwrap();
             if let Some(token) = form.get("token") {
                 s.revoked.push(token.clone());
-                if s.current.as_deref() == Some(token.as_str()) {
-                    s.current = None;
+                for family in s.families.values_mut() {
+                    if family.current.as_deref() == Some(token.as_str()) {
+                        family.current = None;
+                    }
                 }
             }
             (200, "{}".into())
@@ -289,26 +390,34 @@ fn route(state: &Arc<Mutex<FakeState>>, clock: &ManualClock, issuer: &str, metho
             if form.get("resource").map(String::as_str) != Some(RESOURCE) {
                 return (400, json!({"error": "invalid_target"}).to_string());
             }
-            if form.get("client_id") != Some(&s.device_id) {
+            let Some(client) = form.get("client_id").filter(|c| **c == s.device_id || s.known.contains(c)).cloned() else {
                 return (401, json!({"error": "invalid_client"}).to_string());
-            }
+            };
             match form.get("grant_type").map(String::as_str) {
                 Some("authorization_code") => {
-                    let ok = form.get("code").and_then(|c| s.codes.remove(c)).is_some_and(|(challenge, redirect)| {
-                        form.get("code_verifier").is_some_and(|v| code_challenge(v) == challenge) && form.get("redirect_uri") == Some(&redirect)
+                    let code = form.get("code").and_then(|c| s.codes.remove(c));
+                    let ok = code.as_ref().is_some_and(|c| {
+                        c.client == client && form.get("code_verifier").is_some_and(|v| code_challenge(v) == c.challenge) && form.get("redirect_uri") == c.redirect.as_ref()
                     });
                     if ok {
-                        (200, issue(&mut s, issuer, now))
+                        // An interactive login registers the window key its authorization request carried.
+                        if let Some(key) = code.and_then(|c| c.window_key) {
+                            if !s.window_keys.contains(&key) {
+                                s.window_keys.push(key);
+                            }
+                        }
+                        (200, issue(&mut s, issuer, now, &client))
                     } else {
                         (400, json!({"error": "invalid_grant"}).to_string())
                     }
                 }
                 Some("refresh_token") => {
                     let presented = form.get("refresh_token").cloned();
-                    if presented.is_some() && presented == s.current {
-                        (200, issue(&mut s, issuer, now))
-                    } else if presented.is_some() && presented == s.previous && s.reuse_window_open {
-                        (200, s.last_answer.clone().unwrap_or_default())
+                    let family = s.families.get(&client).cloned().unwrap_or_default();
+                    if presented.is_some() && presented == family.current {
+                        (200, issue(&mut s, issuer, now, &client))
+                    } else if presented.is_some() && presented == family.previous && s.reuse_window_open {
+                        (200, family.last_answer.clone().unwrap_or_default())
                     } else {
                         (400, json!({"error": "invalid_grant"}).to_string())
                     }
@@ -361,8 +470,25 @@ impl Rig {
     pub fn redirect_for(&self, authorize_url: &str) -> String {
         let parsed = url::Url::parse(authorize_url).unwrap();
         let q: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
-        let code = self.fake.issue_code(&q["code_challenge"], &q["redirect_uri"]);
+        let code = self.fake.issue_code_for(&q["client_id"], &q["code_challenge"], Some(&q["redirect_uri"]), q.get("window_key").map(String::as_str));
         format!("{}?code={code}&state={}", q["redirect_uri"], q["state"])
+    }
+
+    /// Another core of the same user on this server: its own data directory and store; the fake registers it as
+    /// `device_id`.
+    pub fn other_core(&self, name: &str, device_id: &str, store: Arc<MemoryTokenStore>) -> AuthManager {
+        self.fake.state.lock().unwrap().device_id = device_id.to_string();
+        let mut config = self.config();
+        config.data_dir = self.dir.path().join(name);
+        self.manager_with_store(config, store)
+    }
+
+    /// The login of the window's first core: the authorization request carries the window's key, as the window adds it
+    /// in its login view.
+    pub fn login_with_window_key(&self, manager: &AuthManager, window_key: &str) -> partnerit_auth::Ticket {
+        let mut url = url::Url::parse(&manager.begin().expect("begin")).unwrap();
+        url.query_pairs_mut().append_pair("window_key", window_key);
+        manager.complete(&self.redirect_for(url.as_str())).expect("login succeeds")
     }
 
     /// A core's login as the window drives it: `begin`, the server's page (the fake issues the code), `complete`.

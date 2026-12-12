@@ -7,6 +7,13 @@
 //!     as labels) and answers `{url}`, the authorization request with PKCE; the window shows it in its login view;
 //!   - `auth.complete {callback}` takes the address the login view was redirected to, checks it and exchanges the code;
 //!     a login by another user than the device's owner is refused (`owner_mismatch`);
+//!   - single sign-on by delegation (another core of the same user signed in without typing):
+//!     `auth.challenge` (the target core) registers the device when it has none, keeps a fresh PKCE verifier and
+//!     answers `{device_id, code_challenge}`; `auth.delegate {client_id, code_challenge, window_key, signed_at,
+//!     signature}` (a signed-in core) renews its own ticket and passes the window's signed request on to the server,
+//!     answering `{code, expires_in}`; `auth.complete_delegated {code}` (the target) redeems the code with its verifier
+//!     and answers the status. The window signs every delegation with its window key; this core has none and cannot
+//!     sign one;
 //!   - `auth.logout` revokes the core's refresh token and ends everything the core runs; answers `{server_revoked}`;
 //!   - `auth.refresh_token` answers `{device_id, rotation, refresh_token}` to the window that keeps the copy (only when
 //!     the core keeps its refresh token in memory, see below).
@@ -25,7 +32,7 @@
 //! Every change of the login state is the event `auth` with the [`Status`].
 
 use crate::link_ui::LinkUi;
-use partnerit_auth::{AuthConfig, AuthEvent, AuthManager, EndReason, EventSink, FlowError, KeyringTokenStore, MemoryTokenStore, SessionState, SystemClock, TokenStore};
+use partnerit_auth::{AuthConfig, AuthEvent, AuthManager, DelegationRequest, EndReason, EventSink, FlowError, KeyringTokenStore, MemoryTokenStore, Secret, SessionState, SystemClock, TokenStore};
 use partnerit_services::error::ApiError;
 use partnerit_services::gate::Gate;
 use partnerit_services::rt;
@@ -139,6 +146,8 @@ pub struct Login {
     place: RefreshTokenPlace,
     rotation: AtomicU64,
     login_waiting: AtomicBool,
+    /// A delegated login is being completed: its `LoggedIn` is not an interactive login.
+    delegated_login: AtomicBool,
     /// [`Status::ended`].
     ended: Mutex<Option<&'static str>>,
     /// A hand-back question is open on the current link.
@@ -194,6 +203,7 @@ impl Login {
             place,
             rotation: AtomicU64::new(0),
             login_waiting: AtomicBool::new(false),
+            delegated_login: AtomicBool::new(false),
             ended: Mutex::new(None),
             asking: AtomicBool::new(false),
             stop: stop.clone(),
@@ -312,7 +322,10 @@ fn on_event(login: Option<&Arc<Login>>, gate: &Weak<Gate>, services: &Weak<Servi
     match &event {
         AuthEvent::LoggedIn { .. } | AuthEvent::Renewed { .. } => {
             if let Some(services) = services.upgrade() {
-                if matches!(event, AuthEvent::LoggedIn { .. }) {
+                // A delegated login is recorded with the method of a start from the stored login: the services' login
+                // record knows only `interactive` and `stored`.
+                let delegated = login.is_some_and(|l| l.delegated_login.load(Ordering::SeqCst));
+                if matches!(event, AuthEvent::LoggedIn { .. }) && !delegated {
                     services.note_interactive_login();
                 }
                 services.want();
@@ -386,6 +399,34 @@ pub async fn call(login: Option<&Arc<Login>>, command: &str, args: &RawValue) ->
                 login.login_waiting.store(false, Ordering::SeqCst);
                 login.announce();
             }
+            outcome.map_err(flow)?;
+            Ok(raw(&login.status()))
+        }
+        "auth.challenge" => {
+            let auth = login.auth.clone();
+            let challenge = blocking(move || auth.challenge()).await?.map_err(flow)?;
+            Ok(raw(&challenge))
+        }
+        "auth.delegate" => {
+            // The window's signed request, passed on unchanged: this core has no window key and cannot sign one.
+            let request: DelegationRequest = serde_json::from_str(args.get()).map_err(invalid)?;
+            let auth = login.auth.clone();
+            let delegated = blocking(move || auth.delegate(&request)).await?.map_err(flow)?;
+            // The code is bound to the target's challenge, which only the target's verifier redeems; neither end logs
+            // a command's result.
+            Ok(raw(&json!({ "code": delegated.code.expose(), "expires_in": delegated.expires_in })))
+        }
+        "auth.complete_delegated" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                code: String,
+            }
+            let a: A = serde_json::from_str(args.get()).map_err(invalid)?;
+            let auth = login.auth.clone();
+            login.delegated_login.store(true, Ordering::SeqCst);
+            let outcome = blocking(move || auth.complete_delegated(&Secret::new(a.code))).await?;
+            login.delegated_login.store(false, Ordering::SeqCst);
             outcome.map_err(flow)?;
             Ok(raw(&login.status()))
         }

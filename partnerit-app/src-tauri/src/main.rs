@@ -22,6 +22,7 @@ mod settings;
 mod sidecar;
 mod ssh_link;
 mod terminals;
+mod sso;
 mod token_copy;
 mod views;
 

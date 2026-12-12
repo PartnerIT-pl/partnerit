@@ -90,6 +90,39 @@ pub enum FlowError {
     /// A refresh token is held already: a copy is taken only when the core has none, so it never replaces a live one.
     #[error("a refresh token is held already")]
     RefreshTokenHeld,
+    /// The server refused a delegation ([`crate::AuthManager::delegate`]). The code is one of
+    /// [`DELEGATION_REFUSALS`], or `delegation_refused` for an answer outside that list.
+    #[error("the server refused the delegation: {0}")]
+    DelegationRefused(&'static str),
+}
+
+/// The refusals of `POST /api/auth/device/delegate` the window tells apart (`docs/spikes/sso-window-key.md`): sign again
+/// (`stale_signature`), sign in interactively (`unknown_window_key`), the window key was revoked (`window_key_revoked`),
+/// try another delegating core or nothing (`invalid_target`, `stale_ticket`, `rate_limited`, …).
+pub const DELEGATION_REFUSALS: &[&str] = &[
+    "signature_required",
+    "invalid_window_key",
+    "unknown_window_key",
+    "window_key_revoked",
+    "stale_signature",
+    "invalid_signature",
+    "stale_ticket",
+    "invalid_target",
+    "rate_limited",
+    "device_revoked",
+    "missing_token",
+    "invalid_token",
+];
+
+impl FlowError {
+    /// The refusal of a delegation from the server's error answer; other errors stay as they are.
+    pub(crate) fn delegation(error: AuthError) -> FlowError {
+        match &error {
+            AuthError::Rejected { error, .. } => FlowError::DelegationRefused(DELEGATION_REFUSALS.iter().copied().find(|k| k == error).unwrap_or("delegation_refused")),
+            AuthError::ServerStatus(429) => FlowError::DelegationRefused("rate_limited"),
+            _ => error.into(),
+        }
+    }
 }
 
 impl FlowError {
@@ -102,6 +135,7 @@ impl FlowError {
             FlowError::OwnerMismatch => "owner_mismatch",
             FlowError::StaleRefreshToken => "stale_refresh_token",
             FlowError::RefreshTokenHeld => "refresh_token_held",
+            FlowError::DelegationRefused(code) => code,
         }
     }
 }

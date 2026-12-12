@@ -3787,6 +3787,7 @@ name = "partnerit-app"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "ed25519-dalek",
  "hmac 0.13.0",
  "libc",
  "partnerit-auth",
@@ -3887,6 +3888,8 @@ dependencies = [
 name = "partnerit-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "ed25519-dalek",
  "getrandom 0.3.4",
  "libc",
  "partnerit-audit",

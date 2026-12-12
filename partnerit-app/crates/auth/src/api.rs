@@ -160,6 +160,31 @@ impl Api {
         ])
     }
 
+    /// Redeems a code another core obtained by delegation: no `redirect_uri` (the code was issued without one, and the
+    /// server then refuses a request that names one), the target's own verifier and client id.
+    pub fn exchange_delegated(&self, device_id: &str, code: &str, verifier: &str) -> Result<TokenResponse, AuthError> {
+        self.token(&[("grant_type", "authorization_code"), ("code", code), ("code_verifier", verifier), ("client_id", device_id), ("resource", RESOURCE)])
+    }
+
+    /// Asks the server for a one-time code for another core of the same user (`POST /api/auth/device/delegate`), with
+    /// this core's ticket as the bearer and the window's signature in the body. Answers the code and its lifetime.
+    pub fn delegate(&self, access_token: &str, request: &crate::session::DelegationRequest) -> Result<(Secret, u64), AuthError> {
+        let response = self.client.post(self.url("/api/auth/device/delegate")).bearer_auth(access_token).json(request).send().map_err(network)?;
+        if !response.status().is_success() {
+            return Err(error_from(response));
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            code: String,
+            expires_in: u64,
+        }
+        let answer: Answer = response.json().map_err(|_| AuthError::Protocol("the delegation answer has an unexpected shape"))?;
+        if answer.code.is_empty() {
+            return Err(AuthError::Protocol("the delegation answer has no code"));
+        }
+        Ok((Secret::new(answer.code), answer.expires_in))
+    }
+
     pub fn refresh(&self, device_id: &str, refresh_token: &str) -> Result<TokenResponse, AuthError> {
         self.token(&[("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", device_id), ("resource", RESOURCE)])
     }

@@ -35,7 +35,7 @@ fn a_standalone_core_has_no_login_and_no_relay() {
     let socket = core.socket();
     rt::block_on(async {
         let (_, window, _questions) = link(&socket, &key).await.unwrap();
-        for command in ["auth.status", "auth.begin", "auth.complete", "auth.logout", "auth.refresh_token"] {
+        for command in ["auth.status", "auth.begin", "auth.complete", "auth.logout", "auth.refresh_token", "auth.challenge", "auth.delegate", "auth.complete_delegated"] {
             let e = window.call(command, &raw("{}")).await.unwrap_err();
             assert_eq!(api_code(&e), "standalone", "{command}");
         }
@@ -139,6 +139,82 @@ fn a_relay_to_a_server_that_does_not_answer_fails_without_a_connection_elsewhere
     core.stop();
 }
 
+/// Single sign-on between two cores of one window, against the in-process fake of the server: core A is signed in
+/// interactively with the window's key in the authorization request; core B answers its challenge, the window signs,
+/// A delegates, B redeems. Each core has its own device and refresh token; a request A would send without the window's
+/// signature is refused by the server.
+#[test]
+fn a_second_core_is_signed_in_by_delegation_over_the_window_s_links() {
+    use partnerit_auth::{Clock, ManualClock, SystemClock};
+    let clock = std::sync::Arc::new(ManualClock::new(SystemClock.now()));
+    let fake = fake::Fake::start(clock);
+    let settings = || {
+        let mut s = LoginSettings::new(fake.url.clone(), RefreshTokenPlace::Window);
+        s.tick = Duration::from_millis(200);
+        s
+    };
+    fake.state.lock().unwrap().device_id = "dev-a".into();
+    let a = Core::start_server(settings());
+    let b = Core::start_server(settings());
+    let key = WindowKeyPair::generate().unwrap();
+    a.list(&key.public());
+    b.list(&key.public());
+    let (a_socket, b_socket) = (a.socket(), b.socket());
+    rt::block_on(async {
+        let (_, a_window, _qa) = link(&a_socket, &key).await.unwrap();
+        let (_, b_window, _qb) = link(&b_socket, &key).await.unwrap();
+
+        // A: the interactive login, with the window's key added to the authorization request as the login view does.
+        let begun = call(&a_window, "auth.begin", json!({})).await;
+        let url = url::Url::parse(begun["url"].as_str().unwrap()).unwrap();
+        let q: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+        let code = fake.issue_code_for(&q["client_id"], &q["code_challenge"], Some(&q["redirect_uri"]), Some(&key.public().to_text()));
+        let callback = format!("{}?code={code}&state={}", q["redirect_uri"], q["state"]);
+        assert_eq!(call(&a_window, "auth.complete", json!({ "callback": callback })).await["state"], "valid");
+
+        // B: not signed in; its challenge registers its device.
+        fake.state.lock().unwrap().device_id = "dev-b".into();
+        assert_eq!(call(&b_window, "auth.status", json!({})).await["state"], "logged_out");
+        let challenge = call(&b_window, "auth.challenge", json!({})).await;
+        assert_eq!(challenge["device_id"], "dev-b");
+        let code_challenge = challenge["code_challenge"].as_str().unwrap().to_string();
+
+        // Without the window's signature the core passes nothing on: the request needs the signature's fields.
+        let e = a_window.call("auth.delegate", &serde_json::value::to_raw_value(&json!({ "client_id": "dev-b", "code_challenge": code_challenge })).unwrap()).await.unwrap_err();
+        assert_eq!(api_code(&e), "invalid_arguments");
+        // A signature by a key the server never saw at an interactive login (one the core could make) is refused there.
+        let now = SystemClock.now();
+        let forged = WindowKeyPair::generate().unwrap().sign_delegation("dev-a", "dev-b", &code_challenge, now);
+        let body = |s: &partnerit_link::DelegationSignature| json!({ "client_id": "dev-b", "code_challenge": code_challenge, "window_key": s.window_key, "signed_at": s.signed_at, "signature": s.signature });
+        let e = a_window.call("auth.delegate", &serde_json::value::to_raw_value(&body(&forged)).unwrap()).await.unwrap_err();
+        assert_eq!(api_code(&e), "unknown_window_key");
+        assert!(fake.state.lock().unwrap().delegations.is_empty());
+
+        // The window's signature: A delegates, B redeems.
+        let signed = key.sign_delegation("dev-a", "dev-b", &code_challenge, now);
+        let delegated = call(&a_window, "auth.delegate", body(&signed)).await;
+        assert_eq!(delegated["expires_in"], 60);
+        let status = call(&b_window, "auth.complete_delegated", json!({ "code": delegated["code"] })).await;
+        assert_eq!((status["state"].as_str(), status["device_id"].as_str()), (Some("valid"), Some("dev-b")), "{status}");
+        let a_status = call(&a_window, "auth.status", json!({})).await;
+        assert_eq!(status["owner"], a_status["owner"], "the same user");
+        assert_eq!(status["refresh_token"]["held"], true);
+        let token = |s: Value| s["refresh_token"].as_str().unwrap().to_string();
+        let (a_token, b_token) = (token(call(&a_window, "auth.refresh_token", json!({})).await), token(call(&b_window, "auth.refresh_token", json!({})).await));
+        assert_ne!(a_token, b_token, "each core has its own refresh family");
+        assert_eq!(fake.current_refresh_of("dev-b").as_deref(), Some(b_token.as_str()));
+        assert_eq!(fake.state.lock().unwrap().delegations, [("dev-a".to_string(), "dev-b".to_string())]);
+        // The code is spent.
+        let e = b_window.call("auth.complete_delegated", &serde_json::value::to_raw_value(&json!({ "code": delegated["code"] })).unwrap()).await.unwrap_err();
+        assert_eq!(api_code(&e), "no_login_in_progress");
+    });
+    a.stop();
+    b.stop();
+}
+
+#[path = "../../partnerit-app/crates/auth/tests/common/mod.rs"]
+mod fake;
+
 #[test]
 fn the_login_commands_are_not_commands_of_the_services() {
     assert!(partnerit_services::dispatch::COMMANDS.iter().all(|c| !c.starts_with("auth")), "the services' command table has no login command");
@@ -154,7 +230,7 @@ fn an_mcp_call_cannot_reach_the_login_commands() {
     let socket = core.socket();
     rt::block_on(async {
         let (_, window, _questions) = link(&socket, &key).await.unwrap();
-        for tool in ["auth.begin", "auth.status", "auth.refresh_token", "auth_begin"] {
+        for tool in ["auth.begin", "auth.status", "auth.refresh_token", "auth_begin", "auth.challenge", "auth.delegate", "auth_delegate", "auth.complete_delegated"] {
             let r = call(&window, "test_tool_call", json!({"tool": tool, "args": {}})).await;
             assert_eq!(r["is_error"], true, "{tool}: {r}");
             let text = r["text"].as_str().unwrap();

@@ -101,7 +101,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 |---|---|---|
 | Work mode | "Standalone" (no login, no server, its own data) or "server", chosen at the first start, changeable in the settings | works on Linux |
 | Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH (the system `ssh`, pairing by itself over the login); removing a core revokes the window's key on it | in progress: the list, pairing, linking the active core over WSS and over SSH, the work-mode rule and the revocation work and are tested; the registration, the list in the settings and the dialog for `ssh`'s questions while a core links over SSH are built; one core is linked at a time, and the forwardings of a registered SSH core cannot be changed yet (remove the core and add it again) |
-| Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in on the server's own page in the window's login view, whose only route to the server is the core's relay | in progress: works on Linux with the local core; Windows and macOS are not tested, single sign-on to further cores is not done |
+| Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in on the server's own page in the window's login view, whose only route to the server is the core's relay; one login signs in every further core by delegation (single sign-on), each delegation signed with the window's key | in progress: works on Linux with the local core; single sign-on is tested between two local cores and against the test server, not over a real SSH or WSS link; the page does not show its state yet; Windows and macOS are not tested |
 | Agents in terminals | the agent's CLI started by the application, with the application's tools | works on Linux |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
 | `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and a Windows 11 virtual machine (local account); not against Windows Server or domain accounts |
@@ -396,11 +396,21 @@ password and the TOTP code; the core never sees them. The view keeps nothing aft
 and reaches the server only through the core: its network goes to a proxy in the window, which forwards only to the
 server's address over the core's relay; when it cannot, the view shows a short page in the window's language instead of a blank one. When the server redirects to the core's loopback address, the view hands the
 address to the core instead of loading it, the core exchanges the code, and the view closes. The window adds its own
-public key to the login (`window_key`), so the server knows the key for later single sign-on. Closing the view or
+public key to the login (`window_key`), so the server knows the key for single sign-on. Closing the view or
 "Cancel" cancels the login. "Log out" logs the core out. The local core keeps its refresh token in the workstation's
 key store (Secret Service, Credential Manager, Keychain); for a core that keeps its token in memory the window keeps
 the copy there and gives it back when that core restarts. Status: in progress. It works on Linux against the local
 core; Windows and macOS were not tested.
+
+**Single sign-on.** You log in once. When the window links a core that is not signed in, or a remote core that
+restarted and refused the window's copy of its refresh token, it signs that core in without typing: it asks another
+core of its list that is signed in with the same server and user (the local core first) for a one-time code, signed
+with the window's key, and hands the code to the new core, which gets its own device and refresh token. The login
+screen stays only when no core of the list could sign it in. A core alone cannot do this: the server takes a delegation
+only with the window's signature, by a key the window sent at an interactive login, and every delegation is recorded on
+the server (`device_delegated`, listed by `GET /api/manager/delegations`). Status: in progress. While the window links one core at a time it
+reaches the signing core over a short extra link, which takes that core over from another window attached to it, and
+the page does not show the state of the single sign-on yet.
 
 **While you work.** The core renews the ticket in the background, also with no window attached. An expired ticket that
 cannot be renewed refuses new work and ends nothing; an administrator's revocation and "Log out" end everything the
@@ -687,10 +697,14 @@ to the attached window, which keeps the copy in the workstation's key store and 
 nothing is stored on a jumphost. The login view's connection to the server runs through the core: the view's proxy in
 the window (`RelayProxy` of `crates/link`) accepts requests for the server's authority only and opens
 `relay.open {target: "server"}` for each, which reaches the configured server's host and port and nothing else. The `auth.*` commands are served only on the window's link, never to an agent's MCP call.
+For single sign-on a core that is not signed in answers `auth.challenge` (its device and a PKCE challenge; the
+verifier stays in the core), a signed-in core answers `auth.delegate` (it renews its own ticket, then passes the
+window's signed request to `POST /api/auth/device/delegate` and answers the one-time code), and the first core redeems
+the code with `auth.complete_delegated` (`crates/link/PROTOCOL.md`, section 5.6).
 
 Status: in progress. The core runs on Linux, started on demand, in the standalone mode and, with `--server`, in the
-server mode with its own login, and the window works as its client with its login view; the window's pairing dialog,
-single sign-on by delegation to further cores, the window's copies of remote cores' refresh tokens, pairing over
+server mode with its own login and single sign-on by delegation, and the window works as its client with its login
+view; the window's pairing dialog, the window's copies of remote cores' refresh tokens, pairing over
 RDP, X11 forwarding over SSH, the views of the window's list of cores, several cores linked at once, and the core on
 Windows are still to come.
 
@@ -781,7 +795,7 @@ answer.
 | `e2e-gate.sh` | hold, measured impact, Cancel, Approve, single use, time-out |
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |
 | `e2e-sync.sh`, `e2e-feed.sh`, `e2e-registry.sh` | synchronisation with a real server: exactly-once delivery, the producers, two stations sharing a registry |
-| `e2e-auth.sh` | the application's login library against the real server: login, offline use, renewal, rotation, revocation, logout; the core's login (`core-login`: `auth.begin`, the login view's steps, `auth.complete`, the owner binding, the relay to the server only, an expiry that ends no session, the refresh token handed back after a restart and a stale copy refused, no `auth.*` over MCP, the logout); login, refresh and refusal over HTTPS (a TLS terminator in a container, a throwaway CA given through `SSL_CERT_FILE`; the application has no other way to add a root) |
+| `e2e-auth.sh` | the application's login library against the real server: login, offline use, renewal, rotation, revocation, logout; the core's login (`core-login`: `auth.begin`, the login view's steps, `auth.complete`, the owner binding, the relay to the server only, an expiry that ends no session, the refresh token handed back after a restart and a stale copy refused, no `auth.*` over MCP, the logout); single sign-on (`core-sso`: two cores, one interactive login with the window's key, the second core signed in by delegation with its own device and refresh token, the server refusing a core's ticket without the window's signature and a key never sent at a login, the `device_delegated` record); login, refresh and refusal over HTTPS (a TLS terminator in a container, a throwaway CA given through `SSL_CERT_FILE`; the application has no other way to add a root) |
 | `e2e-jumphost.sh` | a jumphost: a client container with no route to the targets and a jumphost container (systemd, the front listener installed from the core's package files) that has one. `no-route`; `client` (the headless window client on the jumphost attaches to or starts the account's core, pairs by itself and reads a terminal's output); `wss` (pairing with the code `partnerit-core pair` prints, the front starting the account's core through the template unit and polkit, a link with the pinned authority; refused: an unpaired key, a wrong code five times, an account outside the front's group, an unknown account, a core without the WSS switch, the front stopped); `wss-accounts` (two accounts behind one front, each link reaching its own account's core); `ssh` (the headless window client over the system `ssh` by key: pairing by itself over the login, a terminal's output, linking again without pairing, a window that may not pair refused, the core detached and surviving the login, no `stdio` process left, simultaneous first starts making one core, the SSH switch off refusing the link, agent forwarding off in the command, a terminal of the core logging in to the SSH target with a key that lives on the jumphost). The programs are built from the working tree and must start in Debian stable |
 | `e2e-keystore.sh` | the real key store: `KeyringTokenStore` against gnome-keyring in a private D-Bus session with throwaway directories (the owner's keyring is never reached), and the `storage` error without a Secret Service or without a session bus (the application then keeps the token in memory for the run). Linux only; Windows Credential Manager and macOS Keychain are not exercised yet |
 

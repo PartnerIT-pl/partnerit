@@ -22,9 +22,15 @@
 //! (`login_view.rs`), whose redirect goes to the core; `login_cancel` closes the view; `logout` logs the core out
 //! (`auth.logout`). The window keeps the copy of a core's refresh token when the core keeps its own in memory
 //! (`token_copy.rs`).
+//!
+//! Single sign-on (`sso.rs`): when the active core of the server mode is not signed in, or refused the window's copy of
+//! its refresh token, the window signs it in by delegation from another core of its list that is signed in with the
+//! same server and user, each in turn over a helper link (the local core first). The state is `delegation` in the
+//! page's state. Only when no core could sign it in does the person sign in interactively on the login screen.
 
-use crate::core_link::{Change, CoreLink, CoreMode, Endpoint, LinkState, PageError, Wanted};
+use crate::core_link::{Change, CoreLink, CoreMode, Endpoint, LinkMark, LinkState, PageError, Wanted};
 use crate::cores::{self, Cores};
+use crate::sso;
 use crate::error::ApiError;
 use crate::login_view::{LoginView, Outcome};
 use crate::token_copy::{Place, TokenCopies};
@@ -131,6 +137,34 @@ pub struct AppState {
     pub core: LinkState,
     /// The id of the active core on the list of cores (`cores_list`); `None` while there is none.
     pub active_core: Option<String>,
+    /// The single sign-on of the active core by delegation from another core of the list (`sso.rs`); `None` while the
+    /// window has not tried it on this core.
+    pub delegation: Option<Delegation>,
+}
+
+/// The single sign-on of the active core, as the page shows it.
+#[derive(Serialize, Clone, PartialEq, Debug)]
+pub struct Delegation {
+    /// `signing_in` (the window is signing the core in through another core), `signed_in` (done), or `failed` (no
+    /// signed-in core could sign it in: the person signs in interactively).
+    pub state: &'static str,
+    /// The id on the list of cores of the core that signed it in, or is being asked.
+    pub through: Option<String>,
+    /// Why it failed: `sso_no_signed_in_core` (no core of the list is signed in with this server and user), or the
+    /// refusal of the last core tried (`PROTOCOL.md` section 5.6; `unknown_window_key` and `window_key_revoked` mean
+    /// the window's key is not accepted for delegations).
+    pub code: Option<String>,
+}
+
+/// The window's single sign-on attempts on the active core.
+#[derive(Default)]
+struct SsoState {
+    /// The link and the reason (the copy of the refresh token was refused) of the last attempt: one attempt per link
+    /// and reason.
+    tried: Option<(LinkMark, bool)>,
+    /// The link on which the window answered the core's question for its copy of the refresh token.
+    copy_answered: Option<LinkMark>,
+    shown: Option<Delegation>,
 }
 
 struct Inner {
@@ -165,6 +199,7 @@ pub struct Controller {
     cores: Arc<Cores>,
     /// The last list of cores sent to the page (`cores-changed`).
     cores_emitted: Mutex<Option<String>>,
+    sso: Mutex<SsoState>,
 }
 
 /// The page's code (`login.error.<code>`) of the core's error at the end of a login.
@@ -244,6 +279,7 @@ impl Controller {
             inner: Mutex::new(Inner { file, server, auth: None, last_emitted: None, changing: None, notice: None, login_error: None }),
             login: LoginView::new(),
             copies: TokenCopies::new(copies_place(key_store)),
+            sso: Mutex::default(),
         });
         let weak = Arc::downgrade(&this);
         link.on_change(Arc::new(move |change| {
@@ -254,18 +290,123 @@ impl Controller {
                         me.cores.note_device(device);
                     }
                     me.copies.on_status(&me.link, &status);
-                    lock(&me.inner).auth = Some(status);
+                    lock(&me.inner).auth = Some(status.clone());
+                    me.consider_sign_in(&status);
                 }
                 Change::Link => {
                     if !matches!(me.link.state(), LinkState::Linked { .. }) {
                         me.copies.link_changed();
                     }
                 }
-                Change::RefreshTokenAsked { id, payload } => return me.copies.on_question(&me.link, &id, &payload),
+                Change::RefreshTokenAsked { id, payload } => {
+                    let provided = me.copies.on_question(&me.link, &id, &payload);
+                    lock(&me.sso).copy_answered = Some(me.link.current_mark());
+                    // A copy handed back is judged by the core's next status; without one the core stays as it is.
+                    let status = lock(&me.inner).auth.clone();
+                    if let (false, Some(status)) = (provided, status) {
+                        me.consider_sign_in(&status);
+                    }
+                    return;
+                }
             }
             me.emit_if_changed();
         }));
         this
+    }
+
+    /// Signs the active core in by delegation when its status says it needs it (`sso::needs_sign_in`): once per link
+    /// and reason, never while the login view is open.
+    fn consider_sign_in(self: &Arc<Self>, status: &Value) {
+        if self.mode() != Some(WorkMode::Server) || self.login.is_open() {
+            return;
+        }
+        let mark = self.link.current_mark();
+        let copy_refused = lock(&self.sso).copy_answered == Some(mark);
+        if !sso::needs_sign_in(status, copy_refused) {
+            return;
+        }
+        {
+            let mut s = lock(&self.sso);
+            if s.tried == Some((mark, copy_refused)) {
+                return;
+            }
+            s.tried = Some((mark, copy_refused));
+            s.shown = Some(Delegation { state: "signing_in", through: None, code: None });
+        }
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let outcome = me.sign_in_by_delegation(mark).await;
+            if me.link.current_mark() != mark {
+                return; // another core or another link: its own attempt decides
+            }
+            let shown = match outcome {
+                Ok(through) => {
+                    eprintln!("[PartnerIT] the core was signed in by delegation through the core {through}");
+                    Delegation { state: "signed_in", through: Some(through), code: None }
+                }
+                Err((through, e)) => {
+                    eprintln!("[PartnerIT] the core could not be signed in by delegation: {}", e.code);
+                    Delegation { state: "failed", through, code: Some(e.code) }
+                }
+            };
+            lock(&me.sso).shown = Some(shown);
+            me.emit_if_changed();
+        });
+    }
+
+    /// The cores of the list that may sign the active one in: the local core first (when it is not the active one),
+    /// then the registered cores whose device the window knows, then the others.
+    fn delegation_sources(&self) -> Vec<(String, Endpoint)> {
+        let active = self.cores.active();
+        let mut sources: Vec<(bool, String, Endpoint)> = Vec::new();
+        for row in self.cores.view().cores {
+            if Some(&row.id) == active.as_ref() {
+                continue;
+            }
+            let Some(endpoint) = self.cores.endpoint(&row.id) else { continue };
+            let known = row.id == cores::LOCAL || self.cores.entry(&row.id).is_some_and(|e| e.device_id.is_some());
+            sources.push((known, row.id, endpoint));
+        }
+        sources.sort_by_key(|(known, id, _)| (id != cores::LOCAL, !known));
+        sources.into_iter().map(|(_, id, endpoint)| (id, endpoint)).collect()
+    }
+
+    /// One single sign-on of the active core: each candidate core in turn over a helper link, until one signs it in.
+    /// The id of the core that did; else the last core tried and the reason.
+    async fn sign_in_by_delegation(&self, mark: LinkMark) -> Result<String, (Option<String>, PageError)> {
+        let target = self.link.link_end().map_err(|e| (None, e))?;
+        let mut last = (None, PageError::new("sso_no_signed_in_core"));
+        for (id, endpoint) in self.delegation_sources() {
+            if self.link.current_mark() != mark || self.login.is_open() {
+                return Err((None, PageError::new("sso_cancelled")));
+            }
+            {
+                let mut s = lock(&self.sso);
+                s.shown = Some(Delegation { state: "signing_in", through: Some(id.clone()), code: None });
+            }
+            self.emit_if_changed();
+            let helper = match self.link.helper_link(&endpoint).await {
+                Ok(end) => end,
+                Err(e) => {
+                    eprintln!("[PartnerIT] the core {id} was not reached for a delegation: {}", e.code);
+                    continue;
+                }
+            };
+            let result = sso::sign_in(&target, &helper, self.link.key()).await;
+            if result.is_ok() {
+                // The delegating core renewed its ticket for the delegation: its refresh token rotated.
+                self.copies.copy_from(&helper).await;
+            }
+            helper.close();
+            match result {
+                Ok(_) => return Ok(id),
+                // The window's key is not accepted for delegations: no other core can help.
+                Err(e) if sso::KEY_REFUSALS.contains(&e.code.as_str()) => return Err((Some(id), e)),
+                Err(e) if e.code == "sso_source_not_signed_in" => {}
+                Err(e) => last = (Some(id), e),
+            }
+        }
+        Err(last)
     }
 
     /// Looks for the local core, chooses the active core and links it when the work mode and the server are known;
@@ -285,6 +426,7 @@ impl Controller {
     fn link_core(self: &Arc<Self>, endpoint: Option<Endpoint>) {
         self.login.cancel();
         lock(&self.inner).auth = None;
+        lock(&self.sso).shown = None;
         self.copies.link_changed();
         self.link.switch_to(endpoint);
         self.emit_if_changed();
@@ -495,6 +637,7 @@ impl Controller {
             persistent_store: !server_mode || Self::auth_field(&inner.auth, "refresh_token").and_then(|t| t.get("place")).and_then(Value::as_str) != Some("window"),
             core,
             active_core: self.cores.active().filter(|_| !no_core),
+            delegation: lock(&self.sso).shown.clone().filter(|_| server_mode),
         }
     }
 

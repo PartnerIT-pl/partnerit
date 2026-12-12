@@ -164,6 +164,10 @@ struct Inner {
     owner: Option<String>,
     /// The login begun by [`AuthManager::begin`], waiting for its callback.
     pending: Option<Pending>,
+    /// The delegated login begun by [`AuthManager::challenge`], waiting for its code.
+    delegated: Option<DelegatedPending>,
+    /// The ticket in force as the server issued it: the bearer of a delegation request.
+    access: Option<Secret>,
     /// The stored refresh token is a copy handed back by the window that the server has not taken yet: a refusal then
     /// means the copy was out of date, not that access was revoked.
     unverified_copy: bool,
@@ -178,6 +182,45 @@ struct Pending {
     device_id: String,
     /// Seconds since the epoch after which the callback is refused.
     until: i64,
+}
+
+/// What the target core keeps of a delegated login between `challenge` and `complete_delegated`. The verifier never
+/// leaves this process.
+#[derive(Clone)]
+struct DelegatedPending {
+    verifier: Secret,
+    device_id: String,
+    /// Seconds since the epoch after which the code is refused.
+    until: i64,
+}
+
+/// The target core's half of a delegation ([`AuthManager::challenge`]): its device and its PKCE challenge (S256).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Challenge {
+    pub device_id: String,
+    pub code_challenge: String,
+}
+
+/// The body of `POST /api/auth/device/delegate`, built and signed by the window
+/// (`partnerit_link::WindowKeyPair::sign_delegation`); the delegating core passes it on unchanged and cannot make the
+/// signature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelegationRequest {
+    /// The target core's device.
+    pub client_id: String,
+    pub code_challenge: String,
+    pub window_key: String,
+    pub signed_at: i64,
+    pub signature: String,
+}
+
+/// The server's answer to a delegation: the one-time code for the target core (valid `expires_in` seconds). Never log
+/// or format the code.
+#[derive(Debug, Clone)]
+pub struct Delegated {
+    pub code: Secret,
+    pub expires_in: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -256,6 +299,8 @@ impl AuthManager {
                 unsaved_refresh: None,
                 owner: None,
                 pending: None,
+                delegated: None,
+                access: None,
                 unverified_copy: false,
             }),
             renew_lock: Mutex::new(()),
@@ -278,11 +323,15 @@ impl AuthManager {
         };
         let has_refresh = self.store.load()?.is_some();
         let mut ticket = None;
+        let mut access = None;
         if let (Some(device_id), Some(text)) = (&device_id, self.dir.read(TICKET_FILE)?) {
             let token = serde_json::from_str::<TicketRecord>(&text).ok().map(|r| r.access_token);
-            match token.map(|token| verify_ticket(&token, &keys, &self.expect(device_id, now))) {
+            match token.as_ref().map(|token| verify_ticket(token, &keys, &self.expect(device_id, now))) {
                 // A cached ticket of another user than the owner is not used.
-                Some(Ok(t)) if owner.as_ref().is_none_or(|o| *o == t.user_id) => ticket = Some(t),
+                Some(Ok(t)) if owner.as_ref().is_none_or(|o| *o == t.user_id) => {
+                    ticket = Some(t);
+                    access = token.map(Secret::new);
+                }
                 Some(Err(VerifyError::Expired { .. })) => {} // expired but authentic: renewed by the first tick
                 _ => {
                     let _ = self.dir.remove(TICKET_FILE);
@@ -304,6 +353,7 @@ impl AuthManager {
             inner.expired_since = Some(now);
         }
         inner.ticket = ticket;
+        inner.access = access;
         inner.next_due = now;
         Ok(())
     }
@@ -437,6 +487,7 @@ impl AuthManager {
         let mut inner = relock(&self.inner);
         inner.next_due = self.next_due_after_success(&ticket, now);
         inner.ticket = Some(ticket.clone());
+        inner.access = Some(access_token.clone());
         inner.state = SessionState::Valid;
         inner.expired_since = None;
         ticket
@@ -536,6 +587,14 @@ impl AuthManager {
                 return Err(error.into());
             }
         };
+        self.finish_login(&device_id, tokens)
+    }
+
+    /// The end of a login, interactive or delegated, once the server issued the tokens: verifies the ticket, checks the
+    /// owner before anything is stored, stores the refresh token and the ticket, and announces `LoggedIn`. Call it
+    /// holding `renew_lock`.
+    fn finish_login(&self, device_id: &str, tokens: TokenResponse) -> Result<Ticket, FlowError> {
+        let device_id = device_id.to_string();
         let Some(refresh) = tokens.refresh_token.clone() else { return Err(AuthError::Protocol("the server issued no refresh token").into()) };
         let ticket = self.verify_token(&tokens.access_token, &device_id)?;
         let owner = relock(&self.inner).owner.clone();
@@ -555,6 +614,60 @@ impl AuthManager {
         let ticket = self.install(&tokens.access_token, ticket);
         self.emit(vec![AuthEvent::LoggedIn { ticket: ticket.clone() }]);
         Ok(ticket)
+    }
+
+    // ---- single sign-on by delegation (docs/PLAN.md, "Login and single sign-on", step 4)
+
+    /// The target core's first step: registers the device when it has none, makes a PKCE pair and answers the device
+    /// and the challenge. The verifier stays in this process until [`AuthManager::complete_delegated`] uses it (within
+    /// `login_timeout`); a later `challenge` replaces it. Blocks on the registration; call it from a worker thread.
+    pub fn challenge(&self) -> Result<Challenge, FlowError> {
+        let device_id = self.ensure_device()?;
+        let verifier = random_urlsafe(32)?;
+        let challenge = Challenge { device_id: device_id.clone(), code_challenge: code_challenge(&verifier) };
+        let until = self.clock.now() + self.config.login_timeout.as_secs() as i64;
+        relock(&self.inner).delegated = Some(DelegatedPending { verifier: Secret::new(verifier), device_id, until });
+        Ok(challenge)
+    }
+
+    /// The delegating core's step: renews its own ticket first (the server takes only a ticket issued in the last two
+    /// minutes, which needs this core's refresh token), then asks the server for a one-time code for the target with
+    /// the window's signed request. The code is bound to the target's device and challenge; no token of the target
+    /// passes through here. Blocks; call it from a worker thread.
+    pub fn delegate(&self, request: &DelegationRequest) -> Result<Delegated, FlowError> {
+        if self.device_id().is_none() || self.owner().is_none() {
+            return Err(AuthError::NotLoggedIn.into());
+        }
+        self.renew_now()?;
+        let _guard = relock(&self.renew_lock);
+        let Some(access) = relock(&self.inner).access.clone() else { return Err(AuthError::NotLoggedIn.into()) };
+        let (code, expires_in) = self.api.delegate(access.expose(), request).map_err(FlowError::delegation)?;
+        Ok(Delegated { code, expires_in })
+    }
+
+    /// The target core's last step: redeems the code the delegating core obtained, with the verifier of
+    /// [`AuthManager::challenge`], at the standard token endpoint (no `redirect_uri`), and finishes the login as
+    /// [`AuthManager::complete`] does, with the same owner rule. Blocks; call it from a worker thread.
+    pub fn complete_delegated(&self, code: &Secret) -> Result<Ticket, FlowError> {
+        let pending = {
+            let mut inner = relock(&self.inner);
+            let Some(pending) = inner.delegated.take() else { return Err(FlowError::NoLoginInProgress) };
+            if self.clock.now() > pending.until {
+                return Err(AuthError::LoginTimeout.into());
+            }
+            pending
+        };
+        let _renew = relock(&self.renew_lock);
+        let tokens = match self.api.exchange_delegated(&pending.device_id, code.expose(), pending.verifier.expose()) {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                if matches!(&error, AuthError::Rejected { error, .. } if error == "invalid_client") {
+                    self.forget_device();
+                }
+                return Err(error.into());
+            }
+        };
+        self.finish_login(&pending.device_id, tokens)
     }
 
     /// Takes a copy of the refresh token back from the window (a core that keeps its refresh token in memory, after a
@@ -749,6 +862,7 @@ impl AuthManager {
         {
             let mut inner = relock(&self.inner);
             inner.ticket = None;
+            inner.access = None;
             inner.unsaved_refresh = None;
             inner.state = SessionState::LoginRequired;
             inner.expired_since = None;
@@ -776,6 +890,7 @@ impl AuthManager {
         {
             let mut inner = relock(&self.inner);
             inner.ticket = None;
+            inner.access = None;
             inner.unsaved_refresh = None;
             inner.state = SessionState::LoggedOut;
             inner.expired_since = None;

@@ -32,6 +32,12 @@ required-features = ["test-driver"]
 name = "e2e_login"
 required-features = ["test-driver"]
 
+# Single sign-on by delegation between two cores against the real server (partnerit-app/tests/e2e-auth.sh, phase
+# core-sso).
+[[example]]
+name = "e2e_sso"
+required-features = ["test-driver"]
+
 [dependencies]
 partnerit-pty = { path = "../partnerit-app/crates/pty" }
 partnerit-services = { path = "../partnerit-app/crates/services" }
@@ -69,6 +75,10 @@ tempfile = "3"
 partnerit-ssh = { path = "../partnerit-app/crates/ssh" }
 serde_json = "1"
 vt100 = "0.18"
+# The in-process fake of the server's OAuth endpoints (partnerit-app/crates/auth/tests/common), which tests/login.rs
+# includes for the single sign-on between two cores.
+base64 = "0.23"
+ed25519-dalek = "3"
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

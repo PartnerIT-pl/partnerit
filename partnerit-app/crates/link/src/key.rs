@@ -89,6 +89,36 @@ impl WindowKeyPair {
     }
 }
 
+/// The first line of the message a window signs for a delegation (single sign-on; `docs/PLAN.md`, "Login and single
+/// sign-on", step 4). The server checks the same text (`partnerit-server/server/lib/window-keys.ts`,
+/// `delegationMessage`).
+pub const DELEGATION_V1: &str = "partnerit-delegation-v1";
+
+/// The message of a delegation: five lines joined by `\n`, no trailing newline: [`DELEGATION_V1`], the delegating
+/// core's device, the target core's device, the target's PKCE challenge, and the signing time in seconds since the epoch.
+pub fn delegation_message(caller_device: &str, target_device: &str, code_challenge: &str, signed_at: i64) -> String {
+    format!("{DELEGATION_V1}\n{caller_device}\n{target_device}\n{code_challenge}\n{signed_at}")
+}
+
+/// The window's signature of one delegation, which the delegating core passes on to the server unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegationSignature {
+    /// The window's public key, base64url without padding (43 characters).
+    pub window_key: String,
+    pub signed_at: i64,
+    /// The Ed25519 signature over [`delegation_message`], base64url without padding (86 characters).
+    pub signature: String,
+}
+
+impl WindowKeyPair {
+    /// Signs one delegation. This signer makes nothing but the delegation message, whose first line no link proof
+    /// starts with, so a delegation signature cannot serve as a link proof or the other way round.
+    pub fn sign_delegation(&self, caller_device: &str, target_device: &str, code_challenge: &str, signed_at: i64) -> DelegationSignature {
+        let message = delegation_message(caller_device, target_device, code_challenge, signed_at);
+        DelegationSignature { window_key: self.public().to_text(), signed_at, signature: encode(&self.sign(message.as_bytes())) }
+    }
+}
+
 /// Where a window keeps the secret half of its key: the workstation's key store in the product
 /// (`partnerit_auth::WindowKeyEntry`), memory in tests. The value is the 32 secret bytes in URL-safe base64 without
 /// padding.
@@ -139,4 +169,24 @@ pub(crate) fn decode<const N: usize>(text: &str) -> Option<[u8; N]> {
 /// Bytes of any length that are not secret (a certificate).
 pub(crate) fn decode_vec(text: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(text).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delegation_is_signed_over_the_five_lines_the_server_checks() {
+        let pair = WindowKeyPair::from_secret_bytes(&[7; 32]);
+        let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        assert_eq!(delegation_message("dev-a", "dev-b", challenge, 1_800_000_000), format!("partnerit-delegation-v1\ndev-a\ndev-b\n{challenge}\n1800000000"));
+        let signed = pair.sign_delegation("dev-a", "dev-b", challenge, 1_800_000_000);
+        assert_eq!(signed.window_key, pair.public().to_text());
+        assert_eq!((signed.window_key.len(), signed.signature.len(), signed.signed_at), (43, 86, 1_800_000_000));
+        // Computed independently with Node's `crypto.sign(null, message, key)`, as the server verifies it.
+        assert_eq!(signed.signature, "YXcoLrPd5WbbmemF9N85gWfvQdwAimHjnJyEWFiLDId-Hfl1xA_PcrqVgqRMrwUY2ACY-c6lqCe5awrkBkCAAA");
+        let raw: [u8; 64] = decode(&signed.signature).unwrap();
+        assert!(pair.public().verify(delegation_message("dev-a", "dev-b", challenge, 1_800_000_000).as_bytes(), &raw));
+        assert!(!pair.public().verify(delegation_message("dev-a", "dev-c", challenge, 1_800_000_000).as_bytes(), &raw), "another target is another message");
+    }
 }

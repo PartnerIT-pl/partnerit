@@ -590,6 +590,38 @@ impl CoreLink {
         LinkMark { epoch: inner.epoch, generation: inner.generation }
     }
 
+    /// The mark of the current link: a task begun on it (single sign-on) changes nothing once the mark has changed.
+    pub fn current_mark(&self) -> LinkMark {
+        self.mark()
+    }
+
+    /// The window's key pair: the single sign-on signs every delegation with it (`sso.rs`).
+    pub fn key(&self) -> &WindowKeyPair {
+        &self.key
+    }
+
+    /// A short link to a core that is not the active one, for one delegation of the single sign-on (`sso.rs`): the
+    /// local core only when it already runs (the window does not start it for this), a registered core with its
+    /// pinned authority or over SSH. It never pairs and never changes the core's work mode; the caller closes it. Like
+    /// every link it takes the core over from a window attached there.
+    pub async fn helper_link(&self, endpoint: &Endpoint) -> Result<WindowEnd, PageError> {
+        let refused = |e: partnerit_link::HandshakeError| PageError { code: e.code().to_string(), data: json!({ "detail": e.to_string() }) };
+        let (_, end, _questions) = match endpoint {
+            Endpoint::Local => {
+                let dir = self.places.lock_dir().map_err(|_| PageError::new("core_not_found"))?;
+                let Ok(Holder::Ready { socket, .. }) = probe(&dir) else { return Err(PageError::new("core_not_found")) };
+                let hello = WindowHello { id: &self.window_id, key: &self.key, resume: None, desktop: None, x11: None };
+                partnerit_link::link_local_paired_only(&socket, &hello, Options::default()).await.map_err(refused)?
+            }
+            Endpoint::Wss { target, authority } => cores::link_wss(&self.dialer, target, authority, &self.remote_hello()).await.map_err(refused)?,
+            Endpoint::Ssh { destination, options, forward_agent } => {
+                let ssh = partnerit_link::process::Ssh { destination: destination.clone(), options: options.clone(), forward_agent: *forward_agent };
+                self.link_ssh(&ssh, None, true).await.map_err(refused)?
+            }
+        };
+        Ok(end)
+    }
+
     /// Waits for a link to the same core instance newer than `mark`'s, after `mark`'s link broke: its mark, or `None`
     /// when the window gave the core up (another core, another instance of it, a failure no retry fixes, or the core
     /// taken over by another window).

@@ -8,6 +8,12 @@
 //! server's public keys and renewed in the background while the server is reachable. The first user who logs in owns
 //! the device. See [`AuthManager`] for the state machine and the module `session` for its table.
 //!
+//! Single sign-on by delegation: another core of the same user is signed in without typing. The target core answers
+//! its device and a PKCE challenge ([`AuthManager::challenge`]); the window signs the request with its window key; a
+//! signed-in core renews its ticket and asks the server for a one-time code bound to that challenge
+//! ([`AuthManager::delegate`]); the target redeems it with its verifier ([`AuthManager::complete_delegated`]) and gets
+//! its own tokens and refresh family.
+//!
 //! The crate has no window code and no logging. Callers translate `AuthError::code()` and `Refusal::i18n_key()`
 //! through `partnerit-i18n`; this crate shows no text of its own.
 //! The HTTP calls are blocking: call the manager from a worker thread, not from an async task.
@@ -23,9 +29,9 @@ mod store;
 
 pub use api::RESOURCE;
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use error::{AuthError, FlowError};
+pub use error::{AuthError, FlowError, DELEGATION_REFUSALS};
 pub use jwt::{verify_ticket, Expect, KeySet, Ticket, VerifyError};
 pub use login::code_challenge;
 pub use partnerit_credentials::Secret;
-pub use session::{AuthConfig, AuthEvent, AuthManager, EndReason, EventSink, LogoutOutcome, Refusal, SessionState};
+pub use session::{AuthConfig, AuthEvent, AuthManager, Challenge, Delegated, DelegationRequest, EndReason, EventSink, LogoutOutcome, Refusal, SessionState};
 pub use store::{KeyringTokenStore, MemoryTokenStore, TokenStore, WindowKeyEntry, WINDOW_KEY_ACCOUNT};

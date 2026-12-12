@@ -2,7 +2,8 @@
 # End-to-end test of partnerit-auth against the real server: the server fixture (a PostgreSQL container partnerit-test-auth-pg, the
 # migration step, the seeder, the production build on 127.0.0.1), the Rust driver crates/auth/examples/e2e_auth.rs (one
 # phase per run), the core's driver partnerit-core/examples/e2e_login.rs (phase core-login: the login through
-# partnerit-core), and tests/auth/helper.mjs (the window's login view and the administrator). Prints one PASS:/FAIL: line per
+# partnerit-core), the core's driver partnerit-core/examples/e2e_sso.rs (phase core-sso: single sign-on by delegation
+# between two cores), and tests/auth/helper.mjs (the window's login view and the administrator). Prints one PASS:/FAIL: line per
 # assertion; exits 0 only when every assertion passed. Takes about five minutes: the ticket lifetime is set to 60 s and
 # the test waits for it to run out.
 #
@@ -44,11 +45,18 @@ if [ -z "${E2E_ONLY:-}" ] || [[ " $E2E_ONLY " == *" core-login "* ]]; then
   CORE_DRIVER=$(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-core --example e2e_login --features test-driver --message-format=json 2>/dev/null | grep -o '"executable":"[^"]*e2e_login"' | tail -1 | cut -d'"' -f4)
   [ -x "$CORE_DRIVER" ] || { echo "FAIL: the core's driver executable was not found"; exit 1; }
 fi
+# Single sign-on by delegation (phase core-sso): two cores in the driver's process, one interactive login.
+SSO_DRIVER=""
+if [ -z "${E2E_ONLY:-}" ] || [[ " $E2E_ONLY " == *" core-sso "* ]]; then
+  (cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-core --example e2e_sso --features test-driver) || { echo "FAIL: the single sign-on driver did not build"; exit 1; }
+  SSO_DRIVER=$(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-core --example e2e_sso --features test-driver --message-format=json 2>/dev/null | grep -o '"executable":"[^"]*e2e_sso"' | tail -1 | cut -d'"' -f4)
+  [ -x "$SSO_DRIVER" ] || { echo "FAIL: the single sign-on driver executable was not found"; exit 1; }
+fi
 
 fixture_up || { echo "FAIL: the server fixture did not start"; exit 1; }
 
-# E2E_ONLY="core-login tls-login" runs only the named phases (those that need no earlier phase: core-login and the
-# tls-* ones; run tls-login before tls-untrusted and tls-logout).
+# E2E_ONLY="core-login tls-login" runs only the named phases (those that need no earlier phase: core-login, core-sso and
+# the tls-* ones; run tls-login before tls-untrusted and tls-logout).
 wanted() { [ -z "${E2E_ONLY:-}" ] || [[ " $E2E_ONLY " == *" $1 "* ]]; }
 
 phase() {
@@ -87,6 +95,21 @@ if wanted core-login; then
   # last line, `DONE: core-login`, is missing.
   if ! grep -q '^DONE: core-login$' "$CORE_OUT"; then
     echo "FAIL: the core's login driver aborted before its last check" | tee -a "$LOG"
+    FAILS=$((FAILS+1))
+  fi
+fi
+
+# ---- single sign-on (partnerit-core/examples/e2e_sso.rs): core A signs in interactively with the window's key in the
+# authorization request; core B is signed in by delegation (auth.challenge, the window's signature, auth.delegate,
+# auth.complete_delegated) with its own device and refresh token; the server refuses a core's ticket without the window's
+# signature and a key never sent at an interactive login, and records device_delegated; MCP cannot reach the commands.
+if wanted core-sso; then
+  echo "# phase core-sso"
+  SSO_OUT="$WORK/core-sso.log"
+  "${LIM[@]}" "$SSO_DRIVER" 2>&1 | tee -a "$LOG" "$SSO_OUT"
+  [ "${PIPESTATUS[0]}" -eq 0 ] || FAILS=$((FAILS+1))
+  if ! grep -q '^DONE: core-sso$' "$SSO_OUT"; then
+    echo "FAIL: the single sign-on driver aborted before its last check" | tee -a "$LOG"
     FAILS=$((FAILS+1))
   fi
 fi

@@ -112,6 +112,16 @@ switch (command) {
   case 'revoke-device': { const res = await http('POST', `/api/admin/devices/${args[0]}/revoke`, { jar: await adminJar(), ip: '10.0.0.1', json: {} }); result = { status: res.status }; break }
   case 'revoke-sessions': { const res = await http('POST', `/api/admin/users/${args[0]}/revoke-sessions`, { jar: await adminJar(), ip: '10.0.0.1', json: {} }); result = { status: res.status }; break }
   case 'login-view': result = await loginView(args[0], args[1], args[2]); break
+  // The delegated sign-ins the server recorded (`device_delegated`), between the two given devices.
+  case 'delegations': { const res = await http('GET', `/api/manager/delegations?from_device=${encodeURIComponent(args[0])}&to_device=${encodeURIComponent(args[1])}`, { jar: await adminJar(), ip: '10.0.0.1' }); result = res.data?.items ?? []; break }
+  // A delegation a core could send by itself: its cached ticket (the file `ticket.json` of its data directory) as the
+  // bearer, no window signature. Answers the status and the server's error code only.
+  case 'delegate-unsigned': {
+    const ticket = JSON.parse(readFileSync(args[0], 'utf8')).access_token
+    const res = await fetch(`${B}/api/auth/device/delegate`, { method: 'POST', headers: { authorization: `Bearer ${ticket}`, 'content-type': 'application/json', 'x-forwarded-for': freshIp() }, body: JSON.stringify({ client_id: args[1], code_challenge: args[2] }) })
+    result = { status: res.status, error: (await res.json().catch(() => ({})))?.error ?? null }
+    break
+  }
   case 'refresh': {
     // args: device id, a file that holds a refresh token (the token never appears on a command line or in the output)
     const token = readFileSync(args[1], 'utf8').trim()

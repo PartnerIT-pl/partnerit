@@ -8,7 +8,9 @@
 //!   `auth.refresh_token` and replaces its copy ([`TokenCopies::on_status`]); a new link fetches once;
 //! - after a restart the core asks the attached window for its copy with the link question `refresh_token`; the window
 //!   answers `provide` with the copy as the answer's secret value, or `none` ([`TokenCopies::on_question`]);
-//! - the window's logout deletes the copy ([`TokenCopies::forget`]).
+//! - the window's logout deletes the copy ([`TokenCopies::forget`]);
+//! - a core that signed another one in by delegation renewed its ticket first: the window copies its new token over the
+//!   helper link of the delegation ([`TokenCopies::copy_from`], `sso.rs`).
 //!
 //! A core that keeps its token in the key store itself (`place` `key_store`) is left alone. Development builds keep the
 //! copies in memory; the self-test keeps them in files of its private directory (`selftest_tools.rs`), so that the
@@ -119,8 +121,27 @@ impl TokenCopies {
         });
     }
 
-    /// The core's question `refresh_token` (payload `{server, device_id}`): answers with the copy, or `none`.
-    pub fn on_question(&self, link: &CoreLink, id: &str, payload: &Value) {
+    /// Copies the refresh token of a core reached over a helper link (the delegating core of the single sign-on, which
+    /// renewed its ticket and so rotated its token while the window was not linked to it). Nothing happens for a core
+    /// that keeps its token in the key store.
+    pub async fn copy_from(&self, end: &partnerit_link::WindowEnd) {
+        let fetched = end.call("auth.refresh_token", &serde_json::value::RawValue::from_string("null".into()).expect("valid")).await;
+        let outcome = match fetched {
+            Ok(raw) => match serde_json::from_str::<Fetched>(raw.get()) {
+                Ok(Fetched { device_id, refresh_token, .. }) => self.store(&device_id).save(&Secret::new(refresh_token)).map_err(|e| format!("the copy could not be kept: {e}")),
+                Err(_) => Err("the core's answer has an unexpected shape".to_string()),
+            },
+            Err(partnerit_link::CallError::Api { code, .. }) if code == "refresh_token_in_key_store" => Ok(()),
+            Err(e) => Err(crate::core_link::PageError::from(e).code),
+        };
+        if let Err(e) = outcome {
+            eprintln!("[PartnerIT] the delegating core's refresh token was not copied: {e}");
+        }
+    }
+
+    /// The core's question `refresh_token` (payload `{server, device_id}`): answers with the copy, or `none`. Whether a
+    /// copy was handed back.
+    pub fn on_question(&self, link: &CoreLink, id: &str, payload: &Value) -> bool {
         let copy = payload["device_id"].as_str().and_then(|device| match self.store(device).load() {
             Ok(copy) => copy,
             Err(e) => {
@@ -134,7 +155,9 @@ impl TokenCopies {
         };
         if let Err(e) = answered {
             eprintln!("[PartnerIT] the core's question for its refresh token was not answered: {}", e.code);
+            return false;
         }
+        copy.is_some()
     }
 
     /// Deletes the copy of `device_id` (the window's logout).

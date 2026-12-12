@@ -80,7 +80,7 @@ pub use crate::handshake::{
     CoreInfo, HandshakeError, Hello, Incoming, KeyChange, Resume, Stated, Transport, Verified, Welcome, Welcomed, WindowHello, WindowKeys, CORE_TIME_LIMIT,
     MAX_HANDSHAKE_MESSAGE, MAX_KEY_CHANGES, VERSION, WINDOW_TIME_LIMIT,
 };
-pub use crate::key::{WindowKey, WindowKeyPair, WindowKeyStore};
+pub use crate::key::{delegation_message, DelegationSignature, WindowKey, WindowKeyPair, WindowKeyStore, DELEGATION_V1};
 #[cfg(unix)]
 pub use crate::local::{link_local, link_local_paired_only};
 #[cfg(unix)]
