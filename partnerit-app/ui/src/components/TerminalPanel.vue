@@ -8,6 +8,7 @@ import { agentEndText, closeText, errorText } from '../text'
 import { withKeys } from '../keyboard'
 import { closeTab, type Tab } from '../workspace'
 import Icon from './ui/Icon.vue'
+import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
 import PathText from './ui/PathText.vue'
 
@@ -193,6 +194,7 @@ watch(
     </div>
     <p v-if="problem" class="term-status" data-tone="danger" role="alert" data-testid="view-problem"><Icon name="alert" />{{ problem }}</p>
     <div ref="host" class="term-host" :class="{ fixed: tab.view }" data-testid="term-host"></div>
+    <LinkState v-if="session.state.status !== 'ended'" variant="mark" />
     <div v-if="session.state.status === 'starting'" class="term-status">
       <LoadingState :label="tab.agent ? t('agent.starting') : t('terminal.starting')" :text="tab.agent ? t('agent.starting') : t('terminal.starting')" />
     </div>

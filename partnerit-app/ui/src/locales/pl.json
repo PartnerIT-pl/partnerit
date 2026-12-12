@@ -828,7 +828,8 @@
     "toolbar": "Narzędzia",
     "notifications": "Powiadomienia",
     "create": "Nowy terminal lub agent",
-    "panels": "Panele i widoki"
+    "panels": "Panele i widoki",
+    "bands": "Komunikaty pod górnym paskiem"
   },
   "keys": {
     "title": "Skróty klawiszowe",
@@ -1184,6 +1185,12 @@
       "allRun": "Na tym hoście działają wszystkie kolektory.",
       "skipped": "Pomijane kolektory: {n}",
       "offBy": "– wyłącza:"
+    },
+    "reach": {
+      "title": "Dostępny z",
+      "none": "Żaden rdzeń jeszcze się z nim nie łączył",
+      "here": "To okno",
+      "last": "ostatnio {time}"
     }
   },
   "rdp": {
@@ -1501,7 +1508,9 @@
       "connecting": "Łączenie…",
       "linked": "Połączony",
       "failed": "Brak połączenia",
-      "lost": "Połączenie utracone"
+      "lost": "Połączenie utracone",
+      "reconnecting": "Ponowne łączenie…",
+      "takenOver": "W innym oknie"
     },
     "link": {
       "core_other_mode": "Ten rdzeń działa w innym trybie pracy albo z innym serwerem niż to okno, więc okno go nie używa.",
@@ -1520,7 +1529,8 @@
       "bad_signature": "Rdzeń nie mógł sprawdzić klucza okna.",
       "too_many_attempts": "Za dużo prób połączenia z tego komputera. Odczekaj chwilę i spróbuj ponownie.",
       "transport_refused": "Rdzeń odrzucił ten rodzaj połączenia.",
-      "other": "Nie udało się połączyć z rdzeniem ({code})."
+      "other": "Nie udało się połączyć z rdzeniem ({code}).",
+      "core_link_taken_over": "Inne okno PartnerIT przejęło ten rdzeń. Sesje działają dalej, ale to okno już ich nie otrzymuje."
     },
     "indicator": {
       "label": "Rdzeń",
@@ -1678,8 +1688,11 @@
         "ssh_transport_unavailable": "Do tego czasu użyj rdzenia z tego komputera albo rdzenia przez sieć (WSS).",
         "link_lost": "Sprawdź sieć i to, czy jumphost działa, a potem spróbuj ponownie.",
         "handshake_timeout": "Sprawdź sieć i to, czy jumphost działa, a potem spróbuj ponownie.",
-        "core_link_lost": "Spróbuj ponownie: okno połączy się z rdzeniem od nowa."
-      }
+        "core_link_lost": "Spróbuj ponownie: okno połączy się z rdzeniem od nowa.",
+        "core_link_taken_over": "Wybierz „Używaj rdzenia tutaj”, aby go odzyskać. Tamto okno straci wtedy rdzeń, tak jak to okno teraz."
+      },
+      "takenTitle": "Ten rdzeń jest używany w innym oknie",
+      "takeBack": "Używaj rdzenia tutaj"
     },
     "login": {
       "signedIn": "Zalogowano jako {name}",
@@ -1688,6 +1701,57 @@
       "signedInPlain": "Zalogowano",
       "signedOut": "Nie zalogowano",
       "needsLogin": "Wymaga ponownego logowania"
+    }
+  },
+  "coreLink": {
+    "tab": "Bez połączenia",
+    "tabTip": "Brak połączenia z rdzeniem: widać ostatni otrzymany obraz",
+    "lastPicture": "Bez połączenia · ostatni otrzymany obraz",
+    "down": {
+      "title": "Połączenie z rdzeniem {core} zostało przerwane.",
+      "kept": "Terminale i podglądy zachowują ostatni obraz; wpisywany tekst dotrze do rdzenia dopiero po powrocie połączenia. Sesje i agenci działają dalej.",
+      "next": "Kolejna próba za {n} s (próba {attempt}).",
+      "now": "Trwa łączenie (próba {attempt})…",
+      "linkNow": "Połącz teraz",
+      "announce": "Połączenie z rdzeniem {core} zostało przerwane. Okno samo połączy się ponownie.",
+      "titleLocal": "Połączenie z rdzeniem PartnerIT na tym komputerze zostało przerwane.",
+      "announceLocal": "Połączenie z rdzeniem PartnerIT na tym komputerze zostało przerwane. Okno samo połączy się ponownie."
+    },
+    "back": {
+      "title": "Połączenie z rdzeniem {core} wróciło",
+      "kept": "Terminale i podglądy są znów podłączone tam, gdzie były.",
+      "missed": "Terminale i podglądy są znów podłączone tam, gdzie były. Zmiany z czasu przerwy zostały wczytane ponownie.",
+      "titleLocal": "Połączenie z rdzeniem PartnerIT na tym komputerze wróciło"
+    },
+    "away": {
+      "title": "Gdy żadne okno nie było podłączone,",
+      "text": "rdzeń odmówił kroków, które wymagają człowieka, i poinformował o tym agentów. Odrzucone kroki: {n}.",
+      "show": "Pokaż kroki ({n})",
+      "session": "sesja {session}",
+      "dismiss": "Rozumiem",
+      "announce": "Gdy żadne okno nie było podłączone, rdzeń odmówił kroków wymagających człowieka. Odrzucone kroki: {n}.",
+      "kind": {
+        "approval": "Polecenie wymagające zatwierdzenia",
+        "ssh_password": "Hasło SSH",
+        "su_password": "Hasło do su",
+        "host_key": "Nieznany klucz hosta",
+        "rdp_password": "Hasło RDP",
+        "rdp_certificate": "Certyfikat RDP",
+        "vnc_password": "Hasło VNC",
+        "web_origin": "Strona w innej witrynie",
+        "web_certificate": "Certyfikat witryny",
+        "web_secret": "Hasło na stronie",
+        "web_auth": "Logowanie na stronie",
+        "web_ask_user": "Prośba agenta na stronie",
+        "other": "Pytanie do człowieka"
+      }
+    },
+    "quality": {
+      "label": "Połączenie:",
+      "rtt": "{n} ms",
+      "fps": "{n} kl./s",
+      "kbit": "{n} kb/s",
+      "mbit": "{n} Mb/s"
     }
   }
 }

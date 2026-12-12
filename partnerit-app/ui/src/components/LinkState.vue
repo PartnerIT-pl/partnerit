@@ -1,0 +1,43 @@
+<script setup lang="ts">
+// The link to the core under a terminal or a desktop view (link.ts):
+//   - while the link is down and being linked again (`variant` `mark`), a mark over the corner of a terminal or of a
+//     desktop view's picture that what is shown is the last picture received; over it, because neither may change
+//     size while the link is down (a resize would wait for the link);
+//   - in the foot of a desktop view while the link is up, what the core measured on it every 2 s (`link_quality`):
+//     the round trip, and the pictures a second and their rate of all desktop views together (the link's, not this
+//     view's alone, which the words say). Numbers follow the interface language (Intl.NumberFormat); nothing is shown
+//     until the first measurement, and the value goes with the link. The quality is told in numbers only, never in
+//     colour, since the link adapts the pictures to it by itself.
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { link, linkDown } from '../link'
+import Icon from './ui/Icon.vue'
+
+const props = defineProps<{ variant: 'mark' | 'foot' }>()
+const { t, locale } = useI18n()
+
+const number = (value: number, digits: number) => new Intl.NumberFormat(locale.value, { maximumFractionDigits: digits }).format(value)
+const quality = computed(() => {
+  const q = link.quality
+  if (!q || props.variant !== 'foot') return null
+  const kbit = q.kbit_per_second
+  const rate = kbit >= 1000 ? t('coreLink.quality.mbit', { n: number(kbit / 1000, 1) }) : t('coreLink.quality.kbit', { n: number(kbit, 0) })
+  return {
+    rtt: q.rtt_ms === null ? null : t('coreLink.quality.rtt', { n: number(q.rtt_ms, 0) }),
+    fps: t('coreLink.quality.fps', { n: number(q.frames_per_second, q.frames_per_second < 10 ? 1 : 0) }),
+    rate,
+  }
+})
+</script>
+
+<template>
+  <span v-if="variant === 'mark' && linkDown()" class="link-down link-down-mark" data-tone="warning" data-testid="link-down-mark">
+    <Icon name="refresh" />{{ t('coreLink.lastPicture') }}
+  </span>
+  <span v-else-if="quality && !linkDown()" class="link-quality" data-testid="link-quality">
+    <span>{{ t('coreLink.quality.label') }}</span>
+    <span v-if="quality.rtt" data-testid="link-quality-rtt">{{ quality.rtt }}</span>
+    <span data-testid="link-quality-fps">{{ quality.fps }}</span>
+    <span data-testid="link-quality-rate">{{ quality.rate }}</span>
+  </span>
+</template>

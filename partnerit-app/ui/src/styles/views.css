@@ -789,13 +789,31 @@
   grid-row: 4;
 }
 
+/* The second row of the shell: the bands under the top bar (ToolsFailed.vue, CoreLinkBand.vue), one under another. */
+.shell > .shell-bands {
+  grid-row: 2;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  /* Never more than a quarter of the window: in a small window or at a large text size the bands scroll, and the
+     terminals and views keep their place (content-first-noise-reduction). */
+  max-block-size: 25vh;
+  max-block-size: 25dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.shell > .shell-bands > * {
+  flex: none;
+}
+
 /* ---- the tools did not start: one band under the top bar, in the inline message pattern; it spans the window and
    sits on the page's edge, so it has no radius or outer border of its own, only the line under it and the danger mark
    on its start edge. The reason and the button share a row while there is room; the button goes under the text in a
    narrow window or at a large text size. The detail (English, may name long paths) wraps anywhere and its height is
    capped, so the band never takes the terminals' place. */
-.tools-failed {
-  grid-row: 2;
+.tools-failed,
+.link-band {
   flex-wrap: wrap;
   align-items: flex-start;
   column-gap: var(--space-3);
@@ -808,7 +826,8 @@
   font-size: var(--text-md);
 }
 
-.tools-failed-body {
+.tools-failed-body,
+.link-band-body {
   display: flex;
   flex: 1 1 24rem;
   flex-direction: column;
@@ -819,13 +838,16 @@
 }
 
 .tools-failed-body > p,
-.tools-failed-lead {
+.tools-failed-lead,
+.link-band-body > p,
+.link-band-lead {
   margin: 0;
   max-inline-size: 120ch;
 }
 
 /* The heading opens the band's first sentence, in the same line. */
-.tools-failed-title {
+.tools-failed-title,
+.link-band-title {
   display: inline;
   margin: 0;
   margin-inline-end: 0.25em;
@@ -833,11 +855,13 @@
   font-weight: 600;
 }
 
-.tools-failed-retry-error {
+.tools-failed-retry-error,
+.link-band-problem {
   color: var(--danger);
 }
 
-.tools-failed-details > summary {
+.tools-failed-details > summary,
+.link-band-details > summary {
   inline-size: fit-content;
   min-block-size: var(--target-size);
   align-content: center;
@@ -861,8 +885,85 @@
   overflow-wrap: anywhere;
 }
 
-.tools-failed-retry {
+.tools-failed-retry,
+.link-band-action {
   flex: none;
+}
+
+/* ---- the link to the core (CoreLinkBand.vue, LinkState.vue). The steps the core refused while no window was attached:
+   folded, and when unfolded their height is capped, so the band never takes the terminals' place. */
+.link-steps {
+  display: grid;
+  gap: var(--space-2);
+  max-block-size: 12em;
+  max-block-size: 8lh;
+  margin: var(--space-1) 0 0;
+  padding: var(--space-1) var(--space-2);
+  overflow: auto;
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.link-step {
+  display: grid;
+  gap: 0;
+  min-inline-size: 0;
+}
+
+.link-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+}
+
+.link-step-head time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.link-step-summary {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* What is shown is the last picture: a small mark that never changes the terminal's size. */
+.term-panel {
+  position: relative;
+}
+
+.link-down {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--warning);
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.link-down-mark {
+  position: absolute;
+  inset-block-end: var(--space-2);
+  inset-inline-end: var(--space-3);
+  z-index: 1;
+  max-inline-size: calc(100% - 2 * var(--space-3));
+  /* A note over the picture, not a control: a click on the picture under it still reaches the picture. */
+  pointer-events: none;
+}
+
+/* The link's measurements at the end of a desktop view's foot line. */
+.link-quality {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
 }
 
 .topbar {

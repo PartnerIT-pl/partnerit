@@ -32,7 +32,15 @@ const clone = (id: string, name: string, kinds: (typeof SSH | typeof RDP)[]) => 
 /** Every host the preview's registry knows; `system_ids` says where each is listed. */
 export const hosts: HostRow[] = [
   host(MAIL01, 'mail01.example.test', [], 0),
-  host(WEB01, 'web01.example.test', [SHOP, BILLING], 1),
+  {
+    ...host(WEB01, 'web01.example.test', [SHOP, BILLING], 1),
+    // This window's core (the preview's linked instance), the operations team's jumphost, and a core of another person.
+    reachable_from: [
+      { instance: 'core-demo-0001', host: 'workstation', account: 'operator', last_connected: ago(1) },
+      { instance: 'core-demo-0002', host: 'jump', account: 'operator', last_connected: ago(26) },
+      { instance: 'core-demo-0099', host: 'laptop-anna', account: 'anna', last_connected: ago(170) },
+    ],
+  },
   host(DB01, 'db01.example.test', [SHOP], 20),
   host(PAY01, 'pay01.example.test', [BILLING], 30),
   host(BARE, null, [], 50, '192.0.2.40:2222'),
@@ -115,6 +123,15 @@ export const SHOP_DOCUMENT = `# Shop
 |---|---|---|
 | Listening ports | \`22/tcp\`, \`5432/tcp\` | S7 |
 | Running services | \`postgresql-16\`, \`sshd\`, \`chronyd\` | S8 |
+
+## Facts recorded by agents
+
+What agents learned about the architecture while they worked (over SSH, RDP, VNC, web panels or a local shell), each with the date, the conversation, the session it came from and its basis. A collector's value of the same key wins: it is the one shown above, and a different value here is marked as a conflict.
+
+| Item | Value | Recorded | Basis |
+|---|---|---|---|
+| \`app.reverse_proxy\` (host) | nginx in front of php8.2-fpm (agrees with the collected value, S4) | 2026-12-09 · \`claude:conv-demo-1\` · ssh session ai-web01 | read /etc/nginx/sites-enabled/shop |
+| \`linux.listening\` (host) | \`22/tcp\`, \`443/tcp\` (**conflict:** the collected value \`22/tcp, 80/tcp, 443/tcp\` (S3) is the one shown above) | 2026-12-08 · \`copilot:conv-demo-2\` · web | the firewall panel lists only 22 and 443 |
 
 ## Sources
 

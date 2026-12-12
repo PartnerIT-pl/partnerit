@@ -27,6 +27,7 @@ import { keysOf, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
 import { closeTab, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
 import Icon from './ui/Icon.vue'
+import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
 
 const props = defineProps<{ tab: DesktopTab; active: boolean }>()
@@ -567,6 +568,7 @@ const giveBack = () => giveBackControl(props.tab)
           </div>
         </div>
       </div>
+      <LinkState v-if="!ended" variant="mark" />
       <div v-if="state.status === 'starting'" class="desktop-overlay">
         <LoadingState :label="t('web.view.opening', { name: tab.name })" :text="t('web.view.opening', { name: tab.name })" />
       </div>
@@ -589,6 +591,7 @@ const giveBack = () => giveBackControl(props.tab)
       }}</span>
       <span v-if="control === 'user'">{{ t('web.view.hintUser', { giveBack: keysOf('desktopControl'), leave: keysOf('nextRegion') }) }}</span>
       <span v-else-if="control === 'agent'">{{ t('rdp.view.hintAgent', { take: keysOf('desktopControl') }) }}</span>
+      <LinkState v-if="!ended" variant="foot" />
     </p>
   </section>
 </template>

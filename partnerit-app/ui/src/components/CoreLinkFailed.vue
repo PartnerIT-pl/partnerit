@@ -2,7 +2,9 @@
 // The screen shown while the window cannot link its PartnerIT core (`app_state.core` `failed`): the core could not be
 // started or linked, or a link that was up has ended (`core_link_lost`). It names the core and says why in words
 // (`cores.link.<code>`); the window's English detail is under "Technical details", folded. The actions:
-//   - "Try again" links the same core again (`core_link_retry`: the settings file is not rewritten);
+//   - "Try again" links the same core again (`core_link_retry`: the settings file is not rewritten); after another
+//     window took the core over (`core_link_taken_over`) the same command takes it back, and the button says so: the
+//     other window then loses the core, as this one did;
 //   - "Pair again…" for a WSS core whose certificate is not the pinned one or whose key it no longer accepts: the
 //     registration starts on the WSS step with the core's address typed (CoreAddDialog.vue);
 //   - "Cores and settings…": the settings, opened at the list of cores (use another core, add or remove one, or change
@@ -25,6 +27,8 @@ const REPAIR = ['untrusted_certificate', 'window_key_not_accepted']
 
 const failed = computed(() => app.state!.core as Extract<CoreLinkState, { state: 'failed' }>)
 const lost = computed(() => failed.value.code === 'core_link_lost')
+const takenOver = computed(() => failed.value.code === 'core_link_taken_over')
+const title = computed(() => t(takenOver.value ? 'cores.failed.takenTitle' : lost.value ? 'cores.failed.lostTitle' : 'cores.failed.title'))
 const core = computed(() => activeCore())
 const address = computed(() => (core.value ? coreAddress(core.value) : null))
 const repairable = computed(() => core.value?.transport === 'wss' && REPAIR.includes(failed.value.code))
@@ -62,7 +66,7 @@ function openCores(): void {
     <div class="core-column core-failed">
       <header class="mode-head">
         <p class="mode-brand"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></p>
-        <h1 ref="heading" tabindex="-1" data-testid="core-failed-title">{{ lost ? t('cores.failed.lostTitle') : t('cores.failed.title') }}</h1>
+        <h1 ref="heading" tabindex="-1" data-testid="core-failed-title">{{ title }}</h1>
       </header>
       <dl v-if="core" class="facts core-failed-facts" data-testid="core-failed-core">
         <dt>{{ t('cores.failed.core') }}</dt>
@@ -72,7 +76,7 @@ function openCores(): void {
           {{ transportText(t, core) }}<template v-if="address"><span aria-hidden="true"> · </span><span class="core-literal">{{ address }}</span></template>
         </dd>
       </dl>
-      <div class="message" :data-tone="lost ? 'warning' : 'danger'" data-testid="core-failed-reason">
+      <div class="message" :data-tone="lost || takenOver ? 'warning' : 'danger'" data-testid="core-failed-reason">
         <Icon name="alert" />
         <div class="stack">
           <p>{{ linkReason(t, te, failed.code) }}</p>
@@ -89,7 +93,7 @@ function openCores(): void {
           <Icon name="key" />{{ t('cores.list.repair') }}
         </button>
         <button type="button" :class="['btn', repairable ? '' : 'btn-primary']" :aria-disabled="retrying" data-testid="core-failed-retry" @click="retry">
-          <Icon name="refresh" />{{ retrying ? t('cores.failed.retrying') : t('cores.failed.retry') }}
+          <Icon name="refresh" />{{ retrying ? t('cores.failed.retrying') : takenOver ? t('cores.failed.takeBack') : t('cores.failed.retry') }}
         </button>
         <button type="button" class="btn" aria-haspopup="dialog" data-testid="core-failed-cores" @click="openCores">
           <Icon name="sliders" />{{ t('cores.failed.cores') }}

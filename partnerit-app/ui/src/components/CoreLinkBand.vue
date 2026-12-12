@@ -1,0 +1,177 @@
+<script setup lang="ts">
+// The link to the core in use, as the workspace tells it (link.ts, src-tauri/src/core_link.rs). Two bands under the top
+// bar, in the inline message pattern of ToolsFailed.vue (content-first-noise-reduction: what needs attention is an
+// inline banner, not a dialog; rarely needed text is folded in <details>):
+//   - the link is down and the window links it again by itself (`failed` with `reconnect`): the workspace stays, the
+//     terminals and views keep their last picture (their tabs are marked), and the band counts down to the next try;
+//     "Link now" ends the pause (`core_link_retry`). It is announced once, assertively (a network drop: the work in the
+//     terminals does not reach the core), and the link's return politely, with a short notification;
+//   - "While no window was attached": the steps the core refused because no person was there (`core-refused-steps`),
+//     the count in the sentence and the list folded; "Got it" empties the core's list.
+// When the page missed events of the core it reads its lists again (link.ts); the notification of the link's return
+// says so. `Linked.resumed` is not shown on its own: whether the window session was resumed matters to the person only
+// through what was missed, which `core-events-missed` already tells.
+// Neither band takes the keyboard: the terminals keep it.
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { asApiError, coresApi } from '../api'
+import { activeCore, coreErrorText, coreLabel } from '../cores'
+import { dismissRefused, link, reconnecting } from '../link'
+import { announce, notify, withdraw } from '../notify'
+import { app } from '../state'
+import { focusActiveTerminal } from '../workspace'
+import Icon from './ui/Icon.vue'
+
+const { t, te, locale } = useI18n()
+
+const retry = computed(() => reconnecting(app.state?.core))
+/** The core in use, by name; this computer's core has none, so its texts say "this computer's core" instead. */
+const coreName = computed(() => {
+  const core = activeCore()
+  return core && core.transport !== 'local' ? coreLabel(t, core) : null
+})
+/** `coreLink.<key>` naming the core in use, or its `Local` variant for this computer's core. */
+const named = (key: string) => (coreName.value ? t(`coreLink.${key}`, { core: coreName.value }) : t(`coreLink.${key}Local`))
+
+// ---- the countdown to the next try (no live region: only its start and the link's return are announced)
+const now = ref(Date.now())
+let timer = 0
+watch(
+  retry,
+  (r) => {
+    window.clearInterval(timer)
+    timer = 0
+    if (r) {
+      now.value = Date.now()
+      timer = window.setInterval(() => (now.value = Date.now()), 1000)
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => window.clearInterval(timer))
+const left = computed(() => (retry.value ? Math.max(0, retry.value.retry_in_s - Math.floor((now.value - link.pauseFrom) / 1000)) : 0))
+const nextTry = computed(() =>
+  !retry.value ? '' : left.value > 0 ? t('coreLink.down.next', { n: left.value, attempt: retry.value.attempt }) : t('coreLink.down.now', { attempt: retry.value.attempt }),
+)
+
+const linking = ref(false)
+const problem = ref<string | null>(null)
+async function linkNow(): Promise<void> {
+  if (linking.value) return
+  problem.value = null
+  linking.value = true
+  try {
+    await coresApi.retryLink()
+  } catch (e) {
+    problem.value = coreErrorText(t, te, asApiError(e))
+  } finally {
+    linking.value = false
+  }
+}
+
+// ---- the link goes down and comes back
+/** `link.missed` when the link went down; null while it is not down. */
+let missedBefore: number | null = null
+watch(
+  () => app.state?.core,
+  (s) => {
+    if (reconnecting(s)) {
+      if (missedBefore !== null) return
+      missedBefore = link.missed
+      problem.value = null
+      withdraw('core-link-back')
+      announce(named('down.announce'), 'assertive')
+    } else if (s?.state === 'linked' && missedBefore !== null) {
+      const base = missedBefore
+      missedBefore = null
+      // The window reads the missed events and the refused steps as the link comes up; they may arrive just after it.
+      window.setTimeout(() => {
+        notify({
+          key: 'core-link-back',
+          tone: 'info',
+          icon: 'check',
+          title: named('back.title'),
+          text: t(link.missed > base ? 'coreLink.back.missed' : 'coreLink.back.kept'),
+          timeout: 8000,
+          testid: 'toast-core-link-back',
+        })
+      }, 400)
+    } else if (s?.state !== 'linked') {
+      // Taken over, or a failure no retry fixes: the workspace goes, and so does the wait for the link's return.
+      missedBefore = null
+    }
+  },
+  { immediate: true },
+)
+
+// ---- the refused steps
+/** Seen: the band goes, and the keyboard, which was on its button, goes back to the terminal. */
+function dismiss(): void {
+  void dismissRefused()
+  requestAnimationFrame(() => focusActiveTerminal())
+}
+const steps = computed(() => link.refused)
+const KNOWN_KINDS = ['approval', 'ssh_password', 'su_password', 'host_key', 'rdp_password', 'rdp_certificate', 'vnc_password', 'web_origin', 'web_certificate', 'web_secret', 'web_auth', 'web_ask_user']
+const kindText = (kind: string) => t(KNOWN_KINDS.includes(kind) ? `coreLink.away.kind.${kind}` : 'coreLink.away.kind.other')
+const stepTime = (ms: number) =>
+  new Intl.DateTimeFormat(locale.value, { dateStyle: Date.now() - ms > 20 * 3600_000 ? 'short' : undefined, timeStyle: 'short' }).format(ms)
+watch(
+  () => steps.value.length,
+  (n, before) => {
+    if (n && !before) announce(t('coreLink.away.announce', { n }))
+  },
+  { immediate: true },
+)
+</script>
+
+<template>
+  <section
+    v-if="retry"
+    class="message link-band"
+    data-tone="warning"
+    aria-labelledby="link-down-title"
+    data-testid="core-link-down"
+    :data-attempt="retry.attempt"
+    :data-busy="linking"
+  >
+    <Icon name="refresh" />
+    <div class="link-band-body">
+      <div class="link-band-lead">
+        <h2 id="link-down-title" class="link-band-title">{{ named('down.title') }}</h2>
+        {{ t('coreLink.down.kept') }}
+        <span class="muted" data-testid="core-link-next">{{ nextTry }}</span>
+      </div>
+      <p v-if="problem" class="link-band-problem" data-testid="core-link-problem">{{ problem }}</p>
+    </div>
+    <button type="button" class="btn link-band-action" :aria-disabled="linking" data-testid="core-link-now" @click="linkNow()">
+      <progress v-if="linking" class="spinner" aria-hidden="true"></progress>
+      <Icon v-else name="refresh" />
+      {{ t('coreLink.down.linkNow') }}
+    </button>
+  </section>
+  <section v-if="steps.length" class="message link-band" data-tone="info" aria-labelledby="link-away-title" data-testid="core-refused-steps" :data-count="steps.length">
+    <Icon name="info" />
+    <div class="link-band-body">
+      <div class="link-band-lead">
+        <h2 id="link-away-title" class="link-band-title">{{ t('coreLink.away.title') }}</h2>
+        {{ t('coreLink.away.text', { n: steps.length }) }}
+      </div>
+      <details class="link-band-details" data-testid="core-refused-list">
+        <summary>{{ t('coreLink.away.show', { n: steps.length }) }}</summary>
+        <ul class="link-steps">
+          <li v-for="(s, i) in steps" :key="i" class="link-step" data-testid="core-refused-step" :data-kind="s.kind">
+            <span class="link-step-head">
+              <time :datetime="new Date(s.at_ms).toISOString()">{{ stepTime(s.at_ms) }}</time>
+              <strong>{{ kindText(s.kind) }}</strong>
+              <span v-if="s.session" class="muted">{{ t('coreLink.away.session', { session: s.session }) }}</span>
+            </span>
+            <code class="link-step-summary">{{ s.summary }}</code>
+          </li>
+        </ul>
+      </details>
+    </div>
+    <button type="button" class="btn link-band-action" data-testid="core-refused-dismiss" @click="dismiss()">
+      <Icon name="check" />{{ t('coreLink.away.dismiss') }}
+    </button>
+  </section>
+</template>

@@ -828,7 +828,8 @@
     "toolbar": "Tools",
     "notifications": "Notifications",
     "create": "New terminal or agent",
-    "panels": "Panels and views"
+    "panels": "Panels and views",
+    "bands": "Notices under the top bar"
   },
   "keys": {
     "title": "Keyboard shortcuts",
@@ -1184,6 +1185,12 @@
       "allRun": "Every collector runs on this host.",
       "skipped": "Collectors left out: {n}",
       "offBy": "switched off by"
+    },
+    "reach": {
+      "title": "Reached from",
+      "none": "No core has connected to it yet",
+      "here": "This window",
+      "last": "last connected {time}"
     }
   },
   "rdp": {
@@ -1501,7 +1508,9 @@
       "connecting": "Linking…",
       "linked": "Linked",
       "failed": "Not linked",
-      "lost": "Link lost"
+      "lost": "Link lost",
+      "reconnecting": "Linking again…",
+      "takenOver": "In another window"
     },
     "link": {
       "core_other_mode": "This core works in another work mode or with another server than this window, so the window does not use it.",
@@ -1520,7 +1529,8 @@
       "bad_signature": "The core could not check the window's key.",
       "too_many_attempts": "Too many attempts to link from this computer. Wait a moment and try again.",
       "transport_refused": "The core refused this kind of connection.",
-      "other": "The core could not be linked ({code})."
+      "other": "The core could not be linked ({code}).",
+      "core_link_taken_over": "Another PartnerIT window took this core over. Its sessions go on there; this window no longer receives them."
     },
     "indicator": {
       "label": "Core",
@@ -1678,8 +1688,11 @@
         "ssh_transport_unavailable": "Use this computer's core or a core over the web (WSS) until then.",
         "link_lost": "Check the network and that the jumphost runs, then try again.",
         "handshake_timeout": "Check the network and that the jumphost runs, then try again.",
-        "core_link_lost": "Try again: the window links the core anew."
-      }
+        "core_link_lost": "Try again: the window links the core anew.",
+        "core_link_taken_over": "Use the core here to take it back: the other window then loses it, as this one did."
+      },
+      "takenTitle": "This core is in use in another window",
+      "takeBack": "Use the core here"
     },
     "login": {
       "signedIn": "Signed in as {name}",
@@ -1688,6 +1701,57 @@
       "signedInPlain": "Signed in",
       "signedOut": "Not signed in",
       "needsLogin": "Needs a new login"
+    }
+  },
+  "coreLink": {
+    "tab": "Link down",
+    "tabTip": "The link to the core is down: this is the last picture received",
+    "lastPicture": "Link down · last picture received",
+    "down": {
+      "title": "The link to the core {core} is down.",
+      "kept": "Terminals and views keep their last picture; typing reaches the core only once the link is back. Sessions and agents go on in the core.",
+      "next": "Next try in {n} s (try {attempt}).",
+      "now": "Trying to link now (try {attempt})…",
+      "linkNow": "Link now",
+      "announce": "The link to the core {core} is down. The window links it again by itself.",
+      "titleLocal": "The link to this computer's PartnerIT core is down.",
+      "announceLocal": "The link to this computer's PartnerIT core is down. The window links it again by itself."
+    },
+    "back": {
+      "title": "The link to the core {core} is back",
+      "kept": "Terminals and views are attached again where they were.",
+      "missed": "Terminals and views are attached again where they were. What changed meanwhile was read again.",
+      "titleLocal": "The link to this computer's PartnerIT core is back"
+    },
+    "away": {
+      "title": "While no window was attached,",
+      "text": "the core refused the steps that need a person, and told the agents so. Steps refused: {n}.",
+      "show": "Show the steps ({n})",
+      "session": "session {session}",
+      "dismiss": "Got it",
+      "announce": "While no window was attached, the core refused steps that need a person. Steps refused: {n}.",
+      "kind": {
+        "approval": "Command that needs approval",
+        "ssh_password": "SSH password",
+        "su_password": "Password for su",
+        "host_key": "Unknown host key",
+        "rdp_password": "RDP password",
+        "rdp_certificate": "RDP certificate",
+        "vnc_password": "VNC password",
+        "web_origin": "Page on another site",
+        "web_certificate": "Web site certificate",
+        "web_secret": "Password on a web page",
+        "web_auth": "Web sign-in",
+        "web_ask_user": "Agent's request on a web page",
+        "other": "Question for a person"
+      }
+    },
+    "quality": {
+      "label": "Link:",
+      "rtt": "{n} ms",
+      "fps": "{n} frames/s",
+      "kbit": "{n} kbit/s",
+      "mbit": "{n} Mbit/s"
     }
   }
 }

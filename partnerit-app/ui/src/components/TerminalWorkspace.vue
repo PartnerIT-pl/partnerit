@@ -34,6 +34,8 @@ import StatusBar from './StatusBar.vue'
 import SyncPanel from './SyncPanel.vue'
 import TerminalPanel from './TerminalPanel.vue'
 import ToolsFailed from './ToolsFailed.vue'
+import CoreLinkBand from './CoreLinkBand.vue'
+import { linkDown } from '../link'
 import EmptyState from './ui/EmptyState.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ToastRegion from './ui/ToastRegion.vue'
@@ -88,6 +90,7 @@ function tip(tab: AnyTab): string {
   const n = warningsOf(tab)
   const marks =
     (guardOf(tab) === 'not_guarded' ? `\n${t('agent.guard.notGuarded')}` : '') +
+    (linkDown() && !endedTab(tab) ? `\n${t('coreLink.tabTip')}` : '') +
     (waitingOf(tab) ? `\n${t('agent.guard.waitingBadge')}` : '') +
     (n ? `\n${t('agent.warnings.show', { n })}` : '')
   const end = endOf(tab)
@@ -226,6 +229,32 @@ onMounted(() => {
   for (const el of topbar.value?.querySelectorAll<HTMLElement>('.toolbar button, .account') ?? []) stripObserver.observe(el)
 })
 onBeforeUnmount(() => stripObserver?.disconnect())
+
+// The bands under the top bar have a capped height (views.css); when their text does not fit they scroll, and only
+// then is the row a named region with a tab stop, so a keyboard can scroll it (WebKitGTK does not focus scrollers).
+const bands = ref<HTMLElement | null>(null)
+const bandsScroll = ref(false)
+let bandsObserver: ResizeObserver | null = null
+let bandsChildren: MutationObserver | null = null
+const measureBands = () => {
+  const el = bands.value
+  bandsScroll.value = Boolean(el && el.scrollHeight > el.clientHeight + 1)
+}
+onMounted(() => {
+  if (!bands.value || typeof ResizeObserver === 'undefined') return
+  bandsObserver = new ResizeObserver(measureBands)
+  bandsObserver.observe(bands.value)
+  for (const child of bands.value.children) bandsObserver.observe(child)
+  bandsChildren = new MutationObserver(() => {
+    for (const child of bands.value?.children ?? []) bandsObserver?.observe(child)
+    measureBands()
+  })
+  bandsChildren.observe(bands.value, { childList: true })
+})
+onBeforeUnmount(() => {
+  bandsObserver?.disconnect()
+  bandsChildren?.disconnect()
+})
 // A mark that appears on a tab (its agent ended) widens it as well.
 watch(() => [workspace.activeKey, workspace.tabs.length, workspace.desktops.length, services.ended.length], settleSoon)
 // So does the mark of a desktop the user takes control of.
@@ -413,7 +442,8 @@ watch(
           class="tab"
           :data-selected="tab.key === workspace.activeKey"
           :data-ended="endedTab(tab)"
-          :data-flagged="guardOf(tab) === 'not_guarded' || Boolean(endOf(tab)) || controlled(tab) || warningsOf(tab) > 0 || waitingOf(tab)"
+          :data-link-down="linkDown() || undefined"
+          :data-flagged="guardOf(tab) === 'not_guarded' || linkDown() || Boolean(endOf(tab)) || controlled(tab) || warningsOf(tab) > 0 || waitingOf(tab)"
           :data-testid="`tab-${tab.key}`"
           :title="tip(tab)"
           @auxclick="onTabAux($event, tab)"
@@ -436,6 +466,13 @@ watch(
               data-tone="danger"
               :data-testid="`tab-unguarded-${tab.key}`"
             ><Icon name="shieldOff" /><span class="tab-flag-label">{{ t('agent.guard.notGuardedShort') }}</span></span>
+            <!-- The link to the core is down: what the tab shows is the last picture (CoreLinkBand.vue says more). -->
+            <span
+              v-else-if="linkDown() && !endedTab(tab)"
+              class="badge tab-flag"
+              data-tone="warning"
+              :data-testid="`tab-link-down-${tab.key}`"
+            ><Icon name="refresh" /><span class="tab-flag-label">{{ t('coreLink.tab') }}</span></span>
             <span
               v-else-if="endOf(tab)"
               class="badge tab-flag"
@@ -567,8 +604,19 @@ watch(
       <AccountBar />
     </header>
 
-    <!-- The tools did not start: what does not work and why, until they run (ToolsFailed.vue). -->
-    <ToolsFailed />
+    <!-- The bands under the top bar: the tools did not start (ToolsFailed.vue); the link to the core is down, or the core
+         refused steps while no window was attached (CoreLinkBand.vue). -->
+    <div
+      ref="bands"
+      class="shell-bands"
+      :role="bandsScroll ? 'region' : undefined"
+      :aria-label="bandsScroll ? t('shell.bands') : undefined"
+      :tabindex="bandsScroll ? 0 : undefined"
+      data-testid="shell-bands"
+    >
+      <ToolsFailed />
+      <CoreLinkBand />
+    </div>
 
     <div class="workarea">
       <main class="deck" data-region="main" :data-view="view() ?? 'terminals'">

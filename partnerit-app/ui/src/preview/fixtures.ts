@@ -591,3 +591,13 @@ export function coresView(kind: string | null): CoresView {
   const active = cores.find((c) => c.active)?.id ?? null
   return { cores, active, setup_needed: cores.length === 0 }
 }
+
+/** The steps the core refused while no window was attached (`core-refused-steps`), oldest first; fake hosts only. */
+export function refusedSteps(): { kind: string; session: string | null; conversation: string | null; at_ms: number; summary: string }[] {
+  const at = Date.now()
+  return [
+    { kind: 'ssh_password', session: 'ai-db01', conversation: 'conv-demo-1', at_ms: at - 52 * 60_000, summary: 'Password for operator@db01.example.test: operator@db01.example.test\'s password:' },
+    { kind: 'approval', session: 'ai-web01', conversation: 'conv-demo-1', at_ms: at - 40 * 60_000, summary: 'systemctl restart nginx: restarts 1 service on web01.example.test' },
+    { kind: 'rdp_certificate', session: 'ai-win-app01', conversation: null, at_ms: at - 12 * 60_000, summary: 'Connect to win-app01.example.test (certificate_unknown)' },
+  ]
+}

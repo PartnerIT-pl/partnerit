@@ -11,7 +11,9 @@
 //     A host that is a clone (it shares an SSH host key or an RDP certificate with a host of another name, job-7t6) has
 //     a warning-coloured mark after its name; its row's hint (v-tip: the title, or a hint popover shown on hover and
 //     on keyboard focus where the platform has interest invokers) names the hosts and the shared keys;
-//   - the detail: the name with what identifies it (for a clone also the duplicate keys, in words, each other host a
+//   - the detail: the name with what identifies it and the PartnerIT cores it is reached from (registry `reachable_from`,
+//     newest connection first: a core on this window's list by its name there, the core in use marked, any other by
+//     the account and computer it runs under; for a clone also the duplicate keys, in words, each other host a
 //     way to it: ui-components/tooltip keeps what a person needs in order to act out of a hint), the actions of the
 //     registry (choose a system, add to one more, and per system "take out of"; the hint says the notes there are kept, hidden while the host is out), and three
 //     tabs (ui-components/tabs: selection follows focus) for the generated document, the notes and the settings of
@@ -23,7 +25,9 @@
 // question itself, HostSystemDialog.vue, opened from the notification or from here.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { HostRow, SystemRow, Target } from '../kb-api'
+import type { HostRow, ReachRow, SystemRow, Target } from '../kb-api'
+import { cores, coreLabel } from '../cores'
+import { app } from '../state'
 import { closeKb, hostEntry, hostEntryIn, hostRow, kb, KB_TABS, reloadKb, sameTarget, selectTarget, systemEntry, systemRow, type KbTab } from '../kb'
 import { cloneGroups, listNames, listParts } from '../clones'
 import { kbErrorText, shortId, when } from '../kb-text'
@@ -76,6 +80,17 @@ function cloneTip(h: HostRow): string {
   const details = groups.map((g) => t(`kb.clones.${g.clause}`, { hosts: listNames(locale.value, g.hosts.map((x) => x.name)) }))
   return t('kb.clones.tip', { details: details.join(' ') })
 }
+/**
+ * The cores the shown host is reached from, as the person knows them: by the name on this window's list when the core
+ * is on it (`here`: the core this window uses now), else only by the account and computer it runs under.
+ */
+const selReach = computed(() =>
+  (selHost.value?.reachable_from ?? []).map((r: ReachRow) => {
+    const linked = app.state?.core?.state === 'linked' ? app.state.core.instance : null
+    const row = cores.view?.cores.find((c) => (c.active && linked === r.instance) || c.core?.instance === r.instance)
+    return { ...r, where: `${r.account}@${r.host}`, name: row ? coreLabel(t, row) : null, here: linked === r.instance }
+  }),
+)
 const cloneNames = (g: { hosts: { name: string }[] }) => listParts(locale.value, g.hosts.map((x) => x.name))
 /** The row of the shown host that is marked: the one it was chosen in, else its first system's (null: no system). */
 const markedVia = computed(() => {
@@ -384,6 +399,21 @@ watch(() => kb.unassigned, pruneWaiting)
               <dd><code :title="selHost.host_id">{{ selHost.short_id || shortId(selHost.host_id) }}</code></dd>
               <dt>{{ t('registry.host.seen') }}</dt>
               <dd>{{ t('registry.host.seenSpan', { first: when(selHost.first_seen), last: when(selHost.last_seen) }) }}</dd>
+              <dt class="kb-reach-term">{{ t('kb.reach.title') }}</dt>
+              <dd class="kb-reach" data-testid="kb-reach" :data-count="selReach.length">
+                <span v-if="!selReach.length" class="muted">{{ t('kb.reach.none') }}</span>
+                <ul v-else class="kb-reach-list">
+                  <li v-for="r in selReach" :key="r.instance" data-testid="kb-reach-core" :data-instance="r.instance" :data-here="r.here || undefined">
+                    <span class="kb-reach-name">
+                      <Icon name="server" />
+                      <template v-if="r.name">{{ r.name }} <code class="kb-reach-where">{{ r.where }}</code></template>
+                      <code v-else>{{ r.where }}</code>
+                      <StatusBadge v-if="r.here" tone="info" data-testid="kb-reach-here">{{ t('kb.reach.here') }}</StatusBadge>
+                    </span>
+                    <span class="muted kb-reach-when">{{ t('kb.reach.last', { time: when(r.last_connected) }) }}</span>
+                  </li>
+                </ul>
+              </dd>
               <template v-if="hostEntry(selHost.host_id)?.last_collected">
                 <dt>{{ t('kb.detail.lastCollected') }}</dt>
                 <dd>{{ when(hostEntry(selHost.host_id)!.last_collected) }}</dd>

@@ -77,15 +77,20 @@ export function linkTone(s: CoreLinkState | undefined): 'success' | 'neutral' | 
     case 'connecting':
       return 'neutral'
     case 'failed':
-      return s.code === 'core_link_lost' ? 'warning' : 'danger'
+      return s.code === 'core_link_lost' || s.code === 'core_link_taken_over' ? 'warning' : 'danger'
     default:
       return 'warning'
   }
 }
 
-/** The link state in two or three words, for the status bar and the list: "Linked", "Linking…", "Link lost". */
+/**
+ * The link state in two or three words, for the status bar and the list: "Linked", "Linking…", "Link lost", "Linking
+ * again…" (a broken link the window links again by itself), "In another window" (another window took the core over).
+ */
 export function linkShort(t: T, s: CoreLinkState | undefined): string {
   if (!s) return t('cores.state.none')
+  if (s.state === 'failed' && s.reconnect) return t('cores.state.reconnecting')
+  if (s.state === 'failed' && s.code === 'core_link_taken_over') return t('cores.state.takenOver')
   if (s.state === 'failed') return s.code === 'core_link_lost' ? t('cores.state.lost') : t('cores.state.failed')
   return t(`cores.state.${s.state}`)
 }

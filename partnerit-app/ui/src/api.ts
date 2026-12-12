@@ -55,8 +55,53 @@ export interface AppState {
 export type CoreLinkState =
   | { state: 'none' }
   | { state: 'connecting' }
-  | { state: 'linked'; instance: string; host: string; account: string; outlives_logout: boolean; paired: boolean; key_changes: number }
-  | { state: 'failed'; code: string; detail: string }
+  | {
+      state: 'linked'
+      instance: string
+      host: string
+      account: string
+      outlives_logout: boolean
+      paired: boolean
+      key_changes: number
+      /** Whether this link resumed the window session of the link before it (the events went on where they stopped). */
+      resumed?: boolean
+    }
+  | {
+      state: 'failed'
+      code: string
+      detail: string
+      /** The link broke and the window links the core again by itself; the workspace stays meanwhile. */
+      reconnect?: Reconnect
+    }
+
+/** A broken link linked again (core_link.rs `Reconnect`): the number of this try, from 1, and the pause before it. */
+export interface Reconnect {
+  attempt: number
+  retry_in_s: number
+}
+
+/**
+ * What the link carries (the core's event `link_quality`, every 2 s while the link lasts; crates/link `LinkQuality`):
+ * the last round trip (null before the first), and the updates and kbit a second of all desktop views together.
+ */
+export interface LinkQuality {
+  rtt_ms: number | null
+  frames_per_second: number
+  kbit_per_second: number
+}
+
+/**
+ * The steps the core refused while no window was attached (the page event `core-refused-steps`, the core's command
+ * `core_refused_steps`): `kind` is open (`approval`, `ssh_password`, `host_key`, `rdp_certificate`, `web_<kind>`, …);
+ * `summary` is public English text without secrets.
+ */
+export interface RefusedStep {
+  kind: string
+  session: string | null
+  conversation: string | null
+  at_ms: number
+  summary: string
+}
 
 /** One core on the window's list (src-tauri/src/cores.rs). The local core has the id `local` and no name. */
 export interface CoreRow {
@@ -132,6 +177,8 @@ export const coresApi = {
   activate: (id: string) => invoke<CoresView>('core_activate', { id }),
   /** Links the active core again without changing the active core in the settings file (the failed-link screen's "Try again"). */
   retryLink: () => invoke<CoresView>('core_link_retry'),
+  /** Empties the core's list of refused steps once the person has seen them. */
+  refusedStepsClear: () => invoke<{ cleared: number }>('core_refused_steps_clear'),
   /** The core's open questions, as `core-question` events carry them: for a page that subscribed after they were asked. */
   questionsOpen: () => invoke<CoreQuestion[]>('core_questions_open'),
   /** Answers a `core-question` (`pairing`: `confirm` or `decline`); `question_not_found` once it is answered or withdrawn. */

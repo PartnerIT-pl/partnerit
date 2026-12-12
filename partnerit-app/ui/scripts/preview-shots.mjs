@@ -623,6 +623,16 @@ const VIEWS = [
   ['core-failed-lost', 'screen=core-failed'],
   ['core-failed-cert', 'screen=core-failed&cores=remote&link=untrusted_certificate'],
   ['core-failed-mode', 'screen=core-failed&link=core_other_mode'],
+  ['core-failed-taken', 'screen=core-failed&cores=remote&link=core_link_taken_over'],
+  ['core-link-down', 'tab=1&cores=remote&link=reconnecting'],
+  ['core-link-down-mixed', 'tab=last&tabs=mixed&link=reconnecting'],
+  ['core-link-down-desktop', 'desktop=agent&link=reconnecting'],
+  ['core-link-both', 'tab=1&link=reconnecting&refused=1'],
+  ['core-refused', 'tab=1&refused=1'],
+  ['core-refused-open', 'tab=1&refused=1'],
+  ['desktop-quality', 'desktop=agent&quality=1'],
+  ['desktop-quality-slow', 'desktop=web-agent&quality=slow'],
+  ['kb-reach', 'view=kb&kbsel=web01'],
   ['core-question', 'screen=workspace&tab=1&dialog=core-question&questions=2'],
   ['core-question-login', 'screen=login&dialog=core-question'],
   ['settings-pinned-core', 'dialog=settings&pinned=core'],
@@ -660,7 +670,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
+const CRAMPED = new Set(['core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -704,6 +714,14 @@ if (!args.includes('--no-shots')) {
       if (view === 'login-view-failed') {
         await evaluate(`document.querySelector('[data-testid=login-button]')?.click()`)
         await sleep(300)
+      }
+      if (view === 'core-refused-open') {
+        await evaluate(`document.querySelector('[data-testid=core-refused-list]')?.setAttribute('open', '')`)
+        await sleep(200)
+      }
+      if (view === 'kb-reach') {
+        await evaluate(`document.querySelector('[data-testid=kb-reach]')?.scrollIntoView({ block: 'center' })`)
+        await sleep(200)
       }
       if (view === 'kb-clone-tip') {
         await evaluate(`document.querySelector('[data-testid=kb-host][data-clones][aria-current=true]')?.focus()`)
@@ -1583,7 +1601,8 @@ async function keyChecks(mode, extra) {
     await evaluate(`document.querySelector('[data-testid=core-failed-retry]').focus()`)
     await key('Enter')
     await sleep(300)
-    ok((await calls('core_activate')) === JSON.stringify([{ id: 'local' }]), 'Try again links the core in use again', await calls('core_activate'))
+    // "Try again" links the active core again without rewriting the settings file (`core_link_retry`, 62d76d7).
+    ok((await calls('core_link_retry')) === JSON.stringify([{}]) && (await calls('core_activate')) === '[]', 'Try again links the core in use again', await calls('core_link_retry'))
 
     await open(`screen=core-failed&cores=remote&link=untrusted_certificate${extra}`)
     await waitFor(`document.querySelector('[data-testid=core-failed-repair]')`)
@@ -1592,6 +1611,35 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=core-add-dialog] [data-testid=core-register][data-step=wss]')`)
     await sleep(300)
     ok((await evaluate(`document.querySelector('[data-testid=core-host]').value`)) === 'jump.example.test' && (await active()) === 'core-host', 'a refused certificate offers Pair again, on the WSS step with the address typed', await active())
+  })
+
+  // The link to the core (CoreLinkBand.vue, link.ts): the bands take no keyboard; their buttons work from it; a takeover
+  // offers to use the core here.
+  await group(mode, 'the link to the core is down, and steps refused meanwhile', async (ok) => {
+    const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
+    await open(`tab=1&link=reconnecting&refused=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-link-down]') && document.querySelector('[data-testid=core-refused-steps]')`)
+    await sleep(300)
+    ok(String(await active()).includes('xterm-helper-textarea'), 'the bands leave the keyboard in the terminal', await active())
+    ok(await evaluate(`Boolean(document.querySelector('[data-testid^=tab-link-down-]'))`), 'the tabs are marked while the link is down', 'no mark')
+    await evaluate(`document.querySelector('[data-testid=core-link-now]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok((await calls('core_link_retry')) === JSON.stringify([{}]), 'Link now ends the pause', await calls('core_link_retry'))
+    await evaluate(`document.querySelector('[data-testid=core-refused-dismiss]').focus()`)
+    await key('Enter')
+    await sleep(400)
+    ok((await calls('core_refused_steps_clear')) === JSON.stringify([{}]) && !(await shown('core-refused-steps')), 'Got it empties the core list and the band goes', await calls('core_refused_steps_clear'))
+    ok(String(await active()).includes('xterm-helper-textarea'), 'and the keyboard goes back to the terminal', await active())
+
+    await open(`screen=core-failed&link=core_link_taken_over${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-link-failed][data-code=core_link_taken_over]')`)
+    await sleep(200)
+    ok((await active()) === 'core-failed-title', 'a takeover opens with the keyboard on its heading', await active())
+    await evaluate(`document.querySelector('[data-testid=core-failed-retry]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok((await calls('core_link_retry')) === JSON.stringify([{}]), 'Use the core here takes the core back', await calls('core_link_retry'))
   })
 
   // Following the Omarchy theme (desktop-theme.ts): the switch in the settings, reached and turned with the keyboard.

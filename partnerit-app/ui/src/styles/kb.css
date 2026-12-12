@@ -859,6 +859,47 @@
   margin: 0;
 }
 
+/* The cores a host is reached from: one line each, the name first, the time of the last connection after it. */
+.kb-reach-term {
+  align-self: start;
+}
+
+.kb-reach-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kb-reach-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  min-inline-size: 0;
+}
+
+.kb-reach-name {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-1);
+  min-inline-size: 0;
+}
+
+.kb-reach-name > .icon {
+  color: var(--text-muted);
+}
+
+.kb-reach-name code {
+  overflow-wrap: anywhere;
+}
+
+/* An agent's fact that differs from the collected value, in the generated document's table. */
+.kb-conflict {
+  color: var(--warning);
+}
+
 @media (forced-colors: active) {
   .kb-item[aria-current='true']::before,
   .host-choice[data-checked='true'] {

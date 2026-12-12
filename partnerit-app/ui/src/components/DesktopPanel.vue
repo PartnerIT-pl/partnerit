@@ -21,6 +21,7 @@ import { keysOf, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
 import { closeTab, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
 import Icon from './ui/Icon.vue'
+import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
 
 const props = defineProps<{ tab: DesktopTab; active: boolean }>()
@@ -200,6 +201,7 @@ function sendCombo(name: string): void {
           <svg viewBox="0 0 16 22" focusable="false"><path d="M1 1v17l4.5-4.2 3 6.7 3-1.4-3-6.6H15z" /></svg>
         </span>
       </div>
+      <LinkState v-if="!ended" variant="mark" />
       <div v-if="state.status === 'starting'" class="desktop-overlay">
         <LoadingState :label="t('rdp.view.opening', { name: tab.name })" :text="t('rdp.view.opening', { name: tab.name })" />
       </div>
@@ -223,6 +225,7 @@ function sendCombo(name: string): void {
       }}</span>
       <span v-if="control === 'user'">{{ t('rdp.view.hintUser', { giveBack: keysOf('desktopControl'), leave: keysOf('nextRegion') }) }}</span>
       <span v-else-if="control === 'agent'">{{ t('rdp.view.hintAgent', { take: keysOf('desktopControl') }) }}</span>
+      <LinkState v-if="!ended" variant="foot" />
     </p>
   </section>
 </template>

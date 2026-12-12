@@ -53,6 +53,18 @@ export interface HostRow {
   system_ids: string[]
   /** Other hosts that share an SSH host key or an RDP certificate with this one under a different machine name (clones); empty for none. */
   duplicate_of: DuplicateRow[]
+  /**
+   * The cores the host is reached from, the newest connection first (src-tauri registry `ReachRow`): the core's
+   * instance, the computer and account it runs under, and its last connection to the host. Empty while none connected.
+   */
+  reachable_from?: ReachRow[]
+}
+
+export interface ReachRow {
+  instance: string
+  host: string
+  account: string
+  last_connected: string
 }
 
 export interface DuplicateRow {

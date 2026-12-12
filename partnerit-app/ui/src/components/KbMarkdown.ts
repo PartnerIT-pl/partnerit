@@ -102,6 +102,9 @@ function inline(text: string): (VNode | string)[] {
     const part = m[0]
     if (part.startsWith('``')) out.push(h('code', part.slice(2, -2).trim()))
     else if (part.startsWith('`')) out.push(h('code', marked(part.slice(1, -1))))
+    // The generator's mark of an agent's fact that differs from the collected value (render.rs `render_agent_facts`,
+    // "**conflict:**") is set apart in the warning colour, so a conflict is found by eye in a long table.
+    else if (part === '**conflict:**') out.push(h('strong', { class: 'kb-conflict' }, part.slice(2, -2)))
     else if (part.startsWith('**')) out.push(h('strong', inline(part.slice(2, -2))))
     else out.push(h('span', { class: 'redacted' }, part))
     last = m.index + part.length

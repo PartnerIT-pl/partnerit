@@ -30,6 +30,7 @@ import { initDesktopTheme } from './desktop-theme'
 import { initKb, resetKb } from './kb'
 import { initRegistry, resetRegistry } from './registry'
 import { initTools } from './tools'
+import { initLink } from './link'
 
 const { t, te } = useI18n()
 const failure = ref<string | null>(null)
@@ -49,6 +50,8 @@ onMounted(async () => {
     // The list of cores is shown in the settings and the status bar; a window that cannot read it still works.
     await initCores().catch(() => {})
     await initServices()
+    // The link's measurements, the steps refused while no window was attached, the events the page missed (link.ts).
+    await initLink()
     watchControl(t)
     await initTools()
     await initRegistry()

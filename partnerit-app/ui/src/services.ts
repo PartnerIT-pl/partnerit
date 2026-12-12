@@ -149,14 +149,32 @@ export async function initServices(): Promise<void> {
   await listen<IncidentCounts>('incidents', (e) => {
     services.incidents = e.payload
   })
+  await readServices()
+}
+
+/** Reads every list the events keep up to date: at the start, and again when the page missed events of the core. */
+async function readServices(): Promise<void> {
   services.prompts = await api.promptsPending()
   services.rdpPrompts = (await api.rdpPromptsPending()).questions
   services.vncPrompts = (await api.vncPromptsPending()).questions
   services.webPrompts = (await api.webPromptsPending()).questions
+  forgetAnswered()
   setHolds(await api.approvalsPending())
   services.agents = await api.agentsList()
   setSessions(await api.sessionsList())
   await readInbox()
+}
+
+/**
+ * The page missed events of the core (`core-events-missed`: the link was down, or the window read too slowly): the
+ * lists are read again. A list that cannot be read now keeps what it showed; its next event brings it up to date.
+ */
+export async function reloadServices(): Promise<void> {
+  try {
+    await readServices()
+  } catch {
+    // Not logged in, or the services are not up: the events bring the lists.
+  }
 }
 
 /** The status and the counts of the inbox, once the services run (they are refused before the login). */

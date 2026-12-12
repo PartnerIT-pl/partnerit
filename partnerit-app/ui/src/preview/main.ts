@@ -99,6 +99,12 @@
 //                         before removing the WSS core, the second question when it cannot be reached (also with
 //                         unpair=fail), and pairing the core in use again (with cores=remote&link=untrusted_certificate)
 //   unpair=fail           removing a core without force is refused: the core cannot be reached
+//   link=reconnecting     on the workspace: the link broke and the window links it again (try 3, 8 s pause); the
+//                         terminals and views are marked, the band counts down
+//   link=core_link_taken_over  with screen=core-failed: another window took the core over
+//   refused=1             the core refused three steps while no window was attached (`core-refused-steps`)
+//   quality=1|slow        the link's measurements (`link_quality`): a good link, or a slow one, shown at the foot of a
+//                         desktop view
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
@@ -215,10 +221,17 @@ const LINK_DETAILS: Record<string, string> = {
   version_mismatch: 'the core is PartnerIT 0.9.0 and the window is PartnerIT 0.10.0; both sides must be the same version',
   untrusted_certificate: 'the jumphost presented a certificate of another authority than the pinned one',
   core_link_lost: 'the link to the core ended',
+  core_link_taken_over: 'another window (w-5f2c9a1e, over wss) took this core over',
 }
 const linkCode = q.get('link') ?? (screen === 'core-failed' ? 'core_link_lost' : null)
 const coreLink = (name: AppState['screen']): AppState['core'] | undefined =>
-  linkCode ? { state: 'failed', code: linkCode, detail: LINK_DETAILS[linkCode] ?? 'the handshake failed' } : name === 'core_setup' ? { state: 'none' } : undefined
+  linkCode === 'reconnecting'
+    ? { state: 'failed', code: 'core_link_lost', detail: 'the link to the core ended', reconnect: { attempt: 3, retry_in_s: 8 } }
+    : linkCode
+      ? { state: 'failed', code: linkCode, detail: LINK_DETAILS[linkCode] ?? 'the handshake failed' }
+      : name === 'core_setup'
+        ? { state: 'none' }
+        : undefined
 const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppState =>
   F.appState(name, {
     ...(coreLink(name) ? { core: coreLink(name)! } : {}),
@@ -304,6 +317,8 @@ mockIPC(
         return []
       case 'core_link_retry':
         return coresList
+      case 'core_refused_steps_clear':
+        return { cleared: 3 }
       case 'cores_list':
       case 'cores_detect':
         return coresList
@@ -674,6 +689,10 @@ async function workspaceScenario(): Promise<void> {
   const tab = q.get('tab') === 'last' ? { key: last } : workspace.tabs[Number(q.get('tab') ?? 1) - 1]
   if (tab) activate(tab.key)
   await new Promise((r) => setTimeout(r, 200))
+  // The link to the core: the steps refused while no window was attached, the link's measurements.
+  if (q.get('refused') === '1') await emit('core-refused-steps', { operator_window: 'none', steps: F.refusedSteps() })
+  const quality = q.get('quality')
+  if (quality) await emit('link_quality', quality === 'slow' ? { rtt_ms: 412.6, frames_per_second: 2.4, kbit_per_second: 310.2 } : { rtt_ms: 18.3, frames_per_second: 24.5, kbit_per_second: 2875.4 })
 
   const panel = q.get('panel')
   if (panel === 'approvals' || panel === 'sessions' || panel === 'sync') openSide(panel)
