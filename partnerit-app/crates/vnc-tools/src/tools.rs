@@ -11,7 +11,7 @@ use partnerit_desktop_tools::guard::{self, ANY_SHELL};
 use partnerit_desktop_tools::shield::{CallInfo, CALL};
 use partnerit_desktop_tools::tool::{done, int_arg, need_int, region_arg, schema, str_arg};
 use partnerit_desktop_tools::Fail;
-use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolHandler, ToolImage, ToolOutput, ToolSpec};
+use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolHandler, ToolOutput, ToolSpec};
 use serde_json::{json, Map, Value};
 use std::future::Future;
 use std::sync::Arc;

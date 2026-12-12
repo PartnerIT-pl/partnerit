@@ -133,7 +133,8 @@ pub enum PanelDecision {
     Cancel,
 }
 
-/// How a decision reached the service, for the audit log. The decision is always the user's.
+/// How a decision reached the service, for the audit log. A decision is the user's when it comes from the panel or
+/// from "end all"; when the login ends or no window is attached, the application cancels the hold itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionSource {
     /// The window's approval panel.

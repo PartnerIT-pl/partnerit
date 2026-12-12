@@ -14,7 +14,7 @@ use crate::guard::summarise_args;
 use crate::manager::{Fail, RdpManager};
 use partnerit_desktop_tools::shield::{CallInfo, CALL};
 use partnerit_desktop_tools::tool::{done, int_arg, need, need_int, region_arg, schema, str_arg};
-use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolHandler, ToolImage, ToolOutput, ToolSpec};
+use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolHandler, ToolOutput, ToolSpec};
 use serde_json::{json, Map, Value};
 use std::future::Future;
 use std::sync::Arc;
