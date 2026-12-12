@@ -368,6 +368,10 @@ answers `{"target":"server"}`. The login view's TLS runs through it to the serve
 other target or parameter is refused with `relay_refused`, a core in the standalone mode refuses every relay, and a
 server that does not answer gives `relay_failed`.
 
+The window's side of it is `RelayProxy` (`src/relay_proxy.rs`): an HTTP proxy on `127.0.0.1` that the login view gets as
+its `proxy_url`. It accepts `CONNECT` and absolute-form plain-http requests for the server's authority only, opens one
+relay per connection, and answers everything else `403` (`502` when the core cannot open the relay).
+
 ## 6. Scheduling
 
 Each end writes its frames in three tiers; a tier is served only when the tiers above it have nothing ready:

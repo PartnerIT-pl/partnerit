@@ -31,6 +31,9 @@
 //! One core runs per account, started on demand: the core holds a lock that names its socket ([`CoreLock`]), and an
 //! accepting side attaches to that core or starts it detached ([`attach_or_start`], module [`start`]).
 //!
+//! The window side also runs the login view's proxy ([`RelayProxy`]): an HTTP proxy on `127.0.0.1` whose only way out is
+//! `relay.open {"target":"server"}` on the link, for the one server authority.
+//!
 //! The window side also keeps the window key: one Ed25519 pair per window installation, made at first use, its secret
 //! half in the workstation's key store ([`WindowKeyPair::load_or_create`], [`WindowKeyStore`]).
 //!
@@ -50,6 +53,7 @@ mod local;
 pub mod login_path;
 mod msg;
 pub mod pairing;
+mod relay_proxy;
 mod sched;
 #[cfg(unix)]
 pub mod start;
@@ -72,6 +76,7 @@ pub use crate::local::link_local;
 #[cfg(unix)]
 pub use crate::start::{attach_or_start, Attached, CoreLock, Places};
 pub use crate::pairing::{CodeFile, PairingCode};
+pub use crate::relay_proxy::{ProxyDecision, ProxyLog, RelayProxy, MAX_HEAD as PROXY_MAX_HEAD};
 pub use crate::msg::{Answer, CallError, CloseReason, EventItem, Lost, Question, QuestionEnded, QuestionEvent, StreamItem, ViewEvent, ViewItem, ViewMessage};
 pub use crate::sched::{is_whole_picture, PIECE, VIEW_WINDOW};
 pub use crate::stream::{ByteReceiver, ByteSender, ByteStream, CoreView, EventReceiver, FrameSender, PushError, WindowView};
