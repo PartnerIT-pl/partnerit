@@ -200,6 +200,9 @@ struct VersionIn {
 #[derive(Deserialize)]
 struct HelloIn {
     window: WindowIn,
+    /// The compressions the window offers (`zstd`).
+    #[serde(default)]
+    compression: Vec<String>,
     #[serde(default)]
     resume: Option<ResumeIn>,
     #[serde(default)]
@@ -247,6 +250,8 @@ struct HelloOut<'a> {
     x11: Option<&'a RawValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pair: Option<PairOut>,
+    #[serde(skip_serializing_if = "<[&str]>::is_empty")]
+    compression: &'a [&'a str],
 }
 
 #[derive(Serialize)]
@@ -335,6 +340,8 @@ struct WelcomeOut<'a> {
     transports: &'a [Transport],
     #[serde(skip_serializing_if = "<[KeyChange]>::is_empty")]
     key_changes: &'a [KeyChange],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compression: Option<&'static str>,
 }
 
 #[derive(Deserialize)]
@@ -348,6 +355,8 @@ struct WelcomeIn {
     transports: Vec<Transport>,
     #[serde(default)]
     key_changes: Vec<KeyChange>,
+    #[serde(default)]
+    compression: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -626,6 +635,8 @@ pub struct Hello {
     pub desktop: Option<Box<RawValue>>,
     /// The X11 forwarding settings of an SSH link, as the window sent them.
     pub x11: Option<Box<RawValue>>,
+    /// The window offered zstd (`PROTOCOL.md`, section 2).
+    pub zstd: bool,
 }
 
 impl fmt::Debug for Hello {
@@ -637,6 +648,7 @@ impl fmt::Debug for Hello {
             .field("resume", &self.resume)
             .field("desktop", &self.desktop.as_ref().map(|d| d.get().len()))
             .field("x11", &self.x11.as_ref().map(|d| d.get().len()))
+            .field("zstd", &self.zstd)
             .finish()
     }
 }
@@ -790,7 +802,8 @@ impl Acceptor {
         if !key.verify(&proof_message(&key, &nonce, &self.config.instance, &incoming.binding), &signature) {
             return Err(HandshakeError::BadSignature);
         }
-        let hello = Hello { window_id: h.window.id, key, resume, desktop: h.desktop, x11: h.x11 };
+        let zstd = h.compression.iter().any(|c| c == "zstd");
+        let hello = Hello { window_id: h.window.id, key, resume, desktop: h.desktop, x11: h.x11, zstd };
         // A window that asked to pair with a key the core already accepts is simply welcomed; its code is not spent.
         // Except where the pairing delivers an authority to pin (WSS): there the code is proved even for a known key,
         // since the window may have lost its pinned authority, and only a code proof lets it pin one.
@@ -900,6 +913,8 @@ where
             let authority = p.authority.as_deref().map(key::encode);
             write_message(&mut self.write, &PairedMsg { kind: "paired".into(), proof: key::encode(&proof), authority }).await?;
         }
+        // Compression when the window offered it and this end does too.
+        let zstd = self.hello.zstd && opts.compression;
         let core = CoreInfo { instance: self.config.instance.clone(), host: self.config.host.clone(), account: self.config.account.clone(), version: VERSION.into() };
         let msg = WelcomeOut {
             kind: "welcome",
@@ -911,9 +926,10 @@ where
             outlives_logout: self.config.outlives_logout,
             transports: &self.config.transports,
             key_changes: &welcome.key_changes,
+            compression: zstd.then_some("zstd"),
         };
         write_message(&mut self.write, &msg).await?;
-        let (end, requests) = CoreEnd::from_parts(self.read, self.write, opts);
+        let (end, requests) = CoreEnd::from_parts(self.read, self.write, opts, zstd);
         Ok((self.hello, end, requests))
     }
 
@@ -966,6 +982,8 @@ pub struct Welcomed {
     pub authority: Option<Vec<u8>>,
     /// The pairings and revocations on this core that no window has seen yet, newest last.
     pub key_changes: Vec<KeyChange>,
+    /// Both ends offered zstd: the link compresses (`PROTOCOL.md`, section 3).
+    pub zstd: bool,
 }
 
 /// Runs the window's side of the handshake on a stream and leaves the stream at the link's first frame. `binding` is
@@ -976,7 +994,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    match timeout(time_limit, window_steps(read, write, hello, None, binding)).await {
+    match timeout(time_limit, window_steps(read, write, hello, None, binding, false)).await {
         Ok(r) => r,
         Err(_) => Err(HandshakeError::Timeout),
     }
@@ -991,13 +1009,14 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    match timeout(time_limit, window_steps(read, write, hello, Some(code), binding)).await {
+    match timeout(time_limit, window_steps(read, write, hello, Some(code), binding, false)).await {
         Ok(r) => r,
         Err(_) => Err(HandshakeError::Timeout),
     }
 }
 
-async fn window_steps<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, code: Option<&PairingCode>, binding: &[u8]) -> Result<Welcomed, HandshakeError>
+/// `zstd`: offer compression (only a handshake that opens the link's end offers it).
+async fn window_steps<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, code: Option<&PairingCode>, binding: &[u8], zstd: bool) -> Result<Welcomed, HandshakeError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -1015,6 +1034,7 @@ where
         desktop: hello.desktop,
         x11: hello.x11,
         pair: window_nonce.map(|n| PairOut { nonce: key::encode(&n) }),
+        compression: if zstd { &["zstd"] } else { &[] },
     };
     write_message(write, &msg).await?;
 
@@ -1079,6 +1099,7 @@ where
         paired,
         authority,
         key_changes: w.key_changes,
+        zstd: zstd && w.compression.as_deref() == Some("zstd"),
     })
 }
 
@@ -1088,8 +1109,11 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let welcomed = window_handshake(&mut read, &mut write, hello, binding, time_limit).await?;
-    let (end, questions) = WindowEnd::from_parts(read, write, opts);
+    let welcomed = match timeout(time_limit, window_steps(&mut read, &mut write, hello, None, binding, opts.compression)).await {
+        Ok(r) => r?,
+        Err(_) => return Err(HandshakeError::Timeout),
+    };
+    let (end, questions) = WindowEnd::from_parts(read, write, opts, welcomed.zstd);
     Ok((welcomed, end, questions))
 }
 
@@ -1108,8 +1132,11 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let welcomed = window_pairing_handshake(&mut read, &mut write, hello, code, binding, time_limit).await?;
-    let (end, questions) = WindowEnd::from_parts(read, write, opts);
+    let welcomed = match timeout(time_limit, window_steps(&mut read, &mut write, hello, Some(code), binding, opts.compression)).await {
+        Ok(r) => r?,
+        Err(_) => return Err(HandshakeError::Timeout),
+    };
+    let (end, questions) = WindowEnd::from_parts(read, write, opts, welcomed.zstd);
     Ok((welcomed, end, questions))
 }
 

@@ -257,9 +257,22 @@ impl FrameSender {
         self.channel
     }
 
-    /// Queues one message. A binary message waits while [`crate::VIEW_WINDOW`] messages are unacknowledged; a whole
-    /// picture replaces the binary messages that have not started to go out (they come back as
-    /// [`ViewEvent::Released`]). Fails when the view or the link has ended.
+    /// The view's source has levels (for example JPEG qualities), the best first, with the relative size of an update
+    /// at each (1.0 for the best); it starts at `start`. From then on [`FrameSender::level`] follows what the link
+    /// carries (`PROTOCOL.md`, section 5.4).
+    pub fn adapt(&self, sizes: Vec<f64>, start: usize) {
+        self.conn.out.view_adapt(self.channel, sizes, start);
+    }
+
+    /// The level the source should send its next update at; `None` before [`FrameSender::adapt`] or once the view
+    /// has ended.
+    pub fn level(&self) -> Option<usize> {
+        self.conn.out.view_level(self.channel)
+    }
+
+    /// Queues one message. A binary message waits while [`crate::VIEW_WINDOW`] updates are unacknowledged or the
+    /// link's frame byte window is full; a whole picture replaces the binary messages that have not started to go out
+    /// (the updates they end come back as [`ViewEvent::Released`]). Fails when the view or the link has ended.
     pub fn send(&self, msg: ViewMessage) -> Result<(), Lost> {
         if self.conn.is_closed() {
             return Err(Lost);

@@ -45,12 +45,13 @@ has been proved and accepted. A frame of any other shape where a handshake messa
 ```
 accepting side -> core   {"type":"transport","transport":"ssh"}
 window -> core           {"type":"hello","version":"0.1.0","window":{"id":"w-…","key":"<public key>"},
-                          "resume":{"session":"ws-…","token":"<resume token>"},"desktop":{…},"x11":{…}}
+                          "resume":{"session":"ws-…","token":"<resume token>"},"desktop":{…},"x11":{…},
+                          "compression":["zstd"]}
 core -> window           {"type":"challenge","nonce":"<32 random bytes>","instance":"<core instance id>"}
 window -> core           {"type":"proof","signature":"<64 bytes>"}
 core -> window           {"type":"welcome","core":{"instance":"…","host":"…","account":"…","version":"0.1.0"},
                           "transport":"ssh","window_session":"ws-…","resume_token":"<fresh token>","generation":7,
-                          "outlives_logout":true,"transports":["local","ssh"],"key_changes":[…]}
+                          "outlives_logout":true,"transports":["local","ssh"],"key_changes":[…],"compression":"zstd"}
 either step, core -> window  {"type":"refused","code":"…","message":"…","versions":{"core":"…","window":"…"}}
 ```
 
@@ -113,6 +114,15 @@ link's frames (section 3) start with the next byte in both directions; a window 
 its proof, and the core reads it once the welcome has gone out.
 
 The core's program may still refuse a proved window (`Verified::refuse`) with a code and a message of its own.
+
+**Compression.** The hello's `compression` lists the compressions the window can read; `zstd` is the only one. The
+core answers `compression: "zstd"` in the welcome when it offers it too (`Options::compression`, on by default), and
+then both ends may send ZSTD frames (section 3); without it in both messages neither end sends one, and a ZSTD frame
+that arrives anyway is ignored. A sender compresses, each frame on its own at zstd level 1 and only when the result is
+smaller: the DATA frames of channel 0, event lines, and DATA frames of a terminal of at least 256 bytes. It never
+compresses the frames of a frame stream (JPEG does not shrink), of a relay (the relayed bytes are TLS or a login
+form), or an `answer` that carries a value (it may be a secret, section 5.5). Each frame is compressed alone, so no
+text of another sender shares a compressed frame with a reply of the core.
 
 **Pairing.** A core accepts a window key only after a pairing, which runs inside the handshake. `partnerit-core pair`
 issues a one-time code: 16 characters of Crockford's base32 (`0-9`, `A-Z` without `I`, `L`, `O`, `U`), 80 random bits,
@@ -218,6 +228,12 @@ either end accepts is 16 MiB; a larger frame ends the link.
 | 6 | AUTOMATIC_INPUT | Terminal, window to core: input sent on the person's behalf; it does not claim the terminal's size. |
 | 7 | ACK | Frame stream, window to core: u32 LE, binary messages the window has drawn. |
 | 8 | PART | Frame stream, core to window: a part of a binary message that is not its last; the message ends with a DATA frame. |
+| 9 | PING | Channel 0, core to window: u64 LE, the core's clock in nanoseconds. Every 2 s, the first at once. |
+| 10 | PONG | Channel 0, window to core: the payload of the PING it answers, at once (control tier, section 6). |
+| 11 | ZSTD | Any channel, only when both ends offered `zstd` (section 2): u8 the kind of the frame it stands for, then that frame's payload as one zstd frame that states its size (at most 16 MiB). Never nested. |
+
+A ZSTD frame that does not decompress, states no size, a size above 16 MiB or a size other than its content's, ends the
+link.
 
 ## 4. Channel 0
 
@@ -278,6 +294,11 @@ status), passed through. Flow control is CREDIT by whole lines (section 7): with
 waiting lines are dropped, and once the window returns credit it gets one `missed` line with the `seq` of the last event
 dropped; it should then load its state again. CLOSE from the window ends the subscription.
 
+The core's program emits `link_quality` every 2 s while the link lasts (`CoreEnd::quality`): `{"rtt_ms":R,
+"frames_per_second":F,"kbit_per_second":K}`. `rtt_ms` is the last round trip of PING and PONG (`null` before the first),
+`frames_per_second` the updates of all desktop views the window acknowledged a second and `kbit_per_second` their
+bytes, both over the last 2 s.
+
 ### 5.3 Byte streams
 
 `terminal.attach` and `relay.open` take parameters the core's program interprets and answer
@@ -301,14 +322,33 @@ view, size, control). `kind` is `rdp`, `vnc`, `web` or `display` (a display sess
 `display-<conversation>` from the `display_sessions` command and event); without it the core tries them in that order
 and opens the first that has a session of that name. A display session's view opens with control `user`. The core sends the messages of `desktop_view.rs` unchanged: its JSON control messages (`size`,
 `pointer`, `closed`) as TEXT, its binary messages (16-byte header, then raw RGBA or a JPEG) as DATA, or, when longer
-than 64 KiB, as PART frames and a final DATA frame that the window joins. The window sends its input events as TEXT and
+than 4 KiB, as PART frames and a final DATA frame that the window joins. The window sends its input events as TEXT and
 ACK after it has drawn binary messages. CLOSE from the core carries a JSON reason; CLOSE from the window leaves the view.
 
-At most three binary messages are unacknowledged on a channel; the rest wait in the core. A binary message that is a
-**whole picture** (one rectangle at 0,0 the size of the desktop, flagged as the last of its update) replaces every binary
-message of its channel that has not started to go out; TEXT messages stay, in order. The core's program learns how many
-binary messages it may send again (`ViewEvent::Released`): one for each acknowledged by the window and one for each
+At most three **updates** are unacknowledged on a channel: an update is the binary messages up to the one flagged as
+the last of its update (a VNC update is often several rectangles). The window acknowledges binary messages; an update
+is acknowledged with its last message. The rest wait in the core. A binary message that is a **whole picture** (one
+rectangle at 0,0 the size of the desktop, flagged as the last of its update) replaces every binary message of its
+channel that has not started to go out; TEXT messages stay, in order. When the update in flight has messages still
+waiting, the picture ends it: the update is acknowledged with the last message that went out. The core's program learns
+how many updates it may send again (`ViewEvent::Released`): one for each acknowledged by the window and one for each
 replaced, so the window of `desktop_view.rs` and the link's window agree.
+
+The link also bounds the bytes: a binary message starts only while the bytes of binary messages started and not
+acknowledged, all channels together, are below the **byte window**, or when its own channel has none in flight (each
+view may always have one message going). The byte window is the measured delivery rate times the round trip plus
+100 ms, at least 64 KiB (`pace.rs`). The rate is the highest of the last 4 s, each sample at least 16 KiB acknowledged.
+
+**Levels.** A view may give the link the relative sizes of its updates at each of its levels, the best first, and the
+level to start at (`FrameSender::adapt`); the link then chooses the level (`FrameSender::level`), which the view reads
+before each update. The link predicts the time of an update at each level (the mean bytes of the last updates scaled by
+the sizes, divided by the rate, plus the round trip) and aims at 250 ms: when the current level is predicted above it,
+the link goes down to the best level predicted within 200 ms (or the lowest); when the next better level is predicted
+within 150 ms, it goes up to the best level predicted within 150 ms. A change needs four
+updates at the current level; a step up also needs 4 s since the last change, a step down (and the first change) 1 s.
+RDP, VNC and display views use JPEG
+qualities 85, 75, 65, 55 and 45 and start at 65; the web view adds pictures at three quarters and half of the
+viewport, which the window draws scaled to the rectangle (`crates/services/src/desktop_view.rs`, `web_view.rs`).
 
 ### 5.5 Questions
 
@@ -393,9 +433,15 @@ Each end writes its frames in three tiers; a tier is served only when the tiers 
 
 Within a tier frames keep the order in which they were queued. So the reply that opens a channel always precedes the
 channel's first frame, a question or an answer is never behind a picture, and a terminal's bytes are never behind a
-picture. Binary messages longer than 64 KiB go out in 64 KiB parts and the tiers above are looked at again between two
+picture. Binary messages longer than 4 KiB go out in 4 KiB parts and the tiers above are looked at again between two
 parts: on a slow transport a picture delays a question by one part, not by the picture. A frame channel never holds more
-than the latest whole picture behind the ones in flight (section 5.4).
+than the latest whole picture behind the ones in flight, and the byte window keeps the pictures in flight to about one
+round trip of the link (section 5.4).
+
+The tiers order only what has not reached the socket. On TCP (WSS) each end limits the bytes the kernel
+holds unsent to 8 KiB (`TCP_NOTSENT_LOWAT`, `tune_tcp`, Linux) and turns off Nagle's delay, so a keystroke's echo waits
+behind at most a few parts. Between the WebSocket and the link's end of a WSS connection a buffer of 16 KiB stays. Over
+SSH the channel's own window lies below the tiers and is not limited by the link.
 
 The receiving end never waits on its program: it hands every frame to the channel's queue at once, so a window that is
 slow to draw a view does not hold up the terminal bytes, events or answers that follow on the link. The queues stay

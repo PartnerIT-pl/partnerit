@@ -10,6 +10,7 @@ use serde_json::value::RawValue;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64};
+use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
@@ -20,17 +21,29 @@ use zeroize::Zeroize;
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Settings of one end.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Options {
     pub log: Option<Log>,
     /// Also log every frame (channel, kind, length; on channel 0 the method and id).
     pub verbose: bool,
+    /// Offer zstd in the handshake (on by default): frames on channel 0, event lines and terminal bytes are compressed
+    /// when both ends offer it (`PROTOCOL.md`, section 3).
+    pub compression: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { log: None, verbose: false, compression: true }
+    }
 }
 
 /// Bytes a terminal may have waiting beyond its credit before they are dropped for a fresh paint.
 pub const TERMINAL_BACKLOG: usize = 4 * 1024 * 1024;
 /// Bytes of event lines a subscriber may have waiting before it is told it missed events.
 pub const EVENTS_BACKLOG: usize = 1024 * 1024;
+/// The event with the link's [`crate::LinkQuality`], which the core's program emits on the link every
+/// [`crate::PING_EVERY`] ([`crate::CoreEnd::quality`]).
+pub const LINK_QUALITY_EVENT: &str = "link_quality";
 /// The largest binary message of a frame stream the window assembles from its parts.
 pub const MAX_VIEW_MESSAGE: usize = 64 * 1024 * 1024;
 
@@ -95,6 +108,10 @@ pub(crate) struct EventsHub {
 pub(crate) struct Conn {
     pub(crate) side: Side,
     pub(crate) out: Out,
+    /// Both ends offered zstd: ZSTD frames are read.
+    compression: bool,
+    /// The origin of the PING payloads (nanoseconds since it).
+    epoch: Instant,
     log: Option<Log>,
     verbose: bool,
     pub(crate) routes: Mutex<HashMap<u32, Route>>,
@@ -117,7 +134,8 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Conn {
-    pub(crate) fn start<R, W>(side: Side, read: R, write: W, opts: Options) -> Arc<Conn>
+    /// `compression`: both ends offered zstd in the handshake.
+    pub(crate) fn start<R, W>(side: Side, read: R, write: W, opts: Options, compression: bool) -> Arc<Conn>
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
@@ -125,7 +143,9 @@ impl Conn {
         let (closed, _) = watch::channel(false);
         let conn = Arc::new(Conn {
             side,
-            out: Out::new(),
+            out: Out::new(compression),
+            compression,
+            epoch: Instant::now(),
             log: opts.log,
             verbose: opts.verbose,
             routes: Mutex::new(HashMap::new()),
@@ -150,6 +170,23 @@ impl Conn {
             let mut read = read;
             loop {
                 match frame::read_frame(&mut read).await {
+                    Ok(Some(f)) if f.kind == frame::ZSTD => {
+                        if !rconn.compression {
+                            // Not offered by this end: ignored, as a frame of an unknown kind.
+                            rconn.log(&format!("compressed frame on channel {} without zstd offered; ignored", f.channel));
+                            continue;
+                        }
+                        let mut z = f;
+                        let plain = frame::decompress(&z);
+                        z.payload.zeroize();
+                        match plain {
+                            Ok(f) => rconn.dispatch(f),
+                            Err(e) => {
+                                rconn.log(&format!("link read failed: {e}"));
+                                break;
+                            }
+                        }
+                    }
                     Ok(Some(f)) => rconn.dispatch(f),
                     Ok(None) => break,
                     Err(e) => {
@@ -161,6 +198,23 @@ impl Conn {
             rconn.fail_all();
         });
         lock(&conn.tasks).extend([writer.abort_handle(), reader.abort_handle()]);
+        if side == Side::Core {
+            // The core measures the round trip for the pacing of desktop views and for the link quality (`pace.rs`).
+            let pconn = Arc::downgrade(&conn);
+            let pinger = tokio::spawn(async move {
+                let mut tick = tokio::time::interval(crate::pace::PING_EVERY);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tick.tick().await;
+                    let Some(c) = pconn.upgrade() else { return };
+                    let at = c.epoch.elapsed().as_nanos() as u64;
+                    if !c.out.control(Outgoing::plain(frame::encode(0, frame::PING, &at.to_le_bytes()))) {
+                        return;
+                    }
+                }
+            });
+            lock(&conn.tasks).push(pinger.abort_handle());
+        }
         conn
     }
 
@@ -197,7 +251,7 @@ impl Conn {
         if self.verbose {
             self.log(&format!("frame out channel=0 kind={} len={}", frame::DATA, msg.len()));
         }
-        self.out.control(Outgoing::plain(frame::encode(0, frame::DATA, msg)))
+        self.out.control(Outgoing::compressible(frame::encode(0, frame::DATA, msg)))
     }
 
     pub(crate) fn send_credit(&self, channel: u32, n: u32) {
@@ -238,6 +292,22 @@ impl Conn {
             self.log(&format!("frame in channel={} kind={} len={}", f.channel, f.kind, f.payload.len()));
         }
         if f.channel == 0 {
+            match f.kind {
+                frame::PING => {
+                    self.out.control(Outgoing::plain(frame::encode(0, frame::PONG, &f.payload)));
+                    return;
+                }
+                frame::PONG => {
+                    if let Some(at) = f.payload.get(..8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes) {
+                        let now = self.epoch.elapsed().as_nanos() as u64;
+                        if let Some(rtt) = now.checked_sub(at) {
+                            self.out.on_rtt(Duration::from_nanos(rtt));
+                        }
+                    }
+                    return;
+                }
+                _ => {}
+            }
             if f.kind == frame::DATA {
                 match self.side {
                     Side::Core => crate::core::on_message(self, &f.payload),

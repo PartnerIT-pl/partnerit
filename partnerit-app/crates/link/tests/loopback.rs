@@ -328,12 +328,14 @@ async fn a_slow_frame_reader_does_not_delay_terminal_bytes_or_a_question() {
     let a = timeout(Duration::from_secs(2), asked.answer()).await.unwrap().unwrap();
     assert_eq!(a.choice, "ok");
     assert!(start.elapsed() < Duration::from_millis(500), "the question and its answer waited {:?}", start.elapsed());
-    // The view got no more than the window of unacknowledged messages.
+    // The view got one picture: over the frame byte window (nothing measured yet: its least, 64 KiB) a second waits
+    // until the first is acknowledged.
     let mut n = 0;
     while let Ok(Some(ViewItem::Message(ViewMessage::Binary(_)))) = timeout(Duration::from_millis(100), view.recv()).await {
         n += 1;
     }
-    assert_eq!(n, VIEW_WINDOW);
+    assert_eq!(n, 1);
+    assert!(256 * 1024 > MIN_FRAME_WINDOW);
 }
 
 #[tokio::test]
@@ -397,7 +399,7 @@ async fn a_secret_answer_reaches_the_asker_and_no_log_or_debug_output() {
         Arc::new(move |l: &str| lines.lock().unwrap().push(format!("{side}: {l}")))
     };
     let (core, mut requests, window, mut questions) =
-        pair_with(Options { log: Some(log("core")), verbose: true }, Options { log: Some(log("window")), verbose: true }).await;
+        pair_with(Options { log: Some(log("core")), verbose: true, ..Options::default() }, Options { log: Some(log("window")), verbose: true, ..Options::default() }).await;
     let mut shown = Vec::<String>::new();
 
     let mut asked = core.ask("ssh_password", Some("core-1"), Some("s1"), &raw(r#"{"prompt":"Password:"}"#)).unwrap();
@@ -423,7 +425,7 @@ async fn a_secret_answer_reaches_the_asker_and_no_log_or_debug_output() {
     call.await.unwrap().unwrap();
 
     // A malformed answer sent as raw frames on a second link: its parse error must not be logged with its text.
-    let (_core2, _r2, _rd, mut wr) = common::raw_window(Options { log: Some(log("core2")), verbose: true }).await;
+    let (_core2, _r2, _rd, mut wr) = common::raw_window(Options { log: Some(log("core2")), verbose: true, ..Options::default() }).await;
     for bad in [format!(r#"{{"jsonrpc":"2.0","method":"answer","params":{{"id":7,"choice":"ok","value":"{SECRET}"}}}}"#), format!(r#"{{"jsonrpc":"2.0","method":"answer","params":{{"id":"q1","value":"{SECRET}"}}}}"#), format!(r#"{{"jsonrpc":"2.0","method":"answer","params":{{"id":"q1","choice":"ok","value":{{"{SECRET}":1}}}}}}"#), format!("{{\"broken {SECRET}")] {
         wr.write_all(&frame::encode(0, frame::DATA, bad.as_bytes())).await.unwrap();
     }
@@ -463,4 +465,145 @@ async fn a_dropped_question_is_withdrawn_and_a_lost_link_ends_everything() {
     assert_eq!(asked.answer().await.unwrap_err(), QuestionEnded::Lost);
     assert!(timeout(Duration::from_secs(1), requests.recv()).await.unwrap().is_none(), "the requests end with the link");
     assert_eq!(window.call("x", &raw("{}")).await.unwrap_err(), CallError::Lost);
+}
+
+/// A link whose core-to-window direction carries `rate` bytes a second (changeable while it runs) and counts the bytes
+/// it carried.
+async fn shaped_pair(rate: Arc<std::sync::atomic::AtomicUsize>, carried: Arc<std::sync::atomic::AtomicUsize>, core: Options, window: Options) -> (CoreEnd, Requests, WindowEnd, Questions) {
+    use std::sync::atomic::Ordering;
+    let (core_w, mut pump_in) = tokio::io::duplex(16 * 1024);
+    let (mut pump_out, window_r) = tokio::io::duplex(16 * 1024);
+    let (window_w, core_r) = tokio::io::duplex(256 * 1024);
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 4096];
+        loop {
+            let n = match pump_in.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            carried.fetch_add(n, Ordering::Relaxed);
+            if pump_out.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+            let r = rate.load(Ordering::Relaxed).max(1);
+            tokio::time::sleep(Duration::from_secs_f64(n as f64 / r as f64)).await;
+        }
+    });
+    let (core_r, _) = tokio::io::split(core_r);
+    let (_, core_w) = tokio::io::split(core_w);
+    let (window_r, _) = tokio::io::split(window_r);
+    let (_, window_w) = tokio::io::split(window_w);
+    common::open(core_r, core_w, window_r, window_w, core, window).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_level_steps_down_on_a_slow_reader_and_up_again_when_it_is_fast() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // The relative sizes of RDP's levels (quality 85, 75, 65, 55, 45; spike 9.0c), an update of 300 KB at the best.
+    const SIZES: [f64; 5] = [1.0, 0.81, 0.70, 0.62, 0.56];
+    let rate = Arc::new(AtomicUsize::new(300 * 1024));
+    let (core, mut requests, window, _q) = shaped_pair(rate.clone(), Default::default(), Options::default(), Options::default()).await;
+    let w = window.clone();
+    let open = tokio::spawn(async move { w.view(&raw("{}")).await.unwrap() });
+    let Request::View(o) = next_request(&mut requests).await else { panic!() };
+    let CoreView { sender, mut events } = o.accept(&raw("{}"));
+    let (_, mut view) = open.await.unwrap();
+    assert_eq!(sender.level(), None);
+    sender.adapt(SIZES.to_vec(), 2);
+    assert_eq!(sender.level(), Some(2));
+    // The window draws at once; the source sends an update whenever the window of three has room.
+    tokio::spawn(async move {
+        while let Some(ViewItem::Message(m)) = view.recv().await {
+            if matches!(m, ViewMessage::Binary(_)) {
+                view.ack(1);
+            }
+        }
+    });
+    let levels = Arc::new(Mutex::new(Vec::new()));
+    let (s2, l2) = (sender.clone(), levels.clone());
+    let source = tokio::spawn(async move {
+        let mut room = VIEW_WINDOW as u32;
+        loop {
+            while room > 0 {
+                let level = s2.level().unwrap();
+                l2.lock().unwrap().push(level);
+                if s2.send(ViewMessage::Binary(picture(false, (300_000.0 * SIZES[level]) as usize, level as u8))).is_err() {
+                    return;
+                }
+                room -= 1;
+            }
+            match events.recv().await {
+                Some(ViewEvent::Released(n)) => room += n,
+                Some(ViewEvent::Closed(_)) | None => return,
+                _ => {}
+            }
+        }
+    });
+    // 300 KiB/s: an update at quality 65 takes 0.7 s, more than the target of 250 ms, and so does the lowest level.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while sender.level() != Some(SIZES.len() - 1) {
+        assert!(Instant::now() < deadline, "the level did not go down: {:?}", levels.lock().unwrap());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(core.quality().rtt_ms.is_some(), "the core measured the round trip");
+    // The link becomes fast: after the hold the view goes back up to the best level.
+    rate.store(64 * 1024 * 1024, Ordering::Relaxed);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while sender.level() != Some(0) {
+        assert!(Instant::now() < deadline, "the level did not go up: {:?}", levels.lock().unwrap());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let q = core.quality();
+    assert!(q.frames_per_second > 0.0 && q.kbit_per_second > 0.0, "{q:?}");
+    source.abort();
+}
+
+#[tokio::test]
+async fn compressed_and_plain_peers_interoperate() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let plain = Options { compression: false, ..Options::default() };
+    for (core_opts, window_opts, compressed) in
+        [(Options::default(), Options::default(), true), (Options::default(), plain.clone(), false), (plain.clone(), Options::default(), false)]
+    {
+        let carried = Arc::new(AtomicUsize::new(0));
+        let (core, mut requests, window, _q) = shaped_pair(Arc::new(AtomicUsize::new(1 << 30)), carried.clone(), core_opts, window_opts).await;
+        // A command's reply, terminal bytes both ways and an event line, each well over the least compressed size.
+        let text = "visibly fake terminal output line\n".repeat(4000);
+        let w = window.clone();
+        let call = tokio::spawn(async move { w.call("x", &raw("{}")).await });
+        let Request::Call(c) = next_request(&mut requests).await else { panic!() };
+        c.reply.ok_json(&json!({ "text": text }));
+        let got = call.await.unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(got.get()).unwrap()["text"], text.as_str());
+        let mut events = window.subscribe().await.unwrap();
+        core.emit("kb_changed", &serde_json::value::to_raw_value(&json!({ "text": text })).unwrap());
+        let Some(EventItem::Event { payload, .. }) = timeout(Duration::from_secs(5), events.recv()).await.unwrap() else { panic!() };
+        assert!(payload.get().contains("visibly fake terminal output line"));
+        let w = window.clone();
+        let attach = tokio::spawn(async move { w.attach(&raw("{}")).await.unwrap() });
+        let Request::Attach(o) = next_request(&mut requests).await else { panic!() };
+        let ByteStream { sender: core_sender, receiver: mut core_receiver } = o.accept(&raw("{}"));
+        let (_, ByteStream { sender: window_sender, receiver: mut window_receiver }) = attach.await.unwrap();
+        core_sender.push(text.as_bytes()).unwrap();
+        let mut got = Vec::new();
+        while got.len() < text.len() {
+            let Some(StreamItem::Data(b)) = timeout(Duration::from_secs(5), window_receiver.recv()).await.unwrap() else { panic!() };
+            got.extend(b);
+        }
+        assert_eq!(got, text.as_bytes());
+        window_sender.push(text.as_bytes()).unwrap();
+        let mut back = Vec::new();
+        while back.len() < text.len() {
+            let Some(StreamItem::Data(b)) = timeout(Duration::from_secs(5), core_receiver.recv()).await.unwrap() else { panic!() };
+            back.extend(b);
+        }
+        assert_eq!(back, text.as_bytes());
+        // The core sent the text three times (reply, event, terminal): compressed it is a small part of that.
+        let wire = carried.load(Ordering::Relaxed);
+        if compressed {
+            assert!(wire < text.len() / 4, "{wire} bytes on the wire");
+        } else {
+            assert!(wire > 2 * text.len(), "{wire} bytes on the wire");
+        }
+    }
 }

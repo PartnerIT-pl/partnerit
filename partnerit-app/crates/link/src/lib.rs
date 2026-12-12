@@ -52,17 +52,19 @@ mod local;
 #[cfg(unix)]
 pub mod login_path;
 mod msg;
+mod pace;
 pub mod pairing;
 mod relay_proxy;
 mod sched;
 #[cfg(unix)]
 pub mod start;
 mod stream;
+mod tcp;
 mod window;
 #[cfg(feature = "wss")]
 pub mod wss;
 
-pub use crate::conn::{Log, Options, EVENTS_BACKLOG, MAX_VIEW_MESSAGE, TERMINAL_BACKLOG};
+pub use crate::conn::{Log, Options, EVENTS_BACKLOG, LINK_QUALITY_EVENT, MAX_VIEW_MESSAGE, TERMINAL_BACKLOG};
 pub use crate::core::{Asked, Call, CoreEnd, OpenStream, OpenView, Reply, Request, Requests};
 pub use crate::flow::WINDOW as CREDIT_WINDOW;
 pub use crate::handshake::{
@@ -78,7 +80,9 @@ pub use crate::start::{attach_or_start, Attached, CoreLock, Places};
 pub use crate::pairing::{CodeFile, PairingCode};
 pub use crate::relay_proxy::{ProxyDecision, ProxyLog, ProxyTexts, RelayProxy, MAX_HEAD as PROXY_MAX_HEAD};
 pub use crate::msg::{Answer, CallError, CloseReason, EventItem, Lost, Question, QuestionEnded, QuestionEvent, StreamItem, ViewEvent, ViewItem, ViewMessage};
-pub use crate::sched::{is_whole_picture, PIECE, VIEW_WINDOW};
+pub use crate::pace::{LinkQuality, MIN_FRAME_WINDOW, PING_EVERY, QUEUE_TIME, TARGET};
+pub use crate::sched::{is_whole_picture, COMPRESS_MIN, PIECE, VIEW_WINDOW};
+pub use crate::tcp::{tune_tcp, NOTSENT_LOWAT};
 pub use crate::stream::{ByteReceiver, ByteSender, ByteStream, CoreView, EventReceiver, FrameSender, PushError, WindowView};
 pub use crate::window::{Questions, WindowEnd};
 pub use partnerit_credentials::Secret;

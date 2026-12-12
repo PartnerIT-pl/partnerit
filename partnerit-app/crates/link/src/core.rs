@@ -8,7 +8,8 @@ use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::fmt;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use crate::flow::Flow;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 
@@ -119,6 +120,8 @@ fn link_error(code: i64, kind: &str, message: &str) -> Value {
 pub struct OpenStream {
     pub params: Box<RawValue>,
     reply: Reply,
+    /// A terminal (its bytes may be compressed), not a relay.
+    terminal: bool,
 }
 
 impl OpenStream {
@@ -128,7 +131,8 @@ impl OpenStream {
         let conn = self.reply.conn.clone();
         let channel = conn.next_channel.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::unbounded_channel();
-        let shared = Arc::new(ByteShared { flow: Default::default(), room: Default::default(), tx });
+        let flow = if self.terminal { Flow::compressed() } else { Flow::default() };
+        let shared = Arc::new(ByteShared { flow: Mutex::new(flow), room: Default::default(), tx });
         lock(&conn.routes).insert(channel, Route::Bytes(shared.clone()));
         let opened = opened(channel, result);
         self.reply.send(Some(&opened), None);
@@ -197,13 +201,13 @@ impl fmt::Debug for CoreEnd {
 impl CoreEnd {
     /// The core's end over a stream whose handshake is done: only [`crate::Verified::welcome`] opens one, so no
     /// frame of a window is read before its key has been proved.
-    pub(crate) fn from_parts<R, W>(read: R, write: W, opts: Options) -> (CoreEnd, Requests)
+    pub(crate) fn from_parts<R, W>(read: R, write: W, opts: Options, compression: bool) -> (CoreEnd, Requests)
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (tx, rx) = mpsc::unbounded_channel();
-        let conn = Conn::start(Side::Core, read, write, opts);
+        let conn = Conn::start(Side::Core, read, write, opts, compression);
         *lock(&conn.requests) = Some(tx);
         if conn.is_closed() {
             lock(&conn.requests).take();
@@ -215,23 +219,35 @@ impl CoreEnd {
         &self.inner.conn
     }
 
-    /// One event of the services to every subscription of this link: its name and its JSON payload, passed through.
-    pub fn emit(&self, event: &str, payload: &RawValue) {
-        let conn = self.conn();
-        let mut hub = lock(&conn.events);
-        hub.seq += 1;
-        let seq = hub.seq;
-        if hub.subscribers.is_empty() {
-            return;
-        }
-        let line = event_line(seq, event, payload);
-        for s in &hub.subscribers {
-            if !lock(&s.flow).push(&conn.out, s.channel, line.clone(), EVENTS_BACKLOG) {
-                *lock(&s.missed_at) = Some(seq);
-            }
-        }
+    /// What the link measured: the round trip, and the updates and bytes of desktop views acknowledged a second
+    /// (`pace.rs`; the core sends it to the window as the event `link_quality`).
+    pub fn quality(&self) -> crate::pace::LinkQuality {
+        self.conn().out.quality()
     }
 
+    /// One event of the services to every subscription of this link: its name and its JSON payload, passed through.
+    pub fn emit(&self, event: &str, payload: &RawValue) {
+        emit_on(self.conn(), event, payload);
+    }
+}
+
+/// One event to every subscription of a link.
+pub(crate) fn emit_on(conn: &Conn, event: &str, payload: &RawValue) {
+    let mut hub = lock(&conn.events);
+    hub.seq += 1;
+    let seq = hub.seq;
+    if hub.subscribers.is_empty() {
+        return;
+    }
+    let line = event_line(seq, event, payload);
+    for s in &hub.subscribers {
+        if !lock(&s.flow).push(&conn.out, s.channel, line.clone(), EVENTS_BACKLOG) {
+            *lock(&s.missed_at) = Some(seq);
+        }
+    }
+}
+
+impl CoreEnd {
     /// Asks the window a question. The answer comes through [`Asked::answer`]; dropping the [`Asked`] withdraws it.
     pub fn ask(&self, kind: &str, core: Option<&str>, session: Option<&str>, payload: &RawValue) -> Result<Asked, Lost> {
         #[derive(Serialize)]
@@ -360,8 +376,8 @@ pub(crate) fn on_message(conn: &Arc<Conn>, payload: &[u8]) {
             Request::Call(Call { command: c.command, args, reply: Reply::new(conn, id) })
         }
         "ui.subscribe" => return subscribe(conn, id),
-        "terminal.attach" => Request::Attach(OpenStream { params: params.to_owned(), reply: Reply::new(conn, id) }),
-        "relay.open" => Request::Relay(OpenStream { params: params.to_owned(), reply: Reply::new(conn, id) }),
+        "terminal.attach" => Request::Attach(OpenStream { params: params.to_owned(), reply: Reply::new(conn, id), terminal: true }),
+        "relay.open" => Request::Relay(OpenStream { params: params.to_owned(), reply: Reply::new(conn, id), terminal: false }),
         "view.open" => Request::View(OpenView { params: params.to_owned(), reply: Reply::new(conn, id) }),
         _ => {
             conn.log(&format!("unknown method {method}"));

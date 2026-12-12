@@ -71,8 +71,10 @@ const MAX_NAME: usize = 253;
 const CHUNK: usize = 64 * 1024;
 /// The largest WebSocket message either end accepts.
 const MAX_MESSAGE: usize = 2 * CHUNK;
-/// The buffer between the WebSocket and the link's end.
-const PIPE: usize = 256 * 1024;
+/// The buffer between the WebSocket and the link's end. Small: what waits here has left the link's tiers, so a
+/// keystroke's echo queued after it waits behind it (spike 9.0c); the socket under the TLS holds little more
+/// (`tune_tcp`).
+const PIPE: usize = 16 * 1024;
 
 /// The crypto provider of every WSS connection: aws-lc-rs, built explicitly (never installed as the process default).
 fn provider() -> Arc<CryptoProvider> {
@@ -526,7 +528,7 @@ fn chain_checks(authority: &[u8], presented: &Presented, target: &Target) -> boo
 
 async fn tcp(target: &Target) -> Result<tokio::net::TcpStream, HandshakeError> {
     let s = tokio::net::TcpStream::connect((target.host.as_str(), target.port)).await.map_err(HandshakeError::Io)?;
-    let _ = s.set_nodelay(true);
+    crate::tune_tcp(&s);
     Ok(s)
 }
 

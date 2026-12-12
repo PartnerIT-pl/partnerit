@@ -48,13 +48,13 @@ impl std::fmt::Debug for WindowEnd {
 
 impl WindowEnd {
     /// The window's end over a stream whose handshake is done; [`crate::connect`] opens one.
-    pub(crate) fn from_parts<R, W>(read: R, write: W, opts: Options) -> (WindowEnd, Questions)
+    pub(crate) fn from_parts<R, W>(read: R, write: W, opts: Options, compression: bool) -> (WindowEnd, Questions)
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (tx, rx) = mpsc::unbounded_channel();
-        let conn = Conn::start(Side::Window, read, write, opts);
+        let conn = Conn::start(Side::Window, read, write, opts, compression);
         *lock(&conn.questions) = Some(tx);
         if conn.is_closed() {
             lock(&conn.questions).take();
@@ -112,9 +112,11 @@ impl WindowEnd {
         Ok(EventReceiver::new(self.conn().clone(), rx, r.channel, r.seq))
     }
 
-    async fn open_bytes(&self, method: &str, params: &RawValue) -> Result<(Box<RawValue>, ByteStream), CallError> {
+    /// `terminal`: the bytes the window sends may be compressed (typed and pasted input); a relay's are not.
+    async fn open_bytes(&self, method: &str, params: &RawValue, terminal: bool) -> Result<(Box<RawValue>, ByteStream), CallError> {
         let (tx, rx) = mpsc::unbounded_channel();
-        let shared = Arc::new(ByteShared { flow: Default::default(), room: Default::default(), tx });
+        let flow = if terminal { crate::flow::Flow::compressed() } else { crate::flow::Flow::default() };
+        let shared = Arc::new(ByteShared { flow: std::sync::Mutex::new(flow), room: Default::default(), tx });
         let raw = self.request(method, params, Some(Route::Bytes(shared.clone()))).await?;
         let o: Opened = serde_json::from_str(raw.get()).map_err(|_| bad_reply())?;
         Ok((o.result, ByteStream::new(self.conn().clone(), o.channel, shared, rx)))
@@ -122,12 +124,12 @@ impl WindowEnd {
 
     /// Attaches a terminal (`terminal.attach`): the core's result, then a byte stream whose first DATA is the paint.
     pub async fn attach(&self, params: &RawValue) -> Result<(Box<RawValue>, ByteStream), CallError> {
-        self.open_bytes("terminal.attach", params).await
+        self.open_bytes("terminal.attach", params, true).await
     }
 
     /// Opens a relayed connection (`relay.open`).
     pub async fn relay(&self, params: &RawValue) -> Result<(Box<RawValue>, ByteStream), CallError> {
-        self.open_bytes("relay.open", params).await
+        self.open_bytes("relay.open", params, false).await
     }
 
     /// Opens a desktop view (`view.open`).

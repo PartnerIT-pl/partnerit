@@ -26,6 +26,9 @@ base64 = "0.23"
 # Pairing: the code proofs are HMAC-SHA256 keyed with the code (the versions already in the workspace lock file).
 hmac = "0.13"
 sha2 = "0.11"
+# Compression of channel 0, event lines and terminal bytes when both ends offer it (PROTOCOL.md, section 3): each frame
+# on its own (`bulk`), the size declared in the zstd frame header.
+zstd = { version = "0.13", default-features = false }
 # The WSS transport (src/wss.rs): TLS with the core's own certificate authority, WebSocket inside. Only the core and the
 # window turn it on. rustls with the aws-lc-rs provider, the one provider of the whole application (the versions
 # crates/rdp pins); TLS 1.3 only.

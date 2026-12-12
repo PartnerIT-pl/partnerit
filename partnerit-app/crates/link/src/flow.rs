@@ -14,6 +14,9 @@ pub const WINDOW: i64 = 256 * 1024;
 const MAX_FRAME: usize = 64 * 1024;
 
 pub(crate) struct Flow {
+    /// Its DATA may be compressed: a terminal's bytes. A relay's bytes are not (TLS of the login view, or a browser's
+    /// requests, whose secrets compression next to other content could expose by their length).
+    compress: bool,
     pub(crate) credit: i64,
     backlog: Vec<u8>,
     head: usize,
@@ -23,15 +26,21 @@ pub(crate) struct Flow {
 
 impl Default for Flow {
     fn default() -> Self {
-        Flow { credit: WINDOW, backlog: Vec::new(), head: 0, overflowed: false, closed: false }
+        Flow { compress: false, credit: WINDOW, backlog: Vec::new(), head: 0, overflowed: false, closed: false }
     }
 }
 
-fn data(out: &Out, channel: u32, piece: &[u8]) {
-    out.stream(Outgoing::plain(frame::encode(channel, frame::DATA, piece)));
+fn data(out: &Out, channel: u32, piece: &[u8], compress: bool) {
+    let f = frame::encode(channel, frame::DATA, piece);
+    out.stream(if compress { Outgoing::compressible(f) } else { Outgoing::plain(f) });
 }
 
 impl Flow {
+    /// The flow of a terminal's bytes, which the writer may compress.
+    pub(crate) fn compressed() -> Flow {
+        Flow { compress: true, ..Flow::default() }
+    }
+
     pub(crate) fn waiting(&self) -> usize {
         self.backlog.len() - self.head
     }
@@ -53,7 +62,7 @@ impl Flow {
         if self.is_drained() && self.credit > 0 {
             let n = bytes.len().min(self.credit as usize);
             for piece in bytes[..n].chunks(MAX_FRAME) {
-                data(out, channel, piece);
+                data(out, channel, piece, self.compress);
             }
             self.credit -= n as i64;
             bytes = &bytes[n..];
@@ -76,7 +85,7 @@ impl Flow {
         self.credit = (self.credit + i64::from(n)).min(WINDOW * 64);
         while self.credit > 0 && !self.is_drained() && !self.closed {
             let n = self.waiting().min(self.credit as usize).min(MAX_FRAME);
-            data(out, channel, &self.backlog[self.head..self.head + n]);
+            data(out, channel, &self.backlog[self.head..self.head + n], self.compress);
             self.head += n;
             self.credit -= n as i64;
         }
@@ -101,7 +110,7 @@ impl Flow {
         if bytes.is_empty() {
             return;
         }
-        data(out, channel, bytes);
+        data(out, channel, bytes, self.compress);
         self.credit -= bytes.len() as i64;
     }
 
@@ -113,7 +122,7 @@ impl Flow {
         if !self.is_drained() {
             let rest = self.backlog[self.head..].to_vec();
             for piece in rest.chunks(MAX_FRAME) {
-                data(out, channel, piece);
+                data(out, channel, piece, self.compress);
             }
         }
         self.backlog = Vec::new();
@@ -145,7 +154,7 @@ impl LineFlow {
             let Some(line) = self.lines.pop_front() else { break };
             self.waiting -= line.len();
             for piece in line.chunks(MAX_FRAME) {
-                data(out, channel, piece);
+                data(out, channel, piece, true);
             }
             self.credit -= line.len() as i64;
         }

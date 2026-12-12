@@ -1,0 +1,337 @@
+//! How fast frames get through one link, and the picture level each desktop view should send at (`PROTOCOL.md`,
+//! sections 5.4 and 6). Only the core's end measures: it writes the frames and receives their ACKs.
+//!
+//! - **The round trip**: the core sends PING on the control tier every [`PING_EVERY`]; the window answers PONG at once.
+//!   The base round trip is the least of the last [`RTT_SAMPLES`].
+//! - **The delivery rate**: every acknowledged binary message gives a sample, the bytes acknowledged since the message
+//!   started divided by the time since then (the time of the last acknowledgement before it started, or, when nothing
+//!   was in flight, its start plus one base round trip). The rate is the largest sample of the last [`RATE_SPAN`];
+//!   samples of less than [`RATE_SAMPLE_MIN`] bytes are left out (a keystroke's rectangle times the round trip, not the
+//!   link), and without new samples the last rate stays.
+//! - **The frame byte window**: the bytes of binary messages that are written and not acknowledged, over all views of
+//!   the link. A view with nothing in flight may always start one message; another message starts only while the bytes
+//!   in flight are under `max(`[`MIN_FRAME_WINDOW`]`, rate x (base round trip + `[`QUEUE_TIME`]`))`. On a transport whose
+//!   socket cannot be given a small unsent-data limit (`TCP_NOTSENT_LOWAT`: SSH's channel, a TLS and WebSocket stack)
+//!   this keeps the bytes queued below the link's tiers to about [`QUEUE_TIME`] of the link, so a keystroke's echo is
+//!   not behind seconds of pictures.
+//! - **The level** of a view (spike 9.0c: "choose the quality from the measured delivery rate", with hysteresis): the
+//!   expected time of an update at a level is its bytes (the mean of the last updates at the current level, scaled by
+//!   the source's relative sizes of the levels) divided by the rate, plus the base round trip. Above [`TARGET`] the view
+//!   goes down to the best level expected within [`DOWN_TO`] of the target; when the next better level is expected
+//!   within [`UP_AT`] of it, the view goes up to the best such level. A change needs [`MIN_UPDATES`] updates at the
+//!   current level, and time since the last change: [`HOLD`] before a step up, [`FIRST_HOLD`] before a step down and
+//!   after the view opened (so a fast link reaches the best level within a second, and a step up that the next, larger
+//!   updates prove wrong is undone within a second; measured at 2 Mbit/s: small first updates of a scroll raised the
+//!   level, and a hold of four seconds kept it there while the large ones queued).
+//!
+//! The spike measured the plan's first rule ("lower the quality while acknowledgements take longer than two round
+//! trips") changing the quality 37 times in 14 s on a 20 Mbit/s link that carries the best quality: a big picture's
+//! time on the wire is not queueing. This rule looks at the rate instead.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// How often the core measures the round trip.
+pub const PING_EVERY: Duration = Duration::from_secs(2);
+/// Round-trip samples kept; the base round trip is their least.
+pub const RTT_SAMPLES: usize = 5;
+/// The span of the delivery-rate samples.
+pub const RATE_SPAN: Duration = Duration::from_secs(4);
+/// The least bytes of one delivery-rate sample.
+pub const RATE_SAMPLE_MIN: u64 = 16 * 1024;
+/// The least frame byte window (spike 9.0c: 32-64 KiB in flight brought a keystroke's echo to the idle round trip).
+pub const MIN_FRAME_WINDOW: usize = 64 * 1024;
+/// The queueing the frame byte window allows beyond one round trip of the link.
+pub const QUEUE_TIME: Duration = Duration::from_millis(100);
+/// The time one update should take at most (spike 9.0c: "a target of about 250-300 ms").
+pub const TARGET: Duration = Duration::from_millis(250);
+/// Going down: to the best level expected within this share of [`TARGET`].
+pub const DOWN_TO: f64 = 0.8;
+/// Going up: when the next better level is expected within this share of [`TARGET`].
+pub const UP_AT: f64 = 0.6;
+/// Updates at the current level a change needs.
+pub const MIN_UPDATES: usize = 4;
+/// The least time from a change of a view's level to a step up.
+pub const HOLD: Duration = Duration::from_secs(4);
+/// The least time from a view's opening to its first change, and from a change to a step down.
+pub const FIRST_HOLD: Duration = Duration::from_secs(1);
+/// The span over which the link quality's frames and bytes a second are counted.
+const QUALITY_SPAN: Duration = Duration::from_secs(2);
+
+/// What the link measured, for the person (the event `link_quality` of the core).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct LinkQuality {
+    /// The last round trip measured, in milliseconds; `None` before the first answer.
+    pub rtt_ms: Option<f64>,
+    /// Updates of desktop views acknowledged a second, all views together, over the last two seconds.
+    pub frames_per_second: f64,
+    /// Bytes of desktop views acknowledged, in kbit a second, over the last two seconds.
+    pub kbit_per_second: f64,
+}
+
+/// The measurements of one link (the core's end).
+pub(crate) struct Meter {
+    rtts: VecDeque<Duration>,
+    rtt_last: Option<Duration>,
+    samples: VecDeque<(Instant, f64)>,
+    rate: Option<f64>,
+    /// Bytes of binary messages acknowledged since the link started, and when the last of them was.
+    delivered: u64,
+    delivered_at: Option<Instant>,
+    /// Acknowledgements of the last [`QUALITY_SPAN`]: when, bytes, whether it ended an update.
+    recent: VecDeque<(Instant, usize, bool)>,
+}
+
+/// What the meter records when a binary message starts going out.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SentMark {
+    pub(crate) delivered: u64,
+    /// Where its delivery-rate sample's time starts.
+    pub(crate) from: Instant,
+}
+
+impl Meter {
+    pub(crate) fn new() -> Meter {
+        Meter { rtts: VecDeque::new(), rtt_last: None, samples: VecDeque::new(), rate: None, delivered: 0, delivered_at: None, recent: VecDeque::new() }
+    }
+
+    pub(crate) fn on_rtt(&mut self, rtt: Duration) {
+        self.rtt_last = Some(rtt);
+        self.rtts.push_back(rtt);
+        while self.rtts.len() > RTT_SAMPLES {
+            self.rtts.pop_front();
+        }
+    }
+
+    /// The least of the recent round trips.
+    pub(crate) fn rtt(&self) -> Option<Duration> {
+        self.rtts.iter().min().copied()
+    }
+
+    /// Bytes a second.
+    pub(crate) fn rate(&self) -> Option<f64> {
+        self.rate
+    }
+
+    /// A binary message starts going out; `idle` when no frame bytes of the link were in flight.
+    pub(crate) fn mark(&self, now: Instant, idle: bool) -> SentMark {
+        let from = match (idle, self.delivered_at) {
+            (false, Some(t)) => t,
+            // Nothing in flight: the first byte also has to travel one way and its ACK back.
+            _ => now + self.rtt().unwrap_or_default(),
+        };
+        SentMark { delivered: self.delivered, from }
+    }
+
+    /// A binary message of `bytes` started at `mark` was acknowledged.
+    pub(crate) fn on_ack(&mut self, now: Instant, bytes: usize, mark: SentMark, ends_update: bool) {
+        self.delivered += bytes as u64;
+        self.delivered_at = Some(now);
+        self.recent.push_back((now, bytes, ends_update));
+        while self.recent.front().is_some_and(|(t, ..)| now.duration_since(*t) > QUALITY_SPAN) {
+            self.recent.pop_front();
+        }
+        let got = self.delivered - mark.delivered;
+        if got >= RATE_SAMPLE_MIN {
+            // At least a millisecond: an ACK that comes sooner than expected (the clock's resolution, a round trip
+            // measured long) must not give an endless rate.
+            let secs = now.saturating_duration_since(mark.from).as_secs_f64().max(0.001);
+            self.samples.push_back((now, got as f64 / secs));
+        }
+        while self.samples.front().is_some_and(|(t, _)| now.duration_since(*t) > RATE_SPAN) {
+            self.samples.pop_front();
+        }
+        if let Some(best) = self.samples.iter().map(|s| s.1).reduce(f64::max) {
+            self.rate = Some(best);
+        }
+    }
+
+    /// The frame byte window of the link.
+    pub(crate) fn frame_window(&self) -> usize {
+        match (self.rate, self.rtt()) {
+            (Some(rate), Some(rtt)) => ((rate * (rtt + QUEUE_TIME).as_secs_f64()) as usize).max(MIN_FRAME_WINDOW),
+            _ => MIN_FRAME_WINDOW,
+        }
+    }
+
+    pub(crate) fn quality(&self, now: Instant) -> LinkQuality {
+        let recent = self.recent.iter().filter(|(t, ..)| now.duration_since(*t) <= QUALITY_SPAN);
+        let (mut updates, mut bytes) = (0usize, 0usize);
+        for (_, b, end) in recent {
+            bytes += b;
+            updates += usize::from(*end);
+        }
+        let secs = QUALITY_SPAN.as_secs_f64();
+        LinkQuality { rtt_ms: self.rtt_last.map(|r| r.as_secs_f64() * 1e3), frames_per_second: updates as f64 / secs, kbit_per_second: bytes as f64 * 8.0 / 1e3 / secs }
+    }
+}
+
+/// The level of one desktop view: an index into the source's levels, 0 the best (the largest pictures).
+pub(crate) struct Adapt {
+    /// The relative size of an update at each level, the best first (for example 1.0, 0.81, 0.70, ...).
+    sizes: Vec<f64>,
+    level: usize,
+    changed_at: Instant,
+    first: bool,
+    /// Bytes of the last updates sent at the current level.
+    updates: VecDeque<usize>,
+}
+
+impl Adapt {
+    pub(crate) fn new(sizes: Vec<f64>, start: usize, now: Instant) -> Adapt {
+        let sizes = if sizes.is_empty() { vec![1.0] } else { sizes };
+        let level = start.min(sizes.len() - 1);
+        Adapt { sizes, level, changed_at: now, first: true, updates: VecDeque::new() }
+    }
+
+    pub(crate) fn level(&self) -> usize {
+        self.level
+    }
+
+    /// An update sent at `level` was acknowledged, `bytes` long. True when the level changed.
+    pub(crate) fn on_update(&mut self, now: Instant, level: usize, bytes: usize, rate: Option<f64>, rtt: Option<Duration>) -> bool {
+        if level != self.level {
+            return false;
+        }
+        self.updates.push_back(bytes);
+        while self.updates.len() > 2 * MIN_UPDATES {
+            self.updates.pop_front();
+        }
+        let (Some(rate), Some(rtt)) = (rate, rtt) else { return false };
+        let held = now.duration_since(self.changed_at);
+        if self.updates.len() < MIN_UPDATES || held < FIRST_HOLD || rate <= 0.0 {
+            return false;
+        }
+        let mean = self.updates.iter().sum::<usize>() as f64 / self.updates.len() as f64;
+        let here = self.sizes[self.level].max(1e-6);
+        let time = |l: usize| mean * self.sizes[l] / here / rate + rtt.as_secs_f64();
+        let target = TARGET.as_secs_f64();
+        let next = if time(self.level) > target {
+            (0..self.sizes.len()).find(|l| *l > self.level && time(*l) <= DOWN_TO * target).unwrap_or(self.sizes.len() - 1)
+        } else if self.level > 0 && (self.first || held >= HOLD) && time(self.level - 1) <= UP_AT * target {
+            (0..self.level).find(|l| time(*l) <= UP_AT * target).unwrap_or(self.level - 1)
+        } else {
+            self.level
+        };
+        if next == self.level {
+            return false;
+        }
+        self.level = next;
+        self.changed_at = now;
+        self.first = false;
+        self.updates.clear();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RDP: [f64; 5] = [1.0, 0.81, 0.70, 0.62, 0.56];
+
+    /// Feeds updates of the trace's size at the current level to the rule on a link of `rate` bytes a second and a
+    /// round trip of `rtt`, one update every `every`, for `secs`; returns the level at the end and the changes.
+    fn run(a: &mut Adapt, t0: &mut Instant, size85: f64, rate: f64, rtt: Duration, every: Duration, secs: f64) -> (usize, usize) {
+        let mut changes = 0;
+        let end = *t0 + Duration::from_secs_f64(secs);
+        while *t0 < end {
+            *t0 += every;
+            let bytes = (size85 * RDP[a.level()]) as usize;
+            if a.on_update(*t0, a.level(), bytes, Some(rate), Some(rtt)) {
+                changes += 1;
+            }
+        }
+        (a.level(), changes)
+    }
+
+    #[test]
+    fn a_fast_link_reaches_the_best_level_within_the_first_hold() {
+        let mut t = Instant::now();
+        let mut a = Adapt::new(RDP.to_vec(), 2, t);
+        // 20 Mbit/s, 20 ms, 187 KB updates at quality 85: 95 ms each.
+        let (level, changes) = run(&mut a, &mut t, 187_000.0, 2.5e6, Duration::from_millis(20), Duration::from_millis(60), 1.5);
+        assert_eq!((level, changes), (0, 1));
+        let (level, changes) = run(&mut a, &mut t, 187_000.0, 2.5e6, Duration::from_millis(20), Duration::from_millis(60), 14.0);
+        assert_eq!((level, changes), (0, 0), "no flapping on a link that carries the best level");
+    }
+
+    #[test]
+    fn a_slow_link_goes_down_and_stays() {
+        let mut t = Instant::now();
+        let mut a = Adapt::new(RDP.to_vec(), 2, t);
+        // 2 Mbit/s, 80 ms: even quality 45 (105 KB) takes 0.5 s, so the view goes to the last level and stays.
+        let (level, changes) = run(&mut a, &mut t, 187_000.0, 250_000.0, Duration::from_millis(80), Duration::from_millis(500), 14.0);
+        assert_eq!((level, changes), (4, 1));
+    }
+
+    #[test]
+    fn the_rule_holds_between_changes_and_needs_updates() {
+        let mut t = Instant::now();
+        let mut a = Adapt::new(RDP.to_vec(), 0, t);
+        for _ in 0..3 {
+            t += Duration::from_secs(1);
+            assert!(!a.on_update(t, 0, 1_000_000, Some(250_000.0), Some(Duration::from_millis(80))), "fewer than four updates");
+        }
+        t += Duration::from_secs(1);
+        assert!(a.on_update(t, 0, 1_000_000, Some(250_000.0), Some(Duration::from_millis(80))));
+        let changed = a.level();
+        for _ in 0..8 {
+            t += Duration::from_millis(400);
+            a.on_update(t, changed, 1, Some(1e9), Some(Duration::from_millis(1)));
+        }
+        assert_eq!(a.level(), changed, "the hold keeps the level from going up for four seconds");
+        t += Duration::from_secs(1);
+        assert!(a.on_update(t, changed, 1, Some(1e9), Some(Duration::from_millis(1))));
+        assert_eq!(a.level(), 0, "then it goes straight up to the best level the link carries");
+        assert!(!a.on_update(t, 3, 1, Some(1e9), None), "an update sent at another level does not count");
+    }
+
+    #[test]
+    fn a_step_up_that_large_updates_prove_wrong_is_undone_within_a_second() {
+        let mut t = Instant::now();
+        let mut a = Adapt::new(RDP.to_vec(), 2, t);
+        // 2 Mbit/s, 20 ms: small first updates raise the level...
+        let (level, _) = run(&mut a, &mut t, 5_000.0, 250_000.0, Duration::from_millis(20), Duration::from_millis(100), 1.5);
+        assert_eq!(level, 0);
+        // ...then large ones (a scroll, 187 KB at quality 85: 0.77 s each) take it down after four of them, not after
+        // the four seconds a step up waits.
+        let start = t;
+        let (level, changes) = run(&mut a, &mut t, 187_000.0, 250_000.0, Duration::from_millis(20), Duration::from_millis(770), 3.5);
+        assert_eq!((level, changes), (4, 1));
+        assert!(t.duration_since(start) <= Duration::from_secs(4));
+    }
+
+    #[test]
+    fn small_updates_never_lower_the_level() {
+        let mut t = Instant::now();
+        let mut a = Adapt::new(RDP.to_vec(), 0, t);
+        // Typing: 1 KB rectangles on a 2 Mbit/s link.
+        let (level, _) = run(&mut a, &mut t, 1_100.0, 250_000.0, Duration::from_millis(80), Duration::from_millis(100), 10.0);
+        assert_eq!(level, 0);
+    }
+
+    #[test]
+    fn the_meter_measures_rate_round_trip_and_window() {
+        let mut m = Meter::new();
+        let t0 = Instant::now();
+        assert_eq!(m.frame_window(), MIN_FRAME_WINDOW);
+        m.on_rtt(Duration::from_millis(90));
+        m.on_rtt(Duration::from_millis(80));
+        assert_eq!(m.rtt(), Some(Duration::from_millis(80)));
+        // A 600 KB message sent from idle, acknowledged after 80 ms of round trip and one second on the wire.
+        let mark = m.mark(t0, true);
+        m.on_ack(t0 + Duration::from_millis(1080), 600_000, mark, true);
+        let rate = m.rate().unwrap();
+        assert!((rate - 600_000.0).abs() < 1_000.0, "{rate}");
+        // The window: rate x (80 ms + 100 ms) = 108 KB.
+        assert!((m.frame_window() as f64 - 108_000.0).abs() < 1_000.0, "{}", m.frame_window());
+        // A keystroke's rectangle gives no sample.
+        let mark = m.mark(t0 + Duration::from_secs(2), true);
+        m.on_ack(t0 + Duration::from_millis(2081), 1_100, mark, true);
+        assert_eq!(m.rate(), Some(rate));
+        let q = m.quality(t0 + Duration::from_millis(2100));
+        assert_eq!(q.rtt_ms, Some(80.0));
+        assert_eq!(q.frames_per_second, 1.0);
+    }
+}

@@ -27,6 +27,13 @@ pub const AUTOMATIC_INPUT: u8 = 6;
 pub const ACK: u8 = 7;
 /// A part of a binary message of a frame stream that is not its last; the message ends with a DATA frame.
 pub const PART: u8 = 8;
+/// Channel 0, u64 LE: the core asks for a PONG with the same payload (the round trip).
+pub const PING: u8 = 9;
+/// Channel 0, the payload of the PING it answers.
+pub const PONG: u8 = 10;
+/// A frame of another kind compressed with zstd: one byte of its kind, then one zstd frame of its payload. Only when
+/// both ends offered `zstd` in the handshake.
+pub const ZSTD: u8 = 11;
 
 /// One frame as read. Its `Debug` shows the channel, the kind and the length only: a payload may hold a secret answer
 /// or terminal content, and neither may reach a log.
@@ -90,6 +97,27 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<Fr
     Ok(Some(Frame { channel, kind, payload }))
 }
 
+/// The frame a ZSTD frame stands for. The decompressed payload may be at most [`MAX_PAYLOAD`] bytes, as its frame
+/// header declares (a frame that does not declare its size is refused), so a small frame cannot make the reader
+/// allocate without bound.
+pub(crate) fn decompress(f: &Frame) -> io::Result<Frame> {
+    let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("compressed frame: {what}"));
+    let (&kind, z) = f.payload.split_first().ok_or_else(|| bad("empty"))?;
+    if kind == ZSTD {
+        return Err(bad("nested"));
+    }
+    let size = match zstd::zstd_safe::get_frame_content_size(z) {
+        Ok(Some(n)) if n <= MAX_PAYLOAD as u64 => n as usize,
+        Ok(Some(_)) => return Err(bad("too large")),
+        _ => return Err(bad("no declared size")),
+    };
+    let payload = zstd::bulk::decompress(z, size).map_err(|_| bad("does not decompress"))?;
+    if payload.len() != size {
+        return Err(bad("size differs from its header"));
+    }
+    Ok(Frame { channel: f.channel, kind, payload })
+}
+
 pub(crate) fn u32_payload(n: u32) -> [u8; 4] {
     n.to_le_bytes()
 }
@@ -113,7 +141,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_kind_round_trips_and_a_clean_end_is_none() {
-        let kinds = [DATA, CREDIT, CLOSE, RESIZE, FOCUS, TEXT, AUTOMATIC_INPUT, ACK, PART, 200];
+        let kinds = [DATA, CREDIT, CLOSE, RESIZE, FOCUS, TEXT, AUTOMATIC_INPUT, ACK, PART, PING, PONG, ZSTD, 200];
         let mut wire = Vec::new();
         for (i, k) in kinds.iter().enumerate() {
             wire.extend(encode(i as u32 * 1000, *k, &vec![*k; i]));
@@ -135,6 +163,22 @@ mod tests {
         let mut big = encode(1, DATA, b"");
         big[5..9].copy_from_slice(&(MAX_PAYLOAD as u32 + 1).to_le_bytes());
         assert_eq!(read_frame(&mut &big[..]).await.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_compressed_frame_is_bounded_by_its_declared_size() {
+        let text = vec![b'x'; 10_000];
+        let mut p = vec![DATA];
+        p.extend(zstd::bulk::compress(&text, 1).unwrap());
+        let f = decompress(&Frame { channel: 3, kind: ZSTD, payload: p }).unwrap();
+        assert_eq!((f.channel, f.kind, f.payload), (3, DATA, text));
+        // A zstd frame that declares more than a frame may hold, one that does not decompress, a nested one.
+        let mut big = vec![DATA];
+        big.extend(zstd::bulk::compress(&vec![0u8; MAX_PAYLOAD + 1], 1).unwrap());
+        assert!(decompress(&Frame { channel: 3, kind: ZSTD, payload: big }).is_err());
+        assert!(decompress(&Frame { channel: 3, kind: ZSTD, payload: vec![DATA, 1, 2, 3] }).is_err());
+        assert!(decompress(&Frame { channel: 3, kind: ZSTD, payload: vec![ZSTD, 1] }).is_err());
+        assert!(decompress(&Frame { channel: 3, kind: ZSTD, payload: vec![] }).is_err());
     }
 
     #[test]
