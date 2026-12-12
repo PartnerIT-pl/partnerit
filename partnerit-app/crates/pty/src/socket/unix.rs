@@ -59,10 +59,9 @@ pub fn bind_private(path: &Path) -> Result<(Listener, SocketGuard), String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("{}: {e}", path.display())),
     }
-    // The socket file is created with the umask's mode; nobody else may connect in the moment before the chmod.
-    let old = unsafe { libc::umask(0o177) };
+    // The directory is 0700 and ours (checked above), so nobody else can reach the socket in the moment between the bind
+    // and the chmod. The process umask is not touched: it is shared with every other thread.
     let bound = std::os::unix::net::UnixListener::bind(path);
-    unsafe { libc::umask(old) };
     let listener = bound.map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("chmod {}: {e}", path.display()))?;
     let m = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;

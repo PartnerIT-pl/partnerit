@@ -56,14 +56,7 @@ impl Core {
             switches,
             display: true,
         };
-        // One start at a time: binding a socket sets the process-wide umask for a moment
-        // (`partnerit_pty::socket::bind_private`), and a core starting on another test thread would then make its
-        // runtime directories without the execute bit.
-        static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let program = {
-            let _one = STARTING.lock().unwrap_or_else(|p| p.into_inner());
-            rt::block_on(Program::start(settings)).expect("the core starts")
-        };
+        let program = rt::block_on(Program::start(settings)).expect("the core starts");
         Core { program: Some(program), data, dir }
     }
 
