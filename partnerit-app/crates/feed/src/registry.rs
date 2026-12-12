@@ -20,6 +20,8 @@
 //! {"seq":6,"at":"…","kind":"host_fingerprints_added","host_id":"<uuid>","fingerprints":[…]}
 //! {"seq":7,"at":"…","kind":"host_name_set","host_id":"<uuid>","machine_name":"…"}
 //! {"seq":8,"at":"…","kind":"host_assigned"|"host_unassigned","host_id":"<uuid>","system_id":"<uuid>"}
+//! {"seq":9,"at":"…","kind":"host_reached","host_id":"<uuid>","instance":"core-…","core_host":"ws1","account":"alice"}
+//!                                                   a core connected to the host at `at`
 //! ```
 //!
 //! Secrets: every string passes the last check as in the `kb` source. A hit is replaced by its marker and reported
@@ -61,6 +63,7 @@ pub fn registry_item(change: &Change) -> Value {
         ChangeKind::HostNameSet { host, machine_name } => json!({"kind": "host_name_set", "host_id": host, "machine_name": machine_name}),
         ChangeKind::HostAssigned { host, system } => json!({"kind": "host_assigned", "host_id": host, "system_id": system}),
         ChangeKind::HostUnassigned { host, system } => json!({"kind": "host_unassigned", "host_id": host, "system_id": system}),
+        ChangeKind::HostReached { host, instance, core_host, account } => json!({"kind": "host_reached", "host_id": host, "instance": instance, "core_host": core_host, "account": account}),
     };
     let o = v.as_object_mut().expect("an object");
     o.insert("seq".into(), json!(change.seq));

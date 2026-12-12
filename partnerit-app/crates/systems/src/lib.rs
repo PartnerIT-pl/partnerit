@@ -26,6 +26,12 @@
 //! ([`Registry::assign`], [`Registry::unassign`]). A host may belong to several systems at once (part of a machine's
 //! services serve one system, part another). Each placement is one `host_assigned` / `host_unassigned` change.
 //!
+//! A host also names the cores it is reached from ([`Host::reachable_from`], one [`Reach`] per core instance): the core
+//! whose terminals or tools connected to it, with the time of the last connection. A core writes its own entry
+//! ([`Registry::record_reach`], at most one change per core per [`REACH_REFRESH`]); the entries of the other cores of
+//! the organisation come from the server's shared registry ([`Registry::merge_reach`]). A core in the standalone mode
+//! knows only itself.
+//!
 //! Issues of a host without a system go to the general database with the label `host:<short id>` (the first 8 hex
 //! digits of the host UUID, see [`Host::short_id`]); they are never moved, so issue identifiers do not change.
 //! `partnerit-systems` does not depend on `partnerit-beads`: [`IssueHome`] is mapped by the caller.
@@ -49,8 +55,8 @@ use time::{OffsetDateTime, UtcOffset};
 
 pub use error::{Error, Result};
 pub use model::{
-    format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, Adoption, AddressRecord, Change, ChangeKind, CloneOf, Evidence, Fingerprint, FingerprintKind,
-    Host, IssueHome, NameChange, Observation, System,
+    format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, Evidence, Fingerprint, FingerprintKind,
+    Host, IssueHome, NameChange, Observation, Reach, System,
 };
 pub use store::{FILE_NAME, FORMAT_VERSION};
 
@@ -83,6 +89,40 @@ fn rfc3339(t: OffsetDateTime) -> String {
         t.second(),
         t.millisecond()
     )
+}
+
+/// A connection of the same core within this time of the recorded one writes no new `host_reached` change.
+pub const REACH_REFRESH: time::Duration = time::Duration::minutes(10);
+
+/// Parses the registry's own timestamps (`YYYY-MM-DDTHH:MM:SS.mmmZ`, UTC, exactly as [`rfc3339`] writes them).
+fn parse_time(s: &str) -> Option<OffsetDateTime> {
+    let b = s.as_bytes();
+    if b.len() != 24 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'.' || b[23] != b'Z' {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| s.get(r).filter(|x| x.bytes().all(|c| c.is_ascii_digit())).and_then(|x| x.parse::<u32>().ok());
+    let month = time::Month::try_from(n(5..7)? as u8).ok()?;
+    let date = time::Date::from_calendar_date(n(0..4)? as i32, month, n(8..10)? as u8).ok()?;
+    let t = time::Time::from_hms_milli(n(11..13)? as u8, n(14..16)? as u8, n(17..19)? as u8, n(20..23)? as u16).ok()?;
+    Some(time::PrimitiveDateTime::new(date, t).assume_utc())
+}
+
+/// A core's instance id: a short token of letters, digits and `-`.
+fn check_instance(id: &str) -> Result<String> {
+    let id = id.trim();
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(invalid("core instance", id, "must be 1 to 64 letters, digits or '-'"));
+    }
+    Ok(id.to_string())
+}
+
+/// The name of a core's computer or account: [`validate_text`], and not what looks like a secret.
+fn validate_core_label(what: &'static str, s: &str) -> Result<String> {
+    let t = validate_text(what, s)?;
+    if !partnerit_secrets::scan(&t).is_empty() {
+        return Err(invalid(what, "", "must not contain what looks like a secret"));
+    }
+    Ok(t)
 }
 
 fn new_uuid() -> String {
@@ -208,6 +248,7 @@ fn create_host_in(st: &mut State, ev: &Evidence, now: &str) -> Host {
         machine_name: ev.machine_name.clone(),
         addresses: vec![AddressRecord { address: ev.address.clone(), first_seen: now.to_string(), last_seen: now.to_string() }],
         systems: Vec::new(),
+        reachable_from: Vec::new(),
     };
     push_change(
         st,
@@ -359,6 +400,74 @@ impl Registry {
                 push_change(st, now, ChangeKind::HostNameSet { host: host.to_string(), machine_name: name });
             }
             Ok(())
+        })
+    }
+
+    // ---- reachability
+
+    /// A terminal or tool of `core` connected to `host` now. The entry of the core's instance gets the time; a first
+    /// connection, a change of the core's computer or account, and a connection more than [`REACH_REFRESH`] after
+    /// the recorded one write a `host_reached` change, so the change list does not grow with every tool call. Returns
+    /// whether something was written.
+    pub fn record_reach(&self, host: &str, core: &CoreRef) -> Result<bool> {
+        let core = CoreRef { instance: check_instance(&core.instance)?, host: validate_core_label("core host", &core.host)?, account: validate_core_label("core account", &core.account)? };
+        self.mutate(|st, now| {
+            let i = host_index(st, host)?;
+            let at = parse_time(now);
+            let h = &mut st.hosts[i];
+            let write = match h.reachable_from.iter_mut().find(|r| r.instance == core.instance) {
+                Some(r) => {
+                    let stale = match (parse_time(&r.last_connected), at) {
+                        (Some(old), Some(new)) => new - old >= REACH_REFRESH,
+                        _ => true,
+                    };
+                    if stale || r.host != core.host || r.account != core.account {
+                        r.host = core.host.clone();
+                        r.account = core.account.clone();
+                        r.last_connected = now.to_string();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => {
+                    h.reachable_from.push(Reach { instance: core.instance.clone(), host: core.host.clone(), account: core.account.clone(), last_connected: now.to_string() });
+                    true
+                }
+            };
+            if write {
+                push_change(st, now, ChangeKind::HostReached { host: host.to_string(), instance: core.instance, core_host: core.host, account: core.account });
+            }
+            Ok(write)
+        })
+    }
+
+    /// Takes the entries other cores reported (the server's shared registry) into the host's list: per core instance the
+    /// newest connection wins. Entries that fail the checks are skipped. Nothing is added to the change list: these
+    /// connections were already uploaded by the cores that made them. Returns how many entries were added or advanced.
+    pub fn merge_reach(&self, host: &str, entries: &[Reach]) -> Result<usize> {
+        self.mutate(|st, _| {
+            let i = host_index(st, host)?;
+            let mut changed = 0;
+            for e in entries {
+                let (Ok(instance), Ok(core_host), Ok(account)) = (check_instance(&e.instance), validate_core_label("core host", &e.host), validate_core_label("core account", &e.account)) else { continue };
+                if parse_time(&e.last_connected).is_none() {
+                    continue;
+                }
+                let list = &mut st.hosts[i].reachable_from;
+                match list.iter_mut().find(|r| r.instance == instance) {
+                    Some(r) if r.last_connected >= e.last_connected => {}
+                    Some(r) => {
+                        *r = Reach { instance, host: core_host, account, last_connected: e.last_connected.clone() };
+                        changed += 1;
+                    }
+                    None => {
+                        list.push(Reach { instance, host: core_host, account, last_connected: e.last_connected.clone() });
+                        changed += 1;
+                    }
+                }
+            }
+            Ok(changed)
         })
     }
 

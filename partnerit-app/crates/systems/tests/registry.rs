@@ -609,3 +609,70 @@ fn clones_need_a_shared_fingerprint_of_the_same_kind() {
     r.add_fingerprints(&a.id, &[rdp]).unwrap();
     assert_eq!(r.clones()[&a.id][0].kinds, vec![FingerprintKind::RdpCertificate]);
 }
+
+fn core(instance: &str, host: &str) -> partnerit_systems::CoreRef {
+    partnerit_systems::CoreRef { instance: instance.into(), host: host.into(), account: "account-fake".into() }
+}
+
+#[test]
+fn a_core_that_connected_is_recorded_once_per_refresh_period_and_survives_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Arc::new(Mutex::new(1_800_000_000i64));
+    let t = now.clone();
+    let clock = Arc::new(move || OffsetDateTime::from_unix_timestamp(*t.lock().unwrap()).unwrap());
+    let r = Registry::open_with_clock(dir.path(), clock).unwrap();
+    let h = host_of(r.observe(&ev("a.example", 22, Some("a"), &["ka"])).unwrap());
+    assert!(h.reachable_from.is_empty());
+    let c1 = core("core-aaaa", "ws1");
+    assert!(r.record_reach(&h.id, &c1).unwrap(), "the first connection is written");
+    let first = r.host(&h.id).unwrap().reachable_from[0].last_connected.clone();
+    *now.lock().unwrap() += 60;
+    assert!(!r.record_reach(&h.id, &c1).unwrap(), "a connection a minute later changes nothing");
+    assert_eq!(r.host(&h.id).unwrap().reachable_from[0].last_connected, first);
+    *now.lock().unwrap() += 11 * 60;
+    assert!(r.record_reach(&h.id, &c1).unwrap(), "a connection after the refresh period advances the time");
+    assert!(r.record_reach(&h.id, &core("core-bbbb", "jump1")).unwrap(), "another core is another entry");
+    let reached = r.host(&h.id).unwrap().reachable_from;
+    assert_eq!(reached.iter().map(|x| x.instance.as_str()).collect::<Vec<_>>(), ["core-aaaa", "core-bbbb"]);
+    assert!(reached[0].last_connected > first);
+    let changes: Vec<_> = r
+        .changes_since(0)
+        .into_iter()
+        .filter_map(|c| match c.kind {
+            ChangeKind::HostReached { instance, core_host, .. } => Some((instance, core_host)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(changes, [("core-aaaa".to_string(), "ws1".to_string()), ("core-aaaa".to_string(), "ws1".to_string()), ("core-bbbb".to_string(), "jump1".to_string())]);
+    drop(r);
+    assert_eq!(open(dir.path()).host(&h.id).unwrap().reachable_from, reached, "kept in the file");
+}
+
+#[test]
+fn reach_of_other_cores_is_merged_by_the_newest_time_without_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let h = host_of(r.observe(&ev("a.example", 22, Some("a"), &["ka"])).unwrap());
+    let entry = |i: &str, at: &str| partnerit_systems::Reach { instance: i.into(), host: "ws2".into(), account: "account-fake".into(), last_connected: at.into() };
+    let before = r.last_change();
+    let first = [entry("core-cccc", "2026-12-01T10:00:00.000Z"), entry("core-cccc", "2026-12-01T09:00:00.000Z"), entry("bad id!", "2026-12-01T10:00:00.000Z"), entry("core-dddd", "yesterday")];
+    assert_eq!(r.merge_reach(&h.id, &first).unwrap(), 1);
+    assert_eq!(r.merge_reach(&h.id, &[entry("core-cccc", "2026-12-01T09:30:00.000Z")]).unwrap(), 0, "an older time changes nothing");
+    assert_eq!(r.merge_reach(&h.id, &[entry("core-cccc", "2026-12-02T10:00:00.000Z")]).unwrap(), 1);
+    let reached = r.host(&h.id).unwrap().reachable_from;
+    assert_eq!(reached.len(), 1);
+    assert_eq!(reached[0].last_connected, "2026-12-02T10:00:00.000Z");
+    assert_eq!(r.last_change(), before, "merged entries are not uploaded again");
+    assert!(matches!(r.merge_reach("no-such-host", &[]), Err(Error::UnknownHost(_))));
+}
+
+#[test]
+fn a_core_label_that_looks_like_a_secret_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let h = host_of(r.observe(&ev("a.example", 22, Some("a"), &["ka"])).unwrap());
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    assert!(r.record_reach(&h.id, &core("core-aaaa", &token)).is_err());
+    assert!(r.record_reach(&h.id, &core("not an id", "ws1")).is_err());
+    assert!(r.host(&h.id).unwrap().reachable_from.is_empty());
+}

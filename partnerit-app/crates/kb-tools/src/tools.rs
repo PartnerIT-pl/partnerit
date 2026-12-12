@@ -525,7 +525,7 @@ fn system_list(systems: &[System]) -> String {
 
 /// A host value for reading a system's issues when the system has no host (only the system is used).
 fn placeholder_host() -> Host {
-    Host { id: String::new(), fingerprints: Vec::new(), machine_name: None, addresses: Vec::new(), systems: Vec::new() }
+    Host { id: String::new(), fingerprints: Vec::new(), machine_name: None, addresses: Vec::new(), systems: Vec::new(), reachable_from: Vec::new() }
 }
 
 const SESSION: &str = "Name of a connected session of any channel (SSH, RDP, VNC, a web panel, ...); its host is meant.";

@@ -80,8 +80,10 @@ fn description(name: &str) -> Value {
         "v": 1,
         "system": {"system_id": SYS, "name": name, "prefix": "bil", "area": "finance", "collision": false},
         "hosts": [
-            {"host_id": REMOTE_HOST, "machine_name": "web01", "addresses": ["web01.example.test:22"], "fingerprints": [{"kind": "ssh-host-key", "algorithm": "ED25519", "value": FP}]},
-            {"host_id": OTHER_HOST, "machine_name": "db01", "addresses": [], "fingerprints": [{"kind": "ssh-host-key", "algorithm": "ED25519", "value": "SHA256:b3RoZXI"}]}
+            {"host_id": REMOTE_HOST, "machine_name": "web01", "addresses": ["web01.example.test:22"], "fingerprints": [{"kind": "ssh-host-key", "algorithm": "ED25519", "value": FP}],
+             "reachable_from": [{"instance": "core-aaaa", "host": "jump1", "account": "account-fake", "last_connected_at": "2026-12-01T12:00:00.000Z"}]},
+            {"host_id": OTHER_HOST, "machine_name": "db01", "addresses": [], "fingerprints": [{"kind": "ssh-host-key", "algorithm": "ED25519", "value": "SHA256:b3RoZXI"}],
+             "reachable_from": [{"instance": "core-bbbb", "host": "jump2", "account": "account-fake", "last_connected_at": "2026-12-01T12:00:00.000Z"}]}
         ],
         "facts": {"items": [
             fact("f0000000-0000-4000-8000-000000000001", REMOTE_HOST, "os.release.pretty_name", json!("Debian GNU/Linux 12 (bookworm)")),
@@ -185,6 +187,8 @@ fn attach_adopts_imports_regenerates_and_twice_changes_nothing() {
     assert_eq!((rep.import.facts_added, rep.import.notes_added, rep.unreadable_values), (2, 1, 1), "{rep:?}");
     assert_eq!(r.system(SYS).unwrap().prefix, "bil");
     assert_eq!(r.host(&host.id).unwrap().systems, [SYS]);
+    let reached = r.host(&host.id).unwrap().reachable_from;
+    assert_eq!(reached.iter().map(|x| (x.instance.as_str(), x.host.as_str())).collect::<Vec<_>>(), [("core-aaaa", "jump1")], "only the cores of the remote host that is this machine");
     let doc = std::fs::read_to_string(&rep.system_document.path).unwrap();
     assert!(doc.contains("Billing") && doc.contains("Debian GNU/Linux 12") && doc.contains("Invoices are printed at night") && !doc.contains("Not this machine"), "{doc}");
     assert!(kb.facts(&host.id).iter().all(|f| f.origin.is_some() && f.host_id == host.id));

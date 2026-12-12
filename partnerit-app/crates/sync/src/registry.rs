@@ -11,7 +11,8 @@
 //!
 //! GET /api/sync/registry/systems/<system id>?page=1&limit=500&notes_page=1&notes_limit=500
 //! 200 {"v":1,"system":{"system_id","name","prefix","area","collision","first_seen_at","last_seen_at"},
-//!      "hosts":[{"host_id","machine_name","addresses":["host:port"],"fingerprints":[{"kind","algorithm","value"}],"last_seen_at"}],
+//!      "hosts":[{"host_id","machine_name","addresses":["host:port"],"fingerprints":[{"kind","algorithm","value"}],"last_seen_at",
+//!                "reachable_from":[{"instance","host","account","last_connected_at"}]}],
 //!      "facts":{"items":[{"fact_id","host_id","key","value","collector","command","collected_at","confidence",
 //!                         "supersedes","device":{"id","name"}}],"page","limit","total"},
 //!      "notes":[{"note_id","document_id","kind","text","basis","author","created_at","refs"}],
@@ -137,6 +138,20 @@ pub struct RemoteHost {
     pub fingerprints: Vec<WireFingerprint>,
     #[serde(default)]
     pub last_seen_at: Option<String>,
+    /// The cores of the organisation that connected to this host record's machine, newest first.
+    #[serde(default)]
+    pub reachable_from: Vec<WireReach>,
+}
+
+/// A core a host is reached from, as the server's shared registry gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WireReach {
+    pub instance: String,
+    /// The name of the computer the core runs on.
+    pub host: String,
+    pub account: String,
+    /// The last connection (UTC, RFC 3339 with milliseconds).
+    pub last_connected_at: String,
 }
 
 /// A fact as the server gives it. `value` stays a JSON value: the caller checks its shape.

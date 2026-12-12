@@ -79,6 +79,34 @@ pub struct Host {
     /// The systems the host is placed in (its *placements*), in the order they were added; empty for a host in no
     /// system. A host may belong to several systems at once (owner's decision, 2026-12-10).
     pub systems: Vec<String>,
+    /// The cores this host is reached from, one entry per core instance (see [`Reach`]); empty while no core has
+    /// connected to it. Absent from the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reachable_from: Vec<Reach>,
+}
+
+/// A core as a host's record names it: the same three values the core's audit records carry in `data.context.core`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreRef {
+    /// The core's instance id (`core-` and 32 hex digits).
+    pub instance: String,
+    /// The name of the computer the core runs on.
+    pub host: String,
+    /// The account the core runs under.
+    pub account: String,
+}
+
+/// One core a host is reached from: the core whose terminal or tool connected to the host, and when it did last.
+/// Kept per core instance; the entries of other cores come from the server's shared registry
+/// ([`crate::Registry::merge_reach`]), the entry of this core from its own connections ([`crate::Registry::record_reach`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reach {
+    pub instance: String,
+    /// The name of the computer the core runs on.
+    pub host: String,
+    pub account: String,
+    /// The last connection (UTC, RFC 3339 with milliseconds).
+    pub last_connected: String,
 }
 
 impl Host {
@@ -206,6 +234,9 @@ pub enum ChangeKind {
     SystemRenamed { system: String, name: String },
     HostAssigned { host: String, system: String },
     HostUnassigned { host: String, system: String },
+    /// A terminal or tool of the core connected to the host; the change's time is the connection. `core_host` is the
+    /// name of the core's computer (`host` is the host record).
+    HostReached { host: String, instance: String, core_host: String, account: String },
 }
 
 /// What [`crate::Registry::adopt_system`] did.

@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use partnerit_kb::{Catalog, Confidence, DocumentWrite, HostInfo, ImportReport, ImportSet, ImportedFact, ImportedNote, Kb, NoteDocument, NoteKind, SystemInfo, Target, Value};
 use partnerit_sync::{LookupRequest, RegistryClient, RemoteSystem, SystemDescription, TokenSource, TransportError, WireFingerprint, FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE};
-use partnerit_systems::{Adoption, FingerprintKind, Host, Registry, System};
+use partnerit_systems::{Adoption, FingerprintKind, Host, Reach, Registry, System};
 use serde::Serialize;
 
 /// Timeout of one request of the download side.
@@ -307,6 +307,15 @@ pub fn attach_described(registry: &Registry, kb: &Kb, host: &Host, system_id: &s
         .map(|h| h.host_id.to_ascii_lowercase())
         .filter(|h| is_uuid(h))
         .collect();
+    // The cores of the organisation that reached this machine, as the server's shared registry knows them.
+    let reach: Vec<Reach> = d
+        .hosts
+        .iter()
+        .filter(|h| matched.contains(&h.host_id.to_ascii_lowercase()))
+        .flat_map(|h| h.reachable_from.iter())
+        .map(|r| Reach { instance: r.instance.clone(), host: r.host.clone(), account: r.account.clone(), last_connected: r.last_connected_at.clone() })
+        .collect();
+    registry.merge_reach(&host.id, &reach)?;
     let mut unreadable_values = 0;
     let facts = d
         .facts

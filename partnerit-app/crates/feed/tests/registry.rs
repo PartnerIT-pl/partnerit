@@ -77,6 +77,25 @@ fn changes_are_mapped_in_order_and_sent_once() {
 }
 
 #[test]
+fn a_connection_of_a_core_is_sent_as_host_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry_with_history(dir.path());
+    let (feeder, queue) = feeder_for(dir.path(), &r, 1000);
+    feeder.pump_registry().unwrap();
+    let host = r.hosts().remove(0);
+    r.record_reach(&host.id, &partnerit_systems::CoreRef { instance: "core-aaaa".into(), host: "ws1".into(), account: "account-fake".into() }).unwrap();
+    assert_eq!(feeder.pump_registry().unwrap().enqueued, 1);
+    let sent = items(&queue, Stream::Registry);
+    let last = sent.last().unwrap();
+    assert_eq!(
+        (last["kind"].as_str(), last["host_id"].as_str(), last["instance"].as_str(), last["core_host"].as_str(), last["account"].as_str()),
+        (Some("host_reached"), Some(host.id.as_str()), Some("core-aaaa"), Some("ws1"), Some("account-fake"))
+    );
+    assert!(last["at"].is_string(), "the change's time is the connection's");
+    assert_server_accepts(&queue, DEVICE);
+}
+
+#[test]
 fn a_restart_does_not_repeat_changes() {
     let dir = tempfile::tempdir().unwrap();
     let r = registry_with_history(dir.path());

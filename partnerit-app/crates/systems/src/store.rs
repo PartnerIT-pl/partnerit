@@ -172,7 +172,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         {
             let (store, mut state) = Store::open(dir.path()).unwrap();
-            state.hosts.push(Host { id: "11111111-1111-4111-8111-111111111111".into(), fingerprints: vec![], machine_name: Some("old".into()), addresses: vec![], systems: vec![] });
+            state.hosts.push(Host { id: "11111111-1111-4111-8111-111111111111".into(), fingerprints: vec![], machine_name: Some("old".into()), addresses: vec![], systems: vec![], reachable_from: vec![] });
             store.save(&state).unwrap();
             // The next write completes its temporary file and "crashes" before the rename.
             state.hosts[0].machine_name = Some("new".into());
