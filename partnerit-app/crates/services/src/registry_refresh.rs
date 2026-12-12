@@ -155,6 +155,35 @@ where
     }
 }
 
+/// The registry's client, made and dropped off the runtime's threads. `RegistryClient` is a blocking HTTP client
+/// with a runtime of its own, and tokio refuses to make or drop a runtime on a thread that runs async tasks: the
+/// refresh starts from the login's async handler and its task is dropped when the services end.
+struct OffRuntime(Option<RegistryClient>);
+
+impl OffRuntime {
+    fn make(url: String) -> Result<OffRuntime, partnerit_sync::TransportError> {
+        std::thread::spawn(move || RegistryClient::new(&url, partnerit_feed::REMOTE_TIMEOUT))
+            .join()
+            .unwrap_or_else(|_| Err(partnerit_sync::TransportError::Network("the HTTP client could not be created".into())))
+            .map(|c| OffRuntime(Some(c)))
+    }
+}
+
+impl std::ops::Deref for OffRuntime {
+    type Target = RegistryClient;
+    fn deref(&self) -> &RegistryClient {
+        self.0.as_ref().expect("the client is present until the drop")
+    }
+}
+
+impl Drop for OffRuntime {
+    fn drop(&mut self) {
+        if let Some(client) = self.0.take() {
+            std::thread::spawn(move || drop(client));
+        }
+    }
+}
+
 /// Sets the flag when the task is dropped (the services ended), so a pass in progress stops between two systems.
 struct CancelOnDrop(Arc<AtomicBool>);
 
@@ -171,7 +200,7 @@ pub fn start(services: &Services, registry: Arc<Registry>, kb: Arc<Kb>, device: 
         return None;
     }
     let url = services.server_url()?;
-    let client = match RegistryClient::new(&url, partnerit_feed::REMOTE_TIMEOUT) {
+    let client = match OffRuntime::make(url) {
         Ok(c) => Arc::new(c),
         Err(e) => {
             eprintln!("[PartnerIT] the registry refresh did not start: {e}");
@@ -202,6 +231,19 @@ pub fn start(services: &Services, registry: Arc<Registry>, kb: Arc<Kb>, device: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The login's handler starts the refresh on a runtime thread and the services' end drops it there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_client_is_made_and_dropped_on_a_runtime_thread() {
+        let client = OffRuntime::make("http://127.0.0.1:9".into()).expect("a client");
+        let task = tokio::spawn(async move {
+            let _held = Arc::new(client);
+            std::future::pending::<()>().await;
+        });
+        tokio::task::yield_now().await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
     use std::sync::atomic::AtomicUsize;
 
     const FAST: Schedule = Schedule {
