@@ -8,7 +8,7 @@
     "serverFromEnvironment": "The address is set by the PARTNERIT_SERVER_URL environment variable.",
     "submit": "Log in",
     "cancel": "Cancel",
-    "waiting": "Waiting for the browser. Finish the login there.",
+    "waiting": "Finish the login in the login window.",
     "logout": "Log out",
     "storeMemory": "No system key store is available. The login is kept in memory only, so you will have to log in every time the application starts.",
     "notice": {
@@ -24,12 +24,11 @@
       "timeout": "The login did not finish in time.",
       "device_refused": "The server refused this device. Ask an administrator.",
       "refused": "The server refused the login.",
-      "browser": "The browser could not be opened.",
       "storage": "The login could not be saved in the system key store.",
       "in_progress": "A login is already in progress.",
-      "listener": "The application could not listen for the browser's answer.",
       "protocol": "The answer of the server was not accepted.",
-      "unavailable": "The login could not be set up."
+      "unavailable": "The login could not be set up.",
+      "owner_mismatch": "The PartnerIT core on this computer belongs to another user. Log in with that account."
     },
     "status": {
       "network": "The server cannot be reached. Trying again.",
@@ -100,7 +99,9 @@
     "work_mode_env_invalid": "The PARTNERIT_WORK_MODE environment variable holds a value that is not a work mode (standalone or server), so it was ignored.",
     "not_in_control": "Take control of the page first: until then the agents drive it.",
     "bad_url": "That is not a web address. Type an address that starts with http:// or https://.",
-    "tools_failed": "The application's tools did not start ({reason}). The message at the top of the window says what to do."
+    "tools_failed": "The application's tools did not start ({reason}). The message at the top of the window says what to do.",
+    "login_request_invalid": "The PartnerIT core prepared a login that does not lead to the configured server.",
+    "login_view_failed": "The login window could not be opened: {detail}"
   },
   "account": {
     "signedIn": "Signed in as {id}",

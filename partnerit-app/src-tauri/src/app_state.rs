@@ -15,11 +15,15 @@
 //! setting and stops; a change of the mode then restarts the window, a change of the server links the core again.
 //! A setting the core's system file locks (or its command line sets) is read-only here (`source` `core`).
 //!
-//! The login view, where the person signs in, is not part of the window yet: `login_start` is refused with
-//! `login_view_unavailable` in the server mode.
+//! The login: `login_start` asks the core for the authorization request and shows it in the login view
+//! (`login_view.rs`), whose redirect goes to the core; `login_cancel` closes the view; `logout` logs the core out
+//! (`auth.logout`). The window keeps the copy of a core's refresh token when the core keeps its own in memory
+//! (`token_copy.rs`).
 
 use crate::core_link::{Change, CoreLink, CoreMode, LinkState, PageError, Wanted};
 use crate::error::ApiError;
+use crate::login_view::{LoginView, Outcome};
+use crate::token_copy::{Place, TokenCopies};
 use crate::mode::{self, Isolation};
 use crate::settings::{self, Resolved, ResolvedWorkMode, SettingsFile, Source, UrlError, WorkMode};
 use serde::Serialize;
@@ -130,6 +134,10 @@ struct Inner {
     /// The screen shown while a change of the work mode is under way: the core stops and the link ends on purpose, and
     /// the page keeps its "restarting" state until the window restarts (or, in the self-test, ends).
     changing: Option<Screen>,
+    /// Why the login screen is shown (`login.notice.<code>`): set by the window's logout, cleared by the next login.
+    notice: Option<&'static str>,
+    /// How the last login in the view ended, when it failed (`login.error.<code>`).
+    login_error: Option<&'static str>,
 }
 
 pub struct Controller {
@@ -144,6 +152,37 @@ pub struct Controller {
     key_store: bool,
     emit_lock: Mutex<()>,
     inner: Mutex<Inner>,
+    login: Arc<LoginView>,
+    copies: Arc<TokenCopies>,
+}
+
+/// The page's code (`login.error.<code>`) of the core's error at the end of a login.
+fn login_error_code(core: &str) -> &'static str {
+    match core {
+        "network" | "server_status" => "unreachable",
+        "login_timeout" | "no_login_in_progress" => "timeout",
+        "rejected" | "authorization_denied" => "refused",
+        "protocol" | "ticket_invalid" | "issuer_mismatch" => "protocol",
+        "owner_mismatch" => "owner_mismatch",
+        "storage" => "storage",
+        "login_in_progress" => "in_progress",
+        _ => "unavailable",
+    }
+}
+
+/// Where the window keeps its copies of the cores' refresh tokens: the key store for the installed window, files of
+/// its private directory for the self-test, memory for a development build.
+fn copies_place(installed: bool) -> Place {
+    // The self-test's files (selftest_tools.rs).
+    #[cfg(feature = "ui-selftest")]
+    if let Some(place) = crate::selftest_tools::token_copy_place() {
+        return place;
+    }
+    if installed {
+        Place::KeyStore
+    } else {
+        Place::Memory(Mutex::default())
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -187,13 +226,24 @@ impl Controller {
             dev_no_login: cfg!(feature = "dev-no-login"),
             key_store,
             emit_lock: Mutex::new(()),
-            inner: Mutex::new(Inner { file, server, auth: None, last_emitted: None, changing: None }),
+            inner: Mutex::new(Inner { file, server, auth: None, last_emitted: None, changing: None, notice: None, login_error: None }),
+            login: LoginView::new(),
+            copies: TokenCopies::new(copies_place(key_store)),
         });
         let weak = Arc::downgrade(&this);
         link.on_change(Arc::new(move |change| {
             let Some(me) = weak.upgrade() else { return };
-            if let Change::Auth(status) = change {
-                lock(&me.inner).auth = Some(status);
+            match change {
+                Change::Auth(status) => {
+                    me.copies.on_status(&me.link, &status);
+                    lock(&me.inner).auth = Some(status);
+                }
+                Change::Link => {
+                    if !matches!(me.link.state(), LinkState::Linked { .. }) {
+                        me.copies.link_changed();
+                    }
+                }
+                Change::RefreshTokenAsked { id, payload } => return me.copies.on_question(&me.link, &id, &payload),
             }
             me.emit_if_changed();
         }));
@@ -278,11 +328,11 @@ impl Controller {
             dev_no_login: self.dev_no_login,
             work_mode: self.work_mode_state(pinned.as_ref()),
             account,
-            notice: None,
+            notice: if screen == Screen::Login { inner.notice } else { None },
             status: None,
             work_paused: on_workspace && server_mode && refusal,
-            login_waiting: server_mode && Self::auth_field(&inner.auth, "login_waiting").and_then(Value::as_bool).unwrap_or(false),
-            login_error: None,
+            login_waiting: server_mode && self.login.is_open(),
+            login_error: if screen == Screen::Login { inner.login_error } else { None },
             server: self.server_state(&inner, pinned.as_ref()),
             persistent_store: !server_mode || Self::auth_field(&inner.auth, "refresh_token").and_then(|t| t.get("place")).and_then(Value::as_str) != Some("window"),
             core,
@@ -333,12 +383,41 @@ impl Controller {
 
     // ---- commands
 
-    fn begin_login(&self) -> Result<(), ApiErrorOut> {
+    /// Asks the core for a login and shows it in the login view.
+    async fn begin_login(self: &Arc<Self>) -> Result<(), ApiErrorOut> {
         if self.mode() != Some(WorkMode::Server) {
             return Err(ApiError::new("login_unavailable").into());
         }
-        // The login view (a later work package) opens the core's `auth.begin` address in a view of the window.
-        Err(ApiError::new("login_view_unavailable").into())
+        let server = self.server_url().map_err(|e| ApiError::new(e.code()))?;
+        {
+            let mut inner = lock(&self.inner);
+            inner.notice = None;
+            inner.login_error = None;
+        }
+        let me = Arc::downgrade(self);
+        let on_end = Arc::new(move |outcome: Outcome| {
+            let Some(me) = me.upgrade() else { return };
+            lock(&me.inner).login_error = match outcome {
+                Outcome::Completed(_) => None,
+                Outcome::Cancelled => Some("cancelled"),
+                Outcome::Failed(code) => {
+                    eprintln!("[PartnerIT] the core did not complete the login: {code}");
+                    Some(login_error_code(&code))
+                }
+            };
+            me.emit_if_changed();
+        });
+        let begun = self.login.begin(&self.app, &self.link, &server, on_end).await;
+        self.emit_if_changed();
+        begun.map_err(api)
+    }
+
+    /// Closes the login view.
+    fn cancel_login(&self) {
+        if self.login.cancel() {
+            lock(&self.inner).login_error = Some("cancelled");
+        }
+        self.emit_if_changed();
     }
 
     async fn set_server_url(self: &Arc<Self>, input: &str) -> Result<(), ApiErrorOut> {
@@ -355,6 +434,7 @@ impl Controller {
         if lock(&self.inner).server.url.as_deref() == Ok(url.as_str()) {
             return Ok(());
         }
+        self.login.cancel();
         // The core of the old server writes the new one and stops; the window links it again.
         if matches!(self.link.state(), LinkState::Linked { .. }) {
             self.link.call_json(CORE_WORK_MODE_SET, mode_change(Some(&url), self.key_store)).await.map_err(api)?;
@@ -432,11 +512,24 @@ impl Controller {
         self.app.restart()
     }
 
+    /// Logs the linked core out (`auth.logout`: the server revokes its refresh token and the core ends everything it
+    /// runs) and deletes the window's copy of that token.
     async fn logout(&self) -> Result<(), ApiErrorOut> {
         if self.mode() != Some(WorkMode::Server) {
             return Err(ApiError::new("login_unavailable").into());
         }
+        self.login.cancel();
+        let device = Self::auth_field(&lock(&self.inner).auth, "device_id").and_then(Value::as_str).map(str::to_string);
         self.link.call_json("auth.logout", Value::Null).await.map_err(api)?;
+        if let Some(device) = device {
+            self.copies.forget(&device);
+        }
+        {
+            let mut inner = lock(&self.inner);
+            inner.notice = Some("logout");
+            inner.login_error = None;
+        }
+        self.emit_if_changed();
         Ok(())
     }
 }
@@ -448,15 +541,18 @@ pub fn app_state(controller: State<'_, Arc<Controller>>) -> AppState {
     controller.snapshot()
 }
 
-/// Opens the login of the server mode in the window's login view.
+/// Opens the login of the server mode in the window's login view (async: a window is made, which a synchronous command
+/// must not do on Windows).
 #[tauri::command]
-pub fn login_start(controller: State<'_, Arc<Controller>>) -> Result<(), ApiErrorOut> {
-    controller.begin_login()
+pub async fn login_start(controller: State<'_, Arc<Controller>>) -> Result<(), ApiErrorOut> {
+    controller.inner().clone().begin_login().await
 }
 
-/// Ends a login in progress. The login view keeps no state of its own yet, so there is nothing to end.
+/// Ends a login in progress: the login view closes.
 #[tauri::command]
-pub fn login_cancel() {}
+pub fn login_cancel(controller: State<'_, Arc<Controller>>) {
+    controller.cancel_login()
+}
 
 /// Logs the core out: the server is told, and everything the core runs ends.
 #[tauri::command]
@@ -486,6 +582,16 @@ mod tests {
         assert_eq!(mode_change(None, true), json!({ "mode": "standalone" }));
         assert_eq!(mode_change(Some("https://a.example"), true), json!({ "mode": "server", "server": "https://a.example", "refresh_token": "key-store" }));
         assert_eq!(mode_change(Some("https://a.example"), false), json!({ "mode": "server", "server": "https://a.example" }));
+    }
+
+    #[test]
+    fn the_core_s_login_errors_have_the_page_s_codes() {
+        assert_eq!(login_error_code("network"), "unreachable");
+        assert_eq!(login_error_code("login_timeout"), "timeout");
+        assert_eq!(login_error_code("rejected"), "refused");
+        assert_eq!(login_error_code("issuer_mismatch"), "protocol");
+        assert_eq!(login_error_code("owner_mismatch"), "owner_mismatch");
+        assert_eq!(login_error_code("something_new"), "unavailable");
     }
 
     #[test]

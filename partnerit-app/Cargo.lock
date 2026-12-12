@@ -3786,12 +3786,14 @@ name = "partnerit-app"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "hmac 0.13.0",
  "libc",
  "partnerit-auth",
  "partnerit-i18n",
  "partnerit-link",
  "serde",
  "serde_json",
+ "sha1",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",

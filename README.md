@@ -100,7 +100,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server, its own data) or "server", chosen at the first start, changeable in the settings | works on Linux |
-| Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in through the window's login view | in progress: the core's side works on Linux; the window's login view is not built, so the server mode cannot be logged into from the window |
+| Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in on the server's own page in the window's login view, whose only route to the server is the core's relay | in progress: works on Linux with the local core; the login view's design, Windows and macOS are not done |
 | Agents in terminals | the agent's CLI started by the application, with the application's tools | works on Linux |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
 | `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and a Windows 11 virtual machine (local account); not against Windows Server or domain accounts |
@@ -353,10 +353,16 @@ with `lock = true` in `/etc/partnerit-core/core.toml` pins the core's; the setti
 to its local core at the first link; `PARTNERIT_SERVER_URL` overrides it. Without an address the window starts no core
 and shows the login screen.
 
-**Logging in.** The core logs in as the OAuth client of its device (see the architecture below); the person enters the
-password and the TOTP code on the server's page in the window's login view, and the core never sees them. The local
-core keeps its refresh token in the workstation's key store (Secret Service, Credential Manager, Keychain). Status:
-the login view is not built yet, so in the server mode the window shows its login screen and cannot log in.
+**Logging in.** "Log in" opens the login view: a separate window with the server's own page, where you type the
+password and the TOTP code; the core never sees them. The view keeps nothing after it closes (no cookie, no storage)
+and reaches the server only through the core: its network goes to a proxy in the window, which forwards only to the
+server's address over the core's relay. When the server redirects to the core's loopback address, the view hands the
+address to the core instead of loading it, the core exchanges the code, and the view closes. The window adds its own
+public key to the login (`window_key`), so the server knows the key for later single sign-on. Closing the view or
+"Cancel" cancels the login. "Log out" logs the core out. The local core keeps its refresh token in the workstation's
+key store (Secret Service, Credential Manager, Keychain); for a core that keeps its token in memory the window keeps
+the copy there and gives it back when that core restarts. Status: in progress. It works on Linux against the local
+core; the design of the login view and of its states is not done, and Windows and macOS were not tested.
 
 **While you work.** The core renews the ticket in the background, also with no window attached. An expired ticket that
 cannot be renewed refuses new work and ends nothing; an administrator's revocation and "Log out" end everything the
@@ -605,14 +611,15 @@ in the background, also with no window attached. Its login gate lets a terminal 
 ticket: an expired ticket that cannot be renewed refuses new work and ends nothing, while a revoked device, a disabled
 user and `auth.logout` end everything the core runs. `--refresh-token key-store` keeps the refresh token in the
 workstation's key store (the window's local core); the default `window` keeps it in memory and hands every rotation
-to the attached window, which gives it back after a restart, so nothing is stored on a jumphost. The login view's
-connection to the server runs through the core: `relay.open {target: "server"}` reaches the configured server's host
-and port and nothing else. The `auth.*` commands are served only on the window's link, never to an agent's MCP call.
+to the attached window, which keeps the copy in the workstation's key store and gives it back after a restart, so
+nothing is stored on a jumphost. The login view's connection to the server runs through the core: the view's proxy in
+the window (`RelayProxy` of `crates/link`) accepts requests for the server's authority only and opens
+`relay.open {target: "server"}` for each, which reaches the configured server's host and port and nothing else. The `auth.*` commands are served only on the window's link, never to an agent's MCP call.
 
 Status: in progress. The core runs on Linux, started on demand, in the standalone mode and, with `--server`, in the
-server mode with its own login, and the window works as its client; the window's login view and pairing dialog, single sign-on by
-delegation to further cores, the window's copies of remote cores' refresh tokens, `stdio` over SSH, pairing over SSH
-and RDP, the window's registration of WSS cores, and the core on Windows are still to come.
+server mode with its own login, and the window works as its client with its login view; the window's pairing dialog,
+single sign-on by delegation to further cores, the window's copies of remote cores' refresh tokens, `stdio` over SSH,
+pairing over SSH and RDP, the window's registration of WSS cores, and the core on Windows are still to come.
 
 The services live in one library without a window, `partnerit-app/crates/services` (`partnerit-services`): the MCP
 host and its tools, the approval gate, the audit log, the leases, secret detection, the SSH, RDP, VNC and web sessions,

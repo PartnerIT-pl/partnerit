@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// The login screen: the server address and "Log in", which opens the system browser. The field is validated after the
-// user leaves it (an address that cannot be one) and on submit (empty); typing clears the error; a failed submit puts
+// The login screen: the server address and "Log in", which opens the window's login view with the server's own page.
+// The field is validated after the user leaves it (an address that cannot be one) and on submit (empty); typing clears
+// the error; a failed submit puts
 // the keyboard on the field. The submit button is never disabled to block validation (forms/forms). Under the form is
 // the way into the settings: a user who chose the server mode and has no server changes the work mode there.
 import { computed, ref, watch } from 'vue'

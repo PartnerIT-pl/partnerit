@@ -2,9 +2,11 @@
 # End-to-end test of the login in the application window against the real server: the server fixture (a PostgreSQL
 # container partnerit-test-auth-pg and the production build on 127.0.0.1), a release build of the window with the `ui-selftest`
 # feature, and one self-test process per case (ui/src/selftest.ts). The window opens on the desktop for a few seconds
-# per case; nothing takes screenshots. A scripted browser (tests/window/browser.sh -> tests/auth/helper.mjs) completes
-# the login with the fake test account; the key store is a file in a temporary directory, the application's configuration
-# is in the same directory, so the owner's key store and configuration are not touched.
+# per case; nothing takes screenshots. The login runs in the window's login view, whose only route to the server is the
+# core's relay: the test build fills the server's own page with the fake test account (PARTNERIT_SELFTEST_EMAIL,
+# PARTNERIT_SELFTEST_PASSWORD, the TOTP secret in PARTNERIT_SELFTEST_TOTP_FILE). The window's copy of its core's refresh
+# token is a file in the temporary directory and the application's configuration is in the same directory, so the
+# owner's key store and configuration are not touched.
 #
 # Cases (see the head of ui/src/selftest.ts): login, seed, stored, ssh (below), revoke (the script revokes the user's
 # tokens on the server while a terminal is open), leave, offline (server stopped, valid ticket), expired (server stopped,
@@ -245,7 +247,11 @@ USER_ID=$(tr -d '\n' <"$WORK/$EMAIL.id")
 # PARTNERIT_SIDECAR_DIR: the verified bd of the source tree (a build with ui-selftest does not search the source tree).
 # The terminal core needs nothing: the build copied it next to the window's executable.
 export PARTNERIT_SIDECAR_DIR="$APP/sidecars/bin"
-export PARTNERIT_UI_SELFTEST=1 PARTNERIT_SELFTEST_DIR="$WORK/app" PARTNERIT_SELFTEST_BROWSER="$APP/tests/window/browser.sh"
+export PARTNERIT_UI_SELFTEST=1 PARTNERIT_SELFTEST_DIR="$WORK/app"
+# The test account the login view's test script types in: the visibly fake password of the server's tests and the TOTP
+# secret file ensure-user wrote.
+PARTNERIT_SELFTEST_PASSWORD=$(cd "$SERVER/tests/lib" && node --input-type=module -e "import { USER_PASSWORD } from './fake.mjs'; process.stdout.write(USER_PASSWORD)")
+export PARTNERIT_SELFTEST_PASSWORD PARTNERIT_SELFTEST_TOTP_FILE="$WORK/$EMAIL.totp"
 export PARTNERIT_SELFTEST_EMAIL="$EMAIL" PARTNERIT_SERVER_URL="$E2E_BASE_URL"
 # The cases below test the server mode (the login). Without a work mode the window would show the choice and start no work.
 export PARTNERIT_WORK_MODE=server
@@ -466,6 +472,35 @@ if not ok:
 sys.exit(0 if ok else 1)
 PY
   if node "$APP/crates/audit/tests/verify_chain.mjs" "$file" | grep -q '^OK'; then pass "login: the log with the login and logout records verifies"; else fail "login: the log does not verify"; fi
+}
+
+# What the window logged of a run's login view (<case>): its proxy relayed requests for the server's authority through
+# the core, and the view's navigation handler refused nothing.
+check_login_view() {
+  local err="$WORK/$1.err" authority=${E2E_BASE_URL#*://}
+  authority=${authority%%/*}
+  local relayed
+  relayed=$(grep -c "login view proxy: [A-Z]* $authority relayed through the core" "$err" 2>/dev/null)
+  if [ "${relayed:-0}" -gt 0 ]; then pass "$1: the login view's requests went to the server through the core's relay ($relayed connections)"
+  else fail "$1: the window logged no request of the login view relayed through the core"; fi
+  if grep -q "login view proxy: .* refused\|the login view was kept from going" "$err" 2>/dev/null; then
+    fail "$1: the login view tried to reach something other than the server: $(grep -m1 "login view proxy: .* refused\|the login view was kept from going" "$err")"
+  else pass "$1: the login view reached nothing but the server"; fi
+}
+
+# The window's copy of its core's refresh token after <case>: <count> files (0 after the logout, 1 with a stored login),
+# each private to the account.
+check_token_copy() {
+  local files count mode
+  files=$(find "$PARTNERIT_SELFTEST_DIR/key-store" -type f -name 'refresh-token-*' 2>/dev/null)
+  count=$(printf '%s' "$files" | grep -c .)
+  if [ "$count" = "$2" ]; then pass "$1: the window keeps $2 copy(ies) of its core's refresh token"
+  else fail "$1: the window keeps $count copies of its core's refresh token, expected $2"; fi
+  for f in $files; do
+    mode=$(stat -c %a "$f")
+    if [ "$mode" = 600 ]; then pass "$1: the copy of the refresh token is readable by the account only"
+    else fail "$1: the copy of the refresh token has mode $mode"; fi
+  done
 }
 
 # After the login case and the case that logs in again (seed): the server holds the first login and the first logout of
@@ -974,9 +1009,10 @@ fi
 
 helper ttl 300 >/dev/null || { echo "FAIL: could not set the ticket lifetime"; exit 1; }
 run_case login pl_PL.UTF-8                      # 1, 2, 6: logged-out start, real login, terminals, nine steps, logout
-if want login; then check_login_case; fi
+if want login; then check_login_case; check_login_view login; check_token_copy login 0; fi
 run_case seed en_US.UTF-8                       # leaves a stored login
 if want login; then check_login_server; fi
+if want login || want seed; then check_login_view seed; check_token_copy seed 1; fi
 # The single-instance guard of the self-test: the identifier follows PARTNERIT_SELFTEST_DIR (job-wzb). The first window has no
 # case to run and stays open (the page's own test run is off: it would end the window); the others are started against it, then every process is ended.
 check_single_instance() {
@@ -1009,7 +1045,7 @@ check_single_instance() {
   stop_cores "$b"
 }
 if want single-instance; then check_single_instance; fi
-run_case stored en_US.UTF-8                     # 3: start with the stored refresh token, no browser
+run_case stored en_US.UTF-8                     # 3: start with the stored login, no login view; the new core takes the window's copy
 if want stored; then
   if python3 -c "import json,sys;r=[json.loads(l) for l in open(sys.argv[1]).read().splitlines() if l.strip().startswith('{') and json.loads(l)['kind']=='login'];sys.exit(0 if r[-1].get('data')=={'method':'stored'} else 1)" "$(audit_file)"; then
     pass "stored: the start from the stored login wrote a login record with the method stored"

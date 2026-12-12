@@ -10,6 +10,7 @@ mod core_link;
 mod desktop_theme;
 mod error;
 mod forward;
+mod login_view;
 mod mode;
 mod page;
 mod selftest;
@@ -19,6 +20,7 @@ mod selftest_tools;
 mod settings;
 mod sidecar;
 mod terminals;
+mod token_copy;
 mod views;
 
 use std::sync::Arc;
@@ -135,7 +137,7 @@ fn main() {
     // The commands of the window, and the self-test build's test-only ones; the list is kept on one line because the
     // release check looks for the cfg line just before every line that names the module.
     #[cfg(feature = "ui-selftest")]
-    let (own, own_names) = typed(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_pids_alive));
+    let (own, own_names) = typed(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_pids_alive, selftest_tools::selftest_core_token));
     #[cfg(not(feature = "ui-selftest"))]
     let (own, own_names) = typed(commands!());
     // The window's own commands stay in the window; every other command goes to the core.

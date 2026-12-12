@@ -12,6 +12,15 @@
 //!   password into the password window like a user. It is never in a file of the repository.
 //! * `selftest_web_target` gives the web case the test pages' address (`PARTNERIT_SELFTEST_WEB_URL`).
 //! * `selftest_pids_alive` says which of the given processes still run.
+//! * `selftest_core_token` says where the core keeps its refresh token and whether it holds one (no token).
+//! * The login view (`login_view.rs`): [`login_view_builder`] injects a script that fills the server's own login page
+//!   with the test account (`PARTNERIT_SELFTEST_EMAIL`, `PARTNERIT_SELFTEST_PASSWORD`) and submits it;
+//!   [`login_view_opened`] writes the current TOTP code into the page every second (`window.__partneritTotp`, from the
+//!   secret in `PARTNERIT_SELFTEST_TOTP_FILE`), because it changes every 30 seconds and the script must not hold the
+//!   secret (spike 9.0b, section 4). The redirect then leaves the view through the navigation handler as in the product.
+//! * [`token_copy_place`]: the window's copies of the cores' refresh tokens are files (mode 0600) under
+//!   `PARTNERIT_SELFTEST_DIR/key-store`, so the next run's window can hand the copy to its new core. They hold the test
+//!   server's tokens of the fake test account only.
 //!
 //! Everything answers only when `PARTNERIT_UI_SELFTEST=1`.
 
@@ -93,6 +102,15 @@ pub async fn selftest_tool_call(link: State<'_, Arc<CoreLink>>, tool: String, ar
     serde_json::from_value(result).map_err(|_| PageError::new("parse_error"))
 }
 
+/// Where the core keeps its refresh token and whether it holds one (`auth.status`, without the rest), so the stored case
+/// can prove that the core took the window's copy after its restart.
+#[tauri::command]
+pub async fn selftest_core_token(link: State<'_, Arc<CoreLink>>) -> Result<Value, PageError> {
+    enabled()?;
+    let status = link.call_json("auth.status", Value::Null).await?;
+    Ok(status.get("refresh_token").cloned().unwrap_or(Value::Null))
+}
+
 /// Marks a point of the run for the script that drives it (a file `signal-<name>` in the self-test's directory).
 pub fn signal(name: &str) {
     if let Some(dir) = std::env::var_os("PARTNERIT_SELFTEST_DIR") {
@@ -114,9 +132,184 @@ fn pid_runs(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().chars().next().is_some_and(|c| c != 'Z' && c != 'X')))
 }
 
+// ---- the login view
+
+/// The test account of the run, when it names one: (email, password, TOTP secret).
+fn login_account() -> Option<(String, String, String)> {
+    enabled().ok()?;
+    let email = std::env::var("PARTNERIT_SELFTEST_EMAIL").ok()?;
+    let password = std::env::var("PARTNERIT_SELFTEST_PASSWORD").ok()?;
+    let secret = std::fs::read_to_string(std::env::var_os("PARTNERIT_SELFTEST_TOTP_FILE")?).ok()?.trim().to_string();
+    Some((email, password, secret))
+}
+
+/// Adds the filling script to the login view when the run names a test account.
+pub fn login_view_builder<'a, R: tauri::Runtime, M: tauri::Manager<R>>(builder: tauri::WebviewWindowBuilder<'a, R, M>) -> tauri::WebviewWindowBuilder<'a, R, M> {
+    match login_account() {
+        Some((email, password, _)) => builder.initialization_script(login_script(&email, &password)),
+        None => builder,
+    }
+}
+
+/// Counts the login views, so the code writer of a closed view stops.
+static LOGIN_VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Writes the current TOTP code into the login view every second while it is the newest view (at most ten minutes).
+pub fn login_view_opened<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    use std::sync::atomic::Ordering;
+    let Some((_, _, secret)) = login_account() else { return };
+    let mine = LOGIN_VIEWS.fetch_add(1, Ordering::SeqCst) + 1;
+    let window = window.clone();
+    std::thread::spawn(move || {
+        for _ in 0..600 {
+            if LOGIN_VIEWS.load(Ordering::SeqCst) != mine {
+                return;
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let Some(code) = totp(&secret, now) else { return };
+            if window.eval(format!("window.__partneritTotp = '{code}'")).is_err() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+}
+
+fn login_script(email: &str, password: &str) -> String {
+    LOGIN_SCRIPT.replace("__EMAIL__", &serde_json::to_string(email).expect("a string")).replace("__PASSWORD__", &serde_json::to_string(password).expect("a string"))
+}
+
+/// Fills the server's login page (`partnerit-server/app/pages/login.vue`: `form[data-form=password]`, then
+/// `form[data-form=code]`) on pages opened by an authorization request (a query string is present). Values are set
+/// through the native setter and an `input` event so the page's `v-model` sees them. A code form still shown three
+/// seconds after its submit is submitted again with a newer code (the 30-second step may end between reading the code
+/// and the server's check).
+const LOGIN_SCRIPT: &str = r#"
+(function () {
+  if (window.__partneritFill) return;
+  window.__partneritFill = true;
+  const EMAIL = __EMAIL__, PASSWORD = __PASSWORD__;
+  const setValue = (el, v) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  let codeSent = null, codeAt = 0;
+  setInterval(() => {
+    if (location.search.length < 2) return;
+    const pw = document.querySelector('form[data-form=password]');
+    if (pw && !pw.__sent) {
+      const e = pw.querySelector('input[name=email]'), p = pw.querySelector('input[name=password]');
+      if (e && p) { pw.__sent = true; setValue(e, EMAIL); setValue(p, PASSWORD); setTimeout(() => pw.requestSubmit(), 150); }
+    }
+    const cf = document.querySelector('form[data-form=code]');
+    const code = window.__partneritTotp;
+    if (cf && code && (codeSent === null || (Date.now() - codeAt > 3000 && code !== codeSent))) {
+      const c = cf.querySelector('input[name=code]');
+      if (c) { codeSent = code; codeAt = Date.now(); setValue(c, code); setTimeout(() => cf.requestSubmit(), 150); }
+    }
+  }, 250);
+})();
+"#;
+
+/// RFC 6238 (SHA-1, 6 digits, 30-second steps) from a base32 secret; `None` for a secret that is not base32.
+fn totp(secret: &str, unix_seconds: u64) -> Option<String> {
+    use hmac::{Hmac, KeyInit, Mac};
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let (mut key, mut bits, mut acc) = (Vec::new(), 0u32, 0u64);
+    for c in secret.trim().trim_end_matches('=').to_ascii_uppercase().bytes() {
+        acc = (acc << 5) | ALPHABET.iter().position(|a| *a == c)? as u64;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            key.push((acc >> bits) as u8);
+        }
+    }
+    let mut mac = <Hmac<sha1::Sha1> as KeyInit>::new_from_slice(&key).ok()?;
+    mac.update(&(unix_seconds / 30).to_be_bytes());
+    let hash = mac.finalize().into_bytes();
+    let offset = (hash[19] & 15) as usize;
+    let value = (u32::from(hash[offset]) & 0x7f) << 24 | u32::from(hash[offset + 1]) << 16 | u32::from(hash[offset + 2]) << 8 | u32::from(hash[offset + 3]);
+    Some(format!("{:06}", value % 1_000_000))
+}
+
+// ---- the copies of the cores' refresh tokens
+
+/// One file per core under the self-test's directory, mode 0600.
+struct FileTokenStore(std::path::PathBuf);
+
+impl partnerit_auth::TokenStore for FileTokenStore {
+    fn load(&self) -> Result<Option<partnerit_link::Secret>, partnerit_auth::AuthError> {
+        match std::fs::read_to_string(&self.0) {
+            Ok(text) => Ok(Some(partnerit_link::Secret::new(text))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(partnerit_auth::AuthError::Storage(format!("{:?}", e.kind()))),
+        }
+    }
+
+    fn save(&self, token: &partnerit_link::Secret) -> Result<(), partnerit_auth::AuthError> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let failed = |e: std::io::Error| partnerit_auth::AuthError::Storage(format!("{:?}", e.kind()));
+        if let Some(dir) = self.0.parent() {
+            std::fs::create_dir_all(dir).map_err(failed)?;
+        }
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&self.0).map_err(failed)?;
+        f.write_all(token.expose().as_bytes()).map_err(failed)
+    }
+
+    fn delete(&self) -> Result<(), partnerit_auth::AuthError> {
+        match std::fs::remove_file(&self.0) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(partnerit_auth::AuthError::Storage(format!("{:?}", e.kind()))),
+        }
+    }
+}
+
+/// The self-test's place of the copies, when this is a self-test run with its directory.
+pub fn token_copy_place() -> Option<crate::token_copy::Place> {
+    enabled().ok()?;
+    let dir = std::path::PathBuf::from(std::env::var_os("PARTNERIT_SELFTEST_DIR")?).join("key-store");
+    Some(crate::token_copy::Place::Custom(Box::new(move |device: &str| {
+        let name: String = device.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+        Box::new(FileTokenStore(dir.join(format!("refresh-token-{name}")))) as Box<dyn partnerit_auth::TokenStore>
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_totp_code_is_rfc_6238_s() {
+        // RFC 6238, appendix B: the SHA-1 secret "12345678901234567890" (base32 below), 8 digits there, the last 6 here.
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        assert_eq!(totp(secret, 59).as_deref(), Some("287082"));
+        assert_eq!(totp(secret, 1111111109).as_deref(), Some("081804"));
+        assert_eq!(totp(secret, 20000000000).as_deref(), Some("353130"));
+        assert_eq!(totp("not base32!", 59), None);
+    }
+
+    #[test]
+    fn the_filling_script_carries_the_account_as_json_strings() {
+        let s = login_script("a\"b@example.invalid", "fake-'pw'");
+        assert!(s.contains(r#"const EMAIL = "a\"b@example.invalid", PASSWORD = "fake-'pw'";"#), "{s}");
+    }
+
+    #[test]
+    fn the_copy_files_are_private_and_named_by_the_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileTokenStore(dir.path().join("key-store/refresh-token-dev1"));
+        use partnerit_auth::TokenStore as _;
+        assert!(store.load().unwrap().is_none());
+        store.save(&partnerit_link::Secret::new("visibly-fake-refresh-token")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&store.0).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(store.load().unwrap().unwrap().expose(), "visibly-fake-refresh-token");
+        store.delete().unwrap();
+        store.delete().unwrap();
+        assert!(store.load().unwrap().is_none());
+    }
 
     #[test]
     fn a_running_process_is_alive_and_a_gone_one_is_not() {

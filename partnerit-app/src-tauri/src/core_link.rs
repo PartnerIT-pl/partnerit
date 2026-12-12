@@ -20,8 +20,9 @@
 //! - **Questions** of the core are kept by their kind and payload: the page answers them with the commands it always
 //!   used (`prompt_answer`, `approval_decide`, …), and [`CoreLink::answer_queue`] turns such a command into the answer of
 //!   the link question it belongs to, so a typed value travels only in the link's zeroed answer frame. A question of
-//!   another kind (`pairing`, `refresh_token`) goes to the page as the event `core-question` and is answered with
-//!   `core_question_answer`; its withdrawal is `core-question-withdrawn`.
+//!   another kind (`pairing`) goes to the page as the event `core-question` and is answered with
+//!   `core_question_answer`; its withdrawal is `core-question-withdrawn`. The question `refresh_token` is the window's
+//!   own ([`Change::RefreshTokenAsked`], answered from its copy in `token_copy.rs`).
 //!
 //! The link is not resumed after it breaks (window sessions are a later work package): the window's state then says
 //! that the core is not linked.
@@ -184,6 +185,16 @@ pub enum Change {
     Link,
     /// The payload of the core's `auth` event (its login status).
     Auth(Value),
+    /// The core asks for the window's copy of its refresh token (the link question `refresh_token`).
+    RefreshTokenAsked { id: String, payload: Value },
+}
+
+/// The link question the window answers itself from its copy of the core's refresh token.
+const REFRESH_TOKEN_QUESTION: &str = "refresh_token";
+
+/// Whether a question of `kind` is shown to the page as `core-question`.
+fn for_page(kind: &str) -> bool {
+    queue_of(kind).is_none() && kind != REFRESH_TOKEN_QUESTION
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -254,6 +265,17 @@ impl CoreLink {
     fn set_state(&self, state: LinkState) {
         lock(&self.inner).state = Some(state);
         self.changed(Change::Link);
+    }
+
+    /// The window's end of the current link (the login view's proxy opens its relays on it).
+    pub fn link_end(&self) -> Result<WindowEnd, PageError> {
+        self.end()
+    }
+
+    /// The window's public key as the authorization request carries it (`window_key`: the 32 bytes in URL-safe base64
+    /// without padding).
+    pub fn window_key_text(&self) -> String {
+        self.key.public().to_text()
     }
 
     fn end(&self) -> Result<WindowEnd, PageError> {
@@ -412,18 +434,21 @@ impl CoreLink {
         match event {
             QuestionEvent::Asked(q) => {
                 let item = serde_json::from_str::<Value>(q.payload.get()).ok().and_then(|p| p.get("id").cloned());
-                let for_page = queue_of(&q.kind).is_none();
-                let shown = for_page.then(|| json!({ "id": q.id, "kind": q.kind, "core": q.core, "session": q.session, "payload": q.payload }));
+                let shown = for_page(&q.kind).then(|| json!({ "id": q.id, "kind": q.kind, "core": q.core, "session": q.session, "payload": q.payload }));
+                let token_asked = (q.kind == REFRESH_TOKEN_QUESTION).then(|| Change::RefreshTokenAsked { id: q.id.clone(), payload: serde_json::from_str(q.payload.get()).unwrap_or(Value::Null) });
                 inner.questions.insert(q.id.clone(), Open { question: q, item });
                 drop(inner);
                 if let Some(shown) = shown {
                     crate::page::emit(&self.app, "core-question", shown);
                 }
+                if let Some(asked) = token_asked {
+                    self.changed(asked);
+                }
             }
             QuestionEvent::Withdrawn { id } => {
                 let gone = inner.questions.remove(&id);
                 drop(inner);
-                if gone.is_some_and(|o| queue_of(&o.question.kind).is_none()) {
+                if gone.is_some_and(|o| for_page(&o.question.kind)) {
                     crate::page::emit(&self.app, "core-question-withdrawn", json!({ "id": id }));
                 }
             }
@@ -465,12 +490,18 @@ impl CoreLink {
 
     /// Answers a question the page was shown as `core-question`.
     pub fn answer_question(&self, id: &str, choice: &str) -> Result<(), PageError> {
+        self.answer_question_with(id, choice, None)
+    }
+
+    /// Answers an open question of the core, with a secret `value` when it asks for one (written only into the link's
+    /// zeroed answer frame).
+    pub fn answer_question_with(&self, id: &str, choice: &str, value: Option<&Secret>) -> Result<(), PageError> {
         let end = self.end()?;
         let known = lock(&self.inner).questions.remove(id).is_some();
         if !known {
             return Err(PageError::new("question_not_found"));
         }
-        end.answer(id, choice, None).map_err(|_| PageError::new("core_not_linked"))
+        end.answer(id, choice, value).map_err(|_| PageError::new("core_not_linked"))
     }
 
     /// Ends the link and waits until the core it was linked to has stopped (after a change of its work mode).
@@ -497,7 +528,7 @@ impl CoreLink {
 }
 
 /// Answers a question of the core the page was shown as `core-question` (`pairing`: `confirm` or `decline`;
-/// `refresh_token`: `none`).
+/// the window answers `refresh_token` itself).
 #[tauri::command]
 pub fn core_question_answer(link: tauri::State<'_, Arc<CoreLink>>, id: String, choice: String) -> Result<(), PageError> {
     link.answer_question(&id, &choice)

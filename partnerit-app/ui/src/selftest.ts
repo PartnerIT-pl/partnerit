@@ -1,9 +1,11 @@
 // Scripted check of the window, started by main.ts only when Rust says so (feature `ui-selftest` and PARTNERIT_UI_SELFTEST=1).
 // `PARTNERIT_SELFTEST_CASE` names the case; tests/e2e-window.sh runs one process per case, against the server fixture:
-//   login    logged-out start, the real login through the system-browser path (a scripted browser), the terminal panel
+//   login    logged-out start, the real login in the window's login view (the test build fills the server's own page with
+//            the test account; the redirect goes to the core through the view's navigation handler), the terminal panel
 //            steps, logout
 //   seed     login and leave without logging out (the stored login for the next case)
-//   stored   start with the stored login: no browser, terminals available
+//   stored   start with the stored login: no login view; the new core takes the window's copy of its refresh token;
+//            terminals available
 //   revoke   start with the stored login; the script revokes it on the server; every terminal must end
 //   leave    start with the stored login and log out (leaves a logged-out state for the next case)
 //   offline  start with a valid ticket and no server
@@ -2738,16 +2740,25 @@ Then report the exact output of step 2.`
       break
     }
     case 'stored': {
-      await step('the workspace opens from the stored login without the browser', async () => {
+      await step('the workspace opens from the stored login without the login view', async () => {
         await workspaceOpens()
-        return 'no browser'
+        if (app.state?.login_waiting) throw new Error('a login view is open')
+        return 'no login view'
+      })
+      await step('the new core holds the refresh token the window kept for it', async () => {
+        const token = await waitForAsync('the core to hold a refresh token', async () => {
+          const t = await invoke<{ place: string; held: boolean; rotation: number } | null>('selftest_core_token')
+          return t?.held ? t : null
+        }, 30000)
+        if (token.place !== 'window') throw new Error(`the core keeps its token in ${token.place}`)
+        return `held, rotation ${token.rotation}`
       })
       await step('the account and its role are shown', accountShown)
       await step('a terminal runs a command', () => terminalRuns('STORED'))
       break
     }
     case 'revoke': {
-      await step('the workspace opens from the stored login without the browser', async () => {
+      await step('the workspace opens from the stored login without the login view', async () => {
         await workspaceOpens()
       })
       await step('a terminal runs a command', () => terminalRuns('REVOKE'))

@@ -8,7 +8,7 @@
     "serverFromEnvironment": "Adres ustawia zmienna środowiskowa PARTNERIT_SERVER_URL.",
     "submit": "Zaloguj się",
     "cancel": "Anuluj",
-    "waiting": "Czekam na przeglądarkę. Dokończ tam logowanie.",
+    "waiting": "Dokończ logowanie w oknie logowania.",
     "logout": "Wyloguj",
     "storeMemory": "Brak systemowego magazynu kluczy. Logowanie jest trzymane tylko w pamięci, więc trzeba się logować przy każdym uruchomieniu aplikacji.",
     "notice": {
@@ -24,12 +24,11 @@
       "timeout": "Logowanie nie zakończyło się w wyznaczonym czasie.",
       "device_refused": "Serwer odrzucił to urządzenie. Zwróć się do administratora.",
       "refused": "Serwer odrzucił logowanie.",
-      "browser": "Nie udało się otworzyć przeglądarki.",
       "storage": "Nie udało się zapisać logowania w systemowym magazynie kluczy.",
       "in_progress": "Logowanie już trwa.",
-      "listener": "Aplikacja nie mogła nasłuchiwać odpowiedzi przeglądarki.",
       "protocol": "Odpowiedź serwera nie została przyjęta.",
-      "unavailable": "Nie udało się przygotować logowania."
+      "unavailable": "Nie udało się przygotować logowania.",
+      "owner_mismatch": "Rdzeń PartnerIT na tym komputerze należy do innego użytkownika. Zaloguj się tamtym kontem."
     },
     "status": {
       "network": "Nie można połączyć się z serwerem. Próbuję ponownie.",
@@ -100,7 +99,9 @@
     "work_mode_env_invalid": "Zmienna środowiskowa PARTNERIT_WORK_MODE ma wartość, która nie jest trybem pracy (standalone albo server), więc została pominięta.",
     "not_in_control": "Najpierw przejmij sterowanie stroną: do tego czasu sterują nią agenci.",
     "bad_url": "To nie jest adres WWW. Wpisz adres zaczynający się od http:// albo https://.",
-    "tools_failed": "Narzędzia aplikacji nie wystartowały ({reason}). Co zrobić, mówi komunikat u góry okna."
+    "tools_failed": "Narzędzia aplikacji nie wystartowały ({reason}). Co zrobić, mówi komunikat u góry okna.",
+    "login_request_invalid": "Rdzeń PartnerIT przygotował logowanie, które nie prowadzi do ustawionego serwera.",
+    "login_view_failed": "Nie udało się otworzyć okna logowania: {detail}"
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",

@@ -15,8 +15,9 @@ dev-no-login = []
 custom-protocol = ["tauri/custom-protocol"]
 # Scripted check of the window, run by the page when PARTNERIT_UI_SELFTEST=1: the self-test's commands (src/selftest.rs,
 # src/selftest_tools.rs) and a core of its own under PARTNERIT_SELFTEST_DIR. It implies the embedded page, so a plain
-# `cargo build --release --features ui-selftest` is self-contained. It does not imply dev-no-login.
-ui-selftest = ["custom-protocol"]
+# `cargo build --release --features ui-selftest` is self-contained. It does not imply dev-no-login. The self-test
+# fills in the server's login page inside the login view and computes the test account's TOTP code (hmac, sha1).
+ui-selftest = ["custom-protocol", "dep:hmac", "dep:sha1"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -37,6 +38,13 @@ base64 = "0.23"
 tokio = { version = "1", features = ["sync", "time", "macros"] }
 # Validation of the server address (the same version that partnerit-auth uses).
 url = "=2.5.9"
+# The self-test's TOTP code of the test account (RFC 6238); only with `ui-selftest` (the versions in the lock file).
+hmac = { version = "0.13", optional = true }
+sha1 = { version = "0.11", optional = true }
+
+# The login view's proxy (`proxy_url`) needs WKWebView's proxy configuration: macOS 14 or later.
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "2", features = ["macos-proxy"] }
 
 [target.'cfg(unix)'.dependencies]
 # The self-test stops its own core (kill).
