@@ -80,8 +80,15 @@ phase logout
 # session; the refresh token handed back after a restart, a stale copy refused; MCP cannot reach auth.*; the logout.
 if wanted core-login; then
   echo "# phase core-login"
-  "${LIM[@]}" "$CORE_DRIVER" 2>&1 | tee -a "$LOG"
+  CORE_OUT="$WORK/core-login.log"
+  "${LIM[@]}" "$CORE_DRIVER" 2>&1 | tee -a "$LOG" "$CORE_OUT"
   [ "${PIPESTATUS[0]}" -eq 0 ] || FAILS=$((FAILS+1))
+  # An example that aborted mid-run (a panic, a kill) counts as a failure even when no check failed before it: its
+  # last line, `DONE: core-login`, is missing.
+  if ! grep -q '^DONE: core-login$' "$CORE_OUT"; then
+    echo "FAIL: the core's login driver aborted before its last check" | tee -a "$LOG"
+    FAILS=$((FAILS+1))
+  fi
 fi
 
 # ---- the real browser: headless Chromium plays the person (the login page, the two steps, the return page)

@@ -300,6 +300,8 @@ fn main() {
     });
     core.stop();
 
+    // The script treats a run without this line as aborted, whatever the exit status says.
+    println!("DONE: core-login");
     if FAILURES.load(Ordering::SeqCst) {
         std::process::exit(1);
     }
