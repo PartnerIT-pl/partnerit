@@ -3888,6 +3888,7 @@ dependencies = [
  "getrandom 0.3.4",
  "libc",
  "partnerit-audit",
+ "partnerit-auth",
  "partnerit-core-client",
  "partnerit-identity",
  "partnerit-link",
@@ -3899,6 +3900,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "url",
  "vt100",
 ]
 

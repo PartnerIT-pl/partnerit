@@ -1,0 +1,389 @@
+//! The login of a core in the server mode: the core is the OAuth public client of its device (`partnerit_auth`).
+//!
+//! - **Commands** (`ui.call` on the link, handled by [`call`] in `requests.rs` before the services' commands, so neither
+//!   the services' command table nor an agent's MCP call can reach them):
+//!   - `auth.status` answers [`Status`];
+//!   - `auth.begin` registers the device at its first login (named `<host> (<account>)`, with the host and the account
+//!     as labels) and answers `{url}`, the authorization request with PKCE; the window shows it in its login view;
+//!   - `auth.complete {callback}` takes the address the login view was redirected to, checks it and exchanges the code;
+//!     a login by another user than the device's owner is refused (`owner_mismatch`);
+//!   - `auth.logout` revokes the core's refresh token and ends everything the core runs; answers `{server_revoked}`;
+//!   - `auth.refresh_token` answers `{device_id, rotation, refresh_token}` to the window that keeps the copy (only when
+//!     the core keeps its refresh token in memory, see below).
+//!
+//!   In the standalone mode every `auth.*` command answers `standalone`.
+//! - **The ticket** is cached in the data directory and renewed by a thread of its own, also with no window attached.
+//! - **The login gate** is the services' [`Gate`]: every tool call and every new terminal needs a valid ticket. An
+//!   expired ticket that cannot be renewed refuses new work and ends nothing; a revoked device or a disabled user (the
+//!   server refuses the renewal) and the logout end everything: the services' sessions and agents, and the terminals.
+//! - **The refresh token's place** ([`RefreshTokenPlace`]): the workstation's key store, or memory with a copy in the
+//!   window. In memory, every rotation raises `rotation` and is announced by the event `auth` (the status, no token);
+//!   the window then fetches the token with `auth.refresh_token`. After a restart the core asks the attached window for
+//!   its copy with the link question `refresh_token` (choices `provide`, with the token as the answer's secret value,
+//!   and `none`), and takes it only while it holds none.
+//!
+//! Every change of the login state is the event `auth` with the [`Status`].
+
+use crate::link_ui::LinkUi;
+use partnerit_auth::{AuthConfig, AuthEvent, AuthManager, EndReason, EventSink, FlowError, KeyringTokenStore, MemoryTokenStore, SessionState, SystemClock, TokenStore};
+use partnerit_services::error::ApiError;
+use partnerit_services::gate::Gate;
+use partnerit_services::rt;
+use partnerit_services::services::Services;
+use partnerit_services::ui::UiPort;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use serde_json::json;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+
+/// The event of every change of the login state; its payload is the [`Status`].
+pub const EVENT: &str = "auth";
+/// The link question that asks the window for its copy of the refresh token.
+pub const REFRESH_TOKEN_QUESTION: &str = "refresh_token";
+/// The key store's service name of the core's refresh token (the account part names the server).
+const KEYRING_SERVICE: &str = "partnerit-core";
+/// How often the ticket is looked at by default (`AuthManager::tick` asks for "every few seconds").
+pub const TICK: Duration = Duration::from_secs(5);
+
+/// Where a core keeps its refresh token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshTokenPlace {
+    /// The workstation's key store: the core on the person's own computer. When the key store cannot be used, the
+    /// core keeps the token as [`RefreshTokenPlace::Window`] does.
+    KeyStore,
+    /// Memory only, with the copy in the attached window: a core on another computer (a jumphost), so that no refresh
+    /// token is stored there.
+    Window,
+}
+
+impl RefreshTokenPlace {
+    /// The value of `--refresh-token`.
+    pub fn parse(text: &str) -> Option<RefreshTokenPlace> {
+        match text {
+            "key-store" => Some(RefreshTokenPlace::KeyStore),
+            "window" => Some(RefreshTokenPlace::Window),
+            _ => None,
+        }
+    }
+}
+
+/// What a core in the server mode is started with.
+pub struct LoginSettings {
+    /// The server's address (`https://…`), also the issuer of the tickets.
+    pub server: String,
+    pub refresh_token: RefreshTokenPlace,
+    /// How often the ticket is looked at ([`TICK`]).
+    pub tick: Duration,
+    /// The memory the refresh token is kept in when the window holds the copy (tests pass their own to look into it).
+    pub memory: Arc<MemoryTokenStore>,
+    /// Adjusts the login's configuration (tests shorten its intervals).
+    pub adjust: Option<Arc<dyn Fn(&mut AuthConfig) + Send + Sync>>,
+}
+
+impl LoginSettings {
+    pub fn new(server: impl Into<String>, refresh_token: RefreshTokenPlace) -> LoginSettings {
+        LoginSettings { server: server.into(), refresh_token, tick: TICK, memory: Arc::new(MemoryTokenStore::new()), adjust: None }
+    }
+}
+
+/// The login state as the window sees it (`auth.status`, the event `auth`). Holds no token.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Status {
+    /// `server` (the standalone mode has no login and answers `standalone` instead).
+    pub mode: &'static str,
+    pub server: String,
+    /// `logged_out`, `valid`, `expired_renewing` or `login_required`.
+    pub state: &'static str,
+    /// Null when new work may start, else the login gate's refusal (`ticket_expired`, `login_required`,
+    /// `not_logged_in`).
+    pub refusal: Option<&'static str>,
+    pub device_id: Option<String>,
+    /// The user the device is bound to (its first login's).
+    pub owner: Option<String>,
+    pub account: Option<Account>,
+    /// A login begun with `auth.begin` and not completed yet.
+    pub login_waiting: bool,
+    pub refresh_token: TokenStatus,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Account {
+    pub user_id: String,
+    pub name: Option<String>,
+    pub roles: Vec<String>,
+    /// Seconds since the epoch.
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TokenStatus {
+    /// Where the token is kept in fact: `key_store`, or `window` (also when the key store could not be used).
+    pub place: RefreshTokenPlace,
+    /// Whether the core holds a refresh token now.
+    pub held: bool,
+    /// Grows with every token the server issues to this core; the window fetches the token when it differs from the
+    /// rotation of its copy. Counted from the core's start.
+    pub rotation: u64,
+}
+
+/// The login of one core.
+pub struct Login {
+    auth: Arc<AuthManager>,
+    server: String,
+    place: RefreshTokenPlace,
+    rotation: AtomicU64,
+    login_waiting: AtomicBool,
+    /// A hand-back question is open on the current link.
+    asking: AtomicBool,
+    stop: Arc<AtomicBool>,
+    ui: Arc<LinkUi>,
+    me: OnceLock<Weak<Login>>,
+}
+
+impl Login {
+    /// Opens the login from the data directory's caches (no network), wires it to the login gate and the end of
+    /// everything, and starts the renewal thread. Blocks on the key store; call it from a blocking thread.
+    pub fn start(settings: LoginSettings, data_dir: &std::path::Path, host: &str, account: &str, gate: &Arc<Gate>, services: &Arc<Services>, ui: &Arc<LinkUi>) -> Result<Arc<Login>, String> {
+        let LoginSettings { server, refresh_token, tick, memory, adjust } = settings;
+        let server = server.trim_end_matches('/').to_string();
+        let (store, place): (Arc<dyn TokenStore>, RefreshTokenPlace) = match refresh_token {
+            RefreshTokenPlace::KeyStore => {
+                let store = KeyringTokenStore::new(KEYRING_SERVICE, format!("refresh-token {server}"));
+                // Without a Secret Service (Linux) or with a locked store `load` fails: memory, with the copy in the window.
+                match store.load() {
+                    Ok(_) => (Arc::new(store), RefreshTokenPlace::KeyStore),
+                    Err(e) => {
+                        eprintln!("[PartnerIT] the key store is not usable ({e}); the refresh token is kept in memory with a copy in the window");
+                        (memory, RefreshTokenPlace::Window)
+                    }
+                }
+            }
+            RefreshTokenPlace::Window => (memory, RefreshTokenPlace::Window),
+        };
+        let mut config = AuthConfig::new(server.clone(), data_dir);
+        config.device_name = format!("{host} ({account})");
+        config.device_host = Some(host.to_string());
+        config.device_account = Some(account.to_string());
+        if let Some(adjust) = &adjust {
+            adjust(&mut config);
+        }
+        let slot: Arc<OnceLock<Weak<Login>>> = Arc::new(OnceLock::new());
+        let sink: EventSink = {
+            let (slot, gate, services) = (slot.clone(), Arc::downgrade(gate), Arc::downgrade(services));
+            Arc::new(move |event| {
+                let login = slot.get().and_then(Weak::upgrade);
+                on_event(login.as_ref(), &gate, &services, event);
+            })
+        };
+        let auth = Arc::new(AuthManager::new(config, Arc::new(SystemClock), store, sink).map_err(|e| format!("the login could not be opened: {e}"))?);
+        gate.set_server_url(Some(server.clone()));
+        gate.set_auth(Some(auth.clone()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let login = Arc::new(Login {
+            auth: auth.clone(),
+            server,
+            place,
+            rotation: AtomicU64::new(0),
+            login_waiting: AtomicBool::new(false),
+            asking: AtomicBool::new(false),
+            stop: stop.clone(),
+            ui: ui.clone(),
+            me: OnceLock::new(),
+        });
+        let _ = login.me.set(Arc::downgrade(&login));
+        let _ = slot.set(Arc::downgrade(&login));
+        std::thread::Builder::new()
+            .name("partnerit-login".into())
+            .spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    auth.tick();
+                    std::thread::sleep(tick);
+                }
+            })
+            .map_err(|e| format!("the renewal thread could not start: {e}"))?;
+        Ok(login)
+    }
+
+    pub fn auth(&self) -> &Arc<AuthManager> {
+        &self.auth
+    }
+
+    /// Where the refresh token is kept in fact.
+    pub fn place(&self) -> RefreshTokenPlace {
+        self.place
+    }
+
+    /// The server's host and port, the only destination of `relay.open`; `None` when the address has no host.
+    pub fn server_address(&self) -> Option<(String, u16)> {
+        let url = url::Url::parse(&self.server).ok()?;
+        let host = match url.host()? {
+            url::Host::Domain(d) => d.to_string(),
+            url::Host::Ipv4(a) => a.to_string(),
+            url::Host::Ipv6(a) => a.to_string(),
+        };
+        Some((host, url.port_or_known_default()?))
+    }
+
+    /// Stops the renewal thread (the core is stopping).
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    pub fn status(&self) -> Status {
+        let auth = &self.auth;
+        let state = match auth.state() {
+            SessionState::LoggedOut => "logged_out",
+            SessionState::Valid => "valid",
+            SessionState::ExpiredRenewing => "expired_renewing",
+            SessionState::LoginRequired => "login_required",
+        };
+        let account = auth.ticket().map(|t| Account { user_id: t.user_id, name: t.name, roles: t.roles, expires_at: t.expires_at });
+        Status {
+            mode: "server",
+            server: self.server.clone(),
+            state,
+            refusal: auth.may_start_work().err().map(|r| r.code()),
+            device_id: auth.device_id(),
+            owner: auth.owner(),
+            account,
+            login_waiting: self.login_waiting.load(Ordering::SeqCst),
+            refresh_token: TokenStatus { place: self.place, held: auth.refresh_token().ok().flatten().is_some(), rotation: self.rotation.load(Ordering::SeqCst) },
+        }
+    }
+
+    fn announce(&self) {
+        partnerit_services::ui::emit(&*self.ui as &dyn UiPort, EVENT, self.status());
+    }
+
+    /// A window's link was attached: a core that keeps its refresh token in memory and has none (it restarted) asks the
+    /// window for its copy.
+    pub fn on_attach(&self) {
+        if self.place != RefreshTokenPlace::Window || self.auth.device_id().is_none() || self.auth.owner().is_none() {
+            return;
+        }
+        if self.auth.refresh_token().ok().flatten().is_some() || self.asking.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(me) = self.me.get().and_then(Weak::upgrade) else { return };
+        rt::spawn(async move {
+            let payload = serde_json::value::to_raw_value(&json!({ "server": me.server, "device_id": me.auth.device_id() })).expect("serialises");
+            let answer = me.ui.ask_window(REFRESH_TOKEN_QUESTION, &payload).await;
+            me.asking.store(false, Ordering::SeqCst);
+            let Some(answer) = answer else { return };
+            let Some(token) = answer.value.filter(|_| answer.choice == "provide") else { return };
+            let auth = me.auth.clone();
+            let outcome = rt::spawn_blocking(move || auth.adopt_refresh_token(token)).await;
+            match outcome {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => eprintln!("[PartnerIT] the window's copy of the refresh token was not taken: {}", e.code()),
+                Err(_) => eprintln!("[PartnerIT] taking the window's copy of the refresh token failed"),
+            }
+            me.announce();
+        });
+    }
+}
+
+/// The login's events: the services start with a valid ticket, a revocation or the logout ends everything, and the
+/// window hears of every change.
+fn on_event(login: Option<&Arc<Login>>, gate: &Weak<Gate>, services: &Weak<Services>, event: AuthEvent) {
+    match &event {
+        AuthEvent::LoggedIn { .. } | AuthEvent::Renewed { .. } => {
+            if let Some(services) = services.upgrade() {
+                if matches!(event, AuthEvent::LoggedIn { .. }) {
+                    services.note_interactive_login();
+                }
+                services.want();
+                rt::spawn(async move { services.start().await });
+            }
+            if let Some(login) = login {
+                login.rotation.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        // An expired ticket ends nothing; `partnerit_auth` emits only these two, the filter keeps it that way.
+        AuthEvent::EndAllSessions { reason: reason @ (EndReason::Revoked | EndReason::Logout) } => {
+            if let Some(gate) = gate.upgrade() {
+                gate.end_all(*reason);
+            }
+        }
+        _ => {}
+    }
+    if let Some(login) = login {
+        login.announce();
+    }
+}
+
+fn invalid(e: serde_json::Error) -> ApiError {
+    ApiError::with("invalid_arguments", json!({ "detail": e.to_string() }))
+}
+
+fn flow(e: FlowError) -> ApiError {
+    ApiError::new(e.code())
+}
+
+fn raw<T: Serialize>(value: &T) -> Box<RawValue> {
+    serde_json::value::to_raw_value(value).expect("serialises")
+}
+
+/// Runs a command of the login on a blocking thread (`partnerit_auth` blocks on HTTP; the end of everything blocks on
+/// the services).
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, ApiError> {
+    rt::spawn_blocking(f).await.map_err(|_| ApiError::new("core_error"))
+}
+
+/// An `auth.*` command of the window. `None` when `login` is the standalone mode's.
+pub async fn call(login: Option<&Arc<Login>>, command: &str, args: &RawValue) -> Result<Box<RawValue>, ApiError> {
+    let Some(login) = login.cloned() else {
+        return Err(ApiError::with("standalone", json!({ "detail": "this core works in the standalone mode: it has no server and no login" })));
+    };
+    match command {
+        "auth.status" => Ok(raw(&login.status())),
+        "auth.begin" => {
+            let auth = login.auth.clone();
+            let url = blocking(move || auth.begin()).await?.map_err(flow)?;
+            login.login_waiting.store(true, Ordering::SeqCst);
+            login.announce();
+            Ok(raw(&json!({ "url": url })))
+        }
+        "auth.complete" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                callback: String,
+            }
+            let a: A = serde_json::from_str(args.get()).map_err(invalid)?;
+            let auth = login.auth.clone();
+            let outcome = blocking(move || auth.complete(&a.callback)).await?;
+            // A callback of another login leaves this one open; every other outcome ends it.
+            if !matches!(outcome, Err(FlowError::NotThisLogin)) {
+                login.login_waiting.store(false, Ordering::SeqCst);
+                login.announce();
+            }
+            outcome.map_err(flow)?;
+            Ok(raw(&login.status()))
+        }
+        "auth.logout" => {
+            let auth = login.auth.clone();
+            let outcome = blocking(move || auth.logout()).await?.map_err(|e| ApiError::new(e.code()))?;
+            Ok(raw(&json!({ "server_revoked": outcome.server_revoked })))
+        }
+        "auth.refresh_token" => {
+            if login.place != RefreshTokenPlace::Window {
+                return Err(ApiError::with("refresh_token_in_key_store", json!({ "detail": "this core keeps its refresh token in the workstation's key store" })));
+            }
+            let auth = login.auth.clone();
+            let token = blocking(move || auth.refresh_token()).await?.map_err(|e| ApiError::new(e.code()))?;
+            let Some(token) = token else { return Err(ApiError::new("not_logged_in")) };
+            // The only answer that carries a refresh token; neither end logs a command's result.
+            Ok(raw(&json!({ "device_id": login.auth.device_id(), "rotation": login.rotation.load(Ordering::SeqCst), "refresh_token": token.expose() })))
+        }
+        _ => Err(ApiError::new("unknown_command")),
+    }
+}
+
+/// Whether a command of the link is one of the login's.
+pub fn is_login_command(command: &str) -> bool {
+    command.starts_with("auth.")
+}

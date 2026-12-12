@@ -280,9 +280,9 @@ replaced, so the window of `desktop_view.rs` and the link's window agree.
 ```
 
 The core asks; `id` is unique on the link, `kind` is one of `ssh_password`, `host_key`, `su_password`,
-`rdp_certificate`, `rdp_password`, `vnc_password`, the web kinds, `approval` and `pairing` (another window proved a
+`rdp_certificate`, `rdp_password`, `vnc_password`, the web kinds, `approval`, `pairing` (another window proved a
 pairing code while this one is attached; the payload is `{key, window, transport}` and the choices are `confirm` and
-`decline`); `payload` is what the window shows. The
+`decline`) and `refresh_token` (section 5.6); `payload` is what the window shows. The
 window answers with a `choice` and, for a credential, a `value`. The core sends `withdrawn` when it no longer waits (the
 question was dropped, answered elsewhere, timed out, or its session ended); an answer to a question that is not open is
 ignored. With no window attached the core does not ask.
@@ -292,6 +292,50 @@ reserved large enough that it never grows, and zeroes the buffer once it is writ
 reads channel 0 without a buffering layer, parses the value straight into the `Secret` of `crates/credentials` (no
 `Debug` output, zeroed when dropped) and zeroes the frame's buffer after parsing. Copies made outside the crate (the
 TLS layer, the kernel) and serde_json's scratch buffer for a string with escapes are not zeroed.
+
+### 5.6 The login (`auth.*`)
+
+A core in the server mode is the OAuth client of its device; its login is driven by `ui.call` commands that the core's
+program serves itself. The services' command table has no such name, so an agent's MCP call never reaches them; they
+are accepted only from the window's authenticated link. A core in the standalone mode answers each with `standalone`.
+
+| command | arguments | result |
+|---|---|---|
+| `auth.status` | - | the status (below) |
+| `auth.begin` | - | `{url}`: the authorization request (PKCE, `state`, a loopback redirect nothing serves); the core registers its device first when it has none (named `<host> (<account>)`, with the host and the account as labels) |
+| `auth.complete` | `{callback}`: the address the login view was redirected to | the status; errors `no_login_in_progress`, `not_this_login` (another address or `state`; the login stays open), `owner_mismatch` (another user than the device's owner; nothing is stored), `authorization_denied`, `issuer_mismatch`, `login_timeout`, `rejected`, `network` |
+| `auth.logout` | - | `{server_revoked}`; the core's refresh token is revoked and everything the core runs ends |
+| `auth.refresh_token` | - | `{device_id, rotation, refresh_token}`; only a core that keeps its refresh token in memory (else `refresh_token_in_key_store`) |
+
+The status, also the payload of the event `auth` at every change:
+
+```json
+{"mode":"server","server":"https://…","state":"valid","refusal":null,"device_id":"partnerit_dev_…","owner":"<user id>",
+ "account":{"user_id":"…","name":"…","roles":["operator"],"expires_at":1800000000},"login_waiting":false,
+ "refresh_token":{"place":"window","held":true,"rotation":3}}
+```
+
+`state` is `logged_out`, `valid`, `expired_renewing` or `login_required`; `refusal` is the login gate's code while new
+work is refused (`not_logged_in`, `ticket_expired`, `login_required`). An expired ticket that cannot be renewed ends no
+session; a revoked device or a disabled user ends everything on the core.
+
+**The refresh token's place** is the core's setting (`partnerit-core serve --refresh-token`), not the transport of a
+link: a transport label is claimed by the accepting side and says nothing about where the core runs. `key_store` (the
+window's local core): the workstation's key store; the token never travels. `window` (a core on another computer, the
+default; also a core whose key store cannot be used): memory only, with the copy in the window. Every token the server
+issues raises `rotation` and is announced by the event `auth`, which carries no token; the window then fetches it with
+`auth.refresh_token` and keeps it with that rotation. The window also compares the rotation at every link. After a
+restart the core holds no token: when a window attaches it asks the question `refresh_token` (payload `{server,
+device_id}`, choices `provide` with the token as the answer's `value`, and `none`). The core takes a copy only while it
+holds none and renews with it at once; a copy the server refuses as out of date is dropped and ends nothing (the core is
+then signed in again by delegation or a new login).
+
+### 5.7 The relay to the server
+
+`relay.open {"target":"server"}` opens a TCP connection to the host and port of the core's configured server, and
+answers `{"target":"server"}`. The login view's TLS runs through it to the server; the core sees ciphertext only. Any
+other target or parameter is refused with `relay_refused`, a core in the standalone mode refuses every relay, and a
+server that does not answer gives `relay_failed`.
 
 ## 6. Scheduling
 

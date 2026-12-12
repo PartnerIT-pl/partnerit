@@ -9,13 +9,18 @@
 //! - `view.open {session, kind?}` opens the desktop view of an RDP, VNC or web session (`kind` `rdp`, `vnc` or `web`;
 //!   without it the session is looked up in that order) as a frame stream. The window's TEXT messages are input
 //!   events (one event or an array of them), its ACK releases binary messages.
-//! - `relay.open` is refused: no relay target is served yet.
 //! - The commands of the core itself, also by `ui.call`: `core_end_all` ends every session and agent launch of the core
 //!   and cancels its held approvals while the login and the services stay (`core_ended_all`); `core_refused_steps`
 //!   lists the steps refused while no window was attached (`{operator_window, steps: [{kind, session, conversation,
 //!   at_ms, summary}]}`, oldest first, no secret in them) and `core_refused_steps_clear` empties that list once the
 //!   person has seen it (`{cleared}`).
+//! - `ui.call` of an `auth.*` command goes to the core's login ([`crate::login::call`]), never to the services'
+//!   commands: the services' command table has no such name, so an agent's MCP call cannot reach them.
+//! - `relay.open {target: "server"}` opens a TCP connection to the configured server's host and port (the window's
+//!   login view talks TLS to the server through it; the core sees ciphertext only). Every other target, and any other
+//!   parameter, is refused with `relay_refused`; so is every relay of a core in the standalone mode.
 
+use crate::login::{self, Login};
 use partnerit_client::Output;
 use partnerit_link::{ByteSender, CoreView, OpenStream, OpenView, PushError, Request, Requests, StreamItem, ViewEvent, ViewMessage};
 use partnerit_services::dispatch::Commands;
@@ -25,6 +30,9 @@ use partnerit_services::{rdp_view, rt, vnc_view, web_view};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
 /// The command that ends every session and launch of the core.
@@ -34,12 +42,11 @@ pub const REFUSED_STEPS: &str = "core_refused_steps";
 /// The command that empties the list of refused steps.
 pub const REFUSED_STEPS_CLEAR: &str = "core_refused_steps_clear";
 
-/// Serves the requests of one link until it ends. `window` names the window of the link (its key and transport) in the
-/// records of the core's own commands.
-pub async fn serve(commands: Commands, mut requests: Requests, window: Value) {
+/// Serves the requests of one link until it ends. `login` is `None` in the standalone mode; `window` names the window
+/// of the link (its key and transport) in the records of the core's own commands.
+pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mut requests: Requests, window: Value) {
     while let Some(req) = requests.recv().await {
-        let commands = commands.clone();
-        let window = window.clone();
+        let (commands, login, window) = (commands.clone(), login.clone(), window.clone());
         rt::spawn(async move {
             match req {
                 #[cfg(feature = "test-driver")]
@@ -53,13 +60,17 @@ pub async fn serve(commands: Commands, mut requests: Requests, window: Value) {
                         Err(e) => call.reply.err(e.code, e.data),
                     }
                 }
+                Request::Call(call) if login::is_login_command(&call.command) => match login::call(login.as_ref(), &call.command, &call.args).await {
+                    Ok(result) => call.reply.ok(&result),
+                    Err(e) => call.reply.err(e.code, e.data),
+                },
                 Request::Call(call) => match commands.call(&call.command, &call.args).await {
                     Ok(result) => call.reply.ok(&result),
                     Err(e) => call.reply.err(e.code, e.data),
                 },
                 Request::Attach(open) => attach(&commands, open).await,
                 Request::View(open) => view(&commands, open).await,
-                Request::Relay(open) => open.refuse("unknown_target", json!({})),
+                Request::Relay(open) => relay(login.as_deref().map(Login::server_address), open).await,
             }
         });
     }
@@ -77,6 +88,73 @@ async fn core_command(commands: &Commands, command: &str, window: Value) -> Resu
         _ => Ok(json!({ "cleared": operator.clear_refused() })),
     }?;
     Ok(serde_json::value::to_raw_value(&result).expect("serialises"))
+}
+
+// ---- the relay to the server
+
+/// How long the core waits for the server's TCP connection.
+const RELAY_CONNECT_LIMIT: Duration = Duration::from_secs(10);
+/// The size of one read from the server.
+const RELAY_CHUNK: usize = 16 * 1024;
+
+async fn relay(server: Option<Option<(String, u16)>>, open: OpenStream) {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Params {
+        target: String,
+    }
+    let refuse = |open: OpenStream, detail: &str| {
+        eprintln!("[PartnerIT] a relay was refused: {detail}");
+        open.refuse("relay_refused", json!({ "detail": detail }));
+    };
+    match serde_json::from_str::<Params>(open.params.get()) {
+        Ok(p) if p.target == "server" => {}
+        _ => return refuse(open, "the only relay target is {\"target\": \"server\"}"),
+    }
+    let (host, port) = match server {
+        Some(Some(address)) => address,
+        Some(None) => return refuse(open, "the server's address has no host"),
+        None => return refuse(open, "this core works in the standalone mode: it has no server"),
+    };
+    let tcp = match tokio::time::timeout(RELAY_CONNECT_LIMIT, TcpStream::connect((host.as_str(), port))).await {
+        Ok(Ok(tcp)) => tcp,
+        Ok(Err(e)) => return open.refuse("relay_failed", json!({ "detail": format!("the server could not be reached: {}", e.kind()) })),
+        Err(_) => return open.refuse("relay_failed", json!({ "detail": "the server did not answer in time" })),
+    };
+    let _ = tcp.set_nodelay(true);
+    let stream = open.accept(&serde_json::value::to_raw_value(&json!({ "target": "server" })).expect("serialises"));
+    let (sender, mut receiver) = (stream.sender, stream.receiver);
+    let (mut from_server, mut to_server) = tcp.into_split();
+
+    // The window's bytes to the server; its CLOSE ends the server's direction.
+    let writing = rt::spawn(async move {
+        while let Some(item) = receiver.recv().await {
+            match item {
+                StreamItem::Data(b) => {
+                    if to_server.write_all(&b).await.is_err() {
+                        break;
+                    }
+                }
+                StreamItem::Closed(_) => break,
+                _ => {}
+            }
+        }
+        let _ = to_server.shutdown().await;
+    });
+    // The server's bytes to the window, nothing dropped: a slow window slows the server's side.
+    let mut buffer = vec![0u8; RELAY_CHUNK];
+    loop {
+        match from_server.read(&mut buffer).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if sender.write(&buffer[..n]).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    sender.close(None);
+    let _ = writing.await;
 }
 
 fn invalid(e: serde_json::Error) -> ApiError {

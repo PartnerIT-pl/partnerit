@@ -16,7 +16,7 @@ use std::time::Duration;
 const HELP: &str = "\
 partnerit-core: pseudo-terminals for the PartnerIT application
 
-Usage: partnerit-core serve --state-dir <dir> --data-dir <dir> [--verbose]
+Usage: partnerit-core serve --state-dir <dir> --data-dir <dir> [--server <url> [--refresh-token key-store|window]] [--verbose]
        partnerit-core pair --state-dir <dir>
        partnerit-core windows list --data-dir <dir>
        partnerit-core windows revoke <key> --data-dir <dir>
@@ -26,6 +26,14 @@ Usage: partnerit-core serve --state-dir <dir> --data-dir <dir> [--verbose]
                        accepted only from the window keys listed in <data-dir>/authorized_windows, or from a window
                        that proves the pairing code. Both directories are made private (0700) when missing. Runs
                        until SIGTERM, SIGINT or SIGHUP.
+    --server <url>     The server mode: the core logs in to this PartnerIT server (the window shows the server's
+                       login page; the core registers itself as a device named <host> (<account>)), keeps and
+                       renews the ticket, and lets work start only with a valid one. Without it the core works in
+                       the standalone mode, with no server and no login.
+    --refresh-token key-store|window
+                       Where the core keeps its refresh token: the workstation's key store, or memory with a copy
+                       in the attached window, so that nothing is stored on this computer (the default; use it on
+                       a jumphost). The window's local core uses key-store.
   pair                 Issues a one-time pairing code (16 characters, valid 10 minutes, five attempts) into
                        <state-dir>/pairing_code and prints it; it replaces the code issued before. Works with or
                        without a running core. While a paired window is attached, a new pairing must also be
@@ -200,15 +208,28 @@ async fn run(args: Args) -> i32 {
 struct ServeArgs {
     state_dir: PathBuf,
     data_dir: PathBuf,
+    server: Option<String>,
+    refresh_token: Option<partnerit_core::login::RefreshTokenPlace>,
 }
 
 fn serve_args() -> Result<ServeArgs, String> {
-    let (mut state_dir, mut data_dir) = (None, None);
+    let (mut state_dir, mut data_dir, mut server, mut refresh_token) = (None, None, None, None);
     let mut it = std::env::args_os().skip(2);
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--state-dir") => state_dir = Some(PathBuf::from(it.next().ok_or("--state-dir needs a value")?)),
             Some("--data-dir") => data_dir = Some(PathBuf::from(it.next().ok_or("--data-dir needs a value")?)),
+            Some("--server") => {
+                let url = it.next().and_then(|v| v.into_string().ok()).ok_or("--server needs a value")?;
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return Err("--server must be an http or https address".into());
+                }
+                server = Some(url);
+            }
+            Some("--refresh-token") => {
+                let v = it.next().and_then(|v| v.into_string().ok()).ok_or("--refresh-token needs a value")?;
+                refresh_token = Some(partnerit_core::login::RefreshTokenPlace::parse(&v).ok_or("--refresh-token is key-store or window")?);
+            }
             Some("--verbose") => set_verbose(true),
             _ => return Err(format!("unknown argument {a:?}; see --help")),
         }
@@ -218,7 +239,10 @@ fn serve_args() -> Result<ServeArgs, String> {
         Some(_) => Err(format!("{flag} must be an absolute path")),
         None => Err(format!("{flag} is required; see --help")),
     };
-    Ok(ServeArgs { state_dir: absolute(state_dir, "--state-dir")?, data_dir: absolute(data_dir, "--data-dir")? })
+    if server.is_none() && refresh_token.is_some() {
+        return Err("--refresh-token needs --server".into());
+    }
+    Ok(ServeArgs { state_dir: absolute(state_dir, "--state-dir")?, data_dir: absolute(data_dir, "--data-dir")?, server, refresh_token })
 }
 
 /// The value of `flag` among `args` (an absolute path), and the arguments that are not it.
@@ -327,6 +351,7 @@ fn serve_main() -> i32 {
         resource_dir: None,
         env,
         hooks: Default::default(),
+        login: args.server.map(|server| partnerit_core::login::LoginSettings::new(server, args.refresh_token.unwrap_or(partnerit_core::login::RefreshTokenPlace::Window))),
     };
     let program = match runtime.block_on(partnerit_core::Program::start(settings)) {
         Ok(p) => p,

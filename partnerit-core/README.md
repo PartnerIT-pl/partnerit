@@ -6,7 +6,7 @@ their MCP tools, the approval gate, the audit log, the knowledge base, synchroni
 (`partnerit-app/crates/link/PROTOCOL.md`).
 
 ```
-partnerit-core serve --state-dir <dir> --data-dir <dir>
+partnerit-core serve --state-dir <dir> --data-dir <dir> [--server <url> [--refresh-token key-store|window]]
 ```
 
 runs the core in the foreground until SIGTERM, SIGINT or SIGHUP. The link listens on `<state-dir>/core.sock` (mode
@@ -38,8 +38,15 @@ session and agent launch while the login and the services stay (`core_ended_all`
 directory keeps the core's instance id (`instance`); every audit record names the core in `data.context.core`
 (instance, host, account).
 
-Status: in progress. `serve`, `pair` and `windows` work on Linux in the standalone mode; a window pairs on the local
-socket. Still to come: the login through the core, pairing over SSH, WSS and RDP, the default directories, the lock and the detached start, the named pipe on Windows, and the window as a client of the core (the
+With `--server <url>` the core works in the server mode: it is the OAuth client of its device and serves the window's
+`auth.status`, `auth.begin`, `auth.complete`, `auth.logout` and `auth.refresh_token` (link protocol, section 5.6), renews
+its ticket in the background, lets work start only with a valid ticket, and relays the login view's connection to that
+server only (`relay.open {target: "server"}`). `--refresh-token` says where the refresh token is kept: `key-store`
+(the workstation's key store; the window's local core) or `window` (memory, with the copy in the window; the default,
+for a jumphost). Without `--server` the core works in the standalone mode, with no server and no login.
+
+Status: in progress. `serve`, `pair` and `windows` work on Linux in the standalone mode and in the server mode; a
+window pairs on the local socket. Still to come: single sign-on by delegation, pairing over SSH, WSS and RDP, the default directories, the lock and the detached start, the named pipe on Windows, and the window as a client of the core (the
 window still runs the services in its own process). macOS is expected to work and is not verified.
 
 `partnerit-core --socket <private dir>/core.sock` (on Windows `--pipe \\.\pipe\partnerit-core-<pid>-<random>`, with a

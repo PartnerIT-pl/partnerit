@@ -11,14 +11,17 @@
 //!   ([`link_ui::LinkUi::confirm_pairing`]); every pairing and revocation is an audit record and is listed in the
 //!   welcome of the next window that attaches ([`key_changes`]). [`admin`] holds the `pair` and `windows` commands.
 //!
-//! The services' UI port is the link ([`link_ui`]); the window's requests are served by [`requests`]. The core works
-//! in the standalone mode: the login through the core is a later work package. `main.rs` runs it as
-//! `partnerit-core serve`; the tests and the test driver start it in their own process.
+//! The services' UI port is the link ([`link_ui`]); the window's requests are served by [`requests`]. With a server
+//! configured ([`Settings::login`]) the core works in the server mode: it is the OAuth client of its device, keeps and
+//! renews the ticket, and its login gate lets work start only with a valid ticket ([`login`]); without one it works in
+//! the standalone mode, with no server and no login. `main.rs` runs it as `partnerit-core serve`; the tests and the
+//! test driver start it in their own process.
 
 pub mod admin;
 pub mod authorized;
 pub mod key_changes;
 pub mod link_ui;
+pub mod login;
 pub mod requests;
 #[cfg(feature = "test-driver")]
 pub mod test_driver;
@@ -26,6 +29,7 @@ pub mod test_driver;
 use authorized::AuthorizedWindows;
 use key_changes::KeyChanges;
 use link_ui::Confirmation;
+use login::{Login, LoginSettings};
 use partnerit_audit::{Context, Event};
 use partnerit_link::pairing::CONFIRMATION_TIME_LIMIT;
 use partnerit_link::{Acceptor, AttemptLimits, Attempts, CodeFile, CoreConfig, CoreEnd, Incoming, KeyChange, Options, Secret, Stated, WindowKey, WindowKeys, Welcome};
@@ -63,6 +67,8 @@ pub struct Settings {
     /// The environment of the programs in the core's terminals.
     pub env: Vec<(OsString, OsString)>,
     pub hooks: TestHooks,
+    /// The server and the login of the server mode; `None` is the standalone mode.
+    pub login: Option<LoginSettings>,
 }
 
 /// A running core.
@@ -70,6 +76,7 @@ pub struct Program {
     services: Arc<Services>,
     manager: Arc<Manager>,
     ui: Arc<link_ui::LinkUi>,
+    login: Option<Arc<Login>>,
     core: CoreContext,
     socket: PathBuf,
     accepting: JoinHandle<()>,
@@ -79,9 +86,11 @@ pub struct Program {
 
 impl Program {
     /// Starts the terminals and the services, then listens. Run it on the services' runtime
-    /// (`partnerit_services::rt`). A failed start of the services is an error.
+    /// (`partnerit_services::rt`). A failed start of the services is an error; in the server mode the services start
+    /// only with a valid ticket (restored from the cache, renewed, or from the next login), and a core without one
+    /// starts and waits for the login.
     pub async fn start(settings: Settings) -> io::Result<Program> {
-        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks } = settings;
+        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login } = settings;
         create_private_dir(&state_dir)?;
         create_private_dir(&data_dir)?;
         let core = core_identity::core_context(&data_dir)?;
@@ -89,7 +98,8 @@ impl Program {
         let manager = Arc::new(Manager::new(env, PathBuf::from("/")));
         manager.start().await.map_err(|e| io::Error::other(format!("the terminals could not start: {}", e.code)))?;
         let ui = link_ui::LinkUi::new(&core.instance);
-        let gate = Gate::new(true);
+        let standalone = login.is_none();
+        let gate = Gate::new(standalone);
         let services = Services::new(ServicesConfig {
             ui: ui.clone(),
             gate: gate.clone(),
@@ -99,14 +109,31 @@ impl Program {
             resource_dir,
             helper_dir,
             core: core.clone(),
-            standalone: true,
+            standalone,
             hooks,
         });
         ui.set_services(&services);
+        let login = match login {
+            Some(settings) => {
+                // A revoked device, a disabled user and the logout end everything the core runs: the services' sessions
+                // and agents, then the terminals. The hooks run on the thread that noticed (never a runtime worker).
+                let s = services.clone();
+                gate.on_end_all(move |reason| s.on_end_all(reason));
+                let m = manager.clone();
+                gate.on_end_all(move |_| rt::block_on(m.end_all()));
+                let (gate, services, ui, data_dir, host, account) = (gate.clone(), services.clone(), ui.clone(), data_dir.clone(), core.host.clone(), core.account.clone());
+                let started = rt::spawn_blocking(move || Login::start(settings, &data_dir, &host, &account, &gate, &services, &ui)).await;
+                Some(started.map_err(io::Error::other)?.map_err(io::Error::other)?)
+            }
+            None => None,
+        };
         services.want();
         services.start().await;
-        if services.running().is_none() {
+        if gate.may_start_work().is_ok() && services.running().is_none() {
             let status = serde_json::to_string(&tools_status::tools_status(&services)).unwrap_or_default();
+            if let Some(login) = &login {
+                login.stop();
+            }
             manager.shutdown().await;
             return Err(io::Error::other(format!("the services could not start: {status}")));
         }
@@ -134,8 +161,8 @@ impl Program {
                 }
             }
         });
-        let accepting = rt::spawn(accept_loop(listener, acceptor, ui.clone(), commands, keys));
-        Ok(Program { services, manager, ui, core, socket, accepting, sweeping, _guard: guard })
+        let accepting = rt::spawn(accept_loop(listener, acceptor, ui.clone(), commands, keys, login.clone()));
+        Ok(Program { services, manager, ui, login, core, socket, accepting, sweeping, _guard: guard })
     }
 
     pub fn socket(&self) -> &Path {
@@ -154,6 +181,11 @@ impl Program {
         &self.manager
     }
 
+    /// The login of the server mode; `None` in the standalone mode.
+    pub fn login(&self) -> Option<&Arc<Login>> {
+        self.login.as_ref()
+    }
+
     /// Whether a window's link is attached.
     pub fn window_attached(&self) -> bool {
         self.ui.attached()
@@ -164,6 +196,9 @@ impl Program {
     pub fn stop_blocking(self) {
         self.accepting.abort();
         self.sweeping.abort();
+        if let Some(login) = &self.login {
+            login.stop();
+        }
         self.services.end_blocking("core_stopped", "core_stopped");
         rt::block_on(self.manager.shutdown());
     }
@@ -253,7 +288,7 @@ impl Keys {
     }
 }
 
-async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Acceptor, ui: Arc<link_ui::LinkUi>, commands: Commands, keys: Keys) {
+async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Acceptor, ui: Arc<link_ui::LinkUi>, commands: Commands, keys: Keys, login: Option<Arc<Login>>) {
     let session = format!("ws-{}", &new_token().expose()[..16]);
     let generation = Arc::new(AtomicU64::new(0));
     loop {
@@ -264,7 +299,7 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Ac
                 return;
             }
         };
-        let (acceptor, ui, commands, session, generation, keys) = (acceptor.clone(), ui.clone(), commands.clone(), session.clone(), generation.clone(), keys.clone());
+        let (acceptor, ui, commands, session, generation, keys, login) = (acceptor.clone(), ui.clone(), commands.clone(), session.clone(), generation.clone(), keys.clone(), login.clone());
         rt::spawn(async move {
             // A local socket: the window itself states the transport on the stream.
             let incoming = Incoming { stated: Stated::OnStream, binding: Vec::new(), source: "local".into() };
@@ -292,7 +327,10 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Ac
             }
             *keys.current.lock().unwrap_or_else(|p| p.into_inner()) = Some((key, end.clone()));
             ui.attach(end);
-            requests::serve(commands, requests, link_window).await;
+            if let Some(login) = &login {
+                login.on_attach();
+            }
+            requests::serve(commands, login, requests, link_window).await;
         });
     }
 }

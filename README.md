@@ -501,8 +501,21 @@ the core's command `core_refused_steps`. The core's command `core_end_all` ends 
 core and cancels its held approvals (`core_ended_all`); the login and the services stay. The window does not show the
 list or offer "end all" yet.
 
-Status: in progress. The core runs in the standalone mode on Linux; the login through the core, the window as the
-core's client (with its pairing dialog) and pairing over SSH, WSS and RDP are still to come.
+With `--server <url>` the core works in the server mode and is the OAuth client of its own device: it registers as
+`<host> (<account>)` at its first login, answers the window's `auth.begin` with the authorization URL (PKCE), and
+exchanges the code when the window hands it the redirect its login view caught (`auth.complete`). The first user who
+logs in owns the core; a login by another user is refused. The core keeps the ticket in its data directory and renews it
+in the background, also with no window attached. Its login gate lets a terminal or a tool call start only with a valid
+ticket: an expired ticket that cannot be renewed refuses new work and ends nothing, while a revoked device, a disabled
+user and `auth.logout` end everything the core runs. `--refresh-token key-store` keeps the refresh token in the
+workstation's key store (the window's local core); the default `window` keeps it in memory and hands every rotation
+to the attached window, which gives it back after a restart, so nothing is stored on a jumphost. The login view's
+connection to the server runs through the core: `relay.open {target: "server"}` reaches the configured server's host
+and port and nothing else. The `auth.*` commands are served only on the window's link, never to an agent's MCP call.
+
+Status: in progress. The core runs on Linux in the standalone mode and, with `--server`, in the server mode with its
+own login; the window as the core's client (its login view, its pairing dialog), single sign-on by delegation to further
+cores, the window's copies of remote cores' refresh tokens, and pairing over SSH, WSS and RDP are still to come.
 
 The services behind the window live in one library without a window, `partnerit-app/crates/services`
 (`partnerit-services`): the MCP host and its tools, the approval gate, the audit log, the leases, secret detection, the
@@ -565,7 +578,7 @@ answer.
 | `e2e-gate.sh` | hold, measured impact, Cancel, Approve, single use, time-out |
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |
 | `e2e-sync.sh`, `e2e-feed.sh`, `e2e-registry.sh` | synchronisation with a real server: exactly-once delivery, the producers, two stations sharing a registry |
-| `e2e-auth.sh` | the application's login library against the real server: login, offline use, renewal, rotation, revocation, logout; the login page and the return page in headless Chromium; login, refresh and refusal over HTTPS (a TLS terminator in a container, a throwaway CA given through `SSL_CERT_FILE`; the application has no other way to add a root) |
+| `e2e-auth.sh` | the application's login library against the real server: login, offline use, renewal, rotation, revocation, logout; the core's login (`core-login`: `auth.begin`, the login view's steps, `auth.complete`, the owner binding, the relay to the server only, an expiry that ends no session, the refresh token handed back after a restart and a stale copy refused, no `auth.*` over MCP, the logout); the login page and the return page in headless Chromium; login, refresh and refusal over HTTPS (a TLS terminator in a container, a throwaway CA given through `SSL_CERT_FILE`; the application has no other way to add a root) |
 | `e2e-keystore.sh` | the real key store: `KeyringTokenStore` against gnome-keyring in a private D-Bus session with throwaway directories (the owner's keyring is never reached), and the `storage` error without a Secret Service or without a session bus (the application then keeps the token in memory for the run). Linux only; Windows Credential Manager and macOS Keychain are not exercised yet |
 
 Useful variables: `PARTNERIT_E2E_ONLY="<case>"` runs only the named cases; `PARTNERIT_E2E_CLIS=` runs no agent case;

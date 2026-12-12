@@ -154,6 +154,14 @@ impl LinkUi {
         }
     }
 
+    /// Asks the attached window one question of the core itself (no session), and waits for its answer: `None` when no
+    /// window is attached, or when the link ends or is replaced before an answer. The answer's value is a `Secret`.
+    pub async fn ask_window(&self, kind: &str, payload: &RawValue) -> Option<Answer> {
+        let (_, end) = self.lock().link.clone().filter(|(_, e)| !e.is_closed())?;
+        let mut asked = end.ask(kind, Some(&self.instance), None, payload).ok()?;
+        asked.answer().await.ok()
+    }
+
     /// Takes a queue's new view: withdraws what left it, asks what is new.
     fn update(&self, queue: &'static str, items: Vec<Item>) {
         let mut st = self.lock();

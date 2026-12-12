@@ -1,5 +1,6 @@
 // Test helper for tests/e2e-auth.sh: the parts of the end-to-end test that are not the application. It plays the
-// browser (the HTTP steps of `login` in partnerit-server/tests/e2e.mjs, with the fake account and its TOTP secret)
+// browser (the HTTP steps of `login` in partnerit-server/tests/e2e.mjs, with the fake account and its TOTP secret), the
+// window's login view (`login-view`: the same steps for an authorization URL a core answered, the redirect caught)
 // and the administrator (create users, set the ticket lifetime, list and revoke devices, revoke sessions).
 // Usage: node helper.mjs <command> [arguments]; the answer is one line of JSON on stdout.
 // Environment: E2E_BASE_URL, E2E_ADMIN_TOTP_FILE, E2E_WORK (a directory for the TOTP secrets of the test users).
@@ -112,6 +113,32 @@ async function browser(authorizeUrl, email) {
 }
 
 /**
+ * What the window's login view does with the authorization URL a core answered (`auth.begin`): the server's two steps,
+ * then the redirect to the loopback address, which the view catches instead of loading. The redirect (it holds the
+ * authorization code) is written to `outFile` (mode 0600) for the caller to pass to `auth.complete`; it is never
+ * printed.
+ */
+async function loginView(authorizeUrl, email, outFile) {
+  appendFileSync(`${WORK}/browser.log`, `${new Date().toISOString()} ${email} login-view\n`)
+  const jar = new Jar()
+  const ip = freshIp()
+  const redirect = new URL(authorizeUrl).searchParams.get('redirect_uri')
+  const authorize = await http('GET', authorizeUrl.slice(B.length), { jar, ip })
+  const loginLocation = authorize.location ?? (authorize.data?.redirect === true ? String(authorize.data.url ?? '') : '')
+  if (!loginLocation.includes('/login?')) return { ok: false, stage: 'authorize', status: authorize.status }
+  const oauthQuery = loginLocation.split('?')[1]
+  let step = await http('POST', '/api/auth/sign-in/email', { jar, ip, json: { email, password: USER_PASSWORD, oauth_query: oauthQuery } })
+  if (step.data?.twoFactorRedirect) {
+    const code = totp(readFileSync(secretFile(email), 'utf8').trim())
+    step = await http('POST', '/api/auth/two-factor/verify-totp', { jar, ip, json: { code, oauth_query: oauthQuery } })
+  }
+  const url = step.data?.url
+  if (!url || !url.startsWith(redirect)) return { ok: false, stage: 'redirect', status: step.status }
+  writeFileSync(outFile, url, { mode: 0o600 })
+  return { ok: true, stage: 'redirect caught' }
+}
+
+/**
  * The real thing: what a person does with the authorization URL, in headless Chromium with a fresh profile (as the web
  * engine runs it), driven over the DevTools protocol: the server's login page renders, the two steps are completed with
  * the fake account and its TOTP code, and the browser lands on the application's loopback return page. Waits are for
@@ -209,6 +236,7 @@ switch (command) {
   case 'revoke-device': { const res = await http('POST', `/api/admin/devices/${args[0]}/revoke`, { jar: await adminJar(), ip: '10.0.0.1', json: {} }); result = { status: res.status }; break }
   case 'revoke-sessions': { const res = await http('POST', `/api/admin/users/${args[0]}/revoke-sessions`, { jar: await adminJar(), ip: '10.0.0.1', json: {} }); result = { status: res.status }; break }
   case 'browser': result = await browser(args[0], args[1]); break
+  case 'login-view': result = await loginView(args[0], args[1], args[2]); break
   case 'chromium': result = await chromium(args[0], args[1]); break
   case 'refresh': {
     // args: device id, a file that holds a refresh token (the token never appears on a command line or in the output)

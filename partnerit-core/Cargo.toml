@@ -27,6 +27,11 @@ test-driver = ["partnerit-mcp/test-driver"]
 name = "ssh_audit"
 required-features = ["test-driver"]
 
+# The login against the real server (partnerit-app/tests/e2e-auth.sh, phase core-login).
+[[example]]
+name = "e2e_login"
+required-features = ["test-driver"]
+
 [dependencies]
 partnerit-pty = { path = "../partnerit-app/crates/pty" }
 partnerit-services = { path = "../partnerit-app/crates/services" }
@@ -38,6 +43,10 @@ partnerit-mcp = { path = "../partnerit-app/crates/mcp" }
 partnerit-identity = { path = "../partnerit-app/crates/identity" }
 # The audit records of pairings and revocations (`window_key_paired`, `window_key_revoked`).
 partnerit-audit = { path = "../partnerit-app/crates/audit" }
+# The login of the server mode (src/login.rs): the core is the OAuth client of its device.
+partnerit-auth = { path = "../partnerit-app/crates/auth" }
+# The server's address: the one destination of `relay.open`.
+url = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "process", "macros", "signal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

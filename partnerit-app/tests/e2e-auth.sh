@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end test of partnerit-auth against the real server: the server fixture (a PostgreSQL container partnerit-test-auth-pg, the
 # migration step, the seeder, the production build on 127.0.0.1), the Rust driver crates/auth/examples/e2e_auth.rs (one
-# phase per run), and tests/auth/helper.mjs (the "browser" and the administrator). Prints one PASS:/FAIL: line per
-# assertion; exits 0 only when every assertion passed. Takes about two minutes: the ticket lifetime is set to 60 s and
+# phase per run), the core's driver partnerit-core/examples/e2e_login.rs (phase core-login: the login through
+# partnerit-core), and tests/auth/helper.mjs (the "browser", the window's login view and the administrator). Prints one PASS:/FAIL: line per
+# assertion; exits 0 only when every assertion passed. Takes about five minutes: the ticket lifetime is set to 60 s and
 # the test waits for it to run out.
 #
 # The key store is a file in a temporary directory; the owner's key store is not touched (the real key stores are
@@ -36,11 +37,18 @@ echo "# building the test driver"
 (cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-auth --example e2e_auth) || { echo "FAIL: the driver did not build"; exit 1; }
 DRIVER=$(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-auth --example e2e_auth --message-format=json 2>/dev/null | grep -o '"executable":"[^"]*e2e_auth"' | tail -1 | cut -d'"' -f4)
 [ -x "$DRIVER" ] || { echo "FAIL: the driver executable was not found"; exit 1; }
+# The core's login (phase core-login): partnerit-core in the driver's process, with the test driver's tool calls.
+CORE_DRIVER=""
+if [ -z "${E2E_ONLY:-}" ] || [[ " $E2E_ONLY " == *" core-login "* ]]; then
+  (cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-core --example e2e_login --features test-driver) || { echo "FAIL: the core's driver did not build"; exit 1; }
+  CORE_DRIVER=$(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-core --example e2e_login --features test-driver --message-format=json 2>/dev/null | grep -o '"executable":"[^"]*e2e_login"' | tail -1 | cut -d'"' -f4)
+  [ -x "$CORE_DRIVER" ] || { echo "FAIL: the core's driver executable was not found"; exit 1; }
+fi
 
 fixture_up || { echo "FAIL: the server fixture did not start"; exit 1; }
 
-# E2E_ONLY="browser-login tls-login" runs only the named phases (those that need no earlier phase: browser-login and the
-# tls-* ones; run tls-login before tls-untrusted and tls-logout).
+# E2E_ONLY="browser-login tls-login" runs only the named phases (those that need no earlier phase: core-login,
+# browser-login and the tls-* ones; run tls-login before tls-untrusted and tls-logout).
 wanted() { [ -z "${E2E_ONLY:-}" ] || [[ " $E2E_ONLY " == *" $1 "* ]]; }
 
 phase() {
@@ -66,6 +74,15 @@ phase crash-recover
 phase revoke-device
 phase revoke-sessions
 phase logout
+
+# ---- the core's login (partnerit-core/examples/e2e_login.rs): auth.begin, the login view's steps (helper.mjs
+# login-view), auth.complete; the owner binding; relay.open to the server only; the login gate; an expiry that ends no
+# session; the refresh token handed back after a restart, a stale copy refused; MCP cannot reach auth.*; the logout.
+if wanted core-login; then
+  echo "# phase core-login"
+  "${LIM[@]}" "$CORE_DRIVER" 2>&1 | tee -a "$LOG"
+  [ "${PIPESTATUS[0]}" -eq 0 ] || FAILS=$((FAILS+1))
+fi
 
 # ---- the real browser: headless Chromium plays the person (the login page, the two steps, the return page)
 if command -v "${E2E_CHROMIUM:-chromium}" >/dev/null 2>&1; then
