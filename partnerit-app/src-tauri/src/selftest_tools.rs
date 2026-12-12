@@ -224,13 +224,18 @@ const LOGIN_SCRIPT: &str = r#"
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
     el.dispatchEvent(new Event('input', { bubbles: true }));
   };
-  let codeSent = null, codeAt = 0;
+  let codeSent = null, codeAt = 0, passwordAt = 0;
+  // The server's page is rendered on the server and then hydrated: until Vue has mounted its app on the root element,
+  // the form has no submit handler yet and the mount resets the fields to the page's own (empty) values. A slow first
+  // view (a cold engine) would lose a fill made before that, so the driver waits for the mount, and fills again when
+  // the password form is still shown five seconds after a submit.
+  const hydrated = () => !!(document.getElementById('__nuxt') || {}).__vue_app__;
   setInterval(() => {
-    if (location.search.length < 2) return;
+    if (location.search.length < 2 || !hydrated()) return;
     const pw = document.querySelector('form[data-form=password]');
-    if (pw && !pw.__sent) {
+    if (pw && Date.now() - passwordAt > 5000) {
       const e = pw.querySelector('input[name=email]'), p = pw.querySelector('input[name=password]');
-      if (e && p) { pw.__sent = true; setValue(e, EMAIL); setValue(p, PASSWORD); setTimeout(() => pw.requestSubmit(), 150); }
+      if (e && p) { passwordAt = Date.now(); setValue(e, EMAIL); setValue(p, PASSWORD); setTimeout(() => pw.requestSubmit(), 150); }
     }
     const cf = document.querySelector('form[data-form=code]');
     const code = window.__partneritTotp;
