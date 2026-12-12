@@ -2,6 +2,7 @@
 // are visibly fake, and nothing here is a credential. scripts/check-no-preview.mjs fails the build if the marker
 // `PREVIEW-ONLY` or these values reach dist/.
 import type {
+  AgentCliState,
   AgentEnded,
   AgentView,
   AppState,
@@ -555,6 +556,30 @@ export const coreSsh: CoreRow = {
   options: ['Port=2222'],
   forward_x11: false,
   forward_agent: false,
+}
+
+/**
+ * The agent CLIs of the core in use (`agent_clis`, crates/services/src/agents.rs). `clis=ok` (default): both logged
+ * in; `mixed`: Claude Code logged in, Copilot CLI not logged in; `missing`: Claude Code found only outside the core's
+ * search path, Copilot CLI not installed; `unknown`: Claude Code's state could not be read.
+ */
+export function agentClis(kind: string | null): AgentCliState[] {
+  const claude: AgentCliState = {
+    cli: 'claude', name: 'Claude Code', command: 'claude', installed: true, program: '/home/operator/.local/bin/claude', outside_path: null,
+    login: 'logged_in', method: 'claude.ai', detail: null, login_command: 'claude auth login',
+  }
+  const copilot: AgentCliState = {
+    cli: 'copilot', name: 'GitHub Copilot CLI', command: 'copilot', installed: true, program: '/usr/local/bin/copilot', outside_path: null,
+    login: 'logged_in', method: 'stored_login', detail: null, login_command: 'copilot login',
+  }
+  if (kind === 'mixed') return [claude, { ...copilot, login: 'not_logged_in', method: null }]
+  if (kind === 'missing')
+    return [
+      { ...claude, installed: false, program: null, outside_path: '/home/operator/.nvm/versions/node/v22.12.0/bin/claude', login: null, method: null },
+      { ...copilot, installed: false, program: null, login: null, method: null },
+    ]
+  if (kind === 'unknown') return [{ ...claude, login: 'unknown', method: null, detail: 'the configuration could not be read' }, copilot]
+  return [claude, copilot]
 }
 
 /** `cores=one` (default): the local core only; `many`: three cores; `remote`: no local core, the WSS core in use;

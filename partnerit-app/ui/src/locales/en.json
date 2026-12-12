@@ -12,23 +12,25 @@
     "logout": "Log out",
     "storeMemory": "No system key store is available. The login is kept in memory only, so you will have to log in every time the application starts.",
     "notice": {
-      "logout": "You have been logged out.",
-      "revoked": "An administrator has ended your access. Log in again.",
+      "logout": "You have been logged out. Everything the PartnerIT core ran for you has ended.",
+      "revoked": "Your access was revoked on the server, and everything the PartnerIT core ran for you has ended. Log in again, or ask your administrator.",
       "offline_grace": "The server could not be reached for too long, so the session ended. Log in again when the server is available.",
       "expired_no_refresh": "Your login has expired. Log in again.",
-      "server_needed": "Your login has expired and the server cannot be reached. The server is needed to continue."
+      "server_needed": "Your login has expired and the server cannot be reached. The server is needed to continue.",
+      "core_needs_login": "The PartnerIT core “{core}” needs a new login: its login has ended, and no other core could sign it in. Log in again."
     },
     "error": {
-      "unreachable": "The server cannot be reached.",
+      "unreachable": "The PartnerIT core cannot reach the server. Check the address, and that the core's computer can connect to the server.",
       "cancelled": "The login was cancelled.",
-      "timeout": "The login did not finish in time.",
+      "timeout": "The login did not finish in time. Log in again.",
       "device_refused": "The server refused this device. Ask an administrator.",
-      "refused": "The server refused the login.",
+      "refused": "The server refused the login. Try again, or ask your administrator whether your account is active.",
       "storage": "The login could not be saved in the system key store.",
       "in_progress": "A login is already in progress.",
-      "protocol": "The answer of the server was not accepted.",
-      "unavailable": "The login could not be set up.",
-      "owner_mismatch": "The PartnerIT core on this computer belongs to another user. Log in with that account."
+      "protocol": "The server's answer was not accepted. Check that the address leads to a PartnerIT server.",
+      "unavailable": "The PartnerIT core could not prepare the login. Try again.",
+      "owner_mismatch": "The PartnerIT core on this computer belongs to another user. Log in with that account.",
+      "certificate": "The server's certificate is not trusted on the PartnerIT core's computer. Ask your administrator to correct the certificate, or to add its certificate authority on that computer."
     },
     "status": {
       "network": "The server cannot be reached. Trying again.",
@@ -39,7 +41,10 @@
     },
     "intro": "Log in with your organisation account to open terminals and start agents.",
     "serverHint": "The address your administrator gave you, for example https://partnerit.example.test",
-    "standaloneHint": "No server? The application can also work standalone. Change the work mode in the settings."
+    "standaloneHint": "No server? The application can also work standalone. Change the work mode in the settings.",
+    "throughCore": "You log in through the PartnerIT core “{core}”.",
+    "waitingHint": "The server's sign-in page is open in a separate window. If you cannot see it, bring it to the front with the button below.",
+    "showView": "Show the login window"
   },
   "terminal": {
     "new": "New terminal",
@@ -83,7 +88,7 @@
     "prompt_not_found": "This question is no longer open.",
     "prompt_answer_kind": "This question needs a different kind of answer.",
     "approval_not_found": "This command no longer waits for a decision.",
-    "agent_cli_missing": "{name} is not installed: the command {command} was not found.",
+    "agent_cli_missing": "{name} is not installed on the PartnerIT core's computer: the command {command} was not found.",
     "agent_cli_unknown": "Unknown agent ({detail}).",
     "agent_directory_invalid": "The working directory does not exist or is not a directory: {detail}",
     "agent_bridge_missing": "A helper program of the application is missing, so agents cannot be started: {detail}",
@@ -101,7 +106,7 @@
     "bad_url": "That is not a web address. Type an address that starts with http:// or https://.",
     "tools_failed": "The application's tools did not start ({reason}). The message at the top of the window says what to do.",
     "login_request_invalid": "The PartnerIT core prepared a login that does not lead to the configured server.",
-    "login_view_failed": "The login window could not be opened: {detail}",
+    "login_view_failed": "The login window could not be opened. Try again; if it keeps failing, restart PartnerIT. Details: {detail}",
     "core_name_invalid": "A name can have at most 64 characters and no control characters.",
     "core_host_invalid": "This is not a host name or an IPv4 address.",
     "core_account_invalid": "An account name has lower-case letters, digits, _ and -, starts with a letter or _, and has at most 32 characters.",
@@ -122,7 +127,8 @@
     "question_not_found": "This question is no longer open.",
     "session_failed_kind": {
       "view_not_open": "The view of this session is no longer open, so your keys and pointer did not reach it. Open the view again."
-    }
+    },
+    "agent_cli_not_logged_in": "{name} is not logged in on the PartnerIT core's computer, so the agent was not started."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -130,7 +136,9 @@
     "standalone": "Standalone",
     "standaloneTip": "Works standalone: no account, no server",
     "standaloneTitle": "Standalone mode",
-    "standaloneNote": "No account and no server. Everything stays on this computer and nothing is synchronised."
+    "standaloneNote": "No account and no server. Everything stays on this computer and nothing is synchronised.",
+    "through": "PartnerIT core “{core}”, signed in through “{through}”",
+    "onCore": "PartnerIT core “{core}”"
   },
   "role": {
     "admin": "administrator",
@@ -354,7 +362,9 @@
       "guardHelp": "The agent runs in a new tab with the application's tools and guards, without your own skills, plugins and instructions.",
       "submit": "Start",
       "cancel": "Cancel",
-      "options": "Agent and directory"
+      "options": "Agent and directory",
+      "notInstalled": "{cli} is not installed on the core in use, so the start will be refused.",
+      "notLoggedIn": "{cli} is not logged in on the core in use, so the start will be refused."
     },
     "starting": "Starting the agent…",
     "guard": {
@@ -395,6 +405,26 @@
       "toastFailed": "{cli} ended unexpectedly",
       "keptToast": "Its tab stays open with the last screen.",
       "show": "Show the tab"
+    },
+    "cliState": {
+      "loggedIn": "Logged in",
+      "notLoggedIn": "Not logged in",
+      "missing": "Not installed",
+      "outsidePath": "Outside the core's search path",
+      "unknown": "Login state unknown"
+    },
+    "cliAdvice": {
+      "outsideBefore": "It was found at",
+      "outsideAfter": ", which is not on the core's search path. Put that directory on PATH in the login profile (~/.profile) of the core's account.",
+      "missingBefore": "Install it on the core's computer where the login shell of the core's account finds it, for example in",
+      "missingAfter": ".",
+      "loginBefore": "Log in on the core's computer, under the core's account, with",
+      "loginAfter": "."
+    },
+    "cliList": {
+      "title": "Agent CLIs",
+      "unread": "The core did not report the state of its agent CLIs.",
+      "reading": "Reading the agent CLIs…"
     }
   },
   "sessions": {
@@ -1649,6 +1679,14 @@
         "handshake_timeout": "Check the network and that the jumphost runs, then try again.",
         "core_link_lost": "Try again: the window links the core anew."
       }
+    },
+    "login": {
+      "signedIn": "Signed in as {name}",
+      "signedInThrough": "Signed in as {name} through the core “{core}”",
+      "through": "Signed in through the core “{core}”",
+      "signedInPlain": "Signed in",
+      "signedOut": "Not signed in",
+      "needsLogin": "Needs a new login"
     }
   }
 }

@@ -12,23 +12,25 @@
     "logout": "Wyloguj",
     "storeMemory": "Brak systemowego magazynu kluczy. Logowanie jest trzymane tylko w pamięci, więc trzeba się logować przy każdym uruchomieniu aplikacji.",
     "notice": {
-      "logout": "Wylogowano.",
-      "revoked": "Administrator zakończył Twój dostęp. Zaloguj się ponownie.",
+      "logout": "Wylogowano. Wszystko, co rdzeń PartnerIT uruchomił dla Ciebie, zostało zakończone.",
+      "revoked": "Dostęp został odebrany na serwerze, a wszystko, co rdzeń PartnerIT uruchomił dla Ciebie, zostało zakończone. Zaloguj się ponownie albo zwróć się do administratora.",
       "offline_grace": "Serwer był niedostępny zbyt długo, więc sesja się zakończyła. Zaloguj się ponownie, gdy serwer będzie dostępny.",
       "expired_no_refresh": "Logowanie wygasło. Zaloguj się ponownie.",
-      "server_needed": "Logowanie wygasło, a serwer jest niedostępny. Aby kontynuować, potrzebny jest serwer."
+      "server_needed": "Logowanie wygasło, a serwer jest niedostępny. Aby kontynuować, potrzebny jest serwer.",
+      "core_needs_login": "Rdzeń PartnerIT „{core}” wymaga ponownego logowania: jego logowanie się skończyło, a żaden inny rdzeń nie mógł go zalogować. Zaloguj się ponownie."
     },
     "error": {
-      "unreachable": "Nie można połączyć się z serwerem.",
+      "unreachable": "Rdzeń PartnerIT nie może połączyć się z serwerem. Sprawdź adres i to, czy komputer rdzenia ma połączenie z serwerem.",
       "cancelled": "Logowanie zostało anulowane.",
-      "timeout": "Logowanie nie zakończyło się w wyznaczonym czasie.",
+      "timeout": "Logowanie nie zakończyło się w wyznaczonym czasie. Zaloguj się ponownie.",
       "device_refused": "Serwer odrzucił to urządzenie. Zwróć się do administratora.",
-      "refused": "Serwer odrzucił logowanie.",
+      "refused": "Serwer odrzucił logowanie. Spróbuj ponownie albo zapytaj administratora, czy Twoje konto jest aktywne.",
       "storage": "Nie udało się zapisać logowania w systemowym magazynie kluczy.",
       "in_progress": "Logowanie już trwa.",
-      "protocol": "Odpowiedź serwera nie została przyjęta.",
-      "unavailable": "Nie udało się przygotować logowania.",
-      "owner_mismatch": "Rdzeń PartnerIT na tym komputerze należy do innego użytkownika. Zaloguj się tamtym kontem."
+      "protocol": "Odpowiedź serwera nie została przyjęta. Sprawdź, czy adres prowadzi do serwera PartnerIT.",
+      "unavailable": "Rdzeń PartnerIT nie mógł przygotować logowania. Spróbuj ponownie.",
+      "owner_mismatch": "Rdzeń PartnerIT na tym komputerze należy do innego użytkownika. Zaloguj się tamtym kontem.",
+      "certificate": "Certyfikat serwera nie jest zaufany na komputerze rdzenia PartnerIT. Poproś administratora o poprawienie certyfikatu albo o dodanie jego urzędu certyfikacji na tamtym komputerze."
     },
     "status": {
       "network": "Nie można połączyć się z serwerem. Próbuję ponownie.",
@@ -39,7 +41,10 @@
     },
     "intro": "Zaloguj się kontem organizacji, aby otwierać terminale i uruchamiać agentów.",
     "serverHint": "Adres od administratora, na przykład https://partnerit.example.test",
-    "standaloneHint": "Nie masz serwera? Aplikacja może też pracować samodzielnie. Tryb pracy zmienisz w ustawieniach."
+    "standaloneHint": "Nie masz serwera? Aplikacja może też pracować samodzielnie. Tryb pracy zmienisz w ustawieniach.",
+    "throughCore": "Logujesz się przez rdzeń PartnerIT „{core}”.",
+    "waitingHint": "Strona logowania serwera jest otwarta w osobnym oknie. Jeśli go nie widać, przywołaj je przyciskiem poniżej.",
+    "showView": "Pokaż okno logowania"
   },
   "terminal": {
     "new": "Nowy terminal",
@@ -83,7 +88,7 @@
     "prompt_not_found": "To pytanie nie jest już otwarte.",
     "prompt_answer_kind": "To pytanie wymaga innego rodzaju odpowiedzi.",
     "approval_not_found": "To polecenie nie czeka już na decyzję.",
-    "agent_cli_missing": "{name} nie jest zainstalowany: nie znaleziono polecenia {command}.",
+    "agent_cli_missing": "{name} nie jest zainstalowany na komputerze rdzenia PartnerIT: nie znaleziono polecenia {command}.",
     "agent_cli_unknown": "Nieznany agent ({detail}).",
     "agent_directory_invalid": "Katalog roboczy nie istnieje albo nie jest katalogiem: {detail}",
     "agent_bridge_missing": "Brakuje programu pomocniczego aplikacji, więc nie można uruchamiać agentów: {detail}",
@@ -101,7 +106,7 @@
     "bad_url": "To nie jest adres WWW. Wpisz adres zaczynający się od http:// albo https://.",
     "tools_failed": "Narzędzia aplikacji nie wystartowały ({reason}). Co zrobić, mówi komunikat u góry okna.",
     "login_request_invalid": "Rdzeń PartnerIT przygotował logowanie, które nie prowadzi do ustawionego serwera.",
-    "login_view_failed": "Nie udało się otworzyć okna logowania: {detail}",
+    "login_view_failed": "Nie udało się otworzyć okna logowania. Spróbuj ponownie, a jeśli to nie pomoże, uruchom PartnerIT ponownie. Szczegóły: {detail}",
     "core_name_invalid": "Nazwa może mieć najwyżej 64 znaki i nie może zawierać znaków sterujących.",
     "core_host_invalid": "To nie jest nazwa hosta ani adres IPv4.",
     "core_account_invalid": "Nazwa konta składa się z małych liter, cyfr, _ i -, zaczyna się literą albo _ i ma najwyżej 32 znaki.",
@@ -122,7 +127,8 @@
     "question_not_found": "To pytanie nie jest już otwarte.",
     "session_failed_kind": {
       "view_not_open": "Widok tej sesji nie jest już otwarty, więc klawisze i ruchy myszy do niej nie dotarły. Otwórz widok ponownie."
-    }
+    },
+    "agent_cli_not_logged_in": "{name} nie jest zalogowany na komputerze rdzenia PartnerIT, więc agent nie został uruchomiony."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -130,7 +136,9 @@
     "standalone": "Samodzielnie",
     "standaloneTip": "Praca samodzielna: bez konta i bez serwera",
     "standaloneTitle": "Tryb samodzielny",
-    "standaloneNote": "Bez konta i bez serwera. Wszystko zostaje na tym komputerze i nic nie jest synchronizowane."
+    "standaloneNote": "Bez konta i bez serwera. Wszystko zostaje na tym komputerze i nic nie jest synchronizowane.",
+    "through": "Rdzeń PartnerIT „{core}”, zalogowany przez „{through}”",
+    "onCore": "Rdzeń PartnerIT „{core}”"
   },
   "role": {
     "admin": "administrator",
@@ -354,7 +362,9 @@
       "guardHelp": "Agent działa w nowej karcie z narzędziami i zabezpieczeniami aplikacji, bez Twoich własnych umiejętności, wtyczek i instrukcji.",
       "submit": "Uruchom",
       "cancel": "Anuluj",
-      "options": "Agent i katalog"
+      "options": "Agent i katalog",
+      "notInstalled": "{cli} nie jest zainstalowany w używanym rdzeniu, więc uruchomienie zostanie odrzucone.",
+      "notLoggedIn": "{cli} nie jest zalogowany w używanym rdzeniu, więc uruchomienie zostanie odrzucone."
     },
     "starting": "Uruchamianie agenta…",
     "guard": {
@@ -395,6 +405,26 @@
       "toastFailed": "{cli} zakończył pracę nieoczekiwanie",
       "keptToast": "Karta zostaje otwarta z ostatnim ekranem.",
       "show": "Pokaż kartę"
+    },
+    "cliState": {
+      "loggedIn": "Zalogowany",
+      "notLoggedIn": "Niezalogowany",
+      "missing": "Niezainstalowany",
+      "outsidePath": "Poza ścieżką wyszukiwania rdzenia",
+      "unknown": "Stan logowania nieznany"
+    },
+    "cliAdvice": {
+      "outsideBefore": "Znaleziono go w",
+      "outsideAfter": ", czyli poza ścieżką wyszukiwania rdzenia. Dodaj ten katalog do PATH w profilu logowania (~/.profile) konta rdzenia.",
+      "missingBefore": "Zainstaluj go na komputerze rdzenia tam, gdzie znajdzie go powłoka logowania konta rdzenia, na przykład w",
+      "missingAfter": ".",
+      "loginBefore": "Zaloguj się na komputerze rdzenia, na koncie rdzenia, poleceniem",
+      "loginAfter": "."
+    },
+    "cliList": {
+      "title": "Programy agentów",
+      "unread": "Rdzeń nie podał stanu programów agentów.",
+      "reading": "Odczytywanie programów agentów…"
     }
   },
   "sessions": {
@@ -1649,6 +1679,14 @@
         "handshake_timeout": "Sprawdź sieć i to, czy jumphost działa, a potem spróbuj ponownie.",
         "core_link_lost": "Spróbuj ponownie: okno połączy się z rdzeniem od nowa."
       }
+    },
+    "login": {
+      "signedIn": "Zalogowano jako {name}",
+      "signedInThrough": "Zalogowano jako {name} przez rdzeń „{core}”",
+      "through": "Zalogowano przez rdzeń „{core}”",
+      "signedInPlain": "Zalogowano",
+      "signedOut": "Nie zalogowano",
+      "needsLogin": "Wymaga ponownego logowania"
     }
   }
 }

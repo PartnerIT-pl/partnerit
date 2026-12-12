@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The account menu at the end of the top bar (ui-components/menu): the account's display name (its id when it has
-// none; a long name wraps in the menu head and the hint, components.css) and roles, the keyboard
+// none; a long name wraps in the menu head and the hint, components.css), roles and the PartnerIT core it is signed in on
+// (and the core it was signed in through, after a single sign-on), the keyboard
 // shortcuts, the settings and "Log out". In the standalone work mode there is no account: the same place says that
 // the application works standalone, and its menu has the shortcuts and the settings but no "Log out". The menu is a
 // `popover="auto"` placed under its button with anchor positioning; without popover support it is a plain hidden element that this script opens, places and closes (Escape, a click outside,
@@ -9,6 +10,7 @@
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../api'
+import { activeCore, coreLabel, coreLogin, cores, throughLabel } from '../cores'
 import { has } from '../features'
 import { keysOf } from '../keyboard'
 import { ui } from '../panels'
@@ -22,6 +24,16 @@ const standalone = computed(() => isStandalone())
 const roles = computed(() =>
   (state.value.account?.roles ?? []).map((r) => (te(`role.${r}`) ? t(`role.${r}`) : r)).join(', '),
 )
+// Where the account is signed in: through which core, after a single sign-on; else the core in use, when there are
+// several or it is not this computer's.
+const coreLine = computed(() => {
+  const row = activeCore()
+  if (!row) return null
+  const through = throughLabel(t, coreLogin(row))
+  if (through) return t('account.through', { core: coreLabel(t, row), through })
+  if (row.transport !== 'local' || (cores.view?.cores.length ?? 0) > 1) return t('account.onCore', { core: coreLabel(t, row) })
+  return null
+})
 const trigger = ref<HTMLButtonElement | null>(null)
 const menu = ref<HTMLElement | null>(null)
 const list = ref<HTMLElement | null>(null)
@@ -165,6 +177,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
       <div v-else-if="state.account" class="menu-head" data-testid="account">
         <span>{{ t('account.signedIn', { id: state.account.name || state.account.id }) }}</span>
         <span class="muted" data-testid="account-roles">{{ roles }}</span>
+        <span v-if="coreLine" class="muted" data-testid="account-core">{{ coreLine }}</span>
       </div>
       <div
         ref="list"

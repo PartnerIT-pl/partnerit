@@ -56,8 +56,35 @@
 
 .login-waiting {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-2);
+}
+
+.login-waiting > .loading {
+  padding: 0;
+}
+
+.login-waiting-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+/* The core the login goes through: one quiet line under the introduction. */
+.login-core {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.login-core > .icon {
+  flex: none;
+  margin-block-start: 0.15em;
 }
 
 /* The way into the settings, under everything else on the login screen. */
@@ -259,11 +286,6 @@
 
   .login-form {
     padding: var(--space-3);
-  }
-
-  /* The ring keeps its place under the start of the form's fields. */
-  .login-waiting > .loading {
-    padding: 0 var(--space-3);
   }
 }
 
@@ -615,6 +637,74 @@
 
 .core-row-link[data-tone='danger'] {
   color: var(--danger);
+}
+
+/* The state of an agent CLI under its name in the start dialog: quiet; a state the core would refuse is put into words
+   by the message under the choices. */
+.choice-note {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+/* The agent CLIs of the core in use: a small titled list under the row's words; the icon and the words carry the
+   state, the colour of the icon only repeats it. */
+.core-clis {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-block-start: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+.core-clis-title {
+  margin: 0;
+  font-size: inherit;
+  font-weight: var(--weight-strong);
+}
+
+.core-clis-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.core-cli {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.core-cli > .icon {
+  flex: none;
+  margin-block-start: 0.15em;
+  color: var(--text-muted);
+}
+
+.core-cli[data-tone='success'] > .icon {
+  color: var(--success);
+}
+
+.core-cli[data-tone='warning'] > .icon {
+  color: var(--warning);
+}
+
+.core-cli-text {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.core-cli-name {
+  font-weight: var(--weight-strong);
+}
+
+.core-cli-advice {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .core-row-actions {
@@ -1085,6 +1175,18 @@
 
 .term-status .loading {
   padding: 0;
+}
+
+/* A refusal and, under it, what to do about it. */
+.term-status-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.term-status-hint {
+  color: var(--text-muted);
 }
 
 .term-status[data-tone='danger'] {

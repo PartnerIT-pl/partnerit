@@ -626,6 +626,21 @@ const VIEWS = [
   ['core-question', 'screen=workspace&tab=1&dialog=core-question&questions=2'],
   ['core-question-login', 'screen=login&dialog=core-question'],
   ['settings-pinned-core', 'dialog=settings&pinned=core'],
+  // The login through a core: the core named, the wait for the login window, how a login ended, why the screen is shown;
+  // the cores' logins and agent CLIs in the settings; the start dialog and the tab of a launch the core refused.
+  ['login-core-remote', 'screen=login&cores=remote'],
+  ['login-waiting-core', 'screen=login-waiting&cores=many'],
+  ['login-unreachable', 'screen=login-error&loginerror=unreachable'],
+  ['login-certificate', 'screen=login-error&loginerror=certificate&cores=remote'],
+  ['login-logout', 'screen=login&notice=logout'],
+  ['login-needs-core', 'screen=login&notice=core_needs_login&cores=many'],
+  ['login-view-failed', 'screen=login&problem=login_view_failed'],
+  ['cores-list-login', 'dialog=cores&cores=many&login=through&clis=mixed'],
+  ['cores-list-clis-missing', 'dialog=cores&clis=missing'],
+  ['account-menu-through', 'menu=account&cores=many&login=through&account=long'],
+  ['agent-start-clis', 'dialog=agent&clis=missing'],
+  ['agent-refused-login', 'tab=3&agenterror=notloggedin'],
+  ['agent-refused-outside', 'tab=3&agenterror=outside'],
 ]
 const VARIANTS = [
   ['light', { dark: false }, ''],
@@ -645,7 +660,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
+const CRAMPED = new Set(['login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -679,6 +694,16 @@ if (!args.includes('--no-shots')) {
       if (view === 'audit-launch-warnings') {
         await evaluate(`document.querySelector('[data-testid=audit-row][data-kind=agent_launch_warnings]')?.scrollIntoView({ block: 'center' })`)
         await sleep(200)
+      }
+      // The wait with the keyboard on "Show the login window", as after Log in, to show its focus ring.
+      if (view === 'login-waiting-core') {
+        await evaluate(`document.querySelector('[data-testid=login-show]')?.focus({ focusVisible: true })`)
+        await sleep(200)
+      }
+      // Log in pressed, and the login window could not be opened.
+      if (view === 'login-view-failed') {
+        await evaluate(`document.querySelector('[data-testid=login-button]')?.click()`)
+        await sleep(300)
       }
       if (view === 'kb-clone-tip') {
         await evaluate(`document.querySelector('[data-testid=kb-host][data-clones][aria-current=true]')?.focus()`)

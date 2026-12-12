@@ -7,8 +7,8 @@
 // person, or by Rust after its address.
 import { listen } from '@tauri-apps/api/event'
 import { reactive, watch } from 'vue'
-import { coresApi, type ApiError, type CoreLinkState, type CoreQuestion, type CoreRow, type CoresView } from './api'
-import { app } from './state'
+import { coresApi, type ApiError, type CoreLinkState, type CoreLogin, type CoreQuestion, type CoreRow, type CoresView } from './api'
+import { app, isStandalone } from './state'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
@@ -106,6 +106,44 @@ export function coreErrorText(t: T, te: Te, e: ApiError): string {
   if (te(`cores.link.${e.code}`)) return t(`cores.link.${e.code}`)
   return t('errors.unknown', { detail: e.code })
 }
+
+// ---- the login of a core
+
+/**
+ * The login of a core as far as the window knows it: the core's own (`row.login`) when Rust sends it, else for the core
+ * in use what the application's state says (the workspace with an account: signed in; the login screen: not signed in,
+ * or in need of a new login). Null when nothing is known (another core, a link that is not up, the standalone mode).
+ */
+export function coreLogin(row: CoreRow): CoreLogin | null {
+  const s = app.state
+  if (!s || isStandalone() || s.dev_no_login) return null
+  if (row.login) return row.login
+  if (!row.active || s.core?.state !== 'linked') return null
+  if (s.screen === 'workspace' && s.account) return { state: 'signed_in', name: s.account.name || s.account.id, through: null }
+  if (s.screen === 'login') return { state: s.notice === 'core_needs_login' ? 'needs_login' : 'signed_out' }
+  return null
+}
+
+/** The core a login came through, by its name on screen; null after an interactive login. */
+export function throughLabel(t: T, login: CoreLogin | null): string | null {
+  if (!login?.through) return null
+  const row = cores.view?.cores.find((c) => c.id === login.through)
+  return row ? coreLabel(t, row) : login.through
+}
+
+/** A core's login in words: "Signed in as Anna Nowak", "… through the core Jumphost", "Not signed in", "Needs a new login". */
+export function loginText(t: T, login: CoreLogin): string {
+  if (login.state === 'signed_in') {
+    const through = throughLabel(t, login)
+    if (through) return login.name ? t('cores.login.signedInThrough', { name: login.name, core: through }) : t('cores.login.through', { core: through })
+    return login.name ? t('cores.login.signedIn', { name: login.name }) : t('cores.login.signedInPlain')
+  }
+  return t(login.state === 'needs_login' ? 'cores.login.needsLogin' : 'cores.login.signedOut')
+}
+
+/** The tone of a login: signed in is a success, a login that ended needs attention, none yet is neutral. */
+export const loginTone = (login: CoreLogin): 'success' | 'neutral' | 'warning' =>
+  login.state === 'signed_in' ? 'success' : login.state === 'needs_login' ? 'warning' : 'neutral'
 
 // ---- the pairing code: 16 characters of Crockford's base32, shown in four groups (`ABCD-EFGH-JKMN-PQRS`)
 

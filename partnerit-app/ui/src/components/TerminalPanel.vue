@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError } from '../api'
+import { cliAdvice } from '../agent-clis'
 import { agentOf, endedOf, sessionOf } from '../services'
 import { agentEndText, closeText, errorText } from '../text'
 import { withKeys } from '../keyboard'
@@ -48,6 +49,18 @@ const endedText = computed(() => (ended.value ? agentEndText(t, t(`agent.cli.${e
 const viewed = computed(() => (props.tab.view ? sessionOf(props.tab.view) : undefined))
 const paused = computed(() => Boolean(viewed.value?.paused))
 const problem = ref<string | null>(null)
+// An agent launch the core refused for its CLI: what to do on the core's computer, under the refusal.
+const cliFix = computed(() => {
+  const e = session.state.status === 'error' ? session.state.error : null
+  if (!e || (e.code !== 'agent_cli_missing' && e.code !== 'agent_cli_not_logged_in')) return null
+  const d = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>
+  return cliAdvice(t, {
+    installed: e.code === 'agent_cli_not_logged_in',
+    outside_path: typeof d.outside_path === 'string' ? d.outside_path : null,
+    login: e.code === 'agent_cli_not_logged_in' ? 'not_logged_in' : null,
+    login_command: typeof d.login_command === 'string' ? d.login_command : null,
+  })
+})
 watchEffect(() => {
   if (props.tab.view) session.term.options.disableStdin = !paused.value
 })
@@ -184,7 +197,13 @@ watch(
       <LoadingState :label="tab.agent ? t('agent.starting') : t('terminal.starting')" :text="tab.agent ? t('agent.starting') : t('terminal.starting')" />
     </div>
     <p v-else-if="session.state.status === 'error' && session.state.error" class="term-status" data-tone="danger" role="alert">
-      <Icon name="alert" /><span data-testid="terminal-error">{{ errorText(t, te, session.state.error) }}</span>
+      <Icon name="alert" />
+      <span class="term-status-text">
+        <span data-testid="terminal-error">{{ errorText(t, te, session.state.error) }}</span>
+        <span v-if="cliFix" class="term-status-hint" data-testid="terminal-error-hint">
+          {{ cliFix.before }} <code class="core-literal">{{ cliFix.literal }}</code>{{ cliFix.after }}
+        </span>
+      </span>
     </p>
     <!-- An agent's tab says how it ended in the bar above; while its launch is still listed, its end is being settled. -->
     <p v-else-if="session.state.close && !ended && !agent" class="term-status" data-tone="neutral" role="status">

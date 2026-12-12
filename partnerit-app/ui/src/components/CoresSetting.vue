@@ -6,12 +6,17 @@
 // start and cannot be removed), "Pair again…" for a WSS core whose certificate or key is no longer accepted. "Add a
 // core…" opens the registration. Removing asks first (CoreRemoveConfirm.vue).
 //
+// A row also says the core's login when the window knows it (signed in as whom, through which core after a single
+// sign-on, not signed in, in need of a new login), and the row of the core in use lists its agent CLIs: installed or
+// not, logged in or not, and what to do on the core's computer when a launch would be refused.
+//
 // While a question of this setting is open the settings stay open under it but are not painted (`under`), as for the
 // change of the work mode.
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow } from '../api'
-import { coreAddress, coreErrorText, coreLabel, cores, linkReason, linkShort, linkTone, transportText } from '../cores'
+import { agentClis, cliAdvice, cliStateText, cliTone, readAgentClis } from '../agent-clis'
+import { coreAddress, coreErrorText, coreLabel, coreLogin, cores, linkReason, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
 import { ui } from '../panels'
 import { app } from '../state'
 import CoreAddDialog from './CoreAddDialog.vue'
@@ -23,6 +28,8 @@ const { t, te } = useI18n()
 
 const TRANSPORT_ICON: Record<CoreRow['transport'], IconName> = { local: 'monitor', wss: 'globe', ssh: 'terminal' }
 const LINK_ICON: Record<string, IconName> = { success: 'check', neutral: 'refresh', warning: 'alert', danger: 'alert' }
+const LOGIN_ICON: Record<string, IconName> = { signed_in: 'user', signed_out: 'user', needs_login: 'alert' }
+const CLI_ICON: Record<string, IconName> = { success: 'check', warning: 'alert', neutral: 'question' }
 /** The link failures a new pairing of a WSS core repairs. */
 const REPAIR = ['untrusted_certificate', 'window_key_not_accepted']
 
@@ -37,6 +44,17 @@ const adding = ref<null | { preset?: { name?: string; host?: string; port?: numb
 const heading = ref<HTMLElement | null>(null)
 const list = ref<HTMLElement | null>(null)
 const addButton = ref<HTMLButtonElement | null>(null)
+
+// The agent CLIs of the core in use, where agents can be started (the workspace), read again whenever its link comes up
+// (another core, a link back).
+const clisShown = computed(() => link.value?.state === 'linked' && app.state?.screen === 'workspace')
+watch(
+  () => (clisShown.value && link.value?.state === 'linked' ? `${app.state?.active_core}:${link.value.instance}` : null),
+  (key) => {
+    if (key) void readAgentClis()
+  },
+  { immediate: true },
+)
 
 onMounted(async () => {
   // Opened from the core indicator of the status bar: the keyboard starts at this setting.
@@ -144,6 +162,26 @@ async function cancelAdd(): Promise<void> {
               <template v-if="linkFailed">: {{ linkReason(t, te, linkFailed.code) }}</template>
             </span>
           </p>
+          <p v-if="coreLogin(row)" class="core-row-link" :data-tone="loginTone(coreLogin(row)!)" data-testid="core-row-login" :data-state="coreLogin(row)!.state">
+            <Icon :name="LOGIN_ICON[coreLogin(row)!.state]" />
+            <span>{{ loginText(t, coreLogin(row)!) }}</span>
+          </p>
+          <div v-if="row.active && clisShown" class="core-clis" data-testid="core-clis">
+            <h4 :id="`${rowId(row)}-clis`" class="core-clis-title">{{ t('agent.cliList.title') }}</h4>
+            <p v-if="agentClis.failed" class="core-row-meta" data-testid="core-clis-unread">{{ t('agent.cliList.unread') }}</p>
+            <p v-else-if="!agentClis.list" class="core-row-meta">{{ t('agent.cliList.reading') }}</p>
+            <ul v-else class="core-clis-list" :aria-labelledby="`${rowId(row)}-clis`">
+              <li v-for="c in agentClis.list" :key="c.cli" class="core-cli" data-testid="core-cli" :data-cli="c.cli" :data-tone="cliTone(c)">
+                <Icon :name="CLI_ICON[cliTone(c)]" />
+                <span class="core-cli-text">
+                  <span><span class="core-cli-name">{{ t(`agent.cli.${c.cli}`) }}</span>: {{ cliStateText(t, c) }}</span>
+                  <span v-if="cliAdvice(t, c)" class="core-cli-advice">
+                    {{ cliAdvice(t, c)!.before }} <code class="core-literal">{{ cliAdvice(t, c)!.literal }}</code>{{ cliAdvice(t, c)!.after }}
+                  </span>
+                </span>
+              </li>
+            </ul>
+          </div>
         </div>
         <div class="core-row-actions">
           <button

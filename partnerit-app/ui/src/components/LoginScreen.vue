@@ -4,10 +4,16 @@
 // the error; a failed submit puts
 // the keyboard on the field. The submit button is never disabled to block validation (forms/forms). Under the form is
 // the way into the settings: a user who chose the server mode and has no server changes the work mode there.
-import { computed, ref, watch } from 'vue'
+//
+// The login runs through the PartnerIT core in use, which is named here when it is a remote core or one of several.
+// While the login window is open the form says so, and offers Cancel and "Show the login window" (it may be hidden
+// behind this one); the field cannot change meanwhile. How the last login ended, or why the person is here (a logout,
+// a revocation, a core that needs a new login), is said above or under the form in words, never as a code.
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError } from '../api'
 import { ui } from '../panels'
+import { activeCore, coreLabel, cores } from '../cores'
 import { app } from '../state'
 import { errorText } from '../text'
 import FormField from './ui/FormField.vue'
@@ -30,7 +36,16 @@ watch(
   },
 )
 
-const noticeText = computed(() => (state.value.notice ? t(`login.notice.${state.value.notice}`) : null))
+// The core the login goes through, named when it is not plainly "this computer": a remote core, or one of several.
+const core = computed(() => activeCore())
+const coreName = computed(() => coreLabel(t, core.value))
+const showCore = computed(() => Boolean(core.value && (core.value.transport !== 'local' || (cores.view?.cores.length ?? 0) > 1)))
+
+// A notice this page does not know yet is left out rather than shown as its key.
+const noticeText = computed(() => {
+  const code = state.value.notice
+  return code && te(`login.notice.${code}`) ? t(`login.notice.${code}`, { core: coreName.value }) : null
+})
 // A code this page does not know yet still gets words, not its key.
 const errorTextLogin = computed(() => {
   const code = state.value.login_error
@@ -80,8 +95,26 @@ async function submit() {
   }
 }
 
+// The button that had the keyboard goes when the wait begins or ends: the keyboard moves to the one in its place,
+// unless it is somewhere else already.
+watch(
+  () => state.value.login_waiting,
+  async (waiting) => {
+    await nextTick()
+    const lost = !document.activeElement || document.activeElement === document.body
+    if (lost) document.querySelector<HTMLElement>(waiting ? '[data-testid=login-show]' : '[data-testid=login-button]')?.focus()
+  },
+)
+
 function cancel() {
   void api.loginCancel().catch(() => {})
+}
+
+// Log in again while the view is open brings that view to the front (login_view.rs): the way back to a login window
+// hidden behind this one.
+function showView() {
+  problem.value = null
+  void api.loginStart().catch((e) => (problem.value = errorText(t, te, asApiError(e))))
 }
 </script>
 
@@ -92,6 +125,9 @@ function cancel() {
         <h1 class="brand-heading"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></h1>
       </header>
       <p class="muted">{{ t('login.intro') }}</p>
+      <p v-if="showCore" class="login-core" data-testid="login-core" :data-core="core!.id">
+        <Icon name="server" /><span>{{ t('login.throughCore', { core: coreName }) }}</span>
+      </p>
       <p v-if="noticeText" class="message" data-tone="info" data-testid="login-notice" :data-code="state.notice">
         <Icon name="info" />{{ noticeText }}
       </p>
@@ -129,16 +165,22 @@ function cancel() {
           {{ t('login.serverFromEnvironment') }}
         </p>
         <p v-if="serverError" class="message" data-tone="danger" data-testid="server-error"><Icon name="alert" />{{ serverError }}</p>
+        <div v-if="state.login_waiting" class="login-waiting" role="status">
+          <LoadingState :label="t('login.waiting')" />
+          <div class="login-waiting-text">
+            <p data-testid="login-waiting">{{ t('login.waiting') }}</p>
+            <p class="field-hint">{{ t('login.waitingHint') }}</p>
+          </div>
+        </div>
         <div class="actions">
           <button v-if="!state.login_waiting" type="submit" class="btn btn-primary" data-testid="login-button">{{ t('login.submit') }}</button>
-          <button v-else type="button" class="btn" data-testid="login-cancel" @click="cancel">{{ t('login.cancel') }}</button>
+          <template v-else>
+            <button type="button" class="btn" data-testid="login-cancel" @click="cancel">{{ t('login.cancel') }}</button>
+            <button type="button" class="btn btn-primary" data-testid="login-show" @click="showView">{{ t('login.showView') }}</button>
+          </template>
         </div>
       </form>
-      <div v-if="state.login_waiting" class="login-waiting" role="status">
-        <LoadingState :label="t('login.waiting')" />
-        <p data-testid="login-waiting">{{ t('login.waiting') }}</p>
-      </div>
-      <p v-else-if="errorTextLogin" class="message" data-tone="danger" role="alert" data-testid="login-error" :data-code="state.login_error">
+      <p v-if="!state.login_waiting && errorTextLogin" class="message" data-tone="danger" role="alert" data-testid="login-error" :data-code="state.login_error">
         <Icon name="alert" />{{ errorTextLogin }}
       </p>
       <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="login-problem"><Icon name="alert" />{{ problem }}</p>

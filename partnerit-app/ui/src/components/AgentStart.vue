@@ -1,8 +1,12 @@
 <script setup lang="ts">
 // The "Start agent" dialog: which CLI and in which directory. The agent then runs in a new tab, guarded by the
-// application; errors of the start (CLI not installed, no such directory) are shown in that tab. Mounted only while
-// open; Escape, a click outside and Cancel close it.
+// application; errors of the start (CLI not installed, no such directory) are shown in that tab. Each CLI says its
+// state on the PartnerIT core in use, and one the core would refuse says what to do on the core's computer. Mounted
+// only while open; Escape, a click outside and Cancel close it.
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { agentClis, cliAdvice, cliStateText, cliTone, readAgentClis } from '../agent-clis'
+import type { AgentCliState } from '../api'
 import { openAgentTab } from '../workspace'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
@@ -15,6 +19,16 @@ const { t } = useI18n()
 // The last choice stays while the window is open (module state outlives the dialog).
 const cli = choice.cli
 const directory = choice.directory
+
+// The state of each CLI on the core in use, read as the dialog opens. A CLI the core would refuse (not installed, not
+// logged in) is said under the choice with what to do; the start is still offered, and the tab says the refusal.
+void readAgentClis()
+const stateOf = (c: AgentCli): AgentCliState | undefined => agentClis.list?.find((s) => s.cli === c)
+const refusal = computed(() => {
+  const state = stateOf(cli.value)
+  const advice = state ? cliAdvice(t, state) : null
+  return state && advice ? { state, advice } : null
+})
 
 function start(): void {
   openAgentTab(cli.value, directory.value.trim())
@@ -42,9 +56,19 @@ const choice = { cli: ref<AgentCli>('claude'), directory: ref('~') }
         <legend>{{ t('agent.start.cli') }}</legend>
         <label v-for="c in (['claude', 'copilot'] as const)" :key="c" class="choice">
           <input v-model="cli" type="radio" name="agent-cli" :value="c" :data-testid="`agent-cli-${c}`" />
-          {{ t(`agent.cli.${c}`) }}
+          <span>
+            {{ t(`agent.cli.${c}`) }}
+            <span v-if="stateOf(c)" class="choice-note" :data-tone="cliTone(stateOf(c)!)" :data-testid="`agent-cli-state-${c}`">{{ cliStateText(t, stateOf(c)!) }}</span>
+          </span>
         </label>
       </fieldset>
+      <p v-if="refusal" class="message" data-tone="warning" data-testid="agent-cli-refusal">
+        <Icon name="alert" />
+        <span>
+          {{ t(refusal.state.installed ? 'agent.start.notLoggedIn' : 'agent.start.notInstalled', { cli: t(`agent.cli.${cli}`) }) }}
+          {{ refusal.advice.before }} <code class="core-literal">{{ refusal.advice.literal }}</code>{{ refusal.advice.after }}
+        </span>
+      </p>
       <FormField id="agent-directory" :label="t('agent.start.directory')" :hint="t('agent.start.directoryHelp')">
         <template #default="{ describedby }">
           <input

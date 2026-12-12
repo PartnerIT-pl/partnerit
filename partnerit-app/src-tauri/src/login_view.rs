@@ -24,7 +24,7 @@ use partnerit_link::{ProxyDecision, ProxyLog, RelayProxy};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use tauri::{AppHandle, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager as _, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 /// The login view's window label. No capability names it.
 pub const LABEL: &str = "login";
@@ -173,14 +173,24 @@ impl LoginView {
             }
         };
 
+        // Presentation: a title of its own in the system language, so the view is told from the main window in the
+        // window list; a height that fits a 768-pixel screen with its panels; the keyboard at once; and the main window
+        // as its parent, so the view stays in front of it and the window manager treats it as the application's dialog.
+        let title = partnerit_i18n::t(partnerit_i18n::detect(), "login.view.title");
         let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(shown))
-            .title("PartnerIT")
-            .inner_size(520.0, 760.0)
+            .title(title)
+            .inner_size(520.0, 680.0)
+            .min_inner_size(360.0, 440.0)
             .center()
+            .focused(true)
             .incognito(true)
             .proxy_url(proxy_url)
             .on_navigation(handler)
             .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+        let builder = match app.get_webview_window("main") {
+            Some(main) => builder.parent(&main).map_err(|e| PageError { code: "login_view_failed".into(), data: json!({ "detail": e.to_string() }) })?,
+            None => builder,
+        };
         #[cfg(windows)]
         let dir = std::env::temp_dir().join(format!("partnerit-login-view-{}-{generation}", std::process::id()));
         // WebView2: an own data directory (one browser environment per directory, and the proxy is its argument).

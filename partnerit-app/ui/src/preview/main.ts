@@ -7,6 +7,12 @@
 //   fallback=1            behave as a WebView with none of the newer platform features
 //   missing=a,b           behave as a WebView without the named features of features.ts (the mix of a real WebView)
 //   screen=login|login-waiting|login-error|starting|mode-choice|workspace (default workspace)
+//   loginerror=<code>     with screen=login-error: how the last login ended (`login.error.<code>`, default refused)
+//   notice=<code>         with screen=login: why the login screen is shown (`login.notice.<code>`)
+//   problem=<code>        with screen=login: Log in is refused with this error (`errors.<code>`, e.g. login_view_failed)
+//   login=through         the cores' own logins (cores.rs `login`): the core in use signed in through another core,
+//                         one other core signed in, the rest in need of a new login (with cores=many or remote)
+//   clis=ok|mixed|missing|unknown|fail  the agent CLIs of the core in use (fixtures.ts `agentClis`); fail: no answer
 //   mode=server|standalone the work mode in force (default server); standalone has no account and no synchronisation
 //   pinned=1              the environment variable PARTNERIT_WORK_MODE sets the mode: the settings show it read-only
 //   pinned=core           the local PartnerIT core's configuration locks the mode (source `core`): read-only too
@@ -36,6 +42,8 @@
 //   tabs=mixed            seven more tabs of every kind (desktops, pages, session views, terminals) with long titles
 //   tab=last              the tab opened last is shown (with tabs=mixed: the view of ai-127-0-0-1-vnc-5902)
 //   agenterror=1          the Copilot tab (tab=3) fails to start with a long error
+//   agenterror=notloggedin|missing|outside  the Copilot tab (tab=3) is refused: its CLI is not logged in on the core,
+//                         not installed, or found only outside the core's search path
 //   agent=waiting         the Copilot tab (tab=3) is an interactive launch waiting for the user's first prompt
 //   agent=warnings        the agent of the Claude Code tab (tab=2) was launched with two warnings of its preparation
 //                         (agent=waiting,warnings: both)
@@ -190,6 +198,16 @@ const workMode: WorkModeState = {
 const accountName = F.ACCOUNT_NAMES[q.get('account') ?? ''] ?? null
 /** The list of cores, changed by the cores' commands as the window would change it. */
 let coresList = F.coresView(screen === 'core-setup' ? 'none' : q.get('cores'))
+if (q.get('login') === 'through') {
+  const others = coresList.cores.filter((c) => !c.active)
+  coresList.cores = coresList.cores.map((c) =>
+    c.active
+      ? { ...c, login: { state: 'signed_in', name: 'Anna Example', through: others[0]?.id ?? null } }
+      : c === others[0]
+        ? { ...c, login: { state: 'signed_in', name: 'Anna Example', through: null } }
+        : { ...c, login: { state: 'needs_login' } },
+  )
+}
 const emitCores = () => void emit('cores-changed', coresList)
 /** A link that failed (`link=<code>`), with an English detail as the window words it (fake hosts and versions). */
 const LINK_DETAILS: Record<string, string> = {
@@ -275,7 +293,7 @@ mockIPC(
         if (screen === 'mode-choice') return state('mode_choice')
         if (screen === 'login') return state('login', { notice: q.get('notice') })
         if (screen === 'login-waiting') return state('login', { login_waiting: true })
-        if (screen === 'login-error') return state('login', { login_error: 'refused' })
+        if (screen === 'login-error') return state('login', { login_error: q.get('loginerror') ?? 'refused' })
         if (screen === 'starting') return state('starting')
         if (screen === 'core-setup') return state('core_setup')
         if (screen === 'core-failed') return state('starting')
@@ -329,6 +347,11 @@ mockIPC(
       case 'terminal_resize':
       case 'terminal_close':
       case 'login_start':
+        if (q.get('problem')) throw { code: q.get('problem'), data: { detail: 'the window could not be created: no display' } }
+        return null
+      case 'agent_clis':
+        if (q.get('clis') === 'fail') throw { code: 'core_not_linked' }
+        return F.agentClis(q.get('clis'))
       case 'login_cancel':
       case 'logout':
       case 'server_url_set':
@@ -338,6 +361,13 @@ mockIPC(
       case 'agent_start': {
         const r = args.request as { cli: string }
         if (r.cli === 'copilot' && q.get('agenterror') === '1') throw { code: 'agent_start_failed', data: { detail: F.AGENT_START_ERROR } }
+        if (r.cli === 'copilot' && q.get('agenterror') === 'notloggedin')
+          throw { code: 'agent_cli_not_logged_in', data: { name: 'GitHub Copilot CLI', command: 'copilot', login_command: 'copilot login' } }
+        if (r.cli === 'copilot' && (q.get('agenterror') === 'missing' || q.get('agenterror') === 'outside'))
+          throw {
+            code: 'agent_cli_missing',
+            data: { name: 'GitHub Copilot CLI', command: 'copilot', outside_path: q.get('agenterror') === 'outside' ? '/home/operator/.nvm/versions/node/v22.12.0/bin/copilot' : null },
+          }
         if (r.cli === 'copilot' && q.get('agenterror') === 'tools') throw { code: 'tools_failed', data: F.toolsFailures.audit_locked }
         return agents.find((a) => a.cli === r.cli) ?? F.agents[0]
       }

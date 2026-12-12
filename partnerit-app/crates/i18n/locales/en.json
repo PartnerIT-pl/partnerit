@@ -2,6 +2,7 @@
   "app.title": "PartnerIT",
   "app.stage": "Stage 0",
   "login.required": "Login required",
+  "login.view.title": "Log in to PartnerIT",
   "session.held_by_other_agent": "Held by another agent",
   "session.held_by_agent": "Held by agent {name}",
   "auth.page.success.title": "Signed in",

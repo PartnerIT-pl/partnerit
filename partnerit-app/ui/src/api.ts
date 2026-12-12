@@ -75,6 +75,22 @@ export interface CoreRow {
   core?: { instance: string; host: string | null; account: string | null }
   /** The local core: whether its program is installed and whether it runs. */
   local?: { installed: boolean; running: boolean }
+  /**
+   * The core's login, when the window knows it (job-4lj.49 fills it; until then it is absent and the page says the
+   * login of the core in use from the application's state). `through`: the id of the core on this list whose login
+   * signed this one in (single sign-on); null after an interactive login.
+   */
+  login?: CoreLogin
+}
+
+/**
+ * The login of one core: `signed_in` (with the account's name and, after a delegation, the core it came through),
+ * `signed_out` (no login yet), `needs_login` (its login ended and no other core could sign it in again).
+ */
+export interface CoreLogin {
+  state: 'signed_in' | 'signed_out' | 'needs_login'
+  name?: string | null
+  through?: string | null
 }
 
 /** The list of cores (`cores_list`, the event `cores-changed`). */
@@ -224,6 +240,24 @@ export interface HoldView {
 }
 
 export type AgentCli = 'claude' | 'copilot'
+
+/**
+ * The state of one agent CLI on the core in use (the core's command `agent_clis`, crates/services/src/agents.rs).
+ * `login` is null when the CLI is not installed; `outside_path` names where it was found outside the core's search
+ * path. No credential and no account name is part of it.
+ */
+export interface AgentCliState {
+  cli: AgentCli
+  name: string
+  command: string
+  installed: boolean
+  program: string | null
+  outside_path: string | null
+  login: 'logged_in' | 'not_logged_in' | 'unknown' | null
+  method: string | null
+  detail: string | null
+  login_command: string
+}
 
 /** One agent launch (src-tauri/src/agents.rs). Never a credential or text of the agent's conversation. */
 export interface AgentView {
@@ -731,6 +765,8 @@ export const api = {
   loginStart: () => invoke<void>('login_start'),
   loginCancel: () => invoke<void>('login_cancel'),
   logout: () => invoke<void>('logout'),
+  /** The agent CLIs of the core in use: installed, logged in. */
+  agentClis: () => invoke<AgentCliState[]>('agent_clis'),
   serverUrlSet: (url: string) => invoke<void>('server_url_set', { url }),
   /** Ends every terminal, session and agent and restarts the application in the mode: a normal build does not answer. */
   workModeSet: (mode: WorkMode) => invoke<void>('work_mode_set', { mode }),

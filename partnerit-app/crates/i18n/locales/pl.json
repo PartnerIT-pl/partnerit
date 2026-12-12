@@ -2,6 +2,7 @@
   "app.title": "PartnerIT",
   "app.stage": "Etap 0",
   "login.required": "Wymagane logowanie",
+  "login.view.title": "Logowanie do PartnerIT",
   "session.held_by_other_agent": "Zajęta przez innego agenta",
   "session.held_by_agent": "Zajęta przez agenta {name}",
   "auth.page.success.title": "Zalogowano",
