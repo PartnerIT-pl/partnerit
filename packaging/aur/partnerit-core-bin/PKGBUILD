@@ -33,5 +33,11 @@ prepare() {
 
 package() {
   install -Dm755 root/usr/bin/partnerit-core "$pkgdir/usr/bin/partnerit-core"
+  # The front listener's units, the polkit rule and the user's definition, as in the .deb: installed, not enabled.
+  # pacman's own hooks create the user (systemd-sysusers) and reload the unit files; nothing is enabled or started.
+  install -Dm644 root/usr/lib/systemd/system/partnerit-core-front.service "$pkgdir/usr/lib/systemd/system/partnerit-core-front.service"
+  install -Dm644 root/usr/lib/systemd/system/partnerit-core@.service "$pkgdir/usr/lib/systemd/system/partnerit-core@.service"
+  install -Dm644 root/usr/share/polkit-1/rules.d/50-partnerit-core-front.rules "$pkgdir/usr/share/polkit-1/rules.d/50-partnerit-core-front.rules"
+  install -Dm644 root/usr/lib/sysusers.d/partnerit-core-front.conf "$pkgdir/usr/lib/sysusers.d/partnerit-core-front.conf"
   install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

@@ -738,7 +738,7 @@ impl Services {
         let core = match self.manager.core_now() {
             Ok(core) => core,
             Err(e) => {
-                eprintln!("[PartnerIT] the tools are not started: the terminal service is not ready ({})", e.code);
+                eprintln!("[PartnerIT] the tools are not started: the PartnerIT core is not ready ({})", e.code);
                 return;
             }
         };
