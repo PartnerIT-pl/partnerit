@@ -51,6 +51,12 @@ any other label.
 last welcome gave. `desktop` (the person's `DISPLAY` or `WAYLAND_DISPLAY`, `XAUTHORITY` and session bus, for a local
 core) and `x11` (the X11 forwarding settings of an SSH link) are passed to the core's program as they are.
 
+`desktop` is an object of environment variables. The core takes only the keys `DISPLAY`, `WAYLAND_DISPLAY`,
+`XAUTHORITY` and `DBUS_SESSION_BUS_ADDRESS`, each a non-empty string of at most 4096 bytes without a NUL, and ignores
+every other key and value. It uses them only on a local link: the programs with a graphical interface that it starts
+from then on (the person's terminals, agent launches) get them in place of its own graphical variables. On any other
+link it ignores `desktop` and gives those programs a display session (`view.open` with `kind: "display"`, section 5.4).
+
 **The version.** The core reads the hello's `version` before the rest of it. When it differs from the core's, the core
 refuses with `version_mismatch` and both versions in `versions`, and the window tells the person which side to update.
 There is no negotiation: the two ends must be the same version of PartnerIT.
@@ -259,8 +265,10 @@ Nothing is dropped: a sender that is ahead of the receiver's credit waits.
 
 ### 5.4 Frame streams
 
-`view.open {session}` answers `{"channel":N,"result":{...}}` (the result of `crates/services/src/desktop_view.rs`:
-view, size, control). The core sends the messages of `desktop_view.rs` unchanged: its JSON control messages (`size`,
+`view.open {session, kind}` answers `{"channel":N,"result":{...}}` (the result of `crates/services/src/desktop_view.rs`:
+view, size, control). `kind` is `rdp`, `vnc`, `web` or `display` (a display session of the core: `display-person`, or
+`display-<conversation>` from the `display_sessions` command and event); without it the core tries them in that order
+and opens the first that has a session of that name. A display session's view opens with control `user`. The core sends the messages of `desktop_view.rs` unchanged: its JSON control messages (`size`,
 `pointer`, `closed`) as TEXT, its binary messages (16-byte header, then raw RGBA or a JPEG) as DATA, or, when longer
 than 64 KiB, as PART frames and a final DATA frame that the window joins. The window sends its input events as TEXT and
 ACK after it has drawn binary messages. CLOSE from the core carries a JSON reason; CLOSE from the window leaves the view.
