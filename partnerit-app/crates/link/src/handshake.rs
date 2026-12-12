@@ -857,6 +857,8 @@ pub struct Welcome {
     pub generation: u64,
     /// The pairings and revocations this window has not seen (at most [`MAX_KEY_CHANGES`], the newest).
     pub key_changes: Vec<KeyChange>,
+    /// The window session's event numbers: the link's events continue them (not sent in the welcome).
+    pub events: crate::conn::EventSeq,
 }
 
 /// A handshake whose window key is proved and accepted, or whose window proved the pairing code
@@ -929,7 +931,7 @@ where
             compression: zstd.then_some("zstd"),
         };
         write_message(&mut self.write, &msg).await?;
-        let (end, requests) = CoreEnd::from_parts(self.read, self.write, opts, zstd);
+        let (end, requests) = CoreEnd::from_parts(self.read, self.write, opts, zstd, welcome.events.clone());
         Ok((self.hello, end, requests))
     }
 

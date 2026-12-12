@@ -53,3 +53,12 @@ pub async fn link_local(socket: &Path, hello: &WindowHello<'_>, opts: Options) -
     state_transport(&mut w, Transport::Local).await.map_err(HandshakeError::Io)?;
     pair(r, w, hello, &code, &[], PAIRING_TIME_LIMIT, opts).await
 }
+
+/// The link to the account's core on `socket` for a window whose key the core accepted before: it never pairs, so a key
+/// revoked in the meantime ends in `window_key_not_accepted` instead of a new pairing. The window reconnects this way
+/// after a link broke.
+pub async fn link_local_paired_only(socket: &Path, hello: &WindowHello<'_>, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    let (r, mut w) = open(socket).await?.into_split();
+    state_transport(&mut w, Transport::Local).await.map_err(HandshakeError::Io)?;
+    connect(r, w, hello, &[], WINDOW_TIME_LIMIT, opts).await
+}

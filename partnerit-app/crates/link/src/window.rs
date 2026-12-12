@@ -54,7 +54,7 @@ impl WindowEnd {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (tx, rx) = mpsc::unbounded_channel();
-        let conn = Conn::start(Side::Window, read, write, opts, compression);
+        let conn = Conn::start(Side::Window, read, write, opts, compression, Default::default());
         *lock(&conn.questions) = Some(tx);
         if conn.is_closed() {
             lock(&conn.questions).take();
@@ -100,9 +100,20 @@ impl WindowEnd {
 
     /// Subscribes to the core's events (`ui.subscribe`).
     pub async fn subscribe(&self) -> Result<EventReceiver, CallError> {
+        self.subscribe_since(None).await
+    }
+
+    /// Subscribes to the core's events (`ui.subscribe {since}`). `since`: the number of the last event the window saw of
+    /// the same window session on an earlier link; the channel then starts with a `missed` line when the session emitted
+    /// events the window did not get.
+    pub async fn subscribe_since(&self, since: Option<u64>) -> Result<EventReceiver, CallError> {
         let (shared, rx) = EventReceiver::route();
-        let empty = RawValue::from_string("{}".into()).expect("valid");
-        let raw = self.request("ui.subscribe", &empty, Some(Route::EventsIn(shared))).await?;
+        let params = serde_json::value::to_raw_value(&match since {
+            Some(s) => serde_json::json!({ "since": s }),
+            None => serde_json::json!({}),
+        })
+        .expect("serialises");
+        let raw = self.request("ui.subscribe", &params, Some(Route::EventsIn(shared))).await?;
         #[derive(Deserialize)]
         struct R {
             channel: u32,
@@ -178,6 +189,12 @@ impl WindowEnd {
         self.conn().closed().await
     }
 
+    /// Why the core ended the link, when it said so (`closing`) before closing it; `None` for a link that broke or
+    /// that the window closed.
+    pub fn closing(&self) -> Option<crate::msg::Closing> {
+        lock(&self.conn().closing).clone()
+    }
+
     /// Writes what is queued and ends the link.
     pub fn close(&self) {
         self.conn().close();
@@ -234,6 +251,14 @@ pub(crate) fn on_message(conn: &Arc<Conn>, payload: &[u8]) {
                 Ok(q) => QuestionEvent::Asked(q),
                 Err(_) => return conn.log("malformed question ignored"),
             },
+            // Stored on the link before its end is seen, so whoever waits for the end reads the reason with it.
+            "closing" => {
+                match serde_json::from_str::<crate::msg::Closing>(params.get()) {
+                    Ok(c) => *lock(&conn.closing) = Some(c),
+                    Err(_) => conn.log("malformed closing notification ignored"),
+                }
+                return;
+            }
             "withdrawn" => {
                 #[derive(Deserialize)]
                 struct W {

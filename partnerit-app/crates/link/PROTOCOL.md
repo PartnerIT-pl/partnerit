@@ -115,6 +115,36 @@ its proof, and the core reads it once the welcome has gone out.
 
 The core's program may still refuse a proved window (`Verified::refuse`) with a code and a message of its own.
 
+**The window session.** A core keeps one window session: its id, the window key it belongs to, the resume token of its
+last welcome, and the numbers of its events (section 5.2). A hello's `resume` resumes it when it names the session's id
+and carries that token, and the window proved the key the session belongs to; any other hello (no `resume`, a wrong or
+used token, another key) gets a new session, which replaces the old one. Every welcome carries a fresh token, so a
+token resumes at most once, and a token the window did not receive (the link broke during the welcome) resumes nothing.
+The core keeps the token in memory only; a core that starts again has no session. The window keeps it in memory for the
+core it links. The core's program writes one audit record per link: `core_link_opened` for a new session,
+`core_link_resumed`, and `core_link_closed` when the link ends, with the reason (`ended`, `taken_over`, `replaced`,
+`superseded`, `window_key_revoked`); each names the window (`{key, id, transport}`), the session and the generation.
+
+**Generations.** Every link gets the next generation. Values that belong to a link, the hello's `desktop` (and its
+`x11`, once the core uses them), are given to programs only while that link is the current one: a newer link replaces
+them, and when the current link ends the core gives none of them any more. A link whose handshake finished after a
+newer link attached is closed at once (`superseded`).
+
+**One window per core.** A link that attaches while another is attached becomes the current one. When it resumed the
+attached link's own session (the same window came back before the core saw its old link end) the old link is closed
+(`replaced`). Otherwise the core writes `core_link_taken_over` (the new window and the one before it) and tells the old
+window why before it closes that link: the notification `closing {reason: "taken_over", data: {window, transport}}`
+(section 4). A window that was taken over does not link again by itself, forgets its token, and shows that another
+window has the core; when the person links it again it takes the core back the same way.
+
+**Linking again.** A window whose link broke (no `closing` came) links the same core again after 1, 2, 4, 8, 16 and then
+every 30 s, presenting its token. It does not pair on such a link, so a key revoked meanwhile stays revoked, and it stops
+on a refusal that another try cannot fix (the key, the version, the certificate, the work mode). With the session
+resumed it subscribes with the number of the last event it saw (`ui.subscribe {since}`, section 5.2). It attaches its
+terminals again (each with a paint that carries the history, section 5.3) and opens its desktop views again (each starts
+with its size and a whole picture). A welcome with another core instance means the core was started again: the window's
+terminals and views of the old instance are gone.
+
 **Compression.** The hello's `compression` lists the compressions the window can read; `zstd` is the only one. The
 core answers `compression: "zstd"` in the welcome when it offers it too (`Options::compression`, on by default), and
 then both ends may send ZSTD frames (section 3); without it in both messages neither end sends one, and a ZSTD frame
@@ -241,7 +271,17 @@ Requests carry an `id` and get exactly one reply with the same `id`, with `resul
 another order than the requests. Notifications carry no `id` and get no reply.
 
 The window's requests: `ui.call`, `ui.subscribe`, `terminal.attach`, `relay.open`, `view.open`. Its notification:
-`answer`. The core's notifications: `question`, `withdrawn`.
+`answer`. The core's notifications: `question`, `withdrawn` (section 5.5) and `closing`.
+
+`closing {reason, data}` comes right before the core ends the link on purpose, so the window learns why:
+
+```json
+{"jsonrpc":"2.0","method":"closing","params":{"reason":"taken_over","data":{"window":"w-…","transport":"wss"}}}
+```
+
+`reason` `taken_over`: another window took the core over (`data` names it); `window_key_revoked`: the window's key was
+revoked (`partnerit-core windows revoke`, or the window's own `core_window_unpair`). A link that ends without it broke,
+or the window closed it.
 
 Errors:
 
@@ -279,16 +319,19 @@ written. A next link with that key must pair again.
 
 ### 5.2 Events
 
-`ui.subscribe` (no parameters) answers `{"channel":N,"seq":S}`: the events channel and the sequence number of the last
-event before it. Then the channel carries JSON lines, each ending with `\n`, in DATA frames (a line may be split across
-frames):
+`ui.subscribe {since?}` answers `{"channel":N,"seq":S}`: the events channel and the sequence number of the last event
+before it. `since` is the number of the last event the window saw of the same window session on an earlier link; when
+it differs from `S` (the core emitted events the window did not get, also while no window was attached), the channel's
+first line is `missed` with `S`. Then the channel carries JSON lines, each ending with `\n`, in DATA frames (a line may
+be split across frames):
 
 ```json
 {"type":"event","seq":12,"event":"kb_changed","payload":{...}}
 {"type":"missed","seq":40}
 ```
 
-`seq` grows by one for every event the core emits on the link, whether or not a subscription is open. `event` and
+`seq` grows by one for every event the core emits in the window session, whether or not a subscription is open and
+whether or not a link is attached: a resumed session's events go on from its last number. `event` and
 `payload` are the name and the JSON payload the services emitted (`approvals`, `kb_changed`, session rows, the sync
 status), passed through. Flow control is CREDIT by whole lines (section 7): with more than 1 MiB of lines waiting, the
 waiting lines are dropped, and once the window returns credit it gets one `missed` line with the `seq` of the last event
@@ -304,8 +347,11 @@ bytes, both over the last 2 s.
 `terminal.attach` and `relay.open` take parameters the core's program interprets and answer
 `{"channel":N,"result":{...}}`. Both directions carry DATA, metered by CREDIT (section 7).
 
-A **terminal**: the core queues, in this order, the reply on channel 0, then exactly one DATA frame with the paint, then
-the terminal's bytes from the moment of the paint on. The window sends typed input as DATA, input on the person's behalf
+A **terminal** (`terminal.attach {terminal, history?}`): the core queues, in this order, the reply on channel 0, then
+exactly one DATA frame with the paint, then the terminal's bytes from the moment of the paint on. With `history` (rows,
+at most 10000) the paint starts with up to that many rows of the terminal's history, pushed into the receiver's
+scrollback (`partnerit-core/PROTOCOL.md`, section 5.2), and so does every later paint of the stream; such an attach only
+watches, and the terminal's size stays the one its typing claims. The window sends typed input as DATA, input on the person's behalf
 as AUTOMATIC_INPUT, and RESIZE and FOCUS. When more than 4 MiB of output waits beyond the window's credit, the core
 drops it; once the window returns credit the core sends one new paint (one DATA frame) and the bytes after it. When the
 program ends, the core sends what remains and CLOSE with `{"exit_code","finished_ms","reason","signal"}`. CLOSE from the

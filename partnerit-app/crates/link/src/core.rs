@@ -1,6 +1,6 @@
 //! The core's end of a link: it receives the window's commands and stream requests, sends events, and asks questions.
 
-use crate::conn::{event_line, lock, ByteShared, Conn, EventsOut, Options, Route, Side, EVENTS_BACKLOG};
+use crate::conn::{event_line, lock, missed_line, ByteShared, Conn, EventSeq, EventsOut, Options, Route, Side, EVENTS_BACKLOG};
 use crate::msg::{Answer, AnswerIn, Lost, QuestionEnded};
 use crate::stream::{ByteStream, CoreView, FrameSender};
 use serde::{Deserialize, Serialize};
@@ -201,13 +201,13 @@ impl fmt::Debug for CoreEnd {
 impl CoreEnd {
     /// The core's end over a stream whose handshake is done: only [`crate::Verified::welcome`] opens one, so no
     /// frame of a window is read before its key has been proved.
-    pub(crate) fn from_parts<R, W>(read: R, write: W, opts: Options, compression: bool) -> (CoreEnd, Requests)
+    pub(crate) fn from_parts<R, W>(read: R, write: W, opts: Options, compression: bool, events: EventSeq) -> (CoreEnd, Requests)
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (tx, rx) = mpsc::unbounded_channel();
-        let conn = Conn::start(Side::Core, read, write, opts, compression);
+        let conn = Conn::start(Side::Core, read, write, opts, compression, events);
         *lock(&conn.requests) = Some(tx);
         if conn.is_closed() {
             lock(&conn.requests).take();
@@ -233,9 +233,8 @@ impl CoreEnd {
 
 /// One event to every subscription of a link.
 pub(crate) fn emit_on(conn: &Conn, event: &str, payload: &RawValue) {
-    let mut hub = lock(&conn.events);
-    hub.seq += 1;
-    let seq = hub.seq;
+    let hub = lock(&conn.events);
+    let seq = hub.seq.next();
     if hub.subscribers.is_empty() {
         return;
     }
@@ -290,6 +289,15 @@ impl CoreEnd {
     /// Writes what is queued and ends the link.
     pub fn close(&self) {
         self.conn().close();
+    }
+
+    /// Tells the window why the core ends the link (the notification `closing {reason, data}`), then ends it as
+    /// [`CoreEnd::close`] does. `reason` is a code the window acts on (`taken_over`: another window took the core
+    /// over); `data` says more and is shown, never a secret.
+    pub fn close_because(&self, reason: &str, data: &Value) {
+        let msg = serde_json::to_vec(&json!({"jsonrpc": "2.0", "method": "closing", "params": {"reason": reason, "data": data}})).expect("serialises");
+        self.conn().send_control(&msg);
+        self.close();
     }
 }
 
@@ -375,7 +383,18 @@ pub(crate) fn on_message(conn: &Arc<Conn>, payload: &[u8]) {
             let args = c.args.map(|a| a.to_owned()).unwrap_or_else(|| RawValue::from_string("null".into()).expect("valid"));
             Request::Call(Call { command: c.command, args, reply: Reply::new(conn, id) })
         }
-        "ui.subscribe" => return subscribe(conn, id),
+        "ui.subscribe" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct SubscribeIn {
+                #[serde(default)]
+                since: Option<u64>,
+            }
+            let Ok(p) = serde_json::from_str::<SubscribeIn>(params.get()) else {
+                return refuse("invalid_params", -32602, "ui.subscribe takes {since?}");
+            };
+            return subscribe(conn, id, p.since);
+        }
         "terminal.attach" => Request::Attach(OpenStream { params: params.to_owned(), reply: Reply::new(conn, id), terminal: true }),
         "relay.open" => Request::Relay(OpenStream { params: params.to_owned(), reply: Reply::new(conn, id), terminal: false }),
         "view.open" => Request::View(OpenView { params: params.to_owned(), reply: Reply::new(conn, id) }),
@@ -390,16 +409,23 @@ pub(crate) fn on_message(conn: &Arc<Conn>, payload: &[u8]) {
     }
 }
 
-fn subscribe(conn: &Arc<Conn>, id: &RawValue) {
+/// `since`: the number of the last event the window saw of this window session, on an earlier link. When the session
+/// has emitted others since (or the number is not one of its own), the channel's first line is `missed` with the
+/// session's last number.
+fn subscribe(conn: &Arc<Conn>, id: &RawValue, since: Option<u64>) {
     let mut hub = lock(&conn.events);
     let channel = conn.next_channel.fetch_add(1, Ordering::Relaxed);
     let sub = Arc::new(EventsOut { channel, flow: Default::default(), missed_at: Default::default() });
     lock(&conn.routes).insert(channel, Route::EventsOut(sub.clone()));
-    hub.subscribers.push(sub);
-    let result = serde_json::value::to_raw_value(&json!({"channel": channel, "seq": hub.seq})).expect("serialises");
+    let seq = hub.seq.current();
+    let result = serde_json::value::to_raw_value(&json!({"channel": channel, "seq": seq})).expect("serialises");
     // Queued under the events lock, so no line of this channel can be queued before it.
     let msg = serde_json::to_vec(&Response { jsonrpc: "2.0", id, result: Some(&result), error: None }).expect("serialises");
     conn.send_control(&msg);
+    if since.is_some_and(|s| s != seq) {
+        lock(&sub.flow).push(&conn.out, channel, missed_line(seq), EVENTS_BACKLOG);
+    }
+    hub.subscribers.push(sub);
 }
 
 fn answer(conn: &Arc<Conn>, params: &RawValue) {

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -99,9 +99,36 @@ pub(crate) struct Pending {
     pub(crate) route: Option<Route>,
 }
 
+/// The sequence numbers of the events of one window session (`PROTOCOL.md`, section 5.2). Every link of the session
+/// numbers its events from it ([`crate::Welcome::events`]), and the core's program counts on it the events emitted while
+/// no link is attached ([`EventSeq::skip`]), so a window that subscribes again with the last number it saw learns that
+/// it missed some. A clone counts on the same sequence.
+#[derive(Clone, Debug, Default)]
+pub struct EventSeq(Arc<AtomicU64>);
+
+impl EventSeq {
+    pub fn new() -> EventSeq {
+        EventSeq::default()
+    }
+
+    /// The number of the last event of the session.
+    pub fn current(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Counts one event that no link carried (no window was attached); its number.
+    pub fn skip(&self) -> u64 {
+        self.next()
+    }
+
+    pub(crate) fn next(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::SeqCst) + 1
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct EventsHub {
-    pub(crate) seq: u64,
+    pub(crate) seq: EventSeq,
     pub(crate) subscribers: Vec<Arc<EventsOut>>,
 }
 
@@ -121,6 +148,8 @@ pub(crate) struct Conn {
     pub(crate) pending: Mutex<HashMap<u64, Pending>>,
     pub(crate) next_id: AtomicU64,
     pub(crate) questions: Mutex<Option<mpsc::UnboundedSender<QuestionEvent>>>,
+    /// Why the core ended the link, when it said so before closing it.
+    pub(crate) closing: Mutex<Option<crate::msg::Closing>>,
     // The core's end.
     pub(crate) requests: Mutex<Option<mpsc::UnboundedSender<crate::core::Request>>>,
     pub(crate) asked: Mutex<HashMap<String, oneshot::Sender<Answer>>>,
@@ -134,8 +163,9 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Conn {
-    /// `compression`: both ends offered zstd in the handshake.
-    pub(crate) fn start<R, W>(side: Side, read: R, write: W, opts: Options, compression: bool) -> Arc<Conn>
+    /// `compression`: both ends offered zstd in the handshake. `events` numbers the events the core's end emits (the
+    /// window session's sequence); the window's end passes a fresh one it does not use.
+    pub(crate) fn start<R, W>(side: Side, read: R, write: W, opts: Options, compression: bool, events: EventSeq) -> Arc<Conn>
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
@@ -154,11 +184,12 @@ impl Conn {
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             questions: Mutex::new(None),
+            closing: Mutex::new(None),
             requests: Mutex::new(None),
             asked: Mutex::new(HashMap::new()),
             next_channel: AtomicU32::new(1),
             next_question: AtomicU64::new(1),
-            events: Mutex::new(EventsHub::default()),
+            events: Mutex::new(EventsHub { seq: events, subscribers: Vec::new() }),
         });
         let wconn = conn.clone();
         let writer = tokio::spawn(async move {

@@ -613,3 +613,71 @@ async fn compressed_and_plain_peers_interoperate() {
         }
     }
 }
+
+/// One link of a window session whose events are numbered by `events`.
+async fn link_in_session(events: EventSeq) -> (CoreEnd, Requests, WindowEnd, Questions) {
+    let (a, b) = tokio::io::duplex(256 * 1024);
+    let (core_r, core_w) = tokio::io::split(a);
+    let (window_r, mut window_w) = tokio::io::split(b);
+    let key = WindowKeyPair::generate().unwrap();
+    let acceptor = common::acceptor_for(&key.public(), common::config(), Attempts::default());
+    let core_side = tokio::spawn(async move {
+        let v = acceptor.accept(core_r, core_w, common::incoming("local")).await.unwrap();
+        v.welcome(Welcome { events, ..common::welcome() }, Options::default()).await.unwrap()
+    });
+    state_transport(&mut window_w, Transport::Local).await.unwrap();
+    let (_, w, q) = connect(window_r, window_w, &common::hello(&key), &[], WINDOW_TIME_LIMIT, Options::default()).await.unwrap();
+    let (_, c, r) = core_side.await.unwrap();
+    (c, r, w, q)
+}
+
+#[tokio::test]
+async fn a_session_s_events_go_on_across_its_links_and_a_window_hears_what_it_missed() {
+    let events = EventSeq::new();
+    let (core, _requests, window, _q) = link_in_session(events.clone()).await;
+    let mut sub = window.subscribe().await.unwrap();
+    core.emit("kb_changed", &raw("{}"));
+    core.emit("approvals", &raw("[]"));
+    let mut last = 0;
+    for _ in 0..2 {
+        let Some(EventItem::Event { seq, .. }) = timeout(Duration::from_secs(5), sub.recv()).await.unwrap() else { panic!() };
+        last = seq;
+    }
+    assert_eq!(last, 2);
+    core.close();
+    window.closed().await;
+
+    // No link: the core's program counts the event no window got.
+    assert_eq!(events.skip(), 3);
+
+    let (core, _requests, window, _q) = link_in_session(events.clone()).await;
+    let mut sub = window.subscribe_since(Some(last)).await.unwrap();
+    assert_eq!(sub.seq, 3, "the subscription answers the session's last number");
+    let first = timeout(Duration::from_secs(5), sub.recv()).await.unwrap();
+    assert!(matches!(first, Some(EventItem::Missed { seq: 3 })), "the gap is reported first: {first:?}");
+    core.emit("kb_changed", &raw("{}"));
+    let next = timeout(Duration::from_secs(5), sub.recv()).await.unwrap();
+    assert!(matches!(&next, Some(EventItem::Event { seq: 4, name, .. }) if name == "kb_changed"), "{next:?}");
+
+    // A window that saw everything hears no `missed`.
+    let mut again = window.subscribe_since(Some(4)).await.unwrap();
+    core.emit("approvals", &raw("[]"));
+    let first = timeout(Duration::from_secs(5), again.recv()).await.unwrap();
+    assert!(matches!(first, Some(EventItem::Event { seq: 5, .. })), "{first:?}");
+}
+
+#[tokio::test]
+async fn the_window_learns_why_the_core_closed_its_link() {
+    let (core, _requests, window, _q) = pair().await;
+    core.close_because("taken_over", &json!({"window": "w-other", "transport": "wss"}));
+    timeout(Duration::from_secs(5), window.closed()).await.expect("the link ends");
+    let closing = window.closing().expect("the reason came before the end");
+    assert_eq!(closing.reason, "taken_over");
+    assert_eq!(closing.data, json!({"window": "w-other", "transport": "wss"}));
+
+    // A link that just breaks has no reason.
+    let (core, _requests, window, _q) = pair().await;
+    core.close();
+    timeout(Duration::from_secs(5), window.closed()).await.unwrap();
+    assert_eq!(window.closing(), None);
+}
