@@ -409,8 +409,9 @@ the last of its update (a VNC update is often several rectangles). The window ac
 is acknowledged with its last message. The rest wait in the core. A binary message that is a **whole picture** (one
 rectangle at 0,0 the size of the desktop, flagged as the last of its update) replaces every binary message of its
 channel that has not started to go out; TEXT messages stay, in order. The core sends such a message only as a key and
-starts its cache again after it, and COPY, REF and STORE never have that shape, so what is dropped is never needed. When the update in flight has messages still
-waiting, the picture ends it: the update is acknowledged with the last message that went out. The core's program learns
+starts its cache again after it, and COPY, REF and STORE never have that shape, so what is dropped is never needed.
+When the update in flight has messages still waiting, the picture ends it: the update is acknowledged with the last
+message that went out. The core's program learns
 how many updates it may send again (`ViewEvent::Released`): one for each acknowledged by the window and one for each
 replaced, so the window of `desktop_view.rs` and the link's window agree.
 
