@@ -3793,7 +3793,7 @@ dependencies = [
  "partnerit-link",
  "serde",
  "serde_json",
- "sha1",
+ "sha1 0.11.0",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
