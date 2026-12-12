@@ -225,14 +225,40 @@ export interface HostRow {
 /** A clone of a host record (job-7t6): named when the reader may read it, otherwise only counted. */
 export type DuplicateOf = { host_id: string; machine_name: string; kinds: string[] } | { hidden: true; kinds: string[] }
 
+/** A fact an agent recorded during its work: what it was learned from (basis), over which channel and session, by whom. */
+export interface AgentFact {
+  fact_id: string
+  value: FactValueType
+  subject: string | null
+  /** `ssh`, `rdp`, `web`, ...; open to new names. */
+  channel: string
+  session: string | null
+  basis: string
+  /** `<cli>:<conversation>`. */
+  author: string
+  recorded_at: string | null
+  /** The core that uploaded it; it may be another core than the one of the collected fact. */
+  device: Named | null
+  uploaded_by: Named | null
+}
+
+export type FactValueType = string | number | boolean | string[] | null
+
 export interface Fact {
+  /** `collected`: a collector's fact (it wins for display); `agent`: a key only an agent recorded. */
+  source?: 'collected' | 'agent'
+  /** The agent's fact of the same host and key, when there is one. */
+  agent?: AgentFact | null
+  /** The agent's value differs from the collector's current one; `collected_value` is then the collector's value. */
+  conflict?: boolean
+  collected_value?: FactValueType
   fact_id: string
   host_id: string | null
   host_name?: string | null
   /** The current version of its host and key (older versions are listed with `history=1` and are not). */
   current?: boolean
   key: string
-  value: string | number | boolean | string[] | null
+  value: FactValueType
   collector: string | null
   command: string | null
   collected_at: string | null

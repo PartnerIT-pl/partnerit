@@ -618,6 +618,47 @@
     overflow-wrap: anywhere;
   }
 
+  /* A fact whose agent's value differs from the collector's: the mark, then both values, each named by its source. */
+  .fact-conflict {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-1);
+  }
+
+  .fact-sides,
+  .agent-details {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.125rem var(--space-2);
+    max-inline-size: 100%;
+  }
+
+  .fact-sides dt,
+  .agent-details dt {
+    color: var(--text-muted);
+  }
+
+  .fact-sides dd,
+  .agent-details dd {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* Where an agent's fact comes from, under the collector's source or alone; the details open in place. */
+  .agent-source {
+    display: grid;
+    justify-items: start;
+    gap: 0.125rem;
+  }
+
+  * + .agent-source {
+    margin-block-start: var(--space-2);
+  }
+
+  .agent-source .disclosure {
+    max-inline-size: 100%;
+  }
+
   /* A part of a row that opens in place (the record of a change). */
   .disclosure > summary {
     display: inline-flex;

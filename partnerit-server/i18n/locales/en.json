@@ -727,7 +727,7 @@
     "prefix": "Prefix",
     "area": "Area",
     "hosts": "Hosts",
-    "facts": "Current facts",
+    "facts": "Collected facts",
     "documents": "Documents",
     "notes": "Notes",
     "firstSeen": "First seen",
@@ -753,7 +753,6 @@
     "keyPrefix": "Key starts with",
     "value": "Value",
     "collector": "Collector",
-    "command": "Source command",
     "collected": "Read",
     "confidence": "Confidence",
     "history": "Show superseded values too",
@@ -831,7 +830,7 @@
     "notesUpTo": "written by the time of this version",
     "note": "Note",
     "noteWithoutText": "The note was uploaded without text.",
-    "factsEmptyHint": "Facts appear here once a station has collected them on a host of this system and uploaded them.",
+    "factsEmptyHint": "Facts appear here once a station has collected them on a host of this system, or an agent has recorded them, and they were uploaded.",
     "alsoIn": "Also in:",
     "alsoInColumn": "Also in",
     "clones": {
@@ -841,6 +840,30 @@
       "rdp": "The RDP certificate is the same as on {hosts}.",
       "both": "The SSH host key and the RDP certificate are the same as on {hosts}.",
       "more": "1 other host | {n} other hosts"
+    },
+    "source": "Source",
+    "conflict": "Values differ",
+    "collectorSays": "Collector",
+    "agentSays": "Agent",
+    "agentRecorded": "Recorded by an agent",
+    "agentAlso": "An agent recorded it too",
+    "agentChannel": "over {channel}",
+    "agentSession": "session",
+    "agentDetails": "Basis and author",
+    "agentAuthor": "Author",
+    "agentRecordedAt": "Recorded",
+    "agentCore": "Core",
+    "conversationWhat": "conversation identifier",
+    "channel": {
+      "ssh": "SSH",
+      "rdp": "RDP",
+      "vnc": "VNC",
+      "web": "the web",
+      "local": "a local terminal"
+    },
+    "agentCli": {
+      "claude": "Claude Code",
+      "copilot": "Copilot CLI"
     }
   },
   "confidence": {

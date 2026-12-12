@@ -727,7 +727,7 @@
     "prefix": "Prefiks",
     "area": "Obszar",
     "hosts": "Hosty",
-    "facts": "Aktualne fakty",
+    "facts": "Zebrane fakty",
     "documents": "Dokumenty",
     "notes": "Notatki",
     "firstSeen": "Pierwszy raz",
@@ -753,7 +753,6 @@
     "keyPrefix": "Klucz zaczyna się od",
     "value": "Wartość",
     "collector": "Kolektor",
-    "command": "Polecenie źródłowe",
     "collected": "Odczytano",
     "confidence": "Pewność",
     "history": "Pokaż także zastąpione wartości",
@@ -831,7 +830,7 @@
     "notesUpTo": "napisane do chwili tej wersji",
     "note": "Notatka",
     "noteWithoutText": "Notatkę przesłano bez treści.",
-    "factsEmptyHint": "Fakty pojawią się tutaj, gdy stacja zbierze je na hoście tego systemu i wyśle na serwer.",
+    "factsEmptyHint": "Fakty pojawią się tutaj, gdy stacja zbierze je na hoście tego systemu albo zapisze je agent, a potem trafią na serwer.",
     "alsoIn": "Także w:",
     "alsoInColumn": "Także w",
     "clones": {
@@ -841,6 +840,30 @@
       "rdp": "Certyfikat RDP jest taki sam jak na {hosts}.",
       "both": "Klucz hosta SSH i certyfikat RDP są takie same jak na {hosts}.",
       "more": "1 innym hoście | {n} innych hostach"
+    },
+    "source": "Źródło",
+    "conflict": "Wartości się różnią",
+    "collectorSays": "Kolektor",
+    "agentSays": "Agent",
+    "agentRecorded": "Zapisał agent",
+    "agentAlso": "Zapisał też agent",
+    "agentChannel": "przez {channel}",
+    "agentSession": "sesja",
+    "agentDetails": "Podstawa i autor",
+    "agentAuthor": "Autor",
+    "agentRecordedAt": "Zapisano",
+    "agentCore": "Rdzeń",
+    "conversationWhat": "identyfikator rozmowy",
+    "channel": {
+      "ssh": "SSH",
+      "rdp": "RDP",
+      "vnc": "VNC",
+      "web": "przeglądarkę",
+      "local": "lokalny terminal"
+    },
+    "agentCli": {
+      "claude": "Claude Code",
+      "copilot": "Copilot CLI"
     }
   },
   "confidence": {

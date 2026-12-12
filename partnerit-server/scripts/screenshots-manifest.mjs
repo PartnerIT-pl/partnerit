@@ -274,6 +274,29 @@ export const shots = [
   { name: 'registry-operator', path: '/knowledge/registry', role: 'operatorB', variants: ONE },
   { name: 'downloads', path: '/knowledge/downloads', role: 'manager', variants: MAIN },
   { name: 'system', path: system('s1'), role: 'manager', variants: MAIN },
+  // The agents' facts beside the collected ones (job-4lj.79): the first "Basis and author" is opened from the keyboard
+  // (focus, Enter), with the conflict mark of the backup schedule in view.
+  {
+    name: 'system-agent-facts',
+    path: system('s1'),
+    role: 'manager',
+    variants: ['light', 'dark', 'small', 'scale', 'forced', 'pl', 'pl-dark'],
+    steps: async (page) => {
+      await page.focus('[data-agent-fact] summary')
+      await page.press('Enter')
+    },
+    after: "document.querySelector('[data-agent-fact] details[open]') && document.querySelector('[data-fact-conflict]')",
+  },
+  // The conflict row in the window, for the variants whose whole page is taller than a capture (text at 200 %, a phone).
+  {
+    name: 'system-agent-conflict',
+    path: system('s1'),
+    role: 'manager',
+    variants: ['small', 'scale'],
+    full: false,
+    keyboard: false,
+    steps: (page) => page.evaluate("document.querySelector('[data-fact-conflict]').closest('tr').scrollIntoView({ block: 'start' })"),
+  },
   { name: 'system-history', path: (context) => `${system('s1')(context)}?history=1&include_gone=1`, role: 'manager', variants: STATE },
   { name: 'system-unnamed', path: system('s3'), role: 'manager', variants: STATE },
   { name: 'system-unassigned', path: system('unassigned'), role: 'manager', variants: ONE },

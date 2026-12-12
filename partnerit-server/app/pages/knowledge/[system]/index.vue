@@ -2,6 +2,10 @@
 // One system of the knowledge base: its hosts, its facts with the command each was read with and when, and its
 // documents (GET /api/manager/knowledge/systems/<system>; the facts with their filters and pages come from
 // GET .../systems/<system>/facts). The system is named by the registry when a station uploaded an entry for it.
+// The agents' facts are listed with the collectors' (one row per host and key): a key only an agent recorded is a row of
+// its own, an agent's fact of a key a collector has stands beside the collector's, and a differing value is marked as a
+// conflict with both values shown. The counts of facts (per system, per host) are the collected facts only: the API
+// counts no agents' facts, and a count made from one page of the list would be wrong, so the headers say "collected".
 // A host may be in several systems: the other systems of each host (`system_ids`, `shared`) come in the system's own
 // answer and are shown as information, "also in". The collision badge means only that another system uses the prefix.
 import type { Fact, Page, SystemDetail } from '~/utils/api-types'
@@ -146,7 +150,7 @@ function otherSystems(hostId: string): AlsoIn[] {
                   <SortHeader :list="list" column="key" :label="t('knowledge.key')" />
                   <th scope="col" class="col-main">{{ t('knowledge.value') }}</th>
                   <th scope="col">{{ t('knowledge.host') }}</th>
-                  <th scope="col">{{ t('knowledge.command') }}</th>
+                  <th scope="col">{{ t('knowledge.source') }}</th>
                   <SortHeader :list="list" column="collected_at" :label="t('knowledge.collected')" />
                   <th scope="col">{{ t('knowledge.confidence') }}</th>
                   <th v-if="withState" scope="col">{{ t('knowledge.factState') }}</th>
@@ -155,12 +159,27 @@ function otherSystems(hostId: string): AlsoIn[] {
               <tbody>
                 <tr v-for="fact in facts.data.value.items" :key="fact.fact_id">
                   <th scope="row" :data-label="t('knowledge.key')"><DottedName :value="fact.key" /></th>
-                  <td :data-label="t('knowledge.value')"><FactValue :value="fact.value" /></td>
+                  <td :data-label="t('knowledge.value')">
+                    <div v-if="fact.conflict && fact.agent" class="fact-conflict" data-fact-conflict>
+                      <span class="badge badge-warning"><AppIcon name="conflict" /><span>{{ t('knowledge.conflict') }}</span></span>
+                      <dl class="fact-sides">
+                        <dt>{{ t('knowledge.collectorSays') }}</dt>
+                        <dd><FactValue :value="fact.collected_value ?? fact.value" /></dd>
+                        <dt>{{ t('knowledge.agentSays') }}</dt>
+                        <dd><FactValue :value="fact.agent.value" /></dd>
+                      </dl>
+                    </div>
+                    <FactValue v-else :value="fact.value" />
+                  </td>
                   <td :data-label="t('knowledge.host')"><HostRef :id="fact.host_id" :name="fact.host_name ?? machineOf(fact.host_id)" :with-id="false" /></td>
-                  <td :data-label="t('knowledge.command')">
-                    <code v-if="fact.command" class="command">{{ fact.command }}</code>
-                    <NoValue v-else />
-                    <span v-if="fact.collector" class="cell-sub">{{ t('knowledge.collector') }}: <code>{{ fact.collector }}</code></span>
+                  <td :data-label="t('knowledge.source')" :data-source="fact.source ?? 'collected'">
+                    <AgentSource v-if="fact.source === 'agent' && fact.agent" :agent="fact.agent" />
+                    <template v-else>
+                      <code v-if="fact.command" class="command">{{ fact.command }}</code>
+                      <NoValue v-else />
+                      <span v-if="fact.collector" class="cell-sub">{{ t('knowledge.collector') }}: <code>{{ fact.collector }}</code></span>
+                      <AgentSource v-if="fact.agent" :agent="fact.agent" also />
+                    </template>
                   </td>
                   <td :data-label="t('knowledge.collected')"><TimeUtc :value="fact.collected_at" minutes /></td>
                   <td class="nowrap" :data-label="t('knowledge.confidence')"><StateBadge v-if="fact.confidence" group="confidence" :value="fact.confidence" plain /><NoValue v-else /></td>

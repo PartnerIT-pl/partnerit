@@ -315,6 +315,9 @@ function knowledge(pairs) {
   return pairs.map(([system, kind, body, at]) => ({ seq: ++seq, at, system_id: system, kind, ...body }))
 }
 const added = (system, n, host, key, value, at, extra) => [system, 'fact_added', { fact_id: F(n), host_id: host, fact: fact(F(n), host, key, value, at, extra) }, at]
+// A fact an agent recorded during its work (change kind `agent_fact_added`): its basis, the channel and session it was
+// learned over and its author `<cli>:<conversation>`. The page shows it beside the collectors' facts.
+const agentAdded = (system, n, host, key, value, at, extra = {}) => [system, 'agent_fact_added', { fact_id: F(n), host_id: host, fact: { id: F(n), host_id: host, subject: extra.subject ?? 'service', key, value, basis: extra.basis ?? `checked ${key} on the host`, protocol: extra.channel ?? 'ssh', session: extra.session === undefined ? 'ai-web1' : extra.session, author: extra.author ?? 'claude:2b7e41c9-preview', recorded_at: at } }, at]
 const kbA = knowledge([
   added(NIL, 90, H(9), 'net.hostname', 'unplaced.example.test', '2026-11-20T12:00:00Z'),
   added(S1, 1, H(1), 'os.release.id', 'debian', '2026-11-20T12:01:00Z', { command: 'cat /etc/os-release' }),
@@ -339,12 +342,19 @@ const kbA = knowledge([
   [S1, 'document_regenerated', { document_id: `system:${S1}`, sha256: sha('preview document version 2'), bytes: 2312 }, '2026-12-02T09:05:00Z'],
   [S1, 'document_regenerated', { document_id: `system:${S1}`, sha256: sha('preview document version 2'), bytes: 2312 }, '2026-12-03T09:05:00Z'],
   [S1, 'document_regenerated', { document_id: `host:${H(1)}`, sha256: sha('preview host document'), bytes: 960 }, '2026-12-03T09:06:00Z'],
+  // The agents' facts: one that differs from the collected value (a conflict), one that agrees, and two only an agent knows.
+  agentAdded(S1, 40, H(1), 'svc.backup.schedule', '03:00 daily', '2026-12-05T10:15:00Z', { basis: 'systemctl list-timers backup.timer shows the next run at 03:00; the timer was changed on 2026-12-04', subject: 'service' }),
+  agentAdded(S1, 41, H(1), 'hw.cpu.count', 8, '2026-12-05T10:16:00Z', { basis: 'nproc', subject: 'hardware' }),
+  agentAdded(S1, 42, H(2), 'svc.postgresql.role', 'primary, streams to db2', '2026-12-05T11:02:00Z', { basis: 'pg_stat_replication lists one standby (db2) in streaming state', session: 'ai-db1', author: 'copilot:5d90c3aa-preview' }),
+  agentAdded(S1, 43, H(1), 'app.billing.config_path', '/etc/billing/billing.toml', '2026-12-05T10:20:00Z', { basis: 'the unit file of billing.service', channel: 'rdp', session: null, subject: 'application' }),
 ])
 const kbRefused = [{ seq: kbA.length + 1, at: '2026-12-04T09:00:00Z', system_id: S1, kind: 'note_added', document_id: `system:${S1}`, note_id: 'note-3', note: { id: 'note-3', document_id: `system:${S1}`, kind: 'conclusion', text: `Token is ${BEARER}`, basis: 'x', author: 'operator-a', created_at: '2026-12-04T09:00:00Z' } }]
 const kbB = knowledge([
   added(S2, 20, H(3), 'net.hostname', 'mail1.example.test', '2026-11-24T12:01:00Z', { command: 'hostname -f' }),
   added(S2, 21, H(3), 'os.release.id', 'rocky', '2026-11-24T12:01:00Z', { command: 'cat /etc/os-release' }),
   added(S2, 22, H(3), 'os.release.version_id', '9.5', '2026-11-24T12:01:00Z', { command: 'cat /etc/os-release' }),
+  // An agent on station B's core records a fact of mail1 in system 1 (mail1 is placed there too): a fact of another core.
+  agentAdded(S1, 44, H(3), 'svc.postfix.relayhost', '[smtp.example.test]:587', '2026-12-06T08:30:00Z', { basis: 'postconf relayhost', session: 'ai-mail1', author: 'claude:91aa07d2-preview' }),
   added(S3, 30, H(4), 'net.hostname', 'files1.example.test', '2026-11-26T12:01:00Z', { command: 'hostname', collector: 'windows.identity' }),
   added(S3, 31, H(4), 'os.caption', 'Windows Server 2025 Standard', '2026-11-26T12:01:00Z', { command: 'Get-CimInstance Win32_OperatingSystem', collector: 'windows.identity' }),
   added(S3, 32, H(5), 'net.hostname', 'files2.example.test', '2026-11-26T12:05:00Z', { command: 'hostname', collector: 'windows.identity' }),
