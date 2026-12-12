@@ -620,6 +620,14 @@ pub async fn display_view_ack(services: &Arc<Services>, view: u64, count: u32) -
     Ok(())
 }
 
+/// The page asks for a key picture (`{"type":"refresh"}` on the view's stream): it lost messages or could not draw one.
+pub async fn display_view_refresh(services: &Arc<Services>, view: u64) -> Result<(), ApiError> {
+    if let Some(r) = services.running() {
+        r.display.views.refresh(view);
+    }
+    Ok(())
+}
+
 pub async fn display_view_close(services: &Arc<Services>, view: u64) -> Result<(), ApiError> {
     if let Some(r) = services.running() {
         r.display.views.close(view);

@@ -54,5 +54,5 @@ pub use events::*;
 pub use input::{KeyPress, MouseButton, UserInput};
 pub use origin::{origin_and_path, origin_of};
 pub use session::{SessionOptions, WebSession};
-pub use view::{jpeg_size, Frame, FrameStream, Screencast};
+pub use view::{png_size, Frame, FrameStream, Screencast};
 

@@ -214,6 +214,14 @@ impl Adapt {
         self.level
     }
 
+    /// The source's sizes changed; the level, its hold and the updates measured stay. Ignored when the number of
+    /// levels differs or a size is not positive.
+    pub(crate) fn set_sizes(&mut self, sizes: Vec<f64>) {
+        if sizes.len() == self.sizes.len() && sizes.iter().all(|s| s.is_finite() && *s > 0.0) {
+            self.sizes = sizes;
+        }
+    }
+
     /// An update sent at `level` was acknowledged, `bytes` long. True when the level changed.
     pub(crate) fn on_update(&mut self, now: Instant, level: usize, bytes: usize, rate: Option<f64>, rtt: Option<Duration>) -> bool {
         if level != self.level {
@@ -289,6 +297,35 @@ mod tests {
         // 2 Mbit/s, 80 ms: even quality 45 (105 KB) takes 0.5 s, so the view goes to the last level and stays.
         let (level, changes) = run(&mut a, &mut t, 187_000.0, 250_000.0, Duration::from_millis(80), Duration::from_millis(500), 14.0);
         assert_eq!((level, changes), (4, 1));
+    }
+
+    #[test]
+    fn new_sizes_keep_the_level_and_change_the_prediction() {
+        let mut t = Instant::now();
+        let mut a = Adapt::new(RDP.to_vec(), 2, t);
+        a.set_sizes(vec![1.0, 1.0]);
+        a.set_sizes(vec![1.0, 0.9, f64::NAN, 0.8, 0.7]);
+        assert_eq!(a.sizes, RDP.to_vec(), "a list of another length or a size that is not a number is ignored");
+        // A view whose updates are mostly lossless: the qualities change a tenth of an update.
+        let mixed: Vec<f64> = RDP.iter().map(|s| 0.9 + 0.1 * s).collect();
+        a.set_sizes(mixed.clone());
+        assert_eq!((a.level(), &a.sizes), (2, &mixed));
+        // 10 Mbit/s, 20 ms, 300 KB updates at the best level: 0.26 s. With JPEG-only sizes quality 65 is predicted
+        // within 200 ms; when the qualities change a tenth of an update, no level is, and the view goes to the last.
+        let first_change = |a: &mut Adapt, t: &mut Instant| {
+            for _ in 0..20 {
+                *t += Duration::from_millis(250);
+                if a.on_update(*t, a.level(), 300_000, Some(1_250_000.0), Some(Duration::from_millis(20))) {
+                    break;
+                }
+            }
+            a.level()
+        };
+        let mut b = Adapt::new(RDP.to_vec(), 0, t);
+        let mut c = Adapt::new(RDP.to_vec(), 0, t);
+        c.set_sizes(mixed);
+        let mut tc = t;
+        assert_eq!((first_change(&mut b, &mut t), first_change(&mut c, &mut tc)), (2, 4));
     }
 
     #[test]

@@ -1,11 +1,13 @@
 // PREVIEW-ONLY: a fake RDP or VNC desktop stream for the development preview, in the format of src-tauri/src/rdp_view.rs
 // (shared with the VNC view through desktop_view.rs): a
-// `size` message, the desktop in JPEG tiles and a few raw rectangles (16-byte header, little-endian), a `pointer`
-// message, and on request `closed`. It keeps the real window of three unacknowledged rectangles, so the page's
-// acknowledgements are exercised. The picture is drawn here: for RDP a plain desktop with a fake server tool and a fake
+// `size` message, a key picture of the desktop in JPEG tiles and two small JPEG changes (16-byte header, little-endian,
+// numbered messages; desktop-picture.ts draws them), a `pointer` message, and on request `closed`. It keeps the real
+// window of three unacknowledged messages, so the page's acknowledgements are exercised. (The real stream sends text
+// as palettes, copies and cached blocks; the preview has no encoder for them, and JPEG exercises the same drawing.) The picture is drawn here: for RDP a plain desktop with a fake server tool and a fake
 // PowerShell window, for VNC a bare X desktop with one terminal (as the test image of tests/vnc); names are under
 // example.test and nothing is real.
 import type { RdpInput } from '../api'
+import { FLAG_KEY, FLAG_LAST, FORMAT_JPEG } from '../desktop-picture'
 
 const HEADER = 16
 const WINDOW = 3
@@ -18,6 +20,8 @@ interface Stream {
   sink: Sink
   queue: ArrayBuffer[]
   inFlight: number
+  /** The next message's number. */
+  seq: number
   width: number
   height: number
   host: string
@@ -190,16 +194,18 @@ function paint(width: number, height: number, host: string, look: 'windows' | 'x
   return c
 }
 
-function header(format: number, last: boolean, x: number, y: number, w: number, h: number, dw: number, dh: number): Uint8Array {
+function header(s: Stream, format: number, flags: number, x: number, y: number, w: number, h: number, dw: number, dh: number): Uint8Array {
   const b = new Uint8Array(HEADER)
   const v = new DataView(b.buffer)
   v.setUint8(0, format)
-  v.setUint8(1, last ? 1 : 0)
-  ;[x, y, w, h, dw, dh, 0].forEach((n, i) => v.setUint16(2 + i * 2, n, true))
+  v.setUint8(1, flags)
+  ;[x, y, w, h, dw, dh, s.seq].forEach((n, i) => v.setUint16(2 + i * 2, n, true))
+  s.seq = (s.seq + 1) & 0xffff
   return b
 }
 
-async function jpegTile(src: HTMLCanvasElement, x: number, y: number, w: number, h: number, last: boolean): Promise<ArrayBuffer> {
+/** One tile as a JPEG message; `key` marks the messages of a key picture. */
+async function jpegTile(s: Stream, src: HTMLCanvasElement, x: number, y: number, w: number, h: number, last: boolean, key: boolean): Promise<ArrayBuffer> {
   const tile = document.createElement('canvas')
   tile.width = w
   tile.height = h
@@ -207,16 +213,8 @@ async function jpegTile(src: HTMLCanvasElement, x: number, y: number, w: number,
   const blob = await new Promise<Blob>((r) => tile.toBlob((b) => r(b!), 'image/jpeg', 0.8))
   const body = new Uint8Array(await blob.arrayBuffer())
   const out = new Uint8Array(HEADER + body.length)
-  out.set(header(2, last, x, y, w, h, src.width, src.height))
+  out.set(header(s, FORMAT_JPEG, (last ? FLAG_LAST : 0) | (key ? FLAG_KEY : 0), x, y, w, h, src.width, src.height))
   out.set(body, HEADER)
-  return out.buffer
-}
-
-function rawRect(src: HTMLCanvasElement, x: number, y: number, w: number, h: number, last: boolean): ArrayBuffer {
-  const px = src.getContext('2d')!.getImageData(x, y, w, h).data
-  const out = new Uint8Array(HEADER + px.length)
-  out.set(header(1, last, x, y, w, h, src.width, src.height))
-  out.set(px, HEADER)
   return out.buffer
 }
 
@@ -230,9 +228,9 @@ function pump(s: Stream): void {
 /** `rdp_view_open` and `vnc_view_open`: starts a stream of the session's desktop to `sink`. */
 export function openView(name: string, size: { width: number; height: number }, host: string, sink: Sink, look: 'windows' | 'x11' | 'web' = 'windows'): number {
   const view = nextView++
-  const s: Stream = { view, name, sink, queue: [], inFlight: 0, width: size.width, height: size.height, host, look }
+  const s: Stream = { view, name, sink, queue: [], inFlight: 0, seq: 0, width: size.width, height: size.height, host, look }
   streams.set(view, s)
-  // A web page comes as whole JPEG frames, and the browser draws no pointer.
+  // A web page comes as one key picture, and the browser draws no pointer.
   if (look === 'web') {
     void webFrame(s)
     return view
@@ -240,7 +238,7 @@ export function openView(name: string, size: { width: number; height: number }, 
   void (async () => {
     const picture = paint(size.width, size.height, host, look)
     sink({ type: 'size', width: size.width, height: size.height })
-    // The whole desktop first, in four tiles (JPEG), then two small changes (raw), as the real stream does.
+    // The whole desktop first, a key in four tiles, then an update of two small changes, as the real stream does.
     const hw = Math.ceil(size.width / 2), hh = Math.ceil(size.height / 2)
     const tiles: [number, number, number, number][] = [
       [0, 0, hw, hh],
@@ -248,8 +246,8 @@ export function openView(name: string, size: { width: number; height: number }, 
       [0, hh, hw, size.height - hh],
       [hw, hh, size.width - hw, size.height - hh],
     ]
-    for (const [i, [x, y, w, h]] of tiles.entries()) s.queue.push(await jpegTile(picture, x, y, w, h, i === tiles.length - 1))
-    s.queue.push(rawRect(picture, 16, size.height - 32, 24, 24, false), rawRect(picture, size.width - 80, size.height - 32, 72, 24, true))
+    for (const [i, [x, y, w, h]] of tiles.entries()) s.queue.push(await jpegTile(s, picture, x, y, w, h, i === tiles.length - 1, true))
+    s.queue.push(await jpegTile(s, picture, 16, size.height - 32, 24, 24, false, false), await jpegTile(s, picture, size.width - 80, size.height - 32, 72, 24, true, false))
     pump(s)
     sink({ type: 'pointer', x: Math.round(size.width * 0.5), y: Math.round(size.height * 0.36), visible: true })
   })()
@@ -260,7 +258,7 @@ export function openView(name: string, size: { width: number; height: number }, 
 async function webFrame(s: Stream): Promise<void> {
   const picture = paint(s.width, s.height, s.host, 'web')
   s.sink({ type: 'size', width: s.width, height: s.height })
-  s.queue.push(await jpegTile(picture, 0, 0, s.width, s.height, true))
+  s.queue.push(await jpegTile(s, picture, 0, 0, s.width, s.height, true, true))
   pump(s)
 }
 

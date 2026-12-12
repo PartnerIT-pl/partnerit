@@ -3,15 +3,17 @@
 //! the same code (`desktop_view.rs`), so the page draws all three with one piece of code.
 //!
 //! The page is a picture: the browser (`partnerit-web`, an installed Chromium-family browser, headless) gives its
-//! screencast as whole JPEG pictures of the viewport. They go to the page as they are, one rectangle of format
-//! [`FORMAT_JPEG`](crate::desktop_view::FORMAT_JPEG) covering the whole desktop, without decoding. The browser sends the
-//! next picture only when the page has acknowledged one, so the page's drawing speed sets the rate (the library holds
-//! at most 3 unacknowledged; so does the core).
+//! screencast as whole pictures of the viewport, lossless (PNG). The core decodes each and the view's encoder
+//! (`desktop_view.rs`, `partnerit-picture`) sends only what changed against the previous one, as for RDP and VNC: a
+//! typed character costs its rectangle, a scrolled page a copy and the new lines, text stays exact, and photos go as
+//! JPEG at the view's level. The browser sends the next picture only when the page has drawn an update (the library
+//! holds at most 3 unacknowledged; so does the core), or at once when a picture changed nothing.
 //!
-//! The screencast follows the view's level, which the link chooses (`desktop_view.rs`): [`WEB_LEVELS`], JPEG quality 85
-//! down to 45, then pictures scaled to three quarters and to half of the viewport (spike 9.0c: at 5 Mbit/s and below a
-//! whole viewport is too large at any quality; a typed character took 2-7 s to show), the last also with every second
-//! frame only.
+//! Work package 9.10 had the browser encode JPEG and scaled the pictures down on a slow link (levels at three quarters
+//! and half of the viewport, every second frame), because a whole viewport went for every change; since 9.10c the
+//! levels are the JPEG qualities of the other views, and the pictures keep the viewport's size (spike 9.10b: the
+//! changes of a user interface are a few kilobytes; a scaled picture would make every frame differ everywhere). The
+//! cost moved to the browser (PNG instead of JPEG) and the core (decoding it), measured in the work package's report.
 //!
 //! # Contract with the page
 //!
@@ -24,11 +26,10 @@
 //!   default viewport of the settings, 1280 x 800). Errors: `session_failed` with `kind` `no_session`;
 //! - `web_view_ack({view, count})` after every drawn binary message (the core keeps at most 3 updates unacknowledged);
 //! - `web_view_close({view})`;
-//! - the binary rectangles are always one whole picture each: `format` 2 (JPEG), `x` = `y` = 0, `width` x `height` the
-//!   desktop's size, the flag "last" set. At the scaled levels the JPEG is smaller than the rectangle: draw it scaled to
-//!   the rectangle. A `pointer` message may come first; the `size` comes before the first
-//!   picture, and a picture of another size (after `web_view_resize`) is announced by a new `size` first. Draw it like
-//!   any JPEG rectangle.
+//! - the binary messages are those of every desktop view (`rdp_view.rs`, "Messages on `onFrame`"): the first update
+//!   is a key picture of the whole page, then what changed. The `size` comes before the first picture, and a picture
+//!   of another size (after `web_view_resize`) is announced by a new `size` first; a `pointer` message may come
+//!   first.
 //!
 //! One view of a session at a time: opening another view of the same session replaces the first (the browser has one
 //! screencast per tab). The replaced view's forwarder ends with `closed` and code `ended`.
@@ -97,7 +98,7 @@
 //! `no_dialog` when none is open. The text is not recorded.
 
 use crate::ui::FrameSink;
-use crate::desktop_view::{AckHook, Damage, Rect, Source, Update, ViewOpened, START_LEVEL, WINDOW};
+use crate::desktop_view::{AckHook, Damage, Rect, Source, Update, ViewOpened, WINDOW};
 use crate::error::ApiError;
 use crate::services::Services;
 use partnerit_web::{OptionChoice, Screencast, UserInput, WebError};
@@ -118,31 +119,13 @@ const MAX_VIEWPORT: (u32, u32) = (7680, 4320);
 /// How often the view looks whether the session's current tab changed.
 const TAB_TICK: Duration = Duration::from_millis(250);
 
-/// The levels of the web view, the best first: the screencast's parameters and the relative size of a picture
-/// (spike 9.0c, a scrolled text page: 274, 227, 199, 178, 161 KB at qualities 85 to 45; the scaled sizes are estimates
-/// from the area, not measured).
-pub const WEB_LEVELS: [(Screencast, f64); 7] = [
-    (Screencast { quality: 85, scale: 1.0, every_nth_frame: 1 }, 1.0),
-    (Screencast { quality: 75, scale: 1.0, every_nth_frame: 1 }, 0.83),
-    (Screencast { quality: 65, scale: 1.0, every_nth_frame: 1 }, 0.73),
-    (Screencast { quality: 55, scale: 1.0, every_nth_frame: 1 }, 0.65),
-    (Screencast { quality: 45, scale: 1.0, every_nth_frame: 1 }, 0.59),
-    (Screencast { quality: 45, scale: 0.75, every_nth_frame: 1 }, 0.36),
-    (Screencast { quality: 45, scale: 0.5, every_nth_frame: 2 }, 0.18),
-];
-
-fn cast_of(level: usize) -> Screencast {
-    WEB_LEVELS[level.min(WEB_LEVELS.len() - 1)].0
-}
-
-/// The state a view shares with its commands: the viewport the page asked for, the size of the last picture, the tab
-/// the screencast runs on and the view's level.
+/// The state a view shares with its commands: the viewport the page asked for, the size of the last picture and the
+/// tab the screencast runs on.
 #[derive(Debug)]
 pub struct ViewState {
     pub css: Mutex<(u32, u32)>,
     size: Mutex<(u16, u16)>,
     tab: Mutex<String>,
-    level: Mutex<usize>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -158,7 +141,7 @@ pub struct WebSource {
 impl WebSource {
     pub fn new(session: Arc<Session>, css: (u32, u32), scale: f64) -> (WebSource, Arc<ViewState>) {
         let size = ((f64::from(css.0) * scale).round() as u16, (f64::from(css.1) * scale).round() as u16);
-        let state = Arc::new(ViewState { css: Mutex::new(css), size: Mutex::new(size), tab: Mutex::new(String::new()), level: Mutex::new(START_LEVEL) });
+        let state = Arc::new(ViewState { css: Mutex::new(css), size: Mutex::new(size), tab: Mutex::new(String::new()) });
         (WebSource { session, state: state.clone() }, state)
     }
 }
@@ -169,7 +152,7 @@ impl Source for WebSource {
     }
 
     fn damage(&self) -> Box<dyn Damage> {
-        Box::new(WebDamage { session: self.session.clone(), state: self.state.clone(), stream: None, tick: tokio::time::interval(TAB_TICK) })
+        Box::new(WebDamage { session: self.session.clone(), state: self.state.clone(), stream: None, tick: tokio::time::interval(TAB_TICK), decoding: None })
     }
 
     fn pointer(&self) -> (u16, u16, bool) {
@@ -194,19 +177,6 @@ impl Source for WebSource {
         }))
     }
 
-    fn levels(&self) -> Vec<f64> {
-        WEB_LEVELS.iter().map(|l| l.1).collect()
-    }
-
-    fn set_level(&self, level: usize) {
-        *locked(&self.state.level) = level;
-        let (session, tab) = (self.session.clone(), locked(&self.state.tab).clone());
-        // The screencast restarts with the level's parameters; a failure leaves the old ones (the next level change or
-        // view tries again).
-        crate::rt::spawn(async move {
-            let _ = session.web().set_screencast(&tab, cast_of(level)).await;
-        });
-    }
 }
 
 /// The screencast of the session's current tab, as the view's damage stream.
@@ -216,18 +186,35 @@ struct WebDamage {
     /// Opened at the first call (the library's `view` is async).
     stream: Option<partnerit_web::FrameStream>,
     tick: tokio::time::Interval,
+    /// The picture being decoded, with its tab. Kept here, not in `next`'s future: the forwarder polls `next` in a
+    /// `select!` that drops it when the pointer's tick comes first, and a picture dropped mid-decode would never be
+    /// acknowledged to the browser, which then stops after its three unacknowledged frames.
+    decoding: Option<(String, tokio::task::JoinHandle<Option<(u16, u16, Vec<u8>)>>)>,
 }
 
 impl Damage for WebDamage {
     fn next(&mut self) -> Pin<Box<dyn Future<Output = Option<Update>> + Send + '_>> {
         Box::pin(async move {
             loop {
+                // Awaiting the handle through `&mut` is cancel-safe: a dropped `next` leaves it to the next call.
+                if let Some((_, handle)) = self.decoding.as_mut() {
+                    let decoded = handle.await;
+                    let (tab, _) = self.decoding.take().expect("set above");
+                    match decoded {
+                        Ok(Some((w, h, rgba))) => {
+                            *locked(&self.state.size) = (w, h);
+                            return Some(Update { width: w, height: h, rects: vec![Rect { x: 0, y: 0, width: w, height: h, rgba }] });
+                        }
+                        // A picture that does not decode is skipped, and counts as drawn so the browser goes on.
+                        _ => self.session.web().ack_frames(&tab, 1),
+                    }
+                }
                 if self.stream.is_none() {
                     let tab = self.session.current_tab();
                     let css = *locked(&self.state.css);
                     // Before the call, so that an acknowledgement of the first picture finds its tab.
                     *locked(&self.state.tab) = tab.clone();
-                    let cast = cast_of(*locked(&self.state.level));
+                    let cast = Screencast::default();
                     match self.session.web().view(&tab, css, WINDOW, cast).await {
                         Ok(s) => self.stream = Some(s),
                         Err(_) => return None,
@@ -237,14 +224,10 @@ impl Damage for WebDamage {
                 tokio::select! {
                     frame = stream.next() => match frame {
                         Some(f) => {
-                            // The desktop is the viewport's size; a scaled picture is drawn at it.
-                            let (w, h) = (f.view_width, f.view_height);
-                            *locked(&self.state.size) = (w, h);
-                            return Some(Update {
-                                width: w,
-                                height: h,
-                                rects: vec![Rect { x: 0, y: 0, width: w, height: h, rgba: Vec::new(), jpeg: Some(f.jpeg) }],
-                            });
+                            // Decoded off the runtime's threads (a full viewport takes some milliseconds); the loop's
+                            // start waits for it.
+                            let tab = f.tab.clone();
+                            self.decoding = Some((tab, tokio::task::spawn_blocking(move || png_rgba(&f.png))));
                         }
                         None => {
                             // The view ended: the session did, the tab closed (the view moves on), or another view
@@ -265,6 +248,26 @@ impl Damage for WebDamage {
             }
         })
     }
+}
+
+/// A PNG as RGBA with its size; `None` when it does not decode or is larger than a desktop can be.
+fn png_rgba(png: &[u8]) -> Option<(u16, u16, Vec<u8>)> {
+    let mut d = png::Decoder::new(std::io::Cursor::new(png));
+    d.set_transformations(png::Transformations::normalize_to_color8());
+    let mut r = d.read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    let (w, h) = (u16::try_from(info.width).ok()?, u16::try_from(info.height).ok()?);
+    let n = usize::from(w) * usize::from(h);
+    let px = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => px.to_vec(),
+        png::ColorType::Rgb => px.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::Grayscale => px.iter().flat_map(|v| [*v, *v, *v, 255]).collect(),
+        png::ColorType::GrayscaleAlpha => px.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], 255]).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    (rgba.len() == n * 4).then_some((w, h, rgba))
 }
 
 fn web_error(e: WebError) -> ApiError {
@@ -372,6 +375,14 @@ pub async fn web_view_ack(services: &Arc<Services>, view: u64, count: u32) -> Re
     Ok(())
 }
 
+/// The page asks for a key picture (`{"type":"refresh"}` on the view's stream): it lost messages or could not draw one.
+pub async fn web_view_refresh(services: &Arc<Services>, view: u64) -> Result<(), ApiError> {
+    if let Some(r) = services.running() {
+        r.web.views.refresh(view);
+    }
+    Ok(())
+}
+
 pub async fn web_view_close(services: &Arc<Services>, view: u64) -> Result<(), ApiError> {
     if let Some(r) = services.running() {
         r.web.views.close(view);
@@ -418,6 +429,28 @@ pub async fn web_dialog_answer(services: &Arc<Services>, name: String, accept: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A PNG of `w` x `h` pixels of colour type `ct` (RGB or RGBA), pixel i of value i.
+    fn png_of(w: u32, h: u32, ct: png::ColorType) -> Vec<u8> {
+        let n = if ct == png::ColorType::Rgb { 3 } else { 4 };
+        let data: Vec<u8> = (0..w * h * n).map(|i| (i / n) as u8).collect();
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, w, h);
+        e.set_color(ct);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().unwrap().write_image_data(&data).unwrap();
+        out
+    }
+
+    #[test]
+    fn the_browsers_pngs_become_rgba() {
+        for ct in [png::ColorType::Rgb, png::ColorType::Rgba] {
+            let (w, h, rgba) = png_rgba(&png_of(40, 30, ct)).expect("decodes");
+            assert_eq!((w, h, rgba.len()), (40, 30, 40 * 30 * 4), "{ct:?}");
+            assert_eq!(&rgba[4 * 7..4 * 8], &[7, 7, 7, if ct == png::ColorType::Rgb { 255 } else { 7 }], "{ct:?}");
+        }
+        assert!(png_rgba(b"not a png").is_none());
+    }
 
     #[test]
     fn the_page_events_have_the_vnc_shape_and_a_polish_text_survives() {

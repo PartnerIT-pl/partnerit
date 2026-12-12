@@ -117,6 +117,8 @@ pub trait FrameSink: Send + Sync + 'static {
     /// A desktop view's levels (`desktop_view.rs`): their relative sizes, the best first, and the level it starts at.
     /// The link's frame stream follows the levels from then on; a sink without a link ignores them.
     fn adapt(&self, _sizes: Vec<f64>, _start: usize) {}
+    /// New relative sizes of the levels (the view's share of JPEG bytes moved); the level stays.
+    fn level_sizes(&self, _sizes: Vec<f64>) {}
     /// The level the view's next update should be sent at; `None` when the sink does not choose (the start level
     /// stays).
     fn level(&self) -> Option<usize> {

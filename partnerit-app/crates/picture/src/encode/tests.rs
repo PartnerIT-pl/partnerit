@@ -1,0 +1,328 @@
+use super::*;
+use crate::{Decoder, DecodeError, FLAG_KEY, FLAG_LAST};
+
+/// A small pseudo-random generator, so the pictures are the same in every run.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+/// A picture like a user interface: a background, panels of flat colours and lines of "text" (8 x 16 glyphs of a
+/// foreground and two antialiasing shades).
+struct Screen {
+    w: usize,
+    h: usize,
+    px: Vec<u8>,
+}
+
+const BG: [u8; 3] = [30, 32, 40];
+const FG: [u8; 3] = [220, 220, 210];
+const SHADES: [[u8; 3]; 2] = [[90, 92, 96], [160, 160, 155]];
+
+impl Screen {
+    fn new(w: usize, h: usize) -> Screen {
+        let mut s = Screen { w, h, px: vec![0; w * h * 4] };
+        s.fill(0, 0, w, h, BG);
+        s
+    }
+
+    fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, c: [u8; 3]) {
+        for yy in y..(y + h).min(self.h) {
+            for xx in x..(x + w).min(self.w) {
+                let i = (yy * self.w + xx) * 4;
+                self.px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+
+    /// A glyph of `seed` at a cell.
+    fn glyph(&mut self, x: usize, y: usize, seed: u64) {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        for gy in 2..14 {
+            for gx in 1..7 {
+                let v = r.next() % 4;
+                let c = match v {
+                    0 => continue,
+                    1 => SHADES[0],
+                    2 => SHADES[1],
+                    _ => FG,
+                };
+                self.fill(x + gx, y + gy, 1, 1, c);
+            }
+        }
+    }
+
+    /// A line of text: `n` glyphs from `seed` at row `y` (in pixels).
+    fn text(&mut self, x: usize, y: usize, n: usize, seed: u64) {
+        self.fill(x, y, n * 8, 16, BG);
+        for i in 0..n {
+            self.glyph(x + i * 8, y, seed * 1000 + i as u64);
+        }
+    }
+
+    /// A document of `lines` lines starting at line `first`, in the area from row `top`.
+    fn document(&mut self, top: usize, lines: usize, first: u64) {
+        for l in 0..lines {
+            self.text(16, top + l * 16, (self.w - 32) / 8, first + l as u64);
+        }
+    }
+
+    fn noise(&mut self, x: usize, y: usize, w: usize, h: usize, seed: u64) {
+        let mut r = Rng(seed | 1);
+        for yy in y..y + h {
+            for xx in x..x + w {
+                let v = r.next();
+                let i = (yy * self.w + xx) * 4;
+                self.px[i..i + 4].copy_from_slice(&[v as u8, (v >> 8) as u8, (v >> 16) as u8, 255]);
+            }
+        }
+    }
+}
+
+/// Sends the screen's whole picture as the source's damage and checks the window's picture after the update.
+fn update(enc: &mut Encoder, dec: &mut Decoder, s: &Screen) -> Encoded {
+    enc.paint_frame(&s.px);
+    let e = enc.encode(65);
+    check(dec, &e);
+    assert_eq!(dec.pixels(), &s.px[..], "the window's picture is the source's");
+    e
+}
+
+fn check(dec: &mut Decoder, e: &Encoded) {
+    for (i, m) in e.messages.iter().enumerate() {
+        let h = dec.apply(m).unwrap_or_else(|err| panic!("message {i}: {err:?}"));
+        assert_eq!(h.last(), i + 1 == e.messages.len(), "only the last message is flagged last");
+        assert_eq!(h.key(), i == 0 && e.key, "only a key's first message is flagged key");
+    }
+}
+
+fn formats(e: &Encoded) -> Vec<u8> {
+    e.messages.iter().map(|m| m[0]).collect()
+}
+
+#[test]
+fn a_key_typing_and_nothing_round_trip_losslessly() {
+    let mut s = Screen::new(640, 400);
+    s.fill(0, 0, 640, 24, [60, 60, 70]);
+    s.document(40, 20, 1);
+    let (mut enc, mut dec) = (Encoder::new(640, 400), Decoder::new());
+    let key = update(&mut enc, &mut dec, &s);
+    assert!(key.key);
+    assert_eq!(formats(&key), vec![FORMAT_PALETTE, FORMAT_STORE], "a UI picture is one palette, then the blocks are kept");
+    assert!(key.bytes < 640 * 400 / 4, "lossless text is small: {}", key.bytes);
+    assert_eq!(key.jpeg_bytes, 0);
+
+    // A keystroke: one glyph.
+    s.glyph(16 + 8 * 10, 40 + 16 * 5, 77_777);
+    let typed = update(&mut enc, &mut dec, &s);
+    assert!(!typed.key);
+    assert!(typed.messages.iter().any(|m| m[0] == FORMAT_PALETTE));
+    assert!(typed.bytes < 600, "a keystroke costs a few hundred bytes: {}", typed.bytes);
+
+    // The source redraws without a change (RDP and VNC do): nothing goes.
+    let same = update(&mut enc, &mut dec, &s);
+    assert!(same.messages.is_empty());
+    assert!(!enc.pending());
+}
+
+#[test]
+fn a_scroll_is_a_copy_and_the_new_lines() {
+    let mut s = Screen::new(800, 600);
+    s.document(0, 37, 1);
+    let (mut enc, mut dec) = (Encoder::new(800, 600), Decoder::new());
+    let key = update(&mut enc, &mut dec, &s);
+    // Three lines up.
+    s.document(0, 37, 4);
+    let step = update(&mut enc, &mut dec, &s);
+    assert_eq!(step.messages[0][0], FORMAT_COPY, "{:?}", formats(&step));
+    let h = Header::parse(&step.messages[0]).unwrap();
+    assert_eq!((h.x, h.width), (16, 768), "the columns of the text: {h:?}");
+    let src_y = u16::from_le_bytes([step.messages[0][HEADER + 2], step.messages[0][HEADER + 3]]);
+    assert_eq!(i32::from(src_y) - i32::from(h.y), 48, "moved up three lines");
+    assert!(step.bytes * 4 < key.bytes, "a scroll step is a fraction of the picture: {} of {}", step.bytes, key.bytes);
+    // And down again: the lines that come back are in the cache or copied.
+    s.document(0, 37, 1);
+    let back = update(&mut enc, &mut dec, &s);
+    assert!(back.bytes * 4 < key.bytes, "{} of {}", back.bytes, key.bytes);
+}
+
+#[test]
+fn a_closed_menu_is_references_to_the_cache() {
+    let mut s = Screen::new(640, 480);
+    s.document(0, 30, 1);
+    let before = s.px.clone();
+    let (mut enc, mut dec) = (Encoder::new(640, 480), Decoder::new());
+    update(&mut enc, &mut dec, &s);
+    // A menu opens over the text, then closes.
+    s.fill(96, 64, 160, 192, [230, 230, 230]);
+    for i in 0..10 {
+        s.text(104, 72 + i * 18, 16, 900 + i as u64);
+    }
+    let open = update(&mut enc, &mut dec, &s);
+    s.px = before;
+    let closed = update(&mut enc, &mut dec, &s);
+    assert_eq!(formats(&closed)[0], FORMAT_REF, "{:?}", formats(&closed));
+    assert!(closed.bytes < open.bytes / 4, "closing costs references: {} against {}", closed.bytes, open.bytes);
+    // Opening it again: the menu's blocks are in the cache too.
+    s.fill(96, 64, 160, 192, [230, 230, 230]);
+    for i in 0..10 {
+        s.text(104, 72 + i * 18, 16, 900 + i as u64);
+    }
+    let again = update(&mut enc, &mut dec, &s);
+    assert!(again.bytes < open.bytes / 2, "{} against {}", again.bytes, open.bytes);
+}
+
+#[test]
+fn many_colours_go_as_jpeg_and_the_text_beside_them_stays_lossless() {
+    let mut s = Screen::new(640, 480);
+    s.document(0, 30, 1);
+    s.noise(400, 300, 200, 150, 5);
+    let mut enc = Encoder::new(640, 480);
+    enc.paint_frame(&s.px);
+    let e = enc.encode(65);
+    let f = formats(&e);
+    assert!(f.contains(&FORMAT_JPEG) && f.contains(&FORMAT_PALETTE), "{f:?}");
+    assert!(e.jpeg_bytes > 0 && e.jpeg_bytes < e.bytes);
+    // Every JPEG rectangle touches the photo; the rest of the text is not in a JPEG.
+    for m in &e.messages {
+        let h = Header::parse(m).unwrap();
+        if h.format == FORMAT_JPEG {
+            assert!(usize::from(h.x + h.width) > 400 && usize::from(h.y + h.height) > 300 && h.x < 600 && h.y < 450, "{h:?}");
+        }
+    }
+    // A lower quality makes the JPEG part smaller.
+    let mut low = Encoder::new(640, 480);
+    low.paint_frame(&s.px);
+    assert!(low.encode(30).jpeg_bytes < e.jpeg_bytes);
+}
+
+#[test]
+fn a_small_rectangle_of_noise_is_still_lossless() {
+    // A tile has at most 256 pixels, so at most 256 colours: a changed tile of noise is a palette.
+    let mut s = Screen::new(256, 256);
+    let (mut enc, mut dec) = (Encoder::new(256, 256), Decoder::new());
+    update(&mut enc, &mut dec, &s);
+    s.noise(96, 96, 16, 16, 9);
+    let e = update(&mut enc, &mut dec, &s);
+    assert_eq!(formats(&e)[0], FORMAT_PALETTE, "{:?}", formats(&e));
+}
+
+#[test]
+fn the_cache_wraps_and_the_window_stays_exact() {
+    // Twelve different screens of 1000 blocks each fill the 8192 slots and wrap; going back over them, every
+    // reference must still point at what the window holds.
+    let (w, h) = (1280, 800);
+    let screens: Vec<Vec<u8>> = (0..12u64)
+        .map(|k| {
+            let mut s = Screen::new(w, h);
+            s.document(0, 50, k * 100);
+            s.px
+        })
+        .collect();
+    let (mut enc, mut dec) = (Encoder::new(w as u16, h as u16), Decoder::new());
+    let mut refs = 0;
+    for round in 0..2 {
+        // Back the second time: the screens seen last are the ones still in the ring.
+        let order: Vec<&Vec<u8>> = if round == 0 { screens.iter().collect() } else { screens.iter().rev().collect() };
+        for px in order {
+            enc.paint_frame(px);
+            let e = enc.encode(65);
+            check(&mut dec, &e);
+            assert_eq!(dec.pixels(), &px[..]);
+            if round == 1 {
+                refs += e.messages.iter().filter(|m| m[0] == FORMAT_REF).count();
+            }
+        }
+    }
+    assert!(refs > 0, "the screens seen last are still in the cache");
+}
+
+#[test]
+fn a_whole_picture_alone_is_a_key_and_restarts_the_cache() {
+    // Smaller than a block: nothing is cached, so an update of the whole desktop is one message.
+    let mut s = Screen::new(24, 24);
+    let (mut enc, mut dec) = (Encoder::new(24, 24), Decoder::new());
+    let first = update(&mut enc, &mut dec, &s);
+    assert_eq!(first.messages.len(), 1);
+    let h = Header::parse(&first.messages[0]).unwrap();
+    assert!(h.whole_picture() && h.key());
+    s.fill(0, 0, 24, 24, [200, 10, 10]);
+    let next = update(&mut enc, &mut dec, &s);
+    let h = Header::parse(&next.messages[0]).unwrap();
+    assert!(h.whole_picture());
+    assert_eq!(h.flags, FLAG_LAST | FLAG_KEY, "the link may let it replace what waits, so it is a key");
+    assert!(next.key);
+}
+
+#[test]
+fn no_other_message_has_the_shape_of_a_whole_picture() {
+    let mut s = Screen::new(640, 480);
+    s.document(0, 30, 1);
+    let (mut enc, mut dec) = (Encoder::new(640, 480), Decoder::new());
+    for k in 2..8 {
+        let e = update(&mut enc, &mut dec, &s);
+        for m in &e.messages {
+            let h = Header::parse(m).unwrap();
+            assert!(!h.whole_picture() || h.key(), "{h:?}");
+        }
+        s.document(0, 30, k);
+    }
+}
+
+#[test]
+fn a_lost_message_is_noticed_and_a_key_repairs_it() {
+    let mut s = Screen::new(320, 240);
+    s.document(0, 15, 1);
+    let (mut enc, mut dec) = (Encoder::new(320, 240), Decoder::new());
+    update(&mut enc, &mut dec, &s);
+    s.document(0, 15, 2);
+    enc.paint_frame(&s.px);
+    let lost = enc.encode(65);
+    assert!(!lost.messages.is_empty());
+    s.document(0, 15, 3);
+    enc.paint_frame(&s.px);
+    let next = enc.encode(65);
+    assert!(matches!(dec.apply(&next.messages[0]), Err(DecodeError::Gap { .. })));
+    // The window asks for a key.
+    enc.request_key();
+    assert!(enc.pending());
+    let key = enc.encode(65);
+    assert!(key.key && key.messages[0][1] & FLAG_KEY != 0);
+    check(&mut dec, &key);
+    assert_eq!(dec.pixels(), &s.px[..]);
+}
+
+#[test]
+fn a_new_size_starts_with_a_key() {
+    let mut s = Screen::new(320, 240);
+    s.document(0, 15, 1);
+    let (mut enc, mut dec) = (Encoder::new(320, 240), Decoder::new());
+    update(&mut enc, &mut dec, &s);
+    let mut s = Screen::new(400, 300);
+    s.document(0, 18, 1);
+    enc.resize(400, 300);
+    let e = update(&mut enc, &mut dec, &s);
+    assert!(e.key);
+    assert_eq!(dec.size(), (400, 300));
+}
+
+#[test]
+fn rectangles_are_painted_into_the_picture_and_clipped() {
+    let mut enc = Encoder::new(64, 64);
+    enc.encode(65);
+    // A rectangle half outside the desktop: its inside part is the damage.
+    let rgba = vec![200u8; 48 * 16 * 4];
+    enc.paint(40, 8, 48, 16, &rgba);
+    let e = enc.encode(65);
+    let mut dec = Decoder::new();
+    // The decoder needs the key first; check the damage's message instead.
+    let h = Header::parse(&e.messages[0]).unwrap();
+    assert_eq!((h.x, h.y, h.width, h.height), (32, 0, 32, 32), "the changed tiles");
+    assert!(matches!(dec.apply(&e.messages[0]), Ok(_)), "a first message is taken");
+}

@@ -14,3 +14,27 @@ opt-level = 3
 
 [profile.dev.package.partnerit-pty]
 opt-level = 1
+
+# The picture coding of the desktop views runs on every frame: unoptimised, a full screen's hashes, palette and
+# deflate take ten times longer, and the tests and the debug cores of the end-to-end scripts use it.
+[profile.dev.package.partnerit-picture]
+opt-level = 3
+
+[profile.dev.package.jpeg-encoder]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.siphasher]
+opt-level = 3
+
+# The web view decodes the browser's PNG screencast on every frame.
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3

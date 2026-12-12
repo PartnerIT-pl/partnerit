@@ -1,0 +1,595 @@
+//! The core's side: one [`Encoder`] per open view. See the crate's head for the steps and the messages.
+
+use crate::{Header, Rect, BLOCK, FLAG_KEY, FLAG_LAST, FORMAT_COPY, FORMAT_JPEG, FORMAT_PALETTE, FORMAT_REF, FORMAT_STORE, HEADER, PALETTE_MAX, SLOTS, TILE};
+use std::collections::{HashMap, HashSet};
+use std::hash::Hasher;
+use std::io::Write;
+
+/// The least changed tiles for which a scroll is looked for (spike 9.10b).
+const SCROLL_MIN_TILES: usize = 8;
+/// The least rows that must vote for one move (spike 9.10b).
+const SCROLL_MIN_VOTES: u32 = 24;
+/// A row whose content occurs more often than this in the previous picture (an empty line) does not vote.
+const SCROLL_MAX_REPEATS: usize = 4;
+/// The least rows a copied band has (spike 9.10b).
+const COPY_MIN_ROWS: usize = 32;
+/// A block found in the cache is kept again, in a new slot, when this many blocks were kept after it: so a block in
+/// use (a caret's two states, a menu's background) does not fall out of the ring of slots. The spike's cache was a
+/// least-recently-used list; a ring with this refresh keeps the slots the window has to manage to a plain array.
+const REFRESH_AFTER: u64 = (SLOTS / 2) as u64;
+
+/// What one update became.
+#[derive(Debug, Default)]
+pub struct Encoded {
+    /// The messages, in order; the last one is flagged last. Empty when nothing changed.
+    pub messages: Vec<Vec<u8>>,
+    /// Bytes of all messages.
+    pub bytes: usize,
+    /// Bytes of the JPEG messages: the part the view's quality changes.
+    pub jpeg_bytes: usize,
+    /// It is a key update.
+    pub key: bool,
+}
+
+/// The block cache as the window holds it: which block content (its hash) is in which slot.
+struct Cache {
+    by_hash: HashMap<u128, u16>,
+    /// Per slot: the hash of its block and the number of the store that put it there; `None` when empty.
+    slots: Vec<Option<(u128, u64)>>,
+    /// The next slot to fill.
+    next: usize,
+    /// Blocks kept so far.
+    stores: u64,
+}
+
+impl Cache {
+    fn new() -> Cache {
+        Cache { by_hash: HashMap::new(), slots: vec![None; SLOTS], next: 0, stores: 0 }
+    }
+
+    /// Forgets every block: the window's slots are then overwritten before they are referenced again.
+    fn clear(&mut self) {
+        self.by_hash.clear();
+        self.slots.iter_mut().for_each(|s| *s = None);
+        self.next = 0;
+    }
+
+    fn get(&self, hash: u128) -> Option<u16> {
+        self.by_hash.get(&hash).copied()
+    }
+
+    fn stale(&self, slot: u16) -> bool {
+        self.slots[usize::from(slot)].is_some_and(|(_, at)| self.stores - at >= REFRESH_AFTER)
+    }
+
+    /// Keeps a block in the next slot of the ring; the block that was there is forgotten.
+    fn put(&mut self, hash: u128) -> u16 {
+        let slot = self.next;
+        if let Some((old, _)) = self.slots[slot] {
+            if self.by_hash.get(&old) == Some(&(slot as u16)) {
+                self.by_hash.remove(&old);
+            }
+        }
+        self.slots[slot] = Some((hash, self.stores));
+        self.by_hash.insert(hash, slot as u16);
+        self.stores += 1;
+        self.next = (slot + 1) % SLOTS;
+        slot as u16
+    }
+}
+
+/// One view's encoder: the source's picture now, the picture the window holds, the damage since the last update and
+/// the mirror of the window's block cache.
+pub struct Encoder {
+    width: usize,
+    height: usize,
+    /// The source's picture (RGBA).
+    cur: Vec<u8>,
+    /// The picture the window holds, as source pixels (a rectangle sent as JPEG counts as its source: the window keeps
+    /// the JPEG's approximation until the source changes there, as it did before this package).
+    prev: Vec<u8>,
+    damage: Vec<Rect>,
+    key: bool,
+    seq: u16,
+    cache: Cache,
+}
+
+impl Encoder {
+    /// An encoder for a desktop of this size; its first update is a key.
+    pub fn new(width: u16, height: u16) -> Encoder {
+        let (w, h) = (usize::from(width), usize::from(height));
+        Encoder { width: w, height: h, cur: vec![0; w * h * 4], prev: vec![0; w * h * 4], damage: Vec::new(), key: true, seq: 0, cache: Cache::new() }
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        (self.width as u16, self.height as u16)
+    }
+
+    /// The desktop has another size: the picture starts black and the next update is a key.
+    pub fn resize(&mut self, width: u16, height: u16) {
+        let seq = self.seq;
+        *self = Encoder::new(width, height);
+        self.seq = seq;
+    }
+
+    /// The next update is a key (the window asked for one).
+    pub fn request_key(&mut self) {
+        self.key = true;
+    }
+
+    /// Something waits to be sent: damage, or a key.
+    pub fn pending(&self) -> bool {
+        self.key || !self.damage.is_empty()
+    }
+
+    /// A changed rectangle of the source, RGBA; the part outside the desktop is ignored.
+    pub fn paint(&mut self, x: u16, y: u16, width: u16, height: u16, rgba: &[u8]) {
+        let (x, y, w, h) = (usize::from(x), usize::from(y), usize::from(width), usize::from(height));
+        if rgba.len() < w * h * 4 || x >= self.width || y >= self.height {
+            return;
+        }
+        let cw = w.min(self.width - x);
+        let ch = h.min(self.height - y);
+        if cw == 0 || ch == 0 {
+            return;
+        }
+        for row in 0..ch {
+            let src = &rgba[row * w * 4..(row * w + cw) * 4];
+            let at = ((y + row) * self.width + x) * 4;
+            self.cur[at..at + cw * 4].copy_from_slice(src);
+        }
+        self.damage.push(Rect { x, y, width: cw, height: ch });
+    }
+
+    /// The source's whole picture (the web view's screencast): the damage is the desktop.
+    pub fn paint_frame(&mut self, rgba: &[u8]) {
+        let (w, h) = self.size();
+        self.paint(0, 0, w, h, rgba);
+    }
+
+    /// Turns what changed since the last update into messages, with the rectangles of many colours as JPEG of
+    /// `quality`.
+    pub fn encode(&mut self, quality: u8) -> Encoded {
+        if self.width == 0 || self.height == 0 {
+            self.damage.clear();
+            self.key = false;
+            return Encoded::default();
+        }
+        let key = self.key;
+        let (tw, th) = (self.width.div_ceil(TILE), self.height.div_ceil(TILE));
+        let mut dirty = vec![false; tw * th];
+        if key {
+            self.cache.clear();
+            dirty.iter_mut().for_each(|d| *d = true);
+        } else {
+            for r in &self.damage {
+                for ty in r.y / TILE..(r.y + r.height).div_ceil(TILE) {
+                    for tx in r.x / TILE..(r.x + r.width).div_ceil(TILE) {
+                        let i = ty * tw + tx;
+                        if !dirty[i] && self.tile_differs(tx, ty) {
+                            dirty[i] = true;
+                        }
+                    }
+                }
+            }
+        }
+        let mut copy = None;
+        if !key && dirty.iter().filter(|d| **d).count() >= SCROLL_MIN_TILES {
+            if let Some((dy, band)) = self.find_scroll(&dirty, tw) {
+                self.apply_copy(dy, band);
+                copy = Some((dy, band));
+                for ty in 0..th {
+                    for tx in 0..tw {
+                        let i = ty * tw + tx;
+                        if dirty[i] {
+                            dirty[i] = self.tile_differs(tx, ty);
+                        }
+                    }
+                }
+            }
+        }
+
+        // The cache: a changed block the window holds is a reference; the others are kept after this update.
+        let (bw, bh) = (self.width / BLOCK, self.height / BLOCK);
+        let per = BLOCK / TILE;
+        let mut refs: Vec<(u16, usize, usize)> = Vec::new();
+        let mut keep: Vec<(usize, usize, u128)> = Vec::new();
+        let mut keeping: HashSet<u128> = HashSet::new();
+        for by in 0..bh {
+            for bx in 0..bw {
+                let tiles = || (0..per).flat_map(move |j| (0..per).map(move |i| (by * per + j) * tw + bx * per + i));
+                if !tiles().any(|i| dirty[i]) {
+                    continue;
+                }
+                let hash = self.block_hash(bx, by);
+                match self.cache.get(hash) {
+                    Some(slot) => {
+                        refs.push((slot, bx * BLOCK, by * BLOCK));
+                        for i in tiles() {
+                            dirty[i] = false;
+                        }
+                        if self.cache.stale(slot) && keeping.insert(hash) {
+                            keep.push((bx, by, hash));
+                        }
+                    }
+                    None => {
+                        if keeping.insert(hash) {
+                            keep.push((bx, by, hash));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut out = Encoded { key, ..Encoded::default() };
+        let mut bodies: Vec<(Header, Vec<u8>)> = Vec::new();
+        let desktop = self.size();
+        let header = |format: u8, x: usize, y: usize, w: usize, h: usize| Header { format, flags: 0, x: x as u16, y: y as u16, width: w as u16, height: h as u16, desktop, seq: 0 };
+        if let Some((dy, band)) = copy {
+            let mut p = Vec::with_capacity(4);
+            p.extend_from_slice(&(band.x as u16).to_le_bytes());
+            p.extend_from_slice(&((band.y as isize - dy) as u16).to_le_bytes());
+            bodies.push((header(FORMAT_COPY, band.x, band.y, band.width, band.height), p));
+        }
+        if !refs.is_empty() {
+            let mut p = Vec::with_capacity(refs.len() * 6);
+            for (slot, x, y) in &refs {
+                for v in [*slot, *x as u16, *y as u16] {
+                    p.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            bodies.push((header(FORMAT_REF, 0, 0, 0, 0), p));
+        }
+        for r in rects_of(&dirty, tw, th, self.width, self.height) {
+            for (r, format, body) in self.encode_area(r, quality) {
+                bodies.push((header(format, r.x, r.y, r.width, r.height), body));
+            }
+        }
+        if !keep.is_empty() {
+            let mut runs: Vec<[u16; 4]> = Vec::new();
+            for (bx, by, hash) in keep {
+                let slot = self.cache.put(hash);
+                let (x, y) = ((bx * BLOCK) as u16, (by * BLOCK) as u16);
+                match runs.last_mut() {
+                    Some(r) if r[2] == y && usize::from(r[1]) + usize::from(r[3]) * BLOCK == usize::from(x) && usize::from(r[0]) + usize::from(r[3]) == usize::from(slot) => r[3] += 1,
+                    _ => runs.push([slot, x, y, 1]),
+                }
+            }
+            let mut p = Vec::with_capacity(runs.len() * 8);
+            for r in runs {
+                for v in r {
+                    p.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            bodies.push((header(FORMAT_STORE, 0, 0, 0, 0), p));
+        }
+
+        let n = bodies.len();
+        for (i, (mut h, body)) in bodies.into_iter().enumerate() {
+            if i == 0 && key {
+                h.flags |= FLAG_KEY;
+            }
+            if i + 1 == n {
+                h.flags |= FLAG_LAST;
+            }
+            if n == 1 && h.whole_picture() {
+                // The link may let it replace messages still waiting, whose cache stores the window then never
+                // makes: it is a key, and the cache starts again after it.
+                h.flags |= FLAG_KEY;
+                self.cache.clear();
+                out.key = true;
+            }
+            h.seq = self.seq;
+            self.seq = self.seq.wrapping_add(1);
+            let mut m = Vec::with_capacity(HEADER + body.len());
+            m.extend_from_slice(&h.bytes());
+            m.extend_from_slice(&body);
+            out.bytes += m.len();
+            if h.format == FORMAT_JPEG {
+                out.jpeg_bytes += m.len();
+            }
+            out.messages.push(m);
+        }
+
+        // The window's picture is the source's now.
+        if key {
+            self.prev.copy_from_slice(&self.cur);
+        } else {
+            for r in std::mem::take(&mut self.damage) {
+                for row in r.y..r.y + r.height {
+                    let at = (row * self.width + r.x) * 4;
+                    self.prev[at..at + r.width * 4].copy_from_slice(&self.cur[at..at + r.width * 4]);
+                }
+            }
+        }
+        self.damage.clear();
+        self.key = false;
+        out
+    }
+
+    /// The bytes of row `y` from column `x0` to `x1` in a picture.
+    fn row(&self, y: usize, x0: usize, x1: usize) -> std::ops::Range<usize> {
+        let at = y * self.width * 4;
+        at + x0 * 4..at + x1 * 4
+    }
+
+    fn tile_differs(&self, tx: usize, ty: usize) -> bool {
+        let (x0, x1) = (tx * TILE, ((tx + 1) * TILE).min(self.width));
+        (ty * TILE..((ty + 1) * TILE).min(self.height)).any(|y| {
+            let r = self.row(y, x0, x1);
+            self.cur[r.clone()] != self.prev[r]
+        })
+    }
+
+    /// One vertical move of the changed columns: the shift most changed rows agree on, and the longest band of rows
+    /// that the shift explains exactly (spike 9.10b, `scroll_shift` and `copy_band`).
+    fn find_scroll(&self, dirty: &[bool], tw: usize) -> Option<(isize, Rect)> {
+        let cols: Vec<usize> = (0..tw).filter(|tx| dirty.iter().skip(*tx).step_by(tw).any(|d| *d)).collect();
+        let x0 = cols.first()? * TILE;
+        let x1 = ((cols.last()? + 1) * TILE).min(self.width);
+        let hash_rows = |buf: &[u8]| (0..self.height).map(|y| row_hash(&buf[self.row(y, x0, x1)])).collect::<Vec<u64>>();
+        let (ph, ch) = (hash_rows(&self.prev), hash_rows(&self.cur));
+        let mut at: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (y, h) in ph.iter().enumerate() {
+            let v = at.entry(*h).or_default();
+            if v.len() <= SCROLL_MAX_REPEATS {
+                v.push(y);
+            }
+        }
+        let h = self.height as isize;
+        let mut votes = vec![0u32; 2 * self.height + 1];
+        for (y, c) in ch.iter().enumerate() {
+            if *c == ph[y] {
+                continue;
+            }
+            let Some(ys) = at.get(c) else { continue };
+            if ys.len() > SCROLL_MAX_REPEATS {
+                continue;
+            }
+            for yp in ys {
+                votes[(y as isize - *yp as isize + h) as usize] += 1;
+            }
+        }
+        let (best, v) = votes.iter().enumerate().filter(|(i, _)| *i as isize != h).max_by_key(|(_, v)| **v)?;
+        if *v < SCROLL_MIN_VOTES {
+            return None;
+        }
+        let dy = best as isize - h;
+        let (mut run, mut found): (Option<(usize, usize)>, Option<(usize, usize)>) = (None, None);
+        for y in dy.max(0) as usize..(h + dy.min(0)) as usize {
+            let src = (y as isize - dy) as usize;
+            if self.cur[self.row(y, x0, x1)] == self.prev[self.row(src, x0, x1)] {
+                let r = match run {
+                    Some((s, _)) => (s, y + 1),
+                    None => (y, y + 1),
+                };
+                run = Some(r);
+                if found.is_none_or(|f| r.1 - r.0 > f.1 - f.0) {
+                    found = Some(r);
+                }
+            } else {
+                run = None;
+            }
+        }
+        let (y0, y1) = found?;
+        if y1 - y0 < COPY_MIN_ROWS {
+            return None;
+        }
+        Some((dy, Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }))
+    }
+
+    /// The window's copy, made on the picture it holds.
+    fn apply_copy(&mut self, dy: isize, band: Rect) {
+        let rows: Box<dyn Iterator<Item = usize>> = if dy > 0 { Box::new((band.y..band.y + band.height).rev()) } else { Box::new(band.y..band.y + band.height) };
+        for y in rows {
+            let src = self.row((y as isize - dy) as usize, band.x, band.x + band.width);
+            let dst = self.row(y, band.x, band.x + band.width).start;
+            self.prev.copy_within(src, dst);
+        }
+    }
+
+    fn block_hash(&self, bx: usize, by: usize) -> u128 {
+        let mut s = siphasher::sip128::SipHasher13::new_with_keys(0x7061_7274_6e65_7269, 0x7420_7069_6374_7572);
+        for y in by * BLOCK..(by + 1) * BLOCK {
+            s.write(&self.cur[self.row(y, bx * BLOCK, (bx + 1) * BLOCK)]);
+        }
+        siphasher::sip128::Hasher128::finish128(&s).as_u128()
+    }
+
+    /// The rectangle's pixels of the source, rows packed.
+    fn pixels(&self, r: Rect) -> Vec<u8> {
+        let mut px = Vec::with_capacity(r.width * r.height * 4);
+        for y in r.y..r.y + r.height {
+            px.extend_from_slice(&self.cur[self.row(y, r.x, r.x + r.width)]);
+        }
+        px
+    }
+
+    /// A changed rectangle as messages: a palette when it has at most 256 colours. Otherwise a large rectangle is
+    /// looked at in bands of [`BAND`] rows and a band in cells of [`CELL`] columns, so a photo or a gradient in a
+    /// corner does not turn the text around it into JPEG (the spike coded whole damage rectangles; its first picture
+    /// was one rectangle). Neighbouring cells of one kind go together.
+    fn encode_area(&self, r: Rect, quality: u8) -> Vec<(Rect, u8, Vec<u8>)> {
+        if let Some(p) = Indexed::of(&self.pixels(r)) {
+            return vec![(r, FORMAT_PALETTE, p.payload())];
+        }
+        if r.height <= BAND && r.width <= CELL {
+            return vec![self.many_colours(r, quality)];
+        }
+        let mut out = Vec::new();
+        for y in (r.y..r.y + r.height).step_by(BAND) {
+            let band = Rect { x: r.x, y, width: r.width, height: BAND.min(r.y + r.height - y) };
+            if let Some(p) = Indexed::of(&self.pixels(band)) {
+                out.push((band, FORMAT_PALETTE, p.payload()));
+                continue;
+            }
+            let cells: Vec<(Rect, Option<Indexed>)> = (band.x..band.x + band.width)
+                .step_by(CELL)
+                .map(|x| {
+                    let c = Rect { x, y, width: CELL.min(band.x + band.width - x), height: band.height };
+                    (c, Indexed::of(&self.pixels(c)))
+                })
+                .collect();
+            let mut i = 0;
+            while i < cells.len() {
+                let few = cells[i].1.is_some();
+                let mut j = i + 1;
+                while j < cells.len() && cells[j].1.is_some() == few {
+                    j += 1;
+                }
+                let joined = Rect { x: cells[i].0.x, y, width: cells[j - 1].0.x + cells[j - 1].0.width - cells[i].0.x, height: band.height };
+                if !few {
+                    out.push(self.many_colours(joined, quality));
+                } else if let Some(p) = if j - i > 1 { Indexed::of(&self.pixels(joined)) } else { None } {
+                    out.push((joined, FORMAT_PALETTE, p.payload()));
+                } else {
+                    for (c, p) in &cells[i..j] {
+                        out.push((*c, FORMAT_PALETTE, p.as_ref().expect("a cell of few colours").payload()));
+                    }
+                }
+                i = j;
+            }
+        }
+        out
+    }
+
+    /// A rectangle of more than 256 colours as a JPEG.
+    fn many_colours(&self, r: Rect, quality: u8) -> (Rect, u8, Vec<u8>) {
+        let px = self.pixels(r);
+        let mut jpeg = Vec::with_capacity(px.len() / 16);
+        match jpeg_encoder::Encoder::new(&mut jpeg, quality).encode(&px, r.width as u16, r.height as u16, jpeg_encoder::ColorType::Rgba) {
+            Ok(()) => (r, FORMAT_JPEG, jpeg),
+            // Not expected (the library checks only the size, which a desktop's rectangle meets): the rectangle goes
+            // at the lowest quality the library takes.
+            Err(_) => {
+                let mut jpeg = Vec::new();
+                let _ = jpeg_encoder::Encoder::new(&mut jpeg, 1).encode(&px, r.width as u16, r.height as u16, jpeg_encoder::ColorType::Rgba);
+                (r, FORMAT_JPEG, jpeg)
+            }
+        }
+    }
+}
+
+/// The rows of a band in which a rectangle of many colours is looked at again.
+const BAND: usize = 2 * BLOCK;
+/// The columns of a cell of such a band.
+const CELL: usize = 4 * BLOCK;
+
+/// A fast hash of a row of pixels: a collision only costs a vote, since the band is compared exactly.
+fn row_hash(b: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut chunks = b.chunks_exact(8);
+    for c in &mut chunks {
+        let w = u64::from_le_bytes(c.try_into().expect("8 bytes"));
+        h = (h ^ w).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+    }
+    for (i, v) in chunks.remainder().iter().enumerate() {
+        h = (h ^ (u64::from(*v) << (i * 8))).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+    }
+    h
+}
+
+/// The changed tiles as rectangles: runs of a tile row, joined downwards while the run below has the same span (the
+/// 9.0c capture's way, `capture.rs`).
+fn rects_of(dirty: &[bool], tw: usize, th: usize, width: usize, height: usize) -> Vec<Rect> {
+    // In tiles: x, y, width, height.
+    let mut rects: Vec<[usize; 4]> = Vec::new();
+    let mut open: HashMap<(usize, usize), usize> = HashMap::new();
+    for ty in 0..th {
+        let mut tx = 0;
+        let mut next_open = HashMap::new();
+        while tx < tw {
+            if !dirty[ty * tw + tx] {
+                tx += 1;
+                continue;
+            }
+            let s = tx;
+            while tx < tw && dirty[ty * tw + tx] {
+                tx += 1;
+            }
+            let i = match open.get(&(s, tx - s)) {
+                Some(i) => {
+                    rects[*i][3] += 1;
+                    *i
+                }
+                None => {
+                    rects.push([s, ty, tx - s, 1]);
+                    rects.len() - 1
+                }
+            };
+            next_open.insert((s, tx - s), i);
+        }
+        open = next_open;
+    }
+    rects
+        .into_iter()
+        .map(|[x, y, w, h]| {
+            let (px, py) = (x * TILE, y * TILE);
+            Rect { x: px, y: py, width: (w * TILE).min(width - px), height: (h * TILE).min(height - py) }
+        })
+        .collect()
+}
+
+/// Pixels as a palette and one index a pixel.
+struct Indexed {
+    colours: Vec<[u8; 3]>,
+    indices: Vec<u8>,
+}
+
+impl Indexed {
+    /// `None` above [`PALETTE_MAX`] colours.
+    fn of(px: &[u8]) -> Option<Indexed> {
+        // Open addressing on the colour; 0 marks an empty place (a colour is kept with its top byte set).
+        const SIZE: usize = 1024;
+        let mut table = [0u32; SIZE];
+        let mut at = [0u8; SIZE];
+        let mut colours: Vec<[u8; 3]> = Vec::new();
+        let mut indices = Vec::with_capacity(px.len() / 4);
+        let (mut last, mut last_i) = (0u32, 0u8);
+        for p in px.chunks_exact(4) {
+            let c = u32::from_le_bytes([p[0], p[1], p[2], 0]) | 0xFF00_0000;
+            if c != last {
+                let mut slot = (c.wrapping_mul(0x9E37_79B1) >> 22) as usize;
+                loop {
+                    if table[slot] == c {
+                        last_i = at[slot];
+                        break;
+                    }
+                    if table[slot] == 0 {
+                        if colours.len() == PALETTE_MAX {
+                            return None;
+                        }
+                        table[slot] = c;
+                        at[slot] = colours.len() as u8;
+                        last_i = colours.len() as u8;
+                        colours.push([p[0], p[1], p[2]]);
+                        break;
+                    }
+                    slot = (slot + 1) % SIZE;
+                }
+                last = c;
+            }
+            indices.push(last_i);
+        }
+        if colours.is_empty() {
+            return None;
+        }
+        Some(Indexed { colours, indices })
+    }
+
+    /// The payload of [`FORMAT_PALETTE`].
+    fn payload(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(1 + self.colours.len() * 3 + self.indices.len() / 8);
+        out.push((self.colours.len() - 1) as u8);
+        for c in &self.colours {
+            out.extend_from_slice(c);
+        }
+        let mut z = flate2::write::ZlibEncoder::new(out, flate2::Compression::fast());
+        // Writing to a vector does not fail.
+        z.write_all(&self.indices).expect("writes to memory");
+        z.finish().expect("writes to memory")
+    }
+}
+
+#[cfg(test)]
+mod tests;

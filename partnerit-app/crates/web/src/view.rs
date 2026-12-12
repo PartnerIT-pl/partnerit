@@ -1,16 +1,17 @@
-//! The view source: a tab's screencast (JPEG frames) for the window's desktop view, with the view's flow control, and
+//! The view source: a tab's screencast (PNG frames) for the window's desktop view, with the view's flow control, and
 //! the user's input. Shaped so the window (work package 8.3) can implement `desktop_view::Source` on it: frames are
-//! whole JPEG pictures of the viewport in frame (device) pixels, the size follows the frames, the pointer is the
-//! user's last position, and the end is the session's [`crate::EndReason`].
+//! whole PNG pictures of the viewport in frame (device) pixels, the size follows the frames, the pointer is the
+//! user's last position, and the end is the session's [`crate::EndReason`]. PNG since work package 9.10c: the desktop
+//! view compares each picture with the previous one and codes the changes itself, which needs lossless pictures (a
+//! JPEG's noise would make text change everywhere and would be coded twice).
 //!
 //! Flow control: the browser's `Page.screencastFrameAck` is sent only when the view acknowledges a frame
 //! ([`FrameStream::ack`]), so the view's drawing speed sets the rate. At most `max_unacked` frames are handed out
 //! unacknowledged; a frame that arrives beyond that is held (unacknowledged to the browser) until the view catches up.
 //!
-//! The screencast's parameters ([`Screencast`]: JPEG quality, the share of the viewport's size the pictures are scaled
-//! to, every n-th frame) are the view's and change while it runs ([`WebSession::set_screencast`]): the desktop view
-//! lowers them on a slow link (`crates/link/src/pace.rs`). A scaled picture is smaller than the viewport; the view
-//! shows it at the viewport's size ([`Frame::view_width`]).
+//! The screencast's parameters ([`Screencast`]: the share of the viewport's size the pictures are scaled to, every n-th
+//! frame) are the view's and may change while it runs ([`WebSession::set_screencast`]). A scaled picture is smaller
+//! than the viewport ([`Frame::view_width`]); the desktop view keeps the default, the whole viewport.
 
 use crate::error::{Result, WebError};
 use crate::input::UserInput;
@@ -26,9 +27,9 @@ use tokio::sync::mpsc;
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub tab: String,
-    /// The JPEG as the browser encoded it.
-    pub jpeg: Vec<u8>,
-    /// The picture's size in pixels (read from the JPEG).
+    /// The PNG as the browser encoded it.
+    pub png: Vec<u8>,
+    /// The picture's size in pixels (read from the PNG).
     pub width: u16,
     pub height: u16,
     /// The size the picture is shown at: the viewport times the device scale (larger than the picture when the
@@ -47,8 +48,6 @@ pub struct Frame {
 /// The parameters of a view's screencast (`Page.startScreencast`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Screencast {
-    /// JPEG quality, 0 to 100.
-    pub quality: u8,
     /// The pictures' size as a share of the viewport's (times the device scale), at most 1: `maxWidth`, `maxHeight`.
     pub scale: f64,
     /// Only every n-th frame the browser draws is sent (`everyNthFrame`), at least 1.
@@ -57,7 +56,7 @@ pub struct Screencast {
 
 impl Default for Screencast {
     fn default() -> Self {
-        Screencast { quality: 65, scale: 1.0, every_nth_frame: 1 }
+        Screencast { scale: 1.0, every_nth_frame: 1 }
     }
 }
 
@@ -78,30 +77,17 @@ pub(crate) struct View {
     pub css: (u32, u32),
 }
 
-/// The width and height of a JPEG (the first start-of-frame marker).
-pub fn jpeg_size(b: &[u8]) -> Option<(u16, u16)> {
-    if b.len() < 4 || b[0] != 0xFF || b[1] != 0xD8 {
+/// The PNG signature.
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// The width and height of a PNG (its first chunk, `IHDR`); `None` when it is not a PNG or larger than a desktop.
+pub fn png_size(b: &[u8]) -> Option<(u16, u16)> {
+    if b.len() < 24 || b[..8] != PNG_SIGNATURE || &b[12..16] != b"IHDR" {
         return None;
     }
-    let mut i = 2;
-    while i + 9 < b.len() {
-        if b[i] != 0xFF {
-            return None;
-        }
-        let marker = b[i + 1];
-        if marker == 0xFF {
-            i += 1;
-            continue;
-        }
-        let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
-        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
-            let h = u16::from_be_bytes([b[i + 5], b[i + 6]]);
-            let w = u16::from_be_bytes([b[i + 7], b[i + 8]]);
-            return Some((w, h));
-        }
-        i += 2 + len;
-    }
-    None
+    let w = u32::from_be_bytes([b[16], b[17], b[18], b[19]]);
+    let h = u32::from_be_bytes([b[20], b[21], b[22], b[23]]);
+    Some((u16::try_from(w).ok()?, u16::try_from(h).ok()?))
 }
 
 /// A screencast frame from the browser (called by the event task: only state changes and posts).
@@ -116,11 +102,11 @@ pub(crate) fn on_frame(ws: &WebSession, session: &str, p: &Value) {
         ack(id);
         return;
     };
-    let Ok(jpeg) = base64::engine::general_purpose::STANDARD.decode(p["data"].as_str().unwrap_or_default()) else {
+    let Ok(png) = base64::engine::general_purpose::STANDARD.decode(p["data"].as_str().unwrap_or_default()) else {
         ack(id);
         return;
     };
-    let Some((width, height)) = jpeg_size(&jpeg) else {
+    let Some((width, height)) = png_size(&png) else {
         ack(id);
         return;
     };
@@ -129,7 +115,7 @@ pub(crate) fn on_frame(ws: &WebSession, session: &str, p: &Value) {
     let (vw, vh) = (f64::from(view.css.0) * inner.dsf, f64::from(view.css.1) * inner.dsf);
     let frame = Frame {
         tab: tab_id.clone(),
-        jpeg,
+        png,
         width,
         height,
         view_width: vw.round().clamp(1.0, f64::from(u16::MAX)) as u16,
@@ -257,8 +243,7 @@ impl WebSession {
         let scale = cast.scale.clamp(0.1, 1.0);
         let (w, h) = ((css.0 as f64 * d * scale).round() as u32, (css.1 as f64 * d * scale).round() as u32);
         let params = json!({
-            "format": "jpeg",
-            "quality": cast.quality.min(100),
+            "format": "png",
             "maxWidth": w.max(1),
             "maxHeight": h.max(1),
             "everyNthFrame": cast.every_nth_frame.max(1),
@@ -341,13 +326,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_the_jpeg_size() {
-        // SOI, APP0 (length 16), SOF0 with 8-bit precision, height 300, width 640.
-        let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
-        b.extend_from_slice(&[0u8; 14]);
-        b.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x11, 0x08, 0x01, 0x2C, 0x02, 0x80, 0x03]);
-        b.extend_from_slice(&[0u8; 12]);
-        assert_eq!(jpeg_size(&b), Some((640, 300)));
-        assert_eq!(jpeg_size(b"not a jpeg"), None);
+    fn reads_the_png_size() {
+        // The signature, then IHDR: length 13, width 640, height 300, 8-bit RGBA.
+        let mut b = PNG_SIGNATURE.to_vec();
+        b.extend_from_slice(&[0, 0, 0, 13]);
+        b.extend_from_slice(b"IHDR");
+        b.extend_from_slice(&640u32.to_be_bytes());
+        b.extend_from_slice(&300u32.to_be_bytes());
+        b.extend_from_slice(&[8, 6, 0, 0, 0]);
+        assert_eq!(png_size(&b), Some((640, 300)));
+        assert_eq!(png_size(b"not a png"), None);
+        b[16..20].copy_from_slice(&70_000u32.to_be_bytes());
+        assert_eq!(png_size(&b), None, "wider than a desktop can be");
     }
 }

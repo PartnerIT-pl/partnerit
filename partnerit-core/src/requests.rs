@@ -374,6 +374,18 @@ impl FrameSink for QueueSink {
         }
     }
 
+    fn level_sizes(&self, sizes: Vec<f64>) {
+        let mut l = locked(&self.link);
+        match &l.sender {
+            Some(s) => s.level_sizes(sizes),
+            None => {
+                if let Some((_, start)) = l.levels.take() {
+                    l.levels = Some((sizes, start));
+                }
+            }
+        }
+    }
+
     fn level(&self) -> Option<usize> {
         locked(&self.link).sender.as_ref().and_then(FrameSender::level)
     }
@@ -434,6 +446,15 @@ async fn view(commands: &Commands, open: OpenView) {
     rt::spawn(async move {
         while let Some(e) = events.recv().await {
             match e {
+                // The page asks for a key picture whoever has control (`PROTOCOL.md` 5.4): it lost messages.
+                ViewEvent::Input(text) if is_refresh(&text) => {
+                    let _ = match kind {
+                        Kind::Rdp => rdp_view::rdp_view_refresh(&services, id).await,
+                        Kind::Vnc => vnc_view::vnc_view_refresh(&services, id).await,
+                        Kind::Web => web_view::web_view_refresh(&services, id).await,
+                        Kind::Display => display::display_view_refresh(&services, id).await,
+                    };
+                }
                 // Input that does not parse, or that the session refuses (not paused), is dropped, as the commands
                 // `*_view_input` refuse it.
                 ViewEvent::Input(text) => match kind {
@@ -489,6 +510,17 @@ async fn view(commands: &Commands, open: OpenView) {
         }
     }
     sender.close(&json!({ "reason": "view_closed" }));
+}
+
+/// Whether a view's input message is the page's request for a key picture: `{"type":"refresh"}`, alone or as the only
+/// event of a list.
+fn is_refresh(text: &str) -> bool {
+    let refresh = |v: &Value| v.get("type").and_then(Value::as_str) == Some("refresh");
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Array(a)) => a.len() == 1 && refresh(&a[0]),
+        Ok(v) => refresh(&v),
+        Err(_) => false,
+    }
 }
 
 /// The input events of one TEXT message: one event or an array of them.

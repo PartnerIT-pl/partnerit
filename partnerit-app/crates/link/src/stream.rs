@@ -264,6 +264,13 @@ impl FrameSender {
         self.conn.out.view_adapt(self.channel, sizes, start);
     }
 
+    /// The relative sizes of the levels changed (the share of an update that the level changes moved: a desktop view
+    /// codes user interfaces losslessly and only its JPEG part follows the level). The level and what was measured
+    /// stay; a list of another length than the one given to [`FrameSender::adapt`] is ignored.
+    pub fn level_sizes(&self, sizes: Vec<f64>) {
+        self.conn.out.view_level_sizes(self.channel, sizes);
+    }
+
     /// The level the source should send its next update at; `None` before [`FrameSender::adapt`] or once the view
     /// has ended.
     pub fn level(&self) -> Option<usize> {

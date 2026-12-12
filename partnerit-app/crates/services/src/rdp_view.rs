@@ -23,24 +23,25 @@
 //!
 //! ## Messages on `onFrame`
 //!
-//! Binary messages (`ArrayBuffer`) are changed rectangles of the desktop, in order. Header of [`HEADER`] bytes,
-//! little-endian:
+//! Binary messages (`ArrayBuffer`) are what changed on the desktop, in order: pictures of changed rectangles, copies
+//! inside the page's picture and blocks of its cache (work package 9.10c). Header of [`HEADER`] bytes, little-endian:
 //!
 //! | offset | type | field |
 //! |---|---|---|
-//! | 0 | u8 | format: [`FORMAT_RAW`] (1) RGBA, 4 bytes a pixel, rows top to bottom, alpha 255; [`FORMAT_JPEG`] (2) a baseline JPEG |
-//! | 1 | u8 | flags: bit 0 set on the last rectangle of one update (draw, or present a back buffer, after it) |
-//! | 2 | u16 | x of the rectangle on the desktop |
+//! | 0 | u8 | format: [`FORMAT_JPEG`] (1) a baseline JPEG; [`FORMAT_PALETTE`] (2) a palette and zlib indices; [`FORMAT_COPY`] (3) a copy; [`FORMAT_REF`] (4) cached blocks to draw; [`FORMAT_STORE`] (5) blocks to keep |
+//! | 1 | u8 | flags: bit 0 set on the last message of one update (draw, or present a back buffer, after it); bit 1 on the first message of a key update |
+//! | 2 | u16 | x of the rectangle on the desktop (0 for REF and STORE) |
 //! | 4 | u16 | y |
-//! | 6 | u16 | width |
-//! | 8 | u16 | height |
+//! | 6 | u16 | width (0 for REF and STORE) |
+//! | 8 | u16 | height (0 for REF and STORE) |
 //! | 10 | u16 | desktop width when this was sent |
 //! | 12 | u16 | desktop height |
-//! | 14 | u16 | reserved, 0 |
+//! | 14 | u16 | the view's message number, from 0, wrapping |
 //!
-//! The payload follows the header. Draw a raw rectangle with `new ImageData(new Uint8ClampedArray(buf, 16, w*h*4), w,
-//! h)` and `putImageData(img, x, y)`; a JPEG with `createImageBitmap(new Blob([new Uint8Array(buf, 16)], {type:
-//! "image/jpeg"}))` and `drawImage(bitmap, x, y)`. Acknowledge every binary message, whatever its format.
+//! The payloads and what the page does with them are in `crates/picture` (`partnerit-picture`) and `PROTOCOL.md` 5.4;
+//! the page's decoder is `ui/src/desktop-picture.ts`. Acknowledge every binary message, whatever its format. A message
+//! number that does not follow the last one, on a message that is not a key, means messages were lost: send the input
+//! event `{"type":"refresh"}` and draw nothing until a key comes (the core takes it whoever has control).
 //!
 //! JSON messages (strings; they take no place in the window):
 //! - `{"type":"size","width":W,"height":H}`: the desktop has this size from now on (sent before the first rectangle
@@ -50,7 +51,7 @@
 //! - `{"type":"closed","code":"...","reason":"..."}`: the session ended; last message. `code` is stable (the table in
 //!   `desktop_view.rs`; show your own text for it), `reason` the English detail from the client library.
 //!
-//! The first rectangles after opening cover the whole desktop.
+//! The first update after opening, and the first after a `size`, is a key: it covers the whole desktop.
 //!
 //! ## The user's input
 //!
@@ -60,14 +61,15 @@
 //! events skipped (an unknown key `code`). The page takes control with `rdp_session_pause` and hands it back with
 //! `rdp_session_resume` (`rdp.rs`). What the user types is not recorded anywhere: it may be a password.
 //!
-//! # Frame format and rate (spike 0.7, `docs/spikes/render.md`)
+//! # Frame format and rate (spike 0.7, `docs/spikes/render.md`; spike 9.10b, `docs/spikes/codec-spike.md`)
 //!
-//! The spike chose JPEG over a `Channel`, at most 3 frames in flight acknowledged after drawing, and only changed
-//! rectangles where the decoder reports them. A rectangle of at most `RAW_MAX_PIXELS` (`desktop_view.rs`, 16 x 16) pixels
-//! goes raw instead, where the JPEG header costs more than the pixels; every larger one is a JPEG (spike 9.0c: a typed
-//! character's rectangle is 4.1 KB raw, 1.1 KB as JPEG). The JPEG quality follows the link (`desktop_view.rs`,
-//! `QUALITIES`): 65 at the start, up to 85 on a fast link, down to 45 on a slow one. The rate is not fixed: a new rectangle goes as soon as the window has room, so the page's drawing speed
-//! sets the rate.
+//! Spike 0.7 chose pictures over a `Channel`, at most 3 frames in flight acknowledged after drawing, and only changed
+//! rectangles where the decoder reports them. Since work package 9.10c the core compares those rectangles with the
+//! picture the page holds and sends only what changed: a scroll as a copy, blocks the page already had as references
+//! to its cache, user interfaces losslessly as a palette and deflate, and JPEG only for rectangles of more than 256
+//! colours, at the quality the link chooses (`desktop_view.rs`, `QUALITIES`: 65 at the start, up to 85 on a fast link,
+//! down to 45 on a slow one). The rate is not fixed: a new update goes as soon as the window has room, so the page's
+//! drawing speed sets the rate.
 
 use crate::ui::FrameSink;
 use crate::error::ApiError;
@@ -82,14 +84,7 @@ use std::sync::Arc;
 
 // The frame transport is shared with the VNC view (`desktop_view.rs`); its names stay available here.
 pub use crate::desktop_view::{ViewOpened, Views};
-#[cfg(test)]
-pub use crate::desktop_view::{FLAG_LAST, FORMAT_JPEG, FORMAT_RAW, HEADER, WINDOW};
-
-/// One RDP region as a binary message (the page's format, see `desktop_view.rs`).
-#[cfg(test)]
-pub fn encode_region(r: &Region, desktop: (u16, u16), last: bool) -> Vec<u8> {
-    crate::desktop_view::encode_rect(r.x, r.y, r.width, r.height, &r.rgba, desktop, last, crate::desktop_view::QUALITIES[crate::desktop_view::START_LEVEL])
-}
+pub use crate::desktop_view::{FLAG_KEY, FLAG_LAST, FORMAT_COPY, FORMAT_JPEG, FORMAT_PALETTE, FORMAT_REF, FORMAT_STORE, HEADER, WINDOW};
 
 /// Longest text of one `text` input event.
 const MAX_TEXT: usize = 4096;
@@ -291,6 +286,14 @@ pub async fn rdp_view_ack(services: &Arc<Services>, view: u64, count: u32) -> Re
     Ok(())
 }
 
+/// The page asks for a key picture (`{"type":"refresh"}` on the view's stream): it lost messages or could not draw one.
+pub async fn rdp_view_refresh(services: &Arc<Services>, view: u64) -> Result<(), ApiError> {
+    if let Some(r) = services.running() {
+        r.rdp.views.refresh(view);
+    }
+    Ok(())
+}
+
 pub async fn rdp_view_close(services: &Arc<Services>, view: u64) -> Result<(), ApiError> {
     if let Some(r) = services.running() {
         r.rdp.views.close(view);
@@ -307,35 +310,32 @@ pub async fn rdp_view_input(services: &Arc<Services>, name: String, events: Vec<
 mod tests {
     use super::*;
 
-    fn region(w: u16, h: u16) -> Region {
-        let mut rgba = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
-        for y in 0..h {
-            for x in 0..w {
-                rgba.extend_from_slice(&[(x % 256) as u8, (y % 256) as u8, ((x / 7 + y / 5) % 256) as u8, 255]);
-            }
-        }
-        Region { x: 10, y: 20, width: w, height: h, rgba }
-    }
-
-    fn header(m: &[u8]) -> (u8, u8, [u16; 7]) {
-        let mut v = [0u16; 7];
-        for (i, x) in v.iter_mut().enumerate() {
-            *x = u16::from_le_bytes([m[2 + i * 2], m[3 + i * 2]]);
-        }
-        (m[0], m[1], v)
-    }
-
     #[test]
-    fn small_rectangles_go_raw_and_large_ones_as_jpeg_with_the_same_header() {
-        let small = encode_region(&region(16, 20), (1024, 768), false);
-        assert_eq!(header(&small), (FORMAT_RAW, 0, [10, 20, 16, 20, 1024, 768, 0]));
-        assert_eq!(small.len(), HEADER + 16 * 20 * 4);
-
-        let big = encode_region(&region(400, 300), (1024, 768), true);
-        assert_eq!(header(&big), (FORMAT_JPEG, FLAG_LAST, [10, 20, 400, 300, 1024, 768, 0]));
-        assert_eq!(&big[HEADER..HEADER + 2], &[0xFF, 0xD8], "a JPEG starts with SOI");
-        assert_eq!(&big[big.len() - 2..], &[0xFF, 0xD9], "and ends with EOI");
-        assert!(big.len() < HEADER + 400 * 300 * 4 / 4, "JPEG is smaller than a quarter of raw: {}", big.len());
+    fn a_region_of_few_colours_goes_losslessly_and_one_of_many_as_jpeg() {
+        use partnerit_picture::{Decoder, Encoder};
+        let mut enc = Encoder::new(1024, 768);
+        let mut dec = Decoder::new();
+        for m in enc.encode(65).messages {
+            dec.apply(&m).unwrap();
+        }
+        // A dialog: flat colours and a border.
+        let mut dialog = Region { x: 10, y: 20, width: 400, height: 300, rgba: [220, 220, 220, 255].repeat(400 * 300) };
+        dialog.rgba[..400 * 4].copy_from_slice(&[0, 0, 128, 255].repeat(400));
+        enc.paint(dialog.x, dialog.y, dialog.width, dialog.height, &dialog.rgba);
+        let e = enc.encode(65);
+        assert!(e.messages.iter().all(|m| m[0] != FORMAT_JPEG));
+        for m in &e.messages {
+            dec.apply(m).unwrap();
+        }
+        let at = (20 * 1024 + 10) * 4;
+        assert_eq!(&dec.pixels()[at..at + 4], &[0, 0, 128, 255], "drawn exactly");
+        // A photo.
+        let mut v = 1u32;
+        let photo: Vec<u8> = (0..300 * 200 * 4).map(|_| { v = v.wrapping_mul(1_103_515_245).wrapping_add(12345); (v >> 16) as u8 }).collect();
+        enc.paint(500, 300, 300, 200, &photo);
+        let e = enc.encode(65);
+        assert!(e.messages.iter().any(|m| m[0] == FORMAT_JPEG));
+        assert!(e.messages.last().is_some_and(|m| m[1] & FLAG_LAST != 0));
     }
 
     #[test]

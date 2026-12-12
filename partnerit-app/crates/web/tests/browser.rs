@@ -800,7 +800,7 @@ async fn screencast_flow_control_and_trusted_user_input() {
     assert_eq!(got.len(), 2, "frames without acknowledgement");
     assert_eq!(h.ws.unacked_frames(&h.tab), 2);
     assert_eq!((got[0].width, got[0].height), (800, 600));
-    assert_eq!(jpeg_size(&got[0].jpeg), Some((800, 600)));
+    assert_eq!(png_size(&got[0].png), Some((800, 600)), "a lossless picture of the viewport");
     // Acknowledged: more come.
     frames.ack(2);
     let mut more = 0;
@@ -822,8 +822,8 @@ async fn screencast_flow_control_and_trusted_user_input() {
         }
         assert!(Instant::now() < until, "the frame size did not follow");
     }
-    // Scaled down by the view's level: smaller pictures, shown at the viewport's size.
-    h.ws.set_screencast(&h.tab, Screencast { quality: 45, scale: 0.5, every_nth_frame: 2 }).await.unwrap();
+    // Scaled down: smaller pictures, with the viewport's size to show them at.
+    h.ws.set_screencast(&h.tab, Screencast { scale: 0.5, every_nth_frame: 2 }).await.unwrap();
     let until = Instant::now() + Duration::from_secs(5);
     loop {
         let f = tokio::time::timeout(Duration::from_secs(2), frames.next()).await.unwrap().unwrap();

@@ -34,9 +34,12 @@ partnerit-vnc = { path = "../vnc" }
 partnerit-vnc-tools = { path = "../vnc-tools" }
 partnerit-web = { path = "../web" }
 partnerit-web-tools = { path = "../web-tools" }
-# JPEG frames of the RDP view (spike 0.7, docs/spikes/render.md). Pure Rust, no dependencies; licence MIT OR
-# Apache-2.0, and IJG for the parts derived from libjpeg.
-jpeg-encoder = "0.7"
+# The pictures of the desktop views (work package 9.10c): copies, a block cache, palette and deflate, JPEG for many
+# colours.
+partnerit-picture = { path = "../picture" }
+# The web view's pictures: the browser's screencast is PNG, decoded here so the view codes the changes. The version in
+# the workspace's lock.
+png = "0.18"
 # The time of a decision on an incident (the version partnerit-secrets uses).
 time = { version = "=0.3.55", default-features = false, features = ["std"] }
 # The conversation identity of an agent launch (the same version as partnerit-mcp and partnerit-systems use).

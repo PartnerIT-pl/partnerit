@@ -3,9 +3,11 @@
 // in the commands' names, in one field of a key, and for the web in text input (a character a key press does not type
 // plainly, such as AltGr's or a paste, goes as text).
 //
-// The stream: changed rectangles as binary messages (a 16-byte header, then raw RGBA or a JPEG), and JSON messages for
-// the desktop's size, the session's pointer and the end. Every rectangle is acknowledged after it is drawn; Rust keeps at
-// most three unacknowledged and merges the changes meanwhile, so the drawing speed of the page sets the rate.
+// The stream: what changed as binary messages (a 16-byte header, then a picture of a rectangle, a copy inside the
+// picture, or blocks of the view's cache; desktop-picture.ts draws them), and JSON messages for the desktop's size, the
+// session's pointer and the end. Every message is acknowledged after it is drawn; the core keeps at most three updates
+// unacknowledged and merges the changes meanwhile, so the drawing speed of the page sets the rate. When messages were
+// lost the page asks the core for a key picture and draws nothing until it comes.
 //
 // A hidden view draws nothing (performance/efficient-background-processing: no rendering work off screen). It simply
 // stops acknowledging: Rust then waits and merges, and when the view is shown again the waiting rectangles are drawn
@@ -17,11 +19,7 @@
 // kept or logged: it may be a password.
 import { markRaw, reactive } from 'vue'
 import { api, asApiError, Channel, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage } from './api'
-
-/** Bytes of the header of a binary message. */
-const HEADER = 16
-const FORMAT_RAW = 1
-const FORMAT_JPEG = 2
+import { CanvasSurface, PictureDecoder } from './desktop-picture'
 
 export interface DesktopState {
   status: 'starting' | 'running' | 'ended' | 'error'
@@ -41,31 +39,23 @@ export interface DesktopState {
 
 /** Counters the self-test reads. */
 export interface DesktopStats {
+  /** Binary messages received. */
   rects: number
-  raw: number
   jpeg: number
+  palette: number
+  copy: number
+  /** Blocks drawn from the cache. */
+  refs: number
   bytes: number
+  /** Messages that could not be drawn, and messages skipped while waiting for a key picture. */
   failed: number
+  skipped: number
+  keysAsked: number
   /** Input events sent (never their content). */
   sent: number
 }
 
 type Queued = ArrayBuffer | { type: 'size'; width: number; height: number } | { type: 'closed'; code: DesktopEndCode; reason: string }
-
-/** Draws a JPEG with `createImageBitmap` where it exists, else through an image element. */
-async function decodeJpeg(bytes: Uint8Array): Promise<CanvasImageSource & { close?: () => void }> {
-  const blob = new Blob([bytes as BlobPart], { type: 'image/jpeg' })
-  if (typeof createImageBitmap === 'function') return createImageBitmap(blob)
-  const url = URL.createObjectURL(blob)
-  try {
-    const img = new Image()
-    img.src = url
-    await img.decode()
-    return img
-  } finally {
-    URL.revokeObjectURL(url)
-  }
-}
 
 /**
  * The keys of Microsoft's own Remote Desktop client for what the local system would catch: Ctrl+Alt+End is
@@ -113,7 +103,7 @@ export class DesktopSession {
   readonly name: string
   readonly protocol: DesktopProtocol
   readonly state: DesktopState = reactive({ status: 'starting', width: 0, height: 0, pointer: null, reason: null, code: null, error: null, problem: null })
-  readonly stats: DesktopStats = { rects: 0, raw: 0, jpeg: 0, bytes: 0, failed: 0, sent: 0 }
+  readonly stats: DesktopStats = { rects: 0, jpeg: 0, palette: 0, copy: 0, refs: 0, bytes: 0, failed: 0, skipped: 0, keysAsked: 0, sent: 0 }
   canvas: HTMLCanvasElement | null = null
   /** Whether the user has control now (the session's row says it); input is dropped otherwise. */
   inputAllowed: () => boolean = () => false
@@ -121,7 +111,8 @@ export class DesktopSession {
   onClick: (() => void) | null = null
 
   private view: number | null = null
-  private ctx: CanvasRenderingContext2D | null = null
+  private surface: CanvasSurface | null = null
+  private picture: PictureDecoder | null = null
   private visible = false
   private disposed = false
   private queue: Queued[] = []
@@ -146,7 +137,11 @@ export class DesktopSession {
   /** Binds the canvas, opens the view in Rust and starts the stream. */
   async start(canvas: HTMLCanvasElement): Promise<void> {
     this.canvas = canvas
-    this.ctx = canvas.getContext('2d', { alpha: false })
+    const ctx = canvas.getContext('2d', { alpha: false })
+    if (ctx) {
+      this.surface = new CanvasSurface(ctx)
+      this.picture = new PictureDecoder(this.surface, () => this.askKey())
+    }
     this.listen(canvas)
     try {
       const channel = new Channel<RdpViewMessage>()
@@ -193,6 +188,7 @@ export class DesktopSession {
     cancelAnimationFrame(this.moveFrame)
     for (const off of this.detach.splice(0)) off()
     this.queue = []
+    this.surface?.dispose()
     const view = this.view
     if (view !== null) await VIEW[this.protocol].close(view).catch(() => {})
   }
@@ -248,31 +244,18 @@ export class DesktopSession {
   private async draw(buf: ArrayBuffer): Promise<void> {
     this.stats.rects++
     this.stats.bytes += buf.byteLength
-    const ctx = this.ctx
-    if (!ctx || buf.byteLength < HEADER) return
-    const h = new DataView(buf)
-    const format = h.getUint8(0)
-    const x = h.getUint16(2, true)
-    const y = h.getUint16(4, true)
-    const w = h.getUint16(6, true)
-    const ht = h.getUint16(8, true)
-    try {
-      if (format === FORMAT_RAW && buf.byteLength >= HEADER + w * ht * 4) {
-        ctx.putImageData(new ImageData(new Uint8ClampedArray(buf, HEADER, w * ht * 4), w, ht), x, y)
-        this.stats.raw++
-      } else if (format === FORMAT_JPEG) {
-        const image = await decodeJpeg(new Uint8Array(buf, HEADER))
-        // Drawn at the rectangle's size: on a slow link the web view's pictures are smaller than the desktop.
-        ctx.drawImage(image, x, y, w, ht)
-        image.close?.()
-        this.stats.jpeg++
-      } else {
-        this.stats.failed++
-      }
-    } catch {
-      // A rectangle that cannot be drawn is still acknowledged, so the stream goes on; the next update repairs it.
-      this.stats.failed++
-    }
+    const picture = this.picture
+    if (!picture) return
+    // A message that cannot be drawn is still acknowledged, so the stream goes on; the decoder asks for a key.
+    await picture.apply(buf)
+    const p = picture.stats
+    Object.assign(this.stats, { jpeg: p.jpeg, palette: p.palette, copy: p.copy, refs: p.refs, failed: p.failed, skipped: p.skipped, keysAsked: p.keysAsked })
+  }
+
+  /** Asks the core for a key picture: not the user's input, so it goes whoever has control. */
+  private askKey(): void {
+    if (this.disposed || this.view === null) return
+    VIEW[this.protocol].input(this.name, [{ type: 'refresh' }]).catch(() => {})
   }
 
   /** At most one acknowledgement call at a time; the counts that arrive meanwhile are sent together. */

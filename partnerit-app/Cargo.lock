@@ -4133,6 +4133,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "partnerit-picture"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "jpeg-encoder",
+ "siphasher",
+]
+
+[[package]]
 name = "partnerit-pty"
 version = "0.1.0"
 dependencies = [
@@ -4225,7 +4234,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.3.4",
- "jpeg-encoder",
  "libc",
  "partnerit-agents",
  "partnerit-approvals",
@@ -4241,6 +4249,7 @@ dependencies = [
  "partnerit-kb-tools",
  "partnerit-lease",
  "partnerit-mcp",
+ "partnerit-picture",
  "partnerit-pty",
  "partnerit-rdp",
  "partnerit-rdp-tools",
@@ -4252,6 +4261,7 @@ dependencies = [
  "partnerit-vnc-tools",
  "partnerit-web",
  "partnerit-web-tools",
+ "png",
  "serde",
  "serde_json",
  "tempfile",

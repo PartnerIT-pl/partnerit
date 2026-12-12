@@ -442,9 +442,10 @@ connection is direct and unencrypted, and names the SSH end for a tunnelled one.
 Each session has a row in the Sessions panel with these actions:
 
 - **View desktop** opens it in a tab, scaled down to fit. While the agents have control, nothing you type is sent.
-  On a slow link the picture gets coarser (a lower JPEG quality; a web page also a smaller picture, scaled up) so that
-  typing and scrolling stay quick; it sharpens again with the next changes once the link allows. The window does not
-  show the link's measurement yet.
+  Only what changed travels: text and flat areas exactly and compressed, a scrolled area as a copy of what the tab
+  already shows plus the new lines, a closed menu or a window brought back from the pictures the tab keeps. Photos and
+  video go as JPEG, coarser on a slow link so that typing and scrolling stay quick; they sharpen again with the next
+  changes once the link allows. The window does not show the link's measurement yet.
 - **Take control** (Ctrl+Shift+D in the desktop's tab) pauses the agents; your mouse and keyboard go to the session.
   Keys the local system would catch are sent as in Microsoft's Remote Desktop client: Ctrl+Alt+End for
   Ctrl+Alt+Del, Alt+Home for the Start menu, Alt+Page Up and Alt+Page Down to switch programs.
@@ -705,11 +706,14 @@ there). Each
 command of the page goes to the core by name (`ui.call`) and the core's events reach the page under their own names;
 a terminal is a byte stream of the link whose flow follows what the page has written; a desktop view (RDP, VNC, web or
 a display session) is a frame stream of the link: the core's pictures reach the page unchanged, at most three updates are
-unacknowledged, the pictures in flight stay within about one round trip of the link, a whole picture replaces those
-still waiting, and the page's mouse and keyboard go back on the same stream. The link measures its round trip and
-throughput and chooses each view's level: RDP, VNC and display views go from JPEG quality 65 up to 85 on a fast link and
-down to 45 on a slow one, and the web view also lowers the browser's picture size; the measurement reaches the window as
-the event `link_quality`. Commands, events and terminal output are compressed with zstd when both ends offer it, pictures
+unacknowledged, the pictures in flight stay within about one round trip of the link, a key picture of the whole desktop
+replaces those still waiting, and the page's mouse and keyboard go back on the same stream. The core keeps each view's
+previous picture (`crates/picture`; the web view decodes the browser's lossless screencast for it) and sends what
+changed: a copy inside the page's picture for a scroll, blocks the page keeps in a cache it mirrors, a palette through
+zlib for a rectangle of few colours, and JPEG only for one of many; numbered messages let the page notice a loss and
+ask for a key picture. The link measures its round trip and throughput and chooses each view's level, the JPEG quality
+from 65 up to 85 on a fast link and down to 45 on a slow one, predicting a level's size from the share of JPEG in the
+view's recent updates; the measurement reaches the window as the event `link_quality`. Commands, events and terminal output are compressed with zstd when both ends offer it, pictures
 never; a question of the core (a password, a host key, an approval, a pairing) is shown in the window, and a typed
 answer travels only in the link's answer frame. The window links none of the services: its program carries the link,
 its key and its own settings only. Status: in progress; the window links a broken link again by itself and resumes its
@@ -734,6 +738,8 @@ sidecars/build-core.sh                    # the PartnerIT core; the window's bui
 cargo build --workspace                   # window, libraries in crates/, helper programs in helpers/
 cargo test --workspace
 (cd ui && npm run check:i18n)             # the English and Polish catalogues have the same keys
+cargo run -p partnerit-picture --example fixtures -- /tmp/picture.bin
+(cd ui && npm run check:desktop-picture -- /tmp/picture.bin)  # the page draws the core's picture messages exactly
 ```
 
 For a development window in the standalone mode (it links a core of its own under the temporary directory): `cargo run -p partnerit-app --features dev-no-login` (it loads the page from

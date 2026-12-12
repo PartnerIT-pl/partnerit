@@ -593,6 +593,8 @@ export type RdpInput =
   | { type: 'key'; code: string; key?: string; down: boolean }
   | { type: 'text'; text: string }
   | { type: 'combo'; name: string }
+  /** Not the user's input: the page lost picture messages and asks the core for a key picture (taken whoever has control). */
+  | { type: 'refresh' }
 
 /** The filters of the audit view (src-tauri/src/audit_view.rs). An empty field selects everything. */
 export interface AuditFilter {

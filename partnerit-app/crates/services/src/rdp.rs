@@ -177,7 +177,7 @@ pub async fn rdp_session_disconnect(services: &Arc<Services>, name: String) -> R
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use crate::rdp_view::{UserInput, FLAG_LAST, FORMAT_JPEG, FORMAT_RAW, HEADER, WINDOW};
+    use crate::rdp_view::{UserInput, FLAG_KEY, FLAG_LAST, FORMAT_JPEG, FORMAT_PALETTE, FORMAT_STORE, WINDOW};
     use crate::sessions::{rdp_rows_with, HolderView};
     use partnerit_audit::{SystemClock, WriterConfig};
     use partnerit_identity::ConversationId;
@@ -349,7 +349,7 @@ mod tests {
         let raw_of = |m: &Frame| if let Frame::Raw(b) = m { Some(b.clone()) } else { None };
         assert!(msgs.lock().unwrap().iter().filter_map(raw_of).filter(|m| m[1] & FLAG_LAST != 0).count() <= WINDOW, "the window bounds the unacknowledged updates");
         let full = u64::from(desktop.width) * u64::from(desktop.height);
-        let (mut acked, mut area, mut bytes, mut raw, mut jpeg) = (0usize, 0u64, 0usize, 0usize, 0usize);
+        let (mut acked, mut area, mut bytes, mut jpeg, mut palette) = (0usize, 0u64, 0usize, 0usize, 0usize);
         let deadline = Instant::now() + Duration::from_secs(20);
         while area < full {
             assert!(Instant::now() < deadline, "the whole desktop did not arrive: {area} of {full} pixels");
@@ -358,35 +358,41 @@ mod tests {
                 let (format, _flags, [x, y, w, h, dw, dh]) = header(m);
                 assert_eq!((dw, dh), (desktop.width, desktop.height));
                 assert!(u32::from(x) + u32::from(w) <= u32::from(dw) && u32::from(y) + u32::from(h) <= u32::from(dh));
+                // The first update is a key: pictures of the whole desktop, then the blocks the page keeps. Later
+                // updates in the same batch may copy or reference; only the pictures count towards the desktop.
+                if acked == 0 && std::ptr::eq(m, &new[0]) {
+                    assert_eq!(m[1] & FLAG_KEY, FLAG_KEY, "the first update is a key");
+                }
+                bytes += m.len();
                 match format {
-                    FORMAT_RAW => {
-                        assert_eq!(m.len(), HEADER + usize::from(w) * usize::from(h) * 4);
-                        raw += 1;
-                    }
                     FORMAT_JPEG => jpeg += 1,
-                    f => panic!("format {f}"),
+                    FORMAT_PALETTE => palette += 1,
+                    f => {
+                        assert!((FORMAT_JPEG..=FORMAT_STORE).contains(&f), "format {f}");
+                        continue;
+                    }
                 }
                 area += u64::from(w) * u64::from(h);
-                bytes += m.len();
             }
             acked += new.len();
             // The window counts updates: the rectangles up to the one flagged last.
             layer.views.ack(opened.view, new.iter().filter(|m| m[1] & FLAG_LAST != 0).count() as u32);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        println!("view: whole desktop {}x{} in {:?}, {acked} rectangles ({raw} raw, {jpeg} JPEG), {bytes} bytes", desktop.width, desktop.height, opened_at.elapsed());
+        println!("view: whole desktop {}x{} in {:?}, {acked} messages ({jpeg} JPEG, {palette} palette), {bytes} bytes", desktop.width, desktop.height, opened_at.elapsed());
         {
             let msgs = msgs.lock().unwrap();
             let Frame::Json(first) = &msgs[0] else { panic!("the size comes first") };
             assert_eq!(*first, format!(r#"{{"type":"size","width":{},"height":{}}}"#, desktop.width, desktop.height));
             assert!(msgs.iter().filter_map(raw_of).any(|b| b[1] == FLAG_LAST), "an update ends with the last-rectangle flag");
         }
-        // The cost of one JPEG of the whole desktop in this (debug) build.
+        // The cost of a key picture of the whole desktop (the codec is optimised in debug builds as well).
         let frame = s.rdp().frame();
-        let region = partnerit_rdp::Region { x: 0, y: 0, width: frame.width, height: frame.height, rgba: frame.rgba };
+        let mut enc = partnerit_picture::Encoder::new(frame.width, frame.height);
+        enc.paint_frame(&frame.rgba);
         let t = Instant::now();
-        let whole = crate::rdp_view::encode_region(&region, (frame.width, frame.height), true);
-        println!("JPEG of the whole desktop: {} bytes in {:?} (debug build)", whole.len(), t.elapsed());
+        let whole = enc.encode(65);
+        println!("key picture of the whole desktop: {} bytes ({} JPEG) in {:?}", whole.bytes, whole.jpeg_bytes, t.elapsed());
 
         // 4. The user's input follows the pause; the agent's input is refused meanwhile.
         let keys = [UserInput::Key { code: "ShiftLeft".into(), down: true }, UserInput::Key { code: "ShiftLeft".into(), down: false }];

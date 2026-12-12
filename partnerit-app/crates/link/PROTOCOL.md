@@ -378,15 +378,38 @@ Nothing is dropped: a sender that is ahead of the receiver's credit waits.
 view, size, control). `kind` is `rdp`, `vnc`, `web` or `display` (a display session of the core: `display-person`, or
 `display-<conversation>` from the `display_sessions` command and event); without it the core tries them in that order
 and opens the first that has a session of that name. A display session's view opens with control `user`. The core sends the messages of `desktop_view.rs` unchanged: its JSON control messages (`size`,
-`pointer`, `closed`) as TEXT, its binary messages (16-byte header, then raw RGBA or a JPEG) as DATA, or, when longer
-than 4 KiB, as PART frames and a final DATA frame that the window joins. The window sends its input events as TEXT and
-ACK after it has drawn binary messages. CLOSE from the core carries a JSON reason; CLOSE from the window leaves the view.
+`pointer`, `closed`) as TEXT, its binary messages (below) as DATA, or, when longer than 4 KiB, as PART frames and a
+final DATA frame that the window joins. The window sends its input events as TEXT and ACK after it has drawn binary
+messages. CLOSE from the core carries a JSON reason; CLOSE from the window leaves the view.
+
+**Binary messages** (`crates/picture`, `partnerit-picture`). The core keeps each view's previous picture and sends only
+what changed, reusing the pixels the window already has. Each message is a 16-byte header, little-endian: format u8,
+flags u8 (bit 0 the last message of its update, bit 1 the first message of a key update), x, y, width, height (u16,
+the rectangle drawn; 0 for REF and STORE), desktop width and height (u16), the view's message number (u16, from 0,
+wrapping). Formats:
+
+| Format | Payload | The window |
+|---|---|---|
+| 1 JPEG | a baseline JPEG | draws it (a rectangle of more than 256 colours) |
+| 2 PALETTE | `n - 1` (u8), `n` RGB colours, then a zlib stream of `width * height` index bytes | inflates the indices (`DecompressionStream("deflate")`) and puts the colours (a rectangle of at most 256 colours: user interfaces, losslessly) |
+| 3 COPY | source x, source y (u16) | copies the `width` x `height` rectangle of its picture at the source to the header's rectangle, as through a separate copy (a scroll) |
+| 4 REF | entries of slot, x, y (u16) | draws the 32 x 32 block it holds in the slot at x, y |
+| 5 STORE | entries of slot, x, y, count (u16) | keeps the blocks at `(x + 32 i, y)`, `i < count`, as its picture is now, in the slots `slot + i` |
+
+An update is COPY (at most one), REF, the pictures, STORE, in that order, and the window applies them in order. The
+block cache has 8192 slots (32 MB of RGBA per view in the window); the core chooses the slots, mirrors what the window
+holds and keeps only the blocks' hashes, so a reference never misses. A key update draws the whole desktop without
+using anything held before: the core sends one first, after a `size` message and when the window asks with the input
+event `{"type":"refresh"}` (taken whoever has control). A message number that does not follow the last one is fine on
+a key; otherwise the window lost messages, asks for a key and draws nothing until it comes. The web view's browser
+sends lossless pictures (PNG) that the core decodes and codes the same way.
 
 At most three **updates** are unacknowledged on a channel: an update is the binary messages up to the one flagged as
 the last of its update (a VNC update is often several rectangles). The window acknowledges binary messages; an update
 is acknowledged with its last message. The rest wait in the core. A binary message that is a **whole picture** (one
 rectangle at 0,0 the size of the desktop, flagged as the last of its update) replaces every binary message of its
-channel that has not started to go out; TEXT messages stay, in order. When the update in flight has messages still
+channel that has not started to go out; TEXT messages stay, in order. The core sends such a message only as a key and
+starts its cache again after it, and COPY, REF and STORE never have that shape, so what is dropped is never needed. When the update in flight has messages still
 waiting, the picture ends it: the update is acknowledged with the last message that went out. The core's program learns
 how many updates it may send again (`ViewEvent::Released`): one for each acknowledged by the window and one for each
 replaced, so the window of `desktop_view.rs` and the link's window agree.
@@ -398,14 +421,16 @@ view may always have one message going). The byte window is the measured deliver
 
 **Levels.** A view may give the link the relative sizes of its updates at each of its levels, the best first, and the
 level to start at (`FrameSender::adapt`); the link then chooses the level (`FrameSender::level`), which the view reads
-before each update. The link predicts the time of an update at each level (the mean bytes of the last updates scaled by
+before each update. The view may give new sizes later (`FrameSender::level_sizes`); the level and the measurements
+stay. The link predicts the time of an update at each level (the mean bytes of the last updates scaled by
 the sizes, divided by the rate, plus the round trip) and aims at 250 ms: when the current level is predicted above it,
 the link goes down to the best level predicted within 200 ms (or the lowest); when the next better level is predicted
 within 150 ms, it goes up to the best level predicted within 150 ms. A change needs four
 updates at the current level; a step up also needs 4 s since the last change, a step down (and the first change) 1 s.
-RDP, VNC and display views use JPEG
-qualities 85, 75, 65, 55 and 45 and start at 65; the web view adds pictures at three quarters and half of the
-viewport, which the window draws scaled to the rectangle (`crates/services/src/desktop_view.rs`, `web_view.rs`).
+The levels of every view are the JPEG
+qualities 85, 75, 65, 55 and 45 of its rectangles of many colours, starting at 65. Only the JPEG part of an update
+follows the level, so the view gives the sizes of its recent mix: with a JPEG share `f` of the bytes, the size at a
+level is `1 - f + f * q`, `q` the quality's relative JPEG size (`crates/services/src/desktop_view.rs`).
 
 ### 5.5 Questions
 

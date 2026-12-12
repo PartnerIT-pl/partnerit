@@ -4,15 +4,17 @@
 //!
 //! - `<kind>_view_open {name, onFrame}` opens the view and answers with the core's result (`view`, `width`, `height`,
 //!   `control`). The core's messages go to `onFrame` unchanged: its control messages (`size`, `pointer`, `closed`) as
-//!   JSON, its binary messages (the 16-byte header, then raw RGBA or a JPEG) as bytes.
+//!   JSON, its binary messages (the 16-byte header, then a picture, a copy or cached blocks; `crates/picture`) as bytes.
 //! - `<kind>_view_ack {view, count}`: the page has drawn `count` binary messages; the window returns them to the core
 //!   as ACK, never more than it has passed to the page and not yet seen acknowledged. The core keeps at most three
 //!   binary messages unacknowledged on the stream and lets a whole picture replace the ones still waiting, so a slow page
 //!   gets the latest picture, not a backlog.
 //! - `<kind>_view_input {name, events}`: the page's input events go to the core as one TEXT message on the stream of
 //!   the session's view, and the command answers `0`. The core applies them only while the user has control and drops
-//!   them otherwise; a refusal is not reported back, since the stream has no answer for an input message. With no view
-//!   of the session open in this window the command is refused (`session_failed`, kind `view_not_open`).
+//!   them otherwise; a refusal is not reported back, since the stream has no answer for an input message. The one
+//!   exception is `[{"type":"refresh"}]`, the page's request for a key picture after lost messages, which the core
+//!   takes whoever has control. With no view of the session open in this window the command is refused
+//!   (`session_failed`, kind `view_not_open`).
 //! - `<kind>_view_close {view}` leaves the view (CLOSE on the stream); the session goes on in the core.
 //!
 //! `<kind>` is `rdp`, `vnc`, `web` or `display` (a display session of the core, `display-person` or

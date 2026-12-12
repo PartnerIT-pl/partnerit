@@ -17,8 +17,8 @@
 //! 4 KiB pieces and a small unsent-data limit on the socket 107 ms).
 //!
 //! The writer compresses a frame with zstd when both ends offered it (`PROTOCOL.md`, section 3): channel 0, event lines
-//! and terminal bytes of at least [`COMPRESS_MIN`] bytes, each frame on its own, never a desktop view's messages (JPEG
-//! does not shrink) and never a frame that carries a secret answer.
+//! and terminal bytes of at least [`COMPRESS_MIN`] bytes, each frame on its own, never a desktop view's messages (pictures
+//! are compressed already) and never a frame that carries a secret answer.
 
 use crate::frame;
 use crate::pace::{Adapt, LinkQuality, Meter, SentMark};
@@ -217,6 +217,14 @@ impl Out {
         let mut s = self.lock();
         if let Some(q) = s.views.get_mut(&channel) {
             q.adapt = Some(Adapt::new(sizes, start, Instant::now()));
+        }
+    }
+
+    /// New relative sizes of a view's levels (`FrameSender::level_sizes`).
+    pub(crate) fn view_level_sizes(&self, channel: u32, sizes: Vec<f64>) {
+        let mut s = self.lock();
+        if let Some(a) = s.views.get_mut(&channel).and_then(|q| q.adapt.as_mut()) {
+            a.set_sizes(sizes);
         }
     }
 

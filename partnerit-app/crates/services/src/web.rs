@@ -394,7 +394,7 @@ mod status_tests {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use crate::desktop_view::{FLAG_LAST, FORMAT_JPEG, HEADER, WINDOW};
+    use crate::desktop_view::{FLAG_KEY, FLAG_LAST, FORMAT_JPEG, FORMAT_STORE, WINDOW};
     use crate::sessions::{web_rows_with, HolderView};
     use crate::web_prompts::WebChoice;
     use crate::ui::{Frame, SinkClosed};
@@ -642,22 +642,28 @@ mod tests {
         assert_eq!(opened.control, "agent");
         tokio::time::sleep(Duration::from_millis(2000)).await;
         let raw_of = |m: &Frame| if let Frame::Raw(b) = m { Some(b.clone()) } else { None };
-        let before = msgs.lock().unwrap().iter().filter_map(raw_of).count();
-        assert!((1..=WINDOW).contains(&before), "the window bounds the unacknowledged pictures: {before}");
-        let mut acked = 0usize;
+        // The window counts updates: an update is the messages up to the one flagged last.
+        let ends = |ms: &[Vec<u8>]| ms.iter().filter(|m| m[1] & FLAG_LAST != 0).count();
+        let before = ends(&msgs.lock().unwrap().iter().filter_map(raw_of).collect::<Vec<_>>());
+        assert!((1..=WINDOW).contains(&before), "the window bounds the unacknowledged updates: {before}");
+        let (mut acked, mut updates) = (0usize, 0usize);
         let until = Instant::now() + Duration::from_secs(10);
-        while acked < 12 {
-            assert!(Instant::now() < until, "pictures did not keep coming after acknowledgements ({acked})");
+        while updates < 12 {
+            assert!(Instant::now() < until, "pictures did not keep coming after acknowledgements ({updates})");
             let new: Vec<Vec<u8>> = msgs.lock().unwrap().iter().filter_map(raw_of).skip(acked).collect();
-            for m in &new {
+            for (i, m) in new.iter().enumerate() {
+                // The browser's pictures are compared with the previous one: the first update is a key of the whole
+                // page, the animation's updates are its changed rectangles.
                 let (format, flags, [x, y, w, h, dw, dh]) = header(m);
-                assert_eq!((format, flags & FLAG_LAST, x, y), (FORMAT_JPEG, FLAG_LAST, 0, 0));
-                assert_eq!((w, h), (dw, dh), "a picture covers the whole desktop");
-                assert_eq!(&m[HEADER..HEADER + 3], &[0xFF, 0xD8, 0xFF], "a JPEG, as the browser made it");
-                assert_eq!(partnerit_web::jpeg_size(&m[HEADER..]), Some((w, h)));
+                assert!((FORMAT_JPEG..=FORMAT_STORE).contains(&format), "format {format}");
+                assert!(u32::from(x) + u32::from(w) <= u32::from(dw) && u32::from(y) + u32::from(h) <= u32::from(dh));
+                if acked == 0 && i == 0 {
+                    assert_eq!(flags & FLAG_KEY, FLAG_KEY, "the first update is a key");
+                }
             }
             acked += new.len();
-            layer.views.ack(opened.view, new.len() as u32);
+            updates += ends(&new);
+            layer.views.ack(opened.view, ends(&new) as u32);
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         {
@@ -669,7 +675,7 @@ mod tests {
                 "the size comes before the first picture"
             );
         }
-        println!("view: {acked} pictures acknowledged");
+        println!("view: {updates} updates ({acked} messages) acknowledged");
         // A view of the page at another size: the panel was resized.
         crate::web_view::resize(&layer, &name, 900, 500).await.unwrap();
         assert_eq!(crate::web_view::resize(&layer, "ai-web-nothing", 900, 500).await.unwrap_err().data["kind"], "no_session");
@@ -680,8 +686,8 @@ mod tests {
             if let Some(m) = all.iter().skip(acked).find(|m| header(m).2[4] == 900) {
                 break header(m).2;
             }
-            let n = all.len() - acked;
-            acked += n;
+            let n = ends(&all[acked..]);
+            acked = all.len();
             layer.views.ack(opened.view, n as u32);
             tokio::time::sleep(Duration::from_millis(30)).await;
         };
@@ -702,7 +708,7 @@ mod tests {
         let until = Instant::now() + Duration::from_secs(10);
         while acked2 < 6 {
             assert!(Instant::now() < until, "the second view got no pictures ({acked2})");
-            let n = msgs2.lock().unwrap().iter().filter_map(raw_of).count() - acked2;
+            let n = ends(&msgs2.lock().unwrap().iter().filter_map(raw_of).collect::<Vec<_>>()) - acked2;
             acked2 += n;
             layer.views.ack(opened2.view, n as u32);
             tokio::time::sleep(Duration::from_millis(30)).await;

@@ -120,7 +120,7 @@ export async function rdpCase(k: RdpKit): Promise<void> {
       return seen.size
     }
     await waitFor('the desktop to be drawn (more than one colour in the canvas)', () => colours() >= 2, 30000)
-    return `${c.width}x${c.height}, ${colours()} colours sampled, ${tab.desktop.stats.rects} rectangles (${tab.desktop.stats.raw} raw, ${tab.desktop.stats.jpeg} JPEG)`
+    return `${c.width}x${c.height}, ${colours()} colours sampled, ${tab.desktop.stats.rects} messages (${tab.desktop.stats.palette} palette, ${tab.desktop.stats.jpeg} JPEG, ${tab.desktop.stats.copy} copies, ${tab.desktop.stats.refs} cached blocks)`
   })
 
   await step('keys typed while the agents have control are not sent, and the core drops those sent on the view anyway', async () => {
