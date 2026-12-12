@@ -33,6 +33,7 @@
 use crate::pty_host::Manager;
 use crate::error::ApiError;
 use crate::gate::Gate;
+use partnerit_agents::cli_state::{cli_state, CliState, Login};
 use partnerit_agents::{prepare, Helpers, LaunchRequest, Mode, PreparedLaunch};
 use partnerit_core_client::{Client, Output, RunSpec};
 use partnerit_identity::ConversationId;
@@ -40,7 +41,6 @@ use partnerit_mcp::{CliKind, EndedBy, GuardState, Host, HostEvent, LaunchEnd};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -87,24 +87,88 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
     }
 }
 
-/// The first executable file called `name` in the directories of `path` (the user's `PATH`). The application does not
-/// bundle the agent CLIs.
-#[cfg(unix)]
-pub fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let path = path?;
-    std::env::split_paths(path)
-        .filter(|d| d.is_absolute())
-        .map(|d| d.join(name))
-        .find(|c| std::fs::metadata(c).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+/// The first executable called `name` on a search path (moved to `partnerit-agents`, which reads the CLIs' states).
+pub use partnerit_agents::cli_state::find_program;
+
+/// The variables the state of the CLIs is read with: the launch's environment without the launch's own variables,
+/// plus `COPILOT_HOME` when the core has it (the launch reads the user's Copilot configuration from there).
+pub fn probe_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
+    let mut env = agent_env(&get, &BTreeMap::new());
+    if let Some(h) = get("COPILOT_HOME").filter(|h| !h.is_empty()) {
+        env.insert("COPILOT_HOME".into(), h);
+    }
+    env
 }
 
-/// Windows has no execute bit: the program is `<name>.exe` (job-8vg.26; launching an agent stops earlier there,
-/// `partnerit_agents::prepare`).
-#[cfg(not(unix))]
-pub fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
-    let path = path?;
-    std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(format!("{name}.exe"))).find(|c| c.is_file())
+/// The state of one agent CLI on this core, as the page sees it (command `agent_clis`):
+/// `{ cli, name, command, installed, program, outside_path, login, method, detail, login_command }`.
+/// `login` is `logged_in`, `not_logged_in`, `unknown`, or `null` when the CLI is not installed; `method` says how it
+/// is logged in (Claude Code's `authMethod`, or for Copilot CLI the token variable's name or `stored_login`); `detail`
+/// says why the state is `unknown`. No credential, e-mail address or account name is ever part of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentCli {
+    pub cli: &'static str,
+    pub name: &'static str,
+    pub command: &'static str,
+    pub installed: bool,
+    pub program: Option<String>,
+    pub outside_path: Option<String>,
+    pub login: Option<&'static str>,
+    pub method: Option<String>,
+    pub detail: Option<String>,
+    pub login_command: &'static str,
+}
+
+impl AgentCli {
+    pub fn of(s: &CliState) -> AgentCli {
+        let (command, name) = cli_names(s.cli);
+        AgentCli {
+            cli: s.cli.as_str(),
+            name,
+            command,
+            installed: s.installed(),
+            program: s.program.as_ref().map(|p| p.display().to_string()),
+            outside_path: s.outside_path.as_ref().map(|p| p.display().to_string()),
+            login: s.login.map(Login::as_str),
+            method: s.method.clone(),
+            detail: s.detail.clone(),
+            login_command: s.login_command(),
+        }
+    }
+}
+
+/// The program to launch for `s`, or the reason the launch is refused:
+/// - `agent_cli_missing` `{name, command, outside_path}` when the CLI is not on the core's search path
+///   (`outside_path` names where it was found outside it, or is `null`);
+/// - `agent_cli_not_logged_in` `{name, command, login_command}` when it is installed but not logged in under the
+///   core's account. A state that could not be read (`unknown`) does not refuse the launch.
+pub fn launchable(s: &CliState) -> Result<PathBuf, ApiError> {
+    let (command, name) = cli_names(s.cli);
+    let Some(program) = s.program.clone() else {
+        let outside = s.outside_path.as_ref().map(|p| p.display().to_string());
+        return Err(ApiError::with("agent_cli_missing", json!({ "name": name, "command": command, "outside_path": outside })));
+    };
+    if s.login == Some(Login::NotLoggedIn) {
+        return Err(ApiError::with(
+            "agent_cli_not_logged_in",
+            json!({ "name": name, "command": command, "login_command": s.login_command() }),
+        ));
+    }
+    Ok(program)
+}
+
+/// The states of both CLIs, read with `env` (off the async runtime: Claude Code's status command is a process).
+pub async fn cli_states(env: BTreeMap<String, String>) -> Vec<CliState> {
+    tokio::task::spawn_blocking(move || [CliKind::Claude, CliKind::Copilot].into_iter().map(|c| cli_state(c, &env)).collect())
+        .await
+        .unwrap_or_default()
+}
+
+/// The state of `cli`, read with `env`.
+pub async fn one_cli_state(cli: CliKind, env: BTreeMap<String, String>) -> Result<CliState, ApiError> {
+    tokio::task::spawn_blocking(move || cli_state(cli, &env))
+        .await
+        .map_err(|e| ApiError::with("agent_start_failed", json!({ "detail": e.to_string() })))
 }
 
 /// The helpers next to the application's executable, where the bundle puts them (like `partnerit-askpass`). Never from
@@ -546,9 +610,9 @@ impl Agents {
         let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
         let workdir = resolve_directory(directory, home.as_deref())?;
         let waits_for_prompt = deadline_waits_for_prompt(cli, extra.prompt.as_deref());
-        let (command, name) = cli_names(cli);
-        let program = find_program(command, std::env::var_os("PATH").as_deref())
-            .ok_or_else(|| ApiError::with("agent_cli_missing", json!({ "name": name, "command": command })))?;
+        // The CLI must be installed and logged in under the core's account: a CLI that is not would stop at its own
+        // login prompt in the terminal.
+        let program = launchable(&one_cli_state(cli, probe_env(|k| std::env::var(k).ok())).await?)?;
         let (mcp_bridge, hook_bridge) = bridges_in(&self.helper_dir);
         for b in [&mcp_bridge, &hook_bridge] {
             if !b.is_file() {
@@ -845,6 +909,12 @@ pub async fn agent_start(services: &Arc<crate::services::Services>, manager: &Ma
     start_with(&services, &manager, &gate, request, Extra::default()).await
 }
 
+/// Which agent CLIs are installed on this core and whether each is logged in under the core's account (read anew on
+/// every call).
+pub async fn agent_clis() -> Vec<AgentCli> {
+    cli_states(probe_env(|k| std::env::var(k).ok())).await.iter().map(AgentCli::of).collect()
+}
+
 /// The agent launches of this login (the page reads them once, then follows `agents`).
 pub fn agents_list(services: &Arc<crate::services::Services>) -> Vec<AgentView> {
     services.running().map(|r| r.agents.views()).unwrap_or_default()
@@ -1019,6 +1089,92 @@ mod tests {
         })
         .unwrap();
         assert_eq!(e, json!({"terminal": "t1", "conversation": "c1", "cli": "claude", "reason": "exited", "exit_code": 3, "signal": null}));
+    }
+
+    /// A fake core account: `claude` and `copilot` on its `~/.local/bin`, Claude Code logged in when `$HOME/logged-in`
+    /// exists (its status command answers as Claude Code 2.1.341 does), Copilot CLI by its configuration.
+    #[cfg(unix)]
+    fn fake_account(root: &Path) -> (PathBuf, BTreeMap<String, String>) {
+        use std::os::unix::fs::PermissionsExt;
+        let home = root.join("home");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let claude = r#"#!/bin/sh
+if [ -e "$HOME/logged-in" ]; then echo '{"loggedIn": true, "authMethod": "claude.ai"}'
+else echo '{"loggedIn": false, "authMethod": "none"}'; exit 1; fi
+"#;
+        for (name, body) in [("claude", claude), ("copilot", "#!/bin/sh\nexit 0\n")] {
+            std::fs::write(bin.join(name), body).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let vars: BTreeMap<String, String> = [("HOME", home.display().to_string()), ("PATH", bin.display().to_string())]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        let env = probe_env(|k| vars.get(k).cloned());
+        (home, env)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_launch_of_a_cli_that_is_not_logged_in_is_refused_with_the_reason() {
+        let t = tempfile::tempdir().unwrap();
+        let (home, env) = fake_account(t.path());
+        crate::rt::block_on(async {
+            let states = cli_states(env.clone()).await;
+            let page: Vec<serde_json::Value> = states.iter().map(|s| serde_json::to_value(AgentCli::of(s)).unwrap()).collect();
+            assert_eq!(page[0]["cli"], "claude");
+            assert_eq!(page[0]["installed"], true);
+            assert_eq!(page[0]["login"], "not_logged_in");
+            assert_eq!(page[1]["login"], "not_logged_in");
+            assert_eq!(page[1]["login_command"], "copilot login");
+            for s in &states {
+                let e = launchable(s).unwrap_err();
+                assert_eq!(e.code, "agent_cli_not_logged_in");
+                assert_eq!(e.data["command"], s.cli.as_str());
+                assert_eq!(e.data["login_command"], s.login_command());
+            }
+
+            std::fs::write(home.join("logged-in"), "").unwrap();
+            std::fs::create_dir_all(home.join(".copilot")).unwrap();
+            std::fs::write(home.join(".copilot/config.json"), r#"{"loggedInUsers": [{"host": "https://github.com", "login": "fake-user"}]}"#)
+                .unwrap();
+            for s in cli_states(env.clone()).await {
+                assert_eq!(launchable(&s).unwrap(), home.join(".local/bin").join(s.cli.as_str()));
+                assert!(!serde_json::to_string(&AgentCli::of(&s)).unwrap().contains("fake-user"));
+            }
+
+            std::fs::remove_file(home.join(".local/bin/copilot")).unwrap();
+            let s = one_cli_state(CliKind::Copilot, env.clone()).await.unwrap();
+            let e = launchable(&s).unwrap_err();
+            assert_eq!((e.code, e.data["outside_path"].clone()), ("agent_cli_missing", serde_json::Value::Null));
+            assert_eq!(serde_json::to_value(AgentCli::of(&s)).unwrap()["login"], serde_json::Value::Null);
+        });
+    }
+
+    #[test]
+    fn a_state_that_could_not_be_read_does_not_refuse_the_launch() {
+        let s = CliState {
+            cli: CliKind::Claude,
+            program: Some(PathBuf::from("/usr/bin/claude")),
+            outside_path: None,
+            login: Some(Login::Unknown),
+            method: None,
+            detail: Some("no answer".into()),
+        };
+        assert_eq!(launchable(&s).unwrap(), PathBuf::from("/usr/bin/claude"));
+    }
+
+    #[test]
+    fn the_probe_gets_the_copilot_home_of_the_core() {
+        let env = probe_env(|k| match k {
+            "HOME" => Some("/home/u".into()),
+            "COPILOT_HOME" => Some("/srv/copilot".into()),
+            "SECRET_OF_THE_STARTER" => Some("x".into()),
+            _ => None,
+        });
+        assert_eq!(env.get("COPILOT_HOME").map(String::as_str), Some("/srv/copilot"));
+        assert!(!env.contains_key("SECRET_OF_THE_STARTER"));
     }
 
     #[test]

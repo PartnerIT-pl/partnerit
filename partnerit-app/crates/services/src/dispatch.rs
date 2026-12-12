@@ -49,6 +49,7 @@ pub const COMMANDS: &[&str] = &[
     "tools_retry",
     "agent_start",
     "agents_list",
+    "agent_clis",
     "sessions_list",
     "session_pause",
     "session_resume",
@@ -275,6 +276,7 @@ impl Commands {
                 done(agents::agent_start(s, m, &self.gate, a.request).await)
             }
             "agents_list" => ok(agents::agents_list(s)),
+            "agent_clis" => ok(agents::agent_clis().await),
             "sessions_list" => ok(sessions::sessions_list(s)),
             "session_pause" => done(sessions::session_pause(s, args::<Name>(raw)?.name)),
             "session_resume" => done(sessions::session_resume(s, args::<Name>(raw)?.name)),
@@ -568,13 +570,13 @@ mod tests {
     }
 
     /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
-    /// `unknown_command`), the list has the 85 commands of the window, and a name outside it is unknown.
+    /// `unknown_command`), the list has the 86 commands of the window, and a name outside it is unknown.
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 85);
+        assert_eq!(COMMANDS.len(), 86);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 85);
+        assert_eq!(unique.len(), 86);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

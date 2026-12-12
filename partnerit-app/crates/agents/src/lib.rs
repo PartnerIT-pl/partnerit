@@ -33,8 +33,13 @@
 //! The user's configuration directories are only read; nothing is written under `~/.claude`, `~/.copilot`, `~/.agents`
 //! or `~/.config`. The directory is removed when the [`PreparedLaunch`] is dropped.
 //!
+//! Whether each CLI is installed and logged in under the core's account is read by [`cli_state`]; a launch of a CLI
+//! that is not logged in is refused before anything is prepared.
+//!
 //! Before anything is written, [`prepare`] checks that `partnerit-hook-bridge` speaks the application's hook protocol
 //! ([`check_hook_bridge`]): a helper of another build is refused with an error naming both versions.
+
+pub mod cli_state;
 
 use partnerit_identity::ConversationId;
 use partnerit_mcp::{CliKind, LaunchSecrets};

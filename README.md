@@ -93,7 +93,7 @@ a Mac.
 
 **Agents.** PartnerIT starts the agent's own CLI in one of its terminals and gives it the application's tools through
 an MCP server, hooks and instructions generated for that launch. Supported today: Claude Code and GitHub Copilot CLI
-(found on `PATH`, not bundled). The application has no agent loop of its own.
+(installed and logged in on the core's computer, not bundled). The application has no agent loop of its own.
 
 ## Features
 
@@ -130,6 +130,16 @@ screen. The launch follows the working directory the CLI reports (for example af
 When the preparation of a launch works around something (a project settings file it cannot read, a project that turns
 hooks off, an MCP server named like one of the application's), the agent still starts, its tab carries a warning mark
 and a "Launch warnings" button, and the audit log keeps one record, "Agent started with warnings".
+
+**Installed and logged in, per core.** The agent CLIs run on the core's computer under its account and log in there
+themselves. The core reports for each CLI whether it is installed (on the core's search path: the account's
+`~/.local/bin` first, then `/usr/local/bin`, `/usr/bin` and `/bin`) and whether it is logged in, without a model call
+and without reading a credential: Claude Code answers its own `claude auth status`; Copilot CLI counts as logged in
+when `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` is set or its `config.json` names a logged-in account. A
+launch of a CLI that is not logged in is refused with that reason and the command to run on that computer
+(`claude auth login`, `copilot login`), instead of starting a CLI that would stop at its own login prompt. A CLI
+installed only outside the search path (nvm, a per-user npm prefix, Homebrew) is reported as not installed, with the
+place it was found. Showing these states in the window is in progress.
 
 Copilot CLI starts without its "Do you trust the files in this folder?" question: the launch trusts the working
 directory in its own copy of Copilot's `config.json` (your file is not changed). Copilot runs its session-start hook
@@ -936,6 +946,9 @@ overrides the value in the file. `partnerit-server/.env.example` is for developm
   that started it. `loginctl enable-linger <account>` (run by an administrator) lets it outlive the logout; the window
   is told by `outlives_logout`. `partnerit-core stop` ends the account's core and every program it started.
 
+- A core started on demand does not read your shell's profile, so an agent CLI installed with nvm or into a per-user
+  npm prefix is not found. Use Claude Code's native installer (it puts `claude` into `~/.local/bin`), install the CLI
+  system-wide, or link it into `~/.local/bin` together with the `node` it runs on, and log it in once on that computer under the core's account (`claude auth login`, `copilot login`).
 - Run builds, tests and benchmarks through `scripts/run-limited.sh` (memory cap 4 GiB by default, `-m 6G` for a
   release build of the window): a runaway process is killed alone, with exit code 137, instead of taking the whole
   terminal session down.
