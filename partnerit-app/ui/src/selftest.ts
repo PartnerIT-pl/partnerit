@@ -1811,7 +1811,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `${st.tools.length} tools`
     })
 
-    await step('an agent whose connection to the terminal service is lost keeps its tab, and the ended bar says so', async () => {
+    await step('an agent whose connection to the core is lost keeps its tab, and the ended bar says so', async () => {
       const tab = await startThroughForm('claude', `${workdir}/guarded`)
       const view = await agentRunning(tab)
       await waitFor('the stand-in pid', () => standInPid(tab))

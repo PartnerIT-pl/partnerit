@@ -42,7 +42,7 @@ for Apple silicon and the server's container image), and it can be built from so
 audit log work in the window, with the server or without it. Remote desktops (RDP, VNC) and the built-in browser are
 in progress: built and tested against local test containers, never run against a real Windows or macOS server or a
 real web panel. There is no Windows build of the window to install yet: the window's source compiles on Windows (a debug
-build on a Windows 11 virtual machine) and the terminal core runs there (ConPTY and a named pipe, tested on that machine
+build on a Windows 11 virtual machine) and the PartnerIT core runs there (ConPTY and a named pipe, tested on that machine
 through its own tests, not yet from the window), but the agents' connection to the window and the SSH password prompt
 have no Windows implementation, so they report "not supported on Windows yet". The macOS image has not been tested on
 a Mac.
@@ -630,7 +630,7 @@ libraries.
 ```bash
 cd partnerit-app
 sidecars/fetch.sh                         # bd, downloaded and checked against sidecars/manifest.json
-sidecars/build-core.sh                    # the terminal core; the window's build needs it
+sidecars/build-core.sh                    # the PartnerIT core; the window's build needs it
 (cd ui && npm install && npm run build)   # the page; the window embeds ui/dist
 cargo build --workspace                   # window, libraries in crates/, helper programs in helpers/
 cargo test --workspace
@@ -834,7 +834,7 @@ real `dnf` and `apt` in containers, but the project's signing key does not exist
 install the `.deb`, `.rpm` or `.AppImage` from the GitHub release.
 
 Once published, one small package per system sets the repository up; after that the system's updater keeps `partnerit`
-(the window) and `partnerit-core` (the terminal core alone) current, for x86_64 / amd64 and aarch64 / arm64.
+(the window) and `partnerit-core` (the PartnerIT core alone) current, for x86_64 / amd64 and aarch64 / arm64.
 
 ```bash
 # Fedora, RHEL, Rocky, Alma (dnf)
@@ -900,7 +900,7 @@ curl -fsSL https://raw.githubusercontent.com/PartnerIT-pl/partnerit/main/packagi
 sudo pacman-key --finger BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3   # compare with the fingerprint in the section above
 sudo pacman-key --lsign-key BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3
 printf '\n[partnerit]\nSigLevel = Required\nServer = https://github.com/PartnerIT-pl/partnerit/releases/download/arch-$arch\n' | sudo tee -a /etc/pacman.conf
-sudo pacman -Syu partnerit            # the window; or partnerit-core for the terminal core alone
+sudo pacman -Syu partnerit            # the window; or partnerit-core for the PartnerIT core alone
 
 # 2. The AUR (built on your machine from the release files): partnerit-bin and partnerit-core-bin
 yay -S partnerit-bin                  # or any other AUR helper
@@ -957,7 +957,7 @@ Linux also gets Arch Linux packages (`partnerit-<version>-1-x86_64.pkg.tar.zst`,
 `.sig`), repackaged from the `.deb` files by `scripts/arch.sh` (see [Installing on Arch Linux](#installing-on-arch-linux)); the `.deb` and
 `.rpm` of the window carry the desktop entry `packaging/desktop/partnerit.desktop.template` (the release overlay passes it to Tauri).
 Files go to `dist/release/<version>/`. The window's installers include its helpers and the pinned `bd`: Linux gives
-`.deb`, `.rpm` and `.AppImage`, macOS a `.dmg`. The terminal core is also published alone: on Linux as `partnerit-core_<version>_amd64.deb` and
+`.deb`, `.rpm` and `.AppImage`, macOS a `.dmg`. The PartnerIT core is also published alone: on Linux as `partnerit-core_<version>_amd64.deb` and
 `partnerit-core-<version>-1.x86_64.rpm` (and `_arm64.deb` and `-1.aarch64.rpm` for the Raspberry Pi) (built with `cargo-deb` and `cargo-generate-rpm`, `cargo install cargo-deb
 cargo-generate-rpm --locked`; the metadata is in `partnerit-core/Cargo.toml`), on macOS as an archive. The window's
 packages carry their own private copy of the core in the window's resource directory (`/usr/lib/partnerit/core/` in the
@@ -975,7 +975,7 @@ This machine's system is built locally; the others are built by the GitHub Actio
 which the script starts and waits for (the commit must be on `origin/main`). The Tauri CLI (`cargo install tauri-cli
 --version '^2' --locked`) is needed for the window. The window is **in progress for Windows**: the script reports it as
 blocked there (the agent-launch helpers are Unix-only and the `bd` sidecar is not packaged for Windows), and the Windows
-job of the workflow builds the terminal core alone, as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip`.
+job of the workflow builds the PartnerIT core alone, as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip`.
 macOS installers are not signed. `--publish` refuses to run when the working tree is dirty, the commit is not on
 `origin/main` or the version is not greater than the last tag.
 **Signed packages and repositories**: with `--publish` the script signs the `.rpm` files it built with the project's GPG key
