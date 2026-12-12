@@ -676,3 +676,103 @@ fn a_core_label_that_looks_like_a_secret_is_refused() {
     assert!(r.record_reach(&h.id, &core("not an id", "ws1")).is_err());
     assert!(r.host(&h.id).unwrap().reachable_from.is_empty());
 }
+
+// ---- one machine over two channels (job-4lj.75)
+
+fn rdp_fp(value: &str) -> Fingerprint {
+    Fingerprint::new(FingerprintKind::RdpCertificate, "x509", &format!("SHA256:{value}")).unwrap()
+}
+
+/// A Windows machine first reached over SSH (host key `ssh_key`) and then over RDP (certificate `cert`): two records.
+fn two_records(r: &Registry, ssh_name: Option<&str>, rdp_name: Option<&str>) -> (partnerit_systems::Host, partnerit_systems::Host) {
+    let a = host_of(r.observe(&ev("win11.example.test", 22, ssh_name, &["ssh_key"])).unwrap());
+    let b = host_of(r.observe(&Evidence::new("win11.example.test", 3389, rdp_name, vec![rdp_fp("cert")])).unwrap());
+    assert_ne!(a.id, b.id, "the channels' evidence is separate: two records before the keys are read");
+    (a, b)
+}
+
+#[test]
+fn keys_read_over_the_second_channel_identify_the_same_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let (a, b) = two_records(&r, Some("win11"), Some("WIN11"));
+    // The SSH host key read through the RDP session is the SSH record's key.
+    match r.identify(&b.id, &[fp("ssh_key")]).unwrap() {
+        partnerit_systems::Identification::SameMachine { keep, absorb } => assert_eq!((keep, absorb), (a.id.clone(), b.id.clone()), "the older record stays"),
+        o => panic!("{o:?}"),
+    }
+    // Nothing else holds a key that was not seen: the keys are simply added.
+    assert_eq!(r.identify(&b.id, &[fp("other_key")]).unwrap(), partnerit_systems::Identification::Unclaimed);
+}
+
+#[test]
+fn merge_keeps_what_both_records_knew() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let (a, b) = two_records(&r, Some("win11"), None);
+    let s1 = r.create_system("Billing", "bil", None, "user-a").unwrap();
+    let s2 = r.create_system("Reports", "rep", None, "user-a").unwrap();
+    r.assign(&a.id, &s1.id).unwrap();
+    r.assign(&b.id, &s2.id).unwrap();
+    r.assign(&b.id, &s1.id).unwrap();
+    r.record_reach(&a.id, &core("core-aaaa", "ws1")).unwrap();
+    r.record_reach(&b.id, &core("core-bbbb", "ws2")).unwrap();
+    let before = r.last_change();
+    let m = r.merge_hosts(&a.id, &b.id).unwrap();
+    assert_eq!(m.id, a.id);
+    assert_eq!(m.machine_name.as_deref(), Some("win11"), "the kept record's name; the absorbed one had none");
+    assert_eq!(m.fingerprints.len(), 2, "the SSH host key and the RDP certificate");
+    assert_eq!(m.addresses.iter().map(|x| x.address.as_str()).collect::<Vec<_>>(), ["win11.example.test:22", "win11.example.test:3389"]);
+    assert_eq!(m.systems, [s1.id.clone(), s2.id.clone()], "the kept record's placements, then the ones only the absorbed record had");
+    let mut cores: Vec<&str> = m.reachable_from.iter().map(|x| x.host.as_str()).collect();
+    cores.sort();
+    assert_eq!(cores, ["ws1", "ws2"], "the cores of both channels");
+    assert!(r.host(&b.id).is_none() && r.hosts().len() == 1);
+    // The change list needs no new kind: additions for the kept host, placements taken from the absorbed one.
+    let kinds: Vec<String> = r
+        .changes_since(before)
+        .iter()
+        .map(|c| match &c.kind {
+            ChangeKind::HostFingerprintsAdded { host, .. } => format!("fingerprints+ {}", host == &a.id),
+            ChangeKind::HostAddressAdded { host, .. } => format!("address+ {}", host == &a.id),
+            ChangeKind::HostAssigned { host, system } => format!("assigned {} {}", host == &a.id, system == &s2.id),
+            ChangeKind::HostUnassigned { host, system } => format!("unassigned {} {}", host == &b.id, system == &s1.id || system == &s2.id),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds, ["fingerprints+ true", "address+ true", "assigned true true", "unassigned true true", "unassigned true true"]);
+    // The next observation over either channel is the one host.
+    assert_eq!(host_of(r.observe(&Evidence::new("win11.example.test", 3389, Some("WIN11"), vec![rdp_fp("cert")])).unwrap()).id, a.id);
+    assert_eq!(host_of(r.observe(&ev("win11.example.test", 22, Some("win11"), &["ssh_key"])).unwrap()).id, a.id);
+    drop(r);
+    assert_eq!(open(dir.path()).hosts().len(), 1, "the merge is stored");
+}
+
+#[test]
+fn clones_and_look_alikes_are_never_joined() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    // The same key under another name: a clone of the image, which is another machine.
+    let (_a, b) = two_records(&r, Some("win11"), Some("WIN12"));
+    match r.identify(&b.id, &[fp("ssh_key")]).unwrap() {
+        partnerit_systems::Identification::Clones { hosts } => assert_eq!(hosts.len(), 1),
+        o => panic!("{o:?}"),
+    }
+    // Name and address alone are no evidence: the two records of the same name and address stay two.
+    assert_eq!(r.hosts().len(), 2);
+    assert!(matches!(r.merge_hosts(&b.id, &b.id), Err(Error::Invalid { .. })));
+}
+
+#[test]
+fn several_records_holding_the_key_are_ambiguous() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let a1 = host_of(r.observe(&ev("win11.example.test", 22, Some("win11"), &["ssh_key"])).unwrap());
+    // The human said a second record with the same key is a different machine of the same name.
+    let a2 = r.create_host(&ev("win11b.example.test", 22, Some("win11"), &["ssh_key"])).unwrap();
+    let c = host_of(r.observe(&Evidence::new("win11.example.test", 3389, Some("win11"), vec![rdp_fp("cert")])).unwrap());
+    match r.identify(&c.id, &[fp("ssh_key")]).unwrap() {
+        partnerit_systems::Identification::Ambiguous { hosts } => assert_eq!(hosts.iter().map(|h| h.id.clone()).collect::<Vec<_>>(), [a1.id, a2.id]),
+        o => panic!("{o:?}"),
+    }
+}

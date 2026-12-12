@@ -1069,6 +1069,7 @@
       "updates": "Updates",
       "accounts": "Accounts",
       "firewall": "Firewall",
+      "ssh_host_keys": "SSH host keys",
       "firewall_rules": "Firewall rules"
     },
     "purpose": {
@@ -1101,7 +1102,8 @@
       "windows_services": "Reads the names of the running services and of those that start automatically (not their command lines).",
       "windows_updates": "Counts the installed updates (hotfixes) and reads the date of the newest one.",
       "windows_accounts": "Counts the enabled local accounts and the members of the local Administrators group (counts only, no names).",
-      "windows_firewall": "Reads whether each Windows Firewall profile is enabled."
+      "windows_firewall": "Reads whether each Windows Firewall profile is enabled.",
+      "windows_ssh_host_keys": "Asks the machine's own OpenSSH server for its public host keys (ssh-keyscan on the loopback address) and prints their SHA-256 fingerprints; no key file is opened."
     },
     "errors": {
       "kb_unavailable": "The knowledge base is not open now. Log in again or restart the application.",

@@ -124,6 +124,17 @@ ConvertTo-Json -Compress"),
             accounts,
         ),
         c(
+            SSH_HOST_KEYS_COLLECTOR,
+            "Asks the machine's own OpenSSH server for its public host keys (ssh-keyscan on the loopback address) and prints their SHA-256 fingerprints; no key file is opened.",
+            &cmd("$k = @(); foreach ($l in @(& ssh-keyscan -T 5 127.0.0.1 2>$null)) { $p = \"$l\" -split '\\s+'; if ($p.Count -ge 3 -and -not $p[0].StartsWith('#')) { \
+$d = [System.Security.Cryptography.SHA256]::Create().ComputeHash([Convert]::FromBase64String($p[2])); \
+$k += [pscustomobject]@{ type = $p[1]; fingerprint = 'SHA256:' + [Convert]::ToBase64String($d).TrimEnd('=') } } }; [pscustomobject]@{ keys = @($k) } | ConvertTo-Json -Depth 3 -Compress"),
+            false,
+            30,
+            4 * K,
+            ssh_host_keys,
+        ),
+        c(
             "windows.firewall",
             "Reads whether each Windows Firewall profile is enabled.",
             &cmd("[pscustomobject]@{ profiles = @(Get-NetFirewallProfile | ForEach-Object { [pscustomobject]@{ name = $_.Name; enabled = $_.Enabled.ToString() } }) } | \
@@ -414,4 +425,32 @@ fn firewall(text: &str, out: &mut Out) {
             out.read(format!("firewall.profile[{}].enabled", idx(&name)), Value::Bool(en));
         }
     }
+}
+
+/// The collector that reads the SSH host-key fingerprints of a Windows machine from its own OpenSSH server.
+pub const SSH_HOST_KEYS_COLLECTOR: &str = "windows.ssh_host_keys";
+
+/// The fact key of those fingerprints: a list of `SHA256:<digest> (<ALGORITHM>)`, the form `ssh` prints and the
+/// registry keeps. The registry matches them with the host key a connect over SSH saw.
+pub const SSH_HOST_KEYS_KEY: &str = "ssh.host_keys";
+
+fn ssh_host_keys(text: &str, out: &mut Out) {
+    let Some(d) = doc(text, out) else { return };
+    let mut keys = Vec::new();
+    for k in list(d.get("keys")) {
+        let (Some(kind), Some(fp)) = (s(k, "type"), s(k, "fingerprint")) else { continue };
+        let algorithm = match kind.as_str() {
+            "ssh-ed25519" => "ED25519",
+            "ssh-rsa" => "RSA",
+            "ssh-dss" => "DSA",
+            t if t.starts_with("ecdsa-sha2-") => "ECDSA",
+            t if t.starts_with("sk-") => "SK",
+            _ => "unknown",
+        };
+        // Only the shape `ssh` prints: a value of another shape is not a fingerprint.
+        if fp.starts_with("SHA256:") && fp.len() > 7 && fp.len() < 100 && fp.bytes().all(|b| b.is_ascii_graphic()) {
+            keys.push(format!("{fp} ({algorithm})"));
+        }
+    }
+    out.read(SSH_HOST_KEYS_KEY, Value::List(sorted(keys)));
 }

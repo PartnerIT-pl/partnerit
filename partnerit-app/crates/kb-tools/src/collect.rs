@@ -38,9 +38,9 @@ use std::time::{Duration, Instant};
 
 use partnerit_audit::{Context, Event, Reach, Reached};
 use partnerit_identity::ConversationId;
-use partnerit_kb::{collectors, plan, CollectorCommand, CollectorRun, Confidence, Platform, PlanOptions, Target};
+use partnerit_kb::{collectors, plan, CollectorCommand, CollectorRun, Confidence, Platform, PlanOptions, Target, Value as FactValue, SSH_HOST_KEYS_COLLECTOR, SSH_HOST_KEYS_KEY};
 use partnerit_secrets::{incident_id, Incident, Location, Origin, Route, State, Where, Who};
-use partnerit_systems::{Host, System};
+use partnerit_systems::{Host, Identification, System};
 use serde::Serialize;
 use serde_json::json;
 
@@ -145,6 +145,10 @@ pub struct CollectReport {
     /// Collectors the user switched off for the host or any of its systems.
     pub disabled_by_user: Vec<String>,
     pub documents_written: Vec<String>,
+    /// What the SSH host keys read from a Windows machine made of its host record (see [`KnowledgeLayer::identify_machine`]):
+    /// absent when they were not read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub seconds: f64,
     pub budget_seconds: u64,
 }
@@ -237,7 +241,7 @@ impl KnowledgeLayer {
             }
         }
         let session_key = self.session_key_of(&sref);
-        let host = match self.host_of(&sref) {
+        let mut host = match self.host_of(&sref) {
             HostOf::Known(h) => h,
             HostOf::Refused { status, message } => return Err(Refusal::new(status, message)),
         };
@@ -265,6 +269,7 @@ impl KnowledgeLayer {
             collectors: Vec::new(),
             disabled_by_user: switches.disabled.clone(),
             documents_written: Vec::new(),
+            machine: None,
             seconds: 0.0,
             budget_seconds: self.options.budget.as_secs(),
         };
@@ -338,6 +343,7 @@ impl KnowledgeLayer {
 
         let catalog_needed = !to_run.is_empty();
         let mut stopped: Option<String> = None;
+        let mut keys_read = false;
         for c in &to_run {
             if let Some(why) = &stopped {
                 report.collectors.push(CollectorReport::new(&c.collector, Status::NotRun, Some(why.clone())));
@@ -390,6 +396,7 @@ impl KnowledgeLayer {
             };
             match self.kb.record_run(&host.id, &CollectorRun { collector: c.collector.clone(), output, exit_code }, None) {
                 Ok(outcome) => {
+                    keys_read |= c.collector == SSH_HOST_KEYS_COLLECTOR;
                     entry.complete = Some(outcome.complete);
                     entry.added = outcome.added;
                     entry.superseded = outcome.superseded;
@@ -426,6 +433,18 @@ impl KnowledgeLayer {
             }
         }
 
+        // The SSH host keys of the machine, read through this session, may be the other half of a host the registry
+        // knows from SSH: the records are joined before the documents are written.
+        let systems = if keys_read {
+            let mut systems = systems;
+            self.identify_machine(caller, &session, session_key.as_deref(), &mut host, &mut systems, &mut report);
+            systems
+        } else {
+            systems
+        };
+        report.host = host.id.clone();
+        report.host_label = host_label(&host);
+        report.systems = systems.iter().map(KnowledgeLayer::system_json).collect();
         if catalog_needed {
             let catalog = self.catalog();
             // The host's document and the document of each of its systems: the facts belong to the host and show in all.
@@ -489,6 +508,78 @@ impl KnowledgeLayer {
             correlation: None,
             occurrences: 1,
         }
+    }
+
+    /// The SSH host keys of a machine were read over its RDP session ([`SSH_HOST_KEYS_COLLECTOR`]). They are the
+    /// machine's own evidence for the host record of its SSH connection, which has no RDP certificate, so one machine
+    /// reached over both channels would be two hosts. The registry decides ([`partnerit_systems::Registry::identify`]):
+    /// - no other host has the keys: they are added to this host, and a later SSH connection is this host;
+    /// - one other host of the same machine (the names agree, or one is unknown) has them: the two records are joined,
+    ///   the knowledge base first ([`partnerit_kb::Kb::merge_host`], repeatable), then the registry; the older record
+    ///   stays and `host` and `systems` become the joined host's;
+    /// - the other hosts have another name (clones of an image) or are several: nothing changes, the report says so.
+    ///
+    /// Never by name and address alone. Without the keys (no OpenSSH server, unreadable files, the collector switched
+    /// off) nothing here runs and the machine stays two hosts until a connection or a later collection supplies them.
+    fn identify_machine(&self, caller: &Caller, session: &str, session_key: Option<&str>, host: &mut Host, systems: &mut Vec<System>, report: &mut CollectReport) {
+        let keys: Vec<partnerit_systems::Fingerprint> = match self.kb.facts(&host.id).into_iter().find(|f| f.key == SSH_HOST_KEYS_KEY) {
+            Some(f) => match f.value {
+                FactValue::List(l) => l.iter().filter_map(|k| crate::sources::parse_ssh_fingerprint(k)).collect(),
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        if keys.is_empty() {
+            return;
+        }
+        let note = match self.systems.identify(&host.id, &keys) {
+            Ok(Identification::Unclaimed) => match self.systems.add_fingerprints(&host.id, &keys) {
+                Ok(0) => None,
+                Ok(n) => {
+                    if let Some(h) = self.systems.host(&host.id) {
+                        *host = h;
+                    }
+                    Some(format!("{n} SSH host key(s) of this machine were added to its host record, so a connection over SSH is this host."))
+                }
+                Err(e) => Some(format!("The SSH host keys could not be added to the host record: {e}.")),
+            },
+            Ok(Identification::SameMachine { keep, absorb }) => match self.kb.merge_host(&keep, &absorb).map_err(|e| e.to_string()).and_then(|moved| self.systems.merge_hosts(&keep, &absorb).map(|h| (moved, h)).map_err(|e| e.to_string())) {
+                Ok((moved, joined)) => {
+                    let ctx = Context {
+                        user_id: self.ssh().and_then(|m| m.settings().user_id.clone()),
+                        conversation: Some(caller.conversation.clone()),
+                        system_id: if let [only] = joined.systems.as_slice() { Some(only.clone()) } else { None },
+                        host_id: Some(joined.id.clone()),
+                        session_key: session_key.map(str::to_string),
+                    };
+                    let data = json!({"session": session, "kept": keep, "absorbed": absorb, "facts": moved.facts, "agent_facts": moved.agent_facts, "notes": moved.notes, "evidence": "ssh-host-key"});
+                    let _ = self.audit.append(&ctx, Event::Unknown { kind: "kb_host_merged".into(), data });
+                    *host = joined;
+                    *systems = self.systems_of(host);
+                    self.sync_placement(host);
+                    Some(format!(
+                        "This machine's SSH host key is the one the host {} was recorded with over SSH: the two records were one machine and are joined ({} fact(s), {} agent fact(s), {} note(s) moved).",
+                        partnerit_kb::short_id(&absorb),
+                        moved.facts,
+                        moved.agent_facts,
+                        moved.notes
+                    ))
+                }
+                Err(e) => Some(format!("The records of this machine could not be joined: {e}.")),
+            },
+            Ok(Identification::Clones { hosts }) => Some(format!(
+                "The SSH host keys of this machine are also those of {} host(s) under another machine name (clones of one image: {}), so they stay separate hosts.",
+                hosts.len(),
+                hosts.iter().map(host_label).collect::<Vec<_>>().join(", ")
+            )),
+            Ok(Identification::Ambiguous { hosts }) => Some(format!(
+                "The SSH host keys of this machine are held by {} other host records ({}) that cannot be told apart; nothing was joined. The user decides in the application.",
+                hosts.len(),
+                hosts.iter().map(host_label).collect::<Vec<_>>().join(", ")
+            )),
+            Err(e) => Some(format!("The registry could not compare the SSH host keys: {e}.")),
+        };
+        report.machine = note;
     }
 
     fn record_collected(&self, caller: &Caller, session: &str, session_key: Option<&str>, host: &Host, systems: &[System], r: &CollectReport) {

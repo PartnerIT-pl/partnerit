@@ -243,7 +243,7 @@ pub(crate) fn rfc3339(t: OffsetDateTime) -> String {
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", t.year(), u8::from(t.month()), t.day(), t.hour(), t.minute(), t.second(), t.millisecond())
 }
 
-fn new_uuid() -> String {
+pub(crate) fn new_uuid() -> String {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).expect("the system random generator");
     b[6] = (b[6] & 0x0f) | 0x40;

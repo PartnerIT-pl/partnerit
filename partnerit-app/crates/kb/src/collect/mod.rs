@@ -26,6 +26,7 @@ mod freebsd;
 mod linux;
 mod util;
 mod windows;
+pub use windows::{SSH_HOST_KEYS_KEY, SSH_HOST_KEYS_COLLECTOR};
 
 use std::sync::OnceLock;
 

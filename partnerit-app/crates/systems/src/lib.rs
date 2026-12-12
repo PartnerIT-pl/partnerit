@@ -56,7 +56,7 @@ use time::{OffsetDateTime, UtcOffset};
 pub use error::{Error, Result};
 pub use model::{
     format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, Evidence, Fingerprint, FingerprintKind,
-    Host, IssueHome, NameChange, Observation, Reach, System,
+    Host, Identification, IssueHome, NameChange, Observation, Reach, System,
 };
 pub use store::{FILE_NAME, FORMAT_VERSION};
 
@@ -400,6 +400,98 @@ impl Registry {
                 push_change(st, now, ChangeKind::HostNameSet { host: host.to_string(), machine_name: name });
             }
             Ok(())
+        })
+    }
+
+    // ---- one machine over several channels
+
+    /// What the registry makes of `fingerprints` that were read from `host` over its own channel (not matched at a
+    /// connect). The evidence is the machine's own: a key read from the machine's file system is the key its SSH
+    /// server presents, so another record that holds it is the same machine, unless the two names differ (a clone of
+    /// the image, see [`Registry::clones`]). Records without a name count as the same machine: they may only not be
+    /// named yet. A machine is never joined by its name and address alone. Changes nothing.
+    pub fn identify(&self, host: &str, fingerprints: &[Fingerprint]) -> Result<Identification> {
+        self.read(|st| {
+            let i = host_index(st, host)?;
+            let mine = &st.hosts[i];
+            let others: Vec<usize> = (0..st.hosts.len()).filter(|&j| j != i && st.hosts[j].fingerprints.iter().any(|o| fingerprints.iter().any(|f| o.same(f)))).collect();
+            if others.is_empty() {
+                return Ok(Identification::Unclaimed);
+            }
+            let is_clone = |j: usize| matches!((&mine.machine_name, &st.hosts[j].machine_name), (Some(a), Some(b)) if !same_name(a, b));
+            let (clones, same): (Vec<usize>, Vec<usize>) = others.into_iter().partition(|&j| is_clone(j));
+            Ok(match same.as_slice() {
+                [] => Identification::Clones { hosts: clones.into_iter().map(|j| st.hosts[j].clone()).collect() },
+                [j] => {
+                    // Hosts are kept in the order they were created: the older record keeps its identifier.
+                    let (keep, absorb) = if *j < i { (*j, i) } else { (i, *j) };
+                    Identification::SameMachine { keep: st.hosts[keep].id.clone(), absorb: st.hosts[absorb].id.clone() }
+                }
+                many => Identification::Ambiguous { hosts: many.iter().map(|&j| st.hosts[j].clone()).collect() },
+            })
+        })
+    }
+
+    /// Joins two records of one machine (the answer of [`Registry::identify`]): `absorb` disappears and `keep` has what
+    /// both knew.
+    /// - fingerprints and addresses: the union (an address both had keeps the earlier first and the later last time);
+    /// - the machine name: `keep`'s, or `absorb`'s when `keep` has none;
+    /// - placements: `keep`'s, then the ones only `absorb` had, in its order;
+    /// - `reachable_from`: per core instance the newest connection, as [`Registry::merge_reach`].
+    ///
+    /// The change list stays what the server already folds, with no new kind: the additions are recorded for `keep`
+    /// (`host_fingerprints_added`, `host_address_added`, `host_name_set`, `host_assigned`), and `host_unassigned` takes
+    /// each placement away from `absorb`, so the server stops showing the facts and notes it still has under that
+    /// identifier. The cores' own connections reach the server again with the next `host_reached` of `keep`.
+    /// Returns the merged host. The caller merges the knowledge base first (its `merge_host` can be repeated), so a
+    /// crash between the two leaves two records that the next call joins.
+    pub fn merge_hosts(&self, keep: &str, absorb: &str) -> Result<Host> {
+        if keep == absorb {
+            return Err(invalid("host", absorb, "cannot be merged with itself"));
+        }
+        self.mutate(|st, now| {
+            let k = host_index(st, keep)?;
+            let a = host_index(st, absorb)?;
+            let gone = st.hosts[a].clone();
+            let added = merge_fingerprints(&mut st.hosts[k], &gone.fingerprints);
+            if !added.is_empty() {
+                push_change(st, now, ChangeKind::HostFingerprintsAdded { host: keep.to_string(), fingerprints: added });
+            }
+            for addr in &gone.addresses {
+                match st.hosts[k].addresses.iter_mut().find(|r| r.address == addr.address) {
+                    Some(r) => {
+                        r.first_seen = r.first_seen.clone().min(addr.first_seen.clone());
+                        r.last_seen = r.last_seen.clone().max(addr.last_seen.clone());
+                    }
+                    None => {
+                        st.hosts[k].addresses.push(addr.clone());
+                        push_change(st, now, ChangeKind::HostAddressAdded { host: keep.to_string(), address: addr.address.clone() });
+                    }
+                }
+            }
+            if let (None, Some(name)) = (&st.hosts[k].machine_name, &gone.machine_name) {
+                st.hosts[k].machine_name = Some(name.clone());
+                push_change(st, now, ChangeKind::HostNameSet { host: keep.to_string(), machine_name: name.clone() });
+            }
+            for s in &gone.systems {
+                if !st.hosts[k].systems.contains(s) {
+                    st.hosts[k].systems.push(s.clone());
+                    push_change(st, now, ChangeKind::HostAssigned { host: keep.to_string(), system: s.clone() });
+                }
+            }
+            for r in &gone.reachable_from {
+                match st.hosts[k].reachable_from.iter_mut().find(|o| o.instance == r.instance) {
+                    Some(o) if o.last_connected >= r.last_connected => {}
+                    Some(o) => *o = r.clone(),
+                    None => st.hosts[k].reachable_from.push(r.clone()),
+                }
+            }
+            for s in &gone.systems {
+                push_change(st, now, ChangeKind::HostUnassigned { host: absorb.to_string(), system: s.clone() });
+            }
+            st.hosts.remove(a);
+            let k = host_index(st, keep)?;
+            Ok(st.hosts[k].clone())
         })
     }
 

@@ -283,6 +283,19 @@ web03."), and the host's detail says the same under "Duplicate keys", each other
 registry list and system page show the mark with the same words as its hover title and as a line under the host; a
 host the viewer may not read is counted ("and 1 other host") but not named.
 
+A Windows machine reached over both SSH and RDP is first two hosts, because an SSH host key and an RDP certificate are
+separate evidence. When `kb_collect` runs over its RDP session, the Windows collector `windows.ssh_host_keys` reads the
+fingerprints of the public host keys the machine's own OpenSSH server presents (`ssh-keyscan` on the loopback address; no
+key file is opened). If the registry already
+holds one of them on another record whose machine name agrees (or has none), the two records are joined into the older
+one: it keeps both channels' fingerprints and addresses, the systems and the cores it is reached from, the facts, the
+agents' facts and the notes of both; the collect report says so. If no record holds the keys they are added to the host,
+so a later SSH connection is that host. The same key under another machine name is a clone and stays a separate host; two
+records of the same name that cannot be told apart are left as they are. A machine is never joined by its name and
+address alone. Without the keys (no OpenSSH server, files the account cannot read, the collector switched off, or
+nobody running `kb_collect` over the RDP session) the machine stays two hosts. This is in progress: the collector was
+written from the Windows documentation and has not been run on a real Windows host.
+
 The knowledge layer runs read-only collectors (`kb_collect`) through the host's guarded SSH session, visible in the
 terminal and audited command by command, and on a Windows host through the PowerShell worker of its RDP session,
 audited job by job. `kb_system`, `kb_search`, `kb_note` and `kb_fact` read and annotate the knowledge base for a session

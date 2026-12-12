@@ -284,3 +284,52 @@ async fn tools_tell_which_cores_a_host_is_reached_from() {
     assert_eq!(v["hosts_reachable_from"][&panel.id]["reachable_from"][0]["this_core"], true, "{v}");
     fx.finish().await;
 }
+
+/// job-4lj.75: a Windows machine reached over SSH and then over RDP is first two records (an SSH host key and an RDP
+/// certificate are separate evidence). The Windows collectors read the machine's own SSH host keys through the RDP
+/// session, and the registry joins the records: the older one stays with the knowledge of both. Another image of the
+/// machine under another name holds the same key and stays a separate host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_reached_over_ssh_and_rdp_becomes_one_host() {
+    let script = Script::new();
+    let Some(fx) = Fx::new("a_machine_reached_over_ssh_and_rdp_becomes_one_host", script, |_| {}).await else { return };
+    let data = tempfile::tempdir().unwrap();
+    let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
+    std::fs::create_dir_all(data.path().join("registry")).unwrap();
+    let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
+    let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
+    let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    layer.add_session_source(Fake::new("rdp", vec![("ai-win-example", rdp_far_end("win-example.example.test", 3389, Some("WIN-EXAMPLE"), &"ab".repeat(32)))]));
+    // The fixture of `windows.ssh_host_keys` carries two keys: the first is the one the SSH connection saw.
+    let seen_over_ssh = ssh_fp("Zm9yLXRlc3RzLW9ubHktZmFrZS1maW5nZXJwcmludA");
+    let by_ssh = systems.create_host(&partnerit_systems::Evidence::new("win-example.example.test", 22, Some("win-example"), vec![seen_over_ssh.clone()])).unwrap();
+    let shop = systems.create_system("Example shop", "shop", None, "partnerit-test-user").unwrap();
+    systems.assign(&by_ssh.id, &shop.id).unwrap();
+    let clone = systems.create_host(&partnerit_systems::Evidence::new("clone-example.example.test", 22, Some("clone-example"), vec![seen_over_ssh])).unwrap();
+    let note = partnerit_kb::NoteInput { kind: partnerit_kb::NoteKind::Observation, text: "Runs the reports.".into(), basis: "looked".into(), author: "user:1".into(), refs: vec![] };
+    kb.add_note(&partnerit_kb::Target::host(&by_ssh.id).unwrap(), Some(&shop.id), &note).unwrap();
+
+    let caller = partnerit_kb_tools::Caller { conversation: conv(75), cli: "claude".into(), call_id: "call-75".into() };
+    let report = layer.collect(&caller, &CollectRequest { session: Some("ai-win-example".into()), ..CollectRequest::default() }).await.unwrap_or_else(|r| panic!("{}: {}", r.code, r.message));
+    let said = report.machine.clone().unwrap_or_default();
+    assert!(said.contains("were one machine and are joined"), "{said}");
+    assert_eq!(report.host, by_ssh.id, "the older record stays");
+    let hosts = systems.hosts();
+    assert_eq!(hosts.len(), 2, "the joined host and the clone: {hosts:?}");
+    let joined = systems.host(&by_ssh.id).unwrap();
+    assert!(joined.fingerprints.iter().any(|f| f.kind == partnerit_systems::FingerprintKind::RdpCertificate) && joined.fingerprints.iter().any(|f| f.kind == partnerit_systems::FingerprintKind::SshHostKey));
+    assert_eq!(joined.systems, [shop.id.clone()]);
+    assert!(systems.host(&clone.id).is_some_and(|c| c.fingerprints.len() == 1), "the clone is untouched");
+    // The knowledge of both records is on the joined host.
+    assert!(kb.facts(&by_ssh.id).iter().any(|f| f.collector == "windows.identity"), "the facts collected over RDP");
+    assert_eq!(kb.notes_in(&partnerit_kb::Target::host(&by_ssh.id).unwrap(), Some(&shop.id)).len(), 1, "the note written over SSH");
+    assert_eq!(kb.hosts(), vec![by_ssh.id.clone()], "the RDP record has no knowledge left");
+    assert_eq!(fx.audit_records("kb_host_merged").len(), 1);
+    // The next session over either channel is the joined host.
+    let (text, err) = host.call_tool_direct(&conv(75), CliKind::Claude, "kb_fact", json!({"session": "ai-win-example", "subject": "role", "value": "report server", "basis": "the user said so"}).as_object().cloned()).await;
+    assert!(!err, "{text}");
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["host"].as_str(), Some(by_ssh.id.as_str()));
+    assert_eq!(systems.hosts().len(), 2);
+    fx.finish().await;
+}

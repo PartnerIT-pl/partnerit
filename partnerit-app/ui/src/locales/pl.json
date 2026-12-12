@@ -1069,6 +1069,7 @@
       "updates": "Aktualizacje",
       "accounts": "Konta",
       "firewall": "Zapora",
+      "ssh_host_keys": "Klucze hosta SSH",
       "firewall_rules": "Reguły zapory"
     },
     "purpose": {
@@ -1101,7 +1102,8 @@
       "windows_services": "Odczytuje nazwy działających usług i tych, które uruchamiają się automatycznie (bez ich wierszy poleceń).",
       "windows_updates": "Liczy zainstalowane aktualizacje (poprawki) i odczytuje datę najnowszej.",
       "windows_accounts": "Liczy włączone konta lokalne i członków lokalnej grupy Administratorzy (tylko liczby, bez nazw).",
-      "windows_firewall": "Sprawdza, czy każdy profil Zapory Windows jest włączony."
+      "windows_firewall": "Sprawdza, czy każdy profil Zapory Windows jest włączony.",
+      "windows_ssh_host_keys": "Pyta serwer OpenSSH tej maszyny o jego publiczne klucze hosta (ssh-keyscan na adresie pętli zwrotnej) i podaje ich odciski SHA-256; żaden plik z kluczem nie jest otwierany."
     },
     "errors": {
       "kb_unavailable": "Baza wiedzy nie jest teraz otwarta. Zaloguj się ponownie albo uruchom aplikację jeszcze raz.",

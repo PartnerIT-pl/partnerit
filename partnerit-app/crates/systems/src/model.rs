@@ -202,6 +202,22 @@ pub enum Observation {
     Unidentified,
 }
 
+/// What [`crate::Registry::identify`] found for fingerprints another channel read from a host (for example the SSH host
+/// keys of a Windows machine, read through its RDP session).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Identification {
+    /// No other host has them: they belong to the host (add them with [`crate::Registry::add_fingerprints`]), so the
+    /// machine's next connection over the other channel is this host.
+    Unclaimed,
+    /// Exactly one other record of the same machine holds them: the two records are one machine. `keep` is the older
+    /// record (its identifier stays), `absorb` is the other one; merge them with [`crate::Registry::merge_hosts`].
+    SameMachine { keep: String, absorb: String },
+    /// Other hosts hold them but under another machine name: clones of one image, which stay separate hosts.
+    Clones { hosts: Vec<Host> },
+    /// Several records of the same machine hold them: the registry cannot tell which one is meant, nothing changes.
+    Ambiguous { hosts: Vec<Host> },
+}
+
 /// A change of the registry for the later synchronisation. One JSON object per change, public data only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
