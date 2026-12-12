@@ -1,0 +1,50 @@
+# The PartnerIT front listener: the one WSS port of a jumphost (default [::]:7443). It is the only service of PartnerIT.
+# The package installs it disabled; WSS is unavailable until the administrator
+#   1. names the group of accounts it serves in /etc/partnerit-core/core.toml:  [front]  group = "<group>",
+#   2. sets wss = true in the configuration of the cores that accept WSS links, and
+#   3. runs: systemctl enable --now partnerit-core-front.service
+# It reads the server name of each TLS ClientHello without consuming it and hands the untouched connection to the
+# account's core over /run/partnerit-core-front/handoff.sock; it sees no plaintext and holds no key. When the account's
+# core is not running it starts partnerit-core@<account>.service (allowed by the package's polkit rule,
+# /usr/share/polkit-1/rules.d/50-partnerit-core-front.rules). Keep the port behind the VPN: it is reachable before
+# authentication.
+
+[Unit]
+Description=PartnerIT front listener (the WSS port of this jumphost)
+Documentation=https://github.com/PartnerIT-pl/partnerit
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=partnerit-front
+Group=partnerit-front
+ExecStart=/usr/bin/partnerit-core front
+Restart=on-failure
+# The hand-off socket's directory; the socket itself is open to every local account, which receives only the
+# connections whose server name names it.
+RuntimeDirectory=partnerit-core-front
+RuntimeDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Creates the front listener's user (partnerit-front) and lets systemd read the new unit files. Nothing is enabled or
+# started: the front listener stays disabled until the administrator enables it.
+set -e
+if [ "$1" = configure ]; then
+    if command -v systemd-sysusers >/dev/null 2>&1; then
+        systemd-sysusers partnerit-core-front.conf || echo "partnerit-core: the user partnerit-front could not be created; run systemd-sysusers before enabling the front listener" >&2
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+fi
+exit 0

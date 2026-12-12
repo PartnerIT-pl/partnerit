@@ -1,0 +1,21 @@
+# The PartnerIT core of the account %i, started on demand by the front listener (partnerit-core-front.service) when a
+# WSS connection for that account arrives and no core of the account is linked to the front. Nothing enables it.
+# The core is configured by /etc/partnerit-core/core.toml and ~%i/.config/partnerit-core/core.toml alone, like every
+# core started on demand; it accepts the handed-over connections only with wss = true there.
+# One core runs per account: when a core of the account already runs (started over SSH or by the window), this one
+# finds the account's lock taken and ends at once (the unit then shows as failed, with "a core already runs here" in
+# its journal), and the running core, which links itself to the front, gets the connection.
+
+[Unit]
+Description=PartnerIT core of %i (started on demand by the front listener)
+Documentation=https://github.com/PartnerIT-pl/partnerit
+After=network-online.target
+
+[Service]
+Type=exec
+User=%i
+WorkingDirectory=~
+ExecStart=/usr/bin/partnerit-core serve
+# The core ends every program it started when it is asked to stop; what is left after that is killed.
+KillMode=mixed
+TimeoutStopSec=75

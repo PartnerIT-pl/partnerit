@@ -102,7 +102,7 @@ inherits them. A file that cannot be read or understood stops the core with a me
 | `display` | `PARTNERIT_CORE_DISPLAY` | `--display` / `--no-display` | on |
 | `data` | `PARTNERIT_CORE_DATA` | `--data-dir` | `~/.local/share/partnerit-core` |
 
-The system file also has a `[front]` section (`listen`, `group`); it is parsed, and read by the front listener (in progress).
+The system file also has a `[front]` section (`listen`, `group`), read by the front listener.
 The core enforces `ssh` and `wss` itself: a link over a switched-off transport is refused with the reason (`transport_off`).
 WSS is never on by default; it is on only when `wss` is set. The core acts on `ssh`, `wss`, `server`, `refresh_token`,
 `display` and `data`; the other settings are read, checked and shown for the features that use them (in progress).
@@ -118,6 +118,19 @@ with its own cookie and no TCP port, read by the core's VNC client and opened by
 `core_end_all`, the end of the login and the core's stop. The `display` setting (`--no-display`,
 `PARTNERIT_CORE_DISPLAY=0` or `display = false` in a `core.toml`) switches display sessions off; without `Xvnc`
 installed they are refused with the package to install.
+
+`partnerit-core front [--listen <address>] [--system-config <file>] [--handoff <socket>]` is the front listener (Linux),
+run by `partnerit-core-front.service` as the user `partnerit-front`; the package installs it disabled, with the template
+unit `partnerit-core@.service`, the polkit rule `50-partnerit-core-front.rules` (its user may start that template unit
+and nothing else) and `sysusers.d/partnerit-core-front.conf` (the files are in `packaging/`). It needs `group` in the
+system file's `[front]` section and refuses to start without it. It peeks at the TLS ClientHello (`MSG_PEEK`; a hello
+split into at most four records, 16 KiB at most, within 5 s), routes by the first label of the server name, and passes
+the connection's descriptor with `SCM_RIGHTS` over its `SOCK_SEQPACKET` socket `/run/partnerit-core-front/handoff.sock`
+to the core whose peer credentials are that account's. The account's core (not a core with `--state-dir`) links itself
+to that socket, again every 5 s while it is not there, after checking that the front's user owns the socket and that
+its directory is writable by its owner alone. The limits: 60 connections per source and 60 per account a minute, 16
+open per source, 1024 open in all. The core's handling of what it is handed (TLS, WebSocket and the window key bound to
+the exporter) is still to come: until then it closes those connections and logs why.
 
 Status: in progress. `serve`, `start`, `stop`, `pair` and `windows` work on Linux in the standalone mode and in the
 server mode; a window pairs on the local socket. Still to come: single sign-on by delegation, pairing over SSH, WSS and

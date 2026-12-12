@@ -1,0 +1,11 @@
+// The PartnerIT front listener (partnerit-core-front.service, user partnerit-front) may start the core of an account
+// through the template unit partnerit-core@<account>.service, and nothing else: no other unit, no other verb. The
+// front itself serves only accounts of the group named in /etc/partnerit-core/core.toml and never root.
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        subject.user == "partnerit-front" &&
+        action.lookup("verb") == "start" &&
+        /^partnerit-core@[a-z_][a-z0-9_-]*\.service$/.test(action.lookup("unit") || "")) {
+        return polkit.Result.YES;
+    }
+});

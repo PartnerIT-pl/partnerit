@@ -83,11 +83,18 @@ priority = "optional"
 extended-description = "The PartnerIT core: it owns pseudo-terminals, runs the services (SSH, RDP, VNC and web sessions, agents, the approval gate, the audit log) and serves the link to a PartnerIT window on a private Unix socket. The PartnerIT window carries its own private copy; install this package to run the core on its own, for example on a jump host."
 depends = "libc6"
 # Display sessions for programs with a graphical interface run TigerVNC's Xvnc; without it they are refused with the
-# reason.
-recommends = "tigervnc-standalone-server"
+# reason. The front listener starts an account's core through polkit.
+recommends = "tigervnc-standalone-server, polkitd"
+# The front listener's units are plain assets, installed disabled: no `systemd-units` section, which would enable and
+# start them. The postinst only creates the front's user and reloads systemd's unit files.
+maintainer-scripts = "packaging/debian/"
 assets = [
     ["target/release/partnerit-core", "usr/bin/", "755"],
     ["../LICENSE", "usr/share/doc/partnerit-core/LICENSE", "644"],
+    ["packaging/partnerit-core-front.service", "usr/lib/systemd/system/", "644"],
+    ["packaging/partnerit-core@.service", "usr/lib/systemd/system/", "644"],
+    ["packaging/partnerit-core-front.rules", "usr/share/polkit-1/rules.d/50-partnerit-core-front.rules", "644"],
+    ["packaging/partnerit-core-front.sysusers", "usr/lib/sysusers.d/partnerit-core-front.conf", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -97,9 +104,15 @@ summary = "The PartnerIT core: pseudo-terminals, the services and the link to a 
 url = "https://github.com/PartnerIT-pl/partnerit"
 vendor = "PartnerIT"
 auto-req = "no"
+# The front listener's user; its units stay disabled.
+post_install_script = "systemd-sysusers partnerit-core-front.conf || :; [ -d /run/systemd/system ] && systemctl daemon-reload || :"
 assets = [
     { source = "target/release/partnerit-core", dest = "/usr/bin/partnerit-core", mode = "755" },
     { source = "../LICENSE", dest = "/usr/share/doc/partnerit-core/LICENSE", mode = "644", doc = true },
+    { source = "packaging/partnerit-core-front.service", dest = "/usr/lib/systemd/system/partnerit-core-front.service", mode = "644" },
+    { source = "packaging/partnerit-core@.service", dest = "/usr/lib/systemd/system/partnerit-core@.service", mode = "644" },
+    { source = "packaging/partnerit-core-front.rules", dest = "/usr/share/polkit-1/rules.d/50-partnerit-core-front.rules", mode = "644" },
+    { source = "packaging/partnerit-core-front.sysusers", dest = "/usr/lib/sysusers.d/partnerit-core-front.conf", mode = "644" },
 ]
 
 [package.metadata.generate-rpm.requires]

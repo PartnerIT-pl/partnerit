@@ -27,6 +27,8 @@ pub mod admin;
 pub mod authorized;
 pub mod config;
 pub mod daemon;
+#[cfg(target_os = "linux")]
+pub mod front;
 pub mod key_changes;
 pub mod leftovers;
 pub mod link_ui;

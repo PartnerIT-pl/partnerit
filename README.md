@@ -516,6 +516,36 @@ default. Every program the core starts ends with the core,
 also when the core is killed (the terminals' hangup, `PR_SET_PDEATHSIG` on each program, and a sweep of what is left at
 the next start). The welcome tells the window whether the core outlives the account's logout (`outlives_logout`).
 
+WSS links reach a jumphost's cores through one port, the *front listener* (`partnerit-core front`, the system service
+`partnerit-core-front.service`), which the core's Linux package installs disabled; it is the only service of PartnerIT.
+It listens on `[::]:7443`, reads each TLS ClientHello without consuming a byte of it, takes the account from the server
+name `<account>.<jumphost>` (the window sets that name itself, so no DNS entry is needed), and hands the untouched
+connection to that account's core over a Unix socket (`/run/partnerit-core-front/handoff.sock`, the descriptor passed
+with `SCM_RIGHTS`). It runs as its own user `partnerit-front`, sees no plaintext and holds no key: the account's core
+terminates TLS and checks the window key. It serves only the accounts of the group named in the system file (root
+never); an unknown account and one outside the group get the same `unrecognized_name` alert. It limits connections per
+source and per account, and closes hellos that are slow (5 s) or malformed. Every account core links itself to the
+front's socket when that exists; when none of the account is linked, the front starts the template unit
+`partnerit-core@<account>.service`, which the package's polkit rule lets its user start and nothing else, and holds the
+connection up to 30 s until that core links. To switch WSS on, an administrator sets the group and the cores' switch
+and enables the service:
+
+```toml
+# /etc/partnerit-core/core.toml (owned by root, not writable by others)
+wss = true
+[front]
+group = "partnerit"     # the accounts the front serves; listen = "[::]:7443" is the default
+```
+
+```sh
+sudo systemctl enable --now partnerit-core-front.service
+```
+
+Keep the port behind the VPN: the front and the TLS code are reachable before authentication. Status: in progress. The
+front, its limits, the hand-off and the start of an account's core work and are tested with `cargo test`; the core's
+side of a WSS link (TLS with its own authority, WebSocket, the window key bound to the TLS exporter) and the window's
+WSS client are not built yet, so a core closes the connections it is handed and says so in its log.
+
 A window's key gets into `authorized_windows` by pairing. Each window installation has one Ed25519 window key, made at
 first use, whose secret half stays in the workstation's key store. `partnerit-core pair` prints a
 one-time code (16 characters, valid 10 minutes, five attempts); the window proves it knows the code and the core proves

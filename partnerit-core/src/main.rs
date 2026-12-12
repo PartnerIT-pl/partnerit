@@ -26,6 +26,7 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
        partnerit-core windows list [--data-dir <dir>]
        partnerit-core windows revoke <key> [--data-dir <dir>]
        partnerit-core config show [--on-demand] [settings]
+       partnerit-core front [--listen <address>] [--system-config <file>] [--handoff <socket>] [--verbose]
        partnerit-core --socket <path> [--no-parent-watch] [--verbose]
 
   serve                The whole core: terminals, services and the link to a window, accepted only from the window
@@ -82,6 +83,16 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
   config show          Prints the effective value of every setting and where it comes from. It reads the
                        variables as a serve started directly does; --on-demand shows what a core started on demand
                        has (the files and the flags only).
+
+  front                The front listener (Linux): the one WSS port of a jumphost, run by the system service
+                       partnerit-core-front.service as its own unprivileged user. It reads the TLS ClientHello
+                       without consuming it, takes the account from the server name <account>.<jumphost>, serves
+                       only the accounts of the group named by group in the [front] section of the system file
+                       (required; root never), limits connections per source and per account, and hands the
+                       untouched connection to that account's core over the hand-off socket
+                       (/run/partnerit-core-front/handoff.sock, or --handoff). When the account's core is not
+                       linked to it, it starts partnerit-core@<account>.service and waits for that core. It sees no
+                       plaintext and holds no key. --listen (else listen in [front], else [::]:7443) is the address.
 
   --socket <path>      Unix socket to listen on. Its directory must belong to this user and have mode 0700.
                        The socket gets mode 0600 and is removed when the core exits.
@@ -154,6 +165,7 @@ fn main() {
         Some("pair") => std::process::exit(pair_main()),
         Some("windows") => std::process::exit(windows_main()),
         Some("config") => std::process::exit(config_main()),
+        Some("front") => std::process::exit(front_main()),
         _ => {}
     }
     let args = match args() {
@@ -563,6 +575,14 @@ fn serve_main() -> i32 {
         return 1;
     }
     log(&format!("serving {} as {}", program.socket().display(), program.core().instance));
+    // The account's core links itself to the front listener, which hands it the WSS connections of this account; a core
+    // of the tests or of a development build never meets the system's front.
+    #[cfg(target_os = "linux")]
+    if places.link == partnerit_link::Places::Account {
+        use partnerit_core::front::handoff;
+        let switches = config.switches();
+        runtime.spawn(handoff::serve_handed(handoff::SOCKET.into(), handoff::RETRY, move |s| handoff::handed(s, switches)));
+    }
     let why = runtime.block_on(async {
         let signals = async {
             match stop_signals() {
@@ -642,4 +662,88 @@ fn stop_main() -> i32 {
         println!("stopped {pid}");
         Ok(())
     })())
+}
+
+/// `partnerit-core front`: the front listener, until SIGTERM, SIGINT or SIGHUP.
+#[cfg(target_os = "linux")]
+fn front_main() -> i32 {
+    use partnerit_core::config::{File, SYSTEM_FILE};
+    use partnerit_core::front::{self, directory::Group, handoff, Config, Front, Systemd};
+    let setup = (|| {
+        let (listen, rest) = value_flag(args_after(2)?, "--listen")?;
+        let (system, rest) = path_flag(rest, "--system-config")?;
+        let (handoff_socket, mut rest) = path_flag(rest, "--handoff")?;
+        rest.retain(|a| {
+            let verbose = a == "--verbose";
+            if verbose {
+                set_verbose(true);
+            }
+            !verbose
+        });
+        no_more(&rest)?;
+        // The system file at its own place must be root's and closed to everyone else, as the core requires.
+        let file = match &system {
+            Some(p) => File::read(p, true)?,
+            None => File::read_owned_by(std::path::Path::new(SYSTEM_FILE), 0)?,
+        };
+        let section = file.front.unwrap_or_default();
+        let at = system.as_deref().unwrap_or(std::path::Path::new(SYSTEM_FILE)).display().to_string();
+        let group = section.group.ok_or(format!("the front serves only the accounts of one group: set group in the [front] section of {at}"))?;
+        let group = Group::new(&group).map_err(|e| format!("{at}: [front] group: {e}"))?;
+        let listen = listen.or(section.listen).unwrap_or_else(|| front::LISTEN.to_string());
+        let listen: std::net::SocketAddr = listen.parse().map_err(|e| format!("the front's address {listen:?}: {e}"))?;
+        Ok::<_, String>((Config::new(listen, handoff_socket.unwrap_or_else(|| handoff::SOCKET.into())), group))
+    })();
+    let (config, group) = match setup {
+        Ok(x) => x,
+        Err(e) => {
+            log(&e);
+            return 2;
+        }
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime");
+    rt.block_on(async {
+        let handoff_socket = config.handoff.clone();
+        let front = match Front::bind(config, std::sync::Arc::new(group), std::sync::Arc::new(Systemd)).await {
+            Ok(f) => f,
+            Err(e) => {
+                log(&format!("the front could not listen: {e}"));
+                return 1;
+            }
+        };
+        let listening = front.local_addr().map(|a| a.to_string()).unwrap_or_default();
+        log(&format!("the front listens on {listening} and hands over through {}", handoff_socket.display()));
+        let Some(signals) = stop_signals() else {
+            log("cannot install signal handlers");
+            return 1;
+        };
+        let why = tokio::select! {
+            _ = front.run() => "the front failed",
+            s = signals => s,
+        };
+        debug(&format!("stopping: {why}"));
+        let _ = std::fs::remove_file(&handoff_socket);
+        0
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn front_main() -> i32 {
+    log("front is not available on this system yet");
+    2
+}
+
+/// The value of `flag` among `args` when given, and the arguments that are not it.
+#[cfg(target_os = "linux")]
+fn value_flag(args: Vec<String>, flag: &str) -> Result<(Option<String>, Vec<String>), String> {
+    let (mut value, mut rest) = (None, Vec::new());
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == flag {
+            value = Some(it.next().ok_or(format!("{flag} needs a value"))?);
+        } else {
+            rest.push(a);
+        }
+    }
+    Ok((value, rest))
 }

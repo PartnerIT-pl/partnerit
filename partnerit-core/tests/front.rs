@@ -1,0 +1,300 @@
+//! The front listener (`partnerit-core front`, `src/front`): routing by the server name, unknown and not allowed accounts,
+//! the limits, slow and malformed hellos, the start of an account's core, and that the core reads exactly the bytes the
+//! client sent. The account's core is played by the test through the hand-off socket's core end, as the test's own uid.
+#![cfg(target_os = "linux")]
+
+use partnerit_core::front::directory::{Directory, Served};
+use partnerit_core::front::handoff::{self, FrontLink};
+use partnerit_core::front::limits::{Exceeded, Limits};
+use partnerit_core::front::{Config, Front, Outcome, Refusal, Starter};
+use std::io;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+
+/// The accounts of the tests: `operator` is served (as the test's own uid, so the test can play its core), `outsider`
+/// exists and is not allowed, everything else is unknown.
+struct Accounts;
+
+impl Directory for Accounts {
+    fn served(&self, account: &str) -> Served {
+        match account {
+            "operator" => Served::Uid(uid()),
+            "outsider" => Served::NotAllowed,
+            _ => Served::Unknown,
+        }
+    }
+}
+
+fn uid() -> u32 {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() }
+}
+
+/// Records the accounts whose core the front asked for.
+#[derive(Default)]
+struct Asked(Mutex<Vec<String>>);
+
+impl Starter for Asked {
+    fn start(&self, account: &str) -> io::Result<()> {
+        self.0.lock().unwrap().push(account.to_string());
+        Ok(())
+    }
+}
+
+struct Bed {
+    addr: SocketAddr,
+    handoff: PathBuf,
+    asked: Arc<Asked>,
+    outcomes: mpsc::UnboundedReceiver<Outcome>,
+    _dir: tempfile::TempDir,
+    run: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Bed {
+    fn drop(&mut self) {
+        self.run.abort();
+    }
+}
+
+async fn bed(configure: impl FnOnce(&mut Config)) -> Bed {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = dir.path().join("handoff.sock");
+    let mut config = Config::new("127.0.0.1:0".parse().unwrap(), handoff.clone());
+    config.hello_time_limit = Duration::from_millis(400);
+    config.core_time_limit = Duration::from_millis(1500);
+    configure(&mut config);
+    let asked = Arc::new(Asked::default());
+    let (tx, outcomes) = mpsc::unbounded_channel();
+    let front = Front::bind(config, Arc::new(Accounts), asked.clone()).await.unwrap().observe(tx);
+    let addr = front.local_addr().unwrap();
+    let run = tokio::spawn(front.run());
+    Bed { addr, handoff, asked, outcomes, _dir: dir, run }
+}
+
+impl Bed {
+    async fn outcome(&mut self) -> Outcome {
+        tokio::time::timeout(Duration::from_secs(5), self.outcomes.recv()).await.expect("an outcome in time").expect("the front runs")
+    }
+
+    async fn core(&self) -> FrontLink {
+        FrontLink::connect(&self.handoff).await.unwrap()
+    }
+}
+
+/// A TLS 1.3 ClientHello as a client sends it: one handshake record, with the server name when given.
+fn client_hello(server_name: Option<&str>) -> Vec<u8> {
+    let mut ext = Vec::new();
+    let mut put = |kind: u16, data: &[u8]| {
+        ext.extend(kind.to_be_bytes());
+        ext.extend((data.len() as u16).to_be_bytes());
+        ext.extend(data);
+    };
+    if let Some(name) = server_name {
+        let mut list = vec![0u8];
+        list.extend((name.len() as u16).to_be_bytes());
+        list.extend(name.as_bytes());
+        let mut data = (list.len() as u16).to_be_bytes().to_vec();
+        data.extend(list);
+        put(0, &data);
+    }
+    put(43, &[2, 3, 4]); // supported_versions: TLS 1.3
+    put(51, &[0, 38, 0, 29, 0, 32].iter().copied().chain([0x42u8; 32]).collect::<Vec<_>>()); // key_share
+    let mut body = vec![3, 3];
+    body.extend([0x11u8; 32]);
+    body.push(32);
+    body.extend([0x22u8; 32]);
+    body.extend([0, 4, 0x13, 0x01, 0x13, 0x02, 1, 0]);
+    body.extend((ext.len() as u16).to_be_bytes());
+    body.extend(ext);
+    let mut hs = vec![1];
+    hs.extend(&(body.len() as u32).to_be_bytes()[1..]);
+    hs.extend(body);
+    let mut record = vec![22, 3, 1];
+    record.extend((hs.len() as u16).to_be_bytes());
+    record.extend(hs);
+    record
+}
+
+/// Reads until the other end closes, at most 3 seconds.
+async fn read_to_end(stream: &mut TcpStream) -> Vec<u8> {
+    let mut got = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut got)).await;
+    got
+}
+
+const UNRECOGNIZED_NAME: [u8; 7] = [21, 3, 3, 0, 2, 2, 112];
+
+#[tokio::test]
+async fn the_core_reads_exactly_the_bytes_the_client_sent_in_two_segments() {
+    let mut bed = bed(|_| {}).await;
+    let core = bed.core().await;
+    let mut sent = client_hello(Some("operator.jump.example"));
+    let after = b"\x14\x03\x03\x00\x01\x01 and the bytes after the hello".to_vec();
+    let mut client = TcpStream::connect(bed.addr).await.unwrap();
+    client.set_nodelay(true).unwrap();
+    // The hello in two segments, the second after a pause: the front must wait for it without consuming the first.
+    let cut = 40;
+    client.write_all(&sent[..cut]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    client.write_all(&sent[cut..]).await.unwrap();
+    client.write_all(&after).await.unwrap();
+    sent.extend(&after);
+
+    let handed = tokio::time::timeout(Duration::from_secs(5), core.next()).await.unwrap().unwrap().expect("a connection");
+    assert_eq!(bed.outcome().await, Outcome::Handed { source: "127.0.0.1".parse().unwrap(), account: "operator".into() });
+    let mut handed = TcpStream::from_std(handed).unwrap();
+    let mut got = vec![0u8; sent.len()];
+    tokio::time::timeout(Duration::from_secs(5), handed.read_exact(&mut got)).await.unwrap().unwrap();
+    assert_eq!(got, sent, "the core reads the connection from its first byte");
+    // The connection is the client's own: the core answers on it directly.
+    handed.write_all(b"from the core").await.unwrap();
+    let mut answer = [0u8; 13];
+    client.read_exact(&mut answer).await.unwrap();
+    assert_eq!(&answer, b"from the core");
+    assert!(bed.asked.0.lock().unwrap().is_empty(), "a linked core is not started again");
+}
+
+#[tokio::test]
+async fn an_unknown_and_a_not_allowed_account_get_the_same_answer() {
+    let mut bed = bed(|_| {}).await;
+    let _core = bed.core().await;
+    for (name, why) in [
+        ("nobody-here.jump.example", Refusal::UnknownAccount("nobody-here".into())),
+        ("outsider.jump.example", Refusal::NotAllowed("outsider".into())),
+        ("jumphost-without-account", Refusal::NoAccount(Some("jumphost-without-account".into()))),
+    ] {
+        let mut client = TcpStream::connect(bed.addr).await.unwrap();
+        client.write_all(&client_hello(Some(name))).await.unwrap();
+        assert_eq!(read_to_end(&mut client).await, UNRECOGNIZED_NAME, "{name}");
+        assert_eq!(bed.outcome().await, Outcome::Refused { source: "127.0.0.1".parse().unwrap(), why }, "{name}");
+    }
+    let mut client = TcpStream::connect(bed.addr).await.unwrap();
+    client.write_all(&client_hello(None)).await.unwrap();
+    assert_eq!(read_to_end(&mut client).await, UNRECOGNIZED_NAME);
+    assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::NoAccount(None), .. }));
+    assert!(bed.asked.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn slow_and_malformed_hellos_are_closed() {
+    let mut bed = bed(|_| {}).await;
+    let mut slow = TcpStream::connect(bed.addr).await.unwrap();
+    slow.write_all(&client_hello(Some("operator.jump.example"))[..20]).await.unwrap();
+    assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::SlowHello, .. }));
+    assert!(read_to_end(&mut slow).await.is_empty());
+
+    let mut http = TcpStream::connect(bed.addr).await.unwrap();
+    http.write_all(b"GET / HTTP/1.1\r\nHost: operator.jump.example\r\n\r\n").await.unwrap();
+    assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::MalformedHello(_), .. }));
+    assert!(read_to_end(&mut http).await.is_empty());
+
+    let silent = TcpStream::connect(bed.addr).await.unwrap();
+    drop(silent);
+    assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::Closed, .. }));
+}
+
+#[tokio::test]
+async fn connections_are_limited_per_source_and_per_account() {
+    let limits = Limits { per_source: 3, per_account: 2, period: Duration::from_secs(60), open_per_source: 2, open: 100 };
+    let mut bed = bed(|c| c.limits = limits).await;
+    let core = bed.core().await;
+    let hello = client_hello(Some("operator.jump.example"));
+    // Two connections reach the account; the third is over the account's limit.
+    let mut kept = Vec::new();
+    for _ in 0..2 {
+        let mut c = TcpStream::connect(bed.addr).await.unwrap();
+        c.write_all(&hello).await.unwrap();
+        kept.push(c);
+        assert!(matches!(bed.outcome().await, Outcome::Handed { .. }));
+        core.next().await.unwrap().unwrap();
+    }
+    let mut third = TcpStream::connect(bed.addr).await.unwrap();
+    third.write_all(&hello).await.unwrap();
+    assert_eq!(bed.outcome().await, Outcome::Refused { source: "127.0.0.1".parse().unwrap(), why: Refusal::AccountLimit("operator".into()) });
+    // The fourth connection of the source in the period is over the source's limit, before any byte is read.
+    let _fourth = TcpStream::connect(bed.addr).await.unwrap();
+    assert_eq!(bed.outcome().await, Outcome::Refused { source: "127.0.0.1".parse().unwrap(), why: Refusal::Limit(Exceeded::Source) });
+}
+
+#[tokio::test]
+async fn a_source_may_hold_only_so_many_connections_open() {
+    let limits = Limits { per_source: 100, per_account: 100, period: Duration::from_secs(60), open_per_source: 2, open: 100 };
+    let mut bed = bed(|c| {
+        c.limits = limits;
+        c.hello_time_limit = Duration::from_secs(5);
+    })
+    .await;
+    // Two hellos that never finish hold the source's two places.
+    let _a = TcpStream::connect(bed.addr).await.unwrap();
+    let _b = TcpStream::connect(bed.addr).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let _c = TcpStream::connect(bed.addr).await.unwrap();
+    assert_eq!(bed.outcome().await, Outcome::Refused { source: "127.0.0.1".parse().unwrap(), why: Refusal::Limit(Exceeded::OpenPerSource) });
+}
+
+#[tokio::test]
+async fn the_front_starts_the_accounts_core_and_hands_over_once_it_links() {
+    let mut bed = bed(|_| {}).await;
+    let mut client = TcpStream::connect(bed.addr).await.unwrap();
+    let hello = client_hello(Some("operator.jump.example"));
+    client.write_all(&hello).await.unwrap();
+    // No core is linked: the front asks for one, and holds the connection.
+    for _ in 0..50 {
+        if !bed.asked.0.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(*bed.asked.0.lock().unwrap(), vec!["operator".to_string()]);
+    // The started core links itself, as `serve_handed` does, and gets the waiting connection.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let core = tokio::spawn(handoff::serve_handed(bed.handoff.clone(), Duration::from_millis(50), move |s| {
+        let _ = tx.send(s);
+    }));
+    let handed = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+    assert!(matches!(bed.outcome().await, Outcome::Handed { .. }));
+    let mut handed = TcpStream::from_std(handed).unwrap();
+    let mut got = vec![0u8; hello.len()];
+    handed.read_exact(&mut got).await.unwrap();
+    assert_eq!(got, hello);
+    core.abort();
+}
+
+#[tokio::test]
+async fn a_connection_whose_core_never_links_is_closed_after_the_time_limit() {
+    let mut bed = bed(|c| c.core_time_limit = Duration::from_millis(300)).await;
+    let mut client = TcpStream::connect(bed.addr).await.unwrap();
+    client.write_all(&client_hello(Some("operator.jump.example"))).await.unwrap();
+    assert_eq!(bed.outcome().await, Outcome::Refused { source: "127.0.0.1".parse().unwrap(), why: Refusal::NoCore("operator".into()) });
+    assert!(read_to_end(&mut client).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_core_that_went_away_is_replaced_by_the_next_one() {
+    let mut bed = bed(|_| {}).await;
+    let first = bed.core().await;
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let second = bed.core().await;
+    let mut client = TcpStream::connect(bed.addr).await.unwrap();
+    client.write_all(&client_hello(Some("operator.jump.example"))).await.unwrap();
+    assert!(matches!(bed.outcome().await, Outcome::Handed { .. }));
+    assert!(tokio::time::timeout(Duration::from_secs(5), second.next()).await.unwrap().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_core_refuses_a_socket_in_a_directory_others_may_write() {
+    let bed = bed(|_| {}).await;
+    let dir = bed.handoff.parent().unwrap().to_path_buf();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let e = FrontLink::connect(&bed.handoff).await.err().expect("refused");
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(FrontLink::connect(&bed.handoff).await.is_ok());
+}
