@@ -602,6 +602,13 @@ pub async fn core_activate(controller: State<'_, Arc<Controller>>, id: String) -
     controller.inner().clone().activate_core(&id).await
 }
 
+/// Links the active core again after a failed or lost link; unlike `core_activate` it leaves the list and the active
+/// core in the settings file as they are.
+#[tauri::command]
+pub fn core_link_retry(controller: State<'_, Arc<Controller>>) -> Result<View, ApiErrorOut> {
+    controller.inner().retry_link()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

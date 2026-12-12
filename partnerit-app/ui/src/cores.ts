@@ -17,8 +17,8 @@ type Te = (key: string) => boolean
 export const cores = reactive({ view: null as CoresView | null, questions: [] as CoreQuestion[] })
 
 /**
- * Subscribes first, then reads, so a change between the two is not lost. A question asked before the page subscribed
- * is not seen: there is no command that lists the open ones.
+ * Subscribes first, then reads, so a change between the two is not lost. The questions asked before the page
+ * subscribed are listed by `core_questions_open`.
  */
 export async function initCores(): Promise<void> {
   await listen<CoresView>('cores-changed', (e) => {
@@ -38,6 +38,9 @@ export async function initCores(): Promise<void> {
     },
   )
   cores.view = await coresApi.list()
+  for (const q of await coresApi.questionsOpen()) {
+    if (!cores.questions.some((o) => o.id === q.id)) cores.questions.push(q)
+  }
 }
 
 /** The core the window links now. */

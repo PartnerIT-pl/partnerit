@@ -118,7 +118,6 @@
     "pairing_declined": "The window attached to that core did not confirm the pairing.",
     "pairing_unavailable": "The core could not record the pairing. Ask its administrator to check the core's files.",
     "work_mode_locked": "The configuration of the PartnerIT core on this computer locks the work mode, so it cannot be changed here.",
-    "login_view_unavailable": "The login window is not available, so you cannot log in from this window.",
     "core_not_linked": "The window is not linked to its PartnerIT core, so this could not be done. Wait until the link is back, or choose another core in the settings.",
     "question_not_found": "This question is no longer open.",
     "session_failed_kind": {

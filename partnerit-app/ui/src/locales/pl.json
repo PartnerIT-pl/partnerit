@@ -118,7 +118,6 @@
     "pairing_declined": "Okno podłączone do tamtego rdzenia nie potwierdziło parowania.",
     "pairing_unavailable": "Rdzeń nie mógł zapisać parowania. Poproś jego administratora o sprawdzenie plików rdzenia.",
     "work_mode_locked": "Konfiguracja rdzenia PartnerIT na tym komputerze blokuje tryb pracy, więc nie można go tu zmienić.",
-    "login_view_unavailable": "Okno logowania jest niedostępne, więc nie możesz zalogować się z tego okna.",
     "core_not_linked": "Okno nie jest połączone ze swoim rdzeniem PartnerIT, więc nie udało się tego zrobić. Poczekaj, aż połączenie wróci, albo wybierz inny rdzeń w ustawieniach.",
     "question_not_found": "To pytanie nie jest już otwarte.",
     "session_failed_kind": {

@@ -282,6 +282,10 @@ mockIPC(
         return state('workspace', { status: q.get('status') })
       case 'core_question_answer':
         return null
+      case 'core_questions_open':
+        return []
+      case 'core_link_retry':
+        return coresList
       case 'cores_list':
       case 'cores_detect':
         return coresList

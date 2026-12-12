@@ -2,7 +2,7 @@
 // The screen shown while the window cannot link its PartnerIT core (`app_state.core` `failed`): the core could not be
 // started or linked, or a link that was up has ended (`core_link_lost`). It names the core and says why in words
 // (`cores.link.<code>`); the window's English detail is under "Technical details", folded. The actions:
-//   - "Try again" links the same core again (`core_activate` of the core in use);
+//   - "Try again" links the same core again (`core_link_retry`: the settings file is not rewritten);
 //   - "Pair again…" for a WSS core whose certificate is not the pinned one or whose key it no longer accepts: the
 //     registration starts on the WSS step with the core's address typed (CoreAddDialog.vue);
 //   - "Cores and settings…": the settings, opened at the list of cores (use another core, add or remove one, or change
@@ -39,12 +39,11 @@ const pairing = ref(false)
 onMounted(() => heading.value?.focus())
 
 async function retry(): Promise<void> {
-  const id = app.state?.active_core
-  if (!id || retrying.value) return
+  if (retrying.value) return
   problem.value = null
   retrying.value = true
   try {
-    await coresApi.activate(id)
+    await coresApi.retryLink()
   } catch (e) {
     problem.value = coreErrorText(t, te, asApiError(e))
   } finally {

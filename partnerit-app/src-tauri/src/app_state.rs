@@ -317,6 +317,13 @@ impl Controller {
         Ok(self.cores.view())
     }
 
+    /// Links the active core again, as it is on the list; the list and the settings file stay as they are.
+    pub(crate) fn retry_link(self: &Arc<Self>) -> Result<cores::View, ApiErrorOut> {
+        let endpoint = self.link.endpoint().ok_or_else(|| api(PageError::new("core_not_found")))?;
+        self.link_core(Some(endpoint));
+        Ok(self.cores.view())
+    }
+
     /// Pairs with a WSS core with the typed code and puts it on the list (see `cores.rs`); it becomes active when the
     /// page asks so or no core is active.
     pub(crate) async fn register_wss(self: &Arc<Self>, request: cores::WssRequest, code: String) -> Result<cores::View, ApiErrorOut> {

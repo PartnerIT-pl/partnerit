@@ -236,8 +236,26 @@ pub enum Change {
     RefreshTokenAsked { id: String, payload: Value },
 }
 
+impl Inner {
+    /// Forgets the open questions; the ids of those the page was shown (`core-question`), which it must be told are
+    /// withdrawn.
+    fn forget_questions(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.questions).into_iter().filter(|(_, o)| for_page(&o.question.kind)).map(|(id, _)| id).collect()
+    }
+
+    /// The open questions the page is shown, in the form of the event `core-question`.
+    fn page_questions(&self) -> Vec<Value> {
+        self.questions.values().filter(|o| for_page(&o.question.kind)).map(|o| shown_question(&o.question)).collect()
+    }
+}
+
 /// The link question the window answers itself from its copy of the core's refresh token.
 const REFRESH_TOKEN_QUESTION: &str = "refresh_token";
+
+/// A question as the page sees it.
+fn shown_question(q: &Question) -> Value {
+    json!({ "id": q.id, "kind": q.kind, "core": q.core, "session": q.session, "payload": q.payload })
+}
 
 /// Whether a question of `kind` is shown to the page as `core-question`.
 fn for_page(kind: &str) -> bool {
@@ -315,22 +333,35 @@ impl CoreLink {
     /// Ends the current link (the core goes on) and names the core the next [`CoreLink::connect`] links; `None`
     /// leaves the window without a core.
     pub fn switch_to(&self, endpoint: Option<Endpoint>) {
-        let end = {
+        let (end, withdrawn) = {
             let mut inner = lock(&self.inner);
             // A task of the ended link changes nothing from now on (see `linked`).
             inner.generation += 1;
-            inner.questions.clear();
+            let withdrawn = inner.forget_questions();
             inner.mode = None;
             inner.state = Some(LinkState::None);
             inner.endpoint = endpoint;
-            inner.end.take()
+            (inner.end.take(), withdrawn)
         };
         if let Some(end) = end {
             end.close();
         }
+        self.withdraw(withdrawn);
         // The page's commands waiting for a link (`end_when_linked`) see the new state now, not at their deadline.
         self.state_changed.notify_waiters();
         self.changed(Change::Link);
+    }
+
+    /// Tells the page that questions it was shown are gone with their link.
+    fn withdraw(&self, ids: Vec<String>) {
+        for id in ids {
+            crate::page::emit(&self.app, "core-question-withdrawn", json!({ "id": id }));
+        }
+    }
+
+    /// The open questions of the link that the page is shown, in the form of `core-question`.
+    pub fn open_questions(&self) -> Vec<Value> {
+        lock(&self.inner).page_questions()
     }
 
     pub fn on_change(&self, f: Arc<dyn Fn(Change) + Send + Sync>) {
@@ -519,14 +550,14 @@ impl CoreLink {
 
     /// Takes a new link: its events, its questions, its end.
     async fn linked(self: &Arc<Self>, welcomed: partnerit_link::Welcomed, end: WindowEnd, mut questions: partnerit_link::Questions, mode: Option<CoreMode>) {
-        let generation = {
+        let (generation, withdrawn) = {
             let mut inner = lock(&self.inner);
             inner.generation += 1;
             inner.end = Some(end.clone());
             inner.mode = mode.clone();
-            inner.questions.clear();
-            inner.generation
+            (inner.generation, inner.forget_questions())
         };
+        self.withdraw(withdrawn);
         let core = welcomed.core.clone();
         // The login status of a core in the server mode, before the page is told about the link.
         if mode.as_ref().is_some_and(|m| m.mode == "server") {
@@ -567,15 +598,17 @@ impl CoreLink {
         tauri::async_runtime::spawn(async move {
             watched.closed().await;
             let Some(me) = me.upgrade() else { return };
-            let current = {
+            let (current, withdrawn) = {
                 let mut inner = lock(&me.inner);
                 let current = inner.generation == generation;
+                let mut withdrawn = Vec::new();
                 if current {
                     inner.end = None;
-                    inner.questions.clear();
+                    withdrawn = inner.forget_questions();
                 }
-                current
+                (current, withdrawn)
             };
+            me.withdraw(withdrawn);
             if current {
                 me.set_state(LinkState::Failed { code: "core_link_lost".into(), detail: "the link to the core ended".into() });
             }
@@ -598,7 +631,7 @@ impl CoreLink {
         match event {
             QuestionEvent::Asked(q) => {
                 let item = serde_json::from_str::<Value>(q.payload.get()).ok().and_then(|p| p.get("id").cloned());
-                let shown = for_page(&q.kind).then(|| json!({ "id": q.id, "kind": q.kind, "core": q.core, "session": q.session, "payload": q.payload }));
+                let shown = for_page(&q.kind).then(|| shown_question(&q));
                 let token_asked = (q.kind == REFRESH_TOKEN_QUESTION).then(|| Change::RefreshTokenAsked { id: q.id.clone(), payload: serde_json::from_str(q.payload.get()).unwrap_or(Value::Null) });
                 inner.questions.insert(q.id.clone(), Open { question: q, item });
                 drop(inner);
@@ -713,6 +746,13 @@ pub fn core_question_answer(link: tauri::State<'_, Arc<CoreLink>>, id: String, c
     link.answer_question(&id, &choice)
 }
 
+/// The open questions of the linked core that the page is shown (`core-question`), so a page that subscribed late
+/// still sees them.
+#[tauri::command]
+pub fn core_questions_open(link: tauri::State<'_, Arc<CoreLink>>) -> Vec<Value> {
+    link.open_questions()
+}
+
 /// The services' queue a link question of `kind` belongs to; `None` for a question the page is shown directly.
 pub fn queue_of(kind: &str) -> Option<&'static str> {
     match kind {
@@ -767,6 +807,35 @@ mod tests {
         for (kind, queue) in [("ssh_password", Some("ssh")), ("host_key", Some("ssh")), ("su_password", Some("ssh")), ("ssh_notice", Some("ssh_notice")), ("rdp_certificate", Some("rdp")), ("vnc_password", Some("vnc")), ("web_sign_in", Some("web")), ("approval", Some("approvals")), ("pairing", None), ("refresh_token", None)] {
             assert_eq!(queue_of(kind), queue, "{kind}");
         }
+    }
+
+    fn open(id: &str, kind: &str) -> Open {
+        let question: Question = serde_json::from_value(json!({ "id": id, "kind": kind, "payload": { "id": 7 } })).unwrap();
+        Open { item: Some(json!(7)), question }
+    }
+
+    #[test]
+    fn the_page_lists_only_the_questions_it_is_shown() {
+        let mut inner = Inner::default();
+        for (id, kind) in [("q1", "pairing"), ("q2", "refresh_token"), ("q3", "ssh_password"), ("q4", "pairing")] {
+            inner.questions.insert(id.into(), open(id, kind));
+        }
+        let listed: Vec<String> = inner.page_questions().iter().map(|q| q["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(listed, ["q1", "q4"]);
+        assert_eq!(inner.page_questions()[0]["kind"], "pairing");
+        assert_eq!(inner.page_questions()[0]["payload"], json!({ "id": 7 }));
+    }
+
+    #[test]
+    fn a_dropped_link_withdraws_the_questions_the_page_was_shown() {
+        let mut inner = Inner::default();
+        for (id, kind) in [("q1", "pairing"), ("q2", "refresh_token"), ("q3", "approval")] {
+            inner.questions.insert(id.into(), open(id, kind));
+        }
+        assert_eq!(inner.forget_questions(), ["q1"]);
+        assert!(inner.questions.is_empty());
+        assert!(inner.page_questions().is_empty());
+        assert!(inner.forget_questions().is_empty());
     }
 
     #[test]

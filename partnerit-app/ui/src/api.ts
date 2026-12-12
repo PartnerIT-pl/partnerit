@@ -114,6 +114,10 @@ export const coresApi = {
   /** Revokes the window's key on the core, then removes it; `core_not_unpaired` when the core cannot be reached and `force` is not set. */
   unregister: (id: string, force = false) => invoke<{ revoked: boolean }>('core_unregister', { id, force }),
   activate: (id: string) => invoke<CoresView>('core_activate', { id }),
+  /** Links the active core again without changing the active core in the settings file (the failed-link screen's "Try again"). */
+  retryLink: () => invoke<CoresView>('core_link_retry'),
+  /** The core's open questions, as `core-question` events carry them: for a page that subscribed after they were asked. */
+  questionsOpen: () => invoke<CoreQuestion[]>('core_questions_open'),
   /** Answers a `core-question` (`pairing`: `confirm` or `decline`); `question_not_found` once it is answered or withdrawn. */
   questionAnswer: (id: string, choice: string) => invoke<void>('core_question_answer', { id, choice }),
 }
