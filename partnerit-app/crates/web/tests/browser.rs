@@ -790,7 +790,7 @@ async fn screencast_flow_control_and_trusted_user_input() {
     skip_without_browser!();
     let h = H::new(Nav::AllowAll).await;
     h.open("/anim").await;
-    let mut frames = h.ws.view(&h.tab, (800, 600), 2).await.unwrap();
+    let mut frames = h.ws.view(&h.tab, (800, 600), 2, Screencast::default()).await.unwrap();
     // The page changes every 30 ms; without acknowledgements no more than 2 frames come.
     let mut got = Vec::new();
     let until = Instant::now() + Duration::from_millis(1500);
@@ -821,6 +821,18 @@ async fn screencast_flow_control_and_trusted_user_input() {
             break;
         }
         assert!(Instant::now() < until, "the frame size did not follow");
+    }
+    // Scaled down by the view's level: smaller pictures, shown at the viewport's size.
+    h.ws.set_screencast(&h.tab, Screencast { quality: 45, scale: 0.5, every_nth_frame: 2 }).await.unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let f = tokio::time::timeout(Duration::from_secs(2), frames.next()).await.unwrap().unwrap();
+        frames.ack(1);
+        if (f.width, f.height) == (320, 240) {
+            assert_eq!((f.view_width, f.view_height), (640, 480));
+            break;
+        }
+        assert!(Instant::now() < until, "the frames were not scaled");
     }
     drop(frames);
 

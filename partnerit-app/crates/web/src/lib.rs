@@ -54,7 +54,5 @@ pub use events::*;
 pub use input::{KeyPress, MouseButton, UserInput};
 pub use origin::{origin_and_path, origin_of};
 pub use session::{SessionOptions, WebSession};
-pub use view::{jpeg_size, Frame, FrameStream};
+pub use view::{jpeg_size, Frame, FrameStream, Screencast};
 
-/// The screencast's JPEG quality (the desktop view's, measured in spike 0.7).
-pub const JPEG_QUALITY: u8 = 80;

@@ -3,8 +3,8 @@
 //! this part and the page can draw both with one piece of code.
 //!
 //! What is here: the binary message format and the control messages (the contract is written in `rdp_view.rs`, section
-//! "Messages on `onFrame`", and holds for VNC unchanged), the flow control (at most [`WINDOW`] binary messages
-//! unacknowledged per view), the table of the open views of one login ([`Views`]) and the forwarder task that turns a
+//! "Messages on `onFrame`", and holds for VNC unchanged), the flow control (at most [`WINDOW`] updates
+//! unacknowledged per view), the levels of the pictures, the table of the open views of one login ([`Views`]) and the forwarder task that turns a
 //! session's damage into messages. What a protocol adds is a [`Source`]: how to read its session's size, damage,
 //! pointer and end.
 //!
@@ -14,8 +14,13 @@
 //!
 //! The web view (`web_view.rs`, work package 8.3) uses the same messages. Its source gives whole JPEG pictures that
 //! the browser already encoded: a rectangle with `jpeg` set goes to the page as it is, in one message
-//! ([`FORMAT_JPEG`], the rectangle covering the picture), and the source is told when the page has drawn a message
-//! ([`Source::ack_hook`]), so the browser sends the next picture only then.
+//! ([`FORMAT_JPEG`], the rectangle covering the picture), and the source is told when the page has drawn a picture
+//! ([`Source::ack_hook`]), so the browser sends the next picture only then. On a slow link its pictures may be smaller
+//! than the rectangle (the browser scales them down, `web_view.rs`); the page draws a JPEG scaled to its rectangle.
+//!
+//! The levels: the link measures how fast updates get through and chooses a level for each view (`partnerit-link`,
+//! `pace.rs`); RDP, VNC and display views encode their rectangles at the level's JPEG quality ([`QUALITIES`]), the web
+//! view changes its screencast ([`Source::set_level`]).
 //!
 //! The pointer message is `{"type":"pointer","x":X,"y":Y,"visible":B}`. RDP reports whether the server hides its
 //! pointer; VNC reports `visible` when the server has sent a cursor shape (VNC servers stop drawing the pointer into the
@@ -48,7 +53,9 @@ use std::time::Duration;
 use crate::ui::{Frame, FrameSink};
 use tokio::sync::{watch, Semaphore};
 
-/// Binary messages a view may have unacknowledged (spike 0.7: 3 frames in flight).
+/// Updates a view may have unacknowledged (spike 0.7: 3 frames in flight; spike 9.0c: counted by update, the binary
+/// messages up to the one flagged last, since a VNC update is often five rectangles). The link counts the same way
+/// (`partnerit_link::VIEW_WINDOW`), and an acknowledgement here counts updates.
 pub const WINDOW: usize = 3;
 /// Bytes of the header of a binary message.
 pub const HEADER: usize = 16;
@@ -56,10 +63,17 @@ pub const FORMAT_RAW: u8 = 1;
 pub const FORMAT_JPEG: u8 = 2;
 /// Flag of the last rectangle of an update.
 pub const FLAG_LAST: u8 = 1;
-/// The largest rectangle sent raw (64 KiB of pixels).
-pub const RAW_MAX_PIXELS: usize = 128 * 128;
-/// JPEG quality (spike 0.7 measured 80).
-pub const JPEG_QUALITY: u8 = 80;
+/// The largest rectangle sent raw: 16 x 16 pixels, 1 KiB. Above it a JPEG is smaller (spike 9.0c: a typed character's
+/// rectangle was 4.1 KB raw and 1.1 KB as JPEG).
+pub const RAW_MAX_PIXELS: usize = 16 * 16;
+/// The JPEG qualities of the levels of an RDP, VNC or display view, the best first (spike 9.0c: each step saves 11-19 %
+/// of an update; 40 would add only 5-6 % over 45).
+pub const QUALITIES: [u8; 5] = [85, 75, 65, 55, 45];
+/// The relative size of an update at each of [`QUALITIES`] (spike 9.0c, RDP scrolling: 187, 152, 132, 116, 105 KB).
+pub const QUALITY_SIZES: [f64; 5] = [1.0, 0.81, 0.70, 0.62, 0.56];
+/// The level a view starts at: quality 65 (spike 9.0c: a whole desktop at quality 85 takes 0.9-1.04 s at 2 Mbit/s).
+/// The link raises it within a second when it carries more (`partnerit-link`, `pace.rs`).
+pub const START_LEVEL: usize = 2;
 /// How often the pointer position is looked at when nothing else changes.
 const POINTER_TICK: Duration = Duration::from_millis(100);
 
@@ -109,14 +123,22 @@ pub trait Source: Send + Sync + 'static {
     fn end_message(&self) -> Option<String>;
     /// The stable code of the end (see the table at the top), once it has ended.
     fn end_code(&self) -> Option<&'static str>;
-    /// Called with the number of binary messages the page has drawn (never more than are unacknowledged), so a source
-    /// with a flow control of its own (the browser's screencast) can go on. RDP and VNC need nothing.
+    /// Called with the number of updates the page has drawn (never more than are unacknowledged), so a source with a
+    /// flow control of its own (the browser's screencast, one picture an update) can go on. RDP and VNC need nothing.
     fn ack_hook(&self) -> Option<AckHook> {
         None
     }
+    /// The relative size of an update at each of the source's levels, the best first. RDP and VNC: the JPEG
+    /// [`QUALITIES`] the forwarder encodes at.
+    fn levels(&self) -> Vec<f64> {
+        QUALITY_SIZES.to_vec()
+    }
+    /// The link chose another level. A source whose pictures are encoded elsewhere (the browser's screencast) changes
+    /// its encoding; RDP and VNC need nothing (the forwarder encodes at the level's quality).
+    fn set_level(&self, _level: usize) {}
 }
 
-/// What a source does when the page has drawn `count` messages.
+/// What a source does when the page has drawn `count` updates.
 pub type AckHook = Box<dyn Fn(usize) + Send + Sync>;
 
 /// The text `Services::close_blocking` gives when the window closes: the one `EndAll` text that is not a login's end.
@@ -233,15 +255,17 @@ pub fn encode_jpeg_rect(x: u16, y: u16, width: u16, height: u16, jpeg: &[u8], de
     out
 }
 
-/// One rectangle as a binary message: the header, then the pixels raw or as a JPEG.
-pub fn encode_rect(x: u16, y: u16, width: u16, height: u16, rgba: &[u8], desktop: (u16, u16), last: bool) -> Vec<u8> {
+/// One rectangle as a binary message: the header, then the pixels raw (at most [`RAW_MAX_PIXELS`]) or as a JPEG of
+/// `quality`.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_rect(x: u16, y: u16, width: u16, height: u16, rgba: &[u8], desktop: (u16, u16), last: bool, quality: u8) -> Vec<u8> {
     let pixels = usize::from(width) * usize::from(height);
     let mut out = Vec::with_capacity(HEADER + if pixels <= RAW_MAX_PIXELS { pixels * 4 } else { pixels / 4 });
     out.extend_from_slice(&[0u8; HEADER]);
     let mut format = FORMAT_RAW;
     if pixels > RAW_MAX_PIXELS {
         let mut jpeg = Vec::with_capacity(pixels / 4);
-        match jpeg_encoder::Encoder::new(&mut jpeg, JPEG_QUALITY).encode(rgba, width, height, jpeg_encoder::ColorType::Rgba) {
+        match jpeg_encoder::Encoder::new(&mut jpeg, quality).encode(rgba, width, height, jpeg_encoder::ColorType::Rgba) {
             Ok(()) => {
                 format = FORMAT_JPEG;
                 out.extend_from_slice(&jpeg);
@@ -302,7 +326,7 @@ impl Views {
         ViewOpened { view, width, height, control: if paused { "user" } else { "agent" } }
     }
 
-    /// The page drew `count` binary messages. The window never grows past [`WINDOW`], whatever the page claims.
+    /// `count` updates were drawn (the link's `Released`). The window never grows past [`WINDOW`], whatever is claimed.
     pub fn ack(&self, view: u64, count: u32) {
         if let Some(v) = self.lock().get(&view) {
             let room = WINDOW.saturating_sub(v.window.available_permits());
@@ -329,8 +353,13 @@ impl Views {
     }
 }
 
-/// Sends the desktop's changes until the session ends, the page goes, or the view is closed.
+/// Sends the desktop's changes until the session ends, the page goes, or the view is closed. Each update takes one
+/// place of the window; its rectangles are encoded at the level the link chose.
 async fn forward<S: Source>(session: S, ch: Arc<dyn FrameSink>, window: Arc<Semaphore>, mut cancelled: watch::Receiver<()>) {
+    let levels = session.levels();
+    let start = START_LEVEL.min(levels.len().saturating_sub(1));
+    ch.adapt(levels, start);
+    let mut level = start;
     let mut stream = session.damage();
     let mut size = (0u16, 0u16);
     let mut pointer: Option<(u16, u16, bool)> = None;
@@ -370,7 +399,7 @@ async fn forward<S: Source>(session: S, ch: Arc<dyn FrameSink>, window: Arc<Sema
             }
         }
         let n = update.rects.len();
-        for (i, rect) in update.rects.into_iter().enumerate() {
+        if n > 0 {
             tokio::select! {
                 _ = cancelled.changed() => return,
                 permit = window.acquire() => match permit {
@@ -378,10 +407,19 @@ async fn forward<S: Source>(session: S, ch: Arc<dyn FrameSink>, window: Arc<Sema
                     Err(_) => return,
                 },
             }
+        }
+        if let Some(l) = ch.level() {
+            if l != level {
+                level = l;
+                session.set_level(l);
+            }
+        }
+        let quality = QUALITIES[level.min(QUALITIES.len() - 1)];
+        for (i, rect) in update.rects.into_iter().enumerate() {
             let last = i + 1 == n;
             let msg = match tokio::task::spawn_blocking(move || match &rect.jpeg {
                 Some(jpeg) => encode_jpeg_rect(rect.x, rect.y, rect.width, rect.height, jpeg, size, last),
-                None => encode_rect(rect.x, rect.y, rect.width, rect.height, &rect.rgba, size, last),
+                None => encode_rect(rect.x, rect.y, rect.width, rect.height, &rect.rgba, size, last, quality),
             })
             .await
             {
@@ -402,6 +440,107 @@ async fn forward<S: Source>(session: S, ch: Arc<dyn FrameSink>, window: Arc<Sema
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// A source of `n` updates of five 32 x 32 rectangles each, then nothing; it records the levels it was given.
+    struct Fake {
+        n: usize,
+        set: Arc<Mutex<Vec<usize>>>,
+    }
+
+    impl Source for Fake {
+        fn size(&self) -> (u16, u16) {
+            (320, 32)
+        }
+        fn damage(&self) -> Box<dyn Damage> {
+            struct D(usize);
+            impl Damage for D {
+                fn next(&mut self) -> Pin<Box<dyn Future<Output = Option<Update>> + Send + '_>> {
+                    Box::pin(async move {
+                        if self.0 == 0 {
+                            return std::future::pending().await;
+                        }
+                        self.0 -= 1;
+                        // Noise, so the JPEG's size depends on its quality.
+                        let noise = |i: u16| (0..32 * 32 * 4u32).map(|p| (p.wrapping_mul(2_654_435_761).wrapping_add(u32::from(i) * 97) >> 13) as u8).collect();
+                        let rects = (0..5).map(|i| Rect { x: i * 32, y: 0, width: 32, height: 32, rgba: noise(i), jpeg: None }).collect();
+                        Some(Update { width: 320, height: 32, rects })
+                    })
+                }
+            }
+            Box::new(D(self.n))
+        }
+        fn pointer(&self) -> (u16, u16, bool) {
+            (0, 0, false)
+        }
+        fn end_message(&self) -> Option<String> {
+            None
+        }
+        fn end_code(&self) -> Option<&'static str> {
+            None
+        }
+        fn set_level(&self, level: usize) {
+            self.set.lock().unwrap().push(level);
+        }
+    }
+
+    /// A sink that records the binary messages and answers the level it is told.
+    #[derive(Default)]
+    struct Sink {
+        raw: Mutex<Vec<Vec<u8>>>,
+        adapted: Mutex<Option<(usize, usize)>>,
+        level: Mutex<Option<usize>>,
+    }
+
+    impl FrameSink for Sink {
+        fn send(&self, frame: Frame) -> Result<(), crate::ui::SinkClosed> {
+            if let Frame::Raw(b) = frame {
+                self.raw.lock().unwrap().push(b);
+            }
+            Ok(())
+        }
+        fn adapt(&self, sizes: Vec<f64>, start: usize) {
+            *self.adapted.lock().unwrap() = Some((sizes.len(), start));
+        }
+        fn level(&self) -> Option<usize> {
+            *self.level.lock().unwrap()
+        }
+    }
+
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    #[tokio::test]
+    async fn the_window_counts_updates_and_the_level_reaches_the_source() {
+        let views = Views::default();
+        let sink = Arc::new(Sink::default());
+        let set = Arc::new(Mutex::new(Vec::new()));
+        let opened = views.open(Fake { n: 5, set: set.clone() }, false, sink.clone());
+        settle().await;
+        assert_eq!(*sink.adapted.lock().unwrap(), Some((QUALITIES.len(), START_LEVEL)), "the sink learns the levels");
+        let raw = sink.raw.lock().unwrap().clone();
+        assert_eq!(raw.len(), 15, "three updates of five rectangles go before an acknowledgement");
+        assert!(raw.iter().all(|m| m[0] == FORMAT_JPEG), "32 x 32 rectangles go as JPEG");
+        assert_eq!(raw.iter().filter(|m| m[1] & FLAG_LAST != 0).count(), 3);
+        // The link chose the lowest level: the next update is encoded at quality 45, and the source is told.
+        *sink.level.lock().unwrap() = Some(QUALITIES.len() - 1);
+        views.ack(opened.view, 1);
+        settle().await;
+        let raw = sink.raw.lock().unwrap().clone();
+        assert_eq!(raw.len(), 20);
+        assert!(raw[19].len() < raw[14].len(), "quality 45 is smaller than 65: {} {}", raw[19].len(), raw[14].len());
+        assert_eq!(*set.lock().unwrap(), vec![QUALITIES.len() - 1]);
+        views.close(opened.view);
+    }
+
+    #[test]
+    fn only_the_smallest_rectangles_go_raw() {
+        let small = encode_rect(0, 0, 16, 16, &[7u8; 16 * 16 * 4], (100, 100), true, 65);
+        assert_eq!((small[0], small.len()), (FORMAT_RAW, HEADER + 16 * 16 * 4));
+        let typed = encode_rect(0, 0, 24, 40, &[7u8; 24 * 40 * 4], (100, 100), true, 65);
+        assert_eq!(typed[0], FORMAT_JPEG);
+        assert!(typed.len() < 24 * 40 * 4 / 2, "{}", typed.len());
+    }
 
     #[test]
     fn rdp_end_reasons_map_to_stable_codes() {

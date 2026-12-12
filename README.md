@@ -438,6 +438,9 @@ connection is direct and unencrypted, and names the SSH end for a tunnelled one.
 Each session has a row in the Sessions panel with these actions:
 
 - **View desktop** opens it in a tab, scaled down to fit. While the agents have control, nothing you type is sent.
+  On a slow link the picture gets coarser (a lower JPEG quality; a web page also a smaller picture, scaled up) so that
+  typing and scrolling stay quick; it sharpens again with the next changes once the link allows. The window does not
+  show the link's measurement yet.
 - **Take control** (Ctrl+Shift+D in the desktop's tab) pauses the agents; your mouse and keyboard go to the session.
   Keys the local system would catch are sent as in Microsoft's Remote Desktop client: Ctrl+Alt+End for
   Ctrl+Alt+Del, Alt+Home for the Start menu, Alt+Page Up and Alt+Page Down to switch programs.
@@ -681,9 +684,13 @@ and sends its desktop's values (display, Wayland, D-Bus) in the hello; a registe
 authority it pinned at pairing. Each
 command of the page goes to the core by name (`ui.call`) and the core's events reach the page under their own names;
 a terminal is a byte stream of the link whose flow follows what the page has written; a desktop view (RDP, VNC, web or
-a display session) is a frame stream of the link: the core's pictures reach the page unchanged, at most three are
-unacknowledged, a whole picture replaces those still waiting, and the page's mouse and keyboard go back on the same
-stream; a question of the core (a password, a host key, an approval, a pairing) is shown in the window, and a typed
+a display session) is a frame stream of the link: the core's pictures reach the page unchanged, at most three updates are
+unacknowledged, the pictures in flight stay within about one round trip of the link, a whole picture replaces those
+still waiting, and the page's mouse and keyboard go back on the same stream. The link measures its round trip and
+throughput and chooses each view's level: RDP, VNC and display views go from JPEG quality 65 up to 85 on a fast link and
+down to 45 on a slow one, and the web view also lowers the browser's picture size; the measurement reaches the window as
+the event `link_quality`. Commands, events and terminal output are compressed with zstd when both ends offer it, pictures
+never; a question of the core (a password, a host key, an approval, a pairing) is shown in the window, and a typed
 answer travels only in the link's answer frame. The window links none of the services: its program carries the link,
 its key and its own settings only. Status: in progress; the window has no dialog for a pairing confirmation or for a
 lost link to its core.

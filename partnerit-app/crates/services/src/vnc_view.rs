@@ -10,7 +10,7 @@
 //! named `vnc_view_*` and `name` a session of the sessions panel with `kind == "vnc"`:
 //! - `vnc_view_open({name, onFrame})` → `{view, width, height, control}`; errors: `session_failed` with `kind`
 //!   `no_session`;
-//! - `vnc_view_ack({view, count})` after every drawn binary message (at most 3 are unacknowledged);
+//! - `vnc_view_ack({view, count})` after every drawn binary message (the core keeps at most 3 updates unacknowledged);
 //! - `vnc_view_close({view})`.
 //!
 //! The same binary rectangles (16-byte header, raw RGBA or JPEG), the same JSON messages `size` and `closed`. The

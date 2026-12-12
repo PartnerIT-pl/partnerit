@@ -402,7 +402,7 @@ mod tests {
         assert_eq!((vnc.tunnelled, vnc.via.as_deref(), vnc.security), (false, None, "VNC authentication"));
         assert!(row.paused.is_none() && row.jobs.is_empty() && row.last_command.is_none() && row.tunnel.is_none());
 
-        // 4. The view: at most WINDOW rectangles unacknowledged, then the whole desktop once the page acknowledges.
+        // 4. The view: at most WINDOW updates unacknowledged, then the whole desktop once the page acknowledges.
         let msgs = Arc::new(Mutex::new(Vec::<Frame>::new()));
         let ch = {
             let msgs = msgs.clone();
@@ -417,7 +417,7 @@ mod tests {
         assert_eq!((opened.control, opened.width, opened.height), ("agent", desktop.width, desktop.height));
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let raw_of = |m: &Frame| if let Frame::Raw(b) = m { Some(b.clone()) } else { None };
-        assert!(msgs.lock().unwrap().iter().filter_map(raw_of).count() <= WINDOW, "the window bounds the unacknowledged rectangles");
+        assert!(msgs.lock().unwrap().iter().filter_map(raw_of).filter(|m| m[1] & FLAG_LAST != 0).count() <= WINDOW, "the window bounds the unacknowledged updates");
         let full = u64::from(desktop.width) * u64::from(desktop.height);
         let (mut acked, mut area, mut bytes, mut raw, mut jpeg) = (0usize, 0u64, 0usize, 0usize, 0usize);
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -440,7 +440,8 @@ mod tests {
                 bytes += m.len();
             }
             acked += new.len();
-            layer.views.ack(opened.view, new.len() as u32);
+            // The window counts updates: the rectangles up to the one flagged last.
+            layer.views.ack(opened.view, new.iter().filter(|m| m[1] & FLAG_LAST != 0).count() as u32);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         println!("view: whole desktop {}x{} in {:?}, {acked} rectangles ({raw} raw, {jpeg} JPEG), {bytes} bytes", desktop.width, desktop.height, opened_at.elapsed());

@@ -15,8 +15,8 @@
 //!   row in the `sessions` event (`state` `PAUSED` and `paused` mean the user has control). Several views of one
 //!   session may be open (each its own `view` number). Errors: `session_failed` with `kind` `no_session`.
 //! - `rdp_view_ack({view, count})`: the page drew `count` binary messages of this view (call it after `drawImage` or
-//!   `putImageData` returned). At most [`WINDOW`] binary messages are unacknowledged; then Rust waits, and the changes
-//!   meanwhile are merged into fewer, larger rectangles (the client library bounds them to one desktop's worth), so a
+//!   `putImageData` returned). The window turns them into the link's ACK; the core keeps at most [`WINDOW`] updates (the
+//!   binary messages up to the one flagged last) unacknowledged; then it waits, and the changes meanwhile are merged into fewer, larger rectangles (the client library bounds them to one desktop's worth), so a
 //!   slow page never makes memory grow and always catches up with the current picture.
 //! - `rdp_view_close({view})`: the page closed the view (tab closed, view hidden). Idempotent. A view also ends when
 //!   the session ends (then a `closed` message is the last one) and when the login ends.
@@ -63,9 +63,10 @@
 //! # Frame format and rate (spike 0.7, `docs/spikes/render.md`)
 //!
 //! The spike chose JPEG over a `Channel`, at most 3 frames in flight acknowledged after drawing, and only changed
-//! rectangles where the decoder reports them. A rectangle of at most `RAW_MAX_PIXELS` (`desktop_view.rs`, 128 x 128) pixels goes raw instead: the
-//! JPEG header and the encoding cost more than the pixels there (a typed character, a blinking caret), and raw is
-//! lossless. The rate is not fixed: a new rectangle goes as soon as the window has room, so the page's drawing speed
+//! rectangles where the decoder reports them. A rectangle of at most `RAW_MAX_PIXELS` (`desktop_view.rs`, 16 x 16) pixels
+//! goes raw instead, where the JPEG header costs more than the pixels; every larger one is a JPEG (spike 9.0c: a typed
+//! character's rectangle is 4.1 KB raw, 1.1 KB as JPEG). The JPEG quality follows the link (`desktop_view.rs`,
+//! `QUALITIES`): 65 at the start, up to 85 on a fast link, down to 45 on a slow one. The rate is not fixed: a new rectangle goes as soon as the window has room, so the page's drawing speed
 //! sets the rate.
 
 use crate::ui::FrameSink;
@@ -87,7 +88,7 @@ pub use crate::desktop_view::{FLAG_LAST, FORMAT_JPEG, FORMAT_RAW, HEADER, WINDOW
 /// One RDP region as a binary message (the page's format, see `desktop_view.rs`).
 #[cfg(test)]
 pub fn encode_region(r: &Region, desktop: (u16, u16), last: bool) -> Vec<u8> {
-    crate::desktop_view::encode_rect(r.x, r.y, r.width, r.height, &r.rgba, desktop, last)
+    crate::desktop_view::encode_rect(r.x, r.y, r.width, r.height, &r.rgba, desktop, last, crate::desktop_view::QUALITIES[crate::desktop_view::START_LEVEL])
 }
 
 /// Longest text of one `text` input event.

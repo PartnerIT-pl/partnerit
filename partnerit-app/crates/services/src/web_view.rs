@@ -6,7 +6,12 @@
 //! screencast as whole JPEG pictures of the viewport. They go to the page as they are, one rectangle of format
 //! [`FORMAT_JPEG`](crate::desktop_view::FORMAT_JPEG) covering the whole desktop, without decoding. The browser sends the
 //! next picture only when the page has acknowledged one, so the page's drawing speed sets the rate (the library holds
-//! at most 3 unacknowledged; so does the window).
+//! at most 3 unacknowledged; so does the core).
+//!
+//! The screencast follows the view's level, which the link chooses (`desktop_view.rs`): [`WEB_LEVELS`], JPEG quality 85
+//! down to 45, then pictures scaled to three quarters and to half of the viewport (spike 9.0c: at 5 Mbit/s and below a
+//! whole viewport is too large at any quality; a typed character took 2-7 s to show), the last also with every second
+//! frame only.
 //!
 //! # Contract with the page
 //!
@@ -17,10 +22,11 @@
 //! - `web_view_open({name, onFrame})` -> `{view, width, height, control}`; `width` and `height` are the size of the
 //!   picture the browser will send (the viewport times the device scale; until the page calls `web_view_resize` the
 //!   default viewport of the settings, 1280 x 800). Errors: `session_failed` with `kind` `no_session`;
-//! - `web_view_ack({view, count})` after every drawn binary message (at most 3 are unacknowledged);
+//! - `web_view_ack({view, count})` after every drawn binary message (the core keeps at most 3 updates unacknowledged);
 //! - `web_view_close({view})`;
 //! - the binary rectangles are always one whole picture each: `format` 2 (JPEG), `x` = `y` = 0, `width` x `height` the
-//!   picture's size, the flag "last" set. A `pointer` message may come first; the `size` comes before the first
+//!   desktop's size, the flag "last" set. At the scaled levels the JPEG is smaller than the rectangle: draw it scaled to
+//!   the rectangle. A `pointer` message may come first; the `size` comes before the first
 //!   picture, and a picture of another size (after `web_view_resize`) is announced by a new `size` first. Draw it like
 //!   any JPEG rectangle.
 //!
@@ -91,10 +97,10 @@
 //! `no_dialog` when none is open. The text is not recorded.
 
 use crate::ui::FrameSink;
-use crate::desktop_view::{AckHook, Damage, Rect, Source, Update, ViewOpened, WINDOW};
+use crate::desktop_view::{AckHook, Damage, Rect, Source, Update, ViewOpened, START_LEVEL, WINDOW};
 use crate::error::ApiError;
 use crate::services::Services;
-use partnerit_web::{OptionChoice, UserInput, WebError};
+use partnerit_web::{OptionChoice, Screencast, UserInput, WebError};
 use partnerit_web_tools::{Session, WebManager};
 use serde::Serialize;
 use serde_json::json;
@@ -112,13 +118,31 @@ const MAX_VIEWPORT: (u32, u32) = (7680, 4320);
 /// How often the view looks whether the session's current tab changed.
 const TAB_TICK: Duration = Duration::from_millis(250);
 
-/// The state a view shares with its commands: the viewport the page asked for, the size of the last picture and the
-/// tab the screencast runs on.
+/// The levels of the web view, the best first: the screencast's parameters and the relative size of a picture
+/// (spike 9.0c, a scrolled text page: 274, 227, 199, 178, 161 KB at qualities 85 to 45; the scaled sizes are estimates
+/// from the area, not measured).
+pub const WEB_LEVELS: [(Screencast, f64); 7] = [
+    (Screencast { quality: 85, scale: 1.0, every_nth_frame: 1 }, 1.0),
+    (Screencast { quality: 75, scale: 1.0, every_nth_frame: 1 }, 0.83),
+    (Screencast { quality: 65, scale: 1.0, every_nth_frame: 1 }, 0.73),
+    (Screencast { quality: 55, scale: 1.0, every_nth_frame: 1 }, 0.65),
+    (Screencast { quality: 45, scale: 1.0, every_nth_frame: 1 }, 0.59),
+    (Screencast { quality: 45, scale: 0.75, every_nth_frame: 1 }, 0.36),
+    (Screencast { quality: 45, scale: 0.5, every_nth_frame: 2 }, 0.18),
+];
+
+fn cast_of(level: usize) -> Screencast {
+    WEB_LEVELS[level.min(WEB_LEVELS.len() - 1)].0
+}
+
+/// The state a view shares with its commands: the viewport the page asked for, the size of the last picture, the tab
+/// the screencast runs on and the view's level.
 #[derive(Debug)]
 pub struct ViewState {
     pub css: Mutex<(u32, u32)>,
     size: Mutex<(u16, u16)>,
     tab: Mutex<String>,
+    level: Mutex<usize>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -134,7 +158,7 @@ pub struct WebSource {
 impl WebSource {
     pub fn new(session: Arc<Session>, css: (u32, u32), scale: f64) -> (WebSource, Arc<ViewState>) {
         let size = ((f64::from(css.0) * scale).round() as u16, (f64::from(css.1) * scale).round() as u16);
-        let state = Arc::new(ViewState { css: Mutex::new(css), size: Mutex::new(size), tab: Mutex::new(String::new()) });
+        let state = Arc::new(ViewState { css: Mutex::new(css), size: Mutex::new(size), tab: Mutex::new(String::new()), level: Mutex::new(START_LEVEL) });
         (WebSource { session, state: state.clone() }, state)
     }
 }
@@ -169,6 +193,20 @@ impl Source for WebSource {
             session.web().ack_frames(&tab, count);
         }))
     }
+
+    fn levels(&self) -> Vec<f64> {
+        WEB_LEVELS.iter().map(|l| l.1).collect()
+    }
+
+    fn set_level(&self, level: usize) {
+        *locked(&self.state.level) = level;
+        let (session, tab) = (self.session.clone(), locked(&self.state.tab).clone());
+        // The screencast restarts with the level's parameters; a failure leaves the old ones (the next level change or
+        // view tries again).
+        crate::rt::spawn(async move {
+            let _ = session.web().set_screencast(&tab, cast_of(level)).await;
+        });
+    }
 }
 
 /// The screencast of the session's current tab, as the view's damage stream.
@@ -189,7 +227,8 @@ impl Damage for WebDamage {
                     let css = *locked(&self.state.css);
                     // Before the call, so that an acknowledgement of the first picture finds its tab.
                     *locked(&self.state.tab) = tab.clone();
-                    match self.session.web().view(&tab, css, WINDOW).await {
+                    let cast = cast_of(*locked(&self.state.level));
+                    match self.session.web().view(&tab, css, WINDOW, cast).await {
                         Ok(s) => self.stream = Some(s),
                         Err(_) => return None,
                     }
@@ -198,11 +237,13 @@ impl Damage for WebDamage {
                 tokio::select! {
                     frame = stream.next() => match frame {
                         Some(f) => {
-                            *locked(&self.state.size) = (f.width, f.height);
+                            // The desktop is the viewport's size; a scaled picture is drawn at it.
+                            let (w, h) = (f.view_width, f.view_height);
+                            *locked(&self.state.size) = (w, h);
                             return Some(Update {
-                                width: f.width,
-                                height: f.height,
-                                rects: vec![Rect { x: 0, y: 0, width: f.width, height: f.height, rgba: Vec::new(), jpeg: Some(f.jpeg) }],
+                                width: w,
+                                height: h,
+                                rects: vec![Rect { x: 0, y: 0, width: w, height: h, rgba: Vec::new(), jpeg: Some(f.jpeg) }],
                             });
                         }
                         None => {

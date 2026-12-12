@@ -114,6 +114,14 @@ pub struct SinkClosed;
 /// The receiving end of one open stream (a terminal subscription, a desktop view).
 pub trait FrameSink: Send + Sync + 'static {
     fn send(&self, frame: Frame) -> Result<(), SinkClosed>;
+    /// A desktop view's levels (`desktop_view.rs`): their relative sizes, the best first, and the level it starts at.
+    /// The link's frame stream follows the levels from then on; a sink without a link ignores them.
+    fn adapt(&self, _sizes: Vec<f64>, _start: usize) {}
+    /// The level the view's next update should be sent at; `None` when the sink does not choose (the start level
+    /// stays).
+    fn level(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// A closure is a sink (the tests record frames this way).

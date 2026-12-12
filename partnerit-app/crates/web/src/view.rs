@@ -6,6 +6,11 @@
 //! Flow control: the browser's `Page.screencastFrameAck` is sent only when the view acknowledges a frame
 //! ([`FrameStream::ack`]), so the view's drawing speed sets the rate. At most `max_unacked` frames are handed out
 //! unacknowledged; a frame that arrives beyond that is held (unacknowledged to the browser) until the view catches up.
+//!
+//! The screencast's parameters ([`Screencast`]: JPEG quality, the share of the viewport's size the pictures are scaled
+//! to, every n-th frame) are the view's and change while it runs ([`WebSession::set_screencast`]): the desktop view
+//! lowers them on a slow link (`crates/link/src/pace.rs`). A scaled picture is smaller than the viewport; the view
+//! shows it at the viewport's size ([`Frame::view_width`]).
 
 use crate::error::{Result, WebError};
 use crate::input::UserInput;
@@ -26,6 +31,10 @@ pub struct Frame {
     /// The picture's size in pixels (read from the JPEG).
     pub width: u16,
     pub height: u16,
+    /// The size the picture is shown at: the viewport times the device scale (larger than the picture when the
+    /// screencast scales it down).
+    pub view_width: u16,
+    pub view_height: u16,
     /// The viewport's CSS size and the page's scroll offset at the frame (from the frame's metadata).
     pub css_width: f64,
     pub css_height: f64,
@@ -33,6 +42,23 @@ pub struct Frame {
     pub scroll_y: f64,
     /// Counts the tab's frames from 1.
     pub seq: u64,
+}
+
+/// The parameters of a view's screencast (`Page.startScreencast`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Screencast {
+    /// JPEG quality, 0 to 100.
+    pub quality: u8,
+    /// The pictures' size as a share of the viewport's (times the device scale), at most 1: `maxWidth`, `maxHeight`.
+    pub scale: f64,
+    /// Only every n-th frame the browser draws is sent (`everyNthFrame`), at least 1.
+    pub every_nth_frame: u32,
+}
+
+impl Default for Screencast {
+    fn default() -> Self {
+        Screencast { quality: 65, scale: 1.0, every_nth_frame: 1 }
+    }
 }
 
 /// Numbers the views, so that a stream that was replaced does not stop its successor when it is dropped.
@@ -43,6 +69,7 @@ pub(crate) struct View {
     generation: u64,
     tx: mpsc::Sender<Frame>,
     max: usize,
+    cast: Screencast,
     /// The browser's ids of frames handed out and not yet acknowledged by the view.
     unacked: VecDeque<i64>,
     /// Frames received beyond `max`, not acknowledged to the browser.
@@ -99,11 +126,14 @@ pub(crate) fn on_frame(ws: &WebSession, session: &str, p: &Value) {
     };
     let m = &p["metadata"];
     view.seq += 1;
+    let (vw, vh) = (f64::from(view.css.0) * inner.dsf, f64::from(view.css.1) * inner.dsf);
     let frame = Frame {
         tab: tab_id.clone(),
         jpeg,
         width,
         height,
+        view_width: vw.round().clamp(1.0, f64::from(u16::MAX)) as u16,
+        view_height: vh.round().clamp(1.0, f64::from(u16::MAX)) as u16,
         css_width: m["deviceWidth"].as_f64().unwrap_or_default(),
         css_height: m["deviceHeight"].as_f64().unwrap_or_default(),
         scroll_x: m["scrollOffsetX"].as_f64().unwrap_or_default(),
@@ -165,10 +195,11 @@ impl Drop for FrameStream {
 }
 
 impl WebSession {
-    /// Starts the view of a tab at a CSS size: the viewport is set to it, the screencast starts at the device scale.
-    /// At most `max_unacked` frames are handed out before the view acknowledges (the desktop view's window is 3). A
-    /// view already open on the tab is replaced.
-    pub async fn view(&self, tab: &str, css: (u32, u32), max_unacked: usize) -> Result<FrameStream> {
+    /// Starts the view of a tab at a CSS size: the viewport is set to it, the screencast starts at the device scale
+    /// with the parameters `cast`. At most `max_unacked` frames are handed out before the view acknowledges (the
+    /// desktop view's window is 3; the browser is told the same, `maxFramesInFlight`). A view already open on the tab
+    /// is replaced.
+    pub async fn view(&self, tab: &str, css: (u32, u32), max_unacked: usize, cast: Screencast) -> Result<FrameStream> {
         let max = max_unacked.max(1);
         let (tx, rx) = mpsc::channel(max);
         let generation = NEXT_VIEW.fetch_add(1, Ordering::Relaxed);
@@ -176,19 +207,38 @@ impl WebSession {
         {
             let mut st = self.inner.st();
             let t = st.tabs.get_mut(tab).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))?;
-            t.view = Some(View { generation, tx, max, unacked: VecDeque::new(), held: VecDeque::new(), seq: 0, css });
+            t.view = Some(View { generation, tx, max, cast, unacked: VecDeque::new(), held: VecDeque::new(), seq: 0, css });
         }
         self.resize_view(tab, css).await?;
         Ok(FrameStream { rx, tab: tab.to_owned(), generation, inner: std::sync::Arc::downgrade(&self.inner) })
+    }
+
+    /// Changes the parameters of the view's screencast; the screencast restarts with them when they differ. No error
+    /// when no view is open on the tab.
+    pub async fn set_screencast(&self, tab: &str, cast: Screencast) -> Result<()> {
+        let css = {
+            let mut st = self.inner.st();
+            let Some(v) = st.tabs.get_mut(tab).and_then(|t| t.view.as_mut()) else { return Ok(()) };
+            if v.cast == cast {
+                return Ok(());
+            }
+            v.cast = cast;
+            v.css
+        };
+        self.resize_view(tab, css).await
     }
 
     /// Changes the view's CSS size (the window was resized). The device scale stays the launch's.
     pub async fn resize_view(&self, tab: &str, css: (u32, u32)) -> Result<()> {
         let s = self.tab_session(tab)?;
         let css = (css.0.max(50), css.1.max(50));
+        let mut cast = Screencast::default();
+        let mut max = 3;
         let restart = match self.inner.st().tabs.get_mut(tab).and_then(|t| t.view.as_mut()) {
             Some(v) => {
                 v.css = css;
+                cast = v.cast;
+                max = v.max;
                 // The screencast restarts at the new size: frames of the old one are no longer acknowledged (the
                 // browser forgets them), and the held ones were never shown.
                 let was = !v.unacked.is_empty() || v.seq > 0;
@@ -204,8 +254,17 @@ impl WebSession {
             let _ = c.call("Page.stopScreencast", json!({}), Some(&s)).await;
         }
         c.call("Emulation.setDeviceMetricsOverride", json!({"width": css.0, "height": css.1, "deviceScaleFactor": d, "mobile": false}), Some(&s)).await?;
-        let (w, h) = ((css.0 as f64 * d).round() as u32, (css.1 as f64 * d).round() as u32);
-        c.call("Page.startScreencast", json!({"format": "jpeg", "quality": crate::JPEG_QUALITY, "maxWidth": w, "maxHeight": h}), Some(&s)).await?;
+        let scale = cast.scale.clamp(0.1, 1.0);
+        let (w, h) = ((css.0 as f64 * d * scale).round() as u32, (css.1 as f64 * d * scale).round() as u32);
+        let params = json!({
+            "format": "jpeg",
+            "quality": cast.quality.min(100),
+            "maxWidth": w.max(1),
+            "maxHeight": h.max(1),
+            "everyNthFrame": cast.every_nth_frame.max(1),
+            "maxFramesInFlight": max,
+        });
+        c.call("Page.startScreencast", params, Some(&s)).await?;
         Ok(())
     }
 
