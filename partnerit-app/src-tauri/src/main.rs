@@ -20,6 +20,7 @@ mod selftest;
 mod selftest_tools;
 mod settings;
 mod sidecar;
+mod ssh_link;
 mod terminals;
 mod token_copy;
 mod views;
@@ -96,6 +97,8 @@ macro_rules! commands {
             views::display_view_input,
             core_link::core_question_answer,
             core_link::core_questions_open,
+            ssh_link::ssh_link_prompt_answer,
+            ssh_link::ssh_link_prompts_open,
             cores::cores_list,
             cores::cores_detect,
             cores::core_register_wss,
@@ -174,6 +177,7 @@ fn main() {
             let work = settings::resolve_work_mode(std::env::var(settings::WORK_MODE_ENV_VAR).ok().as_deref(), &settings::load(&config_dir));
             let link = core_link::CoreLink::new(app.handle().clone(), iso, test_core(iso, selftest_dir.as_deref(), &user), app.path().resource_dir().ok())
                 .map_err(|e| format!("the window key could not be read or made: {e}"))?;
+            app.manage(link.ssh().clone());
             app.manage(link.clone());
             let controller = app_state::Controller::new(app.handle().clone(), link, config_dir, work, iso == mode::Isolation::User);
             app.manage(controller.clone());

@@ -9,8 +9,11 @@
 //!   pinned when it paired (`partnerit_link::wss`); a certificate of any other authority ends the link with
 //!   `untrusted_certificate`, and the person pairs again. The window never changes a remote core's work mode: a
 //!   remote core of another work mode or server than the window's is not used, and the link state names the reason
-//!   (`core_other_mode`). An SSH entry is kept on the list, and its link reports `ssh_transport_unavailable` until the
-//!   SSH transport exists (work package 9.7).
+//!   (`core_other_mode`).
+//! - **A core over SSH** ([`Endpoint::Ssh`]) is linked through the system `ssh` to the jumphost, where `partnerit-core
+//!   stdio` attaches to the account's core or starts it (`ssh_link.rs`). The SSH login is the proof for the first
+//!   pairing: the window runs `partnerit-core pair` in a login of its own and pairs by itself, and a link after a break
+//!   never pairs. The work-mode rule is the WSS one. The questions of `ssh` go to the page as `ssh-link-prompt`.
 //! - **Attach or start.** [`CoreLink::connect`] attaches to the account's core or starts `partnerit-core serve`
 //!   detached (`partnerit_link::attach_or_start`), and links it over its socket, pairing by itself when the core does
 //!   not know the key yet (`partnerit_link::link_local`). The hello carries the person's desktop (`DISPLAY`,
@@ -52,6 +55,7 @@
 use crate::error::ApiError;
 use crate::mode::Isolation;
 use crate::cores::{self, Dialer};
+use crate::ssh_link::SshLinks;
 use partnerit_link::start::{probe, Holder, START_TIME_LIMIT};
 use partnerit_link::wss::Target;
 use partnerit_link::{CallError, Options, Places, Question, QuestionEvent, Resume, Secret, WindowEnd, WindowHello, WindowKeyPair};
@@ -83,7 +87,7 @@ const RECONNECT_MAX: Duration = Duration::from_secs(30);
 /// before every paint.
 pub const TERMINAL_HISTORY: u32 = 10_000;
 /// The failures of a link that another try can fix: the link or the core's start broke, or the core was busy.
-const RETRYABLE: &[&str] = &["link_lost", "handshake_timeout", "too_many_attempts", "core_not_started", "core_not_stopped"];
+const RETRYABLE: &[&str] = &["link_lost", "handshake_timeout", "too_many_attempts", "core_not_started", "core_not_stopped", "ssh_unreachable"];
 
 /// The error of a forwarded command, as the page receives it (`{code, data}`, the shape of `ApiError`).
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -230,8 +234,8 @@ pub enum Endpoint {
     Local,
     /// A remote core over WSS, with the authority (DER) the window pinned when it paired.
     Wss { target: Target, authority: Vec<u8> },
-    /// A remote core over SSH. Kept on the list; linking it waits for the SSH transport (work package 9.7).
-    Ssh,
+    /// A remote core over SSH: `ssh [options] <destination> partnerit-core stdio`.
+    Ssh { destination: String, options: Vec<String>, forward_agent: bool },
 }
 
 /// What the window found of a local core at its start: its program, and a core of these places that already runs.
@@ -311,6 +315,8 @@ pub struct CoreLink {
     inner: Mutex<Inner>,
     /// How a WSS link reaches the jumphost's front (TCP; a test hands the connection to its own core).
     dialer: Dialer,
+    /// The SSH links: the window's endpoint for `ssh`'s questions.
+    ssh: Arc<SshLinks>,
     /// Woken at every change of the link's state (the page's commands that wait for the link, [`CoreLink::call`]).
     state_changed: tokio::sync::Notify,
     /// Ends the pause of a reconnect ("Try again" while the window is linking again).
@@ -358,6 +364,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// The directory of the socket of the window's endpoint for `ssh`'s questions: short (a Unix socket's path is limited)
+/// and private to the process.
+fn ssh_askpass_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join(format!("pit-ssh-{}", std::process::id()))
+}
+
 /// The person's desktop, for the programs of a local core.
 fn desktop() -> Option<Box<RawValue>> {
     let mut d = serde_json::Map::new();
@@ -391,7 +404,15 @@ impl CoreLink {
             Some(t) => (t.places(), t.serve_args()),
             None => (Places::Account, Vec::new()),
         };
-        Ok(Arc::new(CoreLink { app, key, window_id, places, serve_args, test_core, resource_dir, inner: Mutex::default(), dialer: cores::tcp_dialer(), state_changed: tokio::sync::Notify::new(), retry_now: tokio::sync::Notify::new(), on_change: Mutex::new(None) }))
+        let ssh = SshLinks::new(
+            {
+                let app = app.clone();
+                Arc::new(move |event, payload| crate::page::emit(&app, event, payload))
+            },
+            ssh_askpass_dir(),
+            SshLinks::helper_next_to_exe(),
+        );
+        Ok(Arc::new(CoreLink { app, key, window_id, places, serve_args, test_core, resource_dir, inner: Mutex::default(), dialer: cores::tcp_dialer(), ssh, state_changed: tokio::sync::Notify::new(), retry_now: tokio::sync::Notify::new(), on_change: Mutex::new(None) }))
     }
 
     /// Looks for the local core: its program (installed with the window, or the development build's) and a core that
@@ -415,6 +436,16 @@ impl CoreLink {
     /// How a WSS link reaches the jumphost.
     pub fn dialer(&self) -> &Dialer {
         &self.dialer
+    }
+
+    /// The SSH links: the questions of `ssh` the page answers.
+    pub fn ssh(&self) -> &Arc<SshLinks> {
+        &self.ssh
+    }
+
+    /// One link to a core over SSH, as the window makes it: `again` after a break (it never pairs).
+    pub async fn link_ssh(&self, ssh: &partnerit_link::process::Ssh, resume: Option<&Resume>, again: bool) -> Result<(partnerit_link::Welcomed, WindowEnd, partnerit_link::Questions), partnerit_link::HandshakeError> {
+        self.ssh.link(ssh, &self.remote_hello_resuming(resume), Options::default(), again).await
     }
 
     /// The core the next [`CoreLink::connect`] links.
@@ -628,8 +659,7 @@ impl CoreLink {
             inner.generation
         };
         match self.endpoint() {
-            Some(Endpoint::Local | Endpoint::Wss { .. }) => {}
-            Some(Endpoint::Ssh) => return self.set_state(LinkState::failed("ssh_transport_unavailable", "linking a core over SSH is not available yet")),
+            Some(_) => {}
             None => return self.set_state(LinkState::None),
         }
         self.set_state(LinkState::Connecting);
@@ -647,7 +677,7 @@ impl CoreLink {
         match self.endpoint() {
             Some(Endpoint::Local) => self.open_local(wanted, again).await,
             Some(Endpoint::Wss { target, authority }) => self.open_wss(wanted, &target, &authority).await,
-            Some(Endpoint::Ssh) => Err(("ssh_transport_unavailable".into(), "linking a core over SSH is not available yet".into())),
+            Some(Endpoint::Ssh { destination, options, forward_agent }) => self.open_ssh(wanted, &partnerit_link::process::Ssh { destination, options, forward_agent }, again).await,
             None => Err(("core_not_found".into(), "no core is chosen".into())),
         }
     }
@@ -664,7 +694,20 @@ impl CoreLink {
     /// Links a remote core over WSS with the pinned authority, and uses it only when its work mode is the window's.
     async fn open_wss(self: &Arc<Self>, wanted: &Wanted, target: &Target, authority: &[u8]) -> Result<Opened, (String, String)> {
         let resume = lock(&self.inner).resume.clone();
-        let (welcomed, end, questions) = cores::link_wss(&self.dialer, target, authority, &self.remote_hello_resuming(resume.as_ref())).await.map_err(|e| (e.code().to_string(), e.to_string()))?;
+        let linked = cores::link_wss(&self.dialer, target, authority, &self.remote_hello_resuming(resume.as_ref())).await.map_err(|e| (e.code().to_string(), e.to_string()))?;
+        self.remote_opened(wanted, linked).await
+    }
+
+    /// Links a remote core over SSH (pairing over the login the first time), and uses it only when its work mode is
+    /// the window's. `again`: the link after a break, which never pairs.
+    async fn open_ssh(self: &Arc<Self>, wanted: &Wanted, ssh: &partnerit_link::process::Ssh, again: bool) -> Result<Opened, (String, String)> {
+        let resume = lock(&self.inner).resume.clone();
+        let linked = self.link_ssh(ssh, resume.as_ref(), again).await.map_err(|e| (e.code().to_string(), e.to_string()))?;
+        self.remote_opened(wanted, linked).await
+    }
+
+    /// A remote core's link, kept when the core's work mode is the window's.
+    async fn remote_opened(&self, wanted: &Wanted, (welcomed, end, questions): (partnerit_link::Welcomed, WindowEnd, partnerit_link::Questions)) -> Result<Opened, (String, String)> {
         let mode = match end.call(crate::app_state::CORE_WORK_MODE, &RawValue::from_string("null".into()).expect("valid")).await {
             Ok(raw) => serde_json::from_str::<CoreMode>(raw.get()).ok(),
             Err(_) => None,

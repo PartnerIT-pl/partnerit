@@ -21,6 +21,7 @@ partnerit-core: pseudo-terminals for the PartnerIT application
 
 Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
        partnerit-core start [--state-dir <dir>] [settings]
+       partnerit-core stdio [--state-dir <dir>] [settings]
        partnerit-core stop [--state-dir <dir>]
        partnerit-core pair [--state-dir <dir>]
        partnerit-core windows list [--data-dir <dir>]
@@ -72,6 +73,11 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
                        its socket and whether it was started. The core outlives start. The settings' flags are
                        passed to the serve it starts; a core that already runs keeps the configuration it was
                        started with.
+  stdio                The core's end of an SSH link: attaches to the running core or starts it as start does, states
+                       the transport `ssh`, and copies frames between its standard streams and the core's socket
+                       until either ends. The window runs it as `ssh -T <account>@<jumphost> partnerit-core stdio`.
+                       The output carries nothing but frames; diagnostics go to the error output. The core refuses
+                       the link when its SSH switch is off.
   stop                 Stops the running core: it ends every program it started, then exits.
   pair                 Issues a one-time pairing code (16 characters, valid 10 minutes, five attempts) into the
                        pairing_code file next to the core's socket and prints it; it replaces the code issued
@@ -163,6 +169,7 @@ fn main() {
     match std::env::args_os().nth(1).and_then(|a| a.into_string().ok()).as_deref() {
         Some("serve") => std::process::exit(serve_main()),
         Some("start") => std::process::exit(start_main()),
+        Some("stdio") => std::process::exit(stdio_main()),
         Some("stop") => std::process::exit(stop_main()),
         Some("pair") => std::process::exit(pair_main()),
         Some("windows") => std::process::exit(windows_main()),
@@ -696,6 +703,33 @@ fn start_main() -> i32 {
         println!("{}", if attached.started { "started" } else { "running" });
         Ok(())
     })())
+}
+
+/// `partnerit-core stdio`: the core's end of an SSH link. It attaches to the account's core or starts it detached (it
+/// reads the configuration files, as `start` does: `sshd` gives it a fresh environment, so the SSH switch is the
+/// core's own, [`partnerit_core::config::Switches`]), and passes frames between its standard streams and the core's
+/// socket. Nothing but frames goes to the output.
+#[cfg(unix)]
+fn stdio_main() -> i32 {
+    exit_code((|| {
+        let args = serve_args(args_after(2)?)?;
+        let config = effective(&args, false).map_err(|e| format!("the configuration is not valid: {e}"))?;
+        let places = partnerit_core::places::Places::resolve(args.state_dir.clone(), config.data())?;
+        let program = std::env::current_exe().map_err(|e| format!("this program's path could not be read: {e}"))?;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        rt.block_on(async {
+            let attached = partnerit_link::attach_or_start(&program, &places.link, &args.forwarded, partnerit_link::start::START_TIME_LIMIT)
+                .await
+                .map_err(|e| format!("the core could not be started: {e}"))?;
+            partnerit_link::stdio::proxy(&attached.socket, tokio::io::stdin(), tokio::io::stdout()).await.map_err(|e| format!("the link to the core ended: {e}"))
+        })
+    })())
+}
+
+#[cfg(windows)]
+fn stdio_main() -> i32 {
+    log("stdio is not available on Windows: a core on Windows is reached over RDP or WSS");
+    2
 }
 
 /// `partnerit-core stop [--state-dir <dir>]`: asks the running core to stop (SIGTERM) and waits until it has ended

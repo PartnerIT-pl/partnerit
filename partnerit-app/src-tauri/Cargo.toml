@@ -30,6 +30,8 @@ partnerit-auth = { path = "../crates/auth" }
 # The link to the core: the window key, attach or start, pairing, commands, events, questions, terminal and view streams.
 # `wss`: remote cores over TLS to a jumphost's front, with the authority pinned at pairing (src/cores.rs).
 partnerit-link = { path = "../crates/link", features = ["wss"] }
+# The window's own askpass endpoint for the questions of the `ssh` of an SSH link (src/ssh_link.rs).
+partnerit-ssh = { path = "../crates/ssh" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # The picture of a held web action arrives as base64 (the version the core uses).

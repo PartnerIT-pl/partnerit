@@ -11,8 +11,9 @@ description = "The link between a PartnerIT window and a partnerit-core: framing
 # streams, a TLS stream, an RDP virtual channel).
 [dependencies]
 partnerit-credentials = { path = "../credentials" }
-# `net`: the window's side of the local transport (src/local.rs) connects to the core's socket.
-tokio = { version = "1", features = ["rt", "io-util", "sync", "time", "macros", "net"] }
+# `net`: the window's side of the local transport (src/local.rs) connects to the core's socket. `process`: the SSH
+# transport runs `ssh` (src/process.rs).
+tokio = { version = "1", features = ["rt", "io-util", "sync", "time", "macros", "net", "process"] }
 serde = { version = "1", features = ["derive"] }
 # `raw_value`: command arguments, results and event payloads pass through the link as the JSON text they were
 # serialised to, never re-parsed.

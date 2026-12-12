@@ -100,7 +100,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server, its own data) or "server", chosen at the first start, changeable in the settings | works on Linux |
-| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH; removing a core revokes the window's key on it | in progress: the list, pairing, linking the active core over WSS, the work-mode rule and the revocation work and are tested; one core is linked at a time, the registration and settings views are not built (the window shows a notice when it has no core), and SSH cores wait for the SSH transport |
+| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH (the system `ssh`, pairing by itself over the login); removing a core revokes the window's key on it | in progress: the list, pairing, linking the active core over WSS and over SSH, the work-mode rule and the revocation work and are tested; one core is linked at a time, the registration and settings views are not built (the window shows a notice when it has no core), and the page has no dialog for `ssh`'s questions yet |
 | Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in on the server's own page in the window's login view, whose only route to the server is the core's relay | in progress: works on Linux with the local core; Windows and macOS are not tested, single sign-on to further cores is not done |
 | Agents in terminals | the agent's CLI started by the application, with the application's tools | works on Linux |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
@@ -373,14 +373,18 @@ and shows the login screen.
 one that already runs) and puts it on its list of cores. Remote cores are registered in the window: over WSS with the
 jumphost, the core's account and the one-time code that `partnerit-core pair` prints there (the window pins the core's
 certificate authority from that pairing; after `untrusted_certificate` register the same core again to pair anew), or
-over SSH with the destination and `ssh_config` options. The list is kept in `cores.json` next to `settings.json`,
+over SSH with the destination and `ssh_config` options (the window runs the system `ssh -T <destination>
+partnerit-core stdio`; `partnerit-core` must be on the path of the account's non-interactive logins on the jumphost, and
+the first link pairs by itself over that SSH login, so you type no code; agent forwarding is a per-core setting and off
+unless you turn it on). `ssh`'s questions (password, passphrase, host key) are asked in the window and go only to `ssh`.
+The list is kept in `cores.json` next to `settings.json`,
 without any password, token or code. The window links one core at a time, the active one: the one you chose, else the
 local core, else the first registered one. A remote core is used only when it works in the window's work mode and with
 its server; otherwise its link state says why. Removing a core first revokes the window's key on that core over the
 link (`window_key_revoked` in its audit log); a core that cannot be reached is removed only when you force it, and its
 key then stays accepted there until `partnerit-core windows revoke` runs on it. With no core at all the window says so
-instead of starting. Status: in progress; the registration and settings views are being built, and SSH cores wait for
-the SSH transport.
+instead of starting. Status: in progress; the registration and settings views are being built, and the page has no
+dialog for the questions of `ssh` yet (a login by key needs none).
 
 **Logging in.** "Log in" opens the login view: a separate window with the server's own page, where you type the
 password and the TOTP code; the core never sees them. The view keeps nothing after it closes (no cookie, no storage)
@@ -680,8 +684,8 @@ the window (`RelayProxy` of `crates/link`) accepts requests for the server's aut
 
 Status: in progress. The core runs on Linux, started on demand, in the standalone mode and, with `--server`, in the
 server mode with its own login, and the window works as its client with its login view; the window's pairing dialog,
-single sign-on by delegation to further cores, the window's copies of remote cores' refresh tokens, `stdio` over SSH,
-pairing over SSH and RDP, the views of the window's list of cores, several cores linked at once, and the core on
+single sign-on by delegation to further cores, the window's copies of remote cores' refresh tokens, pairing over
+RDP, X11 forwarding over SSH, the views of the window's list of cores, several cores linked at once, and the core on
 Windows are still to come.
 
 The services live in one library without a window, `partnerit-app/crates/services` (`partnerit-services`): the MCP
@@ -694,7 +698,10 @@ view opens. `partnerit-core` implements that interface on the link.
 The window is only the interface. At start it loads its window key, looks for the local core and chooses its active
 core from its list of cores. The local core it attaches to or starts detached, pairs with by itself at the first link
 and sends its desktop's values (display, Wayland, D-Bus) in the hello; a registered WSS core it links with the
-authority it pinned at pairing. Each
+authority it pinned at pairing, and a registered SSH core through the system `ssh` (`partnerit-core stdio` on the other
+end copies the link between its standard streams and the account's core, which it attaches to or starts; the window
+kills its own `ssh` when the link ends, and pairs over its SSH login the first time by running `partnerit-core pair`
+there). Each
 command of the page goes to the core by name (`ui.call`) and the core's events reach the page under their own names;
 a terminal is a byte stream of the link whose flow follows what the page has written; a desktop view (RDP, VNC, web or
 a display session) is a frame stream of the link: the core's pictures reach the page unchanged, at most three updates are
@@ -762,7 +769,7 @@ answer.
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |
 | `e2e-sync.sh`, `e2e-feed.sh`, `e2e-registry.sh` | synchronisation with a real server: exactly-once delivery, the producers, two stations sharing a registry |
 | `e2e-auth.sh` | the application's login library against the real server: login, offline use, renewal, rotation, revocation, logout; the core's login (`core-login`: `auth.begin`, the login view's steps, `auth.complete`, the owner binding, the relay to the server only, an expiry that ends no session, the refresh token handed back after a restart and a stale copy refused, no `auth.*` over MCP, the logout); login, refresh and refusal over HTTPS (a TLS terminator in a container, a throwaway CA given through `SSL_CERT_FILE`; the application has no other way to add a root) |
-| `e2e-jumphost.sh` | a jumphost: a client container with no route to the targets and a jumphost container (systemd, the front listener installed from the core's package files) that has one. `no-route`; `client` (the headless window client on the jumphost attaches to or starts the account's core, pairs by itself and reads a terminal's output); `wss` (pairing with the code `partnerit-core pair` prints, the front starting the account's core through the template unit and polkit, a link with the pinned authority; refused: an unpaired key, a wrong code five times, an account outside the front's group, an unknown account, a core without the WSS switch, the front stopped); `wss-accounts` (two accounts behind one front, each link reaching its own account's core). The programs are built from the working tree and must start in Debian stable |
+| `e2e-jumphost.sh` | a jumphost: a client container with no route to the targets and a jumphost container (systemd, the front listener installed from the core's package files) that has one. `no-route`; `client` (the headless window client on the jumphost attaches to or starts the account's core, pairs by itself and reads a terminal's output); `wss` (pairing with the code `partnerit-core pair` prints, the front starting the account's core through the template unit and polkit, a link with the pinned authority; refused: an unpaired key, a wrong code five times, an account outside the front's group, an unknown account, a core without the WSS switch, the front stopped); `wss-accounts` (two accounts behind one front, each link reaching its own account's core); `ssh` (the headless window client over the system `ssh` by key: pairing by itself over the login, a terminal's output, linking again without pairing, a window that may not pair refused, the core detached and surviving the login, no `stdio` process left, simultaneous first starts making one core, the SSH switch off refusing the link, agent forwarding off in the command, a terminal of the core logging in to the SSH target with a key that lives on the jumphost). The programs are built from the working tree and must start in Debian stable |
 | `e2e-keystore.sh` | the real key store: `KeyringTokenStore` against gnome-keyring in a private D-Bus session with throwaway directories (the owner's keyring is never reached), and the `storage` error without a Secret Service or without a session bus (the application then keeps the token in memory for the run). Linux only; Windows Credential Manager and macOS Keychain are not exercised yet |
 
 Useful variables: `PARTNERIT_E2E_ONLY="<case>"` runs only the named cases; `PARTNERIT_E2E_CLIS=` runs no agent case;

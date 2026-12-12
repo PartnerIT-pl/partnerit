@@ -10,6 +10,7 @@
 //! graph of the window or of the core. The window key file holds a secret half in clear text, which is acceptable only
 //! for a test key made in a test container.
 
+use partnerit_link::process::{self, Remote, Ssh};
 use partnerit_link::wss::{self, Target};
 use partnerit_link::{
     link_local, CallError, CloseReason, EventItem, HandshakeError, Options, PairingCode, QuestionEvent, Questions, Secret, StreamItem, ViewItem, ViewMessage, Welcomed, WindowEnd,
@@ -36,6 +37,12 @@ Links:
         write the authority the window pins (DER) to <file>.
   wss --host <jumphost> [--port <port>] --account <account> --pin <file>
         Link over WSS trusting only the authority pinned in <file>.
+  ssh --destination <[user@]host> [--option <Key=Value>]... [--forward-agent] [--no-pairing]
+        Link over the system `ssh`: `ssh -T <options> <destination> partnerit-core stdio`, where the core of the
+        account attaches or starts. The first link of a key the core does not accept pairs over the SSH login
+        (`partnerit-core pair` in a login of its own); --no-pairing links as the window does after a break. The
+        test's login is by key: pass IdentityFile, BatchMode and the host-key options with --option; its questions
+        are never answered (no askpass), so a login that needs one fails.
 
 Steps, in the order given, once the link is open:
   --run <shell command>        A terminal of the core runs it (sh -c); its output and exit code are reported.
@@ -74,6 +81,7 @@ enum Link {
     Local { core: PathBuf },
     WssPair { target: Target, code: String, pin: PathBuf },
     Wss { target: Target, pin: PathBuf },
+    Ssh { ssh: Ssh, pairing: bool },
 }
 
 enum Step {
@@ -103,13 +111,18 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
     let (mut key, mut id) = (None, "partnerit-test-window".to_string());
     let mut link_name = None;
     let (mut core, mut host, mut port, mut account, mut code, mut pin) = (None, None, wss::PORT, None, None, None);
+    let (mut destination, mut options, mut forward_agent, mut pairing) = (None, Vec::new(), false, true);
     let (mut steps, mut rules) = (Vec::new(), Vec::new());
     let value = |it: &mut std::iter::Peekable<std::vec::IntoIter<String>>, flag: &str| it.next().ok_or(format!("{flag} needs a value"));
     while let Some(a) = it.next() {
         match a.as_str() {
             "--key" => key = Some(PathBuf::from(value(&mut it, &a)?)),
             "--id" => id = value(&mut it, &a)?,
-            "local" | "wss-pair" | "wss" if link_name.is_none() => link_name = Some(a),
+            "local" | "wss-pair" | "wss" | "ssh" if link_name.is_none() => link_name = Some(a),
+            "--destination" => destination = Some(value(&mut it, &a)?),
+            "--option" => options.push(value(&mut it, &a)?),
+            "--forward-agent" => forward_agent = true,
+            "--no-pairing" => pairing = false,
             "--core" => core = Some(PathBuf::from(value(&mut it, &a)?)),
             "--host" => host = Some(value(&mut it, &a)?),
             "--port" => port = value(&mut it, &a)?.parse().map_err(|_| "--port needs a number".to_string())?,
@@ -156,7 +169,8 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
         Some("local") => Link::Local { core: core.unwrap_or_else(|| PathBuf::from("partnerit-core")) },
         Some("wss-pair") => Link::WssPair { target: target(host, account)?, code: code.ok_or("--code is required")?, pin: pin.ok_or("--pin is required")? },
         Some("wss") => Link::Wss { target: target(host, account)?, pin: pin.ok_or("--pin is required")? },
-        _ => return Err("name the link: local, wss-pair or wss".into()),
+        Some("ssh") => Link::Ssh { ssh: Ssh { destination: destination.ok_or("--destination is required")?, options, forward_agent }, pairing },
+        _ => return Err("name the link: local, wss-pair, wss or ssh".into()),
     };
     Ok(Script { key, id, link, steps, rules })
 }
@@ -308,6 +322,7 @@ async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd,
             "paired": w.paired,
             "core": {"instance": w.core.instance, "host": w.core.host, "account": w.core.account, "version": w.core.version},
             "window_session": w.window_session,
+            "outlives_logout": w.outlives_logout,
         });
         if let (Value::Object(m), Value::Object(e)) = (&mut v, extra) {
             m.extend(e);
@@ -330,6 +345,12 @@ async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd,
             let authority = w.authority.clone().ok_or_else(|| json!({"code": "no_authority"}))?;
             std::fs::write(pin, &authority).map_err(|e| json!({"code": "pin_not_written", "message": e.to_string()}))?;
             Ok((describe(&w, json!({"server_name": target.server_name(), "pinned_bytes": authority.len()})), end, q))
+        }
+        Link::Ssh { ssh, pairing } => {
+            let spawn = |remote: Remote| ssh.command(std::ffi::OsStr::new("ssh"), remote);
+            let linked = if *pairing { process::link(&spawn, &hello, Options::default()).await } else { process::link_paired_only(&spawn, &hello, Options::default()).await };
+            let (w, end, q) = linked.map_err(|e| refusal(&e))?;
+            Ok((describe(&w, json!({"destination": ssh.destination, "forward_agent": ssh.forward_agent})), end, q))
         }
         Link::Wss { target, pin } => {
             let authority = std::fs::read(pin).map_err(|e| json!({"code": "no_pin", "message": e.to_string()}))?;

@@ -270,3 +270,105 @@ fn start_passes_the_server_mode_to_the_core_it_starts() {
     assert!(args.windows(2).any(|w| w[0] == b"--refresh-token" && w[1] == b"window"));
     assert!(d.stop().status.success());
 }
+
+/// The window's `ssh` of these tests is `partnerit-core stdio` and `partnerit-core pair` run directly, as `sshd` runs
+/// them for the window's login: the core's end of the SSH link without a jumphost.
+fn ssh_command<'a>(d: &'a Dirs, extra: &'a [&'a str]) -> impl Fn(partnerit_link::process::Remote) -> tokio::process::Command + Send + Sync + 'a {
+    use partnerit_link::process::Remote;
+    move |remote| {
+        let mut c = tokio::process::Command::new(exe());
+        match remote {
+            Remote::Stdio => c.arg("stdio").arg("--state-dir").arg(d.state()).arg("--data-dir").arg(d.data()).args(extra),
+            Remote::Pair => c.arg("pair").arg("--state-dir").arg(d.state()),
+        };
+        c
+    }
+}
+
+/// The `stdio` processes of this test's state directory.
+fn stdio_processes(state: &Path) -> Vec<u32> {
+    let want = state.as_os_str().as_encoded_bytes().to_vec();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let args: Vec<&[u8]> = cmd.split(|b| *b == 0).collect();
+            args.contains(&b"stdio".as_slice()) && args.contains(&want.as_slice()) && alive(*pid)
+        })
+        .collect()
+}
+
+/// The pid the core of `d` named in its lock, so a failed test still stops it.
+fn note_core(d: &mut Dirs) {
+    let lock = std::fs::read_to_string(d.state().join(partnerit_link::start::LOCK_FILE)).unwrap();
+    d.pid = lock.lines().find_map(|l| l.strip_prefix("pid ")?.parse().ok());
+}
+
+/// `stdio` starts the account's core (here the test's), the window pairs by running `pair` in a login of its own, a
+/// second link attaches to the same core without pairing, and the process of a link that ended is gone.
+#[test]
+fn stdio_starts_the_core_and_the_window_pairs_over_its_login() {
+    use partnerit_link::{process, Options, Transport, WindowHello};
+    let mut d = Dirs::new();
+    let key = WindowKeyPair::generate().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    {
+        let spawn = ssh_command(&d, &[]);
+        rt.block_on(async {
+            let hello = WindowHello { id: "window-test", key: &key, resume: None, desktop: None, x11: None };
+            let (first, window, _q) = process::link(&spawn, &hello, Options::default()).await.expect("the first link pairs over the login");
+            assert!(first.paired, "the first link paired the key");
+            assert_eq!(first.transport, Transport::Ssh, "stdio states the transport");
+            let status = call(&window, "tools_status", json!(null)).await;
+            assert!(status.is_object(), "{status}");
+            let instance = first.core.instance.clone();
+            window.close();
+            let (second, again, _q) = process::link_paired_only(&spawn, &hello, Options::default()).await.expect("the paired key links without pairing");
+            assert!(!second.paired);
+            assert_eq!(second.core.instance, instance, "stdio attached to the same core");
+            again.close();
+        });
+    }
+    note_core(&mut d);
+    assert_eq!(serving(&d.state()).len(), 1, "one core served both links");
+    assert!(until(Duration::from_secs(10), || stdio_processes(&d.state()).is_empty()), "the window's process ended with its link");
+    let opened = program::records(&d.data(), "core_link_opened");
+    assert!(opened.len() >= 2 && opened.iter().all(|r| r["data"]["window"]["transport"] == "ssh"), "{opened:?}");
+    assert!(d.stop().status.success());
+}
+
+/// A core whose SSH switch is off refuses the link with the reason, and a window that never paired is refused by the
+/// paired-only link (the reconnect after a break).
+#[test]
+fn stdio_is_refused_when_the_ssh_switch_is_off_and_an_unpaired_window_does_not_pair_on_a_reconnect() {
+    use partnerit_link::{process, Options, WindowHello};
+    let key = WindowKeyPair::generate().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+
+    let mut off = Dirs::new();
+    off.list(&key);
+    {
+        let spawn = ssh_command(&off, &["--no-ssh"]);
+        rt.block_on(async {
+            let hello = WindowHello { id: "window-test", key: &key, resume: None, desktop: None, x11: None };
+            let e = process::link_paired_only(&spawn, &hello, Options::default()).await.unwrap_err();
+            assert_eq!(e.code(), "transport_off", "{e}");
+        });
+    }
+    note_core(&mut off);
+    assert!(off.stop().status.success());
+
+    let mut unpaired = Dirs::new();
+    {
+        let spawn = ssh_command(&unpaired, &[]);
+        rt.block_on(async {
+            let hello = WindowHello { id: "window-test", key: &key, resume: None, desktop: None, x11: None };
+            let e = process::link_paired_only(&spawn, &hello, Options::default()).await.unwrap_err();
+            assert_eq!(e.code(), "window_key_not_accepted", "{e}");
+        });
+    }
+    note_core(&mut unpaired);
+    assert!(unpaired.stop().status.success());
+}

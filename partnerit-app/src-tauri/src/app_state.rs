@@ -376,7 +376,13 @@ impl Controller {
                 Ok((_, end, _questions)) => cores::unpair(&end).await,
                 Err(e) => Err(cores::handshake_error(&e)),
             },
-            Some(Endpoint::Ssh) => Err(PageError::new("ssh_transport_unavailable")),
+            Some(Endpoint::Ssh { .. }) if active && matches!(self.link.state(), LinkState::Linked { .. }) => {
+                self.link.call_json(cores::UNPAIR, Value::Null).await.map(|v| v["revoked"].as_bool().unwrap_or(false))
+            }
+            Some(Endpoint::Ssh { destination, options, forward_agent }) => match self.link.link_ssh(&partnerit_link::process::Ssh { destination, options, forward_agent }, None, true).await {
+                Ok((_, end, _questions)) => cores::unpair(&end).await,
+                Err(e) => Err(cores::handshake_error(&e)),
+            },
             Some(Endpoint::Local) | None => Err(PageError::new("core_not_found")),
         };
         let revoked = match revoked {

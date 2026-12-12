@@ -50,7 +50,7 @@ partnerit-auth = { path = "../partnerit-app/crates/auth" }
 partnerit-ssh = { path = "../partnerit-app/crates/ssh", optional = true }
 # The server's address: the one destination of `relay.open`.
 url = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "process", "macros", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "sync", "time", "process", "macros", "signal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 getrandom = "0.3"

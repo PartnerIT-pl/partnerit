@@ -66,6 +66,17 @@ and knows the transport (`Stated::ByCore`); `wss` stated on a stream is refused 
 audit field and a switch, not a protection: any process of the account can connect to the core's socket and state
 any other label.
 
+**Over SSH** (`process` and `stdio` in this crate). The window runs `ssh -T [options] <account>@<jumphost> partnerit-core
+stdio` and speaks the handshake over the process's standard streams; `stdio` attaches to the account's core or starts it,
+connects to its socket (after the same checks of the socket's owner as the local transport), states `ssh` and copies bytes
+both ways, so its output carries nothing but frames. The window's `ssh` has `ClearAllForwardings`, `ForwardX11=no`, no
+control master and `ForwardAgent` as the core's entry says (off by default) as its first options, so no option of the
+person's `ssh_config` can add a forwarding to the link. The window pairs over the SSH login: when the core does not accept
+its key (`window_key_not_accepted`), it runs `partnerit-core pair` in a login of its own, reads the code from the first
+line of its output and pairs on a second link; a link after a break never pairs. When `ssh` ends before the welcome, its
+error output and exit status give the code: `ssh_auth_failed`, `ssh_host_key_failed`, `ssh_unreachable` (the only one a
+window tries again) or `remote_core_missing`. The window kills its `ssh` when the link ends.
+
 **The hello.** `version` is the PartnerIT version of the window. `window.id` names the window installation and
 `window.key` is the public half of its Ed25519 window key. `resume` asks to resume a window session with the token the
 last welcome gave. `desktop` (the person's `DISPLAY` or `WAYLAND_DISPLAY`, `XAUTHORITY` and session bus, for a local

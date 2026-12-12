@@ -41,6 +41,13 @@
 #   wss-accounts (9.8b) two accounts behind one front: each link reaches the core of the account its server name
 #                       names (the welcome and `id -un` in its terminal), never another account's core; one account's
 #                       pinned authority does not open the other's core and one account's code does not pair with it.
+#   ssh        (9.7)    from the client, over the system `ssh` to the jumphost (by key: `ssh -T operator@jumphost
+#                       partnerit-core stdio`): the window pairs by itself over its SSH login (`partnerit-core pair` in a
+#                       login of its own), runs a command in a terminal and links again without pairing; a window that
+#                       may not pair is refused; the core is the account's, started detached, it outlives the SSH login
+#                       (lingering on) and no `stdio` process is left; two simultaneous first starts make one core; a
+#                       core whose SSH switch is off refuses the link; the window's `ssh` has agent forwarding off; a
+#                       terminal of the core logs in to the SSH target with a key that lives on the jumphost.
 #   Later cases use `jh_exec`/`client_exec`, `jh_as <account>`, the published SSH port of the jumphost
 #   ($CORE_SSH_PORT) and of its front ($CORE_WSS_PORT).
 #
@@ -424,8 +431,100 @@ case_wss_accounts() {
   check "operator's code does not pair with second's core (wrong_pairing_code)" is wrong_pairing_code "$out" error.code || show "$out"
 }
 
+# window_ssh <key> [options…]: the client links the jumphost's core over the system `ssh` by the operator's key.
+window_ssh() {
+  local key=$1; shift
+  window --key "$key" ssh --destination "operator@$IP_CORE_FRONT" \
+    --option IdentityFile=/home/window/jh-key --option IdentitiesOnly=yes --option BatchMode=yes \
+    --option StrictHostKeyChecking=accept-new --option UserKnownHostsFile=/home/window/known_hosts "$@"
+}
+# stdio_left: the number of `partnerit-core stdio` processes on the jumphost.
+stdio_left() { docker exec "$C_CORE" sh -c 'pgrep -fc "[p]artnerit-core stdio" || true'; }
+# stdio_gone: no `partnerit-core stdio` process is left within ten seconds.
+stdio_gone() { local _; for _ in $(seq 20); do [ "$(stdio_left)" = 0 ] && return 0; sleep 0.5; done; return 1; }
+# serving <account>: the number of `partnerit-core serve` processes of the account.
+serving() { docker exec "$C_CORE" sh -c "pgrep -u $1 -fc 'partnerit-core serve' || true"; }
+# eq <expected> <actual>: the two texts are equal.
+eq() { [ "$1" = "$2" ]; }
+
+# ssh: the window's link over the system ssh (9.7).
+case_ssh() {
+  local out again inst second ua ub i held pub
+  client_exec sh -c 'rm -f /home/window/s*.key /home/window/known_hosts'
+  # The operator's key reaches the client the way a person's key is on a workstation.
+  docker cp "$WORK/operator-key" "$C_CLIENT:/home/window/jh-key" >/dev/null || return 1
+  client_exec chown window:window /home/window/jh-key && client_exec chmod 600 /home/window/jh-key
+  jh_exec loginctl enable-linger operator >/dev/null 2>&1
+  stop_core operator
+
+  out=$(window_ssh s1.key --run 'echo ssh-$((6*7)); id -un')
+  check "ssh: the link opens and its steps succeed" is true "$out" ok || show "$out"
+  check "ssh: the transport is ssh (stated by stdio)" is ssh "$out" link.transport
+  check "ssh: the window paired by itself over its SSH login" is true "$out" link.paired
+  check "ssh: the core is operator's" is operator "$out" link.core.account
+  check "ssh: the terminal ran the command" has ssh-42 "$out" steps.0.result.output
+  check "ssh: the terminal runs as the account" has operator "$out" steps.0.result.output
+  check "ssh: the core says it outlives the SSH login (lingering on)" is true "$out" link.outlives_logout
+  inst=$(jget "$out" link.core.instance)
+  check "ssh: stdio started one core of the account" eq 1 "$(serving operator)"
+  check "ssh: no stdio process is left after the link ended" stdio_gone
+  check "ssh: the core outlives the SSH login" eq 1 "$(serving operator)"
+
+  again=$(window_ssh s1.key --no-pairing --run 'echo again-$((7*6))')
+  check "ssh again: links without pairing" bash -c '[ "$1" = true ] && [ "$2" = false ]' _ "$(jget "$again" ok)" "$(jget "$again" link.paired)" || show "$again"
+  check "ssh again: the same core instance (attached, not started)" bash -c '[ -n "$1" ] && [ "$1" = "$2" ]' _ "$inst" "$(jget "$again" link.core.instance)"
+  check "ssh again: the terminal's output" has again-42 "$again" steps.0.result.output
+
+  out=$(window_ssh s9.key --no-pairing)
+  check "ssh: a window that may not pair is refused (window_key_not_accepted)" is window_key_not_accepted "$out" error.code || show "$out"
+
+  # Agent forwarding is off in the command the window runs; the process list of the client shows it.
+  window_ssh s1.key --no-pairing --run 'true' --hold 6 >/dev/null &
+  held=$!
+  for i in $(seq 20); do client_exec pgrep -f 'ssh -T' >/dev/null && break; sleep 0.5; done
+  out=$(client_exec pgrep -af 'ssh -T')
+  check "ssh: the window's ssh has agent forwarding off" bash -c '[[ "$1" == *"ForwardAgent=no"* && "$1" != *"ForwardAgent=yes"* && "$1" != *" -A "* ]]' _ "$out" || show "$out"
+  check "ssh: the window's ssh forwards nothing else (X11, ports, control master)" bash -c '[[ "$1" == *"ForwardX11=no"* && "$1" == *"ClearAllForwardings=yes"* && "$1" == *"ControlPath=none"* ]]' _ "$out"
+  check "ssh: the window's ssh runs partnerit-core stdio" bash -c '[[ "$1" == *"partnerit-core stdio"* ]]' _ "$out"
+  wait "$held"
+
+  # A key that lives on the jumphost: a terminal of the core logs in to the SSH target with it. The target's sshd
+  # takes keys only in this container, for this test.
+  jh_as operator sh -c 'test -f ~/.ssh/target-key || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/target-key' || return 1
+  pub=$(jh_as operator cat /home/operator/.ssh/target-key.pub)
+  docker exec "$C_SSHD" sh -c "sed -i 's/^PubkeyAuthentication no/PubkeyAuthentication yes/' /etc/ssh/sshd_config.d/partnerit-test.conf && kill -HUP 1"
+  docker exec -u tester "$C_SSHD" sh -c "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '$pub' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+  out=$(window_ssh s1.key --no-pairing --run "ssh -i ~/.ssh/target-key -o BatchMode=yes -o StrictHostKeyChecking=accept-new tester@$IP_SSHD uptime")
+  check "ssh: a terminal of the core runs uptime on the target with a key that lives on the jumphost" has "load average" "$out" steps.0.result.output || show "$out"
+
+  # Two first starts at the same moment make one core, and both links reach it.
+  second=$(window_ssh s2.key --run 'true')
+  check "ssh: a second window pairs over its own login" is true "$second" link.paired || show "$second"
+  stop_core operator
+  check "ssh: the core is stopped before the simultaneous starts" eq 0 "$(serving operator)"
+  window_ssh s1.key --no-pairing >"$WORK/ssh-a.json" 2>&1 &
+  local pa=$!
+  window_ssh s2.key --no-pairing >"$WORK/ssh-b.json" 2>&1 &
+  local pb=$!
+  wait "$pa"; wait "$pb"
+  ua=$(jget "$(cat "$WORK/ssh-a.json")" link.core.instance); ub=$(jget "$(cat "$WORK/ssh-b.json")" link.core.instance)
+  check "ssh: both simultaneous starts linked the same core" bash -c '[ -n "$1" ] && [ "$1" = "$2" ]' _ "$ua" "$ub" || { show "$(cat "$WORK/ssh-a.json")"; show "$(cat "$WORK/ssh-b.json")"; }
+  check "ssh: one core serves the account" eq 1 "$(serving operator)"
+
+  # The SSH switch is the core's: with it off, the link is refused with the reason.
+  stop_core operator
+  jh_as operator sh -c "printf 'wss = true\nssh = false\n' > ~/.config/partnerit-core/core.toml"
+  out=$(window_ssh s1.key --no-pairing)
+  check "ssh: a core whose SSH switch is off refuses the link (transport_off)" is transport_off "$out" error.code || show "$out"
+  stop_core operator
+  jh_as operator sh -c "printf 'wss = true\n' > ~/.config/partnerit-core/core.toml"
+  out=$(window_ssh s1.key --no-pairing --run 'echo on-$((6*7))')
+  check "ssh: with the switch back on the paired window links again" has on-42 "$out" steps.0.result.output || show "$out"
+  stop_core operator
+}
+
 bed_up || { echo "FAIL: the test bed did not come up"; docker ps -a --filter 'name=^partnerit-jh-' --format '#   {{.Names}} {{.Status}}'; exit 1; }
-if want client || want wss || want wss-accounts; then
+if want client || want wss || want wss-accounts || want ssh; then
   { build_programs && install_programs; } || { echo "FAIL: the programs could not be installed"; exit 1; }
 fi
 
@@ -433,6 +532,7 @@ run_case no-route case_no_route
 run_case client case_client
 run_case wss case_wss
 run_case wss-accounts case_wss_accounts
+run_case ssh case_ssh
 
 echo "# done: $PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]

@@ -8,13 +8,14 @@ their MCP tools, the approval gate, the audit log, the knowledge base, synchroni
 ```
 partnerit-core start     # attaches to the account's running core, or starts it detached; prints its pid and socket
 partnerit-core stop      # the core ends every program it started, then exits
+partnerit-core stdio     # the core's end of an SSH link: attaches or starts, then copies frames to and from the socket
 partnerit-core serve     # the account's core in the foreground (what `start` runs detached)
 partnerit-core serve --server <url> [--refresh-token key-store|window]   # the same in the server mode (also for `start`)
 ```
 
 No core runs until something needs it. One core runs per account: `serve` holds a lock,
 `~/.local/state/partnerit-core/core.lock`, for its whole life, and writes into it its pid and, once it listens, its
-socket; a second `serve` ends at once. Whoever needs the core (the window on this computer, `start`, later `stdio` over
+socket; a second `serve` ends at once. Whoever needs the core (the window on this computer, `start`, `stdio` over
 SSH and the front listener) reads the socket's name from the lock or starts `serve` detached, and never computes the
 path itself (`partnerit_link::start::attach_or_start`). A detached start has its standard streams on `/dev/null`, a new
 session, and a scope of its own under the account's user manager (`systemd-run --user --scope`) when that manager is
@@ -85,7 +86,7 @@ Each setting has a flag, a variable and a key in the two TOML files. Strongest f
 `PARTNERIT_CORE_*` variable, `~/.config/partnerit-core/core.toml`, `/etc/partnerit-core/core.toml`, the default. `lock = true`
 in the system file makes every setting that file sets binding: the flag, the variable and the user's file cannot change it, and
 the window shows it as read-only. Variables are read only by a `serve` started directly (by hand, by a unit file's
-`Environment=`, by a test). A core started on demand (the window, `start`, later `stdio`, the front and the RDP worker) is
+`Environment=`, by a test). A core started on demand (the window, `start`, `stdio`, the front and the RDP worker) is
 started with a cleared environment, so it is configured by the two files alone and is the same core whoever starts it. Once
 `serve` has read its settings it removes the `PARTNERIT_CORE_*` variables from its own environment, so no program it starts
 inherits them. A file that cannot be read or understood stops the core with a message that names the file.
@@ -137,8 +138,9 @@ open per source, 1024 open in all. A core whose `wss` switch is set serves what 
 its proof of the code. With the switch off the core closes a handed connection before TLS and logs why.
 
 Status: in progress. `serve`, `start`, `stop`, `pair` and `windows` work on Linux in the standalone mode and in the
-server mode; a window pairs on the local socket and over WSS. Still to come: single sign-on by delegation, pairing over
-SSH and RDP, `stdio`, the core on Windows (the named pipe, the lock and the detached start there), and the window as a client
+server mode; `stdio` carries a link over SSH (the window runs `ssh -T <account>@<jumphost> partnerit-core stdio`) and a
+window pairs on the local socket, over WSS and over its SSH login. Still to come: single sign-on by delegation, pairing
+over RDP, X11 forwarding, the core on Windows (the named pipe, the lock and the detached start there), and the window as a client
 of the core (the window still runs the services in its own process). macOS is expected to work and is not verified; it
 has no `PR_SET_PDEATHSIG`, so there only the hangup ends a killed core's programs.
 

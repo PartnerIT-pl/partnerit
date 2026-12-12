@@ -11,7 +11,7 @@
 //! - **Registering** a WSS core pairs with it with the code the person typed (`partnerit_link::wss::pair` with the
 //!   server name `<account>.<jumphost>`) and pins its authority; registering the same jumphost, port and account again
 //!   pairs again and replaces the pinned authority (what the person does after `untrusted_certificate`). An SSH core is
-//!   stored as typed; its link waits for the SSH transport (work package 9.7), which pairs over the SSH login.
+//!   stored as typed; its first link pairs over the SSH login (`ssh_link.rs`).
 //! - **Removing** a core first revokes the window's key on it over the link (`core_window_unpair`, `PROTOCOL.md`
 //!   section 5.1), then deletes the entry and the window's copy of that core's refresh token. When the core cannot be
 //!   reached, the removal is refused with the reason, unless the person forces it: the key then stays accepted on
@@ -171,7 +171,7 @@ impl Entry {
                 let authority = base64::engine::general_purpose::STANDARD.decode(authority).ok()?;
                 Some(Endpoint::Wss { target: Target { host: host.clone(), port: *port, account: account.clone(), behind_proxy: *behind_proxy }, authority })
             }
-            Address::Ssh { .. } => Some(Endpoint::Ssh),
+            Address::Ssh { destination, options, forward_agent, .. } => Some(Endpoint::Ssh { destination: destination.clone(), options: options.clone(), forward_agent: *forward_agent }),
         }
     }
 }

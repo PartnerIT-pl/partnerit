@@ -28,6 +28,10 @@
 //! and its side of a connection the front listener hands over, the binding value from the TLS exporter, and the
 //! window's client that trusts only the authority it pinned when it paired with a typed code.
 //!
+//! Over SSH the window runs the system `ssh` to the jumphost ([`process`]: the command, pairing over the SSH login, the
+//! process's end with the link) and `partnerit-core stdio` copies the link between its standard streams and the account's
+//! core ([`stdio`]).
+//!
 //! One core runs per account, started on demand: the core holds a lock that names its socket ([`CoreLock`]), and an
 //! accepting side attaches to that core or starts it detached ([`attach_or_start`], module [`start`]).
 //!
@@ -54,10 +58,14 @@ pub mod login_path;
 mod msg;
 mod pace;
 pub mod pairing;
+#[cfg(unix)]
+pub mod process;
 mod relay_proxy;
 mod sched;
 #[cfg(unix)]
 pub mod start;
+#[cfg(unix)]
+pub mod stdio;
 mod stream;
 mod tcp;
 mod window;

@@ -24,7 +24,7 @@ use crate::start::euid;
 
 /// Connects to the core's socket after checking that its directory is this account's and private (no access for the
 /// group or others), and that the process listening on it runs as this account.
-async fn open(socket: &Path) -> Result<UnixStream, HandshakeError> {
+pub(crate) async fn open(socket: &Path) -> Result<UnixStream, HandshakeError> {
     let dir = socket.parent().ok_or_else(|| foreign("the socket's directory"))?;
     let meta = std::fs::metadata(dir).map_err(HandshakeError::Io)?;
     if meta.uid() != euid() || meta.mode() & 0o077 != 0 {
