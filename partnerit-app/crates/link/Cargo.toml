@@ -26,6 +26,23 @@ base64 = "0.23"
 # Pairing: the code proofs are HMAC-SHA256 keyed with the code (the versions already in the workspace lock file).
 hmac = "0.13"
 sha2 = "0.11"
+# The WSS transport (src/wss.rs): TLS with the core's own certificate authority, WebSocket inside. Only the core and the
+# window turn it on. rustls with the aws-lc-rs provider, the one provider of the whole application (the versions
+# crates/rdp pins); TLS 1.3 only.
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"], optional = true }
+# `x509-parser`: the authority's certificate made at the first start is read back as the issuer of the core's
+# certificates.
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "aws_lc_rs", "x509-parser"], optional = true }
+# Only the WebSocket handshake and framing: TLS is this crate's own, on the stream it is given.
+tokio-tungstenite = { version = "=0.29.0", default-features = false, features = ["handshake"], optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
+
+[features]
+wss = ["dep:tokio-rustls", "dep:rcgen", "dep:tokio-tungstenite", "dep:futures-util"]
+
+[[test]]
+name = "wss"
+required-features = ["wss"]
 
 [target.'cfg(unix)'.dependencies]
 # The window checks that the core's socket belongs to this account (geteuid); the core's lock (fcntl record locks),

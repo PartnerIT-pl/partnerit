@@ -14,6 +14,25 @@ stream, an RDP dynamic virtual channel. The crate takes one `AsyncRead + AsyncWr
 `connect_stream`) or a separate read half and write half (`Acceptor::accept`, `connect`). Either end may close the
 stream; the other end then fails every waiting call, ends every channel with the reason "lost" and ends its receivers.
 
+**WSS** (`partnerit_link::wss`, the crate's `wss` feature). The window opens TCP to the jumphost's front listener
+(port 7443), TLS 1.3 with the server name `<account>.<jumphost>`, and a WebSocket on `/partnerit-link` (any other path
+gets 404); the link's bytes travel as binary WebSocket messages of at most 64 KiB, and either end closing the WebSocket
+ends the link. The front hands the TCP connection, its ClientHello unread, to the account's core, which terminates TLS
+itself. Its certificate is issued for the server name the window asked for by the core's own certificate authority
+(an ECDSA P-256 key and a self-signed certificate in `<data>/wss/`, made at the first start of a core whose WSS switch
+is set), or is the configured certificate (`tls_cert`, `tls_key`), whose chain file ends with the authority windows
+pin. The binding value of the handshake (section 2) is 32 bytes of the TLS exporter (RFC 8446, section 7.5) with the
+label `EXPORTER-PartnerIT-link-binding` and no context. The window trusts one authority per core, the one it pinned
+when it paired, as the only trust anchor of rustls' standard WebPKI verifier; another certificate ends TLS and the
+window reports `untrusted_certificate`. A pairing connection accepts a certificate the window has not pinned, but the
+TLS handshake signature is still verified with that certificate's key; the window pins the authority from `paired` only
+after the core's code proof checked and the presented certificate verifies against that authority for the server name
+(`untrusted_certificate` otherwise). A man in the middle holds two TLS connections with two exporter values, so neither
+the window's signature nor a code proof passes through it. Behind a TLS-terminating proxy (`behind_proxy` on the core,
+`Target::behind_proxy` on the window) the binding value is empty: weaker, because a signature is then bound to the
+core's nonce alone and the proxy sees the link in plaintext. The core takes at most 32 connections through TLS and the
+WebSocket at once, each within 10 seconds, before the handshake's own limits apply.
+
 ## 2. Handshake
 
 Every link opens with a handshake, and nothing else of the window is read before it ends. Its messages use the frame
@@ -128,8 +147,12 @@ proof leaves the decision to the core's program: while a paired window is attach
 (question kind `pairing`, section 5.5) outside the handshake's 10-second limit, for at most 2 minutes, and refuses with
 `pairing_declined` unless the answer is `confirm`. It then adds the key to `authorized_windows`, writes the audit
 record `window_key_paired`, and sends `paired` with its own proof before the welcome; the window checks it
-(`bad_pairing_proof` otherwise) and so knows the core holds the code. `paired` is an object so that later transports can
-carry more in it. A pairing window waits up to 150 seconds for the welcome (`PAIRING_TIME_LIMIT`).
+(`bad_pairing_proof` otherwise) and so knows the core holds the code. On WSS `paired` also carries `authority`, the
+certificate (DER, URL-safe base64) of the authority the window pins for this core (section 1, "WSS"); it is not in the
+proof, because it travels inside the TLS connection whose exporter value both proofs cover. On WSS a pairing hello is
+checked against the code even when the core already accepts the key, so a window that lost its pinned authority can pin
+it again; elsewhere such a window is simply welcomed and its code is not spent. A pairing window waits up to 150
+seconds for the welcome (`PAIRING_TIME_LIMIT`).
 
 Who carries the code: on the local transport the window reads it from the code file (or issues one there, as `pair`
 does) after the socket's owner checked out, and the person types nothing (`link_local`); over SSH and RDP the window

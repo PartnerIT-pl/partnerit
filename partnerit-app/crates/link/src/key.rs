@@ -135,3 +135,8 @@ pub(crate) fn decode<const N: usize>(text: &str) -> Option<[u8; N]> {
     raw.zeroize();
     out
 }
+
+/// Bytes of any length that are not secret (a certificate).
+pub(crate) fn decode_vec(text: &str) -> Option<Vec<u8>> {
+    URL_SAFE_NO_PAD.decode(text).ok()
+}

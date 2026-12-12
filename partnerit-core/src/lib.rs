@@ -40,6 +40,7 @@ pub mod requests;
 #[cfg(feature = "test-driver")]
 pub mod test_driver;
 pub mod work_mode;
+pub mod wss;
 
 use authorized::AuthorizedWindows;
 use key_changes::KeyChanges;
@@ -86,6 +87,9 @@ pub struct Settings {
     pub login: Option<LoginSettings>,
     /// The transports the core accepts links over ([`config::Switches`]); a link over another is refused with the reason.
     pub switches: config::Switches,
+    /// The TLS of WSS links: the certificate settings and `behind_proxy` ([`wss::WssTls`]); used only when the WSS switch
+    /// is set.
+    pub wss_tls: wss::WssTls,
     /// Display sessions for programs with a graphical interface: the `display` setting ([`config::Effective::display`];
     /// `partnerit_services::display`).
     pub display: bool,
@@ -104,6 +108,7 @@ pub struct Program {
     accepting: JoinHandle<()>,
     sweeping: JoinHandle<()>,
     stop: Arc<tokio::sync::Notify>,
+    wss: wss::WssLinks,
     _guard: partnerit_pty::socket::SocketGuard,
 }
 
@@ -113,7 +118,7 @@ impl Program {
     /// only with a valid ticket (restored from the cache, renewed, or from the next login), and a core without one
     /// starts and waits for the login.
     pub async fn start(settings: Settings) -> io::Result<Program> {
-        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login, switches, display, work_mode } = settings;
+        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login, switches, wss_tls, display, work_mode } = settings;
         create_private_dir(&state_dir)?;
         create_private_dir(&data_dir)?;
         let core = core_identity::core_context(&data_dir)?;
@@ -200,8 +205,25 @@ impl Program {
         });
         let stop = Arc::new(tokio::sync::Notify::new());
         let mode = Arc::new(requests::Mode { config: work_mode, stop: stop.clone() });
-        let accepting = rt::spawn(accept_loop(listener, acceptor, ui.clone(), commands, keys, login.clone(), switches, mode));
-        Ok(Program { services, manager, ui, login, core, socket, accepting, sweeping, stop, _guard: guard })
+        let links = Links {
+            acceptor,
+            ui: ui.clone(),
+            commands,
+            keys,
+            login: login.clone(),
+            switches,
+            mode,
+            session: format!("ws-{}", &new_token().expose()[..16]),
+            generation: Arc::new(AtomicU64::new(0)),
+        };
+        let wss = wss::WssLinks::new(switches.wss, &wss_tls, &data_dir, &core, links.clone());
+        let accepting = rt::spawn(accept_loop(listener, links));
+        Ok(Program { services, manager, ui, login, core, socket, accepting, sweeping, stop, wss, _guard: guard })
+    }
+
+    /// Where the WSS connections the front listener hands over go ([`front::handoff::handed`] on Linux).
+    pub fn wss(&self) -> wss::WssLinks {
+        self.wss.clone()
     }
 
     pub fn socket(&self) -> &Path {
@@ -332,10 +354,71 @@ impl Keys {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Acceptor, ui: Arc<link_ui::LinkUi>, commands: Commands, keys: Keys, login: Option<Arc<Login>>, switches: config::Switches, mode: Arc<requests::Mode>) {
-    let session = format!("ws-{}", &new_token().expose()[..16]);
-    let generation = Arc::new(AtomicU64::new(0));
+/// Everything that serves one link once its connection is open: the handshake, the switches, a pairing's admission,
+/// the welcome and the window's requests. The core's socket and the WSS connections handed over by the front listener
+/// ([`wss::WssLinks`]) both end here.
+#[derive(Clone)]
+pub(crate) struct Links {
+    acceptor: Acceptor,
+    ui: Arc<link_ui::LinkUi>,
+    commands: Commands,
+    keys: Keys,
+    login: Option<Arc<Login>>,
+    switches: config::Switches,
+    mode: Arc<requests::Mode>,
+    session: String,
+    generation: Arc<AtomicU64>,
+}
+
+impl Links {
+    /// Serves one link on an open connection until it ends.
+    pub(crate) async fn serve<R, W>(self, r: R, w: W, incoming: Incoming)
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let Links { acceptor, ui, commands, keys, login, switches, mode, session, generation } = self;
+        let verified = match acceptor.accept(r, w, incoming).await {
+            Ok(v) => v,
+            // The refusal was written to the window; the attempt limits count it.
+            Err(_) => return,
+        };
+        if !switches.allows(verified.transport()) {
+            let (code, message) = config::Switches::refusal(verified.transport());
+            verified.refuse(code, message).await;
+            return;
+        }
+        let key = verified.hello().key.clone();
+        // The window of this link, for the records of the core's own commands.
+        let link_window = serde_json::json!({ "key": key.to_string(), "transport": verified.transport().as_str() });
+        if verified.is_pairing() {
+            // Outside the handshake's time limit: a person may have to confirm in the attached window.
+            let (window, transport) = (verified.hello().window_id.clone(), verified.transport());
+            if let Err((code, message)) = keys.admit(&ui, &key, &window, transport).await {
+                verified.refuse(code, message).await;
+                return;
+            }
+        }
+        let shown = keys.changes.to_show();
+        let welcome = Welcome { window_session: session, resume_token: new_token(), generation: generation.fetch_add(1, Ordering::SeqCst) + 1, key_changes: shown.clone() };
+        let transport = verified.transport();
+        let Ok((hello, end, requests)) = verified.welcome(welcome, Options::default()).await else { return };
+        // The desktop of the programs the core starts from now on: the person's own on a local link, display
+        // sessions on any other (`partnerit_services::display`).
+        keys.services.link().attach(transport == partnerit_link::Transport::Local, hello.desktop.as_deref());
+        if let Err(e) = keys.changes.seen(&key, &shown) {
+            eprintln!("[PartnerIT] the window key changes could not be updated: {e}");
+        }
+        *keys.current.lock().unwrap_or_else(|p| p.into_inner()) = Some((key, end.clone()));
+        ui.attach(end);
+        if let Some(login) = &login {
+            login.on_attach();
+        }
+        requests::serve(commands, login, mode, requests, link_window).await;
+    }
+}
+
+async fn accept_loop(mut listener: partnerit_pty::socket::Listener, links: Links) {
     loop {
         let (r, w) = match listener.accept().await {
             Ok(c) => c,
@@ -344,47 +427,8 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Ac
                 return;
             }
         };
-        let (acceptor, ui, commands, session, generation, keys, login, mode) = (acceptor.clone(), ui.clone(), commands.clone(), session.clone(), generation.clone(), keys.clone(), login.clone(), mode.clone());
-        rt::spawn(async move {
-            // A local socket: the window itself states the transport on the stream.
-            let incoming = Incoming { stated: Stated::OnStream, binding: Vec::new(), source: "local".into() };
-            let verified = match acceptor.accept(r, w, incoming).await {
-                Ok(v) => v,
-                // The refusal was written to the window; the attempt limits count it.
-                Err(_) => return,
-            };
-            if !switches.allows(verified.transport()) {
-                let (code, message) = config::Switches::refusal(verified.transport());
-                verified.refuse(code, message).await;
-                return;
-            }
-            let key = verified.hello().key.clone();
-            // The window of this link, for the records of the core's own commands.
-            let link_window = serde_json::json!({ "key": key.to_string(), "transport": verified.transport().as_str() });
-            if verified.is_pairing() {
-                // Outside the handshake's time limit: a person may have to confirm in the attached window.
-                let (window, transport) = (verified.hello().window_id.clone(), verified.transport());
-                if let Err((code, message)) = keys.admit(&ui, &key, &window, transport).await {
-                    verified.refuse(code, message).await;
-                    return;
-                }
-            }
-            let shown = keys.changes.to_show();
-            let welcome = Welcome { window_session: session, resume_token: new_token(), generation: generation.fetch_add(1, Ordering::SeqCst) + 1, key_changes: shown.clone() };
-            let transport = verified.transport();
-            let Ok((hello, end, requests)) = verified.welcome(welcome, Options::default()).await else { return };
-            // The desktop of the programs the core starts from now on: the person's own on a local link, display
-            // sessions on any other (`partnerit_services::display`).
-            keys.services.link().attach(transport == partnerit_link::Transport::Local, hello.desktop.as_deref());
-            if let Err(e) = keys.changes.seen(&key, &shown) {
-                eprintln!("[PartnerIT] the window key changes could not be updated: {e}");
-            }
-            *keys.current.lock().unwrap_or_else(|p| p.into_inner()) = Some((key, end.clone()));
-            ui.attach(end);
-            if let Some(login) = &login {
-                login.on_attach();
-            }
-            requests::serve(commands, login, mode, requests, link_window).await;
-        });
+        // A local socket: the window itself states the transport on the stream.
+        let incoming = Incoming { stated: Stated::OnStream, binding: Vec::new(), source: "local".into(), authority: None };
+        rt::spawn(links.clone().serve(r, w, incoming));
     }
 }

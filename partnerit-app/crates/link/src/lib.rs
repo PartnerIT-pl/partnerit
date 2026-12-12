@@ -24,6 +24,10 @@
 //! pairs in the same handshake by proving a one-time code ([`pair`], [`pairing`]); on the local transport
 //! [`link_local`] does that by itself.
 //!
+//! With the `wss` feature, module `wss` carries a link over TLS and WebSocket: the core's own certificate authority
+//! and its side of a connection the front listener hands over, the binding value from the TLS exporter, and the
+//! window's client that trusts only the authority it pinned when it paired with a typed code.
+//!
 //! One core runs per account, started on demand: the core holds a lock that names its socket ([`CoreLock`]), and an
 //! accepting side attaches to that core or starts it detached ([`attach_or_start`], module [`start`]).
 //!
@@ -49,6 +53,8 @@ mod sched;
 pub mod start;
 mod stream;
 mod window;
+#[cfg(feature = "wss")]
+pub mod wss;
 
 pub use crate::conn::{Log, Options, EVENTS_BACKLOG, MAX_VIEW_MESSAGE, TERMINAL_BACKLOG};
 pub use crate::core::{Asked, Call, CoreEnd, OpenStream, OpenView, Reply, Request, Requests};

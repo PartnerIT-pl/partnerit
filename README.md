@@ -541,10 +541,22 @@ group = "partnerit"     # the accounts the front serves; listen = "[::]:7443" is
 sudo systemctl enable --now partnerit-core-front.service
 ```
 
+The account's core terminates TLS itself. Its certificate comes from its own certificate authority, made at the first
+start of a core whose WSS switch is set (`~/.local/share/partnerit-core/wss/`, the key readable by the account alone),
+which issues a certificate for whatever server name the window asks for. A company certificate may replace it:
+`tls_cert` names the chain file (PEM, the core's certificate first, the authority windows pin last) and `tls_key` its
+key. Inside TLS the link runs over a WebSocket, and the window key's signature covers the TLS exporter value of that
+connection, so a signature or a pairing made through a man in the middle fails. A window pairs over WSS with the code
+that `partnerit-core pair` prints on the jumphost (run by the person, or by an administrator with
+`sudo -u <account> partnerit-core pair`), typed into the window; the window pins the core's authority from that pairing
+and afterwards trusts no other certificate for that core. Behind a TLS-terminating proxy set `behind_proxy = true`: the
+exporter binding is then dropped, which is weaker (a signature is bound to the core's challenge alone, and the proxy
+sees the link). A core whose switch is off closes a handed connection before TLS.
+
 Keep the port behind the VPN: the front and the TLS code are reachable before authentication. Status: in progress. The
-front, its limits, the hand-off and the start of an account's core work and are tested with `cargo test`; the core's
-side of a WSS link (TLS with its own authority, WebSocket, the window key bound to the TLS exporter) and the window's
-WSS client are not built yet, so a core closes the connections it is handed and says so in its log.
+front, its limits, the hand-off, the start of an account's core and the core's side of a WSS link work and are tested
+with `cargo test`, and the window's WSS client (pinned authority, pairing with a typed code) exists in the window side
+of `crates/link`; the window's list of cores, where a person registers a WSS core and types the code, is not built yet.
 
 A window's key gets into `authorized_windows` by pairing. Each window installation has one Ed25519 window key, made at
 first use, whose secret half stays in the workstation's key store. `partnerit-core pair` prints a
@@ -599,8 +611,8 @@ and port and nothing else. The `auth.*` commands are served only on the window's
 
 Status: in progress. The core runs on Linux, started on demand, in the standalone mode and, with `--server`, in the
 server mode with its own login, and the window works as its client; the window's login view and pairing dialog, single sign-on by
-delegation to further cores, the window's copies of remote cores' refresh tokens, `stdio` over SSH, pairing over SSH,
-WSS and RDP, and the core on Windows are still to come.
+delegation to further cores, the window's copies of remote cores' refresh tokens, `stdio` over SSH, pairing over SSH
+and RDP, the window's registration of WSS cores, and the core on Windows are still to come.
 
 The services live in one library without a window, `partnerit-app/crates/services` (`partnerit-services`): the MCP
 host and its tools, the approval gate, the audit log, the leases, secret detection, the SSH, RDP, VNC and web sessions,

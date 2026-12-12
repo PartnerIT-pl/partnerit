@@ -331,16 +331,10 @@ where
     }
 }
 
-/// What the account's core does with a connection the front handed over. A core whose WSS switch is off refuses it.
-/// With the switch on, the connection belongs to the WSS link: TLS with the core's own authority, WebSocket inside, and
-/// the link's handshake with the window key bound to the TLS exporter value (work package 9.8a, in progress); until
-/// that exists the core closes the connection and says so in its log.
-pub fn handed(stream: std::net::TcpStream, switches: crate::config::Switches) {
-    let source = stream.peer_addr().map(|a| a.to_string()).unwrap_or_else(|_| "an unknown source".into());
-    if switches.wss {
-        partnerit_pty::log(&format!("a WSS connection from {source} is closed: this core does not serve WSS links yet"));
-    } else {
-        partnerit_pty::log(&format!("a WSS connection from {source} is refused: this core's WSS switch is off"));
-    }
-    drop(stream);
+/// What the account's core does with a connection the front handed over (non-blocking, its ClientHello unread): the
+/// WSS link ([`crate::wss::WssLinks::hand`]). TLS with the core's own authority (or its configured certificate),
+/// WebSocket inside, and the link's handshake with the window key bound to the exporter value of that TLS connection.
+/// A core whose WSS switch is off refuses it.
+pub fn handed(stream: std::net::TcpStream, wss: &crate::wss::WssLinks) {
+    wss.hand(stream);
 }

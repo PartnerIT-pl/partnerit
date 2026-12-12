@@ -98,6 +98,9 @@ pub enum HandshakeError {
     /// The window's side of a pairing: the core's proof of the code does not check, so the core is not the one the
     /// code came from.
     BadPairingProof,
+    /// The window's side of WSS: the core's certificate is not of the authority this window pinned for it, or a pairing
+    /// core's certificate does not verify against the authority it sent.
+    UntrustedCertificate,
     /// The core refused the link: a refusal received by the window, or one the core's program gave
     /// ([`Verified::refuse`]).
     Refused { code: String, message: String },
@@ -118,6 +121,7 @@ impl HandshakeError {
             HandshakeError::NoPairingCode => "no_pairing_code",
             HandshakeError::PairingUnavailable => "pairing_unavailable",
             HandshakeError::BadPairingProof => "bad_pairing_proof",
+            HandshakeError::UntrustedCertificate => "untrusted_certificate",
             HandshakeError::Refused { code, .. } => code,
         }
     }
@@ -138,6 +142,7 @@ impl HandshakeError {
             HandshakeError::NoPairingCode => "this core has no valid pairing code; run `partnerit-core pair` on the core's computer".into(),
             HandshakeError::PairingUnavailable => "the core could not read its pairing code".into(),
             HandshakeError::BadPairingProof => "the core's proof of the pairing code does not check".into(),
+            HandshakeError::UntrustedCertificate => "the core's certificate is not of the authority this window trusts for it".into(),
             HandshakeError::Refused { message, .. } => message.clone(),
         }
     }
@@ -275,14 +280,18 @@ struct ProofMsg {
     pairing_proof: Option<String>,
 }
 
-/// The core's side of a pairing, sent before the welcome once the key is added. An object, so later transports can
-/// carry more in it (the core's certificate authority on WSS).
+/// The core's side of a pairing, sent before the welcome once the key is added.
 #[derive(Serialize, Deserialize)]
 struct PairedMsg {
     #[serde(rename = "type")]
     kind: String,
     /// The core's proof of the pairing code.
     proof: String,
+    /// On WSS, the certificate (DER) of the authority the window pins. It is not in the proof: it travels inside the TLS
+    /// connection whose exporter value both code proofs cover, so only the endpoint that proved the code can have sent
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authority: Option<String>,
 }
 
 /// A pairing or a revocation of a window key on a core, as the welcome lists them for the windows that did not see
@@ -525,6 +534,11 @@ pub struct Incoming {
     pub binding: Vec<u8>,
     /// Who the attempt limits count against: the peer's address on WSS, the transport's name elsewhere.
     pub source: String,
+    /// The certificate (DER) of the authority the window pins for this core: on WSS, the core's own certificate
+    /// authority or the last certificate of its configured chain; `None` elsewhere. A pairing window receives it with
+    /// the core's proof of the code (`paired`), and only then, so the window pins it only after the code proof over the
+    /// binding value checked.
+    pub authority: Option<Vec<u8>>,
 }
 
 /// Limits on handshakes per source.
@@ -633,6 +647,7 @@ struct PairingState {
     core_nonce: [u8; 32],
     window_nonce: [u8; 32],
     binding: Vec<u8>,
+    authority: Option<Vec<u8>>,
 }
 
 /// Accepts links for one core.
@@ -776,9 +791,10 @@ impl Acceptor {
             return Err(HandshakeError::BadSignature);
         }
         let hello = Hello { window_id: h.window.id, key, resume, desktop: h.desktop, x11: h.x11 };
-        if self.keys.accepts(&hello.key) {
-            // A window that asked to pair with a key the core already accepts is simply welcomed; its code is not
-            // spent.
+        // A window that asked to pair with a key the core already accepts is simply welcomed; its code is not spent.
+        // Except where the pairing delivers an authority to pin (WSS): there the code is proved even for a known key,
+        // since the window may have lost its pinned authority, and only a code proof lets it pin one.
+        if self.keys.accepts(&hello.key) && (window_nonce.is_none() || incoming.authority.is_none()) {
             return Ok((transport, hello, None));
         }
         let Some(window_nonce) = window_nonce else { return Err(HandshakeError::KeyNotAccepted) };
@@ -796,7 +812,7 @@ impl Acceptor {
         match check {
             Ok(CodeCheck::Matched) => {
                 let code = matched.expect("set by the match");
-                Ok((transport, hello, Some(PairingState { code, core_nonce: nonce, window_nonce, binding: incoming.binding.clone() })))
+                Ok((transport, hello, Some(PairingState { code, core_nonce: nonce, window_nonce, binding: incoming.binding.clone(), authority: incoming.authority.clone() })))
             }
             Ok(CodeCheck::Wrong) => Err(HandshakeError::WrongPairingCode),
             Ok(CodeCheck::NoCode) => Err(HandshakeError::NoPairingCode),
@@ -881,7 +897,8 @@ where
             }
             let input = ProofInput { key: &self.hello.key, core_nonce: &p.core_nonce, window_nonce: &p.window_nonce, instance: &self.config.instance, binding: &p.binding };
             let proof = pairing::prove(&p.code, Role::Core, &input);
-            write_message(&mut self.write, &PairedMsg { kind: "paired".into(), proof: key::encode(&proof) }).await?;
+            let authority = p.authority.as_deref().map(key::encode);
+            write_message(&mut self.write, &PairedMsg { kind: "paired".into(), proof: key::encode(&proof), authority }).await?;
         }
         let core = CoreInfo { instance: self.config.instance.clone(), host: self.config.host.clone(), account: self.config.account.clone(), version: VERSION.into() };
         let msg = WelcomeOut {
@@ -945,6 +962,8 @@ pub struct Welcomed {
     pub transports: Vec<Transport>,
     /// Whether this handshake paired the window's key (and the core proved that it knows the code).
     pub paired: bool,
+    /// The certificate (DER) of the authority the core sent with its proof of the code (WSS pairing only).
+    pub authority: Option<Vec<u8>>,
     /// The pairings and revocations on this core that no window has seen yet, newest last.
     pub key_changes: Vec<KeyChange>,
 }
@@ -1021,6 +1040,7 @@ where
         return Err(e);
     }
     let mut paired = false;
+    let mut authority = None;
     if message_type(&m).as_deref() == Some("paired") {
         let Some((code, input)) = &pairing else { return Err(HandshakeError::Malformed("the core sent `paired` to a window that did not ask to pair")) };
         let p: PairedMsg = serde_json::from_slice(&m).map_err(|_| HandshakeError::Malformed("`paired` does not have the expected shape"))?;
@@ -1028,6 +1048,10 @@ where
         if !pairing::proof_checks(code, Role::Core, input, &proof) {
             return Err(HandshakeError::BadPairingProof);
         }
+        authority = match p.authority {
+            Some(text) => Some(key::decode_vec(&text).ok_or(HandshakeError::Malformed("the authority in `paired` is not base64"))?),
+            None => None,
+        };
         paired = true;
         m = read_message(read).await?;
         if let Some(e) = refusal_of(&m) {
@@ -1053,6 +1077,7 @@ where
         outlives_logout: w.outlives_logout,
         transports: w.transports,
         paired,
+        authority,
         key_changes: w.key_changes,
     })
 }

@@ -55,6 +55,7 @@ impl Core {
             work_mode: partnerit_core::work_mode::WorkModeConfig::fixed(login.as_ref().map(|l| l.server.clone())),
             login,
             switches,
+            wss_tls: Default::default(),
             display: true,
         };
         let program = rt::block_on(Program::start(settings)).expect("the core starts");

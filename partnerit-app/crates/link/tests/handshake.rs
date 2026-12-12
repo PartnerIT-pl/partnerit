@@ -190,7 +190,7 @@ async fn a_signature_of_another_nonce_instance_or_binding_is_refused() {
     let mut config = config();
     config.transports = vec![Transport::Wss];
     let acceptor = acceptor_for(&key.public(), config, Attempts::default());
-    let wss = |binding: &[u8]| Incoming { stated: Stated::ByCore(Transport::Wss), binding: binding.to_vec(), source: "203.0.113.9".into() };
+    let wss = |binding: &[u8]| Incoming { stated: Stated::ByCore(Transport::Wss), binding: binding.to_vec(), source: "203.0.113.9".into(), authority: None };
 
     // Replays: a proof the window made for another challenge (an earlier nonce, another core's instance) or for another
     // TLS connection's exporter value.

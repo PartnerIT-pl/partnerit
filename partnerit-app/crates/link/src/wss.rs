@@ -1,0 +1,543 @@
+//! The WSS transport (`PROTOCOL.md`, section 1, "WSS"): TLS 1.3 with the core's own certificate authority, WebSocket
+//! inside, and the link's handshake with the window key bound to the TLS exporter value.
+//!
+//! **The core's side** ([`ServerTls`], [`accept`]). The front listener hands the account's core a TCP connection whose
+//! ClientHello is still unread; the core terminates TLS itself. Its certificate comes from its own authority, made at
+//! the first start of a core whose WSS switch is set ([`ServerTls::own_authority`]): for every server name a window
+//! asks for (`<account>.<jumphost>`, set by the window) the core issues a certificate of that authority, so no name has
+//! to be configured. A company certificate may replace it ([`ServerTls::certificate`]); the last certificate of its
+//! chain file is then the authority windows pin. Inside TLS the window opens a WebSocket on [`PATH`], and the link's
+//! bytes travel as binary messages. The handshake's binding value is the TLS exporter value of that connection
+//! ([`EXPORTER_LABEL`]), so a window key's signature or a pairing proof made for one TLS connection opens no other,
+//! and a man in the middle, who holds two TLS connections with two exporter values, cannot pass either on.
+//! Behind a TLS-terminating proxy the exporter values of the two ends differ by design; [`ServerTls::behind_proxy`]
+//! drops the binding (the binding value is empty), which is weaker: a signature is then bound to the core's nonce
+//! alone, and the proxy sees the link in plaintext.
+//!
+//! **The window's side** ([`Target`], [`connect`], [`pair`]). The window sets the server name `<account>.<jumphost>`
+//! itself and trusts exactly one authority per core: the one it pinned when it paired, as the only trust anchor of the
+//! standard verifier (rustls' WebPKI verifier). A certificate of any other authority ends the TLS handshake. Pairing
+//! (the code typed into the window) accepts a certificate the window has not pinned yet, but the handshake signatures
+//! are still verified with the presented certificate's key ([`PairingVerifier`], as the RDP client's verifier of
+//! job-yd4.1, never an "accept any" verifier). The core sends its authority with its proof of the code; the window
+//! pins it only after that proof over the exporter value checked and after the presented certificate verifies against
+//! that authority for the server name ([`pair`]).
+
+use crate::conn::Options;
+use crate::handshake::{self, HandshakeError, Incoming, Stated, Transport, WindowHello, Welcomed, WINDOW_TIME_LIMIT};
+use crate::pairing::{PairingCode, PAIRING_TIME_LIMIT};
+use crate::window::{Questions, WindowEnd};
+use futures_util::{SinkExt, StreamExt};
+use rcgen::{BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use std::collections::HashMap;
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
+use tokio_rustls::rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use tokio_rustls::rustls::client::WebPkiServerVerifier;
+use tokio_rustls::rustls::crypto::CryptoProvider;
+use tokio_rustls::rustls::pki_types::pem::PemObject;
+use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use tokio_rustls::rustls::server::{ClientHello, ResolvesServerCert};
+use tokio_rustls::rustls::sign::CertifiedKey;
+use tokio_rustls::rustls::{self, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
+use zeroize::Zeroizing;
+
+/// The front listener's port on a jumphost.
+pub const PORT: u16 = 7443;
+/// The WebSocket's path; the core answers any other with 404.
+pub const PATH: &str = "/partnerit-link";
+/// The label of the TLS exporter value that binds the handshake to the connection (RFC 8446, section 7.5; a label
+/// outside the IANA registry starts with `EXPORTER`).
+pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-PartnerIT-link-binding";
+const BINDING_LEN: usize = 32;
+/// The directory of the core's own authority under its data directory, and its two files (PEM; the key 0600).
+pub const AUTHORITY_DIR: &str = "wss";
+const AUTHORITY_CERT: &str = "authority.pem";
+const AUTHORITY_KEY: &str = "authority.key";
+/// The most server names whose certificates the core keeps issued; past it the cache starts again.
+const MAX_NAMES: usize = 64;
+/// The longest server name the core issues a certificate for.
+const MAX_NAME: usize = 253;
+/// One WebSocket message carries at most one read of the link's stream.
+const CHUNK: usize = 64 * 1024;
+/// The largest WebSocket message either end accepts.
+const MAX_MESSAGE: usize = 2 * CHUNK;
+/// The buffer between the WebSocket and the link's end.
+const PIPE: usize = 256 * 1024;
+
+/// The crypto provider of every WSS connection: aws-lc-rs, built explicitly (never installed as the process default).
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+fn tls_error(what: &str, e: impl fmt::Display) -> io::Error {
+    io::Error::other(format!("{what}: {e}"))
+}
+
+fn ws_config() -> WebSocketConfig {
+    WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE))
+}
+
+/// The exporter value of a TLS connection.
+fn exporter<D>(conn: &rustls::ConnectionCommon<D>) -> io::Result<Vec<u8>> {
+    conn.export_keying_material([0u8; BINDING_LEN], EXPORTER_LABEL, None).map(|b| b.to_vec()).map_err(|e| tls_error("the TLS exporter value", e))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The core's side.
+
+/// The core's TLS: its certificates and the authority a pairing window pins.
+pub struct ServerTls {
+    config: Arc<rustls::ServerConfig>,
+    authority: Vec<u8>,
+    behind_proxy: bool,
+}
+
+impl fmt::Debug for ServerTls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerTls").field("authority_len", &self.authority.len()).field("behind_proxy", &self.behind_proxy).finish_non_exhaustive()
+    }
+}
+
+impl ServerTls {
+    /// The core's own authority in `dir` (made there at the first call: an ECDSA P-256 key, 0600, and its self-signed
+    /// certificate named `name`), issuing a certificate for every server name a window asks for.
+    pub fn own_authority(dir: &Path, name: &str) -> io::Result<ServerTls> {
+        let (cert, key) = load_or_make_authority(dir, name)?;
+        let issuer = Issuer::from_ca_cert_der(&cert, key).map_err(|e| tls_error("the core's authority", e))?;
+        let provider = provider();
+        let resolver = ByName { issuer, provider: provider.clone(), names: Mutex::default() };
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| tls_error("the TLS configuration", e))?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(resolver));
+        Ok(ServerTls { config: Arc::new(config), authority: cert.to_vec(), behind_proxy: false })
+    }
+
+    /// A configured certificate in place of the core's own authority: `cert` holds the chain (PEM, the core's
+    /// certificate first) up to the authority windows pin, which is its last certificate; `key` holds the key (PEM).
+    pub fn certificate(cert: &Path, key: &Path) -> io::Result<ServerTls> {
+        let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert)
+            .and_then(|i| i.collect::<Result<_, _>>())
+            .map_err(|e| tls_error(&format!("the certificate {}", cert.display()), format!("{e:?}")))?;
+        let authority = chain.last().ok_or_else(|| io::Error::other(format!("the certificate file {} holds no certificate", cert.display())))?.to_vec();
+        let key = PrivateKeyDer::from_pem_file(key).map_err(|e| tls_error(&format!("the key {}", key.display()), format!("{e:?}")))?;
+        let config = rustls::ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| tls_error("the TLS configuration", e))?
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .map_err(|e| tls_error("the certificate and its key", e))?;
+        Ok(ServerTls { config: Arc::new(config), authority, behind_proxy: false })
+    }
+
+    /// Behind a TLS-terminating proxy: the handshake's binding value is empty (see the module).
+    pub fn behind_proxy(mut self, on: bool) -> ServerTls {
+        self.behind_proxy = on;
+        self
+    }
+
+    /// The certificate (DER) of the authority a pairing window pins.
+    pub fn authority(&self) -> &[u8] {
+        &self.authority
+    }
+}
+
+/// Reads the authority in `dir`, or makes it when its files are not there.
+fn load_or_make_authority(dir: &Path, name: &str) -> io::Result<(CertificateDer<'static>, KeyPair)> {
+    let (cert_path, key_path) = (dir.join(AUTHORITY_CERT), dir.join(AUTHORITY_KEY));
+    if cert_path.exists() && key_path.exists() {
+        let cert = CertificateDer::from_pem_file(&cert_path).map_err(|e| tls_error(&format!("{}", cert_path.display()), format!("{e:?}")))?;
+        let key = PrivatePkcs8KeyDer::from_pem_file(&key_path).map_err(|e| tls_error(&format!("{}", key_path.display()), format!("{e:?}")))?;
+        let key = KeyPair::try_from(&key).map_err(|e| tls_error(&format!("{}", key_path.display()), e))?;
+        return Ok((cert, key));
+    }
+    private_dir(dir)?;
+    let key = KeyPair::generate().map_err(|e| tls_error("the authority's key", e))?;
+    let mut params = CertificateParams::new(Vec::<String>::new()).map_err(|e| tls_error("the authority's certificate", e))?;
+    params.distinguished_name.push(DnType::CommonName, name);
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature];
+    let cert = params.self_signed(&key).map_err(|e| tls_error("the authority's certificate", e))?;
+    // The key first: a certificate without its key is never left behind as a valid pair.
+    write_private(&key_path, &pem("PRIVATE KEY", &key.serialize_der()))?;
+    write_private(&cert_path, &pem("CERTIFICATE", cert.der()))?;
+    Ok((cert.der().clone(), key))
+}
+
+fn pem(label: &str, der: &[u8]) -> Zeroizing<String> {
+    use base64::Engine;
+    let text = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(der));
+    let mut out = Zeroizing::new(format!("-----BEGIN {label}-----\n"));
+    for line in text.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+        out.push('\n');
+    }
+    out.push_str(&format!("-----END {label}-----\n"));
+    out
+}
+
+#[cfg(unix)]
+fn private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+/// Writes a file readable by its owner alone, through a temporary file renamed into place.
+fn write_private(path: &Path, text: &str) -> io::Result<()> {
+    let tmp: PathBuf = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = options.open(&tmp)?;
+    io::Write::write_all(&mut f, text.as_bytes())?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Issues, for the server name of each ClientHello, a certificate of the core's authority.
+struct ByName {
+    issuer: Issuer<'static, KeyPair>,
+    provider: Arc<CryptoProvider>,
+    names: Mutex<HashMap<String, Arc<CertifiedKey>>>,
+}
+
+impl fmt::Debug for ByName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ByName").finish_non_exhaustive()
+    }
+}
+
+impl ByName {
+    fn issue(&self, name: &str) -> Option<Arc<CertifiedKey>> {
+        let key = KeyPair::generate().ok()?;
+        let mut params = CertificateParams::new(vec![name.to_string()]).ok()?;
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.is_ca = IsCa::NoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        let cert = params.signed_by(&key, &self.issuer).ok()?;
+        let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+        let signing = self.provider.key_provider.load_private_key(der).ok()?;
+        Some(Arc::new(CertifiedKey::new(vec![cert.der().clone()], signing)))
+    }
+}
+
+impl ResolvesServerCert for ByName {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        // No server name, no certificate: the window always sets one, and the front routed by it.
+        let name = hello.server_name()?.to_ascii_lowercase();
+        if name.is_empty() || name.len() > MAX_NAME {
+            return None;
+        }
+        let mut names = self.names.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(k) = names.get(&name) {
+            return Some(k.clone());
+        }
+        let issued = self.issue(&name)?;
+        if names.len() >= MAX_NAMES {
+            names.clear();
+        }
+        names.insert(name, issued.clone());
+        Some(issued)
+    }
+}
+
+/// Runs TLS and the WebSocket handshake on a connection the core accepted (a connection handed over by the front, its
+/// ClientHello unread) and returns the link's byte stream with the [`Incoming`] the core's acceptor takes: the
+/// transport known by the core (`wss`), the exporter value as the binding (empty behind a proxy), `source` for the
+/// attempt limits and the authority a pairing window pins. The caller bounds its time.
+pub async fn accept<S>(stream: S, source: String, tls: &ServerTls) -> io::Result<(DuplexStream, Incoming)>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let tls_stream = tokio_rustls::TlsAcceptor::from(tls.config.clone()).accept(stream).await?;
+    let binding = if tls.behind_proxy { Vec::new() } else { exporter(tls_stream.get_ref().1)? };
+    let only_the_link = |req: &Request, res: Response| -> Result<Response, ErrorResponse> {
+        if req.uri().path() == PATH {
+            Ok(res)
+        } else {
+            let mut refusal = ErrorResponse::new(None);
+            *refusal.status_mut() = StatusCode::NOT_FOUND;
+            Err(refusal)
+        }
+    };
+    let ws = tokio_tungstenite::accept_hdr_async_with_config(tls_stream, only_the_link, Some(ws_config())).await.map_err(|e| tls_error("the WebSocket handshake", e))?;
+    let incoming = Incoming { stated: Stated::ByCore(Transport::Wss), binding, source, authority: Some(tls.authority.clone()) };
+    Ok((bridge(ws), incoming))
+}
+
+/// The link's byte stream over a WebSocket: what the link writes goes out as binary messages, and the binary messages
+/// that come in are what it reads. Either direction ending ends both.
+fn bridge<S>(ws: WebSocketStream<S>) -> DuplexStream
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (ours, theirs) = tokio::io::duplex(PIPE);
+    tokio::spawn(async move {
+        let (mut sink, mut messages) = ws.split();
+        let (mut from_link, mut to_link) = tokio::io::split(theirs);
+        let out = async {
+            // The link's frames may carry secrets (answers, tokens); the buffer is zeroed when the bridge ends.
+            let mut buf = Zeroizing::new(vec![0u8; CHUNK]);
+            loop {
+                match from_link.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if sink.send(Message::binary(buf[..n].to_vec())).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = sink.send(Message::Close(None)).await;
+            let _ = sink.close().await;
+        };
+        let inbound = async {
+            while let Some(Ok(m)) = messages.next().await {
+                match m {
+                    Message::Binary(b) => {
+                        if to_link.write_all(&b).await.is_err() {
+                            break;
+                        }
+                    }
+                    Message::Ping(_) | Message::Pong(_) => {}
+                    // Text is not part of the link; a close ends it.
+                    _ => break,
+                }
+            }
+            let _ = to_link.shutdown().await;
+        };
+        tokio::select! {
+            _ = out => {}
+            _ = inbound => {}
+        }
+    });
+    ours
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The window's side.
+
+/// A core reached over WSS, as the window's core entry names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// The jumphost: a DNS name or an address, as the window connects to it.
+    pub host: String,
+    pub port: u16,
+    /// The core's account on the jumphost: the first label of the server name.
+    pub account: String,
+    /// The core runs behind a TLS-terminating proxy: no binding value (see the module).
+    pub behind_proxy: bool,
+}
+
+impl Target {
+    pub fn new(host: &str, account: &str) -> Target {
+        Target { host: host.into(), port: PORT, account: account.into(), behind_proxy: false }
+    }
+
+    /// The server name the window sets: `<account>.<jumphost>`. The front reads the account from it.
+    pub fn server_name(&self) -> String {
+        format!("{}.{}", self.account, self.host.trim_end_matches('.'))
+    }
+}
+
+/// What the window trusts of a core's certificate.
+#[derive(Clone, Copy, Debug)]
+pub enum Trust<'a> {
+    /// The pinned authority (DER) of a paired core: the only trust anchor of the standard verifier.
+    Pinned(&'a [u8]),
+    /// A pairing: any certificate whose key signs the handshake ([`PairingVerifier`]); decided after the code proof.
+    Pairing,
+}
+
+/// A WSS connection the window opened, before the link's handshake.
+pub struct Opened {
+    /// The link's byte stream.
+    pub stream: DuplexStream,
+    /// The binding value the window signs: the exporter value, empty behind a proxy.
+    pub binding: Vec<u8>,
+    /// What the core presented, recorded on a pairing.
+    presented: Option<Presented>,
+}
+
+impl fmt::Debug for Opened {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Opened").field("binding_len", &self.binding.len()).finish_non_exhaustive()
+    }
+}
+
+/// The certificate chain a core presented.
+#[derive(Clone, Debug)]
+struct Presented {
+    end_entity: CertificateDer<'static>,
+    intermediates: Vec<CertificateDer<'static>>,
+}
+
+/// The verifier of a pairing: the certificate is recorded and decided after the code proof, and the handshake
+/// signatures (TLS 1.3 CertificateVerify) are verified by the crypto provider with the presented certificate's key, so
+/// a server that does not hold the key of the certificate it shows ends the handshake. The same design as the RDP
+/// client's verifier (crates/rdp/src/tls.rs, job-yd4.1); unlike it, there is no chain check here at all, because the
+/// only authority a WSS core may use is the one it proves with the code.
+#[derive(Debug)]
+pub struct PairingVerifier {
+    provider: Arc<CryptoProvider>,
+    presented: Mutex<Option<Presented>>,
+}
+
+impl PairingVerifier {
+    fn new(provider: Arc<CryptoProvider>) -> PairingVerifier {
+        PairingVerifier { provider, presented: Mutex::new(None) }
+    }
+
+    fn presented(&self) -> Option<Presented> {
+        self.presented.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+impl ServerCertVerifier for PairingVerifier {
+    fn verify_server_cert(&self, end_entity: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
+        *self.presented.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(Presented { end_entity: end_entity.clone().into_owned(), intermediates: intermediates.iter().map(|c| c.clone().into_owned()).collect() });
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// The standard verifier with `authority` as its only trust anchor.
+fn pinned_verifier(provider: Arc<CryptoProvider>, authority: &[u8]) -> io::Result<Arc<WebPkiServerVerifier>> {
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(authority.to_vec())).map_err(|e| tls_error("the pinned authority", e))?;
+    WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider).build().map_err(|e| tls_error("the pinned authority", e))
+}
+
+fn server_name(target: &Target) -> io::Result<ServerName<'static>> {
+    ServerName::try_from(target.server_name()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a valid server name", target.server_name())))
+}
+
+/// Opens TLS and the WebSocket to a core on `stream` (a TCP connection to the jumphost's front, or any stream in
+/// tests). With [`Trust::Pinned`] a certificate of another authority ends the TLS handshake.
+pub async fn open<S>(stream: S, target: &Target, trust: Trust<'_>) -> io::Result<Opened>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let provider = provider();
+    let builder = rustls::ClientConfig::builder_with_provider(provider.clone()).with_protocol_versions(&[&rustls::version::TLS13]).map_err(|e| tls_error("the TLS configuration", e))?;
+    let (mut config, pairing) = match trust {
+        Trust::Pinned(authority) => (builder.with_webpki_verifier(pinned_verifier(provider, authority)?).with_no_client_auth(), None),
+        Trust::Pairing => {
+            let v = Arc::new(PairingVerifier::new(provider));
+            (builder.dangerous().with_custom_certificate_verifier(v.clone()).with_no_client_auth(), Some(v))
+        }
+    };
+    // Every connection is a full handshake, so the pairing verifier always sees the certificate.
+    config.resumption = rustls::client::Resumption::disabled();
+    let name = server_name(target)?;
+    let tls_stream = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, stream).await?;
+    let binding = if target.behind_proxy { Vec::new() } else { exporter(tls_stream.get_ref().1)? };
+    let presented = match &pairing {
+        Some(v) => Some(v.presented().ok_or_else(|| io::Error::other("the core presented no certificate"))?),
+        None => None,
+    };
+    let request = format!("wss://{}{PATH}", target.server_name());
+    let (ws, _) = tokio_tungstenite::client_async_with_config(request, tls_stream, Some(ws_config())).await.map_err(|e| tls_error("the WebSocket handshake", e))?;
+    Ok(Opened { stream: bridge(ws), binding, presented })
+}
+
+/// A failure to open the connection as the handshake reports it: a certificate the window does not trust is
+/// `untrusted_certificate`, anything else the link was lost.
+fn open_error(e: io::Error) -> HandshakeError {
+    let tls = e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>());
+    if matches!(tls, Some(rustls::Error::InvalidCertificate(_))) {
+        return HandshakeError::UntrustedCertificate;
+    }
+    HandshakeError::Io(e)
+}
+
+async fn within<T>(limit: Duration, f: impl std::future::Future<Output = Result<T, HandshakeError>>) -> Result<T, HandshakeError> {
+    tokio::time::timeout(limit, f).await.unwrap_or(Err(HandshakeError::Timeout))
+}
+
+/// Links a paired core on `stream`: TLS trusting only `authority`, the WebSocket, and the handshake with the window key
+/// bound to the exporter value.
+pub async fn connect_over<S>(stream: S, target: &Target, authority: &[u8], hello: &WindowHello<'_>, time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let opened = within(time_limit, async { open(stream, target, Trust::Pinned(authority)).await.map_err(open_error) }).await?;
+    handshake::connect_stream(opened.stream, hello, &opened.binding, time_limit, opts).await
+}
+
+/// Pairs with a core on `stream` with the code the person typed, and links it. Returns the authority to pin in
+/// [`Welcomed::authority`]: present only when the core proved the code over this connection's exporter value and the
+/// certificate it presented verifies against that authority for the server name.
+pub async fn pair_over<S>(stream: S, target: &Target, code: &PairingCode, hello: &WindowHello<'_>, time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let opened = within(time_limit, async { open(stream, target, Trust::Pairing).await.map_err(open_error) }).await?;
+    let presented = opened.presented.clone().ok_or(HandshakeError::UntrustedCertificate)?;
+    let (welcomed, end, questions) = handshake::pair_stream(opened.stream, hello, code, &opened.binding, time_limit, opts).await?;
+    let checked = match (&welcomed.paired, &welcomed.authority) {
+        (true, Some(authority)) => chain_checks(authority, &presented, target),
+        _ => false,
+    };
+    if !checked {
+        end.close();
+        return Err(HandshakeError::UntrustedCertificate);
+    }
+    Ok((welcomed, end, questions))
+}
+
+/// Whether the presented chain verifies against `authority` for the target's server name with the standard verifier.
+fn chain_checks(authority: &[u8], presented: &Presented, target: &Target) -> bool {
+    let (Ok(verifier), Ok(name)) = (pinned_verifier(provider(), authority), server_name(target)) else { return false };
+    verifier.verify_server_cert(&presented.end_entity, &presented.intermediates, &name, &[], UnixTime::now()).is_ok()
+}
+
+async fn tcp(target: &Target) -> Result<tokio::net::TcpStream, HandshakeError> {
+    let s = tokio::net::TcpStream::connect((target.host.as_str(), target.port)).await.map_err(HandshakeError::Io)?;
+    let _ = s.set_nodelay(true);
+    Ok(s)
+}
+
+/// [`connect_over`] a TCP connection to the jumphost's front, within [`WINDOW_TIME_LIMIT`].
+pub async fn connect(target: &Target, authority: &[u8], hello: &WindowHello<'_>, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    let stream = within(WINDOW_TIME_LIMIT, tcp(target)).await?;
+    connect_over(stream, target, authority, hello, WINDOW_TIME_LIMIT, opts).await
+}
+
+/// [`pair_over`] a TCP connection to the jumphost's front, within [`PAIRING_TIME_LIMIT`].
+pub async fn pair(target: &Target, code: &PairingCode, hello: &WindowHello<'_>, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    let stream = within(WINDOW_TIME_LIMIT, tcp(target)).await?;
+    pair_over(stream, target, code, hello, PAIRING_TIME_LIMIT, opts).await
+}

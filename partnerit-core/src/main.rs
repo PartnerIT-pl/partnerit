@@ -555,6 +555,7 @@ fn serve_main() -> i32 {
         hooks: Default::default(),
         login: config.server().map(|server| partnerit_core::login::LoginSettings::new(server, config.refresh_token().and_then(partnerit_core::login::RefreshTokenPlace::parse).unwrap_or(partnerit_core::login::RefreshTokenPlace::Window))),
         switches: config.switches(),
+        wss_tls: partnerit_core::wss::WssTls { cert: config.tls_cert().map(Into::into), key: config.tls_key().map(Into::into), behind_proxy: config.behind_proxy() },
         display: config.display(),
         work_mode: partnerit_core::work_mode::WorkModeConfig {
             user_file: args.files.user.clone(),
@@ -580,8 +581,8 @@ fn serve_main() -> i32 {
     #[cfg(target_os = "linux")]
     if places.link == partnerit_link::Places::Account {
         use partnerit_core::front::handoff;
-        let switches = config.switches();
-        runtime.spawn(handoff::serve_handed(handoff::SOCKET.into(), handoff::RETRY, move |s| handoff::handed(s, switches)));
+        let wss = program.wss();
+        runtime.spawn(handoff::serve_handed(handoff::SOCKET.into(), handoff::RETRY, move |s| handoff::handed(s, &wss)));
     }
     let why = runtime.block_on(async {
         let signals = async {

@@ -129,12 +129,16 @@ the connection's descriptor with `SCM_RIGHTS` over its `SOCK_SEQPACKET` socket `
 to the core whose peer credentials are that account's. The account's core (not a core with `--state-dir`) links itself
 to that socket, again every 5 s while it is not there, after checking that the front's user owns the socket and that
 its directory is writable by its owner alone. The limits: 60 connections per source and 60 per account a minute, 16
-open per source, 1024 open in all. The core's handling of what it is handed (TLS, WebSocket and the window key bound to
-the exporter) is still to come: until then it closes those connections and logs why.
+open per source, 1024 open in all. A core whose `wss` switch is set serves what it is handed (`src/wss.rs`,
+`partnerit_link::wss`): TLS 1.3 with its own certificate authority (made at its first start with the switch set, in
+`<data>/wss/authority.pem` and `authority.key`, 0600) or the `tls_cert`/`tls_key` chain, a WebSocket on
+`/partnerit-link`, and the link's handshake with the window key bound to the TLS exporter value (dropped with
+`behind_proxy`). A window pairs over it with a code from `partnerit-core pair`, and the core sends its authority with
+its proof of the code. With the switch off the core closes a handed connection before TLS and logs why.
 
 Status: in progress. `serve`, `start`, `stop`, `pair` and `windows` work on Linux in the standalone mode and in the
-server mode; a window pairs on the local socket. Still to come: single sign-on by delegation, pairing over SSH, WSS and
-RDP, `stdio`, the core on Windows (the named pipe, the lock and the detached start there), and the window as a client
+server mode; a window pairs on the local socket and over WSS. Still to come: single sign-on by delegation, pairing over
+SSH and RDP, `stdio`, the core on Windows (the named pipe, the lock and the detached start there), and the window as a client
 of the core (the window still runs the services in its own process). macOS is expected to work and is not verified; it
 has no `PR_SET_PDEATHSIG`, so there only the hangup ends a killed core's programs.
 

@@ -1,0 +1,116 @@
+//! WSS links of this core: the connections the front listener hands over (`front::handoff` on Linux), served with TLS
+//! and WebSocket by `partnerit_link::wss` and then like every other link ([`crate::Links`]).
+//!
+//! The certificate: with the WSS switch set, the core's own certificate authority in `<data>/wss/` (made at the first
+//! start of a core whose switch is set, kept after it), or the configured certificate (`tls_cert` and `tls_key`), whose
+//! last certificate is the authority windows pin. `behind_proxy` drops the exporter binding, for a core behind a
+//! TLS-terminating proxy; that is weaker (`partnerit_link::wss`).
+//!
+//! With the switch off a handed connection is closed at once, before TLS: the core then holds no certificate a window
+//! trusts, so a refusal inside TLS could not be read by the window anyway, and nothing of an unauthenticated peer is
+//! processed.
+
+use crate::Links;
+use partnerit_link::wss::{self, ServerTls};
+use partnerit_link::CORE_TIME_LIMIT;
+use partnerit_services::core_identity::CoreContext;
+use partnerit_services::rt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+
+/// Connections the core is still taking through TLS and the WebSocket at once; more are closed at once. The link's own
+/// attempt limits (per source) apply after it.
+const MAX_OPENING: usize = 32;
+
+/// The TLS settings of WSS links, from the configuration.
+#[derive(Clone, Debug, Default)]
+pub struct WssTls {
+    /// `tls_cert`: the certificate chain (PEM) in place of the core's own authority.
+    pub cert: Option<PathBuf>,
+    /// `tls_key`: its key (PEM).
+    pub key: Option<PathBuf>,
+    /// `behind_proxy`: no exporter binding.
+    pub behind_proxy: bool,
+}
+
+impl WssTls {
+    /// The core's TLS: the configured certificate, or its own authority in `data_dir` (made when missing).
+    pub fn server(&self, data_dir: &Path, core: &CoreContext) -> io::Result<ServerTls> {
+        let tls = match (&self.cert, &self.key) {
+            (Some(cert), Some(key)) => ServerTls::certificate(cert, key)?,
+            (None, None) => ServerTls::own_authority(&data_dir.join(wss::AUTHORITY_DIR), &format!("PartnerIT core {}@{}", core.account, core.host))?,
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "tls_cert and tls_key are set together or not at all")),
+        };
+        Ok(tls.behind_proxy(self.behind_proxy))
+    }
+}
+
+/// Where the front's connections go: the WSS switch, the core's TLS and the links.
+#[derive(Clone)]
+pub struct WssLinks {
+    on: bool,
+    tls: Option<Arc<ServerTls>>,
+    links: Links,
+    opening: Arc<Semaphore>,
+}
+
+impl WssLinks {
+    pub(crate) fn new(on: bool, settings: &WssTls, data_dir: &Path, core: &CoreContext, links: Links) -> WssLinks {
+        let tls = if on {
+            match settings.server(data_dir, core) {
+                Ok(t) => Some(Arc::new(t)),
+                Err(e) => {
+                    eprintln!("[PartnerIT] WSS links are refused: the core's certificate is not usable: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        WssLinks { on, tls, links, opening: Arc::new(Semaphore::new(MAX_OPENING)) }
+    }
+
+    /// The certificate (DER) of the authority a pairing window pins; `None` while WSS is off or has no certificate.
+    pub fn authority(&self) -> Option<Vec<u8>> {
+        self.tls.as_ref().map(|t| t.authority().to_vec())
+    }
+
+    /// Takes a TCP connection handed over by the front listener, its ClientHello unread: TLS, the WebSocket and the
+    /// link, on the core's runtime. Refused (closed) when the WSS switch is off, when the core has no usable
+    /// certificate and when too many connections are opening.
+    pub fn hand(&self, stream: std::net::TcpStream) {
+        // The address alone, not the port: the attempt limits count per source.
+        let source = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_else(|_| "an unknown source".into());
+        if !self.on {
+            eprintln!("[PartnerIT] a WSS connection from {source} is refused: this core's WSS switch is off");
+            return;
+        }
+        let Some(tls) = self.tls.clone() else {
+            eprintln!("[PartnerIT] a WSS connection from {source} is refused: the core has no usable certificate");
+            return;
+        };
+        let Ok(permit) = self.opening.clone().try_acquire_owned() else {
+            eprintln!("[PartnerIT] a WSS connection from {source} is refused: too many connections are opening");
+            return;
+        };
+        let links = self.links.clone();
+        rt::spawn(async move {
+            let opened = async {
+                stream.set_nonblocking(true)?;
+                let tcp = tokio::net::TcpStream::from_std(stream)?;
+                let _ = tcp.set_nodelay(true);
+                wss::accept(tcp, source.clone(), &tls).await
+            };
+            let (stream, incoming) = match tokio::time::timeout(CORE_TIME_LIMIT, opened).await {
+                Ok(Ok(o)) => o,
+                Ok(Err(e)) => return eprintln!("[PartnerIT] a WSS connection from {source} ended before its link: {e}"),
+                Err(_) => return eprintln!("[PartnerIT] a WSS connection from {source} ended before its link: TLS and the WebSocket took too long"),
+            };
+            drop(permit);
+            let (r, w) = tokio::io::split(stream);
+            links.serve(r, w, incoming).await;
+        });
+    }
+}

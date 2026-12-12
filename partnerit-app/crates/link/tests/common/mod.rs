@@ -22,7 +22,7 @@ pub fn acceptor_for(key: &WindowKey, config: CoreConfig, attempts: Attempts) -> 
 }
 
 pub fn incoming(source: &str) -> Incoming {
-    Incoming { stated: Stated::OnStream, binding: Vec::new(), source: source.into() }
+    Incoming { stated: Stated::OnStream, binding: Vec::new(), source: source.into(), authority: None }
 }
 
 pub fn welcome() -> Welcome {

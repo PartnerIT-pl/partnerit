@@ -187,7 +187,7 @@ async fn on_the_local_transport_the_window_pairs_by_itself() {
             let (stream, _) = listener.accept().await.unwrap();
             let (acceptor, keys) = (acceptor.clone(), core_keys.clone());
             tokio::spawn(async move {
-                let Ok(v) = acceptor.accept_stream(stream, Incoming { stated: Stated::OnStream, binding: Vec::new(), source: "local".into() }).await else { return };
+                let Ok(v) = acceptor.accept_stream(stream, Incoming { stated: Stated::OnStream, binding: Vec::new(), source: "local".into(), authority: None }).await else { return };
                 if v.is_pairing() {
                     keys.add(&v.hello().key);
                 }
