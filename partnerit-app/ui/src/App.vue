@@ -81,6 +81,13 @@ watch(
   </main>
   <!-- The work mode is not chosen yet: nothing else is offered, and no work has started. -->
   <ModeChoice v-else-if="app.state.screen === 'mode_choice'" />
+  <!-- No core was found and none is registered. A placeholder until the registration view exists (package 9.9b). -->
+  <main v-else-if="app.state.screen === 'core_setup'" class="center-screen" data-testid="core-setup">
+    <div class="center-column center-column-brief">
+      <h1 class="brand-heading"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></h1>
+      <p class="message">{{ t('cores.setup_none') }}</p>
+    </div>
+  </main>
   <LoginScreen v-else-if="app.state.screen === 'login'" />
   <TerminalWorkspace v-else-if="app.state.screen === 'workspace'" />
   <PasswordDialog v-if="app.state?.screen === 'workspace'" />

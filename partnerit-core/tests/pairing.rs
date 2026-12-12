@@ -199,6 +199,31 @@ fn a_revoked_key_is_refused_and_its_link_closed() {
 }
 
 #[test]
+fn a_window_revokes_its_own_key_over_its_link() {
+    let core = Core::start(Default::default());
+    let leaving = WindowKeyPair::generate().unwrap();
+    let staying = WindowKeyPair::generate().unwrap();
+    std::fs::write(core.data.join(partnerit_core::authorized::FILE), format!("{} leaving\n{} staying\n", leaving.public().to_text(), staying.public().to_text())).unwrap();
+    let socket = core.socket();
+    rt::block_on(async {
+        let (_, window, _q) = link(&socket, &leaving).await.unwrap();
+        let null = serde_json::value::RawValue::from_string("null".into()).unwrap();
+        let answer = window.call("core_window_unpair", &null).await.expect("answered before the link closes");
+        assert_eq!(serde_json::from_str::<Value>(answer.get()).unwrap(), json!({ "revoked": true }));
+        timeout(Duration::from_secs(10), window.closed()).await.expect("the core closes the link of the revoked key");
+        assert_eq!(link(&socket, &leaving).await.err().unwrap().code(), "window_key_not_accepted");
+        assert!(partnerit_core::admin::list(&core.data).iter().all(|e| e.key != leaving.public()), "only the link's own key leaves");
+        assert!(partnerit_core::admin::list(&core.data).iter().any(|e| e.key == staying.public()));
+        let rec = records(&core.data, "window_key_revoked");
+        assert_eq!(rec.len(), 1, "{rec:?}");
+        assert_eq!(rec[0]["data"]["by"], "window");
+        let (welcomed, _w, _q) = link(&socket, &staying).await.unwrap();
+        assert!(welcomed.key_changes.iter().any(|c| c.event == "window_key_revoked" && c.by == "window" && c.key == leaving.public().to_text()), "{:?}", welcomed.key_changes);
+    });
+    core.stop();
+}
+
+#[test]
 fn a_window_on_this_computer_pairs_by_itself() {
     let core = Core::start(Default::default());
     let socket = core.socket();

@@ -106,8 +106,8 @@ the core. `outlives_logout` says whether the core will outlive the account's log
 the core offers. `key_changes` (left out when empty) lists the pairings and revocations of window keys that no other
 window has seen yet, oldest first, at most 50: `{event, key, at, window?, label?, transport?, by}`, where `event` is
 `window_key_paired` or `window_key_revoked` (the kind of the change's audit record), `at` is in Unix seconds and `by`
-is `pairing` (no window was attached), `confirmed` (the attached window confirmed it) or `command` (`partnerit-core
-windows revoke`). A change leaves the list once a window with another key than the one it is about has been welcomed
+is `pairing` (no window was attached), `confirmed` (the attached window confirmed it), `command` (`partnerit-core
+windows revoke`) or `window` (the window revoked its own key with `core_window_unpair`, section 5.1). A change leaves the list once a window with another key than the one it is about has been welcomed
 with it. The window checks that `core.instance` is the one it signed and that `core.version` is its own. The
 link's frames (section 3) start with the next byte in both directions; a window may send its first call right behind
 its proof, and the core reads it once the welcome has gone out.
@@ -252,6 +252,14 @@ A message on channel 0 that is not JSON is ignored and logged by its length.
 `command` names one command of `crates/services` or an `auth.*` command; `args` are its arguments. The reply's `result`
 is the command's result. Arguments and results pass through the link as the JSON text the sender wrote: neither end
 parses or rewrites them, so the page keeps its contracts. A failed command answers with the `api` error above.
+
+The core's own commands, answered by the core and never by the services, so no agent's MCP call reaches them:
+`core_end_all`, `core_refused_steps`, `core_refused_steps_clear`, `core_work_mode`, `core_work_mode_set`, and
+`core_window_unpair`. The last revokes the key of the window on this link, when the window removes the core from its
+list: the key leaves `authorized_windows`, the revocation is an audit record (`window_key_revoked` with `by` `window`)
+and is listed for the next window that attaches, and the core closes the link at its next sweep (within seconds). It
+answers `{revoked}`, false when the key was no longer accepted; `unpair_failed` when `authorized_windows` could not be
+written. A next link with that key must pair again.
 
 ### 5.2 Events
 

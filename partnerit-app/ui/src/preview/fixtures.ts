@@ -41,6 +41,7 @@ export function appState(screen: AppState['screen'], extra: Partial<AppState> = 
     login_error: null,
     server: { url: 'https://partnerit.example.test', source: 'file', error: null, editable: true },
     persistent_store: true,
+    active_core: screen === 'core_setup' ? null : 'local',
     ...extra,
   }
 }

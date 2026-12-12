@@ -100,6 +100,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server, its own data) or "server", chosen at the first start, changeable in the settings | works on Linux |
+| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH; removing a core revokes the window's key on it | in progress: the list, pairing, linking the active core over WSS, the work-mode rule and the revocation work and are tested; one core is linked at a time, the registration and settings views are not built (the window shows a notice when it has no core), and SSH cores wait for the SSH transport |
 | Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in on the server's own page in the window's login view, whose only route to the server is the core's relay | in progress: works on Linux with the local core; the login view's design, Windows and macOS are not done |
 | Agents in terminals | the agent's CLI started by the application, with the application's tools | works on Linux |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
@@ -367,6 +368,19 @@ with `lock = true` in `/etc/partnerit-core/core.toml` pins the core's; the setti
 to its local core at the first link; `PARTNERIT_SERVER_URL` overrides it. Without an address the window starts no core
 and shows the login screen.
 
+**Cores.** At every start the window looks for a core on this computer (the `partnerit-core` installed with it, or
+one that already runs) and puts it on its list of cores. Remote cores are registered in the window: over WSS with the
+jumphost, the core's account and the one-time code that `partnerit-core pair` prints there (the window pins the core's
+certificate authority from that pairing; after `untrusted_certificate` register the same core again to pair anew), or
+over SSH with the destination and `ssh_config` options. The list is kept in `cores.json` next to `settings.json`,
+without any password, token or code. The window links one core at a time, the active one: the one you chose, else the
+local core, else the first registered one. A remote core is used only when it works in the window's work mode and with
+its server; otherwise its link state says why. Removing a core first revokes the window's key on that core over the
+link (`window_key_revoked` in its audit log); a core that cannot be reached is removed only when you force it, and its
+key then stays accepted there until `partnerit-core windows revoke` runs on it. With no core at all the window says so
+instead of starting. Status: in progress; the registration and settings views are being built, and SSH cores wait for
+the SSH transport.
+
 **Logging in.** "Log in" opens the login view: a separate window with the server's own page, where you type the
 password and the TOTP code; the core never sees them. The view keeps nothing after it closes (no cookie, no storage)
 and reaches the server only through the core: its network goes to a proxy in the window, which forwards only to the
@@ -578,8 +592,9 @@ front, its limits, the hand-off, the start of an account's core and the core's s
 with `cargo test`; the window's WSS client (pinned authority, pairing with a typed code) exists in the window side of
 `crates/link`. Together they are tested end to end on a systemd jumphost container (`tests/e2e-jumphost.sh`, cases `wss`
 and `wss-accounts`): the package's units and polkit rule, the front starting an account's core, pairing, linking with
-the pinned authority, the refusals, and two accounts behind one front. The window's list of cores, where a person
-registers a WSS core and types the code, is not built yet.
+the pinned authority, the refusals, and two accounts behind one front. The window's list of cores pairs with a WSS core
+with the typed code, pins its authority and links it (see "Cores" under "How to use it"); its registration view is
+being built.
 
 A window's key gets into `authorized_windows` by pairing. Each window installation has one Ed25519 window key, made at
 first use, whose secret half stays in the workstation's key store. `partnerit-core pair` prints a
@@ -587,7 +602,8 @@ one-time code (16 characters, valid 10 minutes, five attempts); the window prove
 it back, without the code crossing the link. A window on the same computer pairs by itself: it reads the code from
 the core's private runtime directory. While a paired window is attached, a new pairing must also be confirmed in that
 window. `partnerit-core windows list` shows the paired keys and `partnerit-core windows revoke <key>` removes one (the
-core closes that window's link within seconds). Every pairing and revocation is an
+core closes that window's link within seconds); a window that removes a core from its list revokes its own key there
+over the link (`core_window_unpair`). Every pairing and revocation is an
 audit record (`window_key_paired`, `window_key_revoked`) and is shown to the next window that attaches. Pairing keeps
 an agent of the account from attaching to the core as the window by mistake; it is not a boundary against a hostile
 program of the same account, which can read the code file too (see the protection limits).
@@ -648,7 +664,8 @@ the window (`RelayProxy` of `crates/link`) accepts requests for the server's aut
 Status: in progress. The core runs on Linux, started on demand, in the standalone mode and, with `--server`, in the
 server mode with its own login, and the window works as its client with its login view; the window's pairing dialog,
 single sign-on by delegation to further cores, the window's copies of remote cores' refresh tokens, `stdio` over SSH,
-pairing over SSH and RDP, the window's registration of WSS cores, and the core on Windows are still to come.
+pairing over SSH and RDP, the views of the window's list of cores, several cores linked at once, and the core on
+Windows are still to come.
 
 The services live in one library without a window, `partnerit-app/crates/services` (`partnerit-services`): the MCP
 host and its tools, the approval gate, the audit log, the leases, secret detection, the SSH, RDP, VNC and web sessions,
@@ -657,8 +674,10 @@ pseudo-terminals they use. They reach a person only through one interface, `UiPo
 password answers, the approval panel), and send terminal bytes and desktop pictures to a stream sink handed in when a
 view opens. `partnerit-core` implements that interface on the link.
 
-The window is only the interface. At start it loads its window key, attaches to the account's core or starts it
-detached, pairs by itself at the first link and sends its desktop's values (display, Wayland, D-Bus) in the hello. Each
+The window is only the interface. At start it loads its window key, looks for the local core and chooses its active
+core from its list of cores. The local core it attaches to or starts detached, pairs with by itself at the first link
+and sends its desktop's values (display, Wayland, D-Bus) in the hello; a registered WSS core it links with the
+authority it pinned at pairing. Each
 command of the page goes to the core by name (`ui.call`) and the core's events reach the page under their own names;
 a terminal is a byte stream of the link whose flow follows what the page has written; a desktop view (RDP, VNC, web or
 a display session) is a frame stream of the link: the core's pictures reach the page unchanged, at most three are

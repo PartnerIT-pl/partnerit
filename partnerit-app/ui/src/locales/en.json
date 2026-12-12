@@ -1428,5 +1428,8 @@
       "store_locked": "another process holds the registry or the knowledge base",
       "other": "an unexpected error"
     }
+  },
+  "cores": {
+    "setup_none": "No PartnerIT core was found on this computer, and no core is registered."
   }
 }

@@ -1,9 +1,16 @@
-//! The window's link to the local core: the window is only the interface, and everything it shows comes from the
-//! core of this account over one link (`partnerit-app/crates/link/PROTOCOL.md`).
+//! The window's link to its active core: the window is only the interface, and everything it shows comes from one
+//! core over one link (`partnerit-app/crates/link/PROTOCOL.md`). The core is the one the list of cores names as active
+//! (`cores.rs`): the local core of this account, or a remote core over WSS ([`Endpoint`]).
 //!
 //! - **The window key.** One Ed25519 pair per window installation, made at first use; its secret half is in the
 //!   workstation's key store (`partnerit_auth::WindowKeyEntry`). Development builds and the self-test keep it in
 //!   memory, so every run of theirs pairs anew with its own core. The window's id is derived from the public key.
+//! - **A remote core** ([`Endpoint::Wss`]) is linked over TLS to the jumphost's front with the authority the window
+//!   pinned when it paired (`partnerit_link::wss`); a certificate of any other authority ends the link with
+//!   `untrusted_certificate`, and the person pairs again. The window never changes a remote core's work mode: a
+//!   remote core of another work mode or server than the window's is not used, and the link state names the reason
+//!   (`core_other_mode`). An SSH entry is kept on the list, and its link reports `ssh_transport_unavailable` until the
+//!   SSH transport exists (work package 9.7).
 //! - **Attach or start.** [`CoreLink::connect`] attaches to the account's core or starts `partnerit-core serve`
 //!   detached (`partnerit_link::attach_or_start`), and links it over its socket, pairing by itself when the core does
 //!   not know the key yet (`partnerit_link::link_local`). The hello carries the person's desktop (`DISPLAY`,
@@ -11,7 +18,7 @@
 //! - **Places.** The installed window uses the account's core. A development build and the self-test start a core of
 //!   their own with explicit directories under their private directory ([`TestCore`]), configured by files there, so a
 //!   run never meets, reconfigures or stops the account's core.
-//! - **The work mode.** At every link the window compares the core's work mode with its own ([`Wanted`]): when they
+//! - **The work mode.** At every link to the local core the window compares the core's work mode with its own ([`Wanted`]): when they
 //!   differ and the core's setting is the user file's to change, the window sends the change (`core_work_mode_set`),
 //!   the core writes it and stops, and the window starts it again in the new mode. A setting the core's system file
 //!   locks (or its command line sets) wins, and the window shows it read-only.
@@ -29,7 +36,9 @@
 
 use crate::error::ApiError;
 use crate::mode::Isolation;
+use crate::cores::{self, Dialer};
 use partnerit_link::start::{probe, Holder, START_TIME_LIMIT};
+use partnerit_link::wss::Target;
 use partnerit_link::{CallError, Options, Places, Question, QuestionEvent, Secret, WindowEnd, WindowHello, WindowKeyPair};
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -147,6 +156,31 @@ impl TestCore {
     }
 }
 
+/// The core the link goes to: the entry of the list of cores that is active.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Endpoint {
+    /// The core of this account on this computer (or the test core of a development build or the self-test).
+    Local,
+    /// A remote core over WSS, with the authority (DER) the window pinned when it paired.
+    Wss { target: Target, authority: Vec<u8> },
+    /// A remote core over SSH. Kept on the list; linking it waits for the SSH transport (work package 9.7).
+    Ssh,
+}
+
+/// What the window found of a local core at its start: its program, and a core of these places that already runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LocalCore {
+    pub installed: bool,
+    pub running: bool,
+}
+
+impl LocalCore {
+    /// Whether the list of cores has the local core: its program is installed, or a core of these places runs.
+    pub fn found(&self) -> bool {
+        self.installed || self.running
+    }
+}
+
 /// A question of the core the page answers.
 struct Open {
     question: Question,
@@ -163,6 +197,7 @@ struct Inner {
     questions: BTreeMap<String, Open>,
     /// Counts the links, so a task of an older link changes nothing.
     generation: u64,
+    endpoint: Option<Endpoint>,
 }
 
 /// The window's link to its local core.
@@ -176,6 +211,8 @@ pub struct CoreLink {
     /// The resource directory, where an installed bundle may keep `partnerit-core`.
     resource_dir: Option<PathBuf>,
     inner: Mutex<Inner>,
+    /// How a WSS link reaches the jumphost's front (TCP; a test hands the connection to its own core).
+    dialer: Dialer,
     /// Called whenever the link's state, the core's work mode or its login changes.
     on_change: Mutex<Option<Arc<dyn Fn(Change) + Send + Sync>>>,
 }
@@ -234,7 +271,54 @@ impl CoreLink {
             Some(t) => (t.places(), t.serve_args()),
             None => (Places::Account, Vec::new()),
         };
-        Ok(Arc::new(CoreLink { app, key, window_id, places, serve_args, test_core, resource_dir, inner: Mutex::default(), on_change: Mutex::new(None) }))
+        Ok(Arc::new(CoreLink { app, key, window_id, places, serve_args, test_core, resource_dir, inner: Mutex::default(), dialer: cores::tcp_dialer(), on_change: Mutex::new(None) }))
+    }
+
+    /// Looks for the local core: its program (installed with the window, or the development build's) and a core that
+    /// already runs in this window's places (its lock).
+    pub fn detect_local(&self) -> LocalCore {
+        let installed = crate::sidecar::locate(self.resource_dir.as_deref()).is_ok();
+        let running = self.places.lock_dir().ok().is_some_and(|dir| matches!(probe(&dir), Ok(Holder::Ready { .. } | Holder::Starting { .. })));
+        LocalCore { installed, running }
+    }
+
+    /// The window's hello to a remote core: no desktop (a remote core gives its programs display sessions).
+    pub fn remote_hello(&self) -> WindowHello<'_> {
+        WindowHello { id: &self.window_id, key: &self.key, resume: None, desktop: None, x11: None }
+    }
+
+    /// How a WSS link reaches the jumphost.
+    pub fn dialer(&self) -> &Dialer {
+        &self.dialer
+    }
+
+    /// The core the next [`CoreLink::connect`] links.
+    pub fn endpoint(&self) -> Option<Endpoint> {
+        lock(&self.inner).endpoint.clone()
+    }
+
+    /// Whether the link goes to the local core (the one whose work mode the window sets).
+    pub fn is_local(&self) -> bool {
+        matches!(lock(&self.inner).endpoint, Some(Endpoint::Local))
+    }
+
+    /// Ends the current link (the core goes on) and names the core the next [`CoreLink::connect`] links; `None`
+    /// leaves the window without a core.
+    pub fn switch_to(&self, endpoint: Option<Endpoint>) {
+        let end = {
+            let mut inner = lock(&self.inner);
+            // A task of the ended link changes nothing from now on (see `linked`).
+            inner.generation += 1;
+            inner.questions.clear();
+            inner.mode = None;
+            inner.state = Some(LinkState::None);
+            inner.endpoint = endpoint;
+            inner.end.take()
+        };
+        if let Some(end) = end {
+            end.close();
+        }
+        self.changed(Change::Link);
     }
 
     pub fn on_change(&self, f: Arc<dyn Fn(Change) + Send + Sync>) {
@@ -308,6 +392,47 @@ impl CoreLink {
     /// Links the core in the mode the window wants: attaches to it or starts it, links it (pairing by itself), puts it
     /// in that mode when its setting is the user file's to change, and starts passing its events and questions.
     pub async fn connect(self: &Arc<Self>, wanted: Wanted) {
+        match self.endpoint() {
+            Some(Endpoint::Local) => self.connect_local(wanted).await,
+            Some(Endpoint::Wss { target, authority }) => self.connect_wss(wanted, &target, &authority).await,
+            Some(Endpoint::Ssh) => self.set_state(LinkState::Failed { code: "ssh_transport_unavailable".into(), detail: "linking a core over SSH is not available yet".into() }),
+            None => self.set_state(LinkState::None),
+        }
+    }
+
+    /// Links a remote core over WSS with the pinned authority, and uses it only when its work mode is the window's.
+    async fn connect_wss(self: &Arc<Self>, wanted: Wanted, target: &Target, authority: &[u8]) {
+        self.set_state(LinkState::Connecting);
+        let generation = lock(&self.inner).generation;
+        let (welcomed, end, questions) = match cores::link_wss(&self.dialer, target, authority, &self.remote_hello()).await {
+            Ok(l) => l,
+            Err(e) => return self.set_state_of(generation, LinkState::Failed { code: e.code().to_string(), detail: e.to_string() }),
+        };
+        let mode = match end.call(crate::app_state::CORE_WORK_MODE, &RawValue::from_string("null".into()).expect("valid")).await {
+            Ok(raw) => serde_json::from_str::<CoreMode>(raw.get()).ok(),
+            Err(_) => None,
+        };
+        if let Err((code, detail)) = remote_mode_allowed(mode.as_ref(), &wanted) {
+            end.close();
+            return self.set_state_of(generation, LinkState::Failed { code: code.into(), detail });
+        }
+        if lock(&self.inner).generation != generation {
+            // The person chose another core while this one was being linked.
+            end.close();
+            return;
+        }
+        self.linked(welcomed, end, questions, mode).await;
+    }
+
+    /// Sets the state unless the window switched to another core since `generation`.
+    fn set_state_of(&self, generation: u64, state: LinkState) {
+        if lock(&self.inner).generation == generation {
+            self.set_state(state);
+        }
+    }
+
+    /// Links the local core (attach or start), in the work mode the window wants.
+    async fn connect_local(self: &Arc<Self>, wanted: Wanted) {
         self.set_state(LinkState::Connecting);
         let failed = |code: &str, detail: String| LinkState::Failed { code: code.to_string(), detail };
         let program = match crate::sidecar::locate(self.resource_dir.as_deref()) {
@@ -527,6 +652,21 @@ impl CoreLink {
     }
 }
 
+/// The work-mode rule for a remote core: a window in the server mode uses only cores of its server, a window in the
+/// standalone mode only standalone cores. `Err` is the code and the reason the link state shows.
+pub fn remote_mode_allowed(core: Option<&CoreMode>, wanted: &Wanted) -> Result<(), (&'static str, String)> {
+    let Some(core) = core else { return Err(("core_mode_unknown", "the core did not report its work mode".into())) };
+    if core.matches(wanted) {
+        return Ok(());
+    }
+    let detail = match (&core.server, &wanted.server) {
+        (Some(theirs), Some(ours)) => format!("the core works with the server {theirs}, the window with {ours}"),
+        (Some(theirs), None) => format!("the core works in the server mode with {theirs}, the window in the standalone mode"),
+        (None, _) => "the core works in the standalone mode, the window in the server mode".to_string(),
+    };
+    Err(("core_other_mode", detail))
+}
+
 /// Answers a question of the core the page was shown as `core-question` (`pairing`: `confirm` or `decline`;
 /// the window answers `refresh_token` itself).
 #[tauri::command]
@@ -597,6 +737,21 @@ mod tests {
         assert!(core(Some("https://a.example/")).matches(&Wanted { server: Some("https://a.example".into()), key_store: false }));
         assert!(!core(Some("https://a.example")).matches(&Wanted { server: None, key_store: false }));
         assert!(!core(None).matches(&Wanted { server: Some("https://a.example".into()), key_store: false }));
+    }
+
+    #[test]
+    fn a_remote_core_of_the_other_work_mode_or_server_is_refused_with_the_reason() {
+        let core = |server: Option<&str>| CoreMode { mode: if server.is_some() { "server" } else { "standalone" }.into(), server: server.map(str::to_string), source: "user_file".into(), changeable: true };
+        let standalone = Wanted { server: None, key_store: false };
+        let server = Wanted { server: Some("https://a.example".into()), key_store: false };
+        assert!(remote_mode_allowed(Some(&core(None)), &standalone).is_ok());
+        assert!(remote_mode_allowed(Some(&core(Some("https://a.example/"))), &server).is_ok());
+        let (code, detail) = remote_mode_allowed(Some(&core(Some("https://a.example"))), &standalone).unwrap_err();
+        assert_eq!((code, detail.as_str()), ("core_other_mode", "the core works in the server mode with https://a.example, the window in the standalone mode"));
+        let (code, detail) = remote_mode_allowed(Some(&core(Some("https://b.example"))), &server).unwrap_err();
+        assert_eq!((code, detail.as_str()), ("core_other_mode", "the core works with the server https://b.example, the window with https://a.example"));
+        assert_eq!(remote_mode_allowed(Some(&core(None)), &server).unwrap_err().0, "core_other_mode");
+        assert_eq!(remote_mode_allowed(None, &server).unwrap_err().0, "core_mode_unknown");
     }
 
     #[test]

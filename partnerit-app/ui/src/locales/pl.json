@@ -1428,5 +1428,8 @@
       "store_locked": "rejestr lub bazę wiedzy trzyma inny proces",
       "other": "nieoczekiwany błąd"
     }
+  },
+  "cores": {
+    "setup_none": "Na tym komputerze nie znaleziono rdzenia PartnerIT i żaden rdzeń nie jest zarejestrowany."
   }
 }

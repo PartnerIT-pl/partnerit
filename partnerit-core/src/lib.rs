@@ -326,6 +326,25 @@ impl Keys {
         }
     }
 
+    /// Revokes the key of an attached window at its own request (`core_window_unpair`): it leaves `authorized_windows`,
+    /// the change is audited (`by` `window`) and journalled, and the sweep closes the link. `Ok(false)` when the key
+    /// was no longer accepted.
+    fn revoke_own(&self, key: &WindowKey, window: &str, transport: partnerit_link::Transport) -> io::Result<bool> {
+        let Some(entry) = self.authorized.revoke(&key.to_text())? else { return Ok(false) };
+        let change = KeyChange {
+            event: key_changes::REVOKED.into(),
+            key: key.to_text(),
+            at: key_changes::now(),
+            window: Some(window.to_string()),
+            label: (!entry.label.is_empty()).then(|| entry.label.clone()),
+            transport: Some(transport),
+            by: "window".into(),
+        };
+        let audited = self.audit(&change);
+        self.changes.add(change, audited)?;
+        Ok(true)
+    }
+
     /// Admits a window that proved the pairing code: asks the attached window to confirm (when one is attached), adds
     /// the key to `authorized_windows`, writes `window_key_paired` and journals the change. `Err` is the refusal's
     /// code and message.
@@ -393,6 +412,7 @@ impl Links {
             return;
         }
         let key = verified.hello().key.clone();
+        let window_id = verified.hello().window_id.clone();
         // The window of this link, for the records of the core's own commands.
         let link_window = serde_json::json!({ "key": key.to_string(), "transport": verified.transport().as_str() });
         if verified.is_pairing() {
@@ -413,12 +433,22 @@ impl Links {
         if let Err(e) = keys.changes.seen(&key, &shown) {
             eprintln!("[PartnerIT] the window key changes could not be updated: {e}");
         }
+        let unpair: requests::Unpair = {
+            let (keys, key) = (keys.clone(), key.clone());
+            // The link is not closed here: the answer goes out first, then the window closes it, or the next sweep does.
+            Arc::new(move || {
+                keys.revoke_own(&key, &window_id, transport).map_err(|e| {
+                    eprintln!("[PartnerIT] the window key could not be revoked: {e}");
+                    partnerit_services::error::ApiError::with("unpair_failed", serde_json::json!({ "detail": e.to_string() }))
+                })
+            })
+        };
         *keys.current.lock().unwrap_or_else(|p| p.into_inner()) = Some((key, end.clone()));
         ui.attach(end);
         if let Some(login) = &login {
             login.on_attach();
         }
-        requests::serve(commands, login, mode, requests, link_window).await;
+        requests::serve(commands, login, mode, requests, link_window, unpair).await;
     }
 }
 

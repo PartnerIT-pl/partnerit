@@ -7,7 +7,7 @@ export interface ApiError {
   data?: Record<string, unknown> | null
 }
 
-export type Screen = 'starting' | 'mode_choice' | 'login' | 'workspace'
+export type Screen = 'starting' | 'mode_choice' | 'core_setup' | 'login' | 'workspace'
 
 /** How the application works: without a server and a login, or with the organisation's server. */
 export type WorkMode = 'standalone' | 'server'
@@ -41,6 +41,66 @@ export interface AppState {
   server: { url: string | null; source: 'environment' | 'file' | 'none'; error: string | null; editable: boolean }
   /** False when the system key store is not used: the user logs in at every start. */
   persistent_store: boolean
+  /** The id of the active core on the list of cores (`cores_list`); null while there is none. */
+  active_core: string | null
+}
+
+/** One core on the window's list (src-tauri/src/cores.rs). The local core has the id `local` and no name. */
+export interface CoreRow {
+  id: string
+  transport: 'local' | 'wss' | 'ssh'
+  name: string | null
+  active: boolean
+  host?: string
+  port?: number
+  account?: string
+  destination?: string
+  options?: string[]
+  forward_x11?: boolean
+  forward_agent?: boolean
+  /** The core as it named itself when the window paired. */
+  core?: { instance: string; host: string | null; account: string | null }
+  /** The local core: whether its program is installed and whether it runs. */
+  local?: { installed: boolean; running: boolean }
+}
+
+/** The list of cores (`cores_list`, the event `cores-changed`). */
+export interface CoresView {
+  cores: CoreRow[]
+  active: string | null
+  /** No core at all: the page shows the registration. */
+  setup_needed: boolean
+}
+
+export interface WssCoreRequest {
+  name?: string
+  host: string
+  port?: number
+  account: string
+  behindProxy?: boolean
+  activate?: boolean
+}
+
+export interface SshCoreRequest {
+  name?: string
+  destination: string
+  /** `ssh_config` options, each `Key=Value`. */
+  options?: string[]
+  forwardX11?: boolean
+  forwardAgent?: boolean
+  activate?: boolean
+}
+
+/** The window's list of cores (src-tauri/src/cores.rs). */
+export const coresApi = {
+  list: () => invoke<CoresView>('cores_list'),
+  detect: () => invoke<CoresView>('cores_detect'),
+  /** Pairs with the typed one-time code; errors: the handshake's codes (`wrong_pairing_code`, `untrusted_certificate`, …). */
+  registerWss: (core: WssCoreRequest, code: string) => invoke<CoresView>('core_register_wss', { core, code }),
+  registerSsh: (core: SshCoreRequest) => invoke<CoresView>('core_register_ssh', { core }),
+  /** Revokes the window's key on the core, then removes it; `core_not_unpaired` when the core cannot be reached and `force` is not set. */
+  unregister: (id: string, force = false) => invoke<{ revoked: boolean }>('core_unregister', { id, force }),
+  activate: (id: string) => invoke<CoresView>('core_activate', { id }),
 }
 
 export interface OpenRequest {

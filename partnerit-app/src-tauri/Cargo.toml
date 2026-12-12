@@ -28,14 +28,15 @@ partnerit-i18n = { path = "../crates/i18n" }
 # The window key's entry in the workstation's key store.
 partnerit-auth = { path = "../crates/auth" }
 # The link to the core: the window key, attach or start, pairing, commands, events, questions, terminal and view streams.
-partnerit-link = { path = "../crates/link" }
+# `wss`: remote cores over TLS to a jumphost's front, with the authority pinned at pairing (src/cores.rs).
+partnerit-link = { path = "../crates/link", features = ["wss"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # The picture of a held web action arrives as base64 (the version the core uses).
 base64 = "0.23"
 # The terminal streams' window of unacknowledged chunks, the desktop views' tasks and the waits of the link (Tauri's
-# runtime is tokio).
-tokio = { version = "1", features = ["sync", "time", "macros"] }
+# runtime is tokio). `net`: the TCP connection of a WSS link.
+tokio = { version = "1", features = ["sync", "time", "macros", "net"] }
 # Validation of the server address (the same version that partnerit-auth uses).
 url = "=2.5.9"
 # The self-test's TOTP code of the test account (RFC 6238); only with `ui-selftest` (the versions in the lock file).
@@ -57,3 +58,6 @@ tauri-plugin-single-instance = "=2.5.5"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
+# The list of cores is tested against a core in the test's process that accepts WSS (src/cores.rs).
+partnerit-core = { path = "../../partnerit-core" }
+partnerit-services = { path = "../crates/services" }

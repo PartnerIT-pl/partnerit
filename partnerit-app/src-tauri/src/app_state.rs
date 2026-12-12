@@ -2,16 +2,19 @@
 //!
 //! The window chooses the work mode and the server (its settings file and the `PARTNERIT_WORK_MODE` and
 //! `PARTNERIT_SERVER_URL` overrides, `settings.rs`) and has its local core work in them ([`CoreLink::connect`]); the
-//! login, the ticket and the work are the core's. The state the page reads (`app_state`, the event `app-state`) is
+//! login, the ticket and the work are the core's. The window links its active core from the list of cores
+//! (`cores.rs`): the local core found at the start, or a registered remote core, which is used only when it works in
+//! the window's work mode and with its server. The state the page reads (`app_state`, the event `app-state`) is
 //! made from the window's settings, the link and the core's login status (`auth.status` and the core's `auth`
 //! event, `partnerit-app/crates/link/PROTOCOL.md` section 5.6).
 //!
-//! Screens: the choice of the work mode while none is chosen (no core is started before it); in the server mode the
+//! Screens: the choice of the work mode while none is chosen (no core is started before it); the registration of a
+//! core while the list of cores is empty (no local core was found and none is registered); in the server mode the
 //! login screen while the core is not logged in or no server address is known (no core is started without one), the
 //! workspace once the core's ticket is valid; in the standalone mode the workspace once the core is linked; the
 //! start-up screen while the core is being linked (and while it cannot be, with the reason in `core`).
 //!
-//! A change of the work mode or of the server goes to the local core, which records `work_mode_changed`, writes the
+//! A change of the work mode or of the server goes to the local core (never to a remote one), which records `work_mode_changed`, writes the
 //! setting and stops; a change of the mode then restarts the window, a change of the server links the core again.
 //! A setting the core's system file locks (or its command line sets) is read-only here (`source` `core`).
 //!
@@ -20,7 +23,8 @@
 //! (`auth.logout`). The window keeps the copy of a core's refresh token when the core keeps its own in memory
 //! (`token_copy.rs`).
 
-use crate::core_link::{Change, CoreLink, CoreMode, LinkState, PageError, Wanted};
+use crate::core_link::{Change, CoreLink, CoreMode, Endpoint, LinkState, PageError, Wanted};
+use crate::cores::{self, Cores};
 use crate::error::ApiError;
 use crate::login_view::{LoginView, Outcome};
 use crate::token_copy::{Place, TokenCopies};
@@ -66,6 +70,8 @@ pub enum Screen {
     Starting,
     /// The work mode has not been chosen yet: nothing starts before the choice.
     ModeChoice,
+    /// No core is on the list: the registration of a core (`cores.rs`).
+    CoreSetup,
     Login,
     Workspace,
 }
@@ -121,8 +127,10 @@ pub struct AppState {
     pub server: ServerState,
     /// False when the core keeps its refresh token in memory only.
     pub persistent_store: bool,
-    /// The link to the local core.
+    /// The link to the active core.
     pub core: LinkState,
+    /// The id of the active core on the list of cores (`cores_list`); `None` while there is none.
+    pub active_core: Option<String>,
 }
 
 struct Inner {
@@ -154,6 +162,9 @@ pub struct Controller {
     inner: Mutex<Inner>,
     login: Arc<LoginView>,
     copies: Arc<TokenCopies>,
+    cores: Arc<Cores>,
+    /// The last list of cores sent to the page (`cores-changed`).
+    cores_emitted: Mutex<Option<String>>,
 }
 
 /// The page's code (`login.error.<code>`) of the core's error at the end of a login.
@@ -217,9 +228,12 @@ impl Controller {
         let file = settings::load(&config_dir);
         let env_url = std::env::var(settings::ENV_VAR).ok();
         let server = settings::resolve(env_url.as_deref(), &file);
+        let cores = Cores::new(&config_dir);
         let this = Arc::new(Controller {
             app,
             link: link.clone(),
+            cores,
+            cores_emitted: Mutex::new(None),
             config_dir,
             env_url,
             work,
@@ -235,6 +249,9 @@ impl Controller {
             let Some(me) = weak.upgrade() else { return };
             match change {
                 Change::Auth(status) => {
+                    if let Some(device) = status.get("device_id").and_then(Value::as_str) {
+                        me.cores.note_device(device);
+                    }
                     me.copies.on_status(&me.link, &status);
                     lock(&me.inner).auth = Some(status);
                 }
@@ -250,14 +267,124 @@ impl Controller {
         this
     }
 
-    /// Links the core when the work mode and the server are known; otherwise the page shows the choice or the login
-    /// screen with the address field, and no core is started.
+    /// Looks for the local core, chooses the active core and links it when the work mode and the server are known;
+    /// otherwise the page shows the choice, the registration of a core or the login screen with the address field, and
+    /// no core is started.
     pub fn start(self: &Arc<Self>) {
+        let endpoint = self.cores.found(self.link.detect_local());
+        self.link_core(endpoint);
+    }
+
+    /// The list of cores.
+    pub fn cores(&self) -> &Arc<Cores> {
+        &self.cores
+    }
+
+    /// Ends the current link and links `endpoint` (the active core of the list), when the work mode allows a link.
+    fn link_core(self: &Arc<Self>, endpoint: Option<Endpoint>) {
+        self.login.cancel();
+        lock(&self.inner).auth = None;
+        self.copies.link_changed();
+        self.link.switch_to(endpoint);
         self.emit_if_changed();
+        if self.link.endpoint().is_none() {
+            return;
+        }
         if let Some(wanted) = self.wanted() {
             let link = self.link.clone();
             tauri::async_runtime::spawn(async move { link.connect(wanted).await });
         }
+    }
+
+    /// Looks for the local core again; links the chosen core when the window had none.
+    pub(crate) fn detect_cores(self: &Arc<Self>) -> cores::View {
+        let local = self.link.detect_local();
+        if self.link.endpoint().is_some() {
+            // The linked core stays the active one.
+            self.cores.note_local(local);
+            self.emit_if_changed();
+        } else {
+            let endpoint = self.cores.found(local);
+            self.link_core(endpoint);
+        }
+        self.cores.view()
+    }
+
+    /// Makes a core of the list the active one and links it; the core linked before goes on without a window.
+    pub(crate) async fn activate_core(self: &Arc<Self>, id: &str) -> Result<cores::View, ApiErrorOut> {
+        let endpoint = self.cores.activate(id).map_err(api)?;
+        self.link_core(Some(endpoint));
+        Ok(self.cores.view())
+    }
+
+    /// Pairs with a WSS core with the typed code and puts it on the list (see `cores.rs`); it becomes active when the
+    /// page asks so or no core is active.
+    pub(crate) async fn register_wss(self: &Arc<Self>, request: cores::WssRequest, code: String) -> Result<cores::View, ApiErrorOut> {
+        let (target, name) = cores::wss_target(&request).map_err(api)?;
+        let code = partnerit_link::PairingCode::parse(&code).ok_or_else(|| api(PageError::new("pairing_code_invalid")))?;
+        let paired = cores::pair_wss(self.link.dialer(), &target, &code, &self.link.remote_hello()).await.map_err(|e| api(cores::handshake_error(&e)))?;
+        let entry = cores::wss_entry(&target, name, paired);
+        let id = entry.id.clone();
+        let replaced = self.cores.active().as_deref() == Some(id.as_str());
+        self.cores.put(entry).map_err(api)?;
+        if request.activate || replaced || self.cores.active().is_none() {
+            // A new pairing of the active core replaces its pinned authority: it is linked again with the new one.
+            return self.activate_core(&id).await;
+        }
+        self.emit_if_changed();
+        Ok(self.cores.view())
+    }
+
+    /// Puts an SSH core on the list.
+    pub(crate) async fn register_ssh(self: &Arc<Self>, request: cores::SshRequest) -> Result<cores::View, ApiErrorOut> {
+        let entry = cores::ssh_entry(&request).map_err(api)?;
+        let id = entry.id.clone();
+        self.cores.put(entry).map_err(api)?;
+        if request.activate || self.cores.active().is_none() {
+            return self.activate_core(&id).await;
+        }
+        self.emit_if_changed();
+        Ok(self.cores.view())
+    }
+
+    /// Revokes the window's key on a registered core over its link (`core_window_unpair`), then removes the core from
+    /// the list with the window's copy of its refresh token. A core that cannot be reached is removed only with
+    /// `force`; its key then stays accepted there. The local core is found at every start and is not removed.
+    pub(crate) async fn unregister_core(self: &Arc<Self>, id: &str, force: bool) -> Result<Value, ApiErrorOut> {
+        if id == cores::LOCAL {
+            return Err(api(PageError::new("core_local_not_removable")));
+        }
+        let entry = self.cores.entry(id).ok_or_else(|| api(PageError::new("core_not_found")))?;
+        let active = self.cores.active().as_deref() == Some(id);
+        let revoked = match entry.endpoint() {
+            Some(Endpoint::Wss { .. }) if active && matches!(self.link.state(), LinkState::Linked { .. }) => {
+                self.link.call_json(cores::UNPAIR, Value::Null).await.map(|v| v["revoked"].as_bool().unwrap_or(false))
+            }
+            Some(Endpoint::Wss { target, authority }) => match cores::link_wss(self.link.dialer(), &target, &authority, &self.link.remote_hello()).await {
+                Ok((_, end, _questions)) => cores::unpair(&end).await,
+                Err(e) => Err(cores::handshake_error(&e)),
+            },
+            Some(Endpoint::Ssh) => Err(PageError::new("ssh_transport_unavailable")),
+            Some(Endpoint::Local) | None => Err(PageError::new("core_not_found")),
+        };
+        let revoked = match revoked {
+            Ok(r) => r,
+            Err(e) if !force => return Err(api(PageError { code: "core_not_unpaired".into(), data: json!({ "reason": e.code, "detail": e.data }) })),
+            Err(e) => {
+                eprintln!("[PartnerIT] the core {id} is removed without revoking the window's key: {}", e.code);
+                false
+            }
+        };
+        if let Some(device) = &entry.device_id {
+            self.copies.forget(device);
+        }
+        let next = self.cores.remove(id).map_err(api)?;
+        if active {
+            self.link_core(next);
+        } else {
+            self.emit_if_changed();
+        }
+        Ok(json!({ "revoked": revoked }))
     }
 
     /// The mode in force: the core's when its configuration binds it, else the window's.
@@ -271,9 +398,9 @@ impl Controller {
         }
     }
 
-    /// The core's work mode when its configuration binds it.
+    /// The local core's work mode when its configuration binds it (a remote core never sets the window's mode).
     fn core_pins(&self) -> Option<CoreMode> {
-        self.link.core_mode().filter(|m| !m.changeable)
+        self.link.core_mode().filter(|m| !m.changeable && self.link.is_local())
     }
 
     /// The server address in force.
@@ -303,9 +430,11 @@ impl Controller {
         let inner = lock(&self.inner);
         let linked = matches!(core, LinkState::Linked { .. });
         let logged_in = matches!(Self::auth_field(&inner.auth, "state").and_then(Value::as_str), Some("valid" | "expired_renewing"));
+        let no_core = self.link.endpoint().is_none();
         let screen = match mode {
             _ if inner.changing.is_some() => inner.changing.unwrap_or(Screen::Starting),
             None => Screen::ModeChoice,
+            Some(_) if no_core => Screen::CoreSetup,
             Some(WorkMode::Standalone) if linked => Screen::Workspace,
             Some(WorkMode::Standalone) => Screen::Starting,
             Some(WorkMode::Server) if inner.server.url.is_err() && pinned.is_none() => Screen::Login,
@@ -336,6 +465,7 @@ impl Controller {
             server: self.server_state(&inner, pinned.as_ref()),
             persistent_store: !server_mode || Self::auth_field(&inner.auth, "refresh_token").and_then(|t| t.get("place")).and_then(Value::as_str) != Some("window"),
             core,
+            active_core: self.cores.active().filter(|_| !no_core),
         }
     }
 
@@ -366,9 +496,20 @@ impl Controller {
         }
     }
 
-    /// Sends the state to the page when it differs from the last one sent.
+    /// Sends the state and the list of cores to the page when they differ from the last ones sent.
     pub fn emit_if_changed(&self) {
         let _order = lock(&self.emit_lock);
+        let cores = self.cores.view();
+        let text = serde_json::to_string(&cores).unwrap_or_default();
+        let changed = {
+            let mut last = lock(&self.cores_emitted);
+            let changed = last.as_deref() != Some(text.as_str());
+            *last = Some(text);
+            changed
+        };
+        if changed {
+            crate::page::emit(&self.app, "cores-changed", cores);
+        }
         let state = self.snapshot();
         let text = serde_json::to_string(&state).unwrap_or_default();
         {
@@ -435,8 +576,9 @@ impl Controller {
             return Ok(());
         }
         self.login.cancel();
-        // The core of the old server writes the new one and stops; the window links it again.
-        if matches!(self.link.state(), LinkState::Linked { .. }) {
+        // The local core of the old server writes the new one and stops; the window links it again. A remote core is
+        // never reconfigured: linked again, it is used only when it works with the new server.
+        if matches!(self.link.state(), LinkState::Linked { .. }) && self.link.is_local() {
             self.link.call_json(CORE_WORK_MODE_SET, mode_change(Some(&url), self.key_store)).await.map_err(api)?;
             self.link.close_and_wait_stopped().await.map_err(|e| ApiError::with("core_not_stopped", json!({ "detail": e })))?;
         }
@@ -448,7 +590,7 @@ impl Controller {
             inner.server = Resolved { url: Ok(url), source: Source::File };
             inner.auth = None;
         }
-        self.start();
+        self.link_core(self.link.endpoint());
         Ok(())
     }
 
@@ -467,7 +609,8 @@ impl Controller {
         if self.mode() == Some(new) {
             return Ok(());
         }
-        let linked = matches!(self.link.state(), LinkState::Linked { .. });
+        // Only the local core takes the change; a remote core of the other mode is then not used.
+        let linked = matches!(self.link.state(), LinkState::Linked { .. }) && self.link.is_local();
         if linked {
             let change = match new {
                 WorkMode::Standalone => mode_change(None, false),
@@ -608,6 +751,7 @@ mod tests {
     #[test]
     fn the_screen_names_serialise_as_the_page_reads_them() {
         assert_eq!(serde_json::to_value(Screen::ModeChoice).unwrap(), "mode_choice");
+        assert_eq!(serde_json::to_value(Screen::CoreSetup).unwrap(), "core_setup");
         assert_eq!(serde_json::to_value(Source::Core).unwrap(), "core");
         let failed = serde_json::to_value(LinkState::Failed { code: "core_not_started".into(), detail: "x".into() }).unwrap();
         assert_eq!(failed, json!({ "state": "failed", "code": "core_not_started", "detail": "x" }));

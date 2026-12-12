@@ -1,0 +1,809 @@
+//! The window's list of cores (plan, "Remote cores and the jumphost", "Several cores").
+//!
+//! - **The local core** is not stored: at every start the window looks for it by itself (`CoreLink::detect_local`: the
+//!   program installed with the window, or a core that already runs in the window's places) and puts it on the list
+//!   with the id [`LOCAL`]. It cannot be removed: it is found again at the next start.
+//! - **Registered cores** are kept in `cores.json` in the window's configuration directory: each has a name and what its
+//!   link needs ([`Address`]): over WSS the jumphost, the port, the core's account and the authority (DER) the window
+//!   pinned when it paired; over SSH the destination and its `ssh_config` options. The window stores no password,
+//!   token or pairing code; the pinned authority is a public certificate. The core's instance, host and account as it
+//!   reported them at pairing, and its device on the server once its login status names one, are kept too.
+//! - **Registering** a WSS core pairs with it with the code the person typed (`partnerit_link::wss::pair` with the
+//!   server name `<account>.<jumphost>`) and pins its authority; registering the same jumphost, port and account again
+//!   pairs again and replaces the pinned authority (what the person does after `untrusted_certificate`). An SSH core is
+//!   stored as typed; its link waits for the SSH transport (work package 9.7), which pairs over the SSH login.
+//! - **Removing** a core first revokes the window's key on it over the link (`core_window_unpair`, `PROTOCOL.md`
+//!   section 5.1), then deletes the entry and the window's copy of that core's refresh token. When the core cannot be
+//!   reached, the removal is refused with the reason, unless the person forces it: the key then stays accepted on
+//!   that core until someone runs `partnerit-core windows revoke` there.
+//! - **The active core.** The window links one core at a time: the active one, chosen by the person (`core_activate`,
+//!   kept in the file), else the local core, else the first registered one. With no core at all the page shows the
+//!   registration (`Screen::CoreSetup`).
+//!
+//! Why one link at a time while the plan has all links open at once: everything the window passes between the page
+//! and a core (the forwarded commands, terminals, desktop views, questions, events, the login and the token copies)
+//! is still addressed to one link and carries no core. A second open link would deliver events and questions the page
+//! cannot tell apart, and commands could not be routed. The list, the pinned authorities, the revocation and the
+//! work-mode rule are the same for several links; routing by core is the next step of package 9.9a.
+//!
+//! Commands of the page: `cores_list`, `cores_detect`, `core_register_wss`, `core_register_ssh`, `core_unregister`,
+//! `core_activate`; the event `cores-changed` carries the same view as `cores_list` whenever it changes.
+
+use crate::app_state::{ApiErrorOut, Controller};
+use crate::core_link::{Endpoint, LocalCore, PageError};
+use base64::Engine as _;
+use partnerit_link::pairing::PAIRING_TIME_LIMIT;
+use partnerit_link::wss::{self, Target};
+use partnerit_link::{HandshakeError, Options, PairingCode, Questions, Welcomed, WindowEnd, WindowHello, WINDOW_TIME_LIMIT};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::future::Future;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use tauri::State;
+use tokio::net::TcpStream;
+
+/// The id of the local core on the list.
+pub const LOCAL: &str = "local";
+/// The file of the registered cores in the window's configuration directory.
+const FILE_NAME: &str = "cores.json";
+/// The core's command by which the window revokes its own key (`partnerit-core/src/requests.rs`).
+pub const UNPAIR: &str = "core_window_unpair";
+const NAME_LIMIT: usize = 64;
+
+/// How a WSS link reaches the jumphost's front: a TCP connection to the target's host and port. The tests hand the
+/// connection to an in-process core instead.
+pub type Dialer = Arc<dyn Fn(Target) -> Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>> + Send + Sync>;
+
+/// The dialer of the window: TCP to the jumphost.
+pub fn tcp_dialer() -> Dialer {
+    Arc::new(|t: Target| {
+        Box::pin(async move {
+            let s = TcpStream::connect((t.host.as_str(), t.port)).await?;
+            let _ = s.set_nodelay(true);
+            Ok(s)
+        })
+    })
+}
+
+async fn dial(dialer: &Dialer, target: &Target) -> Result<TcpStream, HandshakeError> {
+    match tokio::time::timeout(WINDOW_TIME_LIMIT, dialer(target.clone())).await {
+        Ok(Ok(s)) => Ok(s),
+        Ok(Err(e)) => Err(HandshakeError::Io(e)),
+        Err(_) => Err(HandshakeError::Timeout),
+    }
+}
+
+/// Links a paired WSS core, trusting only the pinned `authority`.
+pub async fn link_wss(dialer: &Dialer, target: &Target, authority: &[u8], hello: &WindowHello<'_>) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    let stream = dial(dialer, target).await?;
+    wss::connect_over(stream, target, authority, hello, WINDOW_TIME_LIMIT, Options::default()).await
+}
+
+/// What a pairing gave: the authority to pin and the core as it named itself.
+#[derive(Debug, Clone)]
+pub struct Paired {
+    pub authority: Vec<u8>,
+    pub instance: String,
+    pub host: String,
+    pub account: String,
+}
+
+/// Pairs with a WSS core with the typed `code` and ends that link (the core is linked again when it becomes active).
+pub async fn pair_wss(dialer: &Dialer, target: &Target, code: &PairingCode, hello: &WindowHello<'_>) -> Result<Paired, HandshakeError> {
+    let stream = dial(dialer, target).await?;
+    let (welcomed, end, _questions) = wss::pair_over(stream, target, code, hello, PAIRING_TIME_LIMIT, Options::default()).await?;
+    end.close();
+    // A core that accepted the key without a pairing (already paired) sends no authority: nothing can be pinned.
+    let authority = welcomed.authority.ok_or(HandshakeError::UntrustedCertificate)?;
+    Ok(Paired { authority, instance: welcomed.core.instance, host: welcomed.core.host, account: welcomed.core.account })
+}
+
+/// Revokes the window's key on the core of `end` (`core_window_unpair`) and ends the link: whether the key was
+/// still accepted.
+pub async fn unpair(end: &WindowEnd) -> Result<bool, PageError> {
+    let null = serde_json::value::RawValue::from_string("null".into()).expect("valid");
+    let answer = end.call(UNPAIR, &null).await;
+    end.close();
+    let raw = answer?;
+    let v: Value = serde_json::from_str(raw.get()).map_err(|_| PageError::new("parse_error"))?;
+    Ok(v["revoked"].as_bool().unwrap_or(false))
+}
+
+/// The page's error of a link that did not open.
+pub fn handshake_error(e: &HandshakeError) -> PageError {
+    PageError { code: e.code().to_string(), data: json!({ "detail": e.to_string() }) }
+}
+
+// ---- the stored list
+
+/// How a registered core is reached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "transport", rename_all = "snake_case")]
+pub enum Address {
+    Wss {
+        host: String,
+        port: u16,
+        account: String,
+        #[serde(default)]
+        behind_proxy: bool,
+        /// The pinned authority's certificate (DER) in standard base64.
+        authority: String,
+    },
+    Ssh {
+        destination: String,
+        /// `ssh_config` options, each `Key=Value`.
+        #[serde(default)]
+        options: Vec<String>,
+        #[serde(default)]
+        forward_x11: bool,
+        #[serde(default)]
+        forward_agent: bool,
+    },
+}
+
+/// One registered core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub address: Address,
+    /// The core's instance, host and account as it reported them when the window paired.
+    #[serde(default)]
+    pub instance: Option<String>,
+    #[serde(default)]
+    pub core_host: Option<String>,
+    #[serde(default)]
+    pub core_account: Option<String>,
+    /// The core's device on the server, once its login status named it (the key of the window's token copy).
+    #[serde(default)]
+    pub device_id: Option<String>,
+}
+
+impl Entry {
+    /// The core the link goes to.
+    pub fn endpoint(&self) -> Option<Endpoint> {
+        match &self.address {
+            Address::Wss { host, port, account, behind_proxy, authority } => {
+                let authority = base64::engine::general_purpose::STANDARD.decode(authority).ok()?;
+                Some(Endpoint::Wss { target: Target { host: host.clone(), port: *port, account: account.clone(), behind_proxy: *behind_proxy }, authority })
+            }
+            Address::Ssh { .. } => Some(Endpoint::Ssh),
+        }
+    }
+}
+
+/// The file `cores.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoresFile {
+    /// The core the person chose; the local core when it is [`LOCAL`].
+    #[serde(default)]
+    pub active: Option<String>,
+    #[serde(default)]
+    pub cores: Vec<Entry>,
+}
+
+pub fn load(dir: &Path) -> CoresFile {
+    std::fs::read_to_string(dir.join(FILE_NAME)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Writes the file through a temporary file and a rename, so a crash never leaves half a file.
+pub fn save(dir: &Path, file: &CoresFile) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let temp = dir.join(format!("{FILE_NAME}.tmp"));
+    std::fs::write(&temp, serde_json::to_vec_pretty(file).map_err(io::Error::other)?)?;
+    std::fs::rename(&temp, dir.join(FILE_NAME))
+}
+
+/// The core to link: the chosen one while it is on the list, else the local core, else the first registered one.
+pub fn choose_active(file: &CoresFile, local: bool) -> Option<String> {
+    let listed = |id: &str| if id == LOCAL { local } else { file.cores.iter().any(|c| c.id == id) };
+    match file.active.as_deref() {
+        Some(id) if listed(id) => Some(id.to_string()),
+        _ if local => Some(LOCAL.to_string()),
+        _ => file.cores.first().map(|c| c.id.clone()),
+    }
+}
+
+// ---- validation of what the person typed
+
+fn invalid(code: &str) -> PageError {
+    PageError::new(code)
+}
+
+fn clean_name(name: Option<&str>, default: String) -> Result<String, PageError> {
+    let name = name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or(default);
+    if name.chars().count() > NAME_LIMIT || name.chars().any(char::is_control) {
+        return Err(invalid("core_name_invalid"));
+    }
+    Ok(name)
+}
+
+/// A DNS name or an IPv4 address: the server name `<account>.<host>` must be a DNS name the front can read.
+fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
+/// An account name as the front reads it from the first label of the server name.
+fn valid_account(account: &str) -> bool {
+    let mut chars = account.chars();
+    account.len() <= 32
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// `[user@]host`, as `ssh` takes it: never an option (no leading `-`), no spaces or control characters.
+fn valid_destination(d: &str) -> bool {
+    !d.is_empty() && d.len() <= 255 && !d.starts_with('-') && !d.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// One `ssh_config` option, `Key=Value`.
+fn valid_option(o: &str) -> bool {
+    match o.split_once('=') {
+        Some((k, v)) => !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric()) && !v.is_empty() && !v.chars().any(char::is_control),
+        None => false,
+    }
+}
+
+/// What the page sends to register a WSS core.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WssRequest {
+    pub name: Option<String>,
+    pub host: String,
+    pub port: Option<u16>,
+    pub account: String,
+    #[serde(default)]
+    pub behind_proxy: bool,
+    /// Make it the active core (also when no core is active).
+    #[serde(default)]
+    pub activate: bool,
+}
+
+/// What the page sends to register an SSH core.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshRequest {
+    pub name: Option<String>,
+    pub destination: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub forward_x11: bool,
+    #[serde(default)]
+    pub forward_agent: bool,
+    #[serde(default)]
+    pub activate: bool,
+}
+
+/// The target and the name of a WSS core, checked.
+pub fn wss_target(r: &WssRequest) -> Result<(Target, String), PageError> {
+    let host = r.host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let account = r.account.trim();
+    if !valid_host(&host) {
+        return Err(invalid("core_host_invalid"));
+    }
+    if !valid_account(account) {
+        return Err(invalid("core_account_invalid"));
+    }
+    let port = r.port.unwrap_or(wss::PORT);
+    if port == 0 {
+        return Err(invalid("core_port_invalid"));
+    }
+    let name = clean_name(r.name.as_deref(), format!("{account}@{host}"))?;
+    Ok((Target { host, port, account: account.to_string(), behind_proxy: r.behind_proxy }, name))
+}
+
+/// The id of a WSS core: the same jumphost, port and account is the same core.
+pub fn wss_id(t: &Target) -> String {
+    format!("wss:{}@{}:{}", t.account, t.host, t.port)
+}
+
+/// The entry of a paired WSS core.
+pub fn wss_entry(target: &Target, name: String, paired: Paired) -> Entry {
+    Entry {
+        id: wss_id(target),
+        name,
+        address: Address::Wss {
+            host: target.host.clone(),
+            port: target.port,
+            account: target.account.clone(),
+            behind_proxy: target.behind_proxy,
+            authority: base64::engine::general_purpose::STANDARD.encode(&paired.authority),
+        },
+        instance: Some(paired.instance),
+        core_host: Some(paired.host),
+        core_account: Some(paired.account),
+        device_id: None,
+    }
+}
+
+/// The entry of an SSH core, checked.
+pub fn ssh_entry(r: &SshRequest) -> Result<Entry, PageError> {
+    let destination = r.destination.trim();
+    if !valid_destination(destination) {
+        return Err(invalid("core_destination_invalid"));
+    }
+    let options: Vec<String> = r.options.iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
+    if !options.iter().all(|o| valid_option(o)) {
+        return Err(invalid("core_option_invalid"));
+    }
+    Ok(Entry {
+        id: format!("ssh:{destination}"),
+        name: clean_name(r.name.as_deref(), destination.to_string())?,
+        address: Address::Ssh { destination: destination.to_string(), options, forward_x11: r.forward_x11, forward_agent: r.forward_agent },
+        instance: None,
+        core_host: None,
+        core_account: None,
+        device_id: None,
+    })
+}
+
+// ---- the list the page reads
+
+/// One row of the list as the page shows it. The pinned authority stays in the window.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Row {
+    pub id: String,
+    /// `local`, `wss` or `ssh`.
+    pub transport: &'static str,
+    /// Empty for the local core: the page names it.
+    pub name: Option<String>,
+    pub active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward_x11: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward_agent: Option<bool>,
+    /// The core as it named itself when the window paired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub core: Option<Value>,
+    /// The local core: whether its program is installed and whether it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalCore>,
+}
+
+/// The view of `cores_list` and the event `cores-changed`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct View {
+    pub cores: Vec<Row>,
+    pub active: Option<String>,
+    /// No core at all: the page opens the registration.
+    pub setup_needed: bool,
+}
+
+pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
+    let mut cores = Vec::new();
+    if local.found() {
+        cores.push(Row {
+            id: LOCAL.into(),
+            transport: "local",
+            name: None,
+            active: active == Some(LOCAL),
+            host: None,
+            port: None,
+            account: None,
+            destination: None,
+            options: None,
+            forward_x11: None,
+            forward_agent: None,
+            core: None,
+            local: Some(local),
+        });
+    }
+    for e in &file.cores {
+        let core = e.instance.as_ref().map(|i| json!({ "instance": i, "host": e.core_host, "account": e.core_account }));
+        let mut row = Row {
+            id: e.id.clone(),
+            transport: "wss",
+            name: Some(e.name.clone()),
+            active: active == Some(e.id.as_str()),
+            host: None,
+            port: None,
+            account: None,
+            destination: None,
+            options: None,
+            forward_x11: None,
+            forward_agent: None,
+            core,
+            local: None,
+        };
+        match &e.address {
+            Address::Wss { host, port, account, .. } => {
+                row.host = Some(host.clone());
+                row.port = Some(*port);
+                row.account = Some(account.clone());
+            }
+            Address::Ssh { destination, options, forward_x11, forward_agent } => {
+                row.transport = "ssh";
+                row.destination = Some(destination.clone());
+                row.options = Some(options.clone());
+                row.forward_x11 = Some(*forward_x11);
+                row.forward_agent = Some(*forward_agent);
+            }
+        }
+        cores.push(row);
+    }
+    let setup_needed = cores.is_empty();
+    View { cores, active: active.map(str::to_string), setup_needed }
+}
+
+/// The list in the window: the file, the local core found at the start, the active core.
+pub struct Cores {
+    dir: PathBuf,
+    state: Mutex<CoresState>,
+}
+
+struct CoresState {
+    file: CoresFile,
+    local: LocalCore,
+    active: Option<String>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn not_saved(e: io::Error) -> PageError {
+    PageError { code: "settings_not_saved".into(), data: json!({ "detail": e.to_string() }) }
+}
+
+impl Cores {
+    pub fn new(dir: &Path) -> Arc<Cores> {
+        Arc::new(Cores { dir: dir.to_path_buf(), state: Mutex::new(CoresState { file: load(dir), local: LocalCore { installed: false, running: false }, active: None }) })
+    }
+
+    /// Takes what the window found of the local core and chooses the active core; its endpoint, `None` without a core.
+    pub fn found(&self, local: LocalCore) -> Option<Endpoint> {
+        let mut st = lock(&self.state);
+        st.local = local;
+        st.active = choose_active(&st.file, local.found());
+        let active = st.active.clone();
+        drop(st);
+        active.and_then(|id| self.endpoint(&id))
+    }
+
+    /// Takes what the window found of the local core and keeps the active core.
+    pub fn note_local(&self, local: LocalCore) {
+        lock(&self.state).local = local;
+    }
+
+    pub fn active(&self) -> Option<String> {
+        lock(&self.state).active.clone()
+    }
+
+    pub fn entry(&self, id: &str) -> Option<Entry> {
+        lock(&self.state).file.cores.iter().find(|c| c.id == id).cloned()
+    }
+
+    /// The endpoint of a core on the list.
+    pub fn endpoint(&self, id: &str) -> Option<Endpoint> {
+        if id == LOCAL {
+            return lock(&self.state).local.found().then_some(Endpoint::Local);
+        }
+        self.entry(id).and_then(|e| e.endpoint())
+    }
+
+    /// Makes `id` the active core and keeps the choice.
+    pub fn activate(&self, id: &str) -> Result<Endpoint, PageError> {
+        let endpoint = self.endpoint(id).ok_or_else(|| PageError::new("core_not_found"))?;
+        let mut st = lock(&self.state);
+        let mut file = st.file.clone();
+        file.active = Some(id.to_string());
+        save(&self.dir, &file).map_err(not_saved)?;
+        st.file = file;
+        st.active = Some(id.to_string());
+        Ok(endpoint)
+    }
+
+    /// Adds an entry, or replaces the one with its id (a new pairing of the same core).
+    pub fn put(&self, entry: Entry) -> Result<(), PageError> {
+        let mut st = lock(&self.state);
+        let mut file = st.file.clone();
+        match file.cores.iter_mut().find(|c| c.id == entry.id) {
+            Some(c) => *c = entry,
+            None => file.cores.push(entry),
+        }
+        save(&self.dir, &file).map_err(not_saved)?;
+        st.file = file;
+        Ok(())
+    }
+
+    /// Removes an entry; when it was active, the next core is chosen as at the start. The new active core's endpoint.
+    pub fn remove(&self, id: &str) -> Result<Option<Endpoint>, PageError> {
+        let mut st = lock(&self.state);
+        let mut file = st.file.clone();
+        file.cores.retain(|c| c.id != id);
+        if file.active.as_deref() == Some(id) {
+            file.active = None;
+        }
+        save(&self.dir, &file).map_err(not_saved)?;
+        st.file = file;
+        if st.active.as_deref() == Some(id) {
+            st.active = choose_active(&st.file, st.local.found());
+        }
+        let active = st.active.clone();
+        drop(st);
+        Ok(active.and_then(|a| self.endpoint(&a)))
+    }
+
+    /// Keeps the device the active remote core's login status names (the key of the window's token copy).
+    pub fn note_device(&self, device_id: &str) {
+        let mut st = lock(&self.state);
+        let Some(active) = st.active.clone().filter(|a| a != LOCAL) else { return };
+        let mut file = st.file.clone();
+        let Some(entry) = file.cores.iter_mut().find(|c| c.id == active) else { return };
+        if entry.device_id.as_deref() == Some(device_id) {
+            return;
+        }
+        entry.device_id = Some(device_id.to_string());
+        match save(&self.dir, &file) {
+            Ok(()) => st.file = file,
+            Err(e) => eprintln!("[PartnerIT] the list of cores was not saved: {e}"),
+        }
+    }
+
+    pub fn view(&self) -> View {
+        let st = lock(&self.state);
+        view(&st.file, st.local, st.active.as_deref())
+    }
+}
+
+// ---- commands of the page
+
+/// The list of cores.
+#[tauri::command]
+pub fn cores_list(controller: State<'_, Arc<Controller>>) -> View {
+    controller.cores().view()
+}
+
+/// Looks for the local core again (it may have been installed or started since); links the chosen core when none was.
+#[tauri::command]
+pub fn cores_detect(controller: State<'_, Arc<Controller>>) -> View {
+    controller.inner().clone().detect_cores()
+}
+
+/// Pairs with a WSS core with the typed code, pins its authority and puts it on the list.
+#[tauri::command]
+pub async fn core_register_wss(controller: State<'_, Arc<Controller>>, core: WssRequest, code: String) -> Result<View, ApiErrorOut> {
+    controller.inner().clone().register_wss(core, code).await
+}
+
+/// Puts an SSH core on the list.
+#[tauri::command]
+pub async fn core_register_ssh(controller: State<'_, Arc<Controller>>, core: SshRequest) -> Result<View, ApiErrorOut> {
+    controller.inner().clone().register_ssh(core).await
+}
+
+/// Revokes the window's key on a core and removes it from the list (`force`: remove it also when the core cannot be
+/// reached). Answers whether the key was revoked.
+#[tauri::command]
+pub async fn core_unregister(controller: State<'_, Arc<Controller>>, id: String, force: Option<bool>) -> Result<Value, ApiErrorOut> {
+    controller.inner().clone().unregister_core(&id, force.unwrap_or(false)).await
+}
+
+/// Links the chosen core instead of the current one; the current core goes on without a window.
+#[tauri::command]
+pub async fn core_activate(controller: State<'_, Arc<Controller>>, id: String) -> Result<View, ApiErrorOut> {
+    controller.inner().clone().activate_core(&id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paired() -> Paired {
+        Paired { authority: vec![1, 2, 3], instance: "i-1".into(), host: "jump".into(), account: "op".into() }
+    }
+
+    #[test]
+    fn the_active_core_is_the_chosen_one_else_the_local_one_else_the_first() {
+        let t = Target::new("jump.example", "op");
+        let mut file = CoresFile { active: None, cores: vec![wss_entry(&t, "a".into(), paired())] };
+        assert_eq!(choose_active(&file, true).as_deref(), Some(LOCAL));
+        assert_eq!(choose_active(&file, false).as_deref(), Some("wss:op@jump.example:7443"));
+        file.active = Some("wss:op@jump.example:7443".into());
+        assert_eq!(choose_active(&file, true).as_deref(), Some("wss:op@jump.example:7443"));
+        file.active = Some(LOCAL.into());
+        assert_eq!(choose_active(&file, false).as_deref(), Some("wss:op@jump.example:7443"), "a local core that is gone is not chosen");
+        assert_eq!(choose_active(&CoresFile::default(), false), None, "no core: the registration");
+    }
+
+    #[test]
+    fn the_list_stores_what_a_link_needs_and_no_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let cores = Cores::new(dir.path());
+        assert_eq!(cores.found(LocalCore { installed: false, running: false }), None);
+        assert!(cores.view().setup_needed);
+        let t = Target::new("jump.example", "op");
+        cores.put(wss_entry(&t, "Jump".into(), paired())).unwrap();
+        let ssh = ssh_entry(&SshRequest { name: None, destination: "op@db1".into(), options: vec!["Port=2222".into()], forward_x11: false, forward_agent: false, activate: false }).unwrap();
+        cores.put(ssh).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
+        let stored: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(stored["cores"][0]["transport"], "wss");
+        assert_eq!(stored["cores"][0]["authority"], "AQID");
+        assert_eq!(stored["cores"][1], json!({ "id": "ssh:op@db1", "name": "op@db1", "transport": "ssh", "destination": "op@db1", "options": ["Port=2222"], "forward_x11": false, "forward_agent": false, "instance": null, "core_host": null, "core_account": null, "device_id": null }));
+        assert_eq!(cores.found(LocalCore { installed: true, running: false }), Some(Endpoint::Local));
+        let v = cores.view();
+        assert_eq!(v.cores.iter().map(|r| (r.id.as_str(), r.transport, r.active)).collect::<Vec<_>>(), [("local", "local", true), ("wss:op@jump.example:7443", "wss", false), ("ssh:op@db1", "ssh", false)]);
+        let page = serde_json::to_value(&v).unwrap();
+        assert!(page["cores"][1].get("authority").is_none(), "the pinned authority stays in the window");
+        // The choice is kept; removing the active core chooses the next one.
+        assert_eq!(cores.activate("wss:op@jump.example:7443").unwrap(), Endpoint::Wss { target: t, authority: vec![1, 2, 3] });
+        assert_eq!(load(dir.path()).active.as_deref(), Some("wss:op@jump.example:7443"));
+        assert_eq!(cores.remove("wss:op@jump.example:7443").unwrap(), Some(Endpoint::Local));
+        assert_eq!(load(dir.path()).active, None);
+        assert_eq!(cores.activate("nothing").unwrap_err().code, "core_not_found");
+    }
+
+    #[test]
+    fn what_the_person_types_is_checked() {
+        let req = |host: &str, account: &str| WssRequest { name: None, host: host.into(), port: None, account: account.into(), behind_proxy: false, activate: false };
+        let (t, name) = wss_target(&req(" Jump.Example. ", "op")).unwrap();
+        assert_eq!((t.host.as_str(), t.port, t.server_name(), name.as_str()), ("jump.example", 7443, "op.jump.example".to_string(), "op@jump.example"));
+        assert_eq!(wss_target(&req("jump example", "op")).unwrap_err().code, "core_host_invalid");
+        assert_eq!(wss_target(&req("-jump", "op")).unwrap_err().code, "core_host_invalid");
+        assert_eq!(wss_target(&req("jump", "Op")).unwrap_err().code, "core_account_invalid");
+        assert_eq!(wss_target(&req("jump", "op.x")).unwrap_err().code, "core_account_invalid");
+        let ssh = |d: &str, o: &[&str]| SshRequest { name: None, destination: d.into(), options: o.iter().map(|s| s.to_string()).collect(), forward_x11: false, forward_agent: false, activate: false };
+        assert_eq!(ssh_entry(&ssh("-oProxyCommand=x", &[])).unwrap_err().code, "core_destination_invalid");
+        assert_eq!(ssh_entry(&ssh("op@db 1", &[])).unwrap_err().code, "core_destination_invalid");
+        assert_eq!(ssh_entry(&ssh("op@db1", &["-o Port=1"])).unwrap_err().code, "core_option_invalid");
+        assert!(ssh_entry(&ssh("op@db1", &["Port=2222", "User=op"])).is_ok());
+    }
+
+    /// Register, link, unregister against a core in this process that accepts WSS: the window's TCP connection is
+    /// handed to the core as the front listener hands it.
+    mod with_a_core {
+        use super::*;
+        use partnerit_core::config::Switches;
+        use partnerit_core::{Program, Settings};
+        use partnerit_link::{CodeFile, WindowKeyPair};
+        use partnerit_services::rt;
+        use tokio::net::TcpListener;
+
+        struct TestCore {
+            program: Option<Program>,
+            dir: tempfile::TempDir,
+        }
+
+        impl TestCore {
+            fn start(server: Option<&str>) -> TestCore {
+                let dir = tempfile::Builder::new().prefix("pw-").tempdir_in("/tmp").unwrap();
+                let settings = Settings {
+                    state_dir: dir.path().join("s"),
+                    data_dir: dir.path().join("data"),
+                    helper_dir: PathBuf::from("/nonexistent"),
+                    resource_dir: None,
+                    env: vec![("PATH".into(), "/usr/bin:/bin".into())],
+                    hooks: Default::default(),
+                    // A server-mode core is only reported here (its work mode), never logged in.
+                    work_mode: partnerit_core::work_mode::WorkModeConfig::fixed(server.map(str::to_string)),
+                    login: None,
+                    switches: Switches { ssh: false, wss: true },
+                    wss_tls: Default::default(),
+                    display: false,
+                };
+                let program = rt::block_on(Program::start(settings)).expect("the core starts");
+                TestCore { program: Some(program), dir }
+            }
+
+            fn code(&self) -> PairingCode {
+                CodeFile::in_dir(&self.dir.path().join("s")).issue().unwrap()
+            }
+
+            /// Hands each window connection to this core, as the front listener does.
+            fn dialer(&self) -> Dialer {
+                let links = self.program.as_ref().unwrap().wss();
+                Arc::new(move |_t: Target| {
+                    let links = links.clone();
+                    Box::pin(async move {
+                        let listener = TcpListener::bind("127.0.0.1:0").await?;
+                        let window = TcpStream::connect(listener.local_addr()?).await?;
+                        let (accepted, _) = listener.accept().await?;
+                        let std = accepted.into_std()?;
+                        std.set_nonblocking(false)?;
+                        links.hand(std);
+                        Ok(window)
+                    })
+                })
+            }
+
+            fn keys(&self) -> String {
+                std::fs::read_to_string(self.dir.path().join("data").join(partnerit_core::authorized::FILE)).unwrap_or_default()
+            }
+        }
+
+        impl Drop for TestCore {
+            fn drop(&mut self) {
+                if let Some(p) = self.program.take() {
+                    p.stop_blocking();
+                }
+            }
+        }
+
+        async fn mode(end: &WindowEnd) -> crate::core_link::CoreMode {
+            let null = serde_json::value::RawValue::from_string("null".into()).unwrap();
+            serde_json::from_str(end.call(crate::app_state::CORE_WORK_MODE, &null).await.unwrap().get()).unwrap()
+        }
+
+        #[test]
+        fn a_core_is_registered_linked_and_unregistered_with_its_key_revoked() {
+            let core = TestCore::start(None);
+            let other = TestCore::start(None);
+            let dir = tempfile::tempdir().unwrap();
+            let cores = Cores::new(dir.path());
+            let key = WindowKeyPair::generate().unwrap();
+            let hello = WindowHello { id: "w-test", key: &key, resume: None, desktop: None, x11: None };
+            let request = WssRequest { name: Some("Jump".into()), host: "jump.test".into(), port: None, account: "operator".into(), behind_proxy: false, activate: true };
+            let (target, name) = wss_target(&request).unwrap();
+            let wanted = crate::core_link::Wanted { server: None, key_store: false };
+            rt::block_on(async {
+                // A wrong code pairs nothing.
+                let wrong = PairingCode::parse("0000-0000-0000-0000").unwrap();
+                let _ = core.code();
+                assert_eq!(pair_wss(&core.dialer(), &target, &wrong, &hello).await.unwrap_err().code(), "wrong_pairing_code");
+
+                // Register: pair with the code, pin the authority, keep the entry.
+                let paired = pair_wss(&core.dialer(), &target, &core.code(), &hello).await.expect("paired");
+                assert_eq!(paired.authority, core.program.as_ref().unwrap().wss().authority().unwrap(), "the core's own authority is pinned");
+                cores.put(wss_entry(&target, name, paired)).unwrap();
+                assert_eq!(cores.found(LocalCore { installed: false, running: false }), cores.endpoint("wss:operator@jump.test:7443"), "the only core is active");
+                let Some(Endpoint::Wss { target: stored, authority }) = cores.endpoint("wss:operator@jump.test:7443") else { panic!("a WSS entry") };
+
+                // Link with the pinned authority: a command reaches the core, and the work-mode rule lets it be used.
+                let (welcomed, end, _q) = link_wss(&core.dialer(), &stored, &authority, &hello).await.expect("linked with the pinned authority");
+                assert_eq!(welcomed.transport, partnerit_link::Transport::Wss);
+                assert!(crate::core_link::remote_mode_allowed(Some(&mode(&end).await), &wanted).is_ok());
+                end.close();
+
+                // Another core's certificate is not trusted with this pin: the person must pair again.
+                assert_eq!(link_wss(&other.dialer(), &stored, &authority, &hello).await.unwrap_err().code(), "untrusted_certificate");
+
+                // Unregister: the key is revoked on the core over the link, then the entry goes.
+                assert!(core.keys().contains(&key.public().to_text()));
+                let (_, end, _q) = link_wss(&core.dialer(), &stored, &authority, &hello).await.unwrap();
+                assert!(unpair(&end).await.expect("the core answers"), "the key was accepted");
+                assert_eq!(cores.remove("wss:operator@jump.test:7443").unwrap(), None, "no core is left");
+                assert!(cores.view().setup_needed);
+                assert!(!core.keys().contains(&key.public().to_text()), "the key left authorized_windows");
+                let e = link_wss(&core.dialer(), &stored, &authority, &hello).await.unwrap_err();
+                assert_eq!(e.code(), "window_key_not_accepted", "a next link must pair again");
+            });
+        }
+
+        #[test]
+        fn a_remote_core_of_the_other_work_mode_is_reported_and_not_used() {
+            let core = TestCore::start(Some("https://server.example"));
+            let key = WindowKeyPair::generate().unwrap();
+            let hello = WindowHello { id: "w-test", key: &key, resume: None, desktop: None, x11: None };
+            let target = Target::new("jump.test", "operator");
+            rt::block_on(async {
+                let paired = pair_wss(&core.dialer(), &target, &core.code(), &hello).await.expect("paired");
+                let (_, end, _q) = link_wss(&core.dialer(), &target, &paired.authority, &hello).await.unwrap();
+                let standalone = crate::core_link::Wanted { server: None, key_store: false };
+                let (code, detail) = crate::core_link::remote_mode_allowed(Some(&mode(&end).await), &standalone).unwrap_err();
+                assert_eq!(code, "core_other_mode");
+                assert!(detail.contains("https://server.example"), "{detail}");
+                let same = crate::core_link::Wanted { server: Some("https://server.example".into()), key_store: false };
+                assert!(crate::core_link::remote_mode_allowed(Some(&mode(&end).await), &same).is_ok());
+                end.close();
+            });
+        }
+    }
+}

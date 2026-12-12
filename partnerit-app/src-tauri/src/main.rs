@@ -7,6 +7,7 @@
 
 mod app_state;
 mod core_link;
+mod cores;
 mod desktop_theme;
 mod error;
 mod forward;
@@ -94,6 +95,12 @@ macro_rules! commands {
             views::display_view_close,
             views::display_view_input,
             core_link::core_question_answer,
+            cores::cores_list,
+            cores::cores_detect,
+            cores::core_register_wss,
+            cores::core_register_ssh,
+            cores::core_unregister,
+            cores::core_activate,
             selftest::selftest_config,
             selftest::selftest_report,
             selftest::selftest_progress,

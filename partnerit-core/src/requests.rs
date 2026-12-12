@@ -14,6 +14,9 @@
 //!   lists the steps refused while no window was attached (`{operator_window, steps: [{kind, session, conversation,
 //!   at_ms, summary}]}`, oldest first, no secret in them) and `core_refused_steps_clear` empties that list once the
 //!   person has seen it (`{cleared}`).
+//! - `core_window_unpair` revokes the key of the window on this link: the window removes this core from its list of
+//!   cores. The key leaves `authorized_windows`, the change is journalled and audited (`window_key_revoked`, `by`
+//!   `window`) and the link closes at the next sweep; a next link with the key must pair again (`{revoked}`).
 //! - `core_work_mode` and `core_work_mode_set`, the work mode as the window sees and changes it
 //!   ([`crate::work_mode`]); after a change has been answered the core stops.
 //! - `ui.call` of an `auth.*` command goes to the core's login ([`crate::login::call`]), never to the services'
@@ -44,6 +47,12 @@ pub const REFUSED_STEPS: &str = "core_refused_steps";
 /// The command that empties the list of refused steps.
 pub const REFUSED_STEPS_CLEAR: &str = "core_refused_steps_clear";
 
+/// The command by which a window revokes its own key.
+pub const WINDOW_UNPAIR: &str = "core_window_unpair";
+
+/// Revokes the key of the link's window; `Ok(false)` when the key was no longer accepted.
+pub type Unpair = Arc<dyn Fn() -> Result<bool, ApiError> + Send + Sync>;
+
 /// The work mode of the core and the way to stop it after a change ([`crate::work_mode`]).
 pub struct Mode {
     pub config: crate::work_mode::WorkModeConfig,
@@ -51,12 +60,16 @@ pub struct Mode {
 }
 
 /// Serves the requests of one link until it ends. `login` is `None` in the standalone mode; `window` names the window
-/// of the link (its key and transport) in the records of the core's own commands.
-pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode>, mut requests: Requests, window: Value) {
+/// of the link (its key and transport) in the records of the core's own commands; `unpair` revokes that window's key.
+pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode>, mut requests: Requests, window: Value, unpair: Unpair) {
     while let Some(req) = requests.recv().await {
-        let (commands, login, window, mode) = (commands.clone(), login.clone(), window.clone(), mode.clone());
+        let (commands, login, window, mode, unpair) = (commands.clone(), login.clone(), window.clone(), mode.clone(), unpair.clone());
         rt::spawn(async move {
             match req {
+                Request::Call(call) if call.command == WINDOW_UNPAIR => match rt::spawn_blocking(move || unpair()).await.map_err(|e| ApiError::with("core_error", json!({ "detail": e.to_string() }))).and_then(|r| r) {
+                    Ok(revoked) => call.reply.ok(&serde_json::value::to_raw_value(&json!({ "revoked": revoked })).expect("serialises")),
+                    Err(e) => call.reply.err(e.code, e.data),
+                },
                 Request::Call(call) if call.command == crate::work_mode::STATUS => call.reply.ok(&serde_json::value::to_raw_value(&mode.config.status()).expect("serialises")),
                 Request::Call(call) if call.command == crate::work_mode::SET => {
                     let changed = serde_json::from_str::<crate::work_mode::Change>(call.args.get())
