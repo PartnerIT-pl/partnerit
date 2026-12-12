@@ -138,7 +138,9 @@
     "standaloneTitle": "Standalone mode",
     "standaloneNote": "No account and no server. Everything stays on this computer and nothing is synchronised.",
     "through": "PartnerIT core “{core}”, signed in through “{through}”",
-    "onCore": "PartnerIT core “{core}”"
+    "onCore": "PartnerIT core “{core}”",
+    "role": "Role: {roles}",
+    "roles": "Roles: {roles}"
   },
   "role": {
     "admin": "administrator",
@@ -1524,6 +1526,7 @@
     },
     "indicator": {
       "label": "Core",
+      "local": "local",
       "tip": "The PartnerIT core in use. Opens the list of cores"
     },
     "list": {

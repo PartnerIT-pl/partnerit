@@ -21,9 +21,13 @@ import Icon from './ui/Icon.vue'
 const { t, te } = useI18n()
 const state = computed(() => app.state!)
 const standalone = computed(() => isStandalone())
-const roles = computed(() =>
-  (state.value.account?.roles ?? []).map((r) => (te(`role.${r}`) ? t(`role.${r}`) : r)).join(', '),
-)
+// The roles under a label ("Roles: administrator, operator"): the Polish role names are spelt as the English ones, and
+// a bare list read as untranslated (job-4lj.88).
+const roles = computed(() => {
+  const names = (state.value.account?.roles ?? []).map((r) => (te(`role.${r}`) ? t(`role.${r}`) : r))
+  if (names.length === 0) return ''
+  return t(names.length === 1 ? 'account.role' : 'account.roles', { roles: names.join(', ') })
+})
 // Where the account is signed in: through which core, after a single sign-on; else the core in use, when there are
 // several or it is not this computer's.
 const coreLine = computed(() => {

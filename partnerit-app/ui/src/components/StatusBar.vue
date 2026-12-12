@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The status bar at the bottom of the workspace: a failed login renewal on the start; at the end the PartnerIT core in
-// use (its name; it opens the settings at the list of cores), the synchronisation
+// use (its name, or "local" for this computer's core, whose name is the word "Core" and repeated the label; it opens
+// the settings at the list of cores), the synchronisation
 // indicator (its state in words and the number of items waiting; it opens its panel) and the list of keyboard
 // shortcuts. Each state is told by an icon and words; colour only repeats it. The standalone work mode has no
 // synchronisation, so the indicator is not there at all.
@@ -68,7 +69,7 @@ function openCores(): void {
       >
         <Icon name="server" />
         <span class="status-label">{{ t('cores.indicator.label') }}:</span>
-        <span class="truncate core-indicator-name" data-testid="core-indicator-name">{{ coreLabel(t, core) }}</span>
+        <span class="truncate core-indicator-name" data-testid="core-indicator-name">{{ core.transport === 'local' ? t('cores.indicator.local') : coreLabel(t, core) }}</span>
         <span v-if="state.core?.state !== 'linked'" data-testid="core-indicator-state"> · {{ linkShort(t, state.core) }}</span>
       </button>
       <button

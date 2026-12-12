@@ -310,9 +310,12 @@
   display: flex;
   flex: 0 1 auto;
   align-items: center;
-  /* Icon, close button and the first five or so characters of the title: enough to tell "ai-web…" from "ai-win…";
-     the whole title is in the tooltip and the tab's name. */
-  min-inline-size: 7.5rem;
+  /* Icon and the first five or so characters of the title: enough to tell "ai-web…" from "ai-win…"; the whole title
+     is in the tooltip and the tab's name. An inactive tab's close button is not in its layout (it shows over the tab's
+     end under the pointer, below), so four tabs fit beside the Polish tools in a 1280 px window (job-4lj.88): with the
+     button kept in every tab, the fourth sat under the strip's end fade (ui-components/tabs: shrink inactive tabs to a
+     minimum that keeps the icon and truncates the label, scroll past that). */
+  min-inline-size: 5.5rem;
   max-inline-size: 15rem;
   margin-block-start: var(--space-1);
   border: var(--border-width) solid transparent;
@@ -325,7 +328,7 @@
 /* A tab that carries a state mark gives up width only as far as a tab without one, so the start of its title stays
    readable next to the mark. */
 .tab[data-flagged='true'] {
-  min-inline-size: 9rem;
+  min-inline-size: 7rem;
 }
 
 @media (hover: hover) {
@@ -432,6 +435,30 @@
 
 .tab-close:active {
   background: var(--border);
+}
+
+/* An inactive tab: the title runs to the tab's end, and the close button (pointer only: the keyboard closes with
+   Delete or Ctrl+Shift+W, the middle button closes any tab) lies over that end while the pointer is on the tab, on the
+   tab's hover background, so showing it moves nothing. Without a hovering pointer an inactive tab has no close button;
+   selecting it shows one. */
+.tab:not([data-selected='true']) .tab-button {
+  padding-inline-end: var(--space-2);
+}
+
+.tab:not([data-selected='true']) .tab-close {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: var(--space-1);
+  margin-block: auto;
+  margin-inline-end: 0;
+  background: var(--surface-3);
+  visibility: hidden;
+}
+
+@media (hover: hover) {
+  .tab:not([data-selected='true']):hover .tab-close {
+    visibility: visible;
+  }
 }
 
 /* ---- a directory path on one line (PathText.vue): the directories before the last one give way first */

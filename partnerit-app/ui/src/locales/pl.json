@@ -138,7 +138,9 @@
     "standaloneTitle": "Tryb samodzielny",
     "standaloneNote": "Bez konta i bez serwera. Wszystko zostaje na tym komputerze i nic nie jest synchronizowane.",
     "through": "Rdzeń PartnerIT „{core}”, zalogowany przez „{through}”",
-    "onCore": "Rdzeń PartnerIT „{core}”"
+    "onCore": "Rdzeń PartnerIT „{core}”",
+    "role": "Rola: {roles}",
+    "roles": "Role: {roles}"
   },
   "role": {
     "admin": "administrator",
@@ -1524,6 +1526,7 @@
     },
     "indicator": {
       "label": "Rdzeń",
+      "local": "lokalny",
       "tip": "Używany rdzeń PartnerIT. Otwiera listę rdzeni"
     },
     "list": {
