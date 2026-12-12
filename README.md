@@ -440,7 +440,7 @@ partnerit-app  (Tauri 2: Rust + Vue 3)
 partnerit-core  (Rust, one program: `partnerit-core serve`)
 ├── pseudo-terminals · screen models (in the same process, over an in-process stream)
 ├── the services of partnerit-app/crates/services
-└── the link to a window: one private Unix socket, window keys listed in authorized_windows
+└── the link to a window: one private Unix socket, window keys paired into authorized_windows
 
 partnerit-server  (Nuxt 4 + Drizzle + PostgreSQL)
 └── OAuth 2.0 authorization server · users and roles · synchronisation intake · manager views
@@ -457,8 +457,21 @@ program that does the work: the pseudo-terminals, the services and the link to a
 a private socket in the state directory and accepts only a window that proves it holds a key listed in
 `authorized_windows` in the data directory; over it the window calls every command of the services by name, follows
 their events, attaches to terminals, opens desktop views and answers their questions. Every audit record of a core
-names it in `data.context.core` (instance, host, account). Status: in progress. The core runs in the standalone mode on
-Linux; the login through the core, pairing a window and the window as the core's client are still to come.
+names it in `data.context.core` (instance, host, account).
+
+A window's key gets into `authorized_windows` by pairing. Each window installation has one Ed25519 window key, made at
+first use, whose secret half stays in the workstation's key store. `partnerit-core pair --state-dir <dir>` prints a
+one-time code (16 characters, valid 10 minutes, five attempts); the window proves it knows the code and the core proves
+it back, without the code crossing the link. A window on the same computer pairs by itself: it reads the code from
+the core's private runtime directory. While a paired window is attached, a new pairing must also be confirmed in that
+window. `partnerit-core windows list --data-dir <dir>` shows the paired keys and `partnerit-core windows revoke <key>
+--data-dir <dir>` removes one (the core closes that window's link within seconds). Every pairing and revocation is an
+audit record (`window_key_paired`, `window_key_revoked`) and is shown to the next window that attaches. Pairing keeps
+an agent of the account from attaching to the core as the window by mistake; it is not a boundary against a hostile
+program of the same account, which can read the code file too (see the protection limits).
+
+Status: in progress. The core runs in the standalone mode on Linux; the login through the core, the window as the
+core's client (with its pairing dialog) and pairing over SSH, WSS and RDP are still to come.
 
 The services behind the window live in one library without a window, `partnerit-app/crates/services`
 (`partnerit-services`): the MCP host and its tools, the approval gate, the audit log, the leases, secret detection, the

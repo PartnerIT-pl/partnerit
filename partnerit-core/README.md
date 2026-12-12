@@ -12,15 +12,29 @@ partnerit-core serve --state-dir <dir> --data-dir <dir>
 runs the core in the foreground until SIGTERM, SIGINT or SIGHUP. The link listens on `<state-dir>/core.sock` (mode
 0600 in a 0700 directory). A window is accepted only after it has proved that it holds a window key listed in
 `<data-dir>/authorized_windows` (one key per line in its text form, then an optional label; `#` starts a comment; the
-file is read again for every link). Over the link the window calls every command of the services by name
+file is read again for every link). Keys get there by pairing:
+
+```
+partnerit-core pair --state-dir <dir>                  # prints a one-time code: 16 characters, 10 minutes, 5 attempts
+partnerit-core windows list --data-dir <dir>           # the paired window keys and their labels
+partnerit-core windows revoke <key> --data-dir <dir>   # the key or at least its first 8 characters
+```
+
+`pair` writes the code to `<state-dir>/pairing_code` (0600), next to the socket, and works with or without a running
+core; a new code replaces the previous one. A window that proves the code in its handshake is paired (the protocol is
+in section 2 of the link's `PROTOCOL.md`); a window on this computer reads the code from that file itself. While a
+paired window is attached, the core asks it to confirm a new pairing (question kind `pairing`) and refuses the pairing
+unless it is confirmed within 2 minutes. `revoke` removes the key at once; a running core closes the link of that
+window within seconds and writes the audit record. Every pairing and revocation is an audit record
+(`window_key_paired`, `window_key_revoked`) and is listed in the welcome of the next window that attaches
+(`<data-dir>/window_key_changes` keeps them until then). Over the link the window calls every command of the services by name
 (`ui.call`), subscribes to their events, attaches to terminals as byte streams with their paint first, opens desktop
 views as frame streams and answers the services' questions (passwords, host keys, certificates, approvals). The data
 directory keeps the core's instance id (`instance`); every audit record names the core in `data.context.core`
 (instance, host, account).
 
-Status: in progress. `serve` works on Linux in the standalone mode, with the window keys written into
-`authorized_windows` by hand or by a test. Still to come: the login through the core, pairing a window, the default
-directories, the lock and the detached start, the named pipe on Windows, and the window as a client of the core (the
+Status: in progress. `serve`, `pair` and `windows` work on Linux in the standalone mode; a window pairs on the local
+socket. Still to come: the login through the core, pairing over SSH, WSS and RDP, the default directories, the lock and the detached start, the named pipe on Windows, and the window as a client of the core (the
 window still runs the services in its own process). macOS is expected to work and is not verified.
 
 `partnerit-core --socket <private dir>/core.sock` (on Windows `--pipe \\.\pipe\partnerit-core-<pid>-<random>`, with a
@@ -46,7 +60,11 @@ scripts/run-limited.sh -- cargo clippy --manifest-path partnerit-app/Cargo.toml 
 ```
 
 `tests/link.rs` starts the whole core in the test's process and checks that only a listed window key gets a link and
-that a terminal's byte stream carries 1.5 MB of output whole, with its paint first. `tests/ssh_audit.rs` (the
+that a terminal's byte stream carries 1.5 MB of output whole, with its paint first. `tests/pairing.rs` checks pairing
+in the whole core: an unpaired key refused on the local socket, also from a second client while a window is attached
+(which can neither answer that window's questions nor take its link), five wrong codes spending the code, the code
+file's mode, a pairing that the attached window declines and then confirms, a revoked key refused and its link
+closed, the audit records and the welcome's list of changes, and a local window pairing by itself. `tests/ssh_audit.rs` (the
 `test-driver` feature, Docker) drives an SSH session through the link against the test sshd container, answers the
 password question as the window would and reads `data.context.core` in the audit records. The other integration tests
 in `tests/` start the built core as a child, in a private temporary directory, and drive it with

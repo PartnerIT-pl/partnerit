@@ -17,11 +17,23 @@ const HELP: &str = "\
 partnerit-core: pseudo-terminals for the PartnerIT application
 
 Usage: partnerit-core serve --state-dir <dir> --data-dir <dir> [--verbose]
+       partnerit-core pair --state-dir <dir>
+       partnerit-core windows list --data-dir <dir>
+       partnerit-core windows revoke <key> --data-dir <dir>
        partnerit-core --socket <path> [--no-parent-watch] [--verbose]
 
   serve                The whole core: terminals, services and the link to a window on <state-dir>/core.sock,
-                       accepted only from the window keys listed in <data-dir>/authorized_windows. Both directories
-                       are made private (0700) when missing. Runs until SIGTERM, SIGINT or SIGHUP.
+                       accepted only from the window keys listed in <data-dir>/authorized_windows, or from a window
+                       that proves the pairing code. Both directories are made private (0700) when missing. Runs
+                       until SIGTERM, SIGINT or SIGHUP.
+  pair                 Issues a one-time pairing code (16 characters, valid 10 minutes, five attempts) into
+                       <state-dir>/pairing_code and prints it; it replaces the code issued before. Works with or
+                       without a running core. While a paired window is attached, a new pairing must also be
+                       confirmed in that window.
+  windows list         Lists the window keys this core accepts, with their labels.
+  windows revoke <key> Removes a window key (the whole key or at least its first 8 characters). The next link with
+                       it is refused, a running core closes its current link within seconds, and the revocation is
+                       an audit record shown to the next window that attaches.
 
   --socket <path>      Unix socket to listen on. Its directory must belong to this user and have mode 0700.
                        The socket gets mode 0600 and is removed when the core exits.
@@ -87,8 +99,11 @@ fn args() -> Result<Args, String> {
 }
 
 fn main() {
-    if std::env::args_os().nth(1).is_some_and(|a| a == "serve") {
-        std::process::exit(serve_main());
+    match std::env::args_os().nth(1).and_then(|a| a.into_string().ok()).as_deref() {
+        Some("serve") => std::process::exit(serve_main()),
+        Some("pair") => std::process::exit(pair_main()),
+        Some("windows") => std::process::exit(windows_main()),
+        _ => {}
     }
     let args = match args() {
         Ok(a) => a,
@@ -204,6 +219,84 @@ fn serve_args() -> Result<ServeArgs, String> {
         None => Err(format!("{flag} is required; see --help")),
     };
     Ok(ServeArgs { state_dir: absolute(state_dir, "--state-dir")?, data_dir: absolute(data_dir, "--data-dir")? })
+}
+
+/// The value of `flag` among `args` (an absolute path), and the arguments that are not it.
+fn dir_flag(args: Vec<String>, flag: &str) -> Result<(PathBuf, Vec<String>), String> {
+    let (mut dir, mut rest) = (None, Vec::new());
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == flag {
+            dir = Some(PathBuf::from(it.next().ok_or(format!("{flag} needs a value"))?));
+        } else {
+            rest.push(a);
+        }
+    }
+    match dir {
+        Some(d) if d.is_absolute() => Ok((d, rest)),
+        Some(_) => Err(format!("{flag} must be an absolute path")),
+        None => Err(format!("{flag} is required; see --help")),
+    }
+}
+
+fn args_after(n: usize) -> Result<Vec<String>, String> {
+    std::env::args_os().skip(n).map(|a| a.into_string().map_err(|a| format!("unreadable argument {a:?}"))).collect()
+}
+
+/// `partnerit-core pair --state-dir <dir>`: issues a pairing code and prints it.
+fn pair_main() -> i32 {
+    let run = || -> Result<(), String> {
+        let (state_dir, rest) = dir_flag(args_after(2)?, "--state-dir")?;
+        if let Some(a) = rest.first() {
+            return Err(format!("unknown argument {a:?}; see --help"));
+        }
+        let code = partnerit_core::admin::pair(&state_dir).map_err(|e| format!("the pairing code could not be issued: {e}"))?;
+        let minutes = partnerit_link::pairing::CODE_LIFETIME.as_secs() / 60;
+        println!("{}", code.grouped().as_str());
+        eprintln!("Type this code into the PartnerIT window within {minutes} minutes. It pairs one window, and five wrong attempts spend it.");
+        Ok(())
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            log(&e);
+            2
+        }
+    }
+}
+
+/// `partnerit-core windows list|revoke <key> --data-dir <dir>`.
+fn windows_main() -> i32 {
+    let run = || -> Result<(), String> {
+        let (data_dir, rest) = dir_flag(args_after(2)?, "--data-dir")?;
+        match rest.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            ["list"] => {
+                let entries = partnerit_core::admin::list(&data_dir);
+                if entries.is_empty() {
+                    eprintln!("No window is paired with this core.");
+                }
+                for e in entries {
+                    println!("{}  {}", e.key, e.label);
+                }
+                Ok(())
+            }
+            ["revoke", key] => match partnerit_core::admin::revoke(&data_dir, key).map_err(|e| e.to_string())? {
+                Some(e) => {
+                    println!("revoked {}  {}", e.key, e.label);
+                    Ok(())
+                }
+                None => Err(format!("no paired window key starts with {key:?}")),
+            },
+            _ => Err("usage: partnerit-core windows list|revoke <key> --data-dir <dir>; see --help".into()),
+        }
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            log(&e);
+            2
+        }
+    }
 }
 
 #[cfg(windows)]

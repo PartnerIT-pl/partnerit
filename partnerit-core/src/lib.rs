@@ -6,19 +6,29 @@
 //!   the knowledge base, synchronisation;
 //! - the link to a window (`partnerit_link`, `partnerit-app/crates/link/PROTOCOL.md`) on a private socket in the state
 //!   directory, accepted only from a window key listed in `authorized_windows` in the data directory
-//!   ([`authorized`]).
+//!   ([`authorized`]), or from a window that proves the one-time pairing code in the state directory
+//!   (`partnerit_link::pairing`). A pairing while another window is attached must be confirmed in that window
+//!   ([`link_ui::LinkUi::confirm_pairing`]); every pairing and revocation is an audit record and is listed in the
+//!   welcome of the next window that attaches ([`key_changes`]). [`admin`] holds the `pair` and `windows` commands.
 //!
 //! The services' UI port is the link ([`link_ui`]); the window's requests are served by [`requests`]. The core works
 //! in the standalone mode: the login through the core is a later work package. `main.rs` runs it as
 //! `partnerit-core serve`; the tests and the test driver start it in their own process.
 
+pub mod admin;
 pub mod authorized;
+pub mod key_changes;
 pub mod link_ui;
 pub mod requests;
 #[cfg(feature = "test-driver")]
 pub mod test_driver;
 
-use partnerit_link::{Acceptor, AttemptLimits, Attempts, CoreConfig, Incoming, Options, Secret, Stated, Welcome};
+use authorized::AuthorizedWindows;
+use key_changes::KeyChanges;
+use link_ui::Confirmation;
+use partnerit_audit::{Context, Event};
+use partnerit_link::pairing::CONFIRMATION_TIME_LIMIT;
+use partnerit_link::{Acceptor, AttemptLimits, Attempts, CodeFile, CoreConfig, CoreEnd, Incoming, KeyChange, Options, Secret, Stated, WindowKey, WindowKeys, Welcome};
 use partnerit_services::audit_view::FacetCache;
 use partnerit_services::core_identity::{self, CoreContext};
 use partnerit_services::dispatch::Commands;
@@ -30,8 +40,13 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::task::JoinHandle;
+
+/// How often the core sweeps the key changes (audit records of revocations made by the command) and closes the link of
+/// a window whose key was revoked.
+const SWEEP_PERIOD: Duration = Duration::from_secs(2);
 
 /// The socket's file name in the state directory.
 pub const SOCKET: &str = "core.sock";
@@ -58,6 +73,7 @@ pub struct Program {
     core: CoreContext,
     socket: PathBuf,
     accepting: JoinHandle<()>,
+    sweeping: JoinHandle<()>,
     _guard: partnerit_pty::socket::SocketGuard,
 }
 
@@ -98,13 +114,28 @@ impl Program {
 
         let socket = state_dir.join(SOCKET);
         let (listener, guard) = partnerit_pty::socket::bind_private(&socket).map_err(io::Error::other)?;
-        let acceptor = Acceptor::new(
-            CoreConfig::new(&core.instance, &core.host, &core.account),
-            Arc::new(authorized::AuthorizedWindows::in_data_dir(&data_dir)),
-            Attempts::new(AttemptLimits::default()),
-        );
-        let accepting = rt::spawn(accept_loop(listener, acceptor, ui.clone(), commands));
-        Ok(Program { services, manager, ui, core, socket, accepting, _guard: guard })
+        let keys = Keys {
+            authorized: AuthorizedWindows::in_data_dir(&data_dir),
+            changes: KeyChanges::in_data_dir(&data_dir),
+            current: Arc::new(Mutex::new(None)),
+            services: services.clone(),
+        };
+        keys.sweep();
+        // The code file is in the state directory, next to the socket: the core's private runtime directory, where a
+        // window on this computer reads it (`partnerit_link::link_local`).
+        let acceptor = Acceptor::new(CoreConfig::new(&core.instance, &core.host, &core.account), Arc::new(keys.authorized.clone()), Attempts::new(AttemptLimits::default()))
+            .with_pairing(CodeFile::in_dir(&state_dir));
+        let sweeping = rt::spawn({
+            let keys = keys.clone();
+            async move {
+                loop {
+                    tokio::time::sleep(SWEEP_PERIOD).await;
+                    keys.sweep();
+                }
+            }
+        });
+        let accepting = rt::spawn(accept_loop(listener, acceptor, ui.clone(), commands, keys));
+        Ok(Program { services, manager, ui, core, socket, accepting, sweeping, _guard: guard })
     }
 
     pub fn socket(&self) -> &Path {
@@ -132,6 +163,7 @@ impl Program {
     /// removes the socket. Call it from a thread that is not a runtime worker.
     pub fn stop_blocking(self) {
         self.accepting.abort();
+        self.sweeping.abort();
         self.services.end_blocking("core_stopped", "core_stopped");
         rt::block_on(self.manager.shutdown());
     }
@@ -144,7 +176,84 @@ fn new_token() -> Secret {
     Secret::new(b.iter().map(|x| format!("{x:02x}")).collect::<String>())
 }
 
-async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Acceptor, ui: Arc<link_ui::LinkUi>, commands: Commands) {
+/// The window keys of one core: the accepted keys, the journal of their changes, and the key of the attached link.
+#[derive(Clone)]
+struct Keys {
+    authorized: AuthorizedWindows,
+    changes: KeyChanges,
+    current: Arc<Mutex<Option<(WindowKey, CoreEnd)>>>,
+    services: Arc<Services>,
+}
+
+impl Keys {
+    /// Writes the audit record of a key change (`window_key_paired`, `window_key_revoked`); `false` when the audit log
+    /// is not open or the write failed.
+    fn audit(&self, change: &KeyChange) -> bool {
+        let Some(running) = self.services.running() else { return false };
+        let data = serde_json::json!({
+            "key": change.key,
+            "window": change.window,
+            "label": change.label,
+            "transport": change.transport,
+            "by": change.by,
+        });
+        match running.audit().append(&Context::default(), Event::Unknown { kind: change.event.clone(), data }) {
+            Ok(_) => true,
+            Err(e) => {
+                eprintln!("[PartnerIT] the {} record could not be written: {e}", change.event);
+                false
+            }
+        }
+    }
+
+    /// Writes the audit records the journal still lacks, and closes the attached link when its key is no longer
+    /// accepted (revoked by `partnerit-core windows revoke`).
+    fn sweep(&self) {
+        if let Err(e) = self.changes.sweep(|c| self.audit(c)) {
+            eprintln!("[PartnerIT] the window key changes could not be read: {e}");
+        }
+        let current = self.current.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some((key, end)) = current {
+            if !end.is_closed() && !self.authorized.accepts(&key) {
+                eprintln!("[PartnerIT] the window key {key} was revoked; its link is closed");
+                end.close();
+            }
+        }
+    }
+
+    /// Admits a window that proved the pairing code: asks the attached window to confirm (when one is attached), adds
+    /// the key to `authorized_windows`, writes `window_key_paired` and journals the change. `Err` is the refusal's
+    /// code and message.
+    async fn admit(&self, ui: &link_ui::LinkUi, key: &WindowKey, window: &str, transport: partnerit_link::Transport) -> Result<(), (&'static str, &'static str)> {
+        let payload = serde_json::value::to_raw_value(&serde_json::json!({ "key": key.to_text(), "window": window, "transport": transport })).expect("serialises");
+        let by = match ui.confirm_pairing(&payload, CONFIRMATION_TIME_LIMIT).await {
+            Confirmation::NoWindow => "pairing",
+            Confirmation::Confirmed => "confirmed",
+            Confirmation::Declined => return Err(("pairing_declined", "the window attached to this core did not confirm the pairing")),
+        };
+        let label = format!("{window} (paired over {transport})");
+        if let Err(e) = self.authorized.add(key, &label) {
+            eprintln!("[PartnerIT] the window key could not be added to authorized_windows: {e}");
+            return Err(("pairing_unavailable", "the core could not record the window key"));
+        }
+        let change = KeyChange {
+            event: key_changes::PAIRED.into(),
+            key: key.to_text(),
+            at: key_changes::now(),
+            window: Some(window.to_string()),
+            label: Some(label),
+            transport: Some(transport),
+            by: by.into(),
+        };
+        let audited = self.audit(&change);
+        if let Err(e) = self.changes.add(change, audited) {
+            eprintln!("[PartnerIT] the pairing could not be journalled: {e}");
+        }
+        Ok(())
+    }
+}
+
+async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Acceptor, ui: Arc<link_ui::LinkUi>, commands: Commands, keys: Keys) {
     let session = format!("ws-{}", &new_token().expose()[..16]);
     let generation = Arc::new(AtomicU64::new(0));
     loop {
@@ -155,7 +264,7 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Ac
                 return;
             }
         };
-        let (acceptor, ui, commands, session, generation) = (acceptor.clone(), ui.clone(), commands.clone(), session.clone(), generation.clone());
+        let (acceptor, ui, commands, session, generation, keys) = (acceptor.clone(), ui.clone(), commands.clone(), session.clone(), generation.clone(), keys.clone());
         rt::spawn(async move {
             // A local socket: the window itself states the transport on the stream.
             let incoming = Incoming { stated: Stated::OnStream, binding: Vec::new(), source: "local".into() };
@@ -164,8 +273,22 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Ac
                 // The refusal was written to the window; the attempt limits count it.
                 Err(_) => return,
             };
-            let welcome = Welcome { window_session: session, resume_token: new_token(), generation: generation.fetch_add(1, Ordering::SeqCst) + 1 };
+            let key = verified.hello().key.clone();
+            if verified.is_pairing() {
+                // Outside the handshake's time limit: a person may have to confirm in the attached window.
+                let (window, transport) = (verified.hello().window_id.clone(), verified.transport());
+                if let Err((code, message)) = keys.admit(&ui, &key, &window, transport).await {
+                    verified.refuse(code, message).await;
+                    return;
+                }
+            }
+            let shown = keys.changes.to_show();
+            let welcome = Welcome { window_session: session, resume_token: new_token(), generation: generation.fetch_add(1, Ordering::SeqCst) + 1, key_changes: shown.clone() };
             let Ok((_hello, end, requests)) = verified.welcome(welcome, Options::default()).await else { return };
+            if let Err(e) = keys.changes.seen(&key, &shown) {
+                eprintln!("[PartnerIT] the window key changes could not be updated: {e}");
+            }
+            *keys.current.lock().unwrap_or_else(|p| p.into_inner()) = Some((key, end.clone()));
             ui.attach(end);
             requests::serve(commands, requests).await;
         });

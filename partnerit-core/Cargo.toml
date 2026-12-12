@@ -36,6 +36,8 @@ partnerit-link = { path = "../partnerit-app/crates/link" }
 partnerit-client = { package = "partnerit-core-client", path = "../partnerit-app/crates/core-client" }
 partnerit-mcp = { path = "../partnerit-app/crates/mcp" }
 partnerit-identity = { path = "../partnerit-app/crates/identity" }
+# The audit records of pairings and revocations (`window_key_paired`, `window_key_revoked`).
+partnerit-audit = { path = "../partnerit-app/crates/audit" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "process", "macros", "signal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

@@ -11,7 +11,8 @@
 //!
 //! The kinds of the link's questions: `host_key`, `su_password`, `ssh_password`, `ssh_notice` (choice `dismiss`),
 //! `rdp_certificate`, `rdp_password`, `vnc_password`, `web_<kind of the web question>`, `approval` (choices `approve`
-//! and `cancel`). The choices of the others are those of the queue's answer command (`prompt_answer`,
+//! and `cancel`), and `pairing` (choices `confirm` and `decline`; asked by [`LinkUi::confirm_pairing`] when another
+//! window pairs while this one is attached). The choices of the others are those of the queue's answer command (`prompt_answer`,
 //! `rdp_prompt_answer`, `vnc_prompt_answer`, `web_prompt_answer`). The payload is the item of the queue as the event
 //! shows it.
 
@@ -23,7 +24,20 @@ use serde_json::value::RawValue;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 use tokio::task::JoinHandle;
+
+/// The kind of the question that asks the attached window to confirm a new pairing.
+pub const PAIRING_QUESTION: &str = "pairing";
+
+/// The attached window's answer to a new pairing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirmation {
+    /// No window is attached: the pairing needs no confirmation.
+    NoWindow,
+    Confirmed,
+    Declined,
+}
 
 /// Where a link question comes from.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -112,6 +126,19 @@ impl LinkUi {
     /// Whether a window is attached.
     pub fn attached(&self) -> bool {
         self.lock().link.as_ref().is_some_and(|(_, l)| !l.is_closed())
+    }
+
+    /// Asks the attached window to confirm a new pairing (question kind `pairing`, choices `confirm` and `decline`,
+    /// the payload `{key, window, transport}`). Only the answer `confirm` within `limit` confirms it; no answer in
+    /// time, another choice, or the link ending or being replaced while the question is open declines it. Without an
+    /// attached window there is nobody to ask.
+    pub async fn confirm_pairing(&self, payload: &RawValue, limit: Duration) -> Confirmation {
+        let Some((_, end)) = self.lock().link.clone().filter(|(_, e)| !e.is_closed()) else { return Confirmation::NoWindow };
+        let Ok(mut asked) = end.ask(PAIRING_QUESTION, Some(&self.instance), None, payload) else { return Confirmation::Declined };
+        match tokio::time::timeout(limit, asked.answer()).await {
+            Ok(Ok(answer)) if answer.choice == "confirm" => Confirmation::Confirmed,
+            _ => Confirmation::Declined,
+        }
     }
 
     /// Takes a queue's new view: withdraws what left it, asks what is new.
