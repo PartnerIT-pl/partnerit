@@ -216,6 +216,13 @@ if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
   # the agent launches).
   (cd "$APP" && CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" cargo build --release -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge >>"$WORK/cargo-build.log" 2>&1) \
     || { echo "FAIL: the helpers did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
+  # The self-test's core: the window's build copied the plain core of sidecars/bin next to it; the self-test's tool
+  # calls need the core's test driver (src/test_driver.rs, the feature test-driver). It is built into the self-test's
+  # target directory only, after the window (whose build would copy the plain core over it again), so sidecars/bin and
+  # every release keep the plain core.
+  echo "# building the self-test's core (feature test-driver, target $TARGET)"
+  (cd "$APP" && CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" cargo build --release -p partnerit-core --features test-driver >>"$WORK/cargo-build.log" 2>&1) \
+    || { echo "FAIL: the self-test's core did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
 else
   # job-26k: a reused build older than the sources tests the sources of an earlier day. Refuse, unless asked on purpose.
   if [ -x "$BIN" ]; then
@@ -238,6 +245,10 @@ fi
 for h in partnerit-askpass partnerit-mcp-bridge partnerit-hook-bridge; do
   [ -x "$TARGET/release/$h" ] || { echo "FAIL: $TARGET/release/$h does not exist"; exit 1; }
 done
+# The marker is the test conversation's id, which the core keeps as data. The command name `test_tool_call` is not a
+# usable marker: the compiler turns the comparison with that short string into integer constants, so it is not in the file.
+grep -aqF conv-core-test "$TARGET/release/partnerit-core" 2>/dev/null \
+  || { echo "FAIL: the core next to the self-test window ($TARGET/release/partnerit-core) has no test driver; build without PARTNERIT_E2E_SKIP_BUILD"; exit 1; }
 
 fixture_up || { echo "FAIL: the server fixture did not start"; exit 1; }
 helper ensure-user "$EMAIL" manager,operator >/dev/null || { echo "FAIL: could not create the test user"; exit 1; }
@@ -245,7 +256,7 @@ USER_ID=$(tr -d '\n' <"$WORK/$EMAIL.id")
 
 # The application's side of the test: all of it is read only by a build with the ui-selftest feature.
 # PARTNERIT_SIDECAR_DIR: the verified bd of the source tree (a build with ui-selftest does not search the source tree).
-# The terminal core needs nothing: the build copied it next to the window's executable.
+# The self-test's core is the test build next to the window's executable (built above).
 export PARTNERIT_SIDECAR_DIR="$APP/sidecars/bin"
 export PARTNERIT_UI_SELFTEST=1 PARTNERIT_SELFTEST_DIR="$WORK/app"
 # The test account the login view's test script types in: the visibly fake password of the server's tests and the TOTP

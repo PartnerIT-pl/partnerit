@@ -730,7 +730,7 @@ answer.
 
 | Script | What it covers |
 |---|---|
-| `e2e-window.sh` | the window's self-test, one process per case: login (also `login-cancel`, `login-timeout`, `login-refused`, `login-address`, `login-grace`), terminals, `ssh`, `sessions`, `audit`, `agent` (also `agent-missing`, `agent-children`, `agent-revoke`), `incidents`, `sync`, `kb`, `rdp`, `vnc`, `web` and the work-mode cases |
+| `e2e-window.sh` | the window's self-test, one process per case: login (also `login-cancel`, `login-timeout`, `login-refused`, `login-address`, `login-grace`), terminals, `ssh`, `sessions`, `audit`, `agent` (also `agent-missing`, `agent-children`, `agent-revoke`), `incidents`, `sync`, `kb`, `rdp`, `vnc`, `web` and the work-mode cases. The self-test's window gets a core built with the test driver in its own target directory; `sidecars/bin` keeps the plain core |
 | `e2e-mode.sh` | the real restart after a change of the work mode, in both directions |
 | `e2e-agents.sh` | Claude Code and Copilot CLI through the headless test driver, including reading a web panel unprompted |
 | `e2e-ssh.sh`, `e2e-rdp.sh`, `e2e-vnc.sh`, `e2e-web.sh` | the session tools against sshd, xrdp, TigerVNC and test-page containers |
