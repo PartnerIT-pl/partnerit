@@ -17,6 +17,7 @@ pub mod gate;
 pub mod inbox;
 pub mod kb_view;
 pub mod mode;
+pub mod operator;
 pub mod prompts;
 pub mod pty_host;
 pub mod rdp;

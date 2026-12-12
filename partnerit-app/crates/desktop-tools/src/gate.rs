@@ -182,7 +182,7 @@ impl Gate {
                 self.markers.lock().unwrap_or_else(|p| p.into_inner()).insert(st.id.as_str().to_string(), sends);
                 held(&call.ctx.name(), &st)
             }
-            Err(e) => Fail::new(code::BLOCKED, "approval_gate_failed", format!("The call needs the user's approval, but {e}. Nothing was sent.")),
+            Err(e) => e.fields().into_iter().fold(Fail::new(code::BLOCKED, e.code(), e.agent_text()), |f, (k, v)| f.with(k, v)).with("session", json!(call.ctx.name())),
         }
     }
 

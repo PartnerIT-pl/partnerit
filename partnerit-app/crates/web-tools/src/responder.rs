@@ -210,4 +210,11 @@ pub trait WebResponder: Send + Sync {
     fn download(&self, _q: DownloadQuestion) -> Answer<DownloadAnswer> {
         Box::pin(async { DownloadAnswer::Refuse })
     }
+    /// Whether an operator window is attached. Without one the responder answers every question at once with its
+    /// refusal (`Refuse`, `Cancel`, `Declined`) and records the refused step; the tools then report
+    /// `no_operator_window`, not the human's choice. The file chooser and the download are refused whether or not a
+    /// window is attached (nobody is asked about them).
+    fn operator_attached(&self) -> bool {
+        true
+    }
 }

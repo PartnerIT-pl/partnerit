@@ -47,6 +47,7 @@
 //! | `approval_timed_out` | nobody decided within the limit | id, impact |
 //! | `approval_used` | an approved command was redeemed for running | id, command |
 //! | `approval_redeem_refused` | a call named an approval that is not valid for it | id, reason |
+//! | `operator_step_refused` | no window is attached, so a call is refused instead of held, or a pending hold is cancelled when the window detaches (decided by `application`, via `no_operator_window`) | kind `approval`, session, summary |
 //!
 //! A secret never reaches a hold: the callers refuse a command with a secret before they hold anything, and every
 //! free-text field goes through the audit writer's redactor.
@@ -66,8 +67,11 @@ use tokio::sync::watch;
 
 pub use partnerit_gate::{ApprovalId, State, Status};
 
+pub mod operator;
 #[cfg(feature = "test-driver")]
 pub mod script;
+
+pub use operator::{Operator, OperatorWindow, RefusedStep};
 
 /// Settings of the service.
 #[derive(Clone)]
@@ -81,12 +85,14 @@ pub struct Config {
     pub user_id: Option<String>,
     /// Redacts the command text shown in the panel (the audit writer redacts what it writes by itself).
     pub redactor: Arc<dyn Redactor>,
+    /// Whether a window is attached: without one a call is refused instead of held ([`operator`]).
+    pub operator: Arc<Operator>,
 }
 
 impl Config {
     /// The original's limits.
     pub fn new(redactor: Arc<dyn Redactor>, user_id: Option<String>) -> Config {
-        Config { hold_limit: partnerit_gate::limits::HOLD_LIMIT, limits: Limits::default(), user_id, redactor }
+        Config { hold_limit: partnerit_gate::limits::HOLD_LIMIT, limits: Limits::default(), user_id, redactor, operator: Operator::always_attached() }
     }
 }
 
@@ -135,6 +141,12 @@ pub enum DecisionSource {
     /// The application withdrew the hold because the login ended (logout, revocation, window closed): recorded as a
     /// cancel that no person made (`decided_by: application`). Added in work package 1.7c.
     EndOfLogin,
+    /// The window detached while the hold was pending: nobody is there to decide, so the hold is cancelled at once
+    /// (`decided_by: application`) instead of waiting for its time limit.
+    NoOperatorWindow,
+    /// The person chose "end all" on this core: every session ends, so its pending holds are cancelled (`decided_by:
+    /// user`, the person's choice).
+    EndAll,
     /// The test driver's scripted decisions (test builds only).
     #[cfg(feature = "test-driver")]
     TestScript,
@@ -145,6 +157,8 @@ impl DecisionSource {
         match self {
             DecisionSource::Panel => "panel",
             DecisionSource::EndOfLogin => "end_of_login",
+            DecisionSource::NoOperatorWindow => "no_operator_window",
+            DecisionSource::EndAll => "end_all",
             #[cfg(feature = "test-driver")]
             DecisionSource::TestScript => "test_script",
         }
@@ -158,6 +172,58 @@ pub struct AuditFailed(pub String);
 impl std::fmt::Display for AuditFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "the audit log could not be written: {}", self.0)
+    }
+}
+
+/// Why a hold was not registered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoldError {
+    /// The audit log could not be written.
+    Audit(AuditFailed),
+    /// No window is attached: the call is refused, not held ([`operator`]). `summary` is the impact summary the hold
+    /// would have shown.
+    NoOperatorWindow { summary: String },
+}
+
+impl HoldError {
+    /// The kind of the tool's failure: `approval_gate_failed` or `no_operator_window`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            HoldError::Audit(_) => "approval_gate_failed",
+            HoldError::NoOperatorWindow { .. } => operator::NO_OPERATOR_WINDOW,
+        }
+    }
+
+    /// The fields a tool's failure carries besides the text: the impact summary and `operator_window: none` for a
+    /// refusal without a window, nothing otherwise.
+    pub fn fields(&self) -> Vec<(&'static str, serde_json::Value)> {
+        match self {
+            HoldError::Audit(_) => Vec::new(),
+            HoldError::NoOperatorWindow { summary } => vec![("impact", json!(summary)), (operator::FIELD, json!(OperatorWindow::None.as_str()))],
+        }
+    }
+
+    /// The text for the agent.
+    pub fn agent_text(&self) -> String {
+        match self {
+            HoldError::Audit(e) => format!("The call needs the user's approval, but {e}. Nothing was run."),
+            HoldError::NoOperatorWindow { summary } => operator::held_refusal_text(summary),
+        }
+    }
+}
+
+impl std::fmt::Display for HoldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HoldError::Audit(e) => e.fmt(f),
+            HoldError::NoOperatorWindow { .. } => f.write_str(operator::NO_OPERATOR_TEXT),
+        }
+    }
+}
+
+impl From<AuditFailed> for HoldError {
+    fn from(e: AuditFailed) -> Self {
+        HoldError::Audit(e)
     }
 }
 
@@ -319,7 +385,7 @@ impl Approvals {
                 };
                 self.append(&ctx, event)?;
                 let via = meta.and_then(|m| m.via);
-                let by = if via == Some(DecisionSource::EndOfLogin) { "application" } else { "user" };
+                let by = if matches!(via, Some(DecisionSource::EndOfLogin | DecisionSource::NoOperatorWindow)) { "application" } else { "user" };
                 let via = via.map(DecisionSource::as_str).unwrap_or("unknown");
                 self.custom(&ctx, "approval_decision", json!({"approval_id": id, "decision": decision, "decided_by": by, "via": via}))
             }
@@ -344,9 +410,16 @@ impl Approvals {
     /// approval); its sections show `spec.display`, the redacted text, as everything the panel and the audit log get
     /// does. The hold exists (and the panel is notified) even when the audit record could not be written; the error is
     /// returned so the caller can say so.
-    pub fn hold(&self, spec: &HoldSpec, report: Report) -> Result<Status, AuditFailed> {
+    ///
+    /// Without an attached window nothing is registered: the call is refused with the impact summary
+    /// ([`HoldError::NoOperatorWindow`]) and recorded as a refused step.
+    pub fn hold(&self, spec: &HoldSpec, report: Report) -> Result<Status, HoldError> {
+        let report = shown(report, &spec.display);
+        if !self.cfg.operator.attached() {
+            return Err(self.refuse_without_window(spec, report.summary_en()));
+        }
         // The gate only queues its event; the metadata is stored before the flush writes the record that needs it.
-        let id = self.gate.hold(self.request(spec, shown(report, &spec.display)), &spec.exact);
+        let id = self.gate.hold(self.request(spec, report), &spec.exact);
         self.remember(&id, spec, None);
         self.flush()?;
         Ok(self.gate.status(&id).expect("just registered"))
@@ -356,7 +429,15 @@ impl Approvals {
     /// background by [`LocalExecutor`] in `cwd` (the agent's working directory), the report attached when it is
     /// ready. `command` is the real command (measured); the report shows `spec.display`. Without `cwd`, or outside a
     /// tokio runtime, the hold says the command was not measured.
-    pub fn hold_local(self: &Arc<Self>, spec: &HoldSpec, command: &str, risks: Vec<PosixRisk>, cwd: Option<PathBuf>) -> Result<Status, AuditFailed> {
+    ///
+    /// Without an attached window nothing is registered and nothing is measured: the pre-tool hook must answer within
+    /// a few seconds and cannot wait for a measurement, so the refusal's summary names the risks the classifier found
+    /// and says the command was not measured.
+    pub fn hold_local(self: &Arc<Self>, spec: &HoldSpec, command: &str, risks: Vec<PosixRisk>, cwd: Option<PathBuf>) -> Result<Status, HoldError> {
+        if !self.cfg.operator.attached() {
+            let summary = format!("risks: {} (not measured: refused before any measurement, because nobody can decide)", spec.risks.join(", "));
+            return Err(self.refuse_without_window(spec, summary));
+        }
         let id = self.gate.hold_measuring(self.request(spec, Report::default()), &spec.exact, agent_text::MEASURING);
         self.remember(&id, spec, cwd.clone());
         let flushed = self.flush();
@@ -392,6 +473,18 @@ impl Approvals {
         }
         flushed?;
         Ok(self.gate.status(&id).expect("just registered"))
+    }
+
+    /// The operator window this service asks before it holds anything.
+    pub fn operator(&self) -> &Arc<Operator> {
+        &self.cfg.operator
+    }
+
+    /// Records a call refused because no window is attached; the step's summary is the redacted command and its
+    /// impact.
+    fn refuse_without_window(&self, spec: &HoldSpec, summary: String) -> HoldError {
+        self.cfg.operator.refuse("approval", spec.session.as_deref(), Some(&spec.conversation), &format!("{}: {summary}", spec.display));
+        HoldError::NoOperatorWindow { summary }
     }
 
     /// The newest hold bound to exactly this text, conversation and session that is still pending or approved and not
@@ -480,6 +573,18 @@ impl Approvals {
     pub fn agent_text(status: &Status) -> String {
         agent_text::for_status(status)
     }
+
+    /// [`Approvals::agent_text`] that also knows who cancelled: a hold cancelled because the window detached says so
+    /// (the gate's own text would name the user's Cancel).
+    pub fn text_for(&self, status: &Status) -> String {
+        if status.state == State::Cancelled && self.meta_of(&status.id).and_then(|m| m.via) == Some(DecisionSource::NoOperatorWindow) {
+            return operator::refusal_text(&format!(
+                "The window detached while the command waited for the user's approval, so the hold was cancelled and the command did NOT run. Its effect would have been: {}.",
+                status.summary
+            ));
+        }
+        agent_text::for_status(status)
+    }
 }
 
 /// An approval id as the agent sent it, limited before it is echoed or recorded.
@@ -561,17 +666,38 @@ impl Panel {
     /// The login ended: every pending hold is cancelled, recorded as decided by the application
     /// ([`DecisionSource::EndOfLogin`]), not by the user. Returns how many were cancelled. Added in work package 1.7c.
     pub fn cancel_all_pending(&self) -> usize {
-        let mut n = 0;
+        self.cancel_pending_as(DecisionSource::EndOfLogin).len()
+    }
+
+    /// The window detached: nobody can decide the pending holds, so each is cancelled at once, recorded as decided by
+    /// the application ([`DecisionSource::NoOperatorWindow`]) and as a refused step. Returns how many.
+    pub fn cancel_pending_without_window(&self) -> usize {
+        let cancelled = self.cancel_pending_as(DecisionSource::NoOperatorWindow);
+        for s in &cancelled {
+            self.svc.cfg.operator.refuse("approval", s.session.as_deref(), Some(&s.conversation), &format!("{}: {}", s.command, s.summary));
+        }
+        cancelled.len()
+    }
+
+    /// The person chose "end all" on this core: every pending hold is cancelled ([`DecisionSource::EndAll`]). Returns
+    /// how many.
+    pub fn cancel_all_pending_ended_all(&self) -> usize {
+        self.cancel_pending_as(DecisionSource::EndAll).len()
+    }
+
+    /// Cancels every pending hold, recorded with `via`; returns the holds it cancelled.
+    fn cancel_pending_as(&self, via: DecisionSource) -> Vec<Status> {
+        let mut cancelled = Vec::new();
         for s in self.svc.gate.pending() {
             if let Some(m) = self.svc.meta.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&s.id) {
-                m.via = Some(DecisionSource::EndOfLogin);
+                m.via = Some(via);
             }
             if self.svc.gate.decide(&s.id, Decision::Cancel).is_ok() {
-                n += 1;
+                cancelled.push(s);
             }
         }
         let _ = self.svc.flush();
-        n
+        cancelled
     }
 
     /// Test builds only: the same handle, its decisions recorded as the test script's.

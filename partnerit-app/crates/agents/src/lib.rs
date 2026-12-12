@@ -1345,4 +1345,11 @@ mod tests {
         assert!(INSTRUCTIONS.contains(partnerit_beads::ISSUE_CONVENTIONS.trim_end()));
         assert!(!INSTRUCTIONS.contains("{{"));
     }
+
+    #[test]
+    fn the_instructions_tell_the_agent_to_plan_for_no_operator_window() {
+        for needle in ["`no_operator_window`", "`operator_window`", "Finish the work that needs no person", "an issue with the `bd` tool", "Never retry a refused step in a loop"] {
+            assert!(INSTRUCTIONS.contains(needle), "{needle}");
+        }
+    }
 }

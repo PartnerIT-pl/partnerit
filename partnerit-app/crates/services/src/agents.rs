@@ -381,7 +381,10 @@ pub struct Agents {
     next: AtomicU64,
     /// Every program started, for the self-test's check that none is left (also after this login).
     started: Arc<Mutex<Vec<ProcessId>>>,
+    /// The watchers of the launches (each launch's guard and end).
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// The watcher of the host's events, for the life of the services: "end all" ends the launches and keeps it.
+    host_watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Tells the self-test's own conversations apart (only the self-test build sets it).
     test_conversation: Option<TestConversation>,
     /// The latest [`AgentEnded`] of this login, for the self-test ([`ENDED_KEPT`] at most).
@@ -415,6 +418,7 @@ impl Agents {
             next: AtomicU64::new(1),
             started,
             tasks: Mutex::new(Vec::new()),
+            host_watcher: Mutex::new(None),
             test_conversation,
             ended: Mutex::new(Vec::new()),
         });
@@ -437,7 +441,7 @@ impl Agents {
                 agents.on_host_event(e);
             }
         });
-        lock(&agents.tasks).push(watcher);
+        *lock(&agents.host_watcher) = Some(watcher);
         agents
     }
 
@@ -787,6 +791,14 @@ impl Agents {
 
     /// Ends every launch (the end of the login, the window closing) and stops the watchers.
     pub async fn end_all(&self) {
+        if let Some(w) = lock(&self.host_watcher).take() {
+            w.abort();
+        }
+        self.end_launches().await;
+    }
+
+    /// Ends every launch and its watchers; the agents stay usable ("end all" on the core).
+    pub async fn end_launches(&self) {
         let all: Vec<Arc<Launch>> = std::mem::take(&mut *lock(&self.launches)).into_values().collect();
         for t in lock(&self.tasks).drain(..) {
             t.abort();

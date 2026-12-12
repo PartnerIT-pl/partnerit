@@ -70,6 +70,8 @@ use partnerit_web_tools::{
     UserRequest, WebResponder,
 };
 use serde::{Deserialize, Deserializer, Serialize};
+use crate::operator::OperatorSlot;
+use partnerit_approvals::Operator;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -219,6 +221,7 @@ pub struct WindowWebPrompts {
     me: Weak<WindowWebPrompts>,
     inner: Mutex<Inner>,
     notify: Box<dyn Fn(WebPromptsView) + Send + Sync>,
+    operator: OperatorSlot,
 }
 
 /// Removes its question from the queue when the manager drops the future before an answer (its time ran out).
@@ -238,7 +241,36 @@ impl Drop for Asked {
 impl WindowWebPrompts {
     /// `notify` gets the queue after every change (the window sends it to the page as `web-prompts`).
     pub fn new(notify: impl Fn(WebPromptsView) + Send + Sync + 'static) -> Arc<WindowWebPrompts> {
-        Arc::new_cyclic(|me| WindowWebPrompts { me: me.clone(), inner: Mutex::new(Inner { next_id: 1, ..Inner::default() }), notify: Box::new(notify) })
+        Arc::new_cyclic(|me| WindowWebPrompts { me: me.clone(), inner: Mutex::new(Inner { next_id: 1, ..Inner::default() }), notify: Box::new(notify), operator: OperatorSlot::default() })
+    }
+
+    /// The operator window: without an attached window a question is refused at once ([`crate::operator`]).
+    pub fn set_operator(&self, operator: Arc<Operator>) {
+        self.operator.set(operator);
+    }
+
+    /// Records a refused question: its kind, the session's purpose and the site; for `ask_user` also the agent's words
+    /// (already checked for secrets before they reach the queue).
+    fn refuse(&self, view: &WebQuestionView) {
+        let mut summary = format!("{} ({})", view.purpose, view.origin);
+        if let Some(m) = &view.message {
+            summary = format!("{summary}: {m}");
+        }
+        self.operator.refuse(&format!("web_{}", view.kind), &view.session, view.conversation.as_deref(), &summary);
+    }
+
+    /// The window detached: every open question is refused (recorded) and gets the safe answer. Later questions are
+    /// refused at once while no window is attached.
+    pub fn refuse_open(&self) {
+        let open: Vec<Waiting> = self.lock().waiting.drain(..).collect();
+        if open.is_empty() {
+            return;
+        }
+        for w in open {
+            self.refuse(&w.view);
+            w.reply.cancel();
+        }
+        self.changed();
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -255,6 +287,10 @@ impl WindowWebPrompts {
 
     /// Queues a question; `None` after the end of the login.
     fn push(&self, mut view: WebQuestionView, reply: Reply) -> Option<Asked> {
+        if !self.operator.attached() {
+            self.refuse(&view);
+            return None;
+        }
         let mut inner = self.lock();
         if inner.closed {
             return None;
@@ -320,9 +356,18 @@ impl WindowWebPrompts {
 
     /// The login ended: every open question gets the safe answer, and every later question gets it at once.
     pub fn cancel_all(&self) {
+        self.cancel(true);
+    }
+
+    /// Cancels every open question and keeps the queue open ("end all": the sessions end, the services stay).
+    pub fn cancel_open(&self) {
+        self.cancel(false);
+    }
+
+    fn cancel(&self, close: bool) {
         {
             let mut inner = self.lock();
-            inner.closed = true;
+            inner.closed |= close;
             for w in inner.waiting.drain(..) {
                 w.reply.cancel();
             }
@@ -342,6 +387,10 @@ impl WindowWebPrompts {
 }
 
 impl WebResponder for WindowWebPrompts {
+    fn operator_attached(&self) -> bool {
+        self.operator.attached()
+    }
+
     fn origin(&self, q: OriginQuestion) -> Answer<OriginAnswer> {
         let view = WebQuestionView {
             kind: "origin",
@@ -573,5 +622,53 @@ mod tests {
         assert_eq!(q["kind"], "origin");
         assert!(q.get("fingerprint").is_none() && q.get("message").is_none() && q.get("realm").is_none());
         assert!(!q.to_string().contains("secret_kind"));
+    }
+
+    #[tokio::test]
+    async fn without_a_window_every_kind_is_refused_at_once_and_listed_and_with_one_it_is_asked() {
+        let (p, _) = prompts();
+        let (operator, here) = crate::operator::switchable();
+        p.set_operator(operator.clone());
+        let quick = std::time::Duration::from_millis(200);
+        let user = || UserRequest { session: "ai-web-panel".into(), purpose: "check the backups".into(), origin: "https://panel.example.test".into(), conversation: "conv-1".into(), message: "Log in with your security key".into() };
+        let cert = || CertificateQuestion {
+            session: "ai-web-panel".into(),
+            purpose: "check the backups".into(),
+            origin: "https://panel.example.test".into(),
+            url: "https://panel.example.test/".into(),
+            error: "ERR_CERT_AUTHORITY_INVALID".into(),
+            fingerprint: "AA:BB".into(),
+            known: None,
+        };
+
+        let o = p.origin(origin());
+        assert_eq!(p.view().questions.len(), 1, "asked with a window");
+        let id = p.view().questions[0].id;
+        p.answer(id, WebChoice::Allow, None, None).unwrap();
+        assert_eq!(o.await, OriginAnswer::Allow);
+
+        here.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!p.operator_attached());
+        assert_eq!(tokio::time::timeout(quick, p.origin(origin())).await.unwrap(), OriginAnswer::Refuse);
+        assert_eq!(tokio::time::timeout(quick, p.certificate(cert())).await.unwrap(), CertificateAnswer::Refuse);
+        assert!(matches!(tokio::time::timeout(quick, p.secret(secret())).await.unwrap(), SecretAnswer::Cancel));
+        assert!(matches!(tokio::time::timeout(quick, p.auth(auth())).await.unwrap(), AuthAnswer::Cancel));
+        assert!(matches!(tokio::time::timeout(quick, p.ask_user(user())).await.unwrap(), UserAnswer::Declined));
+        assert!(p.view().questions.is_empty(), "nothing waits for a person");
+
+        here.store(true, std::sync::atomic::Ordering::SeqCst);
+        let open = p.ask_user(user());
+        here.store(false, std::sync::atomic::Ordering::SeqCst);
+        p.refuse_open();
+        assert!(matches!(tokio::time::timeout(quick, open).await.unwrap(), UserAnswer::Declined));
+
+        let steps = operator.refused_steps();
+        assert_eq!(
+            steps.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>(),
+            ["web_origin", "web_certificate", "web_secret", "web_auth", "web_ask_user", "web_ask_user"]
+        );
+        assert_eq!(steps[4].conversation.as_deref(), Some("conv-1"));
+        assert!(steps[4].summary.contains("Log in with your security key"));
+        assert!(steps.iter().all(|s| s.session.as_deref() == Some("ai-web-panel")));
     }
 }

@@ -18,7 +18,7 @@
 //! held: a secret is never shown for approval (plan, secret leak table).
 
 use crate::registry::{CallContext, Registry, RegistryError, ToolError, ToolOutput, ToolSpec};
-use partnerit_approvals::{Approvals, HoldSpec, State, Status};
+use partnerit_approvals::{Approvals, HoldError, HoldSpec, State, Status};
 use partnerit_gate::agent_text;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -73,14 +73,14 @@ async fn approval_wait(approvals: &Approvals, ctx: &CallContext, args: &Map<Stri
         let msg = agent_text::not_valid(&partnerit_approvals::ApprovalId::from(shown.as_str()), &partnerit_gate::hold::RedeemError::NotFound);
         return Err(ToolError::new("no_such_approval", json!({"error": "no_such_approval", "message": msg}).to_string()));
     };
-    Ok(ToolOutput::text(serde_json::to_string_pretty(&wait_result(&st)).unwrap_or_default()))
+    Ok(ToolOutput::text(serde_json::to_string_pretty(&wait_result(approvals, &st)).unwrap_or_default()))
 }
 
-fn wait_result(st: &Status) -> Value {
+fn wait_result(approvals: &Approvals, st: &Status) -> Value {
     let message = if st.state == State::Approved && st.used {
         format!("The approved command already ran (approval {} was used once); it cannot be used again.", st.id)
     } else {
-        Approvals::agent_text(st)
+        approvals.text_for(st)
     };
     json!({
         "approval": st.id.as_str(),
@@ -104,6 +104,8 @@ pub enum LocalGate {
     Held { approval: String, risks: Vec<String>, message: String },
     /// A risky command with a secret on its line: refused, not held.
     Secret { rule: String },
+    /// No operator window is attached: refused, not held, with what the classifier found (`message` says why).
+    NoOperatorWindow { risks: Vec<String>, message: String },
     /// The hold could not be recorded: refused (fail closed).
     Failed { message: String },
 }
@@ -150,6 +152,7 @@ pub fn local_gate(approvals: &Arc<Approvals>, conversation: &str, command: &str,
     };
     match approvals.hold_local(&spec, command, risks, cwd.map(PathBuf::from)) {
         Ok(st) => held(&st),
+        Err(e @ HoldError::NoOperatorWindow { .. }) => LocalGate::NoOperatorWindow { risks: kinds, message: format!("Denied by the PartnerIT application ({}: none). {}", partnerit_approvals::operator::FIELD, e.agent_text()) },
         Err(e) => LocalGate::Failed { message: format!("Denied by the PartnerIT application: the command needs the user's approval, but {e}. Nothing ran.") },
     }
 }
@@ -161,4 +164,40 @@ pub fn secret_message(rule: &str) -> String {
          its command line (rule {rule}), so it is not shown to the user for approval. Do not put credentials on a command \
          line; ask the user to run it themselves."
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use partnerit_approvals::{Config, Operator};
+    use partnerit_audit::{Redacted, Redactor, SystemClock, Writer, WriterConfig};
+
+    struct NoRedaction;
+    impl Redactor for NoRedaction {
+        fn redact(&self, text: &str) -> Redacted {
+            Redacted { text: text.to_string(), hits: Vec::new() }
+        }
+    }
+
+    #[test]
+    fn without_a_window_a_risky_shell_command_is_denied_at_once_and_nothing_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(NoRedaction), Arc::new(SystemClock)).unwrap());
+        let mut cfg = Config::new(Arc::new(NoRedaction), Some("user-test".into()));
+        let operator = Operator::new(Arc::new(|| false), Arc::new(NoRedaction));
+        cfg.operator = operator.clone();
+        let (approvals, panel) = Approvals::new(audit, cfg);
+        let approvals = Arc::new(approvals);
+        match local_gate(&approvals, "conv-a", "git reset --hard", Some("/tmp")) {
+            LocalGate::NoOperatorWindow { risks, message } => {
+                assert!(!risks.is_empty());
+                assert!(message.contains("operator_window: none") && message.contains("no operator window is connected") && message.contains("not measured"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(panel.pending().is_empty(), "nothing waits");
+        let steps = operator.refused_steps();
+        assert_eq!((steps.len(), steps[0].kind.as_str(), steps[0].conversation.as_deref()), (1, "approval", Some("conv-a")));
+        assert!(matches!(local_gate(&approvals, "conv-a", "ls -la", None), LocalGate::Pass), "a harmless command needs nobody");
+    }
 }

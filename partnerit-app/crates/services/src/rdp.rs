@@ -87,6 +87,14 @@ impl RdpLayer {
         let _ = std::fs::remove_dir_all(&self.drive_root);
         n
     }
+
+    /// "End all": every session ends (each one's share directory with it) while the layer stays usable, so the
+    /// question queue stays open and the drive root stays. Returns the number of sessions that were running.
+    pub async fn end_sessions(&self, reason: &str) -> usize {
+        self.prompts.cancel_open();
+        self.views.close_all();
+        self.mgr.end_all(reason).await
+    }
 }
 
 pub fn failed(f: Fail) -> ApiError {

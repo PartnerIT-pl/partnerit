@@ -554,9 +554,27 @@ fn password_change_screen(lines: &[String]) -> bool {
     lines.last().is_some_and(|l| asks.is_match(l)) && lines.iter().any(|l| re.is_match(l.trim()))
 }
 
+/// The reason of a connect whose question was refused because no operator window is attached.
+const NO_OPERATOR_REASON: &str = partnerit_approvals::operator::NO_OPERATOR_WINDOW;
+
+/// A failed connect: kind `connect_failed`, or `no_operator_window` (with `operator_window: none`) when nobody could
+/// answer its question.
+fn connect_fail(reason: &str, message: String) -> Fail {
+    if reason == NO_OPERATOR_REASON {
+        Fail::new(code::NOT_READY, NO_OPERATOR_REASON, message).with(partnerit_approvals::operator::FIELD, json!("none"))
+    } else {
+        Fail::new(code::NOT_READY, "connect_failed", message)
+    }
+}
+
 /// What a failed connect's message says about `reason`, the same on every path that reports one.
 fn failure_text(reason: &str) -> String {
     match reason {
+        NO_OPERATOR_REASON => format!(
+            "{}; ssh asked a question only the person can answer (a password, a code or a host key), so the question was refused at once and ssh was ended. {}",
+            partnerit_approvals::operator::NO_OPERATOR_TEXT,
+            partnerit_approvals::operator::AGENT_ADVICE.trim_end_matches('.')
+        ),
         "cancelled_by_user" => "the user cancelled the password window; ssh was ended".to_string(),
         "host_key_changed" => "the server's host key CHANGED since the last connection (possible man-in-the-middle, or a reinstalled server). Tell the user; only they can decide and fix known_hosts. Do not connect again until they have".to_string(),
         "host_key_not_accepted" => "the host key was not accepted".to_string(),
@@ -956,6 +974,8 @@ impl SshManager {
         launch.set_conversation(who.as_str());
         let (term, address, launch) = self.launch_ssh(&ctx, &target, &name, id, "ssh", &[], launch, "ssh_connect", "ssh_connect_failed").await?;
         let cancelled = launch.watch_cancelled();
+        // Read after ssh exited, when the session no longer holds the launch.
+        let no_operator = launch.no_operator_flag();
         let questions = launch.questions();
         let s = Arc::new(SshSession {
             ctx,
@@ -1047,8 +1067,11 @@ impl SshManager {
                     let _ = self.client.kill(&s.address).await;
                     s.term.wait_screen(Duration::from_secs(5), |m| matches!(m.status(), ModelStatus::Closed(_)).then_some(())).await;
                 }
+                let no_operator = no_operator.load(Ordering::SeqCst);
                 let reason = if changing {
                     "password_change_required"
+                } else if was_cancel && no_operator {
+                    NO_OPERATOR_REASON
                 } else if was_cancel {
                     "cancelled_by_user"
                 } else {
@@ -1073,9 +1096,8 @@ impl SshManager {
             json!({"target": s.target.destination(), "port": s.target.port, "reason": reason, "questions": questions, "last_line": lines.last()}),
         );
         self.close_session(s, &format!("connect failed: {reason}")).await;
-        Fail::new(
-            code::NOT_READY,
-            "connect_failed",
+        connect_fail(
+            reason,
             format!(
                 "Connection failed ({}, port {}): {}. The terminal was closed.\nLast lines of ssh:\n{}",
                 s.target.destination(),
@@ -1144,6 +1166,7 @@ impl SshManager {
     /// the terminal is removed. `failed` is the record's kind (`ssh_connect_failed`).
     async fn early_failure(&self, ctx: &SessionCtx, target: &Target, address: &str, launch: AskpassLaunch, err: &str, failed: &str) -> Fail {
         let cancelled = launch.cancelled();
+        let no_operator = launch.no_operator();
         let launch_questions = launch.questions();
         drop(launch);
         let text = self.client.read(address, 200, HistoryPolicy::Allow).await.map(|r| r.text).unwrap_or_default();
@@ -1153,14 +1176,19 @@ impl SshManager {
         // Shown and recorded: cut from the redacted text (job-5d5.6); the reason is read from the raw lines.
         let read: Vec<String> = text.lines().map(str::to_string).collect();
         let lines = crate::shield::cut_tail(ctx, &self.incidents, "last_lines", &read, 6);
-        let reason = if cancelled { "cancelled_by_user" } else { ssh_error_reason(&all[all.len().saturating_sub(REASON_LINES)..]) };
+        let reason = if no_operator {
+            NO_OPERATOR_REASON
+        } else if cancelled {
+            "cancelled_by_user"
+        } else {
+            ssh_error_reason(&all[all.len().saturating_sub(REASON_LINES)..])
+        };
         let questions = launch_questions.load(Ordering::Relaxed);
         record(&self.audit, ctx, failed, json!({"target": target.destination(), "port": target.port, "reason": reason, "questions": questions, "last_line": lines.last()}));
         // The reason's full text, as on the other failure paths (job-8vg.36: a changed host key that made ssh exit
         // before the attach was reported here without the instruction to stop and tell the user).
-        Fail::new(
-            code::NOT_READY,
-            "connect_failed",
+        connect_fail(
+            reason,
             format!(
                 "Connection failed ({}, port {}): {}. The terminal was closed.\nLast lines of ssh:\n{}",
                 target.destination(),
@@ -1556,7 +1584,7 @@ impl SshManager {
                 self.markers.lock().unwrap_or_else(|p| p.into_inner()).insert(st.id.as_str().to_string(), Marker { sends, dir });
                 Err(held(s, &st))
             }
-            Err(e) => Err(Fail::new(code::BLOCKED, "approval_gate_failed", format!("The command needs the user's approval, but {e}. Nothing was sent."))),
+            Err(e) => Err(e.fields().into_iter().fold(Fail::new(code::BLOCKED, e.code(), e.agent_text()), |f, (k, v)| f.with(k, v))),
         }
     }
 
@@ -2089,8 +2117,20 @@ impl SshManager {
             Some(fut) => fut.await,
             None => PromptAnswer::Cancel,
         };
+        let no_operator = s.launch.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(AskpassLaunch::no_operator);
         let pw = match answer {
             PromptAnswer::Text(pw) if !pw.expose().is_empty() => pw,
+            _ if no_operator => {
+                let _ = send(b"\x03");
+                back_at_prompt("C-c").await;
+                su_record(NO_OPERATOR_REASON);
+                return Err(Fail::new(
+                    code::NOT_READY,
+                    NO_OPERATOR_REASON,
+                    partnerit_approvals::operator::refusal_text("su needs the account's password, which only the person types, so su was interrupted with C-c; nothing was typed."),
+                )
+                .with(partnerit_approvals::operator::FIELD, json!("none")));
+            }
             _ => {
                 let _ = send(b"\x03");
                 back_at_prompt("C-c").await;

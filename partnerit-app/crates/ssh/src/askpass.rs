@@ -28,7 +28,7 @@ use std::future::Future;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -163,6 +163,11 @@ pub trait PromptResponder: Send + Sync {
     fn dismissed(&self, _id: u64) {}
     /// Information only (`SSH_ASKPASS_PROMPT=none`, for example "touch your security key"): show it without blocking.
     fn notice(&self, _req: &PromptRequest) {}
+    /// Whether an operator window is attached. Without one the responder answers every question at once with a cancel
+    /// and records the refused step; the endpoint then reports the cancel as `no_operator_window`, not as the human's.
+    fn operator_attached(&self) -> bool {
+        true
+    }
 }
 
 /// Answers every question with a cancel (no window available).
@@ -183,7 +188,8 @@ pub struct AskpassEvent {
     /// The conversation whose call led to the question, when the caller named it (job-8vg.35: the password endpoint
     /// knows only the launch, so the records of questions named a session but nobody who acted).
     pub conversation: Option<String>,
-    /// `answered`, `yes`, `no`, `cancelled`, `cancelled_remembered` (a cancel earlier in the same launch),
+    /// `answered`, `yes`, `no`, `cancelled`, `no_operator_window` (refused at once: no window is attached),
+    /// `cancelled_remembered` (a cancel earlier in the same launch),
     /// `dismissed` (the question went away), `timed_out`, `notice`, `rejected` (unknown token, other user, bad message).
     pub outcome: &'static str,
     /// Host key fingerprint, for host-key questions.
@@ -220,6 +226,9 @@ struct LaunchState {
     purpose: String,
     /// The human cancelled a question of this launch.
     cancelled: watch::Sender<bool>,
+    /// The last question of this launch was refused because no operator window is attached (it counts as a cancel,
+    /// and its reason is `no_operator_window`).
+    no_operator: Arc<AtomicBool>,
     /// The launch ended: pending questions are dropped.
     closed: watch::Sender<bool>,
     /// Questions of `ssh` shown to the human (added for job-8vg.36: a failed login tells how many were asked).
@@ -303,6 +312,17 @@ impl AskpassLaunch {
     /// The human cancelled a question of this launch.
     pub fn cancelled(&self) -> bool {
         *self.state.cancelled.borrow()
+    }
+
+    /// The last question of this launch was refused because no operator window is attached.
+    pub fn no_operator(&self) -> bool {
+        self.state.no_operator.load(Ordering::SeqCst)
+    }
+
+    /// [`AskpassLaunch::no_operator`] as a handle that stays readable after the launch is dropped (the session drops
+    /// it as soon as `ssh` exits, before the connect reports why).
+    pub fn no_operator_flag(&self) -> Arc<AtomicBool> {
+        self.state.no_operator.clone()
     }
 
     /// The number of `ssh`'s questions shown to the human so far; the handle stays valid after the launch ends.
@@ -444,6 +464,7 @@ impl AskpassService {
             session: session.to_string(),
             purpose: purpose.to_string(),
             cancelled: watch::channel(false).0,
+            no_operator: Arc::new(AtomicBool::new(false)),
             closed: watch::channel(false).0,
             asked: Arc::new(AtomicU64::new(0)),
             conversation: Mutex::new(None),
@@ -487,12 +508,18 @@ impl AskpassService {
             }
         };
         let ask = self.responder.ask(req);
+        st.no_operator.store(false, Ordering::SeqCst);
         tokio::select! {
             a = ask => {
                 let outcome = match &a {
                     PromptAnswer::Text(_) => "answered",
                     PromptAnswer::Yes => "yes",
                     PromptAnswer::No => "no",
+                    // A cancel while no window is attached is the responder's refusal, not the human's choice.
+                    PromptAnswer::Cancel if !self.responder.operator_attached() => {
+                        st.no_operator.store(true, Ordering::SeqCst);
+                        "no_operator_window"
+                    }
                     PromptAnswer::Cancel => "cancelled",
                 };
                 (a, outcome)
@@ -582,7 +609,7 @@ impl AskpassService {
             (_, PromptAnswer::Cancel) => {
                 // A cancel, or no answer in time, ends the launch's questions; a question dismissed because the
                 // launch or the helper went away does not need remembering.
-                if matches!(outcome, "cancelled" | "timed_out") {
+                if matches!(outcome, "cancelled" | "timed_out" | "no_operator_window") {
                     st.cancelled.send_replace(true);
                 }
                 reply(false, None)

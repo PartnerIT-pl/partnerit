@@ -313,3 +313,51 @@ async fn the_end_of_the_login_cancels_every_pending_hold_as_the_application() {
     assert_eq!(by, [("user".into(), "panel".into()), ("application".into(), "end_of_login".into()), ("application".into(), "end_of_login".into())]);
     fx.verify();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_window_a_call_is_refused_with_its_impact_and_a_detach_cancels_the_pending_holds() {
+    use partnerit_approvals::{HoldError, Operator};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let fx = Fx::new();
+    let audit = Arc::new(Writer::open(fx.dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(NoRedaction), Arc::new(SystemClock)).unwrap());
+    let here = Arc::new(AtomicBool::new(true));
+    let h = here.clone();
+    let operator = Operator::new(Arc::new(move || h.load(Ordering::SeqCst)), Arc::new(NoRedaction));
+    operator.set_audit(Some((audit.clone(), Some("user-test".into()))));
+    let mut cfg = Config::new(Arc::new(NoRedaction), Some("user-test".into()));
+    cfg.operator = operator.clone();
+    let (svc, panel) = Approvals::new(audit, cfg);
+
+    // Attached: held as always. Then the window detaches: the pending hold is cancelled at once, and the agent's wait
+    // says why.
+    let s = spec("rm -rf build", "conv-a", Some("ssh-1"));
+    let st = svc.hold(&s, report(7)).unwrap();
+    here.store(false, Ordering::SeqCst);
+    assert_eq!(panel.cancel_pending_without_window(), 1);
+    let w = svc.wait("conv-a", st.id.as_str(), Duration::from_secs(1)).await.unwrap();
+    assert_eq!(w.state, State::Cancelled);
+    let text = svc.text_for(&w);
+    assert!(text.contains("no operator window is connected") && !text.contains("pressed Cancel"), "{text}");
+
+    // No window: refused at once, nothing held, the impact in the refusal.
+    let e = svc.hold(&spec("rm -rf dist", "conv-a", Some("ssh-1")), report(3)).unwrap_err();
+    assert_eq!(e, HoldError::NoOperatorWindow { summary: "delete 3 files (about 4.0 KB)".into() });
+    assert!(e.agent_text().contains("delete 3 files") && e.agent_text().contains("NOTHING ran"));
+    assert!(panel.pending().is_empty(), "nothing waits");
+    let local = HoldSpec { origin: "local shell".into(), session: None, ..spec("git reset --hard", "conv-b", None) };
+    let e = svc.hold_local(&local, "git reset --hard", Vec::new(), None).unwrap_err();
+    assert!(matches!(&e, HoldError::NoOperatorWindow { summary } if summary.contains("remove") && summary.contains("not measured")), "{e:?}");
+    assert!(panel.pending().is_empty());
+
+    let steps = operator.refused_steps();
+    assert_eq!(
+        steps.iter().map(|s| (s.kind.as_str(), s.conversation.as_deref())).collect::<Vec<_>>(),
+        [("approval", Some("conv-a")), ("approval", Some("conv-a")), ("approval", Some("conv-b"))]
+    );
+    assert!(steps[1].summary.contains("rm -rf dist") && steps[1].summary.contains("delete 3 files"));
+    let records = fx.records();
+    assert_eq!(records.iter().filter(|r| r["kind"] == "operator_step_refused").count(), 3);
+    let decision = records.iter().find(|r| r["kind"] == "approval_decision").unwrap();
+    assert_eq!((decision["data"]["decided_by"].as_str(), decision["data"]["via"].as_str()), (Some("application"), Some("no_operator_window")));
+    fx.verify();
+}

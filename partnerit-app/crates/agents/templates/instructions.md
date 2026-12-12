@@ -181,6 +181,23 @@ that contains a secret is refused.
 
 {{ISSUE_CONVENTIONS}}
 
+## When nobody is at the application's window
+
+The application can run with no window attached: the person is away, and your work goes on. Then nothing waits for
+the person. A step that needs them is refused at once with `no_operator_window` ("no operator window is connected;
+this step needs the person"): a password, one-time code, host-key or certificate question of a connect or of
+`tmux_ssh_su`, a site, certificate or sign-in question of a web session, `tmux_web_ask_user`, and a command that needs
+the user's approval. A refused command did NOT run; the refusal says what it would have changed. The results of the
+connect tools and of the `tmux_*_sessions` tools, and every refusal, carry `operator_window`: `"attached"` or `"none"`.
+
+Plan for it:
+
+1. Finish the work that needs no person.
+2. Record what is left so the person finds it: an issue with the `bd` tool (or a `kb_note` for knowledge) that says
+   what you wanted to do, why, and what the refusal reported.
+3. Never retry a refused step in a loop, and do not look for another way around it. The application lists the refused
+   steps for the person when a window attaches again.
+
 ## Passwords and other secrets
 
 Never ask for a password, passphrase, token, one-time code or key in the conversation, and never type one into a

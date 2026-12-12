@@ -91,6 +91,14 @@ impl VncLayer {
         self.views.close_all();
         self.mgr.end_all(reason).await
     }
+
+    /// "End all": every session (and its tunnel) ends while the layer stays usable, so the question queue stays open.
+    /// Returns the number of sessions that were running.
+    pub async fn end_sessions(&self, reason: &str) -> usize {
+        self.prompts.cancel_open();
+        self.views.close_all();
+        self.mgr.end_all(reason).await
+    }
 }
 
 pub fn failed(f: Fail) -> ApiError {

@@ -23,6 +23,7 @@ use crate::guard::{self, Block};
 use partnerit_desktop_tools::lease::{LeaseBook, Ticket};
 use crate::responder::*;
 use partnerit_desktop_tools::shield::{Shield, PAGE_REACH};
+use partnerit_approvals::operator::{self, refusal_text, NO_OPERATOR_WINDOW};
 use partnerit_approvals::{Approvals, HoldSpec, State as ApprovalState, Status as ApprovalStatus};
 use partnerit_audit::{Event, Writer};
 use partnerit_desktop_tools::shield::{cut_redacted, SinkSlot};
@@ -562,6 +563,12 @@ impl WebManager {
             WebError::UnknownReference(_) | WebError::StaleReference(_) => {
                 Fail::new(code::USAGE, e.code(), format!("{e}. Nothing was done; take a new snapshot (tmux_web_snapshot) and use its references."))
             }
+            WebError::NavigationRefused(_) if self.no_operator() => Fail::new(
+                code::BLOCKED,
+                NO_OPERATOR_WINDOW,
+                refusal_text("A new site needs the user's permission, so it was refused for this session (it stays refused until the session ends)."),
+            )
+            .with(operator::FIELD, json!("none")),
             WebError::NavigationRefused(_) => Fail::new(
                 code::BLOCKED,
                 "origin_refused",
@@ -865,6 +872,11 @@ impl WebManager {
         }
     }
 
+    /// No operator window is attached: the responder refused its question at once (it records the refused step).
+    fn no_operator(&self) -> bool {
+        !self.responder.operator_attached()
+    }
+
     async fn ask<T>(&self, fut: Answer<T>) -> Option<T> {
         tokio::time::timeout(self.settings.question_timeout, fut).await.ok()
     }
@@ -882,6 +894,7 @@ impl WebManager {
         };
         let (allow, by) = match self.ask(self.responder.origin(q)).await {
             Some(OriginAnswer::Allow) => (true, "user"),
+            Some(OriginAnswer::Refuse) if self.no_operator() => (false, NO_OPERATOR_WINDOW),
             Some(OriginAnswer::Refuse) => (false, "user"),
             None => (false, "timeout"),
         };
@@ -911,6 +924,7 @@ impl WebManager {
         let q = CertificateQuestion { session: s.name(), purpose: s.purpose.clone(), origin: c.origin.clone(), url: c.url.clone(), error: c.error.clone(), fingerprint: fp.clone(), known: known.clone() };
         let (accept, by) = match self.ask(self.responder.certificate(q)).await {
             Some(CertificateAnswer::Accept) => (true, "user"),
+            Some(CertificateAnswer::Refuse) if self.no_operator() => (false, NO_OPERATOR_WINDOW),
             Some(CertificateAnswer::Refuse) => (false, "user"),
             None => (false, "timeout"),
         };
@@ -939,7 +953,11 @@ impl WebManager {
             }
             Some(AuthAnswer::Cancel) => {
                 let _ = s.web.answer_auth(a.id, partnerit_web::AuthAnswer::Cancel);
-                "cancelled"
+                if self.no_operator() {
+                    NO_OPERATOR_WINDOW
+                } else {
+                    "cancelled"
+                }
             }
             None => {
                 let _ = s.web.answer_auth(a.id, partnerit_web::AuthAnswer::Cancel);
@@ -992,6 +1010,7 @@ impl WebManager {
                 drop(secret);
                 if r.is_ok() { "provided" } else { "failed" }
             }
+            Some(SecretAnswer::Cancel) if self.no_operator() => NO_OPERATOR_WINDOW,
             Some(SecretAnswer::Cancel) => "cancelled",
             None => "timed_out",
         };
@@ -1009,6 +1028,12 @@ impl WebManager {
         let msg = match outcome {
             "provided" => format!("Not typed: {field}, and only the user enters its value. The user was asked in the application and entered it; the field now holds the user's value, which you do not see. Continue (for example submit the form)."),
             "cancelled" => format!("Not typed: {field}, and only the user enters its value. The user was asked and declined. Do not try again; tell the user what you need."),
+            NO_OPERATOR_WINDOW => {
+                return Fail::new(code::BLOCKED, NO_OPERATOR_WINDOW, refusal_text(&format!("Not typed: {field}, and only the user enters its value.")))
+                    .with("session", json!(s.name()))
+                    .with("field", json!({"reference": el.reference, "role": el.role, "name": el.name, "kind": kind.as_str()}))
+                    .with(operator::FIELD, json!("none"));
+            }
             "timed_out" => format!("Not typed: {field}, and only the user enters its value. The user was asked but did not answer within {} s. Ask the user (tmux_web_ask_user) when they are there.", self.settings.question_timeout.as_secs()),
             _ => format!("Not typed: {field}, and only the user enters its value. The user's answer could not be put into the field (the page changed); take a new snapshot."),
         };
@@ -1162,7 +1187,7 @@ impl WebManager {
                 drop(pictures);
                 Err(self.held_fail(s, call, &st))
             }
-            Err(e) => Err(Fail::new(code::BLOCKED, "approval_gate_failed", format!("The call needs the user's approval, but {e}. Nothing was done."))),
+            Err(e) => Err(e.fields().into_iter().fold(Fail::new(code::BLOCKED, e.code(), e.agent_text()), |f, (k, v)| f.with(k, v)).with("session", json!(s.name()))),
         }
     }
 
@@ -1756,10 +1781,14 @@ impl WebManager {
             let started = Instant::now();
             let outcome = match tokio::time::timeout(wait, self.responder.ask_user(q)).await {
                 Ok(UserAnswer::Done) => "done",
+                Ok(UserAnswer::Declined) if self.no_operator() => NO_OPERATOR_WINDOW,
                 Ok(UserAnswer::Declined) => "declined",
                 Err(_) => "timed_out",
             };
             record(&self.audit, &s.ctx, "web_user_asked", json!({"message": message, "outcome": outcome, "after_s": started.elapsed().as_secs()}));
+            if outcome == NO_OPERATOR_WINDOW {
+                return Err(Fail::new(code::BLOCKED, NO_OPERATOR_WINDOW, refusal_text("Your request to the user was not shown.")).with("session", json!(s.name())).with(operator::FIELD, json!("none")));
+            }
             let tab = s.current_tab();
             let edits = s.edits_in(&tab);
             let mut v = json!({

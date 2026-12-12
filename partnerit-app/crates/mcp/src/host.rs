@@ -491,6 +491,7 @@ impl Host {
             }
         };
         let is_error = !matches!(outcome, Outcome::Ok);
+        let text = self.with_operator_window(name, is_error, text);
         let known = !matches!(outcome, Outcome::Error { ref code } if code == "unknown_tool");
         let finished = HostEvent::ToolFinished { conversation: conversation.clone(), tool: known.then(|| tool_field.clone()), ok: !is_error };
         let _ = self.audit.append(
@@ -745,12 +746,39 @@ impl Host {
                 self.record_incidents(vec![self.secrets.command_refused(&self.who(conversation), cli, &rule)]);
                 Some(Decision::Deny { reason: secret_message(&rule) })
             }
+            LocalGate::NoOperatorWindow { risks, message } => {
+                data.insert("gate".into(), json!("refused_no_operator_window"));
+                data.insert("risks".into(), json!(risks));
+                data.insert(partnerit_approvals::operator::FIELD.into(), json!("none"));
+                Some(Decision::Deny { reason: message })
+            }
             LocalGate::Failed { message } => {
                 data.insert("gate".into(), json!("error"));
                 Some(Decision::Deny { reason: message })
             }
         }
     }
+}
+
+impl Host {
+    /// Adds `operator_window` (`attached` or `none`) to the result of every connect (`tmux_*_connect`,
+    /// `tmux_web_open`), of every sessions tool (`tmux_*_sessions`) and of every refusal (an error whose text is a JSON
+    /// object), so the agent knows whether a step that needs the person can be asked now. A field the tool set itself
+    /// is kept. Without the approval gate there is no operator to ask, and nothing is added.
+    fn with_operator_window(&self, tool: &str, is_error: bool, text: String) -> String {
+        let Some(approvals) = self.approvals.get() else { return text };
+        if !is_error && !reports_operator_window(tool) {
+            return text;
+        }
+        let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(&text) else { return text };
+        fields.entry(partnerit_approvals::operator::FIELD).or_insert_with(|| json!(approvals.operator().window().as_str()));
+        serde_json::to_string_pretty(&Value::Object(fields)).unwrap_or(text)
+    }
+}
+
+/// The tools whose successful result carries `operator_window`: the connects and the sessions lists.
+fn reports_operator_window(tool: &str) -> bool {
+    tool.starts_with("tmux_") && (tool.ends_with("_connect") || tool.ends_with("_sessions") || tool == "tmux_web_open")
 }
 
 /// Short summary of tool arguments for the audit log (the writer redacts it).

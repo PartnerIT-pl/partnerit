@@ -130,6 +130,17 @@ impl WebLayer {
         n
     }
 
+    /// "End all": every session (and its profile) ends while the layer stays usable, so the question queue stays open
+    /// and the runtime directory, which the manager makes only once, stays. Returns the number of sessions that were
+    /// running.
+    pub async fn end_sessions(&self, reason: &str) -> usize {
+        self.prompts.cancel_open();
+        self.views.close_all();
+        let n = self.mgr.end_all(reason).await;
+        self.view_states.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        n
+    }
+
     /// Starts sending the session's page to `channel`.
     pub fn open_view(&self, session: Arc<partnerit_web_tools::Session>, channel: Arc<dyn FrameSink>) -> ViewOpened {
         let paused = session.paused();

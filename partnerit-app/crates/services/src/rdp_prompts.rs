@@ -50,6 +50,8 @@
 use partnerit_rdp::{Secret, TrustAnswer, TrustFuture};
 use partnerit_rdp_tools::{CertificateRequest, PasswordAnswer, PasswordFuture, PasswordRequest, RdpResponder};
 use serde::{Deserialize, Deserializer, Serialize};
+use crate::operator::OperatorSlot;
+use partnerit_approvals::Operator;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -153,6 +155,7 @@ pub struct WindowRdpPrompts {
     me: Weak<WindowRdpPrompts>,
     inner: Mutex<Inner>,
     notify: Box<dyn Fn(RdpPromptsView) + Send + Sync>,
+    operator: OperatorSlot,
 }
 
 /// Removes its question from the queue when the connection attempt drops the future before an answer.
@@ -172,7 +175,34 @@ impl Drop for Asked {
 impl WindowRdpPrompts {
     /// `notify` gets the queue after every change (the window sends it to the page as `rdp-prompts`).
     pub fn new(notify: impl Fn(RdpPromptsView) + Send + Sync + 'static) -> Arc<WindowRdpPrompts> {
-        Arc::new_cyclic(|me| WindowRdpPrompts { me: me.clone(), inner: Mutex::new(Inner { next_id: 1, ..Inner::default() }), notify: Box::new(notify) })
+        Arc::new_cyclic(|me| WindowRdpPrompts { me: me.clone(), inner: Mutex::new(Inner { next_id: 1, ..Inner::default() }), notify: Box::new(notify), operator: OperatorSlot::default() })
+    }
+
+    /// The operator window: without an attached window a question is refused at once ([`crate::operator`]).
+    pub fn set_operator(&self, operator: Arc<Operator>) {
+        self.operator.set(operator);
+    }
+
+    fn refuse(&self, view: &RdpQuestionView) {
+        let kind = if view.kind == "password" { "rdp_password" } else { "rdp_certificate" };
+        self.operator.refuse(kind, &view.session, None, &format!("{} ({})", view.purpose, view.kind));
+    }
+
+    /// The window detached: every open question is refused (recorded) and answered with a cancel. Later questions are
+    /// refused at once while no window is attached.
+    pub fn refuse_open(&self) {
+        let open: Vec<Waiting> = self.lock().waiting.drain(..).collect();
+        if open.is_empty() {
+            return;
+        }
+        for w in open {
+            self.refuse(&w.view);
+            match w.reply {
+                Reply::Certificate(tx) => drop(tx.send(TrustAnswer::Cancel)),
+                Reply::Password(tx) => drop(tx.send(PasswordAnswer::Cancel)),
+            }
+        }
+        self.changed();
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -189,6 +219,10 @@ impl WindowRdpPrompts {
 
     /// Queues a question; `None` after the end of the login.
     fn push(&self, mut view: RdpQuestionView, reply: Reply) -> Option<Asked> {
+        if !self.operator.attached() {
+            self.refuse(&view);
+            return None;
+        }
         {
             let mut inner = self.lock();
             if inner.closed {
@@ -253,9 +287,18 @@ impl WindowRdpPrompts {
 
     /// The login ended: every open question is answered with a cancel, and every later question is cancelled at once.
     pub fn cancel_all(&self) {
+        self.cancel(true);
+    }
+
+    /// Cancels every open question and keeps the queue open ("end all": the sessions end, the services stay).
+    pub fn cancel_open(&self) {
+        self.cancel(false);
+    }
+
+    fn cancel(&self, close: bool) {
         {
             let mut inner = self.lock();
-            inner.closed = true;
+            inner.closed |= close;
             for w in inner.waiting.drain(..) {
                 match w.reply {
                     Reply::Certificate(tx) => drop(tx.send(TrustAnswer::Cancel)),
@@ -268,6 +311,10 @@ impl WindowRdpPrompts {
 }
 
 impl RdpResponder for WindowRdpPrompts {
+    fn operator_attached(&self) -> bool {
+        self.operator.attached()
+    }
+
     fn certificate(&self, req: CertificateRequest) -> TrustFuture {
         let q = &req.question;
         let view = RdpQuestionView {
@@ -421,5 +468,35 @@ mod tests {
         assert!(p.view().questions.is_empty());
         assert!(matches!(p.password(password()).await, PasswordAnswer::Cancel), "nothing is asked after the end");
         assert!(p.view().questions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn without_a_window_the_certificate_and_the_password_are_refused_at_once_and_with_one_they_are_asked() {
+        let (p, _) = prompts();
+        let (operator, here) = crate::operator::switchable();
+        p.set_operator(operator.clone());
+        let quick = std::time::Duration::from_millis(200);
+
+        let cert = p.certificate(certificate(None));
+        assert_eq!(p.view().questions.len(), 1, "asked with a window");
+        let id = p.view().questions[0].id;
+        p.answer(id, RdpChoice::Accept, None).unwrap();
+        assert_eq!(cert.await, TrustAnswer::Accept);
+
+        here.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!p.operator_attached());
+        assert_eq!(tokio::time::timeout(quick, p.certificate(certificate(Some(fp(2))))).await.unwrap(), TrustAnswer::Cancel);
+        assert!(matches!(tokio::time::timeout(quick, p.password(password())).await.unwrap(), PasswordAnswer::Cancel));
+        assert!(p.view().questions.is_empty(), "nothing waits for a person");
+
+        here.store(true, std::sync::atomic::Ordering::SeqCst);
+        let open = p.password(password());
+        here.store(false, std::sync::atomic::Ordering::SeqCst);
+        p.refuse_open();
+        assert!(matches!(tokio::time::timeout(quick, open).await.unwrap(), PasswordAnswer::Cancel));
+
+        let kinds: Vec<String> = operator.refused_steps().into_iter().map(|s| s.kind).collect();
+        assert_eq!(kinds, ["rdp_certificate", "rdp_password", "rdp_password"]);
+        assert!(operator.refused_steps().iter().all(|s| s.session.as_deref() == Some("ai-127-0-0-1-33890") && s.summary.starts_with("RDP tester@127.0.0.1:33890")));
     }
 }

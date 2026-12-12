@@ -33,6 +33,7 @@ use crate::grid::{self, Region};
 use crate::guard::{self, Block};
 use crate::keys;
 use crate::worker::{self, Share, StartStep, WorkerStart, WorkerState};
+use partnerit_approvals::operator::{self, refusal_text, NO_OPERATOR_WINDOW};
 use partnerit_approvals::Approvals;
 use partnerit_audit::{Event, Writer};
 use partnerit_desktop_tools::gate::{Gate, GateCall};
@@ -45,7 +46,7 @@ use partnerit_identity::ConversationId;
 use partnerit_lease::{Consent, LeaseError, LeaseState, ReleaseOutcome};
 use partnerit_rdp::{
     ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions,
-    DriveStatus, Fingerprint, KnownHostsFile, MouseButton, Secret, Session, SessionError, Target, TextMode, TrustDecision, TrustFuture,
+    DriveStatus, Fingerprint, KnownHostsFile, MouseButton, Secret, Session, SessionError, Target, TextMode, TrustAnswer, TrustDecision, TrustFuture,
     TrustQuestion,
 };
 use partnerit_secrets::IncidentSink;
@@ -132,6 +133,11 @@ pub trait RdpResponder: Send + Sync {
     fn certificate(&self, req: CertificateRequest) -> TrustFuture;
     /// The account's password.
     fn password(&self, req: PasswordRequest) -> PasswordFuture;
+    /// Whether an operator window is attached. Without one the responder answers every question at once with a cancel
+    /// and records the refused step; the connect then fails with `no_operator_window`, not as the human's cancel.
+    fn operator_attached(&self) -> bool {
+        true
+    }
 }
 
 /// Settings of the RDP layer. Set by the application (and by tests); never from tool parameters.
@@ -557,7 +563,10 @@ impl RdpManager {
         let mut options = self.settings.connect.clone();
         options.drive = Some(DriveOptions::new(dir.clone()));
         let purpose = format!("RDP {}{}@{}", domain.map(|d| format!("{d}\\")).unwrap_or_default(), account, target.label());
+        // Set when a question of this connect was refused because no operator window is attached.
+        let no_operator = Arc::new(AtomicBool::new(false));
         let creds = Creds {
+            no_operator: no_operator.clone(),
             responder: self.responder.clone(),
             audit: self.audit.clone(),
             ctx: ctx.clone(),
@@ -565,11 +574,25 @@ impl RdpManager {
             account: account.to_string(),
             domain: domain.map(str::to_string),
         };
-        let trust = Trust { store: KnownHostsFile::new(&self.settings.known_hosts), responder: self.responder.clone(), audit: self.audit.clone(), ctx: ctx.clone(), purpose };
+        let trust = Trust { store: KnownHostsFile::new(&self.settings.known_hosts), responder: self.responder.clone(), audit: self.audit.clone(), ctx: ctx.clone(), purpose, no_operator: no_operator.clone() };
         let session = match self.rdp.connect(&target, &options, &creds, &trust).await {
             Ok(s) => s,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&dir);
+                if matches!(e, ConnectError::Cancelled) && no_operator.load(Ordering::SeqCst) {
+                    record(&self.audit, &ctx, "rdp_connect_failed", json!({"target": target.label(), "reason": NO_OPERATOR_WINDOW}));
+                    return Err(Fail::new(
+                        code::BUSY,
+                        NO_OPERATOR_WINDOW,
+                        format!(
+                            "RDP connection to {} failed. {}",
+                            target.label(),
+                            refusal_text("The connection needs the person (the account's password, or a decision about the server's certificate), so the question was refused and the connection ended.")
+                        ),
+                    )
+                    .with("target", json!(target.label()))
+                    .with(operator::FIELD, json!("none")));
+                }
                 record(&self.audit, &ctx, "rdp_connect_failed", json!({"target": target.label(), "reason": e.message()}));
                 let (c, kind) = match &e {
                     ConnectError::Cancelled => (code::BUSY, "cancelled"),
@@ -1527,6 +1550,7 @@ impl Executors for RdpExecutors<'_, '_> {
 
 /// The credential source of one connect: the password from the responder, the account the agent named.
 struct Creds {
+    no_operator: Arc<AtomicBool>,
     responder: Arc<dyn RdpResponder>,
     audit: Arc<Writer>,
     ctx: Arc<RdpCtx>,
@@ -1549,6 +1573,8 @@ impl CredentialSource<CredentialRequest, CredentialAnswer> for Creds {
         let ctx = self.ctx.clone();
         let username = self.account.clone();
         let domain = self.domain.clone();
+        let responder = self.responder.clone();
+        let no_operator = self.no_operator.clone();
         Box::pin(async move {
             match fut.await {
                 PasswordAnswer::Password(password) => {
@@ -1556,7 +1582,14 @@ impl CredentialSource<CredentialRequest, CredentialAnswer> for Creds {
                     CredentialAnswer::Provided(Credentials { username, domain, password })
                 }
                 PasswordAnswer::Cancel => {
-                    record(&audit, &ctx, "rdp_password_prompt", json!({"fingerprint": request.fingerprint.hex(), "outcome": "cancelled"}));
+                    // Without a window the cancel is the responder's refusal, not the human's choice.
+                    let outcome = if responder.operator_attached() {
+                        "cancelled"
+                    } else {
+                        no_operator.store(true, Ordering::SeqCst);
+                        NO_OPERATOR_WINDOW
+                    };
+                    record(&audit, &ctx, "rdp_password_prompt", json!({"fingerprint": request.fingerprint.hex(), "outcome": outcome}));
                     CredentialAnswer::Cancel
                 }
             }
@@ -1571,6 +1604,7 @@ struct Trust {
     audit: Arc<Writer>,
     ctx: Arc<RdpCtx>,
     purpose: String,
+    no_operator: Arc<AtomicBool>,
 }
 
 impl TrustDecision for Trust {
@@ -1585,9 +1619,18 @@ impl TrustDecision for Trust {
         let fut = self.responder.certificate(CertificateRequest { session: self.ctx.name(), purpose: self.purpose.clone(), question });
         let audit = self.audit.clone();
         let ctx = self.ctx.clone();
+        let responder = self.responder.clone();
+        let no_operator = self.no_operator.clone();
         Box::pin(async move {
             let a = fut.await;
-            record(&audit, &ctx, "rdp_certificate_prompt", json!({"fingerprint": presented, "changed": changed, "chain_valid": chain_valid, "outcome": format!("{a:?}")}));
+            // Without a window the cancel is the responder's refusal, not the human's choice.
+            let outcome = if a == TrustAnswer::Cancel && !responder.operator_attached() {
+                no_operator.store(true, Ordering::SeqCst);
+                NO_OPERATOR_WINDOW.to_string()
+            } else {
+                format!("{a:?}")
+            };
+            record(&audit, &ctx, "rdp_certificate_prompt", json!({"fingerprint": presented, "changed": changed, "chain_valid": chain_valid, "outcome": outcome}));
             a
         })
     }

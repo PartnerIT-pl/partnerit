@@ -12,7 +12,9 @@
 
 use partnerit_ssh::askpass::{PromptAnswer, PromptFuture, PromptRequest, PromptResponder, Secret};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::sync::{Mutex, MutexGuard};
+use crate::operator::OperatorSlot;
+use partnerit_approvals::Operator;
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::oneshot;
 
 /// The event that carries the queue to the page.
@@ -117,12 +119,44 @@ struct Inner {
 pub struct WindowPrompts {
     inner: Mutex<Inner>,
     notify: Box<dyn Fn(PromptsView) + Send + Sync>,
+    operator: OperatorSlot,
 }
 
 impl WindowPrompts {
     /// `notify` gets the queue after every change (the window sends it to the page).
     pub fn new(notify: impl Fn(PromptsView) + Send + Sync + 'static) -> WindowPrompts {
-        WindowPrompts { inner: Mutex::new(Inner::default()), notify: Box::new(notify) }
+        WindowPrompts { inner: Mutex::new(Inner::default()), notify: Box::new(notify), operator: OperatorSlot::default() }
+    }
+
+    /// The operator window: without an attached window a question is refused at once ([`crate::operator`]).
+    pub fn set_operator(&self, operator: Arc<Operator>) {
+        self.operator.set(operator);
+    }
+
+    /// Records a refused question: its kind and the question as `ssh` (or `su`) put it, which never holds an answer.
+    fn refuse(&self, view: &QuestionView) {
+        let kind = if view.host_key {
+            "host_key"
+        } else if view.kind.starts_with("su") {
+            "su_password"
+        } else {
+            "ssh_password"
+        };
+        self.operator.refuse(kind, &view.session, None, &format!("{}: {}", view.purpose, view.text.trim()));
+    }
+
+    /// The window detached: every open question is refused (recorded) and answered with a cancel. Later questions are
+    /// refused at once while no window is attached; notices stay (they wait for nothing).
+    pub fn refuse_open(&self) {
+        let open: Vec<Waiting> = self.lock().waiting.drain(..).collect();
+        if open.is_empty() {
+            return;
+        }
+        for w in open {
+            self.refuse(&w.view);
+            let _ = w.reply.send(PromptAnswer::Cancel);
+        }
+        self.changed();
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -196,7 +230,15 @@ fn view_of(req: &PromptRequest) -> QuestionView {
 }
 
 impl PromptResponder for WindowPrompts {
+    fn operator_attached(&self) -> bool {
+        self.operator.attached()
+    }
+
     fn ask(&self, req: PromptRequest) -> PromptFuture {
+        if !self.operator.attached() {
+            self.refuse(&view_of(&req));
+            return Box::pin(async { PromptAnswer::Cancel });
+        }
         let (tx, rx) = oneshot::channel();
         {
             let mut inner = self.lock();
@@ -310,5 +352,50 @@ mod tests {
         assert!(v.questions.is_empty() && v.notices.is_empty());
         assert!(matches!(p.ask(req(5, PromptKind::Password, "c")).await, PromptAnswer::Cancel), "nothing is asked after the end");
         assert!(p.view().questions.is_empty());
+    }
+
+    /// Resolves within a moment: nothing waited for a person.
+    async fn at_once<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_millis(200), f).await.expect("answered at once")
+    }
+
+    #[tokio::test]
+    async fn without_a_window_every_question_is_refused_at_once_and_listed_and_with_one_it_is_asked() {
+        let (p, _) = prompts();
+        let (operator, here) = crate::operator::switchable();
+        p.set_operator(operator.clone());
+
+        // A window: asked, and the typed answer goes through.
+        let asked = p.ask(req(1, PromptKind::Password, "tester@127.0.0.1's password: "));
+        assert_eq!(p.view().questions.len(), 1, "asked with a window");
+        assert!(p.operator_attached());
+        p.answer(1, Choice::Text, typed("fake-ssh-password-0001")).unwrap();
+        assert!(matches!(asked.await, PromptAnswer::Text(_)));
+
+        // No window: the password, the su password and the host key are refused at once, nothing is queued.
+        here.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!p.operator_attached());
+        for (id, kind, text) in [
+            (2, PromptKind::Password, "tester@127.0.0.1's password: "),
+            (3, PromptKind::SuPassword, "Password of account root on server x"),
+            (4, PromptKind::HostKeyUnknown, "The authenticity of host ... (yes/no/[fingerprint])? "),
+        ] {
+            assert!(matches!(at_once(p.ask(req(id, kind, text))).await, PromptAnswer::Cancel));
+        }
+        assert!(p.view().questions.is_empty(), "nothing waits for a person");
+
+        // A question open when the window detaches is refused then.
+        here.store(true, std::sync::atomic::Ordering::SeqCst);
+        let open = p.ask(req(5, PromptKind::Password, "tester@127.0.0.1's password: "));
+        here.store(false, std::sync::atomic::Ordering::SeqCst);
+        p.refuse_open();
+        assert!(matches!(at_once(open).await, PromptAnswer::Cancel));
+        assert!(p.view().questions.is_empty());
+
+        let steps = operator.refused_steps();
+        assert_eq!(steps.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>(), ["ssh_password", "su_password", "host_key", "ssh_password"]);
+        assert!(steps.iter().all(|s| s.session.as_deref() == Some("ai-127-0-0-1") && s.summary.starts_with("ssh tester@127.0.0.1 port 2222: ")));
+        let listed = serde_json::to_string(&steps.iter().map(|s| s.to_json()).collect::<Vec<_>>()).unwrap();
+        assert!(!listed.contains("fake-ssh-password-0001"), "no answer is in the list");
     }
 }

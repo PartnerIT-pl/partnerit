@@ -61,7 +61,7 @@ use crate::gate::{refusal_for_agent, Gate};
 use crate::mode::{self, Isolation};
 use crate::prompts::{Choice, PromptsView, Typed, WindowPrompts};
 use crate::sync::{SyncParts, SyncRun, SyncView};
-use partnerit_approvals::{Approvals, ApprovalId, Config as ApprovalsConfig, Panel, PanelDecision, Status};
+use partnerit_approvals::{Approvals, ApprovalId, Config as ApprovalsConfig, Operator, Panel, PanelDecision, Status};
 use crate::tools_status::{self, StartFailure, ToolsStatus};
 use partnerit_audit::{Context, CoreContext, Event, SystemClock, Writer, WriterConfig};
 use partnerit_mcp::{Host, HostConfig, HostEvent, PeerCheck, ServerHandle};
@@ -92,6 +92,8 @@ const AGENTS_END_LIMIT: Duration = Duration::from_secs(15);
 const REGISTRY_RELEASE: Duration = Duration::from_secs(3);
 /// The tool whose success makes the registry observe the session's host evidence.
 const CONNECT_TOOL: &str = "tmux_ssh_connect";
+/// The audit record of "end all" on this core ([`Services::end_all_work`]).
+pub const CORE_ENDED_ALL: &str = "core_ended_all";
 /// The audit record kind of a change of the work mode.
 pub const WORK_MODE_CHANGED: &str = "work_mode_changed";
 /// Device id of the development build without login (it has no ticket).
@@ -272,6 +274,9 @@ pub struct Services {
     starting: AtomicBool,
     /// The state last sent to the page, so that the event goes out only when it changes.
     last_status: Mutex<Option<ToolsStatus>>,
+    /// Whether a window is attached, and the steps refused because none was (`crate::operator`). For the life of the
+    /// process: the list waits for the window that attaches next.
+    operator: Arc<Operator>,
 }
 
 /// The runtime directory of this application: the password socket's directory and the core's socket (`core/`) go there.
@@ -361,7 +366,12 @@ impl Services {
     /// `data_dir` is the directory of the work mode in force (`settings::data_dir_for`).
     pub fn new(config: ServicesConfig) -> Arc<Services> {
         let ServicesConfig { ui, gate, manager, data_dir, runtime_dir, resource_dir, helper_dir, core, standalone, hooks } = config;
+        let operator = {
+            let ui = ui.clone();
+            Operator::new(Arc::new(move || ui.attached()), Arc::new(partnerit_secrets::AuditRedactor))
+        };
         Arc::new_cyclic(|me| Services {
+            operator,
             ui,
             me: me.clone(),
             manager,
@@ -782,12 +792,16 @@ impl Services {
         let check = self.gate.checker();
         host.set_call_check(Arc::new(move || check().map_err(|e| refusal_for_agent(&e))));
 
-        let (approvals, panel) = Approvals::new(audit.clone(), ApprovalsConfig::new(Arc::new(partnerit_secrets::AuditRedactor), user.clone()));
+        self.operator.set_audit(Some((audit.clone(), user.clone())));
+        let mut approvals_config = ApprovalsConfig::new(Arc::new(partnerit_secrets::AuditRedactor), user.clone());
+        approvals_config.operator = self.operator.clone();
+        let (approvals, panel) = Approvals::new(audit.clone(), approvals_config);
         host.enable_approvals(approvals.clone()).map_err(|e| format!("approval_wait: {e:?}"))?;
         let panel = Arc::new(panel);
 
         let ui = self.ui.clone();
         let prompts = Arc::new(WindowPrompts::new(move |view| emit_prompts(&*ui, view)));
+        prompts.set_operator(self.operator.clone());
         let askpass_dir = self.runtime_dir.join("askpass");
         let helper = self.helper_dir.join(ASKPASS_NAME);
         if !helper.is_file() {
@@ -816,6 +830,7 @@ impl Services {
             let settings = crate::rdp::settings(&self.runtime_dir, &self.data_dir, user.clone());
             Arc::new(crate::rdp::RdpLayer::new(audit.clone(), settings, move |view| ui::questions(&*ui, QuestionQueue::Rdp, view))?)
         };
+        rdp.prompts.set_operator(self.operator.clone());
         rdp.mgr.set_approvals(approvals.clone());
         partnerit_rdp_tools::register_tools(host.registry(), &rdp.mgr).map_err(|e| format!("the RDP tools: {e:?}"))?;
 
@@ -826,6 +841,7 @@ impl Services {
             let settings = crate::web::settings(&self.runtime_dir, &self.data_dir, user.clone());
             Arc::new(crate::web::WebLayer::new(audit.clone(), settings, move |view| ui::questions(&*ui, QuestionQueue::Web, view))?)
         };
+        web.prompts.set_operator(self.operator.clone());
         web.mgr.set_approvals(approvals.clone());
         partnerit_web_tools::register_tools(host.registry(), &web.mgr).map_err(|e| format!("the web tools: {e:?}"))?;
 
@@ -836,6 +852,7 @@ impl Services {
             let settings = crate::vnc::settings(user.clone());
             Arc::new(crate::vnc::VncLayer::new(audit.clone(), settings, move |view| ui::questions(&*ui, QuestionQueue::Vnc, view)))
         };
+        vnc.prompts.set_operator(self.operator.clone());
         vnc.mgr.set_approvals(approvals);
         #[cfg(unix)]
         vnc.mgr.set_tunnels(ssh.clone());
@@ -1142,6 +1159,62 @@ impl Services {
     pub fn end_blocking(&self, reason: &str, logout_reason: &str) {
         self.closing.store(true, Ordering::SeqCst);
         self.stop_blocking(reason, logout_reason);
+    }
+
+    /// Whether a window is attached, and the refused steps (`crate::operator`).
+    pub fn operator(&self) -> &Arc<Operator> {
+        &self.operator
+    }
+
+    /// The window detached and no other took its place: nobody can answer what is still open, so every open question
+    /// is refused (recorded, answered the safe way) and every pending hold is cancelled
+    /// (`partnerit_approvals::Panel::cancel_pending_without_window`). Later ones are refused at once while no window is
+    /// attached.
+    pub fn operator_detached(&self) {
+        if self.operator.attached() {
+            return;
+        }
+        let Some(r) = self.running() else { return };
+        r.prompts.refuse_open();
+        r.rdp.prompts.refuse_open();
+        r.vnc.prompts.refuse_open();
+        r.web.prompts.refuse_open();
+        let cancelled = r.panel.cancel_pending_without_window();
+        if cancelled > 0 {
+            eprintln!("[PartnerIT] {cancelled} held command(s) cancelled: the window detached");
+        }
+    }
+
+    /// "End all" on this core: ends every SSH, RDP, VNC and web session and every agent launch, cancels the pending
+    /// holds, and writes `core_ended_all`. Unlike the end of the login, the services stay: the login, the MCP socket,
+    /// the synchronisation and the audit log go on, and new work may start at once. `window` names the window that
+    /// asked (its key and transport), for the record. Returns how many of each ended.
+    pub async fn end_all_work(&self, window: Value) -> Result<Value, ApiError> {
+        let _turn = self.lifecycle.lock().await;
+        let Some(r) = self.running() else { return Err(ApiError::new("services_not_running")) };
+        let reason = "ended by the person (end all)";
+        let holds = r.panel.cancel_all_pending_ended_all();
+        let agents = r.agents.views().len();
+        if tokio::time::timeout(AGENTS_END_LIMIT, r.agents.end_launches()).await.is_err() {
+            eprintln!("[PartnerIT] ending the agent launches timed out");
+        }
+        // The same order as the end of the login: the web on its own, VNC before SSH (its tunnels are ssh), RDP.
+        let web = tokio::time::timeout(END_LIMIT, r.web.end_sessions(reason)).await.unwrap_or(0);
+        let vnc = tokio::time::timeout(END_LIMIT, r.vnc.end_sessions(reason)).await.unwrap_or(0);
+        let ssh = r.ssh.list().len();
+        if tokio::time::timeout(END_LIMIT, r.ssh.end_all(reason)).await.is_err() {
+            eprintln!("[PartnerIT] ending the SSH sessions timed out");
+        }
+        let rdp = tokio::time::timeout(END_LIMIT, r.rdp.end_sessions(reason)).await.unwrap_or(0);
+        let ended = json!({ "agents": agents, "ssh": ssh, "rdp": rdp, "vnc": vnc, "web": web, "holds": holds });
+        let ctx = Context { user_id: r.login_user.clone(), ..Context::default() };
+        let data = json!({ "ended": ended, "window": window });
+        if let Err(e) = r.audit.append(&ctx, Event::Unknown { kind: CORE_ENDED_ALL.into(), data }) {
+            eprintln!("[PartnerIT] the {CORE_ENDED_ALL} record could not be written: {e}");
+        }
+        ui::emit(&*self.ui, crate::agents::AGENTS_EVENT, Vec::<crate::agents::AgentView>::new());
+        crate::sessions::emit(&self.ui, crate::sessions::rows_of(&r));
+        Ok(ended)
     }
 
     /// The hook of the login gate.

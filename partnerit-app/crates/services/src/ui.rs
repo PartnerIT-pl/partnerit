@@ -57,6 +57,13 @@ pub trait UiPort: Send + Sync + 'static {
     fn approvals(&self, holds: &RawValue) {
         self.emit(APPROVALS_EVENT, holds);
     }
+
+    /// Whether a person's window is attached now. Without one nothing waits for the person: a question is refused at
+    /// once and a call the approval gate would hold is refused (`partnerit_approvals::operator`). A port whose page
+    /// lives as long as the services is always attached.
+    fn attached(&self) -> bool {
+        true
+    }
 }
 
 /// Serialises `payload` once and hands it to the port. A payload that does not serialise is not sent (the window did

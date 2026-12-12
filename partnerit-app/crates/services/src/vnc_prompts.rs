@@ -48,6 +48,8 @@
 use partnerit_vnc::{CredentialKind, Secret};
 use partnerit_vnc_tools::{PasswordAnswer, PasswordFuture, PasswordRequest, VncResponder};
 use serde::{Deserialize, Deserializer, Serialize};
+use crate::operator::OperatorSlot;
+use partnerit_approvals::Operator;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -141,6 +143,7 @@ pub struct WindowVncPrompts {
     inner: Mutex<Inner>,
     notify: Box<dyn Fn(VncPromptsView) + Send + Sync>,
     timeout: Duration,
+    operator: OperatorSlot,
 }
 
 /// Removes its question from the queue when the connection attempt drops the future before an answer.
@@ -164,7 +167,36 @@ impl WindowVncPrompts {
     }
 
     pub fn with_timeout(timeout: Duration, notify: impl Fn(VncPromptsView) + Send + Sync + 'static) -> Arc<WindowVncPrompts> {
-        Arc::new_cyclic(|me| WindowVncPrompts { me: me.clone(), inner: Mutex::new(Inner { next_id: 1, ..Inner::default() }), notify: Box::new(notify), timeout })
+        Arc::new_cyclic(|me| WindowVncPrompts {
+            me: me.clone(),
+            inner: Mutex::new(Inner { next_id: 1, ..Inner::default() }),
+            notify: Box::new(notify),
+            timeout,
+            operator: OperatorSlot::default(),
+        })
+    }
+
+    /// The operator window: without an attached window a question is refused at once ([`crate::operator`]).
+    pub fn set_operator(&self, operator: Arc<Operator>) {
+        self.operator.set(operator);
+    }
+
+    fn refuse(&self, view: &VncQuestionView) {
+        self.operator.refuse("vnc_password", &view.session, None, &format!("{} ({})", view.purpose, view.kind));
+    }
+
+    /// The window detached: every open question is refused (recorded) and answered with a cancel. Later questions are
+    /// refused at once while no window is attached.
+    pub fn refuse_open(&self) {
+        let open: Vec<Waiting> = self.lock().waiting.drain(..).collect();
+        if open.is_empty() {
+            return;
+        }
+        for w in open {
+            self.refuse(&w.view);
+            drop(w.reply.send(PasswordAnswer::Cancel));
+        }
+        self.changed();
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -181,6 +213,10 @@ impl WindowVncPrompts {
 
     /// Queues a question; `None` after the end of the login.
     fn push(&self, mut view: VncQuestionView, reply: oneshot::Sender<PasswordAnswer>) -> Option<Asked> {
+        if !self.operator.attached() {
+            self.refuse(&view);
+            return None;
+        }
         let id = {
             let mut inner = self.lock();
             if inner.closed {
@@ -228,9 +264,18 @@ impl WindowVncPrompts {
 
     /// The login ended: every open question is answered with a cancel, and every later question is cancelled at once.
     pub fn cancel_all(&self) {
+        self.cancel(true);
+    }
+
+    /// Cancels every open question and keeps the queue open ("end all": the sessions end, the services stay).
+    pub fn cancel_open(&self) {
+        self.cancel(false);
+    }
+
+    fn cancel(&self, close: bool) {
         {
             let mut inner = self.lock();
-            inner.closed = true;
+            inner.closed |= close;
             for w in inner.waiting.drain(..) {
                 drop(w.reply.send(PasswordAnswer::Cancel));
             }
@@ -240,6 +285,10 @@ impl WindowVncPrompts {
 }
 
 impl VncResponder for WindowVncPrompts {
+    fn operator_attached(&self) -> bool {
+        self.operator.attached()
+    }
+
     fn password(&self, req: PasswordRequest) -> PasswordFuture {
         let view = VncQuestionView {
             id: 0,
@@ -347,5 +396,37 @@ mod tests {
         assert_eq!(p.view().questions.len(), 1);
         assert!(matches!(pw.await, PasswordAnswer::Cancel));
         assert!(p.view().questions.is_empty(), "the timed-out question left the queue");
+    }
+
+    #[tokio::test]
+    async fn without_a_window_the_password_is_refused_at_once_and_with_one_it_is_asked() {
+        let (p, _) = prompts();
+        let (operator, here) = crate::operator::switchable();
+        p.set_operator(operator.clone());
+        let quick = std::time::Duration::from_millis(200);
+
+        let pw = p.password(request(CredentialKind::Password));
+        assert_eq!(p.view().questions.len(), 1, "asked with a window");
+        let id = p.view().questions[0].id;
+        p.answer(id, VncChoice::Text, typed("fake-vnc-password-0001")).unwrap();
+        assert!(matches!(pw.await, PasswordAnswer::Password(_)));
+
+        here.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!p.operator_attached());
+        for kind in [CredentialKind::Password, CredentialKind::AppleAccount] {
+            assert!(matches!(tokio::time::timeout(quick, p.password(request(kind))).await.unwrap(), PasswordAnswer::Cancel));
+        }
+        assert!(p.view().questions.is_empty(), "nothing waits for a person");
+
+        here.store(true, std::sync::atomic::Ordering::SeqCst);
+        let open = p.password(request(CredentialKind::Password));
+        here.store(false, std::sync::atomic::Ordering::SeqCst);
+        p.refuse_open();
+        assert!(matches!(tokio::time::timeout(quick, open).await.unwrap(), PasswordAnswer::Cancel));
+
+        let steps = operator.refused_steps();
+        assert_eq!(steps.len(), 3);
+        assert!(steps.iter().all(|s| s.kind == "vnc_password" && s.session.as_deref() == Some("ai-127-0-0-1-vnc-5901")));
+        assert!(!serde_json::to_string(&steps.iter().map(|s| s.to_json()).collect::<Vec<_>>()).unwrap().contains("fake-vnc-password-0001"));
     }
 }

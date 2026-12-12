@@ -19,6 +19,7 @@
 
 use crate::keys;
 use crate::tunnel::{Tunnel, TunnelEnd, Tunnels};
+use partnerit_approvals::operator::{self, refusal_text, NO_OPERATOR_WINDOW};
 use partnerit_approvals::Approvals;
 use partnerit_audit::{Event, Writer};
 use partnerit_desktop_tools::ctx::{event, record, record_with};
@@ -94,6 +95,11 @@ pub type PasswordFuture = partnerit_desktop_tools::PasswordFuture<Secret>;
 /// Whoever answers the connection's password question: the application's window, or the test driver's script.
 pub trait VncResponder: Send + Sync {
     fn password(&self, req: PasswordRequest) -> PasswordFuture;
+    /// Whether an operator window is attached. Without one the responder answers the question at once with a cancel
+    /// and records the refused step; the connect then fails with `no_operator_window`, not as the human's cancel.
+    fn operator_attached(&self) -> bool {
+        true
+    }
 }
 
 /// Settings of the VNC layer. Set by the application (and by tests); never from tool parameters.
@@ -543,7 +549,10 @@ impl VncManager {
             Some(t) => format!("VNC {} through {}", target.label(), t.ssh_target()),
             None => format!("VNC {}", target.label()),
         };
+        // Set when the password question was refused because no operator window is attached.
+        let no_operator = Arc::new(AtomicBool::new(false));
         let creds = Creds {
+            no_operator: no_operator.clone(),
             responder: self.responder.clone(),
             audit: self.audit.clone(),
             ctx: ctx.clone(),
@@ -564,6 +573,20 @@ impl VncManager {
             Err(e) => {
                 if let Some(t) = &tunnel {
                     t.close("the VNC connection through the tunnel failed").await;
+                }
+                if matches!(e, ConnectError::Cancelled) && no_operator.load(Ordering::SeqCst) {
+                    record(&self.audit, &ctx, "vnc_connect_failed", json!({"target": target.label(), "via": via_label, "reason": NO_OPERATOR_WINDOW}));
+                    return Err(Fail::new(
+                        code::BUSY,
+                        NO_OPERATOR_WINDOW,
+                        format!(
+                            "VNC connection to {} failed. {}",
+                            target.label(),
+                            refusal_text("The server asks for a password, which only the person types, so the question was refused and the connection ended.")
+                        ),
+                    )
+                    .with("target", json!(target.label()))
+                    .with(operator::FIELD, json!("none")));
                 }
                 record(&self.audit, &ctx, "vnc_connect_failed", json!({"target": target.label(), "via": via_label, "reason": e.message()}));
                 let (c, kind) = match &e {
@@ -1120,6 +1143,7 @@ fn connect_facts(v: &mut Value, info: &ConnectInfo, tunnel: Option<&dyn Tunnel>)
 
 /// The credential source of one connect: the password from the responder.
 struct Creds {
+    no_operator: Arc<AtomicBool>,
     responder: Arc<dyn VncResponder>,
     audit: Arc<Writer>,
     ctx: Arc<DesktopCtx>,
@@ -1144,6 +1168,8 @@ impl CredentialSource<CredentialRequest, CredentialAnswer> for Creds {
         let ctx = self.ctx.clone();
         let username = if kind == CredentialKind::AppleAccount { self.account.clone() } else { None };
         let kind_name = if kind == CredentialKind::AppleAccount { "apple_account" } else { "password" };
+        let responder = self.responder.clone();
+        let no_operator = self.no_operator.clone();
         Box::pin(async move {
             match fut.await {
                 PasswordAnswer::Password(password) => {
@@ -1151,7 +1177,14 @@ impl CredentialSource<CredentialRequest, CredentialAnswer> for Creds {
                     CredentialAnswer::Provided(Credentials { username, password })
                 }
                 PasswordAnswer::Cancel => {
-                    record(&audit, &ctx, "vnc_password_prompt", json!({"kind": kind_name, "outcome": "cancelled"}));
+                    // Without a window the cancel is the responder's refusal, not the human's choice.
+                    let outcome = if responder.operator_attached() {
+                        "cancelled"
+                    } else {
+                        no_operator.store(true, Ordering::SeqCst);
+                        NO_OPERATOR_WINDOW
+                    };
+                    record(&audit, &ctx, "vnc_password_prompt", json!({"kind": kind_name, "outcome": outcome}));
                     CredentialAnswer::Cancel
                 }
             }
