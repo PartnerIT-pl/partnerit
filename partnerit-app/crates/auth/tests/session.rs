@@ -197,7 +197,8 @@ fn without_the_server_new_work_is_refused_after_expiry_and_after_ten_minutes_all
     rig.clock.set(start + GRACE);
     manager.tick();
     let events = rig.take_events();
-    assert_eq!(events, [AuthEvent::RenewalFailed { will_retry: false, code: "network" }, AuthEvent::EndAllSessions { reason: EndReason::OfflineGrace }, AuthEvent::LoginRequired]);
+    // An expired ticket that cannot be renewed ends no session: new work is refused, what runs goes on.
+    assert_eq!(events, [AuthEvent::RenewalFailed { will_retry: false, code: "network" }, AuthEvent::LoginRequired]);
     assert_eq!(manager.state(), SessionState::LoginRequired);
     assert_eq!(manager.may_start_work().unwrap_err(), Refusal::LoginRequired);
     assert!(rig.store.load().unwrap().is_some(), "the tokens stay");
@@ -237,12 +238,12 @@ fn an_expired_ticket_without_a_refresh_token_asks_for_a_login_at_once() {
     rig.take_events();
     rig.clock.set(EXP + LEEWAY);
     manager.tick();
-    assert_eq!(rig.take_events(), [AuthEvent::EndAllSessions { reason: EndReason::ExpiredNoRefresh }, AuthEvent::LoginRequired]);
+    assert_eq!(rig.take_events(), [AuthEvent::LoginRequired], "no session ends");
     assert_eq!(manager.state(), SessionState::LoginRequired);
 }
 
 #[test]
-fn a_refresh_token_without_a_device_id_ends_the_sessions_instead_of_stalling() {
+fn a_refresh_token_without_a_device_id_asks_for_a_login_instead_of_stalling() {
     let rig = Rig::new();
     let manager = rig.manager();
     rig.login(&manager);
@@ -256,14 +257,14 @@ fn a_refresh_token_without_a_device_id_ends_the_sessions_instead_of_stalling() {
     rig.take_events();
     rig.clock.set(EXP + LEEWAY);
     manager.tick();
-    assert_eq!(rig.take_events(), [AuthEvent::EndAllSessions { reason: EndReason::ExpiredNoRefresh }, AuthEvent::LoginRequired]);
+    assert_eq!(rig.take_events(), [AuthEvent::LoginRequired]);
     assert_eq!(manager.state(), SessionState::LoginRequired);
     // and the same for a start where device.json is gone but the key store still holds a token
     std::fs::remove_file(rig.dir.path().join("data/device.json")).ok();
     let restarted = rig.manager();
     rig.take_events();
     restarted.tick();
-    assert_eq!(ended(&rig.take_events()), [EndReason::ExpiredNoRefresh]);
+    assert_eq!(rig.take_events(), [AuthEvent::LoginRequired]);
     assert_eq!(restarted.state(), SessionState::LoginRequired);
 }
 

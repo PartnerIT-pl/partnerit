@@ -69,3 +69,44 @@ impl AuthError {
         matches!(self, AuthError::Rejected { error, .. } if error == "invalid_grant" || error == "invalid_client")
     }
 }
+
+/// Errors of the login a core runs for a window ([`crate::AuthManager::begin`], [`crate::AuthManager::complete`],
+/// [`crate::AuthManager::adopt_refresh_token`]): the errors of [`AuthError`] and the refusals only this flow has. Like
+/// [`AuthError`], no variant carries a code, a token or a part of the callback.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FlowError {
+    #[error(transparent)]
+    Auth(#[from] AuthError),
+    /// `complete` without a login begun (or after it was completed or ran out).
+    #[error("no login is in progress")]
+    NoLoginInProgress,
+    /// The callback is not the redirect of the login in progress: another address, or another `state`. The login in
+    /// progress stays open.
+    #[error("the callback does not belong to the login in progress")]
+    NotThisLogin,
+    /// The login was made by another user than the one this device is bound to. Nothing was stored, and the tokens the
+    /// server issued for it were revoked.
+    #[error("this device belongs to another user")]
+    OwnerMismatch,
+    /// The refresh token handed back is not the current one of its family (the core rotated it after the copy was
+    /// made). Nothing changed: no session ends, the ticket runs out by itself.
+    #[error("the refresh token handed back is out of date")]
+    StaleRefreshToken,
+    /// A refresh token is held already: a copy is taken only when the core has none, so it never replaces a live one.
+    #[error("a refresh token is held already")]
+    RefreshTokenHeld,
+}
+
+impl FlowError {
+    /// A stable identifier for the link's error code and the translation layer.
+    pub fn code(&self) -> &'static str {
+        match self {
+            FlowError::Auth(e) => e.code(),
+            FlowError::NoLoginInProgress => "no_login_in_progress",
+            FlowError::NotThisLogin => "not_this_login",
+            FlowError::OwnerMismatch => "owner_mismatch",
+            FlowError::StaleRefreshToken => "stale_refresh_token",
+            FlowError::RefreshTokenHeld => "refresh_token_held",
+        }
+    }
+}

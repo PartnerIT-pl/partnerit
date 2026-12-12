@@ -105,8 +105,17 @@ impl Api {
         format!("{}{}", self.base, path)
     }
 
-    pub fn register_device(&self, name: &str) -> Result<String, AuthError> {
-        let response = self.client.post(self.url("/api/auth/device/register")).json(&serde_json::json!({ "name": name })).send().map_err(network)?;
+    /// Registers this installation. `host` and `account` are the labels a core reports (the server shows them as
+    /// "reported by the device").
+    pub fn register_device(&self, name: &str, host: Option<&str>, account: Option<&str>) -> Result<String, AuthError> {
+        let mut body = serde_json::json!({ "name": name });
+        if let Some(host) = host {
+            body["host"] = Value::from(host);
+        }
+        if let Some(account) = account {
+            body["account"] = Value::from(account);
+        }
+        let response = self.client.post(self.url("/api/auth/device/register")).json(&body).send().map_err(network)?;
         if !response.status().is_success() {
             return Err(error_from(response));
         }

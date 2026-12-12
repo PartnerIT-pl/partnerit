@@ -1,10 +1,12 @@
-//! `partnerit-auth`: login, the offline ticket and its renewal for the desktop application.
+//! `partnerit-auth`: the login, the offline ticket and its renewal.
 //!
-//! The user logs in in the system browser on the server's page; the password and the TOTP code never pass through the
-//! application. The application receives an OAuth 2.0 authorization code on a loopback address, exchanges it (PKCE) for
-//! an access token (the "ticket", an EdDSA JWT) and a rotating refresh token, verifies the ticket offline with the
-//! server's public keys, and renews it in the background while the server is reachable. See [`AuthManager`] for the
-//! state machine and the module `session` for its table.
+//! A partnerit-core is the OAuth 2.0 public client of its device: [`AuthManager::begin`] registers the device (with the
+//! host and the account the core runs on) and answers the authorization URL (PKCE, `state`, a loopback redirect);
+//! the person types the password and the TOTP code on the server's own page in the window's login view, which never
+//! hands them to the core; [`AuthManager::complete`] takes the redirect the view caught and exchanges the code for an
+//! access token (the "ticket", an EdDSA JWT) and a rotating refresh token. The ticket is verified offline with the
+//! server's public keys and renewed in the background while the server is reachable. The first user who logs in owns
+//! the device. See [`AuthManager`] for the state machine and the module `session` for its table.
 //!
 //! The crate has no window code and no logging. Callers translate `AuthError::code()` and `Refusal::i18n_key()`
 //! through `partnerit-i18n`; the only text shown by this crate is the small page in the browser after the redirect.
@@ -21,7 +23,7 @@ mod store;
 
 pub use api::RESOURCE;
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use error::AuthError;
+pub use error::{AuthError, FlowError};
 pub use jwt::{verify_ticket, Expect, KeySet, Ticket, VerifyError};
 pub use login::{code_challenge, BrowserOpener, CancelToken};
 pub use partnerit_credentials::Secret;

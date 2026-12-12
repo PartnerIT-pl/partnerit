@@ -1,23 +1,32 @@
 //! The session: login, offline use of the ticket, background renewal and logout, as a state machine driven by the
-//! injected clock and by explicit calls (`tick`, `renew_now`, `login`, `logout`). Nothing here sleeps or starts a
-//! thread; the caller calls `tick` every few seconds (from a worker thread: the HTTP calls block).
+//! injected clock and by explicit calls (`tick`, `renew_now`, `begin`, `complete`, `adopt_refresh_token`, `logout`).
+//! Nothing here sleeps or starts a thread; the caller calls `tick` every few seconds (from a worker thread: the HTTP
+//! calls block).
 //!
 //! | state             | event                                               | next state        | emitted                                         |
 //! |-------------------|-----------------------------------------------------|-------------------|-------------------------------------------------|
-//! | any               | `login` succeeds                                    | `Valid`           | `LoggedIn`                                      |
+//! | any               | `complete` (or `login`) succeeds                    | `Valid`           | `LoggedIn`                                      |
+//! | any               | `adopt_refresh_token` renews with the copy          | `Valid`           | `Renewed`                                       |
 //! | `Valid`           | renewal due and succeeds                            | `Valid`           | `Renewed`                                       |
 //! | `Valid`           | renewal due, network/server error                   | `Valid`           | `RenewalFailed{will_retry: true}`               |
 //! | `Valid`           | ticket expired (seen by `tick`)                     | `ExpiredRenewing` | -                                               |
 //! | `ExpiredRenewing` | renewal succeeds                                    | `Valid`           | `Renewed`                                       |
 //! | `ExpiredRenewing` | renewal fails, less than the grace time since expiry| `ExpiredRenewing` | `RenewalFailed{will_retry: true}`               |
-//! | `ExpiredRenewing` | renewal fails, grace time (10 min) used up          | `LoginRequired`   | `RenewalFailed{false}`, `EndAllSessions{OfflineGrace}`, `LoginRequired` |
-//! | `Valid`/`ExpiredRenewing` | expired and no refresh token                | `LoginRequired`   | `EndAllSessions{ExpiredNoRefresh}`, `LoginRequired` |
+//! | `ExpiredRenewing` | renewal fails, grace time (10 min) used up          | `LoginRequired`   | `RenewalFailed{false}`, `LoginRequired`         |
+//! | `Valid`/`ExpiredRenewing` | expired and no refresh token                | `LoginRequired`   | `LoginRequired`                                 |
 //! | any               | server answers `invalid_grant` or `invalid_client`  | `LoginRequired`   | `EndAllSessions{Revoked}`, `LoginRequired` (tokens cleared) |
+//! | any               | a copy taken by `adopt_refresh_token` is refused    | unchanged         | - (the copy is dropped)                         |
 //! | `LoginRequired`   | silent renewal succeeds (tokens were kept)          | `Valid`           | `Renewed`                                       |
 //! | any               | `logout`                                            | `LoggedOut`       | `EndAllSessions{Logout}`, `LoggedOut`           |
 //!
-//! Network errors, 5xx and 429 never clear anything. After the grace time the tokens are kept and `tick` goes on trying
-//! at the renewal interval, so a user whose server comes back is not asked for the password again.
+//! An expired ticket that cannot be renewed ends no session: the login gate refuses new work
+//! ([`AuthManager::may_start_work`]) and what runs goes on. Only a revocation (of the device, the user or the refresh
+//! family) and the logout end everything. Network errors, 5xx and 429 never clear anything. After the grace time the
+//! tokens are kept and `tick` goes on trying at the renewal interval, so a user whose server comes back is not asked
+//! for the password again.
+//!
+//! **The owner.** The first user who logs in on this device is its owner (kept in `device.json`). A later login by
+//! another user is refused by [`AuthManager::complete`]: nothing is stored and the tokens issued for it are revoked.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{Api, TokenResponse, RESOURCE};
 use crate::clock::Clock;
-use crate::error::AuthError;
+use crate::error::{AuthError, FlowError};
 use crate::files::{DataDir, DEVICE_FILE, KEYS_FILE, TICKET_FILE};
 use crate::jwt::{verify_ticket, Expect, KeySet, Ticket, VerifyError};
 use crate::login::{bind_loopback, code_challenge, random_urlsafe, BrowserOpener, CancelToken};
@@ -44,6 +53,10 @@ pub struct AuthConfig {
     pub data_dir: PathBuf,
     /// Name shown for this installation in the administrator's device list.
     pub device_name: String,
+    /// The host and the account the device reports at its registration (a core names where it runs; the server shows
+    /// them as "reported by the device"). Clipped to the server's limits before they are sent.
+    pub device_host: Option<String>,
+    pub device_account: Option<String>,
     /// Language of the page shown in the browser after the login.
     pub locale: Locale,
     /// Renew at least this often while the server is reachable (the plan: "every dozen or so minutes").
@@ -65,6 +78,8 @@ impl AuthConfig {
             server_url: server_url.into().trim_end_matches('/').to_string(),
             data_dir: data_dir.into(),
             device_name: "partnerit-app".to_string(),
+            device_host: None,
+            device_account: None,
             locale: Locale::En,
             renew_interval_secs: 600,
             retry_interval_secs: 30,
@@ -89,9 +104,10 @@ pub enum EndReason {
     Logout,
     /// The server refused the refresh token or the device: revoked, banned or deleted.
     Revoked,
-    /// The ticket expired and the server stayed unreachable for the whole grace time.
+    /// Not emitted by [`AuthManager`]: an expired ticket that cannot be renewed ends no session. Named by the window's
+    /// login screen (`src-tauri/src/screen.rs`) until the window stops holding a login of its own.
     OfflineGrace,
-    /// The ticket expired and there is no refresh token to renew it with.
+    /// Not emitted by [`AuthManager`], like [`EndReason::OfflineGrace`].
     ExpiredNoRefresh,
 }
 
@@ -148,12 +164,54 @@ struct Inner {
     expired_since: Option<i64>,
     /// A rotated refresh token that the key store refused; used and saved again at the next renewal.
     unsaved_refresh: Option<Secret>,
+    /// The user this device is bound to (the first login's), from `device.json`.
+    owner: Option<String>,
+    /// The login begun by [`AuthManager::begin`], waiting for its callback.
+    pending: Option<Pending>,
+    /// The stored refresh token is a copy handed back by the window that the server has not taken yet: a refusal then
+    /// means the copy was out of date, not that access was revoked.
+    unverified_copy: bool,
+}
+
+/// What the core keeps of a login between `begin` and `complete`. The verifier never leaves this process.
+#[derive(Clone)]
+struct Pending {
+    state: String,
+    verifier: Secret,
+    redirect_uri: String,
+    device_id: String,
+    /// Seconds since the epoch after which the callback is refused.
+    until: i64,
 }
 
 #[derive(Serialize, Deserialize)]
 struct DeviceRecord {
     device_id: String,
     server: String,
+    /// The user id of the first login; absent until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
+}
+
+/// The server's limits of the registration's labels (`partnerit-server/server/lib/device-labels.ts`, the `name` field
+/// of `/device/register`).
+const NAME_MAX: usize = 80;
+const HOST_MAX: usize = 253;
+const ACCOUNT_MAX: usize = 128;
+
+/// A label as the server takes it: control characters dropped, trimmed, at most `max` characters.
+fn label(text: &str, max: usize) -> String {
+    text.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(max).collect()
+}
+
+/// The redirect of a login through a core: a loopback address that nothing serves. The window's login view catches the
+/// navigation to it and hands the address to the core (`complete`); the view never loads it. The port is random so
+/// that a stray load is unlikely to reach a local server; the code is of no use without the verifier anyway (PKCE).
+fn loopback_redirect() -> Result<String, AuthError> {
+    let mut b = [0u8; 2];
+    getrandom::fill(&mut b).map_err(|_| AuthError::Storage("the system random generator failed".into()))?;
+    let port = 49152 + (u16::from_le_bytes(b) % 16384);
+    Ok(format!("http://127.0.0.1:{port}/callback"))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -201,7 +259,18 @@ impl AuthManager {
             sink,
             api,
             dir,
-            inner: Mutex::new(Inner { state: SessionState::LoggedOut, ticket: None, device_id: None, keys: KeySet::default(), next_due: 0, expired_since: None, unsaved_refresh: None }),
+            inner: Mutex::new(Inner {
+                state: SessionState::LoggedOut,
+                ticket: None,
+                device_id: None,
+                keys: KeySet::default(),
+                next_due: 0,
+                expired_since: None,
+                unsaved_refresh: None,
+                owner: None,
+                pending: None,
+                unverified_copy: false,
+            }),
             renew_lock: Mutex::new(()),
             generation: AtomicU64::new(0),
             last_result: Mutex::new(None),
@@ -213,7 +282,10 @@ impl AuthManager {
 
     fn restore(&self) -> Result<(), AuthError> {
         let now = self.clock.now();
-        let device_id = self.read_device()?;
+        let (device_id, owner) = match self.read_device()? {
+            Some(record) => (Some(record.device_id), record.owner),
+            None => (None, None),
+        };
         let keys = match self.dir.read(KEYS_FILE)? {
             Some(text) => KeySet::from_jwks(&text).unwrap_or_default(),
             None => KeySet::default(),
@@ -223,7 +295,8 @@ impl AuthManager {
         if let (Some(device_id), Some(text)) = (&device_id, self.dir.read(TICKET_FILE)?) {
             let token = serde_json::from_str::<TicketRecord>(&text).ok().map(|r| r.access_token);
             match token.map(|token| verify_ticket(&token, &keys, &self.expect(device_id, now))) {
-                Some(Ok(t)) => ticket = Some(t),
+                // A cached ticket of another user than the owner is not used.
+                Some(Ok(t)) if owner.as_ref().is_none_or(|o| *o == t.user_id) => ticket = Some(t),
                 Some(Err(VerifyError::Expired { .. })) => {} // expired but authentic: renewed by the first tick
                 _ => {
                     let _ = self.dir.remove(TICKET_FILE);
@@ -232,6 +305,7 @@ impl AuthManager {
         }
         let mut inner = relock(&self.inner);
         inner.device_id = device_id;
+        inner.owner = owner;
         inner.keys = keys;
         inner.state = match (ticket.is_some(), has_refresh) {
             // A valid ticket is renewed at the first tick (also the way a crash during rotation is recovered).
@@ -248,9 +322,14 @@ impl AuthManager {
         Ok(())
     }
 
-    fn read_device(&self) -> Result<Option<String>, AuthError> {
+    fn read_device(&self) -> Result<Option<DeviceRecord>, AuthError> {
         let record = self.dir.read(DEVICE_FILE)?.and_then(|text| serde_json::from_str::<DeviceRecord>(&text).ok());
-        Ok(record.filter(|r| r.server == self.config.server_url && !r.device_id.is_empty()).map(|r| r.device_id))
+        Ok(record.filter(|r| r.server == self.config.server_url && !r.device_id.is_empty()))
+    }
+
+    fn write_device(&self, device_id: &str, owner: Option<&str>) -> Result<(), AuthError> {
+        let record = DeviceRecord { device_id: device_id.to_string(), server: self.config.server_url.clone(), owner: owner.map(str::to_string) };
+        self.dir.write(DEVICE_FILE, &serde_json::to_string(&record).map_err(|_| AuthError::Storage("device record".into()))?)
     }
 
     fn expect<'a>(&'a self, device_id: &'a str, now: i64) -> Expect<'a> {
@@ -275,6 +354,16 @@ impl AuthManager {
         relock(&self.inner).device_id.clone()
     }
 
+    /// The user this device is bound to: the user of its first login.
+    pub fn owner(&self) -> Option<String> {
+        relock(&self.inner).owner.clone()
+    }
+
+    /// The refresh token in force, for a core whose window keeps a copy of it. Never log or format it.
+    pub fn refresh_token(&self) -> Result<Option<Secret>, AuthError> {
+        self.current_refresh()
+    }
+
     /// The cheap check that tools call before they start work. Uses the clock, not the last `tick`.
     pub fn may_start_work(&self) -> Result<Ticket, Refusal> {
         let now = self.clock.now();
@@ -293,16 +382,22 @@ impl AuthManager {
         if let Some(id) = relock(&self.inner).device_id.clone() {
             return Ok(id);
         }
-        let id = self.api.register_device(&self.config.device_name)?;
-        let record = DeviceRecord { device_id: id.clone(), server: self.config.server_url.clone() };
-        self.dir.write(DEVICE_FILE, &serde_json::to_string(&record).map_err(|_| AuthError::Storage("device record".into()))?)?;
-        relock(&self.inner).device_id = Some(id.clone());
+        let host = self.config.device_host.as_deref().map(|h| label(h, HOST_MAX)).filter(|h| !h.is_empty());
+        let account = self.config.device_account.as_deref().map(|a| label(a, ACCOUNT_MAX)).filter(|a| !a.is_empty());
+        let id = self.api.register_device(&label(&self.config.device_name, NAME_MAX), host.as_deref(), account.as_deref())?;
+        self.write_device(&id, None)?;
+        let mut inner = relock(&self.inner);
+        inner.device_id = Some(id.clone());
+        inner.owner = None;
         Ok(id)
     }
 
+    /// The server no longer knows the device: the next login registers a new one, whose first user becomes its owner.
     fn forget_device(&self) {
         let _ = self.dir.remove(DEVICE_FILE);
-        relock(&self.inner).device_id = None;
+        let mut inner = relock(&self.inner);
+        inner.device_id = None;
+        inner.owner = None;
     }
 
     // ---- tickets and tokens ----
@@ -327,14 +422,28 @@ impl AuthManager {
     /// cannot be saved is reported); otherwise the token is kept in memory and saved again at the next renewal.
     fn accept(&self, tokens: TokenResponse, device_id: &str, persist_required: bool) -> Result<Ticket, AuthError> {
         if let Some(refresh) = &tokens.refresh_token {
-            match self.store.save(refresh) {
-                Ok(()) => relock(&self.inner).unsaved_refresh = None,
-                Err(error) if persist_required => return Err(error),
-                Err(_) => relock(&self.inner).unsaved_refresh = Some(refresh.clone()),
-            }
+            self.save_refresh(refresh, persist_required)?;
         }
         let ticket = self.verify_token(&tokens.access_token, device_id)?;
-        if let Ok(text) = serde_json::to_string(&TicketRecord { access_token: tokens.access_token.expose().to_string() }) {
+        Ok(self.install(&tokens.access_token, ticket))
+    }
+
+    /// Stores a refresh token the server issued (see [`AuthManager::accept`] for `persist_required`).
+    fn save_refresh(&self, refresh: &Secret, persist_required: bool) -> Result<(), AuthError> {
+        let saved = self.store.save(refresh);
+        let mut inner = relock(&self.inner);
+        inner.unverified_copy = false;
+        match saved {
+            Ok(()) => inner.unsaved_refresh = None,
+            Err(error) if persist_required => return Err(error),
+            Err(_) => inner.unsaved_refresh = Some(refresh.clone()),
+        }
+        Ok(())
+    }
+
+    /// Caches a verified ticket and makes it the one in force.
+    fn install(&self, access_token: &Secret, ticket: Ticket) -> Ticket {
+        if let Ok(text) = serde_json::to_string(&TicketRecord { access_token: access_token.expose().to_string() }) {
             let _ = self.dir.write(TICKET_FILE, &text); // a cache: failing to write it only costs the offline start
         }
         let now = self.clock.now();
@@ -343,7 +452,7 @@ impl AuthManager {
         inner.ticket = Some(ticket.clone());
         inner.state = SessionState::Valid;
         inner.expired_since = None;
-        Ok(ticket)
+        ticket
     }
 
     /// Renew every `renew_interval`, and early enough for short tickets: after two thirds of their lifetime.
@@ -373,16 +482,7 @@ impl AuthManager {
         let listener = bind_loopback()?;
         let verifier = random_urlsafe(32)?;
         let state = random_urlsafe(16)?;
-        let mut url = url::Url::parse(&self.api.url("/api/auth/oauth2/authorize")).map_err(|_| AuthError::Protocol("the server address is not a URL"))?;
-        url.query_pairs_mut()
-            .append_pair("response_type", "code")
-            .append_pair("client_id", &device_id)
-            .append_pair("redirect_uri", &listener.redirect_uri)
-            .append_pair("scope", "openid offline_access")
-            .append_pair("state", &state)
-            .append_pair("code_challenge", &code_challenge(&verifier))
-            .append_pair("code_challenge_method", "S256")
-            .append_pair("resource", RESOURCE);
+        let url = self.authorize_url(&device_id, &listener.redirect_uri, &state, &verifier)?;
         opener.open(url.as_str()).map_err(AuthError::BrowserOpen)?;
         let callback = listener.wait(&state, &self.config.server_url, self.config.login_timeout, cancel, self.config.locale)?;
         drop(listener); // no further callbacks are accepted
@@ -405,6 +505,147 @@ impl AuthManager {
                 }
                 Err(error)
             }
+        }
+    }
+
+    /// The authorization request of the authorization code flow with PKCE (S256), naming the protected resource.
+    fn authorize_url(&self, device_id: &str, redirect_uri: &str, state: &str, verifier: &str) -> Result<url::Url, AuthError> {
+        let mut url = url::Url::parse(&self.api.url("/api/auth/oauth2/authorize")).map_err(|_| AuthError::Protocol("the server address is not a URL"))?;
+        url.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", device_id)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("scope", "openid offline_access")
+            .append_pair("state", state)
+            .append_pair("code_challenge", &code_challenge(verifier))
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("resource", RESOURCE);
+        Ok(url)
+    }
+
+    // ---- the login a core runs for its window ----
+
+    /// Begins a login: registers the device when it has no registration yet, and answers with the authorization URL
+    /// (PKCE, a fresh `state`, a loopback redirect). The verifier stays in this process. A login begun earlier and not
+    /// completed is replaced. The person completes the server's page in the window's login view, which catches the
+    /// redirect and hands it to [`AuthManager::complete`] within `login_timeout`.
+    pub fn begin(&self) -> Result<String, FlowError> {
+        let device_id = self.ensure_device()?;
+        let verifier = random_urlsafe(32)?;
+        let state = random_urlsafe(16)?;
+        let redirect_uri = loopback_redirect()?;
+        let url = self.authorize_url(&device_id, &redirect_uri, &state, &verifier)?;
+        let until = self.clock.now() + self.config.login_timeout.as_secs() as i64;
+        relock(&self.inner).pending = Some(Pending { state, verifier: Secret::new(verifier), redirect_uri, device_id, until });
+        Ok(url.into())
+    }
+
+    /// Completes the login begun by [`AuthManager::begin`] with the address the login view was redirected to: checks
+    /// that it is that login's redirect with its `state` (another address or `state` is refused and the login stays
+    /// open), then the `error` and `iss` parameters (RFC 9207), exchanges the code with the verifier, verifies the
+    /// ticket, and checks the owner before anything is stored. Blocks; call it from a worker thread.
+    pub fn complete(&self, callback: &str) -> Result<Ticket, FlowError> {
+        let now = self.clock.now();
+        let pending = {
+            let mut inner = relock(&self.inner);
+            let Some(pending) = inner.pending.clone() else { return Err(FlowError::NoLoginInProgress) };
+            if now > pending.until {
+                inner.pending = None;
+                return Err(AuthError::LoginTimeout.into());
+            }
+            let url = url::Url::parse(callback).map_err(|_| FlowError::NotThisLogin)?;
+            let expected = url::Url::parse(&pending.redirect_uri).map_err(|_| FlowError::NotThisLogin)?;
+            let same_address = url.scheme() == expected.scheme() && url.host_str() == expected.host_str() && url.port_or_known_default() == expected.port_or_known_default() && url.path() == expected.path();
+            let state = url.query_pairs().find(|(k, _)| k == "state").map(|(_, v)| v.into_owned());
+            if !same_address || state.as_deref() != Some(pending.state.as_str()) {
+                return Err(FlowError::NotThisLogin);
+            }
+            // From here on the callback is this login's: it is used once.
+            inner.pending = None;
+            (pending, url)
+        };
+        let (pending, url) = pending;
+        let param = |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+        if let Some(error) = param("error") {
+            let safe: String = error.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(64).collect();
+            return Err(AuthError::AuthorizationDenied(safe).into());
+        }
+        if let Some(iss) = param("iss") {
+            if iss.trim_end_matches('/') != self.config.server_url.trim_end_matches('/') {
+                return Err(AuthError::IssuerMismatch.into());
+            }
+        }
+        let Some(code) = param("code").filter(|c| !c.is_empty()) else { return Err(AuthError::Protocol("the callback has no authorization code").into()) };
+
+        let _renew = relock(&self.renew_lock);
+        let device_id = pending.device_id;
+        let tokens = match self.api.exchange_code(&device_id, &code, &pending.redirect_uri, pending.verifier.expose()) {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                if matches!(&error, AuthError::Rejected { error, .. } if error == "invalid_client") {
+                    self.forget_device(); // revoked or deleted on the server: the next login registers again
+                }
+                return Err(error.into());
+            }
+        };
+        let Some(refresh) = tokens.refresh_token.clone() else { return Err(AuthError::Protocol("the server issued no refresh token").into()) };
+        let ticket = self.verify_token(&tokens.access_token, &device_id)?;
+        let owner = relock(&self.inner).owner.clone();
+        match owner {
+            Some(owner) if owner != ticket.user_id => {
+                // The server keeps the device's first user too; the tokens it issued for this login are of no use.
+                self.revoke_quietly(&device_id, &refresh);
+                return Err(FlowError::OwnerMismatch);
+            }
+            Some(_) => {}
+            None => {
+                self.write_device(&device_id, Some(&ticket.user_id))?;
+                relock(&self.inner).owner = Some(ticket.user_id.clone());
+            }
+        }
+        self.save_refresh(&refresh, true)?;
+        let ticket = self.install(&tokens.access_token, ticket);
+        self.emit(vec![AuthEvent::LoggedIn { ticket: ticket.clone() }]);
+        Ok(ticket)
+    }
+
+    /// Takes a copy of the refresh token back from the window (a core that keeps its refresh token in memory, after a
+    /// restart) and renews with it at once. Only when no refresh token is held: a copy never replaces a live token. A
+    /// copy the server refuses as out of date ([`FlowError::StaleRefreshToken`]) changes nothing and ends no session; a
+    /// refused device ends everything like any renewal. When the server cannot be reached the copy is kept and the
+    /// renewal retried; a later refusal of it is still read as an out-of-date copy.
+    pub fn adopt_refresh_token(&self, token: Secret) -> Result<Ticket, FlowError> {
+        let _guard = relock(&self.renew_lock);
+        if self.current_refresh()?.is_some() {
+            return Err(FlowError::RefreshTokenHeld);
+        }
+        let Some(device_id) = self.device_id() else { return Err(AuthError::NotLoggedIn.into()) };
+        match self.api.refresh(&device_id, token.expose()) {
+            Ok(tokens) => {
+                let ticket = self.accept(tokens, &device_id, false)?;
+                self.emit(vec![AuthEvent::Renewed { ticket: ticket.clone() }]);
+                Ok(ticket)
+            }
+            Err(error) if matches!(&error, AuthError::Rejected { error, .. } if error == "invalid_client") => {
+                self.forget_device();
+                self.terminate(EndReason::Revoked);
+                Err(error.into())
+            }
+            Err(error) if error.is_revocation() => Err(FlowError::StaleRefreshToken),
+            Err(error) => {
+                // Nothing is known of the copy yet: keep it, and let the renewal try again.
+                self.store.save(&token)?;
+                relock(&self.inner).unverified_copy = true;
+                self.note_failure(&error);
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Revokes a refresh token at the server, when it names a revocation endpoint; failures are ignored.
+    fn revoke_quietly(&self, device_id: &str, refresh: &Secret) {
+        if let Ok(Some(endpoint)) = self.api.revocation_endpoint() {
+            let _ = self.api.revoke(&endpoint, device_id, refresh.expose());
         }
     }
 
@@ -453,7 +694,8 @@ impl AuthManager {
         if inner.state != SessionState::LoginRequired {
             inner.state = SessionState::LoginRequired;
             drop(inner);
-            self.emit(vec![AuthEvent::EndAllSessions { reason: EndReason::ExpiredNoRefresh }, AuthEvent::LoginRequired]);
+            // Nothing ends: the login gate refuses new work, and what runs goes on.
+            self.emit(vec![AuthEvent::LoginRequired]);
         }
     }
 
@@ -490,8 +732,13 @@ impl AuthManager {
                 Ok(ticket)
             }
             Err(error) if error.is_revocation() => {
-                if matches!(&error, AuthError::Rejected { error, .. } if error == "invalid_client") {
+                let device_refused = matches!(&error, AuthError::Rejected { error, .. } if error == "invalid_client");
+                if device_refused {
                     self.forget_device();
+                } else if relock(&self.inner).unverified_copy {
+                    // A copy handed back by the window that was out of date: it goes, nothing else changes.
+                    self.drop_copy();
+                    return Err(error);
                 }
                 self.terminate(EndReason::Revoked);
                 Err(error)
@@ -519,8 +766,8 @@ impl AuthManager {
                 if now - since >= self.config.offline_grace_secs {
                     inner.state = SessionState::LoginRequired;
                     inner.next_due = now + self.config.renew_interval_secs;
+                    // Nothing ends: the login gate refuses new work, and what runs goes on.
                     events.push(AuthEvent::RenewalFailed { will_retry: false, code: error.code() });
-                    events.push(AuthEvent::EndAllSessions { reason: EndReason::OfflineGrace });
                     events.push(AuthEvent::LoginRequired);
                 } else {
                     // never step over the end of the grace time: the last attempt is made exactly at its end
@@ -535,6 +782,16 @@ impl AuthManager {
         }
         drop(inner);
         self.emit(events);
+    }
+
+    /// Forgets a refused copy of the refresh token; the ticket in force stays until it runs out.
+    fn drop_copy(&self) {
+        let _ = self.store.delete();
+        let now = self.clock.now();
+        let mut inner = relock(&self.inner);
+        inner.unsaved_refresh = None;
+        inner.unverified_copy = false;
+        inner.next_due = now + self.config.renew_interval_secs;
     }
 
     /// The server refused the refresh token or the device: the stored tokens are useless and must go.

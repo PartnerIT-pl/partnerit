@@ -100,6 +100,8 @@ pub struct FakeState {
     pub token_hold: bool,
     pub revocation_endpoint: bool,
     pub revoked: Vec<String>,
+    /// The user the issued tokens name (`sub`).
+    pub sub: String,
 }
 
 pub struct Fake {
@@ -134,6 +136,7 @@ impl Fake {
             token_hold: false,
             revocation_endpoint: true,
             revoked: vec![],
+            sub: "user-1".into(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let (s, c, st, u) = (state.clone(), clock.clone(), stop.clone(), url.clone());
@@ -197,6 +200,7 @@ impl Drop for Fake {
 fn issue_access(state: &FakeState, issuer: &str, now: i64) -> String {
     let key = state.keys.iter().find(|(kid, _)| *kid == state.sign_kid).map(|(_, k)| k.clone()).unwrap_or_else(|| signing_key(9));
     let mut mint = Mint::good(issuer, &state.device_id, now);
+    mint.sub = state.sub.clone();
     mint.kid = state.sign_kid.clone();
     mint.key = key;
     mint.exp = now + state.ttl;
@@ -445,8 +449,22 @@ impl Rig {
     }
 
     pub fn manager_with(&self, config: AuthConfig) -> AuthManager {
+        self.manager_with_store(config, self.store.clone())
+    }
+
+    /// A manager on the rig's data directory with a store of its own (a core that keeps its refresh token in memory).
+    pub fn manager_with_store(&self, config: AuthConfig, store: Arc<MemoryTokenStore>) -> AuthManager {
         let events = self.events.clone();
-        AuthManager::new(config, self.clock.clone(), self.store.clone(), Arc::new(move |e| events.lock().unwrap().push(e))).unwrap()
+        AuthManager::new(config, self.clock.clone(), store, Arc::new(move |e| events.lock().unwrap().push(e))).unwrap()
+    }
+
+    /// What the window's login view does after the person completed the server's page: the redirect address the
+    /// server sends it to, for the authorization URL `begin` answered.
+    pub fn redirect_for(&self, authorize_url: &str) -> String {
+        let parsed = url::Url::parse(authorize_url).unwrap();
+        let q: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+        let code = self.fake.issue_code(&q["code_challenge"], &q["redirect_uri"]);
+        format!("{}?code={code}&state={}", q["redirect_uri"], q["state"])
     }
 
     pub fn login(&self, manager: &AuthManager) -> partnerit_auth::Ticket {
