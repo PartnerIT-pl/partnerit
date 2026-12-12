@@ -1,0 +1,18 @@
+[package]
+name = "partnerit-display"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The RFB sources of the core's display sessions: a desktop the core owns for programs with a graphical interface, read by the core's own VNC client"
+
+[dependencies]
+# The cookie of an Xvnc display (16 random bytes); the version the services use.
+getrandom = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+# The pipe of `-displayfd`, the child's file descriptor 3, its own session and the stop signal.
+libc = "=0.2.191"
+
+[dev-dependencies]
+tempfile = "=3.27.0"

@@ -3946,6 +3946,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "partnerit-display"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "partnerit-feed"
 version = "0.1.0"
 dependencies = [

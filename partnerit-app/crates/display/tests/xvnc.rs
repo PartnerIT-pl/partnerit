@@ -1,0 +1,101 @@
+//! The Xvnc source against the TigerVNC `Xvnc` of this computer: the display starts on its private socket with no TCP
+//! port, only a client with the cookie gets in, the stop ends the server and removes its directory, and the sweep of a
+//! later run stops a server a killed core left. Without `Xvnc` (or `xsetroot` for the cookie check) the test prints
+//! SKIP and passes. The X server chooses a free display number itself (`-displayfd`): nobody's own display is touched.
+#![cfg(target_os = "linux")]
+
+use partnerit_display::{find_xvnc, Endpoint, RfbSource, StartRequest, XvncSource};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn xvnc() -> Option<XvncSource> {
+    match find_xvnc(std::env::var_os("PATH").as_deref()) {
+        Some(p) => Some(XvncSource::with_program(p)),
+        None => {
+            println!("SKIP: Xvnc (TigerVNC) is not installed on this computer");
+            None
+        }
+    }
+}
+
+fn which(name: &str) -> bool {
+    Command::new("sh").args(["-c", &format!("command -v {name}")]).stdout(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// `xsetroot` with only the given variables: whether the X server let it in.
+fn xsetroot(env: &[(String, String)]) -> bool {
+    let mut cmd = Command::new("xsetroot");
+    cmd.arg("-solid").arg("#204060").env_clear().stdout(Stdio::null()).stderr(Stdio::null());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.status().is_ok_and(|s| s.success())
+}
+
+#[test]
+fn a_display_runs_on_its_private_socket_takes_only_its_cookie_and_stops_cleanly() {
+    let Some(source) = xvnc() else { return };
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("display-test");
+    let t = Instant::now();
+    let display = source.start(&StartRequest { dir: &dir, name: "PartnerIT test", width: 640, height: 480 }).unwrap();
+    println!("started {} in {:?}", display.label(), t.elapsed());
+    assert!(display.alive());
+    let Endpoint::Unix(socket) = display.endpoint();
+    assert!(socket.starts_with(&dir));
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let meta = std::fs::metadata(&socket).unwrap();
+    assert!(meta.file_type().is_socket());
+    assert_eq!(meta.permissions().mode() & 0o077, 0, "the RFB socket is the account's only");
+    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+
+    let env = display.child_env();
+    let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    assert_eq!(get("DISPLAY"), Some(display.label()));
+    assert_eq!(get("XAUTHORITY").map(std::path::PathBuf::from), Some(dir.join("xauth")));
+
+    if which("xsetroot") {
+        let display_only: Vec<(String, String)> =
+            vec![("DISPLAY".into(), display.label()), ("XAUTHORITY".into(), root.path().join("no-cookie").to_string_lossy().into_owned())];
+        assert!(!xsetroot(&display_only), "a client without the cookie is refused");
+        assert!(xsetroot(&env), "a client with the display's variables gets in");
+    } else {
+        println!("SKIP of the cookie check: xsetroot is not installed");
+    }
+
+    display.stop();
+    assert!(!display.alive());
+    assert!(!dir.exists(), "the stop removes the directory");
+    display.stop();
+}
+
+#[test]
+fn the_sweep_stops_a_server_an_earlier_core_left_and_removes_its_directory() {
+    let Some(source) = xvnc() else { return };
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("left-over");
+    let display = source.start(&StartRequest { dir: &dir, name: "PartnerIT test", width: 320, height: 240 }).unwrap();
+    let pid: u32 = std::fs::read_to_string(dir.join("pid")).unwrap().split_whitespace().next().unwrap().parse().unwrap();
+    // A core killed with its displays running: the handle is forgotten, its server and directory stay.
+    std::mem::forget(display);
+    std::fs::create_dir(root.path().join("empty-left-over")).unwrap();
+    let removed = source.sweep(root.path());
+    assert_eq!(removed.len(), 2, "{removed:?}");
+    assert!(!dir.exists());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::path::Path::new(&format!("/proc/{pid}")).exists() && Instant::now() < deadline {
+        // The server is a child of this test process: reap it so it does not stay a zombie.
+        unsafe { libc_waitpid(pid) };
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "the left server was stopped");
+}
+
+/// `waitpid(pid, WNOHANG)` without a libc dependency in the tests.
+unsafe fn libc_waitpid(pid: u32) {
+    extern "C" {
+        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    }
+    let mut status = 0;
+    waitpid(pid as i32, &mut status, 1);
+}

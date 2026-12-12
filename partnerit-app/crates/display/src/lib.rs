@@ -1,0 +1,178 @@
+//! `partnerit-display`: the RFB sources of the core's display sessions (plan: "Programs with a graphical interface").
+//!
+//! A display session is a desktop the core owns for programs with a graphical interface. Its pixels and its input
+//! travel as RFB (the VNC protocol) inside the core: an [`RfbSource`] starts a [`RunningDisplay`], the core's own VNC
+//! client (`partnerit-vnc`) reads its [`Endpoint`], and the frames go to the window through the desktop view like
+//! those of every other session. No RFB port leaves the core's computer.
+//!
+//! The sources differ only in how the pixels are made:
+//! - **Linux**: [`XvncSource`], TigerVNC `Xvnc`, an X server that is its own RFB server, one per display session, on a
+//!   Unix socket in the core's private directory, with its own cookie and its display number from `-displayfd`
+//!   (spike 9.16a). Programs started with its [`RunningDisplay::child_env`] (`DISPLAY`, `XAUTHORITY`) appear in it.
+//! - **Windows**: the core's own capture source, an RFB server on a named pipe inside the account's interactive
+//!   session (spike 9.16b). Its session can be disconnected or locked; [`RunningDisplay::state`] then says
+//!   [`SourceState::Disconnected`] and the display tools answer `display_session_disconnected`.
+//!
+//! A later source that is one program plus one RFB socket (a headless Wayland compositor with its own RFB server for a
+//! program that only speaks Wayland) fits the same two traits.
+//!
+//! The crate starts and stops the display servers and nothing more: which display a program gets, the VNC client, the
+//! views and the end of a session belong to the session manager of the services (`partnerit-services`, `display.rs`).
+
+#[cfg(target_os = "linux")]
+mod xvnc;
+
+#[cfg(target_os = "linux")]
+pub use xvnc::{find_xvnc, XvncSource};
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// The size a display starts with.
+pub const DEFAULT_WIDTH: u16 = 1280;
+pub const DEFAULT_HEIGHT: u16 = 800;
+
+/// Where the core's VNC client reads a display's RFB stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Endpoint {
+    /// A Unix stream socket in the core's private directory, read with `partnerit_vnc::connect_unix`.
+    #[cfg(unix)]
+    Unix(PathBuf),
+}
+
+/// Whether a display shows a desktop now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceState {
+    /// Pictures and input work.
+    Active,
+    /// The desktop is not there for now (a Windows session that is disconnected or locked): pictures and input pause
+    /// until it comes back, and the display tools answer `display_session_disconnected`.
+    Disconnected,
+}
+
+/// What a display is started with.
+#[derive(Debug, Clone)]
+pub struct StartRequest<'a> {
+    /// The display's own directory, made private (0700) by the source; it holds the RFB socket, the cookie and the
+    /// server's log. Anything already there is removed first.
+    pub dir: &'a Path,
+    /// The desktop's name (shown by VNC clients; no secret).
+    pub name: &'a str,
+    pub width: u16,
+    pub height: u16,
+}
+
+/// A source of displays: one per platform.
+pub trait RfbSource: Send + Sync {
+    /// A short name for logs (`xvnc`).
+    fn kind(&self) -> &'static str;
+
+    /// Whether a display can start here: the server program is installed. Cheap; asked before every start.
+    fn check(&self) -> Result<(), StartError>;
+
+    /// Starts a display. Blocks for the server's start (Xvnc: about 50 ms, at most [`START_LIMIT`]): call it outside
+    /// an async runtime's workers.
+    fn start(&self, request: &StartRequest<'_>) -> Result<Box<dyn RunningDisplay>, StartError>;
+
+    /// Removes what displays of an earlier run of the core left in `root` (a core that was killed cannot stop its
+    /// displays): their servers are stopped and their directories removed. Returns the directories removed.
+    fn sweep(&self, root: &Path) -> Vec<PathBuf>;
+}
+
+/// One running display.
+pub trait RunningDisplay: Send + Sync {
+    /// How the display is named to a person and in logs (`:5` for an X display).
+    fn label(&self) -> String;
+
+    /// Where the core's VNC client reads it.
+    fn endpoint(&self) -> Endpoint;
+
+    /// The variables a program needs to appear in this display (`DISPLAY`, `XAUTHORITY`). Paths and numbers only: the
+    /// cookie itself stays in its file.
+    fn child_env(&self) -> Vec<(String, String)>;
+
+    /// Whether the desktop is there now.
+    fn state(&self) -> SourceState {
+        SourceState::Active
+    }
+
+    /// Whether the display server still runs.
+    fn alive(&self) -> bool;
+
+    /// Stops the server and removes the display's directory. Bounded (a few seconds); harmless to call again.
+    fn stop(&self);
+}
+
+/// Longest wait for a display server to report that it is ready.
+pub const START_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Why a display did not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartError {
+    /// The display server is not installed on this computer.
+    NotInstalled { program: &'static str, hint: &'static str },
+    /// This operating system has no display source in this core.
+    Unsupported(String),
+    /// The server did not start (its own message, when it gave one).
+    Failed(String),
+}
+
+impl StartError {
+    /// The stable code the services answer with.
+    pub fn code(&self) -> &'static str {
+        match self {
+            StartError::NotInstalled { .. } => "display_source_missing",
+            StartError::Unsupported(_) => "display_unsupported",
+            StartError::Failed(_) => "display_start_failed",
+        }
+    }
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StartError::NotInstalled { program, hint } => {
+                write!(f, "display sessions need {program}, which is not installed on this computer; {hint}")
+            }
+            StartError::Unsupported(why) => f.write_str(why),
+            StartError::Failed(why) => write!(f, "the display could not start: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// The source of this platform.
+pub fn platform_source() -> Box<dyn RfbSource> {
+    #[cfg(target_os = "linux")]
+    {
+        Box::new(XvncSource::new())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Box::new(NoSource)
+    }
+}
+
+/// The source of a platform this core has no display source for: every start is refused with the reason.
+#[cfg(not(target_os = "linux"))]
+struct NoSource;
+
+#[cfg(not(target_os = "linux"))]
+impl RfbSource for NoSource {
+    fn kind(&self) -> &'static str {
+        "none"
+    }
+
+    fn check(&self) -> Result<(), StartError> {
+        Err(StartError::Unsupported("this core has no display source for this operating system".into()))
+    }
+
+    fn start(&self, _request: &StartRequest<'_>) -> Result<Box<dyn RunningDisplay>, StartError> {
+        Err(self.check().unwrap_err())
+    }
+
+    fn sweep(&self, _root: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+}
