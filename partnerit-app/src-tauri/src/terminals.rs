@@ -6,10 +6,16 @@
 //! returns them to the core as CREDIT) only as the page makes room, so a slow page slows the core's stream and the core
 //! repaints after an overflow.
 //!
+//! Every paint carries the terminal's history (`TERMINAL_HISTORY` rows), since the page resets the terminal before it.
+//! When the link breaks the page keeps the terminal's last picture; once the window has linked the same core again, the
+//! terminal is attached again in place: a `repaint` message, the paint with the history, then the live bytes. When the
+//! window gives the core up (another core, another instance of it, the core taken over), or the terminal is no longer
+//! there, the page gets a `closed` message.
+//!
 //! Every other terminal command (`terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`,
 //! `terminal_list`, `core_ready`) is a command of the core (`forward.rs`).
 
-use crate::core_link::{CoreLink, PageError};
+use crate::core_link::{CoreLink, LinkMark, PageError};
 use partnerit_link::{ByteStream, CloseReason, StreamItem};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -53,14 +59,14 @@ pub struct Subscribed {
 /// Starts (or restarts, after a page reload) the stream of one terminal to the page.
 #[tauri::command]
 pub async fn terminal_subscribe(link: State<'_, Arc<CoreLink>>, subs: State<'_, Arc<Subscriptions>>, id: String, on_data: Channel<InvokeResponseBody>) -> Result<Subscribed, PageError> {
-    let stream = link.attach(&id).await?;
+    let (mark, stream) = link.attach(&id).await?;
     let generation = {
         let mut n = subs.next.lock().unwrap_or_else(|p| p.into_inner());
         *n += 1;
         *n
     };
     let window = Arc::new(Semaphore::new(WINDOW));
-    let task = tauri::async_runtime::spawn(pass(stream, on_data, window.clone()));
+    let task = tauri::async_runtime::spawn(follow(link.inner().clone(), id.clone(), mark, stream, on_data, window.clone()));
     subs.by_terminal.lock().unwrap_or_else(|p| p.into_inner()).insert(id, Sub { generation, window, task });
     Ok(Subscribed { subscription: generation })
 }
@@ -87,8 +93,38 @@ fn closed(reason: Option<&Value>) -> Value {
     json!({ "type": "closed", "reason": text, "exit_code": field("exit_code"), "signal": field("signal") })
 }
 
+/// How one terminal stream ended.
+#[derive(Debug, PartialEq)]
+enum Ended {
+    /// The page left, or the program ended (the page was told).
+    Done,
+    /// The link broke: the terminal goes on in the core.
+    Lost,
+}
+
+/// Passes terminal `id` to the page across the links of the same core: when a link breaks, the terminal is attached
+/// again on the next one.
+async fn follow(link: Arc<CoreLink>, id: String, mut mark: LinkMark, mut stream: ByteStream, ch: Channel<InvokeResponseBody>, window: Arc<Semaphore>) {
+    while pass(stream, &ch, &window).await == Ended::Lost {
+        if link.relinked(mark).await.is_none() {
+            control(&ch, closed(Some(&json!({ "reason": "core_link_lost" }))));
+            return;
+        }
+        match link.attach(&id).await {
+            Ok((m, s)) => {
+                mark = m;
+                stream = s;
+            }
+            Err(e) => {
+                control(&ch, closed(Some(&json!({ "reason": e.code }))));
+                return;
+            }
+        }
+    }
+}
+
 /// Passes one terminal stream to the page until either side ends it.
-async fn pass(stream: ByteStream, ch: Channel<InvokeResponseBody>, window: Arc<Semaphore>) {
+async fn pass(stream: ByteStream, ch: &Channel<InvokeResponseBody>, window: &Semaphore) -> Ended {
     let ByteStream { sender, mut receiver } = stream;
     let mut first = true;
     loop {
@@ -100,7 +136,7 @@ async fn pass(stream: ByteStream, ch: Channel<InvokeResponseBody>, window: Arc<S
             StreamItem::Data(bytes) => {
                 if first {
                     first = false;
-                    if !control(&ch, json!({ "type": "repaint" })) {
+                    if !control(ch, json!({ "type": "repaint" })) {
                         break;
                     }
                 }
@@ -111,7 +147,7 @@ async fn pass(stream: ByteStream, ch: Channel<InvokeResponseBody>, window: Arc<S
                     if !ok {
                         break;
                     }
-                    let Ok(p) = window.acquire().await else { return };
+                    let Ok(p) = window.acquire().await else { return Ended::Done };
                     p.forget();
                     ok = ch.send(InvokeResponseBody::Raw(c.to_vec())).is_ok();
                 }
@@ -120,11 +156,11 @@ async fn pass(stream: ByteStream, ch: Channel<InvokeResponseBody>, window: Arc<S
                 }
             }
             StreamItem::Closed(CloseReason::Closed(reason)) => {
-                control(&ch, closed(reason.as_ref()));
-                return;
+                control(ch, closed(reason.as_ref()));
+                return Ended::Done;
             }
-            // The link ended: the terminal goes on in the core; the window's state says the core is not linked.
-            StreamItem::Closed(CloseReason::Lost) => return,
+            // The link ended: the terminal goes on in the core, and the page keeps its last picture.
+            StreamItem::Closed(CloseReason::Lost) => return Ended::Lost,
             _ => {
                 // Nothing was sent to the page: give the room back.
                 window.add_permits(1);
@@ -133,6 +169,7 @@ async fn pass(stream: ByteStream, ch: Channel<InvokeResponseBody>, window: Arc<S
     }
     // The page left: the terminal stays in the core.
     sender.close(None);
+    Ended::Done
 }
 
 #[cfg(test)]

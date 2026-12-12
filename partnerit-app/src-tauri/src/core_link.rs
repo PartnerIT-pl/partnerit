@@ -31,15 +31,30 @@
 //!   `core_question_answer`; its withdrawal is `core-question-withdrawn`. The question `refresh_token` is the window's
 //!   own ([`Change::RefreshTokenAsked`], answered from its copy in `token_copy.rs`).
 //!
-//! The link is not resumed after it breaks (window sessions are a later work package): the window's state then says
-//! that the core is not linked.
+//! - **The window session.** Every welcome names the window session the link is attached to and gives a fresh resume
+//!   token, which the window keeps in memory for the active core and presents in its next hello. A link that breaks
+//!   (not one the window or the core ended on purpose) is linked again after 1, 2, 4, 8, 16 and then every 30 s
+//!   ([`LinkState::Failed`] with `reconnect`); meanwhile the page keeps its workspace and the terminals their last
+//!   picture, and a command of the page waits a few seconds for the link. A local core is linked again without pairing,
+//!   so a revoked key stays revoked. Failures that another try cannot fix (the key, the version, the certificate, the
+//!   work mode) end the retries. When the link is back:
+//!   - with the session resumed, the events go on from the last one the window saw, and a `missed` line (the page's
+//!     `core-events-missed`) says when the core emitted events meanwhile;
+//!   - with a new session of the same core (the token was used up), the page is told it missed events;
+//!   - terminals and desktop views of the page are attached again in place, each terminal with a fresh paint that
+//!     carries its history ([`TERMINAL_HISTORY`]), each view with a whole picture;
+//!   - the steps the core refused while no window was attached go to the page (`core-refused-steps`), as at every link;
+//!   - another core instance (the core was started again) has none of the old terminals or views: they end.
+//! - **One window per core.** When another window takes the core over, the core tells this one (`closing` with the
+//!   reason `taken_over`) and ends the link: the window forgets its token, shows `core_link_taken_over` and does not
+//!   link again by itself; "Try again" takes the core back.
 
 use crate::error::ApiError;
 use crate::mode::Isolation;
 use crate::cores::{self, Dialer};
 use partnerit_link::start::{probe, Holder, START_TIME_LIMIT};
 use partnerit_link::wss::Target;
-use partnerit_link::{CallError, Options, Places, Question, QuestionEvent, Secret, WindowEnd, WindowHello, WindowKeyPair};
+use partnerit_link::{CallError, Options, Places, Question, QuestionEvent, Resume, Secret, WindowEnd, WindowHello, WindowKeyPair};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
@@ -59,6 +74,16 @@ const QUESTION_WAIT: Duration = Duration::from_secs(3);
 /// How long a command of the page waits for the link while the window is still connecting: the core's start, a change
 /// of its work mode (it stops and starts again) and the second start ([`CoreLink::connect`]).
 const CONNECTING_WAIT: Duration = Duration::from_secs(2 * START_TIME_LIMIT.as_secs() + STOP_TIME_LIMIT.as_secs());
+/// How long a command of the page waits for a link that broke and is being linked again: long enough to ride out a
+/// short interruption, short enough that the page answers while the core cannot be reached.
+const RECONNECTING_WAIT: Duration = Duration::from_secs(5);
+/// The longest pause between two tries to link a core again.
+const RECONNECT_MAX: Duration = Duration::from_secs(30);
+/// The rows of history a terminal's paint carries: the page's scrollback (`terminal-session.ts`), which the page resets
+/// before every paint.
+pub const TERMINAL_HISTORY: u32 = 10_000;
+/// The failures of a link that another try can fix: the link or the core's start broke, or the core was busy.
+const RETRYABLE: &[&str] = &["link_lost", "handshake_timeout", "too_many_attempts", "core_not_started", "core_not_stopped"];
 
 /// The error of a forwarded command, as the page receives it (`{code, data}`, the shape of `ApiError`).
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -130,9 +155,43 @@ pub enum LinkState {
         paired: bool,
         /// The pairings and revocations on the core no window had seen yet.
         key_changes: usize,
+        /// Whether this link resumed the window session of the link before it.
+        resumed: bool,
     },
-    /// The core could not be started or linked (`code`, `detail`), or the link ended (`core_link_lost`).
-    Failed { code: String, detail: String },
+    /// The core could not be started or linked (`code`, `detail`), or the link ended (`core_link_lost`), or another
+    /// window took the core over (`core_link_taken_over`). With `reconnect` the window links the core again by itself
+    /// and keeps the workspace meanwhile.
+    Failed {
+        code: String,
+        detail: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reconnect: Option<Reconnect>,
+    },
+}
+
+/// The window links its core again after the link broke.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Reconnect {
+    /// The number of this try, from 1.
+    pub attempt: u32,
+    /// The pause before this try, in seconds.
+    pub retry_in_s: u64,
+}
+
+impl LinkState {
+    pub fn failed(code: impl Into<String>, detail: impl Into<String>) -> LinkState {
+        LinkState::Failed { code: code.into(), detail: detail.into(), reconnect: None }
+    }
+
+    /// Whether the window links the core again by itself.
+    pub fn reconnecting(&self) -> bool {
+        matches!(self, LinkState::Failed { reconnect: Some(_), .. })
+    }
+
+    /// Whether the page keeps its workspace: the core is linked, or its link broke and is being linked again.
+    pub fn keeps_workspace(&self) -> bool {
+        matches!(self, LinkState::Linked { .. }) || self.reconnecting()
+    }
 }
 
 /// The core of a development build or of the self-test: explicit directories and configuration files.
@@ -203,9 +262,40 @@ struct Inner {
     mode: Option<CoreMode>,
     /// The open questions of the current link, by their link id.
     questions: BTreeMap<String, Open>,
-    /// Counts the links, so a task of an older link changes nothing.
+    /// Counts the links and the changes of the active core, so a task of an older link changes nothing.
     generation: u64,
     endpoint: Option<Endpoint>,
+    /// The work mode of the last connect, for linking again.
+    wanted: Option<Wanted>,
+    /// The window session of the active core and its last token (memory only).
+    resume: Option<Resume>,
+    /// The core instance of the last link to the active core.
+    instance: Option<String>,
+    /// The number of the last event of the window session the window saw.
+    events_seq: Option<u64>,
+    /// Counts the cores whose terminals and views the page has: a change of the active core, or another instance of it,
+    /// ends the waits of [`CoreLink::relinked`].
+    epoch: u64,
+}
+
+/// Which link a terminal or a view was opened on ([`CoreLink::relinked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkMark {
+    epoch: u64,
+    generation: u64,
+}
+
+/// What a link's open gave: the welcome, the window's end, its questions and the core's work mode.
+type Opened = (partnerit_link::Welcomed, WindowEnd, partnerit_link::Questions, Option<CoreMode>);
+
+/// The pause before try `attempt` (from 1) to link a core again: 1, 2, 4, 8, 16, then 30 s.
+pub fn reconnect_pause(attempt: u32) -> Duration {
+    Duration::from_secs(1u64 << attempt.saturating_sub(1).min(5)).min(RECONNECT_MAX)
+}
+
+/// Whether another try can fix a failed link's `code`.
+pub fn retryable(code: &str) -> bool {
+    RETRYABLE.contains(&code)
 }
 
 /// The window's link to its local core.
@@ -223,6 +313,8 @@ pub struct CoreLink {
     dialer: Dialer,
     /// Woken at every change of the link's state (the page's commands that wait for the link, [`CoreLink::call`]).
     state_changed: tokio::sync::Notify,
+    /// Ends the pause of a reconnect ("Try again" while the window is linking again).
+    retry_now: tokio::sync::Notify,
     /// Called whenever the link's state, the core's work mode or its login changes.
     on_change: Mutex<Option<Arc<dyn Fn(Change) + Send + Sync>>>,
 }
@@ -299,7 +391,7 @@ impl CoreLink {
             Some(t) => (t.places(), t.serve_args()),
             None => (Places::Account, Vec::new()),
         };
-        Ok(Arc::new(CoreLink { app, key, window_id, places, serve_args, test_core, resource_dir, inner: Mutex::default(), dialer: cores::tcp_dialer(), state_changed: tokio::sync::Notify::new(), on_change: Mutex::new(None) }))
+        Ok(Arc::new(CoreLink { app, key, window_id, places, serve_args, test_core, resource_dir, inner: Mutex::default(), dialer: cores::tcp_dialer(), state_changed: tokio::sync::Notify::new(), retry_now: tokio::sync::Notify::new(), on_change: Mutex::new(None) }))
     }
 
     /// Looks for the local core: its program (installed with the window, or the development build's) and a core that
@@ -310,9 +402,14 @@ impl CoreLink {
         LocalCore { installed, running }
     }
 
-    /// The window's hello to a remote core: no desktop (a remote core gives its programs display sessions).
+    /// The window's hello to a remote core: no desktop (a remote core gives its programs display sessions), no session
+    /// to resume (pairing).
     pub fn remote_hello(&self) -> WindowHello<'_> {
-        WindowHello { id: &self.window_id, key: &self.key, resume: None, desktop: None, x11: None }
+        self.remote_hello_resuming(None)
+    }
+
+    fn remote_hello_resuming<'a>(&'a self, resume: Option<&'a Resume>) -> WindowHello<'a> {
+        WindowHello { id: &self.window_id, key: &self.key, resume, desktop: None, x11: None }
     }
 
     /// How a WSS link reaches the jumphost.
@@ -340,6 +437,13 @@ impl CoreLink {
             let withdrawn = inner.forget_questions();
             inner.mode = None;
             inner.state = Some(LinkState::None);
+            if inner.endpoint != endpoint {
+                // Another core: nothing of the window session of this one carries over.
+                inner.epoch += 1;
+                inner.resume = None;
+                inner.instance = None;
+                inner.events_seq = None;
+            }
             inner.endpoint = endpoint;
             (inner.end.take(), withdrawn)
         };
@@ -390,8 +494,11 @@ impl CoreLink {
     }
 
     fn set_state(&self, state: LinkState) {
-        if let LinkState::Failed { code, detail } = &state {
-            eprintln!("[PartnerIT] no link to the core: {code} ({detail})");
+        if let LinkState::Failed { code, detail, reconnect } = &state {
+            match reconnect {
+                Some(r) => eprintln!("[PartnerIT] no link to the core: {code} ({detail}); linking again in {} s (try {})", r.retry_in_s, r.attempt),
+                None => eprintln!("[PartnerIT] no link to the core: {code} ({detail})"),
+            }
         }
         lock(&self.inner).state = Some(state);
         self.state_changed.notify_waiters();
@@ -424,8 +531,9 @@ impl CoreLink {
     /// core first changes its work mode and starts again; a refusal then left the page on its error screen for good
     /// (job-4lj.84). `core_not_linked` at once when nothing is connecting (no work mode or no address, or the connect
     /// failed or the link ended).
+    /// While a broken link is being linked again it waits at most [`RECONNECTING_WAIT`].
     async fn end_when_linked(&self) -> Result<WindowEnd, PageError> {
-        let deadline = tokio::time::Instant::now() + CONNECTING_WAIT;
+        let start = tokio::time::Instant::now();
         loop {
             // Registered before the state is read, so a change in between still wakes this wait.
             let changed = self.state_changed.notified();
@@ -434,10 +542,56 @@ impl CoreLink {
             if let Ok(end) = self.end() {
                 return Ok(end);
             }
-            if !matches!(self.state(), LinkState::Connecting) || tokio::time::timeout_at(deadline, changed).await.is_err() {
+            let deadline = match self.state() {
+                LinkState::Connecting => start + CONNECTING_WAIT,
+                s if s.reconnecting() => start + RECONNECTING_WAIT,
+                _ => return self.end(),
+            };
+            if tokio::time::timeout_at(deadline, changed).await.is_err() {
                 return self.end();
             }
         }
+    }
+
+    /// The mark of the current link, for a terminal or a view opened on it.
+    fn mark(&self) -> LinkMark {
+        let inner = lock(&self.inner);
+        LinkMark { epoch: inner.epoch, generation: inner.generation }
+    }
+
+    /// Waits for a link to the same core instance newer than `mark`'s, after `mark`'s link broke: its mark, or `None`
+    /// when the window gave the core up (another core, another instance of it, a failure no retry fixes, or the core
+    /// taken over by another window).
+    pub async fn relinked(&self, mark: LinkMark) -> Option<LinkMark> {
+        loop {
+            let changed = self.state_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let inner = lock(&self.inner);
+                if inner.epoch != mark.epoch {
+                    return None;
+                }
+                match inner.state.as_ref().unwrap_or(&LinkState::None) {
+                    LinkState::Linked { .. } if inner.generation > mark.generation && inner.end.as_ref().is_some_and(|e| !e.is_closed()) => {
+                        return Some(LinkMark { epoch: inner.epoch, generation: inner.generation });
+                    }
+                    LinkState::Linked { .. } | LinkState::Connecting => {}
+                    s if s.reconnecting() => {}
+                    _ => return None,
+                }
+            }
+            changed.await;
+        }
+    }
+
+    /// Links the active core again now, when the window is waiting to; whether it was.
+    pub fn reconnect_now(&self) -> bool {
+        if !self.state().reconnecting() {
+            return false;
+        }
+        self.retry_now.notify_waiters();
+        true
     }
 
     /// One command of the core with JSON arguments, its result as JSON.
@@ -446,80 +600,108 @@ impl CoreLink {
         serde_json::from_str(raw.get()).map_err(|_| PageError::new("parse_error"))
     }
 
-    /// Attaches a terminal of the core (`terminal.attach`).
-    pub async fn attach(&self, terminal: &str) -> Result<partnerit_link::ByteStream, PageError> {
-        let params = serde_json::value::to_raw_value(&json!({ "terminal": terminal })).expect("serialises");
-        Ok(self.end()?.attach(&params).await?.1)
+    /// Attaches a terminal of the core (`terminal.attach`), its paint with [`TERMINAL_HISTORY`] rows of history: the
+    /// mark of the link and the stream.
+    pub async fn attach(&self, terminal: &str) -> Result<(LinkMark, partnerit_link::ByteStream), PageError> {
+        let params = serde_json::value::to_raw_value(&json!({ "terminal": terminal, "history": TERMINAL_HISTORY })).expect("serialises");
+        let mark = self.mark();
+        let end = self.end()?;
+        Ok((mark, end.attach(&params).await?.1))
     }
 
-    /// Opens a desktop view of the core (`view.open {session, kind}`): the core's result and the view's frame stream.
-    pub async fn view(&self, session: &str, kind: &str) -> Result<(Box<RawValue>, partnerit_link::WindowView), PageError> {
+    /// Opens a desktop view of the core (`view.open {session, kind}`): the mark of the link, the core's result and the
+    /// view's frame stream.
+    pub async fn view(&self, session: &str, kind: &str) -> Result<(LinkMark, Box<RawValue>, partnerit_link::WindowView), PageError> {
         let params = serde_json::value::to_raw_value(&json!({ "session": session, "kind": kind })).expect("serialises");
-        Ok(self.end()?.view(&params).await?)
+        let mark = self.mark();
+        let end = self.end()?;
+        let (result, view) = end.view(&params).await?;
+        Ok((mark, result, view))
     }
 
     /// Links the core in the mode the window wants: attaches to it or starts it, links it (pairing by itself), puts it
     /// in that mode when its setting is the user file's to change, and starts passing its events and questions.
     pub async fn connect(self: &Arc<Self>, wanted: Wanted) {
+        let generation = {
+            let mut inner = lock(&self.inner);
+            inner.wanted = Some(wanted.clone());
+            inner.generation
+        };
         match self.endpoint() {
-            Some(Endpoint::Local) => self.connect_local(wanted).await,
-            Some(Endpoint::Wss { target, authority }) => self.connect_wss(wanted, &target, &authority).await,
-            Some(Endpoint::Ssh) => self.set_state(LinkState::Failed { code: "ssh_transport_unavailable".into(), detail: "linking a core over SSH is not available yet".into() }),
-            None => self.set_state(LinkState::None),
+            Some(Endpoint::Local | Endpoint::Wss { .. }) => {}
+            Some(Endpoint::Ssh) => return self.set_state(LinkState::failed("ssh_transport_unavailable", "linking a core over SSH is not available yet")),
+            None => return self.set_state(LinkState::None),
+        }
+        self.set_state(LinkState::Connecting);
+        match self.open(&wanted, false).await {
+            Ok(opened) => self.take(generation, opened).await,
+            Err((code, detail)) => {
+                self.set_state_of(generation, LinkState::failed(code, detail));
+            }
         }
     }
 
-    /// Links a remote core over WSS with the pinned authority, and uses it only when its work mode is the window's.
-    async fn connect_wss(self: &Arc<Self>, wanted: Wanted, target: &Target, authority: &[u8]) {
-        self.set_state(LinkState::Connecting);
-        let generation = lock(&self.inner).generation;
-        let (welcomed, end, questions) = match cores::link_wss(&self.dialer, target, authority, &self.remote_hello()).await {
-            Ok(l) => l,
-            Err(e) => return self.set_state_of(generation, LinkState::Failed { code: e.code().to_string(), detail: e.to_string() }),
-        };
-        let mode = match end.call(crate::app_state::CORE_WORK_MODE, &RawValue::from_string("null".into()).expect("valid")).await {
-            Ok(raw) => serde_json::from_str::<CoreMode>(raw.get()).ok(),
-            Err(_) => None,
-        };
-        if let Err((code, detail)) = remote_mode_allowed(mode.as_ref(), &wanted) {
-            end.close();
-            return self.set_state_of(generation, LinkState::Failed { code: code.into(), detail });
+    /// Opens a link to the active core. `again`: the window links a core it was linked to before, after the link broke:
+    /// it does not pair, and it does not change the core's work mode.
+    async fn open(self: &Arc<Self>, wanted: &Wanted, again: bool) -> Result<Opened, (String, String)> {
+        match self.endpoint() {
+            Some(Endpoint::Local) => self.open_local(wanted, again).await,
+            Some(Endpoint::Wss { target, authority }) => self.open_wss(wanted, &target, &authority).await,
+            Some(Endpoint::Ssh) => Err(("ssh_transport_unavailable".into(), "linking a core over SSH is not available yet".into())),
+            None => Err(("core_not_found".into(), "no core is chosen".into())),
         }
+    }
+
+    /// Takes an opened link unless the window chose another core (or linked again) since `generation`.
+    async fn take(self: &Arc<Self>, generation: u64, (welcomed, end, questions, mode): Opened) {
         if lock(&self.inner).generation != generation {
-            // The person chose another core while this one was being linked.
             end.close();
             return;
         }
         self.linked(welcomed, end, questions, mode).await;
     }
 
-    /// Sets the state unless the window switched to another core since `generation`.
-    fn set_state_of(&self, generation: u64, state: LinkState) {
+    /// Links a remote core over WSS with the pinned authority, and uses it only when its work mode is the window's.
+    async fn open_wss(self: &Arc<Self>, wanted: &Wanted, target: &Target, authority: &[u8]) -> Result<Opened, (String, String)> {
+        let resume = lock(&self.inner).resume.clone();
+        let (welcomed, end, questions) = cores::link_wss(&self.dialer, target, authority, &self.remote_hello_resuming(resume.as_ref())).await.map_err(|e| (e.code().to_string(), e.to_string()))?;
+        let mode = match end.call(crate::app_state::CORE_WORK_MODE, &RawValue::from_string("null".into()).expect("valid")).await {
+            Ok(raw) => serde_json::from_str::<CoreMode>(raw.get()).ok(),
+            Err(_) => None,
+        };
+        if let Err((code, detail)) = remote_mode_allowed(mode.as_ref(), wanted) {
+            end.close();
+            return Err((code.into(), detail));
+        }
+        Ok((welcomed, end, questions, mode))
+    }
+
+    /// Sets the state unless the window switched to another core since `generation`; whether it did.
+    fn set_state_of(&self, generation: u64, state: LinkState) -> bool {
         if lock(&self.inner).generation == generation {
             self.set_state(state);
+            return true;
         }
+        false
     }
 
     /// Links the local core (attach or start), in the work mode the window wants.
-    async fn connect_local(self: &Arc<Self>, wanted: Wanted) {
-        self.set_state(LinkState::Connecting);
-        let failed = |code: &str, detail: String| LinkState::Failed { code: code.to_string(), detail };
-        let program = match crate::sidecar::locate(self.resource_dir.as_deref()) {
-            Ok(p) => p,
-            Err(e) => return self.set_state(failed("core_missing", e.code.to_string())),
-        };
+    async fn open_local(self: &Arc<Self>, wanted: &Wanted, again: bool) -> Result<Opened, (String, String)> {
+        let failed = |code: &str, detail: String| (code.to_string(), detail);
+        let program = crate::sidecar::locate(self.resource_dir.as_deref()).map_err(|e| failed("core_missing", e.code.to_string()))?;
         // Twice at most: a core in the other mode is changed and stops, and the second start is in the wanted mode.
         for attempt in 0..2 {
-            let attached = match partnerit_link::attach_or_start(&program, &self.places, &self.serve_args, START_TIME_LIMIT).await {
-                Ok(a) => a,
-                Err(e) => return self.set_state(failed("core_not_started", e.to_string())),
-            };
+            let attached = partnerit_link::attach_or_start(&program, &self.places, &self.serve_args, START_TIME_LIMIT).await.map_err(|e| failed("core_not_started", e.to_string()))?;
             let desktop = desktop();
-            let hello = WindowHello { id: &self.window_id, key: &self.key, resume: None, desktop: desktop.as_deref(), x11: None };
-            let (welcomed, end, questions) = match partnerit_link::link_local(&attached.socket, &hello, Options::default()).await {
-                Ok(l) => l,
-                Err(e) => return self.set_state(failed(e.code(), e.to_string())),
+            let resume = lock(&self.inner).resume.clone();
+            let hello = WindowHello { id: &self.window_id, key: &self.key, resume: resume.as_ref(), desktop: desktop.as_deref(), x11: None };
+            let linked = if again {
+                // A key revoked while the link was down stays revoked: linking again never pairs.
+                partnerit_link::link_local_paired_only(&attached.socket, &hello, Options::default()).await
+            } else {
+                partnerit_link::link_local(&attached.socket, &hello, Options::default()).await
             };
+            let (welcomed, end, questions) = linked.map_err(|e| failed(e.code(), e.to_string()))?;
             let mode = match end.call(crate::app_state::CORE_WORK_MODE, &RawValue::from_string("null".into()).expect("valid")).await {
                 Ok(raw) => serde_json::from_str::<CoreMode>(raw.get()).ok(),
                 Err(e) => {
@@ -528,37 +710,52 @@ impl CoreLink {
                 }
             };
             if let Some(m) = &mode {
-                if !m.matches(&wanted) && m.changeable && attempt == 0 {
+                if !m.matches(wanted) && again {
+                    // Linking again changes nothing of the core; the person's "Try again" links it from the start.
+                    end.close();
+                    return Err(failed("core_other_mode", "the core works in another work mode than the window".into()));
+                }
+                if !m.matches(wanted) && m.changeable && attempt == 0 {
                     let change = crate::app_state::mode_change(wanted.server.as_deref(), wanted.key_store);
                     match end.call(crate::app_state::CORE_WORK_MODE_SET, &serde_json::value::to_raw_value(&change).expect("serialises")).await {
                         Ok(_) => {
                             eprintln!("[PartnerIT] the core (pid {}) takes the work mode the window wants; it stops and starts again", attached.pid);
                             end.close();
-                            if let Err(e) = self.wait_stopped().await {
-                                return self.set_state(failed("core_not_stopped", e));
-                            }
+                            self.wait_stopped().await.map_err(|e| failed("core_not_stopped", e))?;
+                            // The core that stopped took its window session with it.
+                            lock(&self.inner).resume = None;
                             continue;
                         }
                         Err(e) => eprintln!("[PartnerIT] the core did not take the work mode: {:?}", PageError::from(e)),
                     }
                 }
             }
-            self.linked(welcomed, end, questions, mode).await;
-            return;
+            return Ok((welcomed, end, questions, mode));
         }
+        Err(failed("core_not_started", "the core did not start in the wanted work mode".into()))
     }
 
-    /// Takes a new link: its events, its questions, its end.
+    /// Takes a new link: its session, its events, its questions, its end.
     async fn linked(self: &Arc<Self>, welcomed: partnerit_link::Welcomed, end: WindowEnd, mut questions: partnerit_link::Questions, mode: Option<CoreMode>) {
-        let (generation, withdrawn) = {
+        let core = welcomed.core.clone();
+        let (generation, withdrawn, resumed, relinked, since) = {
             let mut inner = lock(&self.inner);
             inner.generation += 1;
             inner.end = Some(end.clone());
             inner.mode = mode.clone();
-            (inner.generation, inner.forget_questions())
+            let resumed = inner.resume.as_ref().is_some_and(|r| r.session == welcomed.window_session);
+            let relinked = inner.instance.is_some();
+            if relinked && inner.instance.as_deref() != Some(core.instance.as_str()) {
+                // Another instance of the core (it was started again): the page's terminals and views are not there.
+                inner.epoch += 1;
+            }
+            inner.instance = Some(core.instance.clone());
+            inner.resume = Some(Resume { session: welcomed.window_session.clone(), token: welcomed.resume_token.clone() });
+            let since = if resumed { inner.events_seq } else { None };
+            inner.events_seq = None;
+            (inner.generation, inner.forget_questions(), resumed, relinked, since)
         };
         self.withdraw(withdrawn);
-        let core = welcomed.core.clone();
         // The login status of a core in the server mode, before the page is told about the link.
         if mode.as_ref().is_some_and(|m| m.mode == "server") {
             match self.call_json("auth.status", Value::Null).await {
@@ -566,25 +763,48 @@ impl CoreLink {
                 Err(e) => eprintln!("[PartnerIT] the core's login status could not be read: {}", e.code),
             }
         }
-        match end.subscribe().await {
+        match end.subscribe_since(since).await {
             Ok(mut events) => {
+                self.saw_event(generation, events.seq);
                 let me = Arc::downgrade(self);
                 tauri::async_runtime::spawn(async move {
                     while let Some(item) = events.recv().await {
                         let Some(me) = me.upgrade() else { return };
                         match item {
-                            partnerit_link::EventItem::Event { name, payload, .. } if name == crate::app_state::AUTH_EVENT => {
-                                me.changed(Change::Auth(serde_json::from_str(payload.get()).unwrap_or(Value::Null)));
+                            partnerit_link::EventItem::Event { seq, name, payload } => {
+                                me.saw_event(generation, seq);
+                                if name == crate::app_state::AUTH_EVENT {
+                                    me.changed(Change::Auth(serde_json::from_str(payload.get()).unwrap_or(Value::Null)));
+                                } else {
+                                    crate::page::emit(&me.app, &name, payload);
+                                }
                             }
-                            partnerit_link::EventItem::Event { name, payload, .. } => crate::page::emit(&me.app, &name, payload),
-                            // The window read too slowly: the page loads its state again.
-                            partnerit_link::EventItem::Missed { seq } => crate::page::emit(&me.app, "core-events-missed", json!({ "seq": seq })),
+                            // The window read too slowly, or the core emitted events while the link was down: the page
+                            // loads its state again.
+                            partnerit_link::EventItem::Missed { seq } => {
+                                me.saw_event(generation, seq);
+                                crate::page::emit(&me.app, "core-events-missed", json!({ "seq": seq }));
+                            }
                             partnerit_link::EventItem::Closed(_) => return,
                         }
                     }
                 });
             }
             Err(e) => eprintln!("[PartnerIT] the core's events could not be subscribed: {:?}", PageError::from(e)),
+        }
+        if relinked && !resumed {
+            // A new window session: the events of the old one are gone, so the page loads its state again.
+            crate::page::emit(&self.app, "core-events-missed", json!({ "seq": null }));
+        }
+        // What the core refused while no window was attached, for the page to show.
+        match end.call("core_refused_steps", &RawValue::from_string("null".into()).expect("valid")).await {
+            Ok(raw) => {
+                let steps = serde_json::from_str::<Value>(raw.get()).unwrap_or(Value::Null);
+                if steps.get("steps").and_then(Value::as_array).is_some_and(|s| !s.is_empty()) {
+                    crate::page::emit(&self.app, "core-refused-steps", steps);
+                }
+            }
+            Err(e) => eprintln!("[PartnerIT] the core's refused steps could not be read: {:?}", PageError::from(e)),
         }
         let me = Arc::downgrade(self);
         tauri::async_runtime::spawn(async move {
@@ -598,20 +818,7 @@ impl CoreLink {
         tauri::async_runtime::spawn(async move {
             watched.closed().await;
             let Some(me) = me.upgrade() else { return };
-            let (current, withdrawn) = {
-                let mut inner = lock(&me.inner);
-                let current = inner.generation == generation;
-                let mut withdrawn = Vec::new();
-                if current {
-                    inner.end = None;
-                    withdrawn = inner.forget_questions();
-                }
-                (current, withdrawn)
-            };
-            me.withdraw(withdrawn);
-            if current {
-                me.set_state(LinkState::Failed { code: "core_link_lost".into(), detail: "the link to the core ended".into() });
-            }
+            me.on_link_end(generation, &watched);
         });
         self.set_state(LinkState::Linked {
             instance: core.instance,
@@ -620,7 +827,85 @@ impl CoreLink {
             outlives_logout: welcomed.outlives_logout,
             paired: welcomed.paired,
             key_changes: welcomed.key_changes.len(),
+            resumed,
         });
+    }
+
+    /// Notes the number of the last event of the link of `generation` the window saw.
+    fn saw_event(&self, generation: u64, seq: u64) {
+        let mut inner = lock(&self.inner);
+        if inner.generation == generation {
+            inner.events_seq = Some(seq);
+        }
+    }
+
+    /// The link of `generation` ended. When it was the current one: taken over by another window, the window stops
+    /// there; a revoked key too; otherwise the link broke and the window links the core again.
+    fn on_link_end(self: &Arc<Self>, generation: u64, end: &WindowEnd) {
+        let closing = end.closing();
+        let (current, withdrawn) = {
+            let mut inner = lock(&self.inner);
+            let current = inner.generation == generation;
+            let mut withdrawn = Vec::new();
+            if current {
+                inner.end = None;
+                withdrawn = inner.forget_questions();
+                if closing.as_ref().is_some_and(|c| c.reason == "taken_over") {
+                    // This window gave the core up: a later link opens a new session and takes the core back.
+                    inner.resume = None;
+                }
+            }
+            (current, withdrawn)
+        };
+        self.withdraw(withdrawn);
+        if !current {
+            return;
+        }
+        match closing {
+            Some(c) if c.reason == "taken_over" => {
+                let by = |k: &str| c.data.get(k).and_then(Value::as_str).unwrap_or("?").to_string();
+                self.set_state(LinkState::failed("core_link_taken_over", format!("another window ({}, over {}) took this core over", by("window"), by("transport"))));
+            }
+            Some(c) if c.reason == "window_key_revoked" => {
+                self.set_state(LinkState::failed("window_key_not_accepted", "this window's key was revoked on the core; pair the window again"));
+            }
+            _ => {
+                let me = self.clone();
+                tauri::async_runtime::spawn(async move { me.reconnect(generation).await });
+            }
+        }
+    }
+
+    /// Links the active core again after the link of `generation` broke: after 1, 2, 4 … 30 s, until it is linked,
+    /// a failure no retry fixes, or the window chose another core (or linked it itself).
+    async fn reconnect(self: Arc<Self>, generation: u64) {
+        let wanted = lock(&self.inner).wanted.clone();
+        let Some(wanted) = wanted else {
+            return self.set_state(LinkState::failed("core_link_lost", "the link to the core ended"));
+        };
+        let mut detail = "the link to the core ended".to_string();
+        for attempt in 1u32.. {
+            let pause = reconnect_pause(attempt);
+            let state = LinkState::Failed { code: "core_link_lost".into(), detail: detail.clone(), reconnect: Some(Reconnect { attempt, retry_in_s: pause.as_secs() }) };
+            if !self.set_state_of(generation, state) {
+                return;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(pause) => {}
+                _ = self.retry_now.notified() => {}
+            }
+            if lock(&self.inner).generation != generation {
+                return;
+            }
+            match self.open(&wanted, true).await {
+                Ok(opened) => return self.take(generation, opened).await,
+                Err((code, d)) if !retryable(&code) => {
+                    self.set_state_of(generation, LinkState::failed(code, d));
+                    return;
+                }
+                Err((_, d)) => detail = d,
+            }
+        }
     }
 
     fn on_question(&self, generation: u64, event: QuestionEvent) {
@@ -701,11 +986,19 @@ impl CoreLink {
         end.answer(id, choice, value).map_err(|_| PageError::new("core_not_linked"))
     }
 
-    /// Ends the link and waits until the core it was linked to has stopped (after a change of its work mode).
+    /// Ends the link and waits until the core it was linked to has stopped (after a change of its work mode). The end is
+    /// the window's own: the link is not linked again by itself, and the stopped core's window session is gone.
     pub async fn close_and_wait_stopped(&self) -> Result<(), String> {
-        if let Some(end) = lock(&self.inner).end.take() {
+        let end = {
+            let mut inner = lock(&self.inner);
+            inner.generation += 1;
+            inner.resume = None;
+            inner.end.take()
+        };
+        if let Some(end) = end {
             end.close();
         }
+        self.set_state(LinkState::failed("core_link_lost", "the window ended the link: the core stops to take its new work mode"));
         self.wait_stopped().await
     }
 
@@ -868,6 +1161,34 @@ mod tests {
         assert_eq!(t.places(), Places::Dirs { state_dir: "/run1/core/s".into(), data_dir: "/run1/data".into() });
         assert_eq!(t.serve_args(), ["--user-config", "/run1/core/core.toml", "--system-config", "/run1/core/system.toml"].map(OsString::from).to_vec());
         assert_eq!(leftovers(&t.places()), (0, false), "no core runs there");
+    }
+
+    #[test]
+    fn a_broken_link_is_tried_again_after_1_2_4_up_to_30_seconds() {
+        let pauses: Vec<u64> = (1..=8).map(|a| reconnect_pause(a).as_secs()).collect();
+        assert_eq!(pauses, [1, 2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(reconnect_pause(u32::MAX).as_secs(), 30);
+    }
+
+    #[test]
+    fn only_failures_another_try_can_fix_are_tried_again() {
+        for code in ["link_lost", "handshake_timeout", "too_many_attempts", "core_not_started"] {
+            assert!(retryable(code), "{code}");
+        }
+        for code in ["window_key_not_accepted", "version_mismatch", "untrusted_certificate", "core_other_mode", "foreign_core", "core_missing", "bad_signature"] {
+            assert!(!retryable(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_link_being_linked_again_is_the_lost_state_with_its_try_and_keeps_the_workspace() {
+        let lost = LinkState::Failed { code: "core_link_lost".into(), detail: "d".into(), reconnect: Some(Reconnect { attempt: 3, retry_in_s: 4 }) };
+        assert_eq!(serde_json::to_value(&lost).unwrap(), json!({ "state": "failed", "code": "core_link_lost", "detail": "d", "reconnect": { "attempt": 3, "retry_in_s": 4 } }));
+        assert!(lost.reconnecting() && lost.keeps_workspace());
+        let taken = LinkState::failed("core_link_taken_over", "d");
+        assert_eq!(serde_json::to_value(&taken).unwrap(), json!({ "state": "failed", "code": "core_link_taken_over", "detail": "d" }));
+        assert!(!taken.reconnecting() && !taken.keeps_workspace());
+        assert!(!LinkState::Connecting.keeps_workspace());
     }
 
     #[test]

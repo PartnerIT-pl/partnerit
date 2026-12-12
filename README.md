@@ -621,9 +621,22 @@ when the window detaches are refused then. The connect results, the `tmux_*_sess
 `operator_window` (`attached` or `none`), and the agents' instructions tell them to finish what needs no person,
 record the rest as an issue and not retry. Every refusal is an audit record (`operator_step_refused`) and an entry in
 the core's list of refused steps (kind, session, time and a summary without secrets), which the next window reads with
-the core's command `core_refused_steps`. The core's command `core_end_all` ends every session, display session and
-agent launch of the core and cancels its held approvals (`core_ended_all`); the login and the services stay. The window
-does not show the list or offer "end all" yet.
+the core's command `core_refused_steps`; the window reads it at every link and passes it to the page. The core's command
+`core_end_all` ends every session, display session and agent launch of the core and cancels its held approvals
+(`core_ended_all`); the login and the services stay. The window does not show the list or offer "end all" yet.
+
+One window works a core at a time, and a broken link ends nothing. The core keeps a *window session* for the attached
+window and gives it a fresh resume token with every link, kept in memory on both sides. When the link breaks (network,
+sleep, VPN), the window links the core again after 1, 2, 4, 8, 16 and then every 30 seconds with that token: the
+session is resumed, the page keeps its workspace meanwhile, terminals keep their last picture and are attached again
+with their history (up to 10000 rows), desktop views are opened again, and the page is told when it missed events and
+which steps the core refused meanwhile. A wrong or used token opens a new session. Linking again never pairs, so a key
+revoked meanwhile stays revoked. A second window with a paired key takes the core over: the core tells the first window
+before it ends that link, and the first window shows that another window has the core and does not link again by itself
+until the person tries again. The values that belong to a link (the desktop values of a local window) are given to
+programs only while that link is the current one. Every link is an audit record: `core_link_opened`,
+`core_link_resumed`, `core_link_taken_over` and `core_link_closed`. The window does not yet show a marker on a terminal
+whose link is down, the takeover notice in its own words, or what happened while it was away.
 
 Programs with a graphical interface follow the window's current link. On a local link they open on the person's own
 desktop: the core gives the person's terminals and the agents the `DISPLAY` (or `WAYLAND_DISPLAY`), `XAUTHORITY` and
@@ -692,8 +705,9 @@ down to 45 on a slow one, and the web view also lowers the browser's picture siz
 the event `link_quality`. Commands, events and terminal output are compressed with zstd when both ends offer it, pictures
 never; a question of the core (a password, a host key, an approval, a pairing) is shown in the window, and a typed
 answer travels only in the link's answer frame. The window links none of the services: its program carries the link,
-its key and its own settings only. Status: in progress; the window has no dialog for a pairing confirmation or for a
-lost link to its core.
+its key and its own settings only. Status: in progress; the window links a broken link again by itself and resumes its
+window session, but has no dialog for a pairing confirmation and no view of its own for a lost link, a takeover or the
+refused steps yet.
 
 The guards are a port of proven shell drivers and approval hooks. A test on a shared corpus keeps the command patterns
 consistent with the original; where the port is deliberately stricter, the difference is listed with its reason. It

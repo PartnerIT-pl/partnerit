@@ -321,7 +321,11 @@ impl Controller {
     /// Links the active core again, as it is on the list; the list and the settings file stay as they are.
     pub(crate) fn retry_link(self: &Arc<Self>) -> Result<cores::View, ApiErrorOut> {
         let endpoint = self.link.endpoint().ok_or_else(|| api(PageError::new("core_not_found")))?;
-        self.link_core(Some(endpoint));
+        // While the window links a broken link again, "Try again" only ends the pause: the login and the window
+        // session stay.
+        if !self.link.reconnect_now() {
+            self.link_core(Some(endpoint));
+        }
         Ok(self.cores.view())
     }
 
@@ -446,7 +450,8 @@ impl Controller {
         let mode = self.mode();
         let pinned = self.core_pins();
         let inner = lock(&self.inner);
-        let linked = matches!(core, LinkState::Linked { .. });
+        // A link that broke and is being linked again keeps the workspace: the terminals keep their last picture.
+        let linked = core.keeps_workspace();
         let logged_in = matches!(Self::auth_field(&inner.auth, "state").and_then(Value::as_str), Some("valid" | "expired_renewing"));
         let no_core = self.link.endpoint().is_none();
         let screen = match mode {
@@ -783,7 +788,7 @@ mod tests {
         assert_eq!(serde_json::to_value(Screen::ModeChoice).unwrap(), "mode_choice");
         assert_eq!(serde_json::to_value(Screen::CoreSetup).unwrap(), "core_setup");
         assert_eq!(serde_json::to_value(Source::Core).unwrap(), "core");
-        let failed = serde_json::to_value(LinkState::Failed { code: "core_not_started".into(), detail: "x".into() }).unwrap();
+        let failed = serde_json::to_value(LinkState::failed("core_not_started", "x")).unwrap();
         assert_eq!(failed, json!({ "state": "failed", "code": "core_not_started", "detail": "x" }));
     }
 }

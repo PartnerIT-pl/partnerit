@@ -17,8 +17,13 @@
 //!
 //! `<kind>` is `rdp`, `vnc`, `web` or `display` (a display session of the core, `display-person` or
 //! `display-<conversation>`).
+//!
+//! When the link breaks the page keeps the view's last picture; once the window has linked the same core again, the
+//! view is opened again in place on the same channel (the page keeps the view number it has): its `size` and a whole
+//! picture come first. When the window gives the core up, or the session is no longer there, the page gets a `closed`
+//! message (`code` `core_link_lost`, or the code of the refusal).
 
-use crate::core_link::{CoreLink, PageError};
+use crate::core_link::{CoreLink, LinkMark, PageError};
 use partnerit_link::{CloseReason, ViewItem, ViewMessage, WindowView};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -79,11 +84,11 @@ impl Views {
         self.open.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    async fn open(&self, link: &CoreLink, kind: Kind, name: String, ch: Channel<InvokeResponseBody>) -> Result<Box<serde_json::value::RawValue>, PageError> {
-        let (result, view) = link.view(&name, kind.name()).await?;
+    async fn open(&self, link: &Arc<CoreLink>, kind: Kind, name: String, ch: Channel<InvokeResponseBody>) -> Result<Box<serde_json::value::RawValue>, PageError> {
+        let (mark, result, view) = link.view(&name, kind.name()).await?;
         let number = serde_json::from_str::<Value>(result.get()).ok().and_then(|r| r.get("view").and_then(Value::as_u64)).ok_or_else(|| PageError::new("parse_error"))?;
         let (tx, rx) = mpsc::unbounded_channel();
-        let task = tauri::async_runtime::spawn(pass(view, ch, rx));
+        let task = tauri::async_runtime::spawn(follow(link.clone(), kind, name.clone(), mark, view, ch, rx));
         self.lock().insert((kind, number), Open { session: name, tx, task });
         Ok(result)
     }
@@ -119,8 +124,44 @@ fn acknowledged(unacknowledged: &mut u32, count: u32) -> u32 {
     n
 }
 
+/// How one view's stream ended.
+#[derive(Debug, PartialEq)]
+enum Ended {
+    /// The page left, or the core ended the view.
+    Done,
+    /// The link broke: the session goes on in the core.
+    Lost,
+}
+
+/// The `closed` message of a view the window could not open again.
+fn closed_message(code: &str) -> String {
+    json!({ "type": "closed", "code": code, "reason": "the view could not be opened again after the link to the core broke" }).to_string()
+}
+
+/// Passes the view of session `name` to the page across the links of the same core: when a link breaks, the view is
+/// opened again on the next one.
+async fn follow(link: Arc<CoreLink>, kind: Kind, name: String, mut mark: LinkMark, mut view: WindowView, ch: Channel<InvokeResponseBody>, mut from_page: mpsc::UnboundedReceiver<ToView>) {
+    while pass(view, &ch, &mut from_page).await == Ended::Lost {
+        let reopened = match link.relinked(mark).await {
+            Some(_) => link.view(&name, kind.name()).await,
+            None => Err(PageError::new("core_link_lost")),
+        };
+        match reopened {
+            Ok((m, _, v)) => {
+                mark = m;
+                view = v;
+            }
+            Err(e) => {
+                let _ = ch.send(InvokeResponseBody::Json(closed_message(&e.code)));
+                return;
+            }
+        }
+    }
+}
+
 /// Passes one view to the page, and the page's acknowledgements and input to the core, until either side ends it.
-async fn pass(mut view: WindowView, ch: Channel<InvokeResponseBody>, mut from_page: mpsc::UnboundedReceiver<ToView>) {
+async fn pass(mut view: WindowView, ch: &Channel<InvokeResponseBody>, from_page: &mut mpsc::UnboundedReceiver<ToView>) -> Ended {
+    // A view opened again starts with nothing in flight: acknowledgements of the pictures of the broken link are dropped.
     let mut unacknowledged = 0u32;
     loop {
         tokio::select! {
@@ -136,15 +177,17 @@ async fn pass(mut view: WindowView, ch: Channel<InvokeResponseBody>, mut from_pa
                         break;
                     }
                 }
-                // The core ended the view; its `closed` message, when the session ended, came before. When the link
-                // ended, the session goes on in the core and the window's state says the core is not linked.
-                Some(ViewItem::Closed(CloseReason::Closed(_) | CloseReason::Lost)) | None => return,
+                // The core ended the view; its `closed` message, when the session ended, came before.
+                Some(ViewItem::Closed(CloseReason::Closed(_))) => return Ended::Done,
+                // The link ended: the session goes on in the core, and the page keeps the last picture.
+                Some(ViewItem::Closed(CloseReason::Lost)) | None => return Ended::Lost,
             },
             msg = from_page.recv() => match msg {
                 Some(ToView::Ack(count)) => view.ack(acknowledged(&mut unacknowledged, count)),
+                // Input while the link is down is dropped with it.
                 Some(ToView::Input(json)) => {
                     if view.input(&json).is_err() {
-                        return;
+                        return Ended::Lost;
                     }
                 }
                 None => break,
@@ -153,6 +196,7 @@ async fn pass(mut view: WindowView, ch: Channel<InvokeResponseBody>, mut from_pa
     }
     // The page left: the view is left, the session stays in the core.
     view.close();
+    Ended::Done
 }
 
 // The page's commands, by kind.
@@ -161,7 +205,7 @@ macro_rules! view_commands {
     ($kind:expr, $open:ident, $ack:ident, $close:ident, $input:ident) => {
         #[tauri::command]
         pub async fn $open(link: State<'_, Arc<CoreLink>>, views: State<'_, Arc<Views>>, name: String, on_frame: Channel<InvokeResponseBody>) -> Result<Box<serde_json::value::RawValue>, PageError> {
-            views.open(&link, $kind, name, on_frame).await
+            views.open(link.inner(), $kind, name, on_frame).await
         }
 
         #[tauri::command]
