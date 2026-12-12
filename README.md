@@ -470,6 +470,19 @@ audit record (`window_key_paired`, `window_key_revoked`) and is shown to the nex
 an agent of the account from attaching to the core as the window by mistake; it is not a boundary against a hostile
 program of the same account, which can read the code file too (see the protection limits).
 
+A core with no window attached keeps working: agents and sessions go on, and nothing waits for a person. A step that
+needs one is refused at once with `no_operator_window` ("no operator window is connected; this step needs the
+person"): the password, one-time code and host-key questions of `ssh` and `su`, the RDP certificate and password, the
+VNC password, the web's site, certificate, password and sign-in questions, `tmux_web_ask_user`, and a command the
+approval gate would hold, which is refused with its measured impact instead of held. Questions and holds still open
+when the window detaches are refused then. The connect results, the `tmux_*_sessions` tools and every refusal carry
+`operator_window` (`attached` or `none`), and the agents' instructions tell them to finish what needs no person,
+record the rest as an issue and not retry. Every refusal is an audit record (`operator_step_refused`) and an entry in
+the core's list of refused steps (kind, session, time and a summary without secrets), which the next window reads with
+the core's command `core_refused_steps`. The core's command `core_end_all` ends every session and agent launch of the
+core and cancels its held approvals (`core_ended_all`); the login and the services stay. The window does not show the
+list or offer "end all" yet.
+
 Status: in progress. The core runs in the standalone mode on Linux; the login through the core, the window as the
 core's client (with its pairing dialog) and pairing over SSH, WSS and RDP are still to come.
 

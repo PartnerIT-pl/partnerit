@@ -10,6 +10,11 @@
 //!   without it the session is looked up in that order) as a frame stream. The window's TEXT messages are input
 //!   events (one event or an array of them), its ACK releases binary messages.
 //! - `relay.open` is refused: no relay target is served yet.
+//! - The commands of the core itself, also by `ui.call`: `core_end_all` ends every session and agent launch of the core
+//!   and cancels its held approvals while the login and the services stay (`core_ended_all`); `core_refused_steps`
+//!   lists the steps refused while no window was attached (`{operator_window, steps: [{kind, session, conversation,
+//!   at_ms, summary}]}`, oldest first, no secret in them) and `core_refused_steps_clear` empties that list once the
+//!   person has seen it (`{cleared}`).
 
 use partnerit_client::Output;
 use partnerit_link::{ByteSender, CoreView, OpenStream, OpenView, PushError, Request, Requests, StreamItem, ViewEvent, ViewMessage};
@@ -22,10 +27,19 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-/// Serves the requests of one link until it ends.
-pub async fn serve(commands: Commands, mut requests: Requests) {
+/// The command that ends every session and launch of the core.
+pub const END_ALL: &str = "core_end_all";
+/// The command that lists the refused steps.
+pub const REFUSED_STEPS: &str = "core_refused_steps";
+/// The command that empties the list of refused steps.
+pub const REFUSED_STEPS_CLEAR: &str = "core_refused_steps_clear";
+
+/// Serves the requests of one link until it ends. `window` names the window of the link (its key and transport) in the
+/// records of the core's own commands.
+pub async fn serve(commands: Commands, mut requests: Requests, window: Value) {
     while let Some(req) = requests.recv().await {
         let commands = commands.clone();
+        let window = window.clone();
         rt::spawn(async move {
             match req {
                 #[cfg(feature = "test-driver")]
@@ -33,6 +47,12 @@ pub async fn serve(commands: Commands, mut requests: Requests) {
                     Ok(result) => call.reply.ok(&result),
                     Err(e) => call.reply.err(e.code, e.data),
                 },
+                Request::Call(call) if [END_ALL, REFUSED_STEPS, REFUSED_STEPS_CLEAR].contains(&call.command.as_str()) => {
+                    match core_command(&commands, &call.command, window).await {
+                        Ok(result) => call.reply.ok(&result),
+                        Err(e) => call.reply.err(e.code, e.data),
+                    }
+                }
                 Request::Call(call) => match commands.call(&call.command, &call.args).await {
                     Ok(result) => call.reply.ok(&result),
                     Err(e) => call.reply.err(e.code, e.data),
@@ -43,6 +63,20 @@ pub async fn serve(commands: Commands, mut requests: Requests) {
             }
         });
     }
+}
+
+/// The commands of the core itself (see the module documentation).
+async fn core_command(commands: &Commands, command: &str, window: Value) -> Result<Box<serde_json::value::RawValue>, ApiError> {
+    let operator = commands.services.operator();
+    let result = match command {
+        END_ALL => commands.services.end_all_work(window).await,
+        REFUSED_STEPS => Ok(json!({
+            "operator_window": operator.window().as_str(),
+            "steps": operator.refused_steps().iter().map(|s| s.to_json()).collect::<Vec<_>>(),
+        })),
+        _ => Ok(json!({ "cleared": operator.clear_refused() })),
+    }?;
+    Ok(serde_json::value::to_raw_value(&result).expect("serialises"))
 }
 
 fn invalid(e: serde_json::Error) -> ApiError {

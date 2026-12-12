@@ -274,6 +274,8 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Ac
                 Err(_) => return,
             };
             let key = verified.hello().key.clone();
+            // The window of this link, for the records of the core's own commands.
+            let link_window = serde_json::json!({ "key": key.to_string(), "transport": verified.transport().as_str() });
             if verified.is_pairing() {
                 // Outside the handshake's time limit: a person may have to confirm in the attached window.
                 let (window, transport) = (verified.hello().window_id.clone(), verified.transport());
@@ -290,7 +292,7 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Ac
             }
             *keys.current.lock().unwrap_or_else(|p| p.into_inner()) = Some((key, end.clone()));
             ui.attach(end);
-            requests::serve(commands, requests).await;
+            requests::serve(commands, requests, link_window).await;
         });
     }
 }

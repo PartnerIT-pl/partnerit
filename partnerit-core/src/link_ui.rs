@@ -7,7 +7,11 @@
 //!   `Secret` that is never formatted or logged. A question that leaves its queue (answered in another way, timed out,
 //!   its session ended) is withdrawn.
 //! - One window is attached at a time: a newer link replaces the previous one, and everything still open is asked
-//!   again on it. Without a link the events are dropped and the questions wait in their queues.
+//!   again on it.
+//! - Without a link nothing waits for a person: the port reports no window ([`UiPort::attached`]), so the services
+//!   refuse every step that needs one at once (`partnerit_services::operator`) and the events are dropped. When the
+//!   attached link ends and no newer one replaced it, what was still open is refused then
+//!   ([`Services::operator_detached`]).
 //!
 //! The kinds of the link's questions: `host_key`, `su_password`, `ssh_password`, `ssh_notice` (choice `dismiss`),
 //! `rdp_certificate`, `rdp_password`, `vnc_password`, `web_<kind of the web question>`, `approval` (choices `approve`
@@ -111,13 +115,22 @@ impl LinkUi {
         let me = self.me.clone();
         rt::spawn(async move {
             end.closed().await;
-            if let Some(me) = me.upgrade() {
+            let Some(me) = me.upgrade() else { return };
+            let detached = {
                 let mut st = me.lock();
-                if st.link.as_ref().is_some_and(|(g, _)| *g == generation) {
+                let current = st.link.as_ref().is_some_and(|(g, _)| *g == generation);
+                if current {
                     st.link = None;
                     for (_, task) in std::mem::take(&mut st.asked) {
                         task.abort();
                     }
+                }
+                current
+            };
+            // Without the lock: refusing the open questions changes their queues, which this port is told about.
+            if detached {
+                if let Some(services) = me.services.get().and_then(Weak::upgrade) {
+                    services.operator_detached();
                 }
             }
         });
@@ -291,6 +304,10 @@ fn queue_name(queue: QuestionQueue) -> &'static str {
 }
 
 impl UiPort for LinkUi {
+    fn attached(&self) -> bool {
+        LinkUi::attached(self)
+    }
+
     fn emit(&self, event: &str, payload: &RawValue) {
         let link = self.lock().link.clone();
         if let Some((_, end)) = link {

@@ -3,10 +3,17 @@
 //! go through the core's MCP host (`test_tool_call`, the `test-driver` feature), the password question comes to the
 //! window as a question of the link and the answer goes back as a `Secret`. The audit records of the session name the
 //! core in `data.context.core`, and the test password reaches no record.
+//!
+//! With no window attached nothing waits for the person: the password questions of a connect and of `su` and a command
+//! the gate would hold are refused at once with `no_operator_window`, a hold still pending when the window detaches is
+//! cancelled, and the next window lists the refused steps (`core_refused_steps`). "End all" (`core_end_all`) ends the
+//! core's sessions while its services stay.
 
 mod program;
 
+use partnerit_identity::ConversationId;
 use partnerit_link::{QuestionEvent, Secret, WindowKeyPair};
+use partnerit_mcp::CliKind;
 use partnerit_services::rt;
 use partnerit_services::services::TestHooks;
 use partnerit_ssh::SshSettings;
@@ -44,7 +51,9 @@ impl Sshd {
             let o = docker(&["build", "-q", "-t", IMAGE, app_dir().join("tests/sshd").to_str().unwrap()]).unwrap();
             assert!(o.status.success(), "docker build: {}", String::from_utf8_lossy(&o.stderr));
         }
-        let name = format!("partnerit-test-sshd-core-{}", std::process::id());
+        // One container per test: the tests of this file run at the same time.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let name = format!("partnerit-test-sshd-core-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
         let o = docker(&["run", "--rm", "-d", "--name", &name, "--hostname", "partnerit-sshd-test", "-p", "127.0.0.1::22", IMAGE]).unwrap();
         assert!(o.status.success(), "docker run: {}", String::from_utf8_lossy(&o.stderr));
         let mut s = Sshd { name, port: 0 };
@@ -180,6 +189,127 @@ fn a_listed_window_runs_an_ssh_command_and_the_audit_record_names_the_core() {
         window.close();
         let asked = tokio::time::timeout(Duration::from_secs(10), answering).await.unwrap().unwrap();
         assert!(asked.iter().any(|k| k == "ssh_password"), "{asked:?}");
+    });
+    core.stop();
+    drop(sshd);
+}
+
+/// One tool call of the test conversation straight through the core's MCP host, with or without a window: the text
+/// parsed as JSON (an object for every result and refusal of the SSH tools) and whether it is an error.
+async fn tool(core: &Core, name: &str, args: Value) -> (Value, bool) {
+    let running = core.program().services().running().expect("the services run");
+    let conversation = ConversationId::native(partnerit_core::test_driver::CONVERSATION).unwrap();
+    let args = args.as_object().cloned();
+    let (text, is_error) = running.host.call_tool_direct(&conversation, CliKind::Claude, name, args).await;
+    (serde_json::from_str(&text).unwrap_or_else(|_| json!({ "text": text })), is_error)
+}
+
+#[test]
+fn without_a_window_every_step_that_needs_the_person_is_refused_at_once_and_listed_and_end_all_keeps_the_services() {
+    let Some(sshd) = Sshd::start() else { return };
+    let home = tempfile::Builder::new().prefix("pc-home-").tempdir_in("/tmp").unwrap();
+    let hooks = TestHooks { adjust_ssh: Some(isolate(home.path())), ..Default::default() };
+    let core = Core::start_with(hooks, helper_dir());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    rt::block_on(async {
+        // A window: the person accepts the host key and types the password; a held command is only looked at.
+        let (_, window, mut questions) = link(&socket, &key).await.unwrap();
+        let window = Arc::new(window);
+        let answering = {
+            let window = window.clone();
+            rt::spawn(async move {
+                while let Some(q) = questions.recv().await {
+                    let QuestionEvent::Asked(q) = q else { continue };
+                    match q.kind.as_str() {
+                        "host_key" => window.answer(&q.id, "yes", None).unwrap(),
+                        "ssh_password" => window.answer(&q.id, "text", Some(&Secret::new(USER_PASSWORD))).unwrap(),
+                        "ssh_notice" => window.answer(&q.id, "dismiss", None).unwrap(),
+                        _ => {}
+                    }
+                }
+            })
+        };
+        let listed = call(&window, "core_refused_steps", json!(null)).await;
+        assert_eq!(listed, json!({"operator_window": "attached", "steps": []}));
+
+        let target = "tester@127.0.0.1";
+        let (r, err) = tool(&core, "tmux_ssh_connect", json!({"target": target, "port": sshd.port})).await;
+        assert!(!err, "{r}");
+        assert_eq!(r["operator_window"], "attached", "{r}");
+        let (r, err) = tool(&core, "tmux_ssh_run", json!({"command": "mkdir -p /tmp/pit && touch /tmp/pit/a /tmp/pit/b"})).await;
+        assert!(!err, "{r}");
+        let (r, err) = tool(&core, "tmux_ssh_run", json!({"command": "rm -rf /tmp/pit"})).await;
+        assert!(err && r["error"] == "held_for_approval", "held with a window: {r}");
+        let approval = r["approval"].as_str().unwrap().to_string();
+
+        // The window detaches: the pending hold is cancelled at once and the agent's wait says why.
+        window.close();
+        answering.abort();
+        for _ in 0..100 {
+            if !core.program().window_attached() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!core.program().window_attached());
+        let mut waited = Value::Null;
+        for _ in 0..50 {
+            waited = tool(&core, "approval_wait", json!({"approval": approval})).await.0;
+            if waited["state"] == "cancelled" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(waited["state"], "cancelled", "{waited}");
+        assert!(waited["message"].as_str().unwrap().contains("no operator window is connected"), "{waited}");
+
+        // No window: refused, not held, with the measured impact.
+        let (r, err) = tool(&core, "tmux_ssh_run", json!({"command": "rm -rf /tmp/pit"})).await;
+        assert!(err, "{r}");
+        assert_eq!((r["error"].as_str(), r["operator_window"].as_str()), (Some("no_operator_window"), Some("none")), "{r}");
+        assert!(r["impact"].as_str().is_some_and(|i| !i.is_empty()) && r["message"].as_str().unwrap().contains("NOTHING ran"), "{r}");
+        let (r, err) = tool(&core, "tmux_ssh_run", json!({"command": "ls /tmp/pit"})).await;
+        assert!(!err && r["exit_code"] == 0, "nothing was removed: {r}");
+
+        // The sessions tool says so too; su and a new connect are refused at once.
+        let (r, _) = tool(&core, "tmux_ssh_sessions", json!({})).await;
+        assert_eq!(r["operator_window"], "none", "{r}");
+        let started = std::time::Instant::now();
+        let (r, err) = tool(&core, "tmux_ssh_su", json!({"account": "root"})).await;
+        assert!(err && r["error"] == "no_operator_window" && r["operator_window"] == "none", "{r}");
+        let (r, err) = tool(&core, "tmux_ssh_connect", json!({"target": target, "port": sshd.port, "twin": true})).await;
+        assert!(err && r["error"] == "no_operator_window" && r["operator_window"] == "none", "{r}");
+        assert!(started.elapsed() < Duration::from_secs(40), "nothing waited for the person: {:?}", started.elapsed());
+
+        // The next window lists the refused steps, with no secret in them.
+        let (_, window, _questions) = link(&socket, &key).await.unwrap();
+        let listed = call(&window, "core_refused_steps", json!(null)).await;
+        assert_eq!(listed["operator_window"], "attached");
+        let kinds: Vec<&str> = listed["steps"].as_array().unwrap().iter().map(|s| s["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["approval", "approval", "su_password", "ssh_password"], "{listed}");
+        assert!(listed["steps"].as_array().unwrap().iter().all(|s| s["at_ms"].as_u64().is_some() && s["summary"].as_str().is_some()));
+        assert!(listed["steps"][1]["summary"].as_str().unwrap().contains("rm -rf /tmp/pit"), "{listed}");
+        assert!(!listed.to_string().contains(USER_PASSWORD));
+
+        // End all: the sessions end, the services stay.
+        let ended = call(&window, "core_end_all", json!(null)).await;
+        assert_eq!((ended["ssh"].as_u64(), ended["holds"].as_u64()), (Some(1), Some(0)), "{ended}");
+        let (r, _) = tool(&core, "tmux_ssh_sessions", json!({})).await;
+        assert_eq!(r["sessions"], json!([]), "{r}");
+        assert_eq!(call(&window, "tools_status", json!(null)).await["state"], "ready");
+        assert_eq!(call(&window, "core_refused_steps_clear", json!(null)).await, json!({"cleared": 4}));
+        assert_eq!(call(&window, "core_refused_steps", json!(null)).await["steps"], json!([]));
+
+        let audit_dir = core.data.join("audit");
+        let file = std::fs::read_dir(&audit_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "jsonl")).expect("an audit file");
+        let body = std::fs::read_to_string(&file).unwrap();
+        assert!(!body.contains(USER_PASSWORD));
+        let kinds: Vec<String> = body.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["kind"].as_str().unwrap_or("").to_string()).collect();
+        assert_eq!(kinds.iter().filter(|k| *k == "operator_step_refused").count(), 4, "{kinds:?}");
+        assert!(kinds.iter().any(|k| k == "core_ended_all"), "{kinds:?}");
+        window.close();
     });
     core.stop();
     drop(sshd);

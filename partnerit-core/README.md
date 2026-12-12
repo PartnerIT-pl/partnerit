@@ -29,7 +29,12 @@ window within seconds and writes the audit record. Every pairing and revocation 
 (`window_key_paired`, `window_key_revoked`) and is listed in the welcome of the next window that attaches
 (`<data-dir>/window_key_changes` keeps them until then). Over the link the window calls every command of the services by name
 (`ui.call`), subscribes to their events, attaches to terminals as byte streams with their paint first, opens desktop
-views as frame streams and answers the services' questions (passwords, host keys, certificates, approvals). The data
+views as frame streams and answers the services' questions (passwords, host keys, certificates, approvals). With no
+window attached nothing waits for a person: every such question, and every call the approval gate would hold, is
+refused at once with `no_operator_window` and recorded (`operator_step_refused`); what is still open when the window
+detaches is refused then. Two commands of the core itself go over `ui.call` too: `core_refused_steps` lists the steps
+refused while no window was attached (`core_refused_steps_clear` empties the list) and `core_end_all` ends every
+session and agent launch while the login and the services stay (`core_ended_all`). The data
 directory keeps the core's instance id (`instance`); every audit record names the core in `data.context.core`
 (instance, host, account).
 
@@ -66,7 +71,9 @@ in the whole core: an unpaired key refused on the local socket, also from a seco
 file's mode, a pairing that the attached window declines and then confirms, a revoked key refused and its link
 closed, the audit records and the welcome's list of changes, and a local window pairing by itself. `tests/ssh_audit.rs` (the
 `test-driver` feature, Docker) drives an SSH session through the link against the test sshd container, answers the
-password question as the window would and reads `data.context.core` in the audit records. The other integration tests
+password question as the window would and reads `data.context.core` in the audit records; with no window attached it
+checks that the questions of a connect and of `su` and a held command are refused at once, that the next window lists
+the refused steps, and that `core_end_all` ends the session while the services stay. The other integration tests
 in `tests/` start the built core as a child, in a private temporary directory, and drive it with
 the application's own client library (a development dependency by path, named once in `Cargo.toml`). They cover the
 methods, the attach stream and flow control, several viewers of one terminal under continuous output, the events, the
