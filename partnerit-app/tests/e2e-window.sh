@@ -501,11 +501,23 @@ check_login_view() {
   authority=${authority%%/*}
   local relayed
   relayed=$(grep -c "login view proxy: [A-Z]* $authority relayed through the core" "$err" 2>/dev/null)
-  if [ "${relayed:-0}" -gt 0 ]; then pass "$1: the login view's requests went to the server through the core's relay ($relayed connections)"
+  # `cancelled-early` (login-cancel): Cancel comes as soon as the waiting state shows, so the view may not have sent
+  # anything yet; only the second check applies.
+  if [ "${2:-}" = cancelled-early ]; then :
+  elif [ "${relayed:-0}" -gt 0 ]; then pass "$1: the login view's requests went to the server through the core's relay ($relayed connections)"
   else fail "$1: the window logged no request of the login view relayed through the core"; fi
   if grep -q "login view proxy: .* refused\|the login view was kept from going" "$err" 2>/dev/null; then
     fail "$1: the login view tried to reach something other than the server: $(grep -m1 "login view proxy: .* refused\|the login view was kept from going" "$err")"
   else pass "$1: the login view reached nothing but the server"; fi
+}
+
+# After login-timeout: the core refused the completion as too late (the window logs the core's refusal code), and the
+# window keeps no copy of a refresh token.
+check_login_timeout_case() {
+  if grep -q "the core did not complete the login: login_timeout" "$WORK/login-timeout.err" 2>/dev/null; then
+    pass "login-timeout: the core refused the late completion with login_timeout"
+  else fail "login-timeout: the window logged no refusal login_timeout of the core ($(grep -m1 'did not complete the login' "$WORK/login-timeout.err" 2>/dev/null))"; fi
+  check_token_copy login-timeout 0
 }
 
 # The window's copy of its core's refresh token after <case>: <count> files (0 after the logout, 1 with a stored login),
@@ -928,8 +940,6 @@ except FileNotFoundError:
     print("-")
 PY
 }
-# How often the scripted browser was opened so far.
-browser_calls() { if [ -f "$WORK/browser.log" ]; then wc -l <"$WORK/browser.log"; else echo 0; fi; }
 # The files of the server mode (everything in the subdirectories of the data directory outside data/standalone) written
 # since <marker>. The files directly in the data directory are the core's own, of either mode (its instance, the
 # authorised windows, the window key changes, their locks).
@@ -989,23 +999,28 @@ PY
   export PARTNERIT_SELFTEST_DIR=$MAIN_DIR PARTNERIT_WORK_MODE=server
 fi
 
-# job-8vg.40: the login paths that need no real person, each in a directory of its own (a logged-out start, no stored login). The
-# first two use a browser that does nothing: Cancel ends the wait, and a shortened time limit (tuning login=) ends it by itself.
+# job-8vg.40: the login paths that need no real person, each in a directory of its own (a logged-out start, no stored login).
+# login-cancel runs without the test account (an empty PARTNERIT_SELFTEST_EMAIL), so nobody fills in the login view, and
+# Cancel closes it. login-timeout fills it in, but its core allows a login 0 seconds (timeout=0 in PARTNERIT_SELFTEST_TUNING,
+# the test core's --test-login-tuning), so the core refuses the completion as too late.
 # In login-refused the second login of the scripted browser has the device revoked on the server between the login and the token
 # exchange (E2E_BROWSER_REVOKE_SECOND, tests/auth/helper.mjs; the first login makes the device known to the server, which only
 # revokes such a device): the screen says the device is refused, the next login registers a new one.
 # login-address starts without PARTNERIT_SERVER_URL, so the address is typed in the window and must end up in settings.json.
 if want login-cancel || want login-timeout || want login-refused || want login-address; then
   MAIN_DIR=$PARTNERIT_SELFTEST_DIR
-  IDLE_BROWSER="$APP/tests/window/browser-idle.sh"
   MAIN_TUNING=$PARTNERIT_SELFTEST_TUNING
   if want login-cancel; then
     export PARTNERIT_SELFTEST_DIR="$WORK/app-login-cancel"; mkdir -p "$PARTNERIT_SELFTEST_DIR"
-    PARTNERIT_SELFTEST_BROWSER=$IDLE_BROWSER run_case login-cancel en_US.UTF-8
+    PARTNERIT_SELFTEST_EMAIL="" run_case login-cancel en_US.UTF-8
+    check_login_view login-cancel cancelled-early
+    check_token_copy login-cancel 0
   fi
   if want login-timeout; then
     export PARTNERIT_SELFTEST_DIR="$WORK/app-login-timeout"; mkdir -p "$PARTNERIT_SELFTEST_DIR"
-    PARTNERIT_SELFTEST_TUNING="$MAIN_TUNING,login=3" PARTNERIT_SELFTEST_BROWSER=$IDLE_BROWSER run_case login-timeout pl_PL.UTF-8
+    PARTNERIT_SELFTEST_TUNING="$PARTNERIT_SELFTEST_TUNING,timeout=0" run_case login-timeout pl_PL.UTF-8
+    check_login_view login-timeout
+    check_login_timeout_case
   fi
   if want login-refused; then
     export PARTNERIT_SELFTEST_DIR="$WORK/app-login-refused"; mkdir -p "$PARTNERIT_SELFTEST_DIR"

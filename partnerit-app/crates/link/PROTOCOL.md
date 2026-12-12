@@ -350,13 +350,15 @@ The status, also the payload of the event `auth` at every change:
 
 ```json
 {"mode":"server","server":"https://…","state":"valid","refusal":null,"device_id":"partnerit_dev_…","owner":"<user id>",
- "account":{"user_id":"…","name":"…","roles":["operator"],"expires_at":1800000000},"login_waiting":false,
+ "account":{"user_id":"…","name":"…","roles":["operator"],"expires_at":1800000000},"login_waiting":false,"ended":null,
  "refresh_token":{"place":"window","held":true,"rotation":3}}
 ```
 
 `state` is `logged_out`, `valid`, `expired_renewing` or `login_required`; `refusal` is the login gate's code while new
 work is refused (`not_logged_in`, `ticket_expired`, `login_required`). An expired ticket that cannot be renewed ends no
-session; a revoked device or a disabled user ends everything on the core.
+session; a revoked device or a disabled user ends everything on the core. `ended` says why the last login ended
+everything (`revoked`: the server refused the device or the user; `logout`), until the next `auth.begin` or login, and
+is null otherwise; the window's login screen says why from it.
 
 **The refresh token's place** is the core's setting (`partnerit-core serve --refresh-token`), not the transport of a
 link: a transport label is claimed by the accepting side and says nothing about where the core runs. `key_store` (the

@@ -419,6 +419,16 @@ impl Controller {
         }
     }
 
+    /// The login screen's notice from the core's status (`ended`, PROTOCOL.md 5.6): why the core's last login ended
+    /// everything, for an end the window did not ask for itself (a revocation on the server, a logout by another window).
+    fn ended_notice(auth: &Option<Value>) -> Option<&'static str> {
+        match Self::auth_field(auth, "ended").and_then(Value::as_str) {
+            Some("revoked") => Some("revoked"),
+            Some("logout") => Some("logout"),
+            _ => None,
+        }
+    }
+
     fn auth_field<'a>(auth: &'a Option<Value>, key: &str) -> Option<&'a Value> {
         auth.as_ref().and_then(|a| a.get(key))
     }
@@ -457,7 +467,7 @@ impl Controller {
             dev_no_login: self.dev_no_login,
             work_mode: self.work_mode_state(pinned.as_ref()),
             account,
-            notice: if screen == Screen::Login { inner.notice } else { None },
+            notice: if screen == Screen::Login { inner.notice.or_else(|| Self::ended_notice(&inner.auth)) } else { None },
             status: None,
             work_paused: on_workspace && server_mode && refusal,
             login_waiting: server_mode && self.login.is_open(),
@@ -735,6 +745,16 @@ mod tests {
         assert_eq!(login_error_code("issuer_mismatch"), "protocol");
         assert_eq!(login_error_code("owner_mismatch"), "owner_mismatch");
         assert_eq!(login_error_code("something_new"), "unavailable");
+    }
+
+    #[test]
+    fn the_core_s_end_of_the_login_gives_the_login_screen_s_notice() {
+        let status = |ended: Value| Some(json!({ "state": "logged_out", "ended": ended }));
+        assert_eq!(Controller::ended_notice(&status(json!("revoked"))), Some("revoked"));
+        assert_eq!(Controller::ended_notice(&status(json!("logout"))), Some("logout"));
+        assert_eq!(Controller::ended_notice(&status(Value::Null)), None);
+        assert_eq!(Controller::ended_notice(&status(json!("something_new"))), None);
+        assert_eq!(Controller::ended_notice(&None), None);
     }
 
     #[test]

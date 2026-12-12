@@ -14,10 +14,11 @@
 //            through the test-only direct call: the password window (host key with the accept button, the password
 //            typed into the field, a cancelled password), `uptime`, `rm -rf` held in the approval panel (Cancel, then
 //            Approve), logout ends the SSH layer and refuses the tools, a second login brings them back
-//   login-cancel  a logged-out start with a browser that does nothing: Log in shows the waiting state, Cancel ends it with
-//            "the login was cancelled", and the form is usable again (job-8vg.40)
-//   login-timeout  the same, with the login's own time limit shortened (tuning login=): the login screen says it did not finish
-//            in time
+//   login-cancel  a logged-out start whose login view nobody fills in: Log in shows the waiting state, Cancel closes the view
+//            with "the login was cancelled", and the form is usable again (job-8vg.40)
+//   login-timeout  a logged-out start whose core allows a login 0 seconds (timeout=0 of the test core's --test-login-tuning): the
+//            login view is filled in, the core refuses the late completion, and the login screen says it did not finish in
+//            time
 //   login-refused  a login and a logout; at the next login the scripted browser has the device revoked on the server before the
 //            redirect: the token exchange is refused, the screen says the server refused this device; the next login registers a
 //            new device and opens the workspace
@@ -2468,11 +2469,12 @@ Then report the exact output of step 2.`
 
   async function loginCancelCase(): Promise<void> {
     await step('login screen is shown in the system language', loginScreenInSystemLanguage)
-    await step('starting the login shows the waiting state (the browser does nothing)', startLogin)
-    await step('Cancel ends the wait with "the login was cancelled" and the form is usable again', async () => {
+    await step('starting the login shows the waiting state (nobody fills in the login view)', startLogin)
+    await step('Cancel closes the login view with "the login was cancelled" and the form is usable again', async () => {
       byId('login-cancel')!.click()
       const detail = await loginError('cancelled')
       loginFormUsable()
+      if (app.state?.login_waiting) throw new Error('the window still reports an open login view')
       return detail
     })
     await step('a second login can be started and cancelled the same way', async () => {
@@ -2485,9 +2487,9 @@ Then report the exact output of step 2.`
 
   async function loginTimeoutCase(): Promise<void> {
     await step('login screen is shown in the system language', loginScreenInSystemLanguage)
-    await step('starting the login shows the waiting state (the browser does nothing)', startLogin)
-    await step('the login ends by itself with "did not finish in time" and the form is usable again', async () => {
-      const detail = await loginError('timeout', 40000)
+    await step('starting the login shows the waiting state', startLogin)
+    await step('the login completed after the core\'s time limit is refused with "did not finish in time" and the form is usable again', async () => {
+      const detail = await loginError('timeout', 60000)
       loginFormUsable()
       return detail
     })

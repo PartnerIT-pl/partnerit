@@ -106,6 +106,9 @@ pub struct Status {
     pub account: Option<Account>,
     /// A login begun with `auth.begin` and not completed yet.
     pub login_waiting: bool,
+    /// Why the last login ended everything on the core (`revoked`: the server refused the device or the user;
+    /// `logout`), until the next `auth.begin` or login; null otherwise. The window's login screen says why from it.
+    pub ended: Option<&'static str>,
     pub refresh_token: TokenStatus,
 }
 
@@ -136,6 +139,8 @@ pub struct Login {
     place: RefreshTokenPlace,
     rotation: AtomicU64,
     login_waiting: AtomicBool,
+    /// [`Status::ended`].
+    ended: Mutex<Option<&'static str>>,
     /// A hand-back question is open on the current link.
     asking: AtomicBool,
     stop: Arc<AtomicBool>,
@@ -189,6 +194,7 @@ impl Login {
             place,
             rotation: AtomicU64::new(0),
             login_waiting: AtomicBool::new(false),
+            ended: Mutex::new(None),
             asking: AtomicBool::new(false),
             stop: stop.clone(),
             renewal: Mutex::new(None),
@@ -241,6 +247,10 @@ impl Login {
         }
     }
 
+    fn set_ended(&self, ended: Option<&'static str>) {
+        *self.ended.lock().unwrap_or_else(|e| e.into_inner()) = ended;
+    }
+
     pub fn status(&self) -> Status {
         let auth = &self.auth;
         let state = match auth.state() {
@@ -259,6 +269,7 @@ impl Login {
             owner: auth.owner(),
             account,
             login_waiting: self.login_waiting.load(Ordering::SeqCst),
+            ended: *self.ended.lock().unwrap_or_else(|e| e.into_inner()),
             refresh_token: TokenStatus { place: self.place, held: auth.refresh_token().ok().flatten().is_some(), rotation: self.rotation.load(Ordering::SeqCst) },
         }
     }
@@ -309,10 +320,14 @@ fn on_event(login: Option<&Arc<Login>>, gate: &Weak<Gate>, services: &Weak<Servi
             }
             if let Some(login) = login {
                 login.rotation.fetch_add(1, Ordering::SeqCst);
+                login.set_ended(None);
             }
         }
         // An expired ticket ends nothing; `partnerit_auth` emits only these two, the filter keeps it that way.
         AuthEvent::EndAllSessions { reason: reason @ (EndReason::Revoked | EndReason::Logout) } => {
+            if let Some(login) = login {
+                login.set_ended(Some(if *reason == EndReason::Revoked { "revoked" } else { "logout" }));
+            }
             if let Some(gate) = gate.upgrade() {
                 gate.end_all(*reason);
             }
@@ -353,6 +368,7 @@ pub async fn call(login: Option<&Arc<Login>>, command: &str, args: &RawValue) ->
             let auth = login.auth.clone();
             let url = blocking(move || auth.begin()).await?.map_err(flow)?;
             login.login_waiting.store(true, Ordering::SeqCst);
+            login.set_ended(None);
             login.announce();
             Ok(raw(&json!({ "url": url })))
         }
