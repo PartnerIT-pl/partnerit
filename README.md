@@ -101,7 +101,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 |---|---|---|
 | Work mode | "Standalone" (no login, no server, its own data) or "server", chosen at the first start, changeable in the settings | works on Linux |
 | Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH; removing a core revokes the window's key on it | in progress: the list, pairing, linking the active core over WSS, the work-mode rule and the revocation work and are tested; one core is linked at a time, the registration and settings views are not built (the window shows a notice when it has no core), and SSH cores wait for the SSH transport |
-| Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in on the server's own page in the window's login view, whose only route to the server is the core's relay | in progress: works on Linux with the local core; the login view's design, Windows and macOS are not done |
+| Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in on the server's own page in the window's login view, whose only route to the server is the core's relay | in progress: works on Linux with the local core; Windows and macOS are not tested, single sign-on to further cores is not done |
 | Agents in terminals | the agent's CLI started by the application, with the application's tools | works on Linux |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
 | `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and a Windows 11 virtual machine (local account); not against Windows Server or domain accounts |
@@ -142,7 +142,8 @@ when `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` is set or its `config.
 launch of a CLI that is not logged in is refused with that reason and the command to run on that computer
 (`claude auth login`, `copilot login`), instead of starting a CLI that would stop at its own login prompt. A CLI
 installed only outside the search path (nvm, a per-user npm prefix, Homebrew) is reported as not installed, with the
-place it was found. Showing these states in the window is in progress.
+place it was found. The window shows each CLI's state in the start dialog and in the settings' list of cores, and
+under a refused launch it says what to run or install on the core's computer.
 
 Copilot CLI starts without its "Do you trust the files in this folder?" question: the launch trusts the working
 directory in its own copy of Copilot's `config.json` (your file is not changed). Copilot runs its session-start hook
@@ -390,7 +391,7 @@ public key to the login (`window_key`), so the server knows the key for later si
 "Cancel" cancels the login. "Log out" logs the core out. The local core keeps its refresh token in the workstation's
 key store (Secret Service, Credential Manager, Keychain); for a core that keeps its token in memory the window keeps
 the copy there and gives it back when that core restarts. Status: in progress. It works on Linux against the local
-core; the design of the login view and of its states is not done, and Windows and macOS were not tested.
+core; Windows and macOS were not tested.
 
 **While you work.** The core renews the ticket in the background, also with no window attached. An expired ticket that
 cannot be renewed refuses new work and ends nothing; an administrator's revocation and "Log out" end everything the
