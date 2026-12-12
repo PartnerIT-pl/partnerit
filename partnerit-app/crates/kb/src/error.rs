@@ -16,6 +16,9 @@ pub enum Error {
     /// A note whose text matched a secret rule. Only the rule is named.
     #[error("the note was refused: it looks like it contains a secret (rule {rule}). Nothing was stored; write the note without the value")]
     SecretInNote { rule: String },
+    /// An agent's fact whose subject, key, value, basis or session matched a secret rule. Only the rule is named.
+    #[error("the fact was refused: it looks like it contains a secret (rule {rule}). Nothing was stored; record where the secret is kept, never its value")]
+    SecretInFact { rule: String },
     #[error("the knowledge base file {} is corrupt at line {line}: {reason}; the file was left untouched", path.display())]
     Corrupt { path: PathBuf, line: usize, reason: String },
     /// The old layout's facts of a host and the new layout's facts of the same host both exist: the migration does

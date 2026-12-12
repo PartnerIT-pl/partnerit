@@ -22,7 +22,7 @@ pub mod worker;
 
 pub use partnerit_desktop_tools::grid;
 pub use manager::{
-    code, CertificateRequest, Fail, PasswordAnswer, PasswordFuture, PasswordRequest, RdpManager, RdpResponder, RdpSession, RdpSettings, SessionInfo,
+    code, CertificateRequest, Fail, LabelledExec, PasswordAnswer, PasswordFuture, PasswordRequest, RdpManager, RdpResponder, RdpSession, RdpSettings, SessionInfo,
 };
 pub use tools::{register_tools, TOOL_NAMES};
 pub use worker::{StartStep, WorkerStart};

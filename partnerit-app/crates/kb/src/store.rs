@@ -17,6 +17,7 @@ use crate::error::{Error, Result};
 pub(crate) const LOCK_NAME: &str = "kb.lock";
 pub(crate) const FACTS: &str = "facts.jsonl";
 pub(crate) const NOTES: &str = "notes.jsonl";
+pub(crate) const AGENT_FACTS: &str = "agent-facts.jsonl";
 pub(crate) const CHANGES: &str = "changes.jsonl";
 pub(crate) const DOCUMENT: &str = "ARCHITECTURE.md";
 

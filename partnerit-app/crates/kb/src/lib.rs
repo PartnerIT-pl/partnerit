@@ -10,7 +10,11 @@
 //!   facts belong to the host, its notes to the host within one system. Layout and its migration: see [`Kb`].
 //! - Secrets: every output passes `partnerit-secrets` before parsing, and every key and value again before it is written;
 //!   a hit is stored as the `[REDACTED:<type>:<n>]` marker and returned to the caller by rule and key, never with
-//!   its text. A note with a secret is refused. Nothing unredacted is written by this library.
+//!   its text. A note or an agent's fact with a secret is refused. Nothing unredacted is written by this library.
+//! - Agents' facts ([`Kb::add_agent_fact`], `kb_fact`): what an agent learned about a host while it worked over any
+//!   protocol, kept beside the collectors' facts with its source (`agent`), date, conversation, basis and the session
+//!   and protocol it came from, in `agent-facts.jsonl` of the host or of a placement. A collector's fact of the same
+//!   key wins for display, and the document and the digest show the difference as a conflict.
 //! - [`Kb::render`] / [`Kb::write_document`]: the document, in the shape of the owner's knowledge base (header with
 //!   name, role, "State as of" and sources; sections with exact values and a source reference per value; "to be
 //!   confirmed"; sources with the exact commands), then the notes below [`NOTES_MARKER`].
@@ -39,14 +43,14 @@ mod store;
 pub mod tools;
 
 pub use changes::{Change, ChangeEvent, UNASSIGNED_SYSTEM_ID};
-pub use collect::{collector, collectors, parse, plan, Collector, CollectorCommand, ParseResult, ParsedFact, PlanOptions, Platform, SecretHit, Shell, Unparsed};
+pub use collect::{collector, collectors, parse, plan, Collector, CollectorCommand, ParseResult, ParsedFact, PlanOptions, Platform, SecretHit, Shell, Unparsed, WINDOWS_ADMIN_PROBE};
 pub use error::{Error, Result};
 pub use history::{Compaction, COMPACT_MIN_RECORDS};
 pub use import::{ImportReport, ImportSet, ImportedFact, ImportedNote, NoteDocument, Rejected, MAX_IMPORTED_COMMAND_BYTES, MAX_IMPORT_ITEMS};
-pub use kb::{CollectorRun, DocumentWrite, Kb, NoteInput, RunOutcome, StoredDocument};
+pub use kb::{AgentFactInput, AgentFactOutcome, CollectorRun, DocumentWrite, Kb, NoteInput, RunOutcome, StoredDocument};
 pub use model::{
-    short_id, Catalog, Confidence, Fact, Gone, HostInfo, Note, NoteKind, Origin, Record, Run, SystemInfo, Target, Value, MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES,
-    MAX_LIST_ITEMS, MAX_LIST_ITEM_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS, MAX_TEXT_BYTES, TRUNCATED_MARK,
+    short_id, AgentFact, Catalog, Confidence, Fact, Gone, HostInfo, Note, NoteKind, Origin, Record, Run, Subject, SystemInfo, Target, Value, is_channel_name, AGENT_SOURCE, KNOWN_CHANNELS,
+    MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_LIST_ITEMS, MAX_LIST_ITEM_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS, MAX_TEXT_BYTES, TRUNCATED_MARK,
 };
 pub use render::NOTES_MARKER;
 pub use search::{HitKind, Scope, SearchHit, SystemRef, DEFAULT_SEARCH_LIMIT, EXCERPT_CHARS, MAX_SEARCH_LIMIT};

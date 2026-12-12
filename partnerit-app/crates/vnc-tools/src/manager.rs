@@ -168,6 +168,12 @@ impl VncSession {
         }
     }
 
+    /// The ends of the session's SSH tunnel, for the knowledge base (which host the VNC server is on); `None` for a
+    /// direct session.
+    pub fn tunnel_view(&self) -> Option<crate::tunnel::TunnelView> {
+        self.tunnel.as_ref().map(|t| crate::tunnel::TunnelView { ssh_target: t.ssh_target(), remote: t.remote(), host_fingerprints: t.host_fingerprints() })
+    }
+
     fn server(&self) -> String {
         let n = self.vnc.info().server_name;
         format!("{} ({})", if n.is_empty() { self.target.host.clone() } else { n }, self.name())

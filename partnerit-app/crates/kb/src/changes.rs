@@ -13,7 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Fact, Note};
+use crate::model::{AgentFact, Fact, Note};
 
 /// The `system_id` of changes that belong to no one system (see the module): the nil UUID.
 pub const UNASSIGNED_SYSTEM_ID: &str = "00000000-0000-0000-0000-000000000000";
@@ -40,6 +40,9 @@ pub enum ChangeEvent {
     /// A complete run of the key's collector no longer reported it; `fact_id` is the fact that is gone.
     FactGone { fact_id: String, host_id: String, key: String, collector: String, gone_at: String },
     NoteAdded { document_id: String, note_id: String, note: Note },
+    /// An agent recorded a fact ([`crate::Kb::add_agent_fact`]). The change carries the placement's system for a fact of
+    /// a placement, the nil UUID for a fact of the host.
+    AgentFactAdded { fact_id: String, host_id: String, fact: AgentFact },
     /// The document's text changed; see the module for why the text is not included.
     DocumentRegenerated { document_id: String, sha256: String, bytes: usize },
     /// The host's unplaced notes moved into the system the change carries, when the host got its first system
@@ -55,6 +58,7 @@ impl Change {
             ChangeEvent::FactSuperseded { .. } => "fact_superseded",
             ChangeEvent::FactGone { .. } => "fact_gone",
             ChangeEvent::NoteAdded { .. } => "note_added",
+            ChangeEvent::AgentFactAdded { .. } => "agent_fact_added",
             ChangeEvent::DocumentRegenerated { .. } => "document_regenerated",
             ChangeEvent::HostPlaced { .. } => "host_placed",
         }

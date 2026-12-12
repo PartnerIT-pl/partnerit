@@ -5,8 +5,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::kb::Inner;
-use crate::model::{Catalog, Confidence, Fact, Note, NoteKind, Target, Value};
-use crate::render::{date, host_name, hosts_of, show, system_name};
+use crate::model::{AgentFact, Catalog, Confidence, Fact, Note, NoteKind, Target, Value};
+use crate::render::{date, fact_route, host_name, hosts_of, show, shown_systems, system_name};
 
 /// Hits returned when the caller gives no limit.
 pub const DEFAULT_SEARCH_LIMIT: usize = 20;
@@ -28,6 +28,8 @@ pub enum Scope {
 #[serde(rename_all = "snake_case")]
 pub enum HitKind {
     Fact,
+    /// A fact an agent recorded (`kb_fact`).
+    AgentFact,
     Note,
     /// A system or host name of the catalogue.
     Name,
@@ -49,13 +51,14 @@ pub struct SearchHit {
     pub systems: Vec<SystemRef>,
     pub host_id: Option<String>,
     pub host_name: Option<String>,
-    /// The fact key (facts only).
+    /// The fact key (facts and agents' facts).
     pub key: Option<String>,
     /// The value, the note text or the name, cut to [`EXCERPT_CHARS`].
     pub excerpt: String,
     /// `YYYY-MM-DD`: when the value was read or the note written (empty for a name).
     pub date: String,
-    /// The collector (`linux.identity`), the note's kind and author, or `catalogue`.
+    /// The collector (`linux.identity`), `agent <author> via <protocol> [session <name>]` for an agent's fact, the note's
+    /// kind and author, or `catalogue`.
     pub source: String,
     pub confidence: Option<Confidence>,
     /// 0: the query equals a key, a value or a name; 1: every word of the query is present; 2: some are.
@@ -81,8 +84,10 @@ struct Candidate {
 /// Searches; returns the best `limit` hits (bounded by [`MAX_SEARCH_LIMIT`]) and how many matched in all.
 ///
 /// Scopes (placements come from the catalogue):
-/// - `System(s)`: the facts of the hosts placed in `s`, the notes of `s` and the notes of those hosts in `s`;
-/// - `Host(h)`: the facts of `h`, its notes in its current systems and its unplaced notes;
+/// - `System(s)`: the facts of the hosts placed in `s` (the agents' facts of those hosts and of their placements in
+///   `s`), the notes of `s` and the notes of those hosts in `s`;
+/// - `Host(h)`: the facts of `h` (the agents' too, also of its current placements), its notes in its current systems
+///   and its unplaced notes;
 /// - `All`: every fact, and every note a document shows (not the notes of a system a host has left).
 pub(crate) fn search(inner: &Inner, catalog: &Catalog, query: &str, scope: &Scope, limit: usize) -> (Vec<SearchHit>, usize) {
     let q = query.trim().to_lowercase();
@@ -125,6 +130,46 @@ pub(crate) fn search(inner: &Inner, catalog: &Catalog, query: &str, scope: &Scop
         };
         if keep {
             cands.extend(hs.current.values().map(fact_hit));
+        }
+    }
+    let agent_hit = |f: &AgentFact| {
+        let hname = host_name(inner, catalog, &f.host_id);
+        let systems = match &f.system_id {
+            Some(s) => refs(std::slice::from_ref(s)),
+            None => refs(catalog.systems_of(&f.host_id)),
+        };
+        let snames: Vec<&str> = systems.iter().map(|s| s.name.as_str()).collect();
+        let shown = f.value.display();
+        let haystack = format!("{} {} {} {} {} {}", f.key, f.subject.as_str(), shown, f.basis, hname, snames.join(" ")).to_lowercase();
+        Candidate {
+            exact: vec![f.key.to_lowercase(), shown.to_lowercase()],
+            hit: SearchHit {
+                kind: HitKind::AgentFact,
+                systems,
+                host_id: Some(f.host_id.clone()),
+                host_name: Some(hname),
+                key: Some(f.key.clone()),
+                excerpt: excerpt(&shown),
+                date: date(&f.recorded_at).to_string(),
+                source: format!("agent {} via {}", f.author, fact_route(f)),
+                confidence: None,
+                rank: 2,
+            },
+            haystack,
+            at: f.recorded_at.clone(),
+        }
+    };
+    for ((h, system), facts) in &inner.agent_facts {
+        // A placement's fact shows while the host is in that system; a fact of the host always.
+        let shown = system.as_deref().is_none_or(|s| in_system(h, s));
+        let keep = shown
+            && match scope {
+                Scope::All => true,
+                Scope::System(s) => in_system(h, s) && system.as_deref().is_none_or(|x| x == s.as_str()),
+                Scope::Host(x) => x == h,
+            };
+        if keep {
+            cands.extend(facts.values().map(agent_hit));
         }
     }
     let note_hit = |n: &Note, system: Option<String>, host: Option<String>| {
@@ -292,8 +337,9 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
     };
     lines.push(what);
     let runs: Vec<_> = hosts.iter().filter_map(|h| inner.hosts.get(h)).flat_map(|hs| hs.runs.values()).collect();
-    if runs.is_empty() && notes.is_empty() {
-        lines.push("Nothing is known yet: no collector has run and there are no notes.".into());
+    let any_agent_fact = hosts.iter().any(|h| !inner.agent_facts_of(h, &shown_systems(catalog, target, h)).is_empty());
+    if runs.is_empty() && notes.is_empty() && !any_agent_fact {
+        lines.push("Nothing is known yet: no collector has run, no agent recorded a fact and there are no notes.".into());
         return bound(lines.join("\n"), max_bytes);
     }
     match runs.iter().map(|r| date(&r.collected_at)).max() {
@@ -369,11 +415,45 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
             to_confirm.push(format!("{} {} = {}", host_name(inner, catalog, h), f.key, show(&f.key, &f.value)));
         }
     }
+    // The agents' facts: a collected value of the same key wins, so a different one is listed as a conflict.
+    let mut agent_lines: Vec<String> = Vec::new();
+    let mut conflicts: Vec<String> = Vec::new();
+    let mut agent_count = 0;
+    for h in hosts.iter().take(10) {
+        let facts = inner.agent_facts_of(h, &shown_systems(catalog, target, h));
+        agent_count += facts.len();
+        let collected = inner.hosts.get(h);
+        let mut newest: Vec<&AgentFact> = facts.clone();
+        newest.sort_by(|a, b| b.recorded_at.cmp(&a.recorded_at));
+        for f in &facts {
+            if let Some(c) = collected.and_then(|hs| hs.current.get(&f.key)).filter(|c| c.value.display() != f.value.display()) {
+                conflicts.push(format!("{} {}: collected {}, agent {}", host_name(inner, catalog, h), f.key, show(&c.key, &c.value), f.value.display()));
+            }
+        }
+        let shown: Vec<String> = newest
+            .iter()
+            .filter(|f| !collected.is_some_and(|hs| hs.current.contains_key(&f.key)))
+            .map(|f| {
+                let v: String = f.value.display().chars().take(80).collect();
+                format!("{} = {v} ({}, {})", f.key, date(&f.recorded_at), f.protocol)
+            })
+            .collect();
+        if !shown.is_empty() {
+            agent_lines.push(format!("  {}: {}.", host_name(inner, catalog, h), some(&shown, 8)));
+        }
+    }
     if hosts.len() > 10 {
         lines.push(format!("- … and {} more host(s).", hosts.len() - 10));
     }
     if !to_confirm.is_empty() {
         lines.push(format!("To be confirmed: {}.", some(&to_confirm, 5)));
+    }
+    if agent_count > 0 {
+        lines.push(format!("Facts recorded by agents: {agent_count}; a collected value of the same key wins.{}", if agent_lines.is_empty() { "" } else { " Newest not collected:" }));
+        lines.extend(agent_lines);
+    }
+    if !conflicts.is_empty() {
+        lines.push(format!("Conflicts (collected value shown, agent's differs): {}.", some(&conflicts, 5)));
     }
     if notes.is_empty() {
         lines.push("Notes: none.".into());

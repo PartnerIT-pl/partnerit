@@ -1,0 +1,214 @@
+//! Sessions of the protocols other than SSH (RDP, VNC, web) for the knowledge tools, and how their far end is matched
+//! to a host of the registry.
+//!
+//! The SSH layer is the knowledge layer's own; the other layers are attached by the caller as [`SessionSource`]s
+//! ([`crate::KnowledgeLayer::add_session_source`]), so this crate does not depend on the RDP, VNC or web clients.
+//!
+//! A session's far end ([`FarEnd`]) is matched with the same rules as an SSH session's host, and what is ambiguous is
+//! left to the person:
+//! - [`FarEnd::Evidence`]: fingerprints with the machine name and the address, matched by the registry exactly as an
+//!   SSH host (`partnerit_systems::Registry::observe`): an RDP session's certificate with the computer name it names,
+//!   or the SSH host key of the host a VNC tunnel ends on when the VNC server runs on that host. A new host is recorded
+//!   (and the window asks which system it belongs to); a changed key or name, or clones that cannot be told apart, are
+//!   refused until the person decides in the application.
+//! - [`FarEnd::Address`]: only a network name or address is known (a web page's origin, a VNC server behind a tunnel to
+//!   another machine). It is matched against the addresses the registry has seen the hosts at, whatever the port: one
+//!   host is that host; several are ambiguous and the agent asks the person and names the `host`; none is not
+//!   identified. An address alone never creates a host: the registry's identity is a fingerprint.
+//! - [`FarEnd::Unknown`]: no host of the registry can be meant (a server on the core's own computer, a session still
+//!   connecting).
+
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+use partnerit_identity::ConversationId;
+use partnerit_systems::{Evidence, Fingerprint, FingerprintKind};
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// What identifies the far end of a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FarEnd {
+    /// Matched by the registry like an SSH host. `what` says where the evidence comes from, for a message.
+    Evidence { evidence: Evidence, what: String },
+    /// Only a network name or address (`host` without a port). `what` says where it comes from, for a message.
+    Address { host: String, what: String },
+    /// No host of the registry can be meant; `reason` says why, for the agent.
+    Unknown { reason: String },
+}
+
+/// A failure of a source's command channel: the kind word (`no_worker`, `paused`, `held_by_other_conversation`,
+/// `timeout`, ...) and the message for the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFail {
+    pub kind: String,
+    pub message: String,
+}
+
+/// The output of one PowerShell command a source ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PsOutput {
+    /// As the host printed it, NOT redacted: the knowledge base redacts it and raises the incidents.
+    pub output: String,
+    pub exit_code: Option<i32>,
+}
+
+/// The sessions of one protocol.
+pub trait SessionSource: Send + Sync {
+    /// `rdp`, `vnc` or `web`: the word agents and the facts use.
+    fn protocol(&self) -> &'static str;
+    /// The names of the open sessions.
+    fn sessions(&self) -> Vec<String>;
+    /// The sessions `who` holds now.
+    fn held_by(&self, who: &ConversationId) -> Vec<String>;
+    /// The far end of the named session; `None` when there is no such session.
+    fn far_end(&self, session: &str) -> Option<FarEnd>;
+    /// The fixed audit key of the session, for the records of the knowledge layer.
+    fn session_key(&self, _session: &str) -> Option<String> {
+        None
+    }
+    /// Whether [`SessionSource::run_powershell`] is available: the Windows collectors run through it.
+    fn runs_powershell(&self) -> bool {
+        false
+    }
+    /// Runs one read-only PowerShell command for `kb_collect` with the source's checks (lease, pause, guard without an
+    /// approval: a command the guard would hold is refused), recorded with `tool` and `label`.
+    fn run_powershell<'a>(&'a self, _who: &'a ConversationId, _session: &'a str, _command: &'a str, _timeout: Duration, _tool: &'static str, _label: &'a str) -> BoxFuture<'a, Result<PsOutput, SourceFail>> {
+        Box::pin(async { Err(SourceFail { kind: "unsupported".into(), message: "This session runs no commands.".into() }) })
+    }
+}
+
+/// The host part of `host:port`, `[v6]:port`, a bare host or an origin (`https://host:8443`), in lower case and without
+/// brackets; `None` when nothing is left.
+pub fn host_part(address: &str) -> Option<String> {
+    let a = address.trim();
+    let a = a.split_once("://").map_or(a, |(_, rest)| rest);
+    let a = a.split(['/', '?', '#']).next().unwrap_or("");
+    let a = a.rsplit_once('@').map_or(a, |(_, h)| h);
+    let host = if let Some(rest) = a.strip_prefix('[') {
+        rest.split_once(']').map_or(rest, |(h, _)| h)
+    } else if a.matches(':').count() == 1 {
+        a.split_once(':').map_or(a, |(h, _)| h)
+    } else {
+        a
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+/// A name or address of this computer (`localhost`, `127.0.0.0/8`, `::1`): no host of the registry.
+pub fn is_loopback(host: &str) -> bool {
+    let h = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    h == "localhost" || h.ends_with(".localhost") || h == "::1" || h.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.is_loopback())
+}
+
+/// An SSH host-key fingerprint as `ssh` printed it and the SSH layer keeps it (`SHA256:<digest> (<algorithm>)`).
+pub fn parse_ssh_fingerprint(shown: &str) -> Option<Fingerprint> {
+    let shown = shown.trim();
+    let (value, algorithm) = match shown.split_once(" (") {
+        Some((v, rest)) => (v.trim(), rest.trim_end_matches(')').trim()),
+        None => (shown, "unknown"),
+    };
+    Fingerprint::new(FingerprintKind::SshHostKey, algorithm, value).ok()
+}
+
+/// The registry's fingerprint of an RDP server certificate from its SHA-256 in hexadecimal. The value is
+/// `SHA256:<lower-case hex>`, the form `partnerit-rdp` parses back; the algorithm label is `x509`.
+pub fn rdp_certificate_fingerprint(sha256_hex: &str) -> Option<Fingerprint> {
+    let hex = sha256_hex.trim().to_ascii_lowercase();
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Fingerprint::new(FingerprintKind::RdpCertificate, "x509", &format!("SHA256:{hex}")).ok()
+}
+
+/// The far end of an RDP session: the certificate, the computer name it names and the address reached.
+pub fn rdp_far_end(host: &str, port: u16, server_name: Option<&str>, certificate_sha256_hex: &str) -> FarEnd {
+    match rdp_certificate_fingerprint(certificate_sha256_hex) {
+        Some(fp) => FarEnd::Evidence { evidence: Evidence::new(host, port, server_name, vec![fp]), what: "the RDP server's certificate".into() },
+        None => FarEnd::Unknown { reason: "the RDP server's certificate could not be read".into() },
+    }
+}
+
+/// The far end of a VNC session: through an SSH tunnel to a server on the tunnel's own host, that host's SSH key; through
+/// a tunnel to another machine, that machine's address as the SSH host sees it; a direct session is on this computer.
+/// `ssh_target` is `account@host:port`, `remote` is `host:port`.
+pub fn vnc_far_end(tunnel: Option<(&str, &str, &[String])>) -> FarEnd {
+    let Some((ssh_target, remote, fingerprints)) = tunnel else {
+        return FarEnd::Unknown { reason: "the VNC server runs on the core's own computer (a direct session), which is not a host of the registry".into() };
+    };
+    let remote_host = host_part(remote).unwrap_or_default();
+    if remote_host.is_empty() || is_loopback(&remote_host) {
+        let at = ssh_target.rsplit_once('@').map_or(ssh_target, |(_, h)| h);
+        let (host, port) = match at.rsplit_once(':') {
+            Some((h, p)) if p.parse::<u16>().is_ok() => (h.trim_start_matches('[').trim_end_matches(']'), p.parse().unwrap_or(22)),
+            _ => (at, 22),
+        };
+        let fps: Vec<Fingerprint> = fingerprints.iter().filter_map(|f| parse_ssh_fingerprint(f)).collect();
+        if fps.is_empty() {
+            return FarEnd::Unknown { reason: format!("the host key of the tunnel's SSH host {at} could not be read") };
+        }
+        return FarEnd::Evidence { evidence: Evidence::new(host, port, None, fps), what: format!("the host key of the tunnel's SSH host {at}") };
+    }
+    FarEnd::Address { host: remote_host, what: format!("the VNC server's address {remote} as the tunnel's SSH host {ssh_target} sees it") }
+}
+
+/// The far end of a web session: the host of the current page's origin.
+pub fn web_far_end(origin: &str) -> FarEnd {
+    let o = origin.trim().to_ascii_lowercase();
+    if !(o.starts_with("http://") || o.starts_with("https://")) {
+        return FarEnd::Unknown { reason: "the session has no web page open".into() };
+    }
+    match host_part(origin) {
+        None => FarEnd::Unknown { reason: "the session has no page open".into() },
+        Some(h) if is_loopback(&h) => FarEnd::Unknown { reason: format!("the page {origin} is served by the core's own computer, which is not a host of the registry") },
+        Some(h) => FarEnd::Address { host: h, what: format!("the page's origin {origin}") },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_parts() {
+        assert_eq!(host_part("https://Panel.Example.test:8443/login?x=1").as_deref(), Some("panel.example.test"));
+        assert_eq!(host_part("web01.example.test:22").as_deref(), Some("web01.example.test"));
+        assert_eq!(host_part("[fd00::5]:3389").as_deref(), Some("fd00::5"));
+        assert_eq!(host_part("fd00::5").as_deref(), Some("fd00::5"));
+        assert_eq!(host_part("admin@10.0.0.5:22").as_deref(), Some("10.0.0.5"));
+        assert_eq!(host_part(""), None);
+        assert!(is_loopback("127.0.0.1") && is_loopback("localhost") && is_loopback("[::1]") && !is_loopback("10.0.0.1"));
+    }
+
+    #[test]
+    fn far_ends() {
+        let hex = "ab".repeat(32);
+        match rdp_far_end("Win11.example.test", 3389, Some("WIN11"), &hex) {
+            FarEnd::Evidence { evidence, .. } => {
+                assert_eq!(evidence.address, "win11.example.test:3389");
+                assert_eq!(evidence.machine_name.as_deref(), Some("WIN11"));
+                assert_eq!(evidence.fingerprints[0].kind, FingerprintKind::RdpCertificate);
+                assert_eq!(evidence.fingerprints[0].value, format!("SHA256:{hex}"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(rdp_far_end("h", 3389, None, "nothex"), FarEnd::Unknown { .. }));
+        let fps = vec!["SHA256:FaKeKeYfOrTeStS0nLy (ED25519)".to_string()];
+        match vnc_far_end(Some(("admin@web01.example.test:2222", "localhost:5901", &fps))) {
+            FarEnd::Evidence { evidence, .. } => {
+                assert_eq!(evidence.address, "web01.example.test:2222");
+                assert_eq!(evidence.machine_name, None);
+                assert_eq!((evidence.fingerprints[0].kind, evidence.fingerprints[0].algorithm.as_str()), (FingerprintKind::SshHostKey, "ED25519"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(vnc_far_end(Some(("admin@jump:22", "10.0.0.7:5900", &fps))), FarEnd::Address { host, .. } if host == "10.0.0.7"));
+        assert!(matches!(vnc_far_end(None), FarEnd::Unknown { .. }));
+        assert!(matches!(web_far_end("https://grafana.example.test"), FarEnd::Address { host, .. } if host == "grafana.example.test"));
+        assert!(matches!(web_far_end("http://127.0.0.1:3000"), FarEnd::Unknown { .. }));
+        assert!(matches!(web_far_end("about:blank"), FarEnd::Unknown { .. }));
+        assert!(matches!(web_far_end("null"), FarEnd::Unknown { .. }));
+    }
+}

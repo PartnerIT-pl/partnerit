@@ -1,13 +1,15 @@
-//! One collection run on a host through its SSH session.
+//! One collection run on a host through its SSH session, or through the PowerShell worker of its RDP session.
 //!
-//! 1. The session's host is found in the registry (see [`crate::KnowledgeLayer`]); a host the registry is not sure of
-//!    is not collected.
+//! 1. The session's host is found in the registry (see [`crate::KnowledgeLayer`] and [`crate::sources`]); a host the
+//!    registry is not sure of is not collected. VNC and web sessions run no commands and collect nothing.
 //! 2. The user's switches: a collection turned off types nothing.
-//! 3. The platform: one read-only probe, `uname -s`, labelled `kb.platform`. The SSH layer knows the shell (always a
+//! 3. The platform. Over RDP it is Windows; one read-only probe ([`partnerit_kb::WINDOWS_ADMIN_PROBE`], labelled
+//!    `kb.admin`) says whether the account has an administrator's rights, which the privileged collectors need. Over
+//!    SSH: one read-only probe, `uname -s`, labelled `kb.platform`. The SSH layer knows the shell (always a
 //!    POSIX shell: other shells fail its detection) and the host name, not the system. The probe's identity says
 //!    whether the session runs as root now (it is read with this command, so it is current also after a
 //!    `tmux_ssh_su`). A platform without collectors over SSH (anything but Linux and FreeBSD) collects nothing and
-//!    says so.
+//!    says so (a Windows host is described through its RDP session).
 //! 4. [`partnerit_kb::plan`] with the switched-off collectors and the root flag; collectors still fresh are skipped unless
 //!    `refresh` is given.
 //! 5. Each command goes through [`partnerit_ssh::SshManager::run_labelled`]: the checks of `tmux_ssh_run` (the user's
@@ -18,10 +20,13 @@
 //!    is recognised: [`partnerit_kb::parse`] marks an output that reaches the bound incomplete). The pipe's exit code is
 //!    `head`'s; the end mark `== end` is what proves a whole output. The marker protocol of `partnerit-term-proto` returns
 //!    only the command's own output (not the echoed command, not the prompt), and that goes to
-//!    [`partnerit_kb::Kb::record_run`].
+//!    [`partnerit_kb::Kb::record_run`]. Over RDP each command goes through the source's
+//!    [`crate::SessionSource::run_powershell`] (for the application, `RdpManager::exec_labelled`: the lease, the pause,
+//!    the guard without an approval, the running worker), recorded as `rdp_exec_sent` / `rdp_exec_result` with `tool`
+//!    and `label`; its output is cut here to the collector's bound.
 //! 6. A command that fails (refused by the guard, timed out, a broken protocol) is recorded as an incomplete run.
-//!    A time-out leaves the terminal marked BLOCKED by the SSH layer, as for `tmux_ssh_run`: the collection stops
-//!    there and the report says how to recover. It also stops when the session is no longer at a free prompt, when
+//!    A time-out leaves the terminal marked BLOCKED by the SSH layer, as for `tmux_ssh_run` (over RDP the worker is
+//!    still busy with the command): the collection stops there and the report says how to recover. It also stops when the session is no longer at a free prompt, when
 //!    the user pauses it, when another conversation has taken it, or when the time budget is spent (checked before
 //!    each command; a running command is never cut, which would leave the terminal blocked). What did not run is
 //!    listed as `not_run`.
@@ -39,12 +44,21 @@ use partnerit_systems::{Host, System};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::layer::{age_text, host_label, parse_ts, HostOf, KnowledgeLayer};
+use crate::layer::{age_text, host_label, parse_ts, HostOf, KnowledgeLayer, SessionRef};
+use crate::sources::SessionSource;
 
 /// The tool name in the audit records and incidents of a collection.
 pub const COLLECT_TOOL: &str = "kb_collect";
 /// The label of the platform probe.
 pub const PLATFORM_PROBE: &str = "uname -s";
+/// The kinds of a command channel's failure that mean nothing ran: the collection stops before the next collector.
+const NOTHING_RAN: &[&str] = &["paused_by_user", "paused", "held_by_other_conversation", "no_session", "session_ended", "connecting", "no_worker", "locked", "drive_failed"];
+
+/// The channel the collectors' commands go through.
+enum Channel {
+    Ssh(std::sync::Arc<partnerit_ssh::SshManager>),
+    PowerShell(std::sync::Arc<dyn SessionSource>),
+}
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Who asked: the calling conversation and its call.
@@ -60,6 +74,8 @@ pub struct Caller {
 #[derive(Debug, Clone, Default)]
 pub struct CollectRequest {
     pub session: Option<String>,
+    /// `ssh` or `rdp`, when the session's name alone does not say it.
+    pub protocol: Option<String>,
     /// Only these collectors (by id); `None`: every collector of the platform.
     pub collectors: Option<Vec<String>>,
     /// Run collectors even when their last complete run is within the freshness window.
@@ -111,6 +127,8 @@ impl CollectorReport {
 #[derive(Debug, Clone, Serialize)]
 pub struct CollectReport {
     pub session: String,
+    /// `ssh` or `rdp`.
+    pub protocol: &'static str,
     pub host: String,
     pub host_label: String,
     /// The systems of the host, `{id, name, prefix}` each, in placement order; empty while it has none. The facts of the
@@ -192,20 +210,34 @@ impl KnowledgeLayer {
     /// probe, when it failed).
     pub async fn collect(&self, caller: &Caller, req: &CollectRequest) -> Result<CollectReport, Refusal> {
         let started = Instant::now();
-        let ssh = self.ssh().ok_or_else(|| Refusal::new("no_ssh", "The SSH layer is not available."))?;
         let who = &caller.conversation;
-        let session = ssh.session_name(who, req.session.as_deref()).map_err(|f| Refusal::from_fail(&f))?;
+        let sref: SessionRef = self.find_session(who, req.session.as_deref(), req.protocol.as_deref()).map_err(|(code, why)| Refusal::new(code, why))?;
+        let channel = match &sref.source {
+            None => Channel::Ssh(self.ssh().ok_or_else(|| Refusal::new("no_ssh", "The SSH layer is not available."))?),
+            Some(src) if src.runs_powershell() => Channel::PowerShell(src.clone()),
+            Some(_) => {
+                return Err(Refusal::new(
+                    "unsupported_protocol",
+                    format!("A {} session runs no commands, so nothing is collected through it. Record what you see in it with kb_fact.", sref.protocol),
+                ))
+            }
+        };
+        let session = sref.name.clone();
         if let Some(ids) = &req.collectors {
             let unknown: Vec<&String> = ids.iter().filter(|i| partnerit_kb::collector(i).is_none()).collect();
             if !unknown.is_empty() || ids.is_empty() {
-                let known: Vec<&str> = collectors().iter().filter(|c| c.platform != Platform::Windows).map(|c| c.id).collect();
+                let (over, known): (&str, Vec<&str>) = match channel {
+                    Channel::Ssh(_) => ("SSH", collectors().iter().filter(|c| c.platform != Platform::Windows).map(|c| c.id).collect()),
+                    Channel::PowerShell(_) => ("RDP", collectors().iter().filter(|c| c.platform == Platform::Windows).map(|c| c.id).collect()),
+                };
                 return Err(Refusal::new(
                     "usage",
-                    format!("Unknown collector(s): {}. Known over SSH: {}. Leave `collectors` out to run them all.", unknown.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>().join(", "), known.join(", ")),
+                    format!("Unknown collector(s): {}. Known over {over}: {}. Leave `collectors` out to run them all.", unknown.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>().join(", "), known.join(", ")),
                 ));
             }
         }
-        let host = match self.host_of_session(&session) {
+        let session_key = self.session_key_of(&sref);
+        let host = match self.host_of(&sref) {
             HostOf::Known(h) => h,
             HostOf::Refused { status, message } => return Err(Refusal::new(status, message)),
         };
@@ -222,6 +254,7 @@ impl KnowledgeLayer {
         };
         let mut report = CollectReport {
             session: session.clone(),
+            protocol: sref.protocol,
             host: host.id.clone(),
             host_label: host_label(&host),
             systems: systems.iter().map(KnowledgeLayer::system_json).collect(),
@@ -242,18 +275,28 @@ impl KnowledgeLayer {
             return Ok(report);
         }
 
-        // The platform probe: the first thing typed, after the pause and lease checks of the SSH layer.
-        let probe = ssh.run_labelled(who, &session, PLATFORM_PROBE, PROBE_TIMEOUT, COLLECT_TOOL, "kb.platform").await.map_err(|f| Refusal::from_fail(&f))?;
-        report.root = probe.identity.starts_with("0:");
-        let Some(platform) = platform_of(&probe.output) else {
-            let seen: String = probe.output.trim().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(40).collect();
-            report.outcome = "unsupported_platform";
-            report.message = format!(
-                "The host reports the system {seen:?}. Collectors over SSH exist for Linux and FreeBSD only, so nothing was collected. (Windows hosts are described through RDP, which is not wired to the knowledge base yet.)"
-            );
-            report.seconds = started.elapsed().as_secs_f64();
-            self.record_collected(caller, &session, &host, &systems, &report);
-            return Ok(report);
+        // The platform probe: the first thing sent, after the pause and lease checks of the channel.
+        let platform = match &channel {
+            Channel::Ssh(ssh) => {
+                let probe = ssh.run_labelled(who, &session, PLATFORM_PROBE, PROBE_TIMEOUT, COLLECT_TOOL, "kb.platform").await.map_err(|f| Refusal::from_fail(&f))?;
+                report.root = probe.identity.starts_with("0:");
+                let Some(platform) = platform_of(&probe.output) else {
+                    let seen: String = probe.output.trim().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(40).collect();
+                    report.outcome = "unsupported_platform";
+                    report.message = format!(
+                        "The host reports the system {seen:?}. Collectors over SSH exist for Linux and FreeBSD only, so nothing was collected. A Windows host is described through its RDP session: kb_collect with that session."
+                    );
+                    report.seconds = started.elapsed().as_secs_f64();
+                    self.record_collected(caller, &session, session_key.as_deref(), &host, &systems, &report);
+                    return Ok(report);
+                };
+                platform
+            }
+            Channel::PowerShell(src) => {
+                let probe = src.run_powershell(who, &session, partnerit_kb::WINDOWS_ADMIN_PROBE, PROBE_TIMEOUT, COLLECT_TOOL, "kb.admin").await.map_err(|f| Refusal::new(f.kind, f.message))?;
+                report.root = probe.output.trim().eq_ignore_ascii_case("true");
+                Platform::Windows
+            }
         };
         report.platform = Some(platform.as_str());
 
@@ -267,11 +310,11 @@ impl KnowledgeLayer {
                 continue;
             }
             let Some(cmd) = planned.iter().find(|p| p.collector == c.id) else {
-                report.collectors.push(CollectorReport::new(
-                    c.id,
-                    Status::Skipped,
-                    Some("needs root; the session does not run as root (tmux_ssh_su, then kb_collect with this collector, to include it)".into()),
-                ));
+                let why = match channel {
+                    Channel::Ssh(_) => "needs root; the session does not run as root (tmux_ssh_su, then kb_collect with this collector, to include it)",
+                    Channel::PowerShell(_) => "needs an administrator's rights; the RDP session's account has none (a session of an administrator account includes it)",
+                };
+                report.collectors.push(CollectorReport::new(c.id, Status::Skipped, Some(why.into())));
                 continue;
             };
             if !req.refresh {
@@ -307,11 +350,17 @@ impl KnowledgeLayer {
                 continue;
             }
             let t0 = Instant::now();
-            let r = ssh.run_labelled(who, &session, &wrapped_command(c), Duration::from_secs(u64::from(c.timeout_secs)), COLLECT_TOOL, &c.collector).await;
+            let timeout = Duration::from_secs(u64::from(c.timeout_secs));
+            let r: Result<(String, Option<i32>), (String, String)> = match &channel {
+                Channel::Ssh(ssh) => ssh.run_labelled(who, &session, &wrapped_command(c), timeout, COLLECT_TOOL, &c.collector).await.map(|o| (o.output, Some(o.exit_code))).map_err(|f| (f.kind.to_string(), f.message)),
+                // The PowerShell commands are sent as they are: they print one JSON document and silence their own
+                // errors (`$ErrorActionPreference`); the bound is applied to the output below.
+                Channel::PowerShell(src) => src.run_powershell(who, &session, &c.command, timeout, COLLECT_TOOL, &c.collector).await.map(|o| (o.output, o.exit_code)).map_err(|f| (f.kind, f.message)),
+            };
             let mut entry = CollectorReport::new(&c.collector, Status::Run, None);
             let (output, exit_code) = match r {
-                Ok(o) => {
-                    let mut out = o.output;
+                Ok((out, exit_code)) => {
+                    let mut out = out;
                     if out.len() > c.max_output_bytes {
                         let mut end = c.max_output_bytes;
                         while !out.is_char_boundary(end) {
@@ -319,18 +368,23 @@ impl KnowledgeLayer {
                         }
                         out.truncate(end);
                     }
-                    (out, Some(o.exit_code))
+                    (out, exit_code)
                 }
-                Err(f) => {
-                    let nothing_ran = matches!(f.kind, "paused_by_user" | "held_by_other_conversation" | "no_session" | "session_ended" | "connecting");
-                    if nothing_ran {
-                        let why = format!("{}: {}", f.kind, short(&f.message));
+                Err((kind, message)) => {
+                    if NOTHING_RAN.contains(&kind.as_str()) {
+                        let why = format!("{kind}: {}", short(&message));
                         stopped = Some(format!("the collection stopped: {why}"));
                         report.collectors.push(CollectorReport::new(&c.collector, Status::NotRun, Some(why)));
                         continue;
                     }
+                    if matches!(channel, Channel::PowerShell(_)) && kind == "timeout" {
+                        stopped = Some(format!(
+                            "the collection stopped: {} took longer than {} s and the worker may still be running it; check it with tmux_rdp_worker (action status) before using the session",
+                            c.collector, c.timeout_secs
+                        ));
+                    }
                     entry.status = Status::Failed;
-                    entry.reason = Some(format!("{}: {}", f.kind, short(&f.message)));
+                    entry.reason = Some(format!("{kind}: {}", short(&message)));
                     (String::new(), None)
                 }
             };
@@ -343,7 +397,7 @@ impl KnowledgeLayer {
                     entry.gone = outcome.gone;
                     entry.secrets = outcome.secrets.len();
                     for s in &outcome.secrets {
-                        self.incidents.record(self.collect_incident(caller, &session, &host, s, &c.collector));
+                        self.incidents.record(self.collect_incident(caller, session_key.clone(), &host, s, &c.collector));
                     }
                     if entry.status == Status::Run && !outcome.complete {
                         let why: Vec<String> = outcome.unparsed.iter().filter(|u| u.part == "(output)").map(|u| u.reason.clone()).collect();
@@ -361,7 +415,7 @@ impl KnowledgeLayer {
             entry.seconds = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
             let failed = entry.status == Status::Failed;
             report.collectors.push(entry);
-            if failed {
+            if let (true, Channel::Ssh(ssh)) = (failed && stopped.is_none(), &channel) {
                 // The session must still be at a free prompt for the next command; a time-out leaves it BLOCKED.
                 let state = ssh.list().into_iter().find(|s| s.name == session).map(|s| s.state).unwrap_or("CLOSED");
                 if state != "READY" {
@@ -403,13 +457,12 @@ impl KnowledgeLayer {
             report.message.push_str(&format!(" Stopped early: {why}."));
         }
         report.seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-        self.record_collected(caller, &session, &host, &systems, &report);
+        self.record_collected(caller, &session, session_key.as_deref(), &host, &systems, &report);
         Ok(report)
     }
 
-    fn collect_incident(&self, caller: &Caller, session: &str, host: &Host, s: &partnerit_kb::SecretHit, collector: &str) -> Incident {
+    fn collect_incident(&self, caller: &Caller, key: Option<String>, host: &Host, s: &partnerit_kb::SecretHit, collector: &str) -> Incident {
         let user = self.ssh().and_then(|m| m.settings().user_id.clone());
-        let key = self.ssh().and_then(|m| m.session_key(session));
         Incident {
             id: incident_id(),
             who: Who { user, conversation: Some(caller.conversation.clone()) },
@@ -438,7 +491,7 @@ impl KnowledgeLayer {
         }
     }
 
-    fn record_collected(&self, caller: &Caller, session: &str, host: &Host, systems: &[System], r: &CollectReport) {
+    fn record_collected(&self, caller: &Caller, session: &str, session_key: Option<&str>, host: &Host, systems: &[System], r: &CollectReport) {
         let ssh = self.ssh();
         let ctx = Context {
             user_id: ssh.as_ref().and_then(|m| m.settings().user_id.clone()),
@@ -446,12 +499,12 @@ impl KnowledgeLayer {
             // The audit context holds one system: the host's only one; with several, `data.systems` lists them all.
             system_id: if let [only] = systems { Some(only.id.clone()) } else { None },
             host_id: Some(host.id.clone()),
-            session_key: ssh.as_ref().and_then(|m| m.session_key(session)),
+            session_key: session_key.map(str::to_string),
         };
         let count = |st: Status| r.collectors.iter().filter(|c| c.status == st).count();
         let sum = |f: fn(&CollectorReport) -> usize| r.collectors.iter().map(f).sum::<usize>();
         let data = json!({
-            "session": session, "host": host.id, "systems": systems.iter().map(|s| &s.id).collect::<Vec<_>>(), "platform": r.platform, "root": r.root, "outcome": r.outcome,
+            "session": session, "protocol": r.protocol, "host": host.id, "systems": systems.iter().map(|s| &s.id).collect::<Vec<_>>(), "platform": r.platform, "root": r.root, "outcome": r.outcome,
             "run": count(Status::Run), "fresh": count(Status::Fresh), "skipped": count(Status::Skipped), "failed": count(Status::Failed),
             "not_run": count(Status::NotRun), "added": sum(|c| c.added), "superseded": sum(|c| c.superseded), "gone": sum(|c| c.gone),
             "to_confirm": sum(|c| c.to_confirm), "secrets": sum(|c| c.secrets), "seconds": r.seconds,

@@ -1314,7 +1314,7 @@ impl RdpManager {
         }
         s.ctx.note_send();
         let id = worker::new_job_id();
-        let run = match self.run_job(s, who, &id, command, tmo, false).await {
+        let run = match self.run_job(s, who, &id, command, tmo, false, None).await {
             Ok(r) => r,
             Err(f) if !notes.is_empty() => return Err(f.with("notes", json!(notes))),
             Err(f) => return Err(f),
@@ -1343,6 +1343,50 @@ impl RdpManager {
         Ok(v)
     }
 
+    /// Runs one read-only PowerShell command through the worker for another layer of the application on an agent's
+    /// behalf (the knowledge base's Windows collectors), with the checks of `exec` in the same order: the lease of
+    /// `who`, a connected session, the user's pause, the guard, a running worker, one action at a time. The job's
+    /// `rdp_exec_sent` and `rdp_exec_result` records also carry `tool` and `label`.
+    ///
+    /// Differences from `exec`, as `SshManager::run_labelled` differs from `tmux_ssh_run`: there is no approval gate (a
+    /// command the guard would hold or refuse is refused, fail closed: these commands are read-only), and the output
+    /// is returned as the worker wrote it, NOT redacted, so the caller's own secret check sees it and raises the
+    /// incidents. The caller must not hand it to a model or write it anywhere before redacting it. The session's
+    /// PowerShell log gets the redacted output.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn exec_labelled(&self, who: &ConversationId, name: &str, command: &str, timeout: Duration, tool: &'static str, label: &str) -> Result<LabelledExec, Fail> {
+        let s = self.resolve(who, Some(name))?;
+        let _t = self.lease(&s, who, timeout + Duration::from_secs(30))?;
+        self.connected(&s)?;
+        self.not_paused(&s)?;
+        if let Some(block) = guard::decide_powershell(command) {
+            let why = match &block {
+                Block::Secret(rule) => format!("it looks like it holds a secret (rule {rule})"),
+                Block::NeedsApproval { rule: Some(rule), .. } => format!("the guard would hold it for approval (rule {rule})"),
+                Block::NeedsApproval { risks, .. } => format!("the guard would hold it for approval ({})", risks.join(", ")),
+            };
+            record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_refused", json!({"tool": tool, "label": label, "reason": why}));
+            return Err(Fail::new(code::BLOCKED, "blocked", format!("The {label} command of {tool} was not sent: {why}. Commands of other layers are read-only and pass no approval.")).with("session", json!(s.name())));
+        }
+        let st = s.share.alive().await;
+        let WorkerState::Running(_) = st else {
+            return Err(Fail::new(
+                code::NOT_AVAILABLE,
+                "no_worker",
+                format!("The PowerShell worker is not running ({}): nothing was sent. Start it: tmux_rdp_worker with action start.", st.describe()),
+            )
+            .with("session", json!(s.name())));
+        };
+        let _g = self.action(&s).await?;
+        self.not_paused(&s)?;
+        s.ctx.note_send();
+        let id = worker::new_job_id();
+        let run = self.run_job(&s, who, &id, command, timeout, false, Some((tool, label))).await?;
+        let red = partnerit_secrets::redact(run.output.as_deref().unwrap_or("")).text;
+        self.append_ps_log(&s, &worker::ps_log_entry(&now_text(), who.id8(), &id, &run.exit_code.to_string(), command, &red));
+        Ok(LabelledExec { exit_code: run.exit_code, output: run.output })
+    }
+
     fn append_ps_log(&self, s: &RdpSession, entry: &str) {
         use std::io::Write as _;
         let p = s.share.path(&s.ps_log);
@@ -1351,11 +1395,20 @@ impl RdpManager {
         }
     }
 
-    /// Submits a job and waits for its end (the polling of `cmd_exec`). `internal`: the gate's measurement.
-    async fn run_job(&self, s: &RdpSession, who: &ConversationId, id: &str, command: &str, tmo: Duration, internal: bool) -> Result<JobResult, Fail> {
+    /// Submits a job and waits for its end (the polling of `cmd_exec`). `internal`: the gate's measurement. `label`: the
+    /// tool and label of another layer's command ([`RdpManager::exec_labelled`]), added to the job's records.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_job(&self, s: &RdpSession, who: &ConversationId, id: &str, command: &str, tmo: Duration, internal: bool, label: Option<(&str, &str)>) -> Result<JobResult, Fail> {
         s.share.submit(id, who.as_str(), command).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The job could not be written to the share: {e}. Nothing was sent.")))?;
         let shown_cmd = if internal { "(impact measurement of the approval gate, read-only)" } else { command };
-        record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_sent", json!({"job": id, "command": shown_cmd, "internal": internal}));
+        let labelled = |mut v: Value| {
+            if let Some((tool, l)) = label {
+                v["tool"] = json!(tool);
+                v["label"] = json!(l);
+            }
+            v
+        };
+        record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_sent", labelled(json!({"job": id, "command": shown_cmd, "internal": internal})));
         let start = Instant::now();
         loop {
             if s.share.done_exists(id) {
@@ -1369,7 +1422,13 @@ impl RdpManager {
                 s.share.finish(id);
                 let exit_code = worker::parse_done(&text);
                 let output = s.share.output(id);
-                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_result", json!({"job": id, "exit_code": exit_code, "output_bytes": output.as_ref().map(String::len), "internal": internal}));
+                record_with(
+                    &self.audit,
+                    &s.ctx.context_for(who),
+                    &s.name(),
+                    "rdp_exec_result",
+                    labelled(json!({"job": id, "exit_code": exit_code, "output_bytes": output.as_ref().map(String::len), "internal": internal})),
+                );
                 return Ok(JobResult { exit_code, output });
             }
             if start.elapsed() >= tmo {
@@ -1503,6 +1562,14 @@ struct JobResult {
     output: Option<String>,
 }
 
+/// The result of [`RdpManager::exec_labelled`].
+#[derive(Debug, Clone)]
+pub struct LabelledExec {
+    pub exit_code: i32,
+    /// The job's output as the worker wrote it, NOT redacted; `None` when there was no output file.
+    pub output: Option<String>,
+}
+
 /// The gate's PowerShell measurement through the session's worker (the original ran it as `rdp.sh exec -t 25`). The
 /// script is the gate's own read-only one; it goes as an internal job (recorded, not in the PowerShell log, not
 /// counted as input).
@@ -1525,7 +1592,7 @@ impl PowerShellExecutor for WorkerExecutor<'_> {
     fn run<'a>(&'a self, script: &'a str, timeout: Duration) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
         Box::pin(async move {
             let id = worker::new_job_id();
-            match self.mgr.run_job(&self.s, &self.who, &id, script, timeout, true).await {
+            match self.mgr.run_job(&self.s, &self.who, &id, script, timeout, true, None).await {
                 Ok(r) => Ok(ExecOutput { exit_code: r.exit_code, stdout: r.output.unwrap_or_default(), server: Some(self.s.server()), ..ExecOutput::default() }),
                 Err(f) if f.code == code::TIMEOUT => Ok(ExecOutput { exit_code: 124, server: Some(self.s.server()), timed_out_after_secs: Some(timeout.as_secs()), ..ExecOutput::default() }),
                 Err(f) => Err(ExecError::Failed(f.message)),

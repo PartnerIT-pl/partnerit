@@ -1,7 +1,8 @@
 //! The generated `ARCHITECTURE.md`: how things are, read from the systems, in the shape of the owner's knowledge
 //! base (header with name, role, "State as of" and sources; identification, nodes and resources, storage, network
 //! and addresses, listening ports, software with exact versions, services, containers, access and identity,
-//! updates, firewall; "to be confirmed" items; sources), then the notes, kept apart from the facts.
+//! updates, firewall; the facts agents recorded, with their conflicts; "to be confirmed" items; sources), then the
+//! notes, kept apart from the facts.
 //!
 //! The text depends only on the stored facts, runs and notes and on the caller's catalogue: no clock is read, so
 //! rendering twice without new data gives the same bytes. "State as of" is the date of the newest collector run.
@@ -14,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::kb::{HostState, Inner};
-use crate::model::{short_id, Catalog, Confidence, Fact, Note, NoteKind, Target, Value};
+use crate::model::{short_id, AgentFact, Catalog, Confidence, Fact, Note, NoteKind, Target, Value};
 
 /// The line between the generated facts and the notes.
 /// The notes below it are rendered from `notes.jsonl`, which only grows: regeneration never loses a note, but text
@@ -285,6 +286,56 @@ fn render_host_section(ctx: &Ctx, section: &str, facts: &[&Fact], out: &mut Stri
     }
 }
 
+/// The systems whose placement facts and notes a document shows for `host`: the system of a system's document, the
+/// host's current systems in a host's document.
+pub(crate) fn shown_systems(catalog: &Catalog, target: &Target, host: &str) -> Vec<String> {
+    match target {
+        Target::System(s) => vec![s.clone()],
+        Target::Host(_) => catalog.systems_of(host).to_vec(),
+        Target::Area(_) => Vec::new(),
+    }
+}
+
+/// Where an agent's fact came from, for a reader: `rdp session ai-win11`, `web`.
+pub(crate) fn fact_route(f: &AgentFact) -> String {
+    match &f.session {
+        Some(s) => format!("{} session {s}", f.protocol),
+        None => f.protocol.clone(),
+    }
+}
+
+/// The table of the agents' facts of one host: each value with what the collectors read for the same key.
+fn render_agent_facts(ctx: &Ctx, catalog: &Catalog, state: &HostState, facts: &[&AgentFact], out: &mut String) {
+    out.push_str("| Item | Value | Recorded | Basis |
+|---|---|---|---|
+");
+    for f in facts {
+        let mut value = cell(&f.value.display());
+        if let Some(c) = state.current.get(&f.key) {
+            if c.value.display() == f.value.display() {
+                let _ = write!(value, " (agrees with the collected value, {})", ctx.src(c));
+            } else {
+                let _ = write!(value, " (**conflict:** the collected value {} ({}) is the one shown above)", code(&cell(&show(&c.key, &c.value))), ctx.src(c));
+            }
+        }
+        let place = match &f.system_id {
+            Some(s) => format!(" · in the system {}", cell(&system_name(catalog, s))),
+            None => String::new(),
+        };
+        let _ = writeln!(
+            out,
+            "| {} ({}) | {value} | {} · {} · {}{place} | {} |",
+            code(&f.key),
+            f.subject.as_str(),
+            date(&f.recorded_at),
+            code(&f.author),
+            cell(&fact_route(f)),
+            cell(&f.basis)
+        );
+    }
+    out.push('\n');
+}
+
 fn note_line(n: &Note, out: &mut String) {
     let (kind, basis) = match n.kind {
         NoteKind::Observation => ("observation", "Seen"),
@@ -430,6 +481,24 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: &Catalog) -> Strin
             let _ = writeln!(out, "## {title}\n");
             out.push_str(&body);
         }
+    }
+
+    // The agents' facts, beside the collected ones and never mixed with them: per host its own and those of the
+    // placements this document shows.
+    let mut body = String::new();
+    for h in &hosts {
+        let facts = inner.agent_facts_of(h, &shown_systems(catalog, target, h));
+        if facts.is_empty() {
+            continue;
+        }
+        if multi {
+            let _ = writeln!(body, "### {}\n", host_name(inner, catalog, h).replace('\n', " "));
+        }
+        render_agent_facts(&ctx, catalog, state(h), &facts, &mut body);
+    }
+    if !body.is_empty() {
+        out.push_str("## Facts recorded by agents\n\nWhat agents learned about the architecture while they worked (over SSH, RDP, VNC, web panels or a local shell), each with the date, the conversation, the session it came from and its basis. A collector's value of the same key wins: it is the one shown above, and a different value here is marked as a conflict.\n\n");
+        out.push_str(&body);
     }
 
     let to_confirm: Vec<&Fact> = hosts.iter().flat_map(|h| state(h).current.values()).filter(|f| f.confidence == Confidence::ToConfirm).collect();

@@ -1298,6 +1298,9 @@ mod tests {
             "kb_system", "kb_search", "kb_collect", "kb_note", "`knowledge` field", "exist only when your tool list has them", "Never put a secret in a note",
             // A host in several systems (job-1tm.2).
             "knowledge.systems", "system_required", "not_in_system",
+            // Knowledge from all work (job-4lj.73): facts from every channel, web panels included, the RDP collection, the person decides
+            // an ambiguous host.
+            "kb_fact", "web administration panel", "Telnet or serial console", "also when your task was about", "serves the panel", "record it at once", "`conflict`", "with the RDP session", "host_ambiguous", "Never put a secret in a note or a fact",
             // The browser of work package 8.5: what it is for, how it is opened, the work loop, new sites, credentials,
             // approvals, and that it replaces every other browser.
             "web administration panel", "tmux_web_open", "`purpose`", "tmux_web_snapshot", "last snapshot of this conversation",

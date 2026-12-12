@@ -71,9 +71,11 @@ a Mac.
     <img alt="The Audit view, verified: 160 records. Among the newest: a session opened, an agent stopped, a failed su to root on web-01.example.test, a secret detected by the rule github_token whose text is not recorded, and a command held for approval, rm -rf /srv/demo-app/releases/2026-11-*, unfolded to show its fields" src="branding/screenshot-audit-light.png" width="720">
   </picture>
 
-- **Agents remember the systems they work on.** Read-only collectors gather facts about each Linux host into a
-  knowledge base with a generated architecture description, and each system has its own [Beads](https://github.com/gastownhall/beads)
-  issue database that the agents read and write.
+- **Agents remember the systems they work on.** Read-only collectors gather facts about each Linux host (over SSH) and
+  Windows host (over RDP) into a knowledge base with a generated architecture description; whatever an agent notices
+  about the environment while it works, in a terminal, on a remote desktop or in a web administration panel, it
+  records there as well, also when its task was about something else. Each system
+  has its own [Beads](https://github.com/gastownhall/beads) issue database that the agents read and write.
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-systems-dark.png">
@@ -109,7 +111,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Audit view | what the agents and the application did on this workstation, with the integrity of the log | works on Linux; local file only, no export |
 | Secret-leak control | detection, redaction, an incident to confirm or dismiss, a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
 | System identity | hosts recognised by their SSH host key (or RDP certificate), grouped into named systems, shared through the server | in progress |
-| Knowledge base | collected facts and a generated architecture description per system, as agent memory | in progress: Linux collectors verified; Systems view built |
+| Knowledge base | collected facts, facts agents record during any work, and a generated architecture description per system, as agent memory | in progress: Linux collectors verified, Windows collectors over RDP not yet run on a real host; Systems view built; the server does not show the agents' facts yet |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; the issue panel in the window is not built |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window takes the colours and the light or dark mode of the current theme and changes with it; colours too close to read are made lighter or darker (WCAG 2.2 limits); "Follow the Omarchy theme" in Settings turns it off | in progress: checked in the page preview with copies of four Omarchy themes, not yet in a window run on Omarchy |
@@ -270,11 +272,26 @@ web03."), and the host's detail says the same under "Duplicate keys", each other
 registry list and system page show the mark with the same words as its hover title and as a line under the host; a
 host the viewer may not read is counted ("and 1 other host") but not named.
 
-The knowledge layer runs read-only collectors through the host's guarded SSH session (`kb_collect`), visible in the
-terminal and audited command by command; `kb_system`, `kb_search` and `kb_note` read and annotate the knowledge base,
-and `tmux_ssh_connect` returns a digest with the open issues of the host's systems. The Linux collectors are verified in
-Debian and Rocky Linux containers; the FreeBSD ones were not run on a real host and the Windows ones are not run. The
-Systems view shows each system's generated `ARCHITECTURE.md`, its notes and the collection settings.
+The knowledge layer runs read-only collectors (`kb_collect`) through the host's guarded SSH session, visible in the
+terminal and audited command by command, and on a Windows host through the PowerShell worker of its RDP session,
+audited job by job. `kb_system`, `kb_search`, `kb_note` and `kb_fact` read and annotate the knowledge base for a session
+of any protocol: the host of an RDP session is found by its certificate and computer name, the host of a VNC session by
+the SSH host key of its tunnel's host (or the VNC server's address), the host of a web session by the page's origin.
+When that does not name exactly one host, nothing is recorded until you tell the agent which host it is.
+
+Whatever an agent notices about a host's or a system's architecture while it works, over any channel (a terminal, a
+remote desktop, a web administration panel that shows interfaces, enabled services or the hosts it manages), it
+records at once with `kb_fact`, also when its task was about something else: kept beside the collected facts with the
+date, the conversation, the session and channel it came from, and the basis. The channel is an open name (`ssh`,
+`rdp`, `vnc`, `web`, `local`, ...), so a new kind of console records facts without a change to the stored ones. A
+fact seen in a web panel lands on the host that serves the panel. A collected value of the same key wins, and the
+document and the digest mark a different agent's value as a conflict. Agents' facts are audited as `kb_fact_added`, and a
+fact with a secret is refused. `tmux_ssh_connect` returns a digest with the open issues of the host's systems.
+
+The Linux collectors are verified in Debian and Rocky Linux containers; the FreeBSD ones were not run on a real host,
+and the Windows ones over RDP were not run on a real host yet. The Systems view shows each system's generated
+`ARCHITECTURE.md` (with the agents' facts), its notes and the collection settings. The agents' facts travel to the
+server with the other knowledge-base changes; the server's pages do not show them yet.
 
 Issues: the agents' `bd` tool works on a bundled, pinned `bd` 1.3.4, with one database per system, a write queue across
 conversations, allowed commands only and secrets refused. The window uploads the journals to the server, which shows
@@ -889,6 +906,9 @@ overrides the value in the file. `partnerit-server/.env.example` is for developm
   English.
 - The bundled `bd` (1.3.4) and a `bd` you installed yourself may have different database schemas: do not open the
   application's Beads databases with another version.
+- When an agent says it cannot tell which host a session is (`host_ambiguous`, `host_not_identified`), tell it the host
+  (its name or short id from the Systems view): it then records the facts with `host`. A web panel that shows many hosts,
+  such as a monitoring page, works the same way.
 - The window's lockup is drawn inline by `BrandLockup.vue` (in `partnerit-app/ui/src/components/ui/` and
   `partnerit-server/app/components/`), which copies the paths of `branding/partnerit-lockup-light.svg`.
 

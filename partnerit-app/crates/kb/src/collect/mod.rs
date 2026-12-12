@@ -198,6 +198,11 @@ impl Out {
     }
 }
 
+/// The read-only PowerShell probe run before the Windows collectors: prints `True` when the session's account runs
+/// with an administrator's rights (the privileged collectors need them), `False` otherwise. Windows has no `uname`; the
+/// platform of an RDP session is Windows by its protocol.
+pub const WINDOWS_ADMIN_PROBE: &str = "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)";
+
 /// All collector definitions.
 pub fn collectors() -> &'static [Collector] {
     static TABLE: OnceLock<Vec<Collector>> = OnceLock::new();

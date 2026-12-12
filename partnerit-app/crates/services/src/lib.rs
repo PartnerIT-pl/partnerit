@@ -15,6 +15,7 @@ pub mod dispatch;
 pub mod error;
 pub mod gate;
 pub mod inbox;
+pub mod kb_sources;
 pub mod kb_view;
 pub mod mode;
 pub mod operator;

@@ -1,0 +1,231 @@
+//! Knowledge from every protocol (job-4lj.73): the `kb_*` tools find the host of an RDP, VNC or web session through the
+//! attached sources with the SSH rules (the person decides what is ambiguous), `kb_fact` records an agent's fact with its
+//! source, and `kb_collect` runs the Windows collectors through an RDP session's PowerShell channel. The sources here are
+//! fakes with the far ends the application's adapters give; the channel answers with the Windows fixtures of
+//! `partnerit-kb`. Needs only the bundled core (no container), skipped loudly without it. All values are fake.
+
+#[path = "../../ssh/tests/common/mod.rs"]
+mod common;
+
+use common::*;
+use partnerit_identity::ConversationId;
+use partnerit_kb::Kb;
+use partnerit_kb_tools::sources::{rdp_far_end, vnc_far_end, web_far_end, BoxFuture};
+use partnerit_kb_tools::{register_tools_with, CollectRequest, FarEnd, Options, PsOutput, SessionSource, Settings, SourceFail, Status};
+use partnerit_mcp::{CliKind, Host, HostConfig};
+use partnerit_secrets::{Incident, IncidentSink};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Default)]
+struct Recorded(Mutex<Vec<Incident>>);
+
+impl IncidentSink for Recorded {
+    fn record(&self, incident: Incident) {
+        self.0.lock().unwrap().push(incident);
+    }
+}
+
+/// One protocol's sessions: name → far end. An RDP fake answers PowerShell with the fixtures and logs the labels.
+struct Fake {
+    protocol: &'static str,
+    sessions: Mutex<Vec<(String, FarEnd)>>,
+    admin: bool,
+    labels: Mutex<Vec<String>>,
+}
+
+impl Fake {
+    fn new(protocol: &'static str, sessions: Vec<(&str, FarEnd)>) -> Arc<Fake> {
+        Arc::new(Fake { protocol, sessions: Mutex::new(sessions.into_iter().map(|(n, f)| (n.to_string(), f)).collect()), admin: false, labels: Mutex::new(Vec::new()) })
+    }
+}
+
+fn fixture(collector: &str) -> Option<String> {
+    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kb/tests/fixtures/windows").join(format!("{collector}.out"))).ok()
+}
+
+impl SessionSource for Fake {
+    fn protocol(&self) -> &'static str {
+        self.protocol
+    }
+    fn sessions(&self) -> Vec<String> {
+        self.sessions.lock().unwrap().iter().map(|(n, _)| n.clone()).collect()
+    }
+    fn held_by(&self, _who: &ConversationId) -> Vec<String> {
+        Vec::new()
+    }
+    fn far_end(&self, session: &str) -> Option<FarEnd> {
+        self.sessions.lock().unwrap().iter().find(|(n, _)| n == session).map(|(_, f)| f.clone())
+    }
+    fn session_key(&self, session: &str) -> Option<String> {
+        Some(format!("{}-{session}", self.protocol))
+    }
+    fn runs_powershell(&self) -> bool {
+        self.protocol == "rdp"
+    }
+    fn run_powershell<'a>(&'a self, _who: &'a ConversationId, _session: &'a str, command: &'a str, _timeout: Duration, tool: &'static str, label: &'a str) -> BoxFuture<'a, Result<PsOutput, SourceFail>> {
+        Box::pin(async move {
+            assert_eq!(tool, "kb_collect");
+            self.labels.lock().unwrap().push(label.to_string());
+            if label == "kb.admin" {
+                assert_eq!(command, partnerit_kb::WINDOWS_ADMIN_PROBE);
+                return Ok(PsOutput { output: if self.admin { "True\r\n" } else { "False\r\n" }.into(), exit_code: Some(0) });
+            }
+            assert_eq!(Some(command), partnerit_kb::collector(label).map(|c| c.command.as_str()), "the collector's own command is sent");
+            match fixture(label) {
+                Some(out) => Ok(PsOutput { output: out, exit_code: Some(0) }),
+                None => Err(SourceFail { kind: "timeout".into(), message: "no answer in the test".into() }),
+            }
+        })
+    }
+}
+
+fn ssh_fp(v: &str) -> partnerit_systems::Fingerprint {
+    partnerit_systems::Fingerprint::new(partnerit_systems::FingerprintKind::SshHostKey, "ED25519", &format!("SHA256:{v}")).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sessions_of_every_protocol_name_their_host_and_agents_record_facts() {
+    let script = Script::new();
+    let Some(fx) = Fx::new("sessions_of_every_protocol_name_their_host_and_agents_record_facts", script, |_| {}).await else { return };
+    let data = tempfile::tempdir().unwrap();
+    let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
+    std::fs::create_dir_all(data.path().join("registry")).unwrap();
+    let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
+    let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
+    let incidents = Arc::new(Recorded::default());
+    let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
+
+    // Two hosts the registry knows from SSH: a panel host, and the host of a VNC tunnel.
+    let panel = systems.create_host(&partnerit_systems::Evidence::new("panel.example.test", 22, Some("panel"), vec![ssh_fp("cGFuZWxmYWtla2V5")])).unwrap();
+    let tunnel_host = systems.create_host(&partnerit_systems::Evidence::new("vnc-host.example.test", 22, Some("vnc-host"), vec![ssh_fp("dm5jZmFrZWtleQ")])).unwrap();
+    let shop = systems.create_system("Example shop", "shop", None, "partnerit-test-user").unwrap();
+    systems.assign(&panel.id, &shop.id).unwrap();
+
+    let cert = "ab".repeat(32);
+    let rdp = Fake::new("rdp", vec![("ai-win-example", rdp_far_end("win-example.example.test", 3389, Some("WIN-EXAMPLE"), &cert))]);
+    let tunnel_fps = vec!["SHA256:dm5jZmFrZWtleQ (ED25519)".to_string()];
+    let vnc = Fake::new(
+        "vnc",
+        vec![
+            ("ai-vnc-tunnel", vnc_far_end(Some(("admin@vnc-host.example.test:22", "localhost:5901", &tunnel_fps)))),
+            ("ai-vnc-local", vnc_far_end(None)),
+        ],
+    );
+    let web = Fake::new("web", vec![("ai-panel", web_far_end("https://panel.example.test/dashboard")), ("ai-unknown-site", web_far_end("https://nowhere.example.test"))]);
+    layer.add_session_source(rdp.clone());
+    layer.add_session_source(vnc.clone());
+    layer.add_session_source(web.clone());
+
+    let call = |tool: &'static str, args: Value| {
+        let host = host.clone();
+        async move {
+            let (text, is_error) = host.call_tool_direct(&conv(73), CliKind::Claude, tool, args.as_object().cloned()).await;
+            (serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)), is_error)
+        }
+    };
+    let code = |v: &Value| v.as_str().and_then(|t| t.split_once(':')).map(|(c, _)| c.to_string()).unwrap_or_default();
+
+    // RDP: the certificate and the computer name record a new host, as an SSH connect does.
+    let (res, err) = call("kb_fact", json!({"session": "ai-win-example", "subject": "service", "name": "W3SVC", "value": "IIS serves the intranet site", "basis": "Get-Service W3SVC printed Running"})).await;
+    assert!(!err, "{res}");
+    assert_eq!((res["protocol"].as_str(), res["key"].as_str(), res["stored"].as_bool()), (Some("rdp"), Some("service[W3SVC]"), Some(true)), "{res}");
+    let win = systems.hosts().into_iter().find(|h| h.fingerprints.iter().any(|f| f.kind == partnerit_systems::FingerprintKind::RdpCertificate)).expect("the RDP host is recorded");
+    assert_eq!(win.machine_name.as_deref(), Some("WIN-EXAMPLE"));
+    assert_eq!(res["host"].as_str(), Some(win.id.as_str()));
+    let facts = kb.agent_facts(&win.id, &[]);
+    assert_eq!(facts.len(), 1);
+    assert_eq!((facts[0].session.as_deref(), facts[0].protocol.as_str(), facts[0].author.as_str()), (Some("ai-win-example"), "rdp", format!("claude:{}", conv(73).as_str()).as_str()));
+    let added = fx.audit_records("kb_fact_added");
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(added[0]["data"]["key"], json!("service[W3SVC]"));
+    assert_eq!(added[0]["data"]["protocol"], json!("rdp"));
+    assert!(!added[0].to_string().contains("intranet site"), "the value is recorded by its length only");
+
+    // Web: the origin's host is the panel host the registry reached at that name; its system shows the fact.
+    let (res, err) = call("kb_fact", json!({"session": "ai-panel", "subject": "role", "value": "monitoring for the shop", "basis": "the dashboard title"})).await;
+    assert!(!err, "{res}");
+    assert_eq!(res["host"].as_str(), Some(panel.id.as_str()));
+    let doc = std::fs::read_to_string(kb.document_path(&partnerit_kb::Target::system(&shop.id).unwrap()).unwrap()).unwrap();
+    assert!(doc.contains("monitoring for the shop") && doc.contains("web session ai-panel"), "{doc}");
+    // kb_system with the web session describes the panel host.
+    let (res, err) = call("kb_system", json!({"session": "ai-panel"})).await;
+    assert!(!err, "{res}");
+    assert_eq!(res["session"]["protocol"], json!("web"));
+    assert!(res["document"].as_str().unwrap().contains("monitoring for the shop"));
+    // An origin no host was reached at is not identified; naming the host records the fact with the session as its source.
+    let (res, err) = call("kb_fact", json!({"session": "ai-unknown-site", "subject": "dependency", "value": "x", "basis": "y"})).await;
+    assert!(err && code(&res) == "host_not_identified", "{res}");
+    let (res, err) = call("kb_fact", json!({"session": "ai-unknown-site", "host": panel.short_id(), "subject": "dependency", "name": "nowhere.example.test", "value": "sends alerts there", "basis": "the alert settings page"})).await;
+    assert!(!err, "{res}");
+    assert_eq!((res["host"].as_str(), res["session"].as_str(), res["protocol"].as_str()), (Some(panel.id.as_str()), Some("ai-unknown-site"), Some("web")));
+    // Two hosts reached at the same name: the person decides.
+    systems.create_host(&partnerit_systems::Evidence::new("panel.example.test", 2222, Some("panel-twin"), vec![ssh_fp("dHdpbmZha2VrZXk")])).unwrap();
+    let (res, err) = call("kb_fact", json!({"session": "ai-panel", "subject": "role", "value": "x", "basis": "y"})).await;
+    assert!(err && code(&res) == "host_ambiguous" && res.to_string().contains("panel-twin"), "{res}");
+
+    // VNC: through a tunnel to the tunnel host's own display, the tunnel host's key; a direct session is this computer.
+    let (res, err) = call("kb_fact", json!({"session": "ai-vnc-tunnel", "subject": "software", "name": "xfce", "value": "desktop of the operators", "basis": "the screenshot"})).await;
+    assert!(!err, "{res}");
+    assert_eq!(res["host"].as_str(), Some(tunnel_host.id.as_str()));
+    let (res, err) = call("kb_system", json!({"session": "ai-vnc-local"})).await;
+    assert!(err && code(&res) == "host_not_identified", "{res}");
+
+    // Arguments: a secret, a system the host is not in, a fact without a host.
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let (res, err) = call("kb_fact", json!({"session": "ai-panel", "host": panel.id, "subject": "config", "value": format!("token {token}"), "basis": "y"})).await;
+    assert!(err && code(&res) == "secret_refused" && !res.to_string().contains(&token), "{res}");
+    assert_eq!(incidents.0.lock().unwrap().len(), 1);
+    let other = systems.create_system("Example mail", "mail", None, "partnerit-test-user").unwrap();
+    let (res, err) = call("kb_fact", json!({"host": panel.id, "system": "mail", "protocol": "other", "subject": "role", "value": "x", "basis": "y"})).await;
+    assert!(err && code(&res) == "not_in_system", "{res}");
+    systems.assign(&panel.id, &other.id).unwrap();
+    let (res, err) = call("kb_fact", json!({"host": panel.id, "system": "mail", "protocol": "other", "subject": "role", "value": "relay for alerts", "basis": "the user said so"})).await;
+    assert!(!err && res["system"]["prefix"] == json!("mail"), "{res}");
+    let (res, err) = call("kb_fact", json!({"host": panel.id, "subject": "role", "value": "x", "basis": "y"})).await;
+    assert!(err && code(&res) == "usage", "a fact without a session needs the protocol: {res}");
+
+    // kb_collect over RDP: the admin probe, then the Windows collectors through the channel; the privileged one is
+    // skipped for an account without an administrator's rights.
+    let caller = partnerit_kb_tools::Caller { conversation: conv(73), cli: "claude".into(), call_id: "call-73".into() };
+    let report = layer.collect(&caller, &CollectRequest { session: Some("ai-win-example".into()), ..CollectRequest::default() }).await.unwrap_or_else(|r| panic!("{}: {}", r.code, r.message));
+    assert_eq!((report.protocol, report.platform, report.root), ("rdp", Some("windows"), false), "{report:?}");
+    let labels = rdp.labels.lock().unwrap().clone();
+    assert_eq!(labels.first().map(String::as_str), Some("kb.admin"));
+    assert!(labels.iter().any(|l| l == "windows.identity") && !labels.iter().any(|l| l == "windows.features"), "{labels:?}");
+    let st = |id: &str| report.collectors.iter().find(|c| c.collector == id).map(|c| c.status);
+    assert_eq!(st("windows.identity"), Some(Status::Run));
+    assert_eq!(st("windows.features"), Some(Status::Skipped));
+    assert!(kb.facts(&win.id).iter().any(|f| f.collector == "windows.identity"), "the facts are recorded");
+    let collected = fx.audit_records("kb_collected");
+    assert_eq!(collected.last().unwrap()["data"]["protocol"], json!("rdp"));
+    assert_eq!(collected.last().unwrap()["session"], json!("rdp-ai-win-example"));
+    // VNC and web sessions run no collectors.
+    let r = layer.collect(&caller, &CollectRequest { session: Some("ai-vnc-tunnel".into()), ..CollectRequest::default() }).await;
+    assert!(matches!(&r, Err(e) if e.code == "unsupported_protocol"), "{:?}", r.err().map(|e| e.code));
+    fx.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_name_two_protocols_share_needs_the_protocol() {
+    let script = Script::new();
+    let Some(fx) = Fx::new("a_name_two_protocols_share_needs_the_protocol", script, |_| {}).await else { return };
+    let data = tempfile::tempdir().unwrap();
+    let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
+    std::fs::create_dir_all(data.path().join("registry")).unwrap();
+    let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
+    let host = Host::new(HostConfig { app_version: "test".into(), user_id: None }, fx.audit.clone());
+    let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    layer.add_session_source(Fake::new("rdp", vec![("ai-twin", rdp_far_end("twin.example.test", 3389, Some("TWIN"), &"cd".repeat(32)))]));
+    layer.add_session_source(Fake::new("vnc", vec![("ai-twin", vnc_far_end(None))]));
+    let (text, err) = host.call_tool_direct(&conv(74), CliKind::Claude, "kb_system", json!({"session": "ai-twin"}).as_object().cloned()).await;
+    assert!(err && text.starts_with("session_ambiguous: ") && text.contains("rdp") && text.contains("vnc"), "{text}");
+    let (text, err) = host.call_tool_direct(&conv(74), CliKind::Claude, "kb_system", json!({"session": "ai-twin", "protocol": "rdp"}).as_object().cloned()).await;
+    assert!(!err, "{text}");
+    let (text, err) = host.call_tool_direct(&conv(74), CliKind::Claude, "kb_system", json!({"session": "ai-twin", "protocol": "telnet"}).as_object().cloned()).await;
+    assert!(err, "an unknown protocol is refused: {text}");
+    fx.finish().await;
+}

@@ -219,6 +219,120 @@ pub struct Note {
     pub system_id: Option<String>,
 }
 
+/// What an agent's fact is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Subject {
+    /// The operating system.
+    Os,
+    /// The version of a program or component.
+    Version,
+    /// A service or daemon running on the host.
+    Service,
+    /// A port the host listens on or connects to.
+    Port,
+    /// What the host does, in general or in one system.
+    Role,
+    /// Something the host needs or serves: another host, a database, a share, an external service.
+    Dependency,
+    /// Addresses, routes, names, VLANs.
+    Network,
+    /// Disks, volumes, shares, backups.
+    Storage,
+    /// Processors, memory, the machine or its virtualisation.
+    Hardware,
+    /// Installed software.
+    Software,
+    /// A setting and where it is kept.
+    Config,
+    /// Anything else about the architecture.
+    Other,
+}
+
+impl Subject {
+    pub const ALL: [Subject; 12] = [
+        Subject::Os,
+        Subject::Version,
+        Subject::Service,
+        Subject::Port,
+        Subject::Role,
+        Subject::Dependency,
+        Subject::Network,
+        Subject::Storage,
+        Subject::Hardware,
+        Subject::Software,
+        Subject::Config,
+        Subject::Other,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Subject::Os => "os",
+            Subject::Version => "version",
+            Subject::Service => "service",
+            Subject::Port => "port",
+            Subject::Role => "role",
+            Subject::Dependency => "dependency",
+            Subject::Network => "network",
+            Subject::Storage => "storage",
+            Subject::Hardware => "hardware",
+            Subject::Software => "software",
+            Subject::Config => "config",
+            Subject::Other => "other",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Subject> {
+        Subject::ALL.into_iter().find(|x| x.as_str() == s)
+    }
+}
+
+/// The channels the application names today, for descriptions and examples: the session protocols, `local` (a shell on
+/// the core's own computer) and `other` (a document, the person, another tool). The list is not a limit: a fact's
+/// channel is any name [`is_channel_name`] accepts, so a new channel (a Telnet or a serial console) records facts with
+/// its own name and no stored fact changes.
+pub const KNOWN_CHANNELS: &[&str] = &["ssh", "rdp", "vnc", "web", "telnet", "serial", "local", "other"];
+
+/// Whether `name` is a channel name: 1 to 32 bytes of lowercase ASCII letters, digits and `-`, starting with a letter.
+pub fn is_channel_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty() && b.len() <= 32 && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// The `collector` of an agent's fact, where a collected fact names its collector (search hits, the change list).
+pub const AGENT_SOURCE: &str = "agent";
+
+/// A fact an agent recorded while it worked (`kb_fact`), kept beside the collectors' facts and never mixed with them:
+/// a collector's fact of the same key wins for display and the difference is shown as a conflict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentFact {
+    /// UUID.
+    pub id: String,
+    pub host_id: String,
+    pub subject: Subject,
+    /// A dotted key as the collectors use (`svc[nginx].role`, `net.listen[tcp/5432].process`); when the agent named none,
+    /// `<subject>` or `<subject>[<name>]`.
+    pub key: String,
+    pub value: Value,
+    /// How the agent learned it: the command and what it printed, the page or the screen it read.
+    pub basis: String,
+    /// The channel it was learned over: a channel name ([`is_channel_name`]), such as those of [`KNOWN_CHANNELS`].
+    pub protocol: String,
+    /// The session it came from (`ai-web01`), when there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// `<cli>:<conversation>`.
+    pub author: String,
+    pub recorded_at: String,
+    /// The agent's fact of the same key and place this one replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<String>,
+    /// The system of a placement's fact (the fact holds for the host within that system); `None` for a fact of the host
+    /// in every system. Filled from the directory the line is read from, as for notes.
+    #[serde(skip)]
+    pub system_id: Option<String>,
+}
+
 /// What a document, a note or a digest is about.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]

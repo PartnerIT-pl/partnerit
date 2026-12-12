@@ -1,4 +1,7 @@
-//! The agent tools `kb_collect`, `kb_system`, `kb_search` and `kb_note`.
+//! The agent tools `kb_collect`, `kb_system`, `kb_search`, `kb_note` and `kb_fact`.
+//!
+//! A `session` argument names a session of any protocol (SSH, or RDP, VNC and web through the attached sources); its
+//! host is found as [`crate::sources`] describes, and `protocol` tells sessions of two protocols with one name apart.
 //!
 //! Results are JSON text for the model, bounded. The facts and notes they show were redacted when they were stored;
 //! names from the registry pass the secret check before they are shown. The audit summary of a call names the
@@ -7,18 +10,18 @@
 
 use std::sync::Arc;
 
-use partnerit_audit::{Reach, Reached};
-use partnerit_kb::{KbNoteArgs, KbSearchArgs, KbSystemArgs, NoteKind, Target};
+use partnerit_audit::{Context, Event, Reach, Reached};
+use partnerit_kb::{AgentFactInput, KbNoteArgs, KbSearchArgs, KbSystemArgs, NoteKind, Subject, Target, KNOWN_CHANNELS};
 use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolError, ToolHandler, ToolOutput, ToolSpec};
 use partnerit_secrets::{incident_id, CommandSecret, Incident, Occurrence, Origin, Route, Where, Who};
 use partnerit_systems::{Host, System};
 use serde_json::{json, Map, Value};
 
 use crate::collect::{Caller, CollectRequest, COLLECT_TOOL};
-use crate::layer::{clean, host_label, HostOf, KnowledgeLayer};
+use crate::layer::{clean, host_label, HostOf, KnowledgeLayer, SessionRef};
 
 /// Names of every tool this module registers.
-pub const TOOL_NAMES: &[&str] = &["kb_collect", "kb_system", "kb_search", "kb_note"];
+pub const TOOL_NAMES: &[&str] = &["kb_collect", "kb_system", "kb_search", "kb_note", "kb_fact"];
 
 /// Most bytes of a tool result.
 const MAX_RESULT_BYTES: usize = 48 * 1024;
@@ -96,6 +99,8 @@ struct Resolved {
     system: Option<System>,
     /// The systems of the host, in placement order (empty for a system target or a host with none).
     systems: Vec<System>,
+    /// The session the host was found from, when a session was meant.
+    session: Option<SessionRef>,
 }
 
 impl KnowledgeLayer {
@@ -103,7 +108,7 @@ impl KnowledgeLayer {
     fn known_targets(&self, who: &partnerit_identity::ConversationId) -> String {
         let systems: Vec<String> = self.systems.systems().iter().map(|s| format!("{} ({}, id {})", s.prefix, clean(&s.name), s.id)).collect();
         let hosts: Vec<String> = self.systems.hosts().iter().take(30).map(|h| format!("{} [{}]", host_label(h), h.id)).collect();
-        let sessions: Vec<String> = self.ssh().map(|m| m.list().into_iter().map(|s| s.name).collect()).unwrap_or_default();
+        let sessions: Vec<String> = self.session_names();
         let _ = who;
         let list = |v: Vec<String>| if v.is_empty() { "none".to_string() } else { v.join(", ") };
         format!("Systems (prefix, name, id): {}. Hosts (name and short id, id): {}. Connected sessions: {}.", list(systems), list(hosts), list(sessions))
@@ -125,7 +130,7 @@ impl KnowledgeLayer {
         }
         if let Some(s) = str_arg(a, "system") {
             return match self.find_system(s) {
-                Some(sys) => Ok(Resolved { target: Target::System(sys.id.clone()), host: None, system: Some(sys), systems: Vec::new() }),
+                Some(sys) => Ok(Resolved { target: Target::System(sys.id.clone()), host: None, system: Some(sys), systems: Vec::new(), session: None }),
                 None => Err(fail("unknown_system", format!("There is no system {:?}. {}", clean(&s.chars().take(80).collect::<String>()), self.known_targets(who)))),
             };
         }
@@ -134,24 +139,20 @@ impl KnowledgeLayer {
                 Some(host) => {
                     self.sync_placement(&host);
                     let systems = self.systems_of(&host);
-                    Ok(Resolved { target: Target::Host(host.id.clone()), host: Some(host), system: None, systems })
+                    Ok(Resolved { target: Target::Host(host.id.clone()), host: Some(host), system: None, systems, session: None })
                 }
                 None => Err(fail("unknown_host", format!("There is no host {:?}. {}", clean(&h.chars().take(80).collect::<String>()), self.known_targets(who)))),
             };
         }
-        let ssh = self.ssh().ok_or_else(|| fail("no_ssh", "The SSH layer is not available."))?;
-        let session = match ssh.session_name(who, str_arg(a, "session")) {
-            Ok(n) => n,
-            Err(f) => {
-                let why = if str_arg(a, "session").is_some() { f.message } else { "No target was given and no session can be chosen.".to_string() };
-                return Err(fail("unknown_target", format!("{why} Name a `system`, `host` or `session`. {}", self.known_targets(who))));
-            }
-        };
-        match self.host_of_session(&session) {
+        let session = self.find_session(who, str_arg(a, "session"), str_arg(a, "protocol")).map_err(|(code, why)| match code {
+            "usage" | "session_ambiguous" => fail(code, why),
+            _ => fail("unknown_target", format!("{why} Name a `system`, `host` or `session`. {}", self.known_targets(who))),
+        })?;
+        match self.host_of(&session) {
             HostOf::Known(host) => {
                 self.sync_placement(&host);
                 let systems = self.systems_of(&host);
-                Ok(Resolved { target: Target::Host(host.id.clone()), host: Some(host), system: None, systems })
+                Ok(Resolved { target: Target::Host(host.id.clone()), host: Some(host), system: None, systems, session: Some(session) })
             }
             HostOf::Refused { status, message } => Err(fail(status, message)),
         }
@@ -239,7 +240,7 @@ impl KnowledgeLayer {
             Some(Value::Bool(b)) => *b,
             Some(_) => return Err(fail("usage", "`refresh` must be true or false")),
         };
-        let req = CollectRequest { session: str_arg(&a, "session").map(str::to_string), collectors, refresh };
+        let req = CollectRequest { session: str_arg(&a, "session").map(str::to_string), protocol: str_arg(&a, "protocol").map(str::to_string), collectors, refresh };
         let report = self.collect(&caller(&ctx), &req).await.map_err(|r| fail(&r.code, r.message))?;
         let mut v = serde_json::to_value(&report).unwrap_or_default();
         if let Some(host) = self.find_host(&report.host) {
@@ -281,6 +282,9 @@ impl KnowledgeLayer {
         }
         if let Some(h) = &r.host {
             v["host_label"] = json!(host_label(h));
+        }
+        if let Some(s) = &r.session {
+            v["session"] = json!({"name": s.name, "protocol": s.protocol});
         }
         v["open_issues"] = match (&r.host, &r.system) {
             // A host in systems: the issues are per system, listed under `systems`.
@@ -365,6 +369,153 @@ impl KnowledgeLayer {
         }
         Ok(output(&json!({"note_id": res.note_id, "document_id": res.document_id, "author": author, "message": "The note is stored; kb_system and kb_search show it to every conversation."})))
     }
+
+    /// `kb_fact`: see the tool's description.
+    async fn tool_fact(&self, ctx: CallContext, a: Map<String, Value>) -> Result<ToolOutput, ToolError> {
+        let subjects: Vec<&str> = Subject::ALL.iter().map(|s| s.as_str()).collect();
+        let subject = str_arg(&a, "subject").and_then(Subject::parse).ok_or_else(|| fail("usage", format!("`subject` must be one of {}", subjects.join(", "))))?;
+        let value = str_arg(&a, "value").ok_or_else(|| fail("usage", "parameter `value` is required: what you learned, one line"))?;
+        let basis = str_arg(&a, "basis").ok_or_else(|| fail("usage", "parameter `basis` is required: how you learned it (the command and what it printed, the page or the screen you read)"))?;
+        let name = str_arg(&a, "name");
+        let key = str_arg(&a, "key");
+        // The secret check comes before anything else looks at the text.
+        for (field, t) in [("value", Some(value)), ("basis", Some(basis)), ("name", name), ("key", key)] {
+            if let Some(t) = t {
+                if let Some(e) = self.refuse_secret(&ctx, "kb_fact", field, t) {
+                    return Err(e);
+                }
+            }
+        }
+        let protocol_arg = str_arg(&a, "protocol").map(str::to_ascii_lowercase);
+        if let Some(p) = &protocol_arg {
+            if !partnerit_kb::is_channel_name(p) {
+                return Err(fail("usage", format!("`protocol` must be a channel name in lowercase letters, digits and '-' (for example {})", KNOWN_CHANNELS.join(", "))));
+            }
+        }
+        // The host: the named one (the session then only says where the fact came from: a monitoring panel shows facts
+        // about other hosts), else the session's.
+        let (host, session) = match str_arg(&a, "host") {
+            Some(h) => {
+                let host = self.find_host(h).ok_or_else(|| fail("unknown_host", format!("There is no host {:?}. {}", clean(&h.chars().take(80).collect::<String>()), self.known_targets(&ctx.conversation))))?;
+                let session = match str_arg(&a, "session") {
+                    None => None,
+                    Some(n) => match self.find_session(&ctx.conversation, Some(n), protocol_arg.as_deref().filter(|p| !matches!(*p, "local" | "other"))) {
+                        Ok(s) => Some(s),
+                        // A session that ended still names where the fact came from, with the protocol the agent gives.
+                        Err(_) if protocol_arg.is_some() => Some(SessionRef { protocol: "", name: n.to_string(), source: None }),
+                        Err((code, why)) => return Err(fail(code, format!("{why} Give `protocol` as well to record a session that is no longer open."))),
+                    },
+                };
+                (host, session)
+            }
+            None => {
+                let session = self.find_session(&ctx.conversation, str_arg(&a, "session"), protocol_arg.as_deref().filter(|p| !matches!(*p, "local" | "other"))).map_err(|(code, why)| match code {
+                    "usage" | "session_ambiguous" => fail(code, why),
+                    _ => fail("unknown_target", format!("{why} A fact belongs to a host: name the `host`, or the `session` you learned it in. What holds for a whole system goes into kb_note with `system`. {}", self.known_targets(&ctx.conversation))),
+                })?;
+                match self.host_of(&session) {
+                    HostOf::Known(h) => (h, Some(session)),
+                    HostOf::Refused { status, message } => return Err(fail(status, message)),
+                }
+            }
+        };
+        self.sync_placement(&host);
+        let systems = self.systems_of(&host);
+        let system = match str_arg(&a, "system") {
+            None => None,
+            Some(given) => {
+                let Some(sys) = self.find_system(given) else {
+                    return Err(fail("unknown_system", format!("There is no system {:?}. {}", clean(&given.chars().take(80).collect::<String>()), self.known_targets(&ctx.conversation))));
+                };
+                if !systems.iter().any(|x| x.id.eq_ignore_ascii_case(&sys.id)) {
+                    let its = if systems.is_empty() { "it is in no system".to_string() } else { format!("its systems: {}", system_list(&systems)) };
+                    return Err(fail("not_in_system", format!("host {} is not in system {} ({}); {its}. A fact about a placement the host does not have is not stored.", host_label(&host), sys.prefix, clean(&sys.name))));
+                }
+                Some(sys)
+            }
+        };
+        let protocol = match (&session, &protocol_arg) {
+            (Some(s), _) if !s.protocol.is_empty() => s.protocol.to_string(),
+            (_, Some(p)) => p.clone(),
+            _ => return Err(fail("usage", format!("say where you learned it: `session`, or `protocol` (for example {})", KNOWN_CHANNELS.join(", ")))),
+        };
+        let author = format!("{}:{}", ctx.cli.as_str(), ctx.conversation.as_str()).chars().take(100).collect::<String>();
+        let input = AgentFactInput {
+            subject,
+            name: name.map(str::to_string),
+            key: key.map(str::to_string),
+            value: value.to_string(),
+            basis: basis.to_string(),
+            protocol: protocol.clone(),
+            session: session.as_ref().map(|s| s.name.clone()),
+            author: author.clone(),
+        };
+        let out = self.kb.add_agent_fact(&host.id, system.as_ref().map(|s| s.id.as_str()), &input).map_err(|e| match e {
+            partnerit_kb::Error::SecretInFact { rule } => fail("secret_refused", format!("the fact contains what looks like a secret (rule {rule}). Nothing was stored.")),
+            e => fail("invalid_argument", e.to_string()),
+        })?;
+        let conflict = out.conflict();
+        if !out.unchanged {
+            // The documents that show the fact: the host's, and each system's that shows it.
+            let catalog = self.catalog();
+            let _ = self.kb.write_document(&Target::Host(host.id.clone()), &catalog);
+            let shown_in: Vec<&System> = match &system {
+                Some(s) => vec![s],
+                None => systems.iter().collect(),
+            };
+            for s in shown_in {
+                let _ = self.kb.write_document(&Target::System(s.id.clone()), &catalog);
+            }
+            let audit_ctx = Context {
+                user_id: self.ssh().and_then(|m| m.settings().user_id.clone()),
+                conversation: Some(ctx.conversation.clone()),
+                system_id: match (&system, systems.as_slice()) {
+                    (Some(s), _) => Some(s.id.clone()),
+                    (None, [only]) => Some(only.id.clone()),
+                    _ => None,
+                },
+                host_id: Some(host.id.clone()),
+                session_key: session.as_ref().filter(|s| !s.protocol.is_empty()).and_then(|s| self.session_key_of(s)),
+            };
+            let data = json!({
+                "fact": out.fact.id, "host": host.id, "system": system.as_ref().map(|s| &s.id), "subject": subject.as_str(), "key": out.fact.key,
+                "protocol": protocol, "session": session.as_ref().map(|s| &s.name), "value_bytes": out.fact.value.display().len(), "basis_bytes": basis.len(),
+                "supersedes": out.fact.supersedes, "conflict": conflict, "call_id": ctx.call_id,
+            });
+            let _ = self.audit.append(&audit_ctx, Event::Unknown { kind: "kb_fact_added".into(), data });
+        }
+        let mut v = json!({
+            "fact_id": out.fact.id,
+            "host": host.id,
+            "host_label": host_label(&host),
+            "key": out.fact.key,
+            "subject": subject.as_str(),
+            "value": out.fact.value.display(),
+            "protocol": protocol,
+            "session": session.as_ref().map(|s| &s.name),
+            "author": author,
+            "stored": !out.unchanged,
+        });
+        if let Some(s) = &system {
+            v["system"] = KnowledgeLayer::system_json(s);
+        } else if !systems.is_empty() {
+            v["shown_in_systems"] = Value::Array(systems.iter().map(KnowledgeLayer::system_json).collect());
+        }
+        if out.truncated {
+            v["truncated"] = json!(true);
+        }
+        if let Some(c) = &out.collected {
+            v["collected"] = json!({"value": c.value.display(), "collector": c.collector, "collected_at": c.collected_at});
+            v["conflict"] = json!(conflict);
+        }
+        v["message"] = json!(match (out.unchanged, conflict, out.collected.is_some()) {
+            (true, _, _) => "Nothing changed: this key already has this value from an agent. kb_system shows it.",
+            (false, true, _) => "Stored, beside the collected fact of the same key, which differs: the collected value is the one shown, and the documents mark the conflict. Tell the user when the difference matters (for example a value that changed after the last collection: kb_collect with `refresh` reads it again).",
+            (false, false, true) => "Stored; it agrees with the collected fact of the same key.",
+            (false, false, false) => "Stored with your conversation, the date, the session and the basis; kb_system and kb_search show it to every conversation.",
+        });
+        Ok(output(&v))
+    }
 }
 
 /// `prefix (name)` of each system, for a message.
@@ -377,9 +528,10 @@ fn placeholder_host() -> Host {
     Host { id: String::new(), fingerprints: Vec::new(), machine_name: None, addresses: Vec::new(), systems: Vec::new() }
 }
 
-const SESSION: &str = "Session name (ai-...) of a connected session; its host is meant.";
+const SESSION: &str = "Name of a connected session of any channel (SSH, RDP, VNC, a web panel, ...); its host is meant.";
+const PROTOCOL: &str = "The session's channel (ssh, rdp, vnc, web, ...): needed only when sessions of two channels share the name, or to choose the only session of a channel.";
 
-/// Registers the four tools on `registry`, bound to `layer`.
+/// Registers the five tools on `registry`, bound to `layer`.
 pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), RegistryError> {
     type Call = fn(Arc<KnowledgeLayer>, CallContext, Map<String, Value>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolOutput, ToolError>> + Send>>;
     let reg = |name: &str, description: &str, schema: Value, lengths: &'static [&'static str], call: Call| {
@@ -392,11 +544,12 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
 
     reg(
         COLLECT_TOOL,
-        "Describe the host of an SSH session in the knowledge base: runs the application's read-only collectors (system version, resources, network, listening ports, services, packages, ...) as commands in the session, visible to the user, and records the facts with their source and date. Call it once when tmux_ssh_connect's `knowledge` field tells you to; do not run other commands in the session meanwhile. Collectors that ran recently are skipped unless `refresh` is true. Returns a report per collector and the digest of each system the host is in (`systems`), or the host's own digest while it is in none. The facts belong to the host and show in all its systems; a collector or the whole collection switched off for any of the host's systems, or for the host, does not run.",
+        "Describe the host of a session in the knowledge base: runs the application's read-only collectors (system version, resources, network, listening ports, services, packages, ...) and records the facts with their source and date. In an SSH session (Linux, FreeBSD) the commands run in the terminal, visible to the user; in an RDP session (Windows) they run through the PowerShell worker, which must be running (tmux_rdp_worker with action start). VNC and web sessions run no commands: record what you see there with kb_fact. Call it once when tmux_ssh_connect's `knowledge` field tells you to, or once when you start working on a Windows host over RDP; do not use the session meanwhile. Collectors that ran recently are skipped unless `refresh` is true. Returns a report per collector and the digest of each system the host is in (`systems`), or the host's own digest while it is in none. The facts belong to the host and show in all its systems; a collector or the whole collection switched off for any of the host's systems, or for the host, does not run.",
         obj(
             json!({
-                "session": {"type": "string", "description": "Session name (ai-...). Optional: without it, the session this conversation holds, or the only session."},
-                "collectors": {"type": "array", "items": {"type": "string"}, "description": "Only these collector ids (for example [\"linux.identity\"]). Optional: all of the host's platform."},
+                "session": {"type": "string", "description": "Session name (SSH or RDP). Optional: without it, the session this conversation holds, or the only session."},
+                "protocol": {"type": "string", "enum": ["ssh", "rdp"], "description": PROTOCOL},
+                "collectors": {"type": "array", "items": {"type": "string"}, "description": "Only these collector ids (for example [\"linux.identity\"] or [\"windows.services\"]). Optional: all of the host's platform."},
                 "refresh": {"type": "boolean", "description": "Run collectors again even if their last run is recent (default false)"},
             }),
             &[],
@@ -406,12 +559,13 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     )?;
     reg(
         "kb_system",
-        "What the knowledge base knows about a system or a host, without connecting to it: a short digest, the generated description document (system version, resources, network, listening ports, services, ... each value with its source command and date, then the notes of people and agents), how old the facts are, and the open issues of the system. For a host in several systems the result lists them under `systems`, each with its open issues, and the document groups the host's notes by system. Name the system by its prefix or id, a host by its id or short id, or a connected session; an unknown name returns the list of what exists. Use it before you connect when you are asked about a system.",
+        "What the knowledge base knows about a system or a host, without connecting to it: a short digest, the generated description document (system version, resources, network, listening ports, services, ... each value with its source command and date; the facts agents recorded, with any conflict with a collected value; then the notes of people and agents), how old the facts are, and the open issues of the system. For a host in several systems the result lists them under `systems`, each with its open issues, and the document groups the host's notes by system. Name the system by its prefix or id, a host by its id or short id, or a connected session; an unknown name returns the list of what exists. Use it before you connect when you are asked about a system.",
         obj(
             json!({
                 "system": {"type": "string", "description": "The system's prefix (for example web1) or id"},
                 "host": {"type": "string", "description": "A host's id or short id"},
                 "session": {"type": "string", "description": SESSION},
+                "protocol": {"type": "string", "description": PROTOCOL},
                 "max_bytes": {"type": "integer", "description": "Bound of the document text (default 32768)"},
             }),
             &[],
@@ -421,7 +575,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     )?;
     reg(
         "kb_search",
-        "Search the knowledge base (facts collected from hosts, notes, and the names of systems and hosts) for words, for example a package, a port, a service, a version or a host name. Returns the best hits with the system, host, fact key, value excerpt, date and source.",
+        "Search the knowledge base (facts collected from hosts, facts agents recorded, notes, and the names of systems and hosts) for words, for example a package, a port, a service, a version or a host name. Returns the best hits with the system, host, fact key, value excerpt, date and source (the collector, or the agent with the protocol and session).",
         obj(
             json!({
                 "query": {"type": "string", "description": "Words to look for"},
@@ -436,12 +590,13 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     )?;
     reg(
         "kb_note",
-        "Record in the knowledge base something you learned about a system or host that is not among the collected facts. A note belongs to a system: name the `system`, or give a `host` or `session` in only one system (its system is used). A host in several systems needs `system` as well, and is refused with `system_required` without it; a system the host is not in is refused with `not_in_system`. A host in no system gets an unplaced note, which moves into its first system. kind \"observation\": what you saw, with `basis` saying how you saw it (the command and what it printed); kind \"conclusion\": an inference, with `basis` saying what it rests on. Notes are kept apart from the facts, signed with your conversation, and shown to every later conversation. Never put a password, token, key or other secret, or a person's name, in a note: a note with a secret is refused.",
+        "Record in the knowledge base an observation or a conclusion about a system or host that is not a single fact (a single fact - a service, port, role, dependency, version - goes to kb_fact). A note belongs to a system: name the `system`, or give a `host` or `session` in only one system (its system is used). A host in several systems needs `system` as well, and is refused with `system_required` without it; a system the host is not in is refused with `not_in_system`. A host in no system gets an unplaced note, which moves into its first system. kind \"observation\": what you saw, with `basis` saying how you saw it (the command and what it printed); kind \"conclusion\": an inference, with `basis` saying what it rests on. Notes are kept apart from the facts, signed with your conversation, and shown to every later conversation. Never put a password, token, key or other secret, or a person's name, in a note: a note with a secret is refused.",
         obj(
             json!({
                 "system": {"type": "string", "description": "The system's prefix or id the note is about. Alone: a note of the system. With `host` or `session`: a note of the host within this system (required when the host is in several systems)"},
                 "host": {"type": "string", "description": "A host's id or short id"},
                 "session": {"type": "string", "description": SESSION},
+                "protocol": {"type": "string", "description": PROTOCOL},
                 "kind": {"type": "string", "enum": ["observation", "conclusion"]},
                 "text": {"type": "string", "description": "The note, at most 4000 bytes"},
                 "basis": {"type": "string", "description": "How it was seen, or what the conclusion rests on"},
@@ -451,6 +606,26 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
         ),
         &["text", "basis"],
         |l, c, a| Box::pin(async move { l.tool_note(c, a).await }),
+    )?;
+    reg(
+        "kb_fact",
+        "Record at once one fact about a host's architecture that you noticed while working over any channel (an SSH terminal, an RDP or VNC desktop, a web administration panel, a console, a local shell), also when your task was about something else: a service, an address or interface, a port, an enabled feature, a role, a dependency, a version, the operating system, ... with the basis you learned it from and the session it came from. The fact belongs to the host and shows in all its systems; with `system` it belongs to the host within that system (for example its role there). It is kept beside the collectors' facts with your conversation and the date: a collected fact of the same key wins for display, and a different value is shown as a conflict. Name the host by `host`, or give the `session` you learned it in (its host is meant; with `host` as well, the session only says where the fact came from, for example a monitoring panel that shows another host). Use the collectors' key (as kb_system shows it) when you state the value of a collected item; otherwise `subject` and `name` make the key (`service[nginx]`). Never put a password, token, key or other secret into a fact: write where it is kept instead; a fact with a secret is refused. What is not one fact (an explanation, a conclusion) goes to kb_note.",
+        obj(
+            json!({
+                "subject": {"type": "string", "enum": Subject::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>(), "description": "What the fact is about"},
+                "name": {"type": "string", "description": "Which one: the service, port (tcp/5432), program, dependency (db01.example.com:5432), ... Optional"},
+                "key": {"type": "string", "description": "A collectors' key (for example svc[nginx].state) when you state the value of a collected item. Optional: by default `subject` or `subject[name]`"},
+                "value": {"type": "string", "description": "The fact, one line (for example \"reverse proxy for app01:8080\", \"PostgreSQL 15.4\", \"primary database of the shop\")"},
+                "basis": {"type": "string", "description": "How you learned it: the command and what it printed, the page or the screen you read"},
+                "host": {"type": "string", "description": "A host's id or short id. Optional when `session` is given"},
+                "session": {"type": "string", "description": "The session you learned it in (any protocol); without `host`, its host is meant"},
+                "protocol": {"type": "string", "description": format!("The channel you learned it over, when there is no open session to name: a lowercase name such as {} (local: a shell on this computer; other: a document or the user)", KNOWN_CHANNELS.join(", "))},
+                "system": {"type": "string", "description": "The system's prefix or id when the fact holds for the host only within that system (the host must be in it). Optional"},
+            }),
+            &["subject", "value", "basis"],
+        ),
+        &["value", "basis"],
+        |l, c, a| Box::pin(async move { l.tool_fact(c, a).await }),
     )?;
     Ok(())
 }

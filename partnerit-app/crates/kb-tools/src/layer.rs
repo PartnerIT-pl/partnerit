@@ -1,5 +1,6 @@
-//! The knowledge layer: what the collection, the connect hook and the tools share. It finds the registry's host of an
-//! SSH session, builds the catalogue of names, keeps the knowledge base's placement of a host in step with the
+//! The knowledge layer: what the collection, the connect hook and the tools share. It finds the session a call means
+//! among the SSH sessions and those of the attached sources (RDP, VNC, web: [`crate::sources`]) and the registry's host
+//! of that session, builds the catalogue of names, keeps the knowledge base's placement of a host in step with the
 //! registry, reads the open issues of a system without writing, and says how old the facts are.
 
 use std::sync::{Arc, Mutex, Weak};
@@ -15,6 +16,7 @@ use serde_json::{json, Value};
 use time::OffsetDateTime;
 
 use crate::settings::Settings;
+use crate::sources::{FarEnd, SessionSource};
 
 /// Tuning of the layer. The defaults are the plan's.
 #[derive(Debug, Clone)]
@@ -57,6 +59,16 @@ pub struct KnowledgeLayer {
     pub(crate) options: Options,
     /// Told of a host this layer recorded for the first time (see [`KnowledgeLayer::on_new_host`]).
     pub(crate) new_host: Mutex<Option<NewHostCallback>>,
+    /// The sessions of the other protocols (see [`KnowledgeLayer::add_session_source`]).
+    pub(crate) sources: Mutex<Vec<Arc<dyn SessionSource>>>,
+}
+
+/// A session a tool call means: its protocol and name, and the source that has it (`None` for SSH).
+#[derive(Clone)]
+pub(crate) struct SessionRef {
+    pub protocol: &'static str,
+    pub name: String,
+    pub source: Option<Arc<dyn SessionSource>>,
 }
 
 /// What the layer calls when its connect recorded a host the registry did not know.
@@ -104,6 +116,14 @@ pub(crate) fn age_text(d: Duration) -> String {
     }
 }
 
+fn list_or_none(v: Vec<String>) -> String {
+    if v.is_empty() {
+        "none".to_string()
+    } else {
+        v.join(", ")
+    }
+}
+
 pub(crate) fn host_label(h: &Host) -> String {
     match &h.machine_name {
         Some(n) => format!("{} ({})", clean(n), h.short_id()),
@@ -136,7 +156,158 @@ impl KnowledgeLayer {
         self.ssh.upgrade()
     }
 
-    /// The registry's host of a logged-in session. Observing a known host again changes nothing; a new one is
+    /// Attaches the sessions of another protocol (RDP, VNC, web): the tools then find the host of such a session as
+    /// they do for SSH, and `kb_collect` runs the Windows collectors through a source that runs PowerShell. A second
+    /// source of the same protocol replaces the first.
+    pub fn add_session_source(&self, source: Arc<dyn SessionSource>) {
+        let mut list = self.sources.lock().unwrap_or_else(|p| p.into_inner());
+        list.retain(|s| s.protocol() != source.protocol());
+        list.push(source);
+    }
+
+    pub(crate) fn sources(&self) -> Vec<Arc<dyn SessionSource>> {
+        self.sources.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Every open session as `name (protocol)`, for a message.
+    pub(crate) fn session_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.ssh().map(|m| m.list().into_iter().map(|s| format!("{} (ssh)", s.name)).collect()).unwrap_or_default();
+        for src in self.sources() {
+            out.extend(src.sessions().into_iter().map(|n| format!("{n} ({})", src.protocol())));
+        }
+        out
+    }
+
+    /// The session a call means. A `name` is looked up among the SSH sessions and those of every source (`protocol`
+    /// narrows it; a name two protocols share needs it). Without a name: the SSH layer's choice (the session this
+    /// conversation holds, or the only one), else the one session of another protocol this conversation holds, else
+    /// the only session of the named `protocol`. Errors are `(code, message)`.
+    pub(crate) fn find_session(&self, who: &partnerit_identity::ConversationId, name: Option<&str>, protocol: Option<&str>) -> Result<SessionRef, (&'static str, String)> {
+        let protocol = protocol.map(str::trim).filter(|p| !p.is_empty()).map(str::to_ascii_lowercase);
+        let known: Vec<&str> = std::iter::once("ssh").chain(self.sources().iter().map(|s| s.protocol())).collect::<Vec<_>>();
+        if let Some(p) = &protocol {
+            if !known.contains(&p.as_str()) {
+                return Err(("usage", format!("`protocol` must be one of {} (the protocols with sessions here)", known.join(", "))));
+            }
+        }
+        let wants = |p: &str| protocol.as_deref().is_none_or(|x| x == p);
+        let ssh = self.ssh();
+        let sources = self.sources();
+        if let Some(n) = name {
+            let mut found: Vec<SessionRef> = Vec::new();
+            if wants("ssh") && ssh.as_ref().is_some_and(|m| m.list().iter().any(|s| s.name == n)) {
+                found.push(SessionRef { protocol: "ssh", name: n.to_string(), source: None });
+            }
+            for src in sources.iter().filter(|s| wants(s.protocol())) {
+                if src.sessions().iter().any(|s| s == n) {
+                    found.push(SessionRef { protocol: src.protocol(), name: n.to_string(), source: Some(src.clone()) });
+                }
+            }
+            return match found.len() {
+                1 => Ok(found.remove(0)),
+                0 => Err(("unknown_session", format!("There is no session {:?}{}. Open sessions: {}.", clean(&n.chars().take(80).collect::<String>()), protocol.as_deref().map(|p| format!(" of protocol {p}")).unwrap_or_default(), list_or_none(self.session_names())))),
+                _ => Err((
+                    "session_ambiguous",
+                    format!("Sessions of several protocols are named {:?} ({}); repeat the call with `protocol` set to one of them.", clean(n), found.iter().map(|f| f.protocol).collect::<Vec<_>>().join(", ")),
+                )),
+            };
+        }
+        if wants("ssh") {
+            if let Some(m) = &ssh {
+                if let Ok(n) = m.session_name(who, None) {
+                    return Ok(SessionRef { protocol: "ssh", name: n, source: None });
+                }
+            }
+        }
+        let mut held: Vec<SessionRef> = Vec::new();
+        for src in sources.iter().filter(|s| wants(s.protocol())) {
+            held.extend(src.held_by(who).into_iter().map(|n| SessionRef { protocol: src.protocol(), name: n, source: Some(src.clone()) }));
+        }
+        if held.len() == 1 {
+            return Ok(held.remove(0));
+        }
+        if let Some(p) = &protocol {
+            if let Some(src) = sources.iter().find(|s| s.protocol() == p) {
+                let all = src.sessions();
+                if let [only] = all.as_slice() {
+                    return Ok(SessionRef { protocol: src.protocol(), name: only.clone(), source: Some(src.clone()) });
+                }
+            }
+        }
+        Err(("unknown_target", format!("No target was given and no session can be chosen. Open sessions: {}.", list_or_none(self.session_names()))))
+    }
+
+    /// The registry's host of a session of any protocol (see [`crate::sources`] for the rules of RDP, VNC and web).
+    pub(crate) fn host_of(&self, s: &SessionRef) -> HostOf {
+        let Some(src) = &s.source else { return self.host_of_session(&s.name) };
+        let session = &s.name;
+        match src.far_end(session) {
+            None => HostOf::Refused { status: "unknown_session", message: format!("The {} session '{session}' is no longer open.", s.protocol) },
+            Some(FarEnd::Unknown { reason }) => HostOf::Refused {
+                status: "host_not_identified",
+                message: format!(
+                    "The host of the {} session '{session}' cannot be identified: {reason}. Nothing is read from or written to the knowledge base for the session; when the user tells you which host of the registry it is, name it with `host`.",
+                    s.protocol
+                ),
+            },
+            Some(FarEnd::Evidence { evidence, what }) => {
+                // Without a machine name the registry would take the oldest of several hosts sharing the fingerprint
+                // (clones); the person decides instead, as for an ambiguous SSH host.
+                if evidence.machine_name.is_none() {
+                    let sharing: Vec<Host> = self.systems.hosts().into_iter().filter(|h| h.fingerprints.iter().any(|f| evidence.fingerprints.iter().any(|e| e.kind == f.kind && e.value == f.value))).collect();
+                    if sharing.len() > 1 {
+                        return HostOf::Refused {
+                            status: "host_ambiguous",
+                            message: format!(
+                                "The host of the {} session '{session}' is identified by {what}, which {} known hosts share (clones): {}. Ask the user which one it is and name it with `host`; until then nothing is read from or written to the knowledge base for the session.",
+                                s.protocol,
+                                sharing.len(),
+                                sharing.iter().map(|h| format!("{} [{}]", host_label(h), h.id)).collect::<Vec<_>>().join(", ")
+                            ),
+                        };
+                    }
+                }
+                self.observe(&evidence, &format!("the {} session '{session}' ({what})", s.protocol))
+            }
+            Some(FarEnd::Address { host, what }) => {
+                let matched: Vec<Host> = self
+                    .systems
+                    .hosts()
+                    .into_iter()
+                    .filter(|h| h.addresses.iter().any(|a| crate::sources::host_part(&a.address).as_deref() == Some(host.as_str())))
+                    .collect();
+                match matched.as_slice() {
+                    [one] => HostOf::Known(one.clone()),
+                    [] => HostOf::Refused {
+                        status: "host_not_identified",
+                        message: format!(
+                            "The host of the {} session '{session}' is known only by {what}, and no host of the registry was reached at {host:?}. Nothing is read from or written to the knowledge base for the session. When you know which host of the registry serves it, name it with `host`; otherwise ask the user.",
+                            s.protocol
+                        ),
+                    },
+                    many => HostOf::Refused {
+                        status: "host_ambiguous",
+                        message: format!(
+                            "The host of the {} session '{session}' is known only by {what}, and {} hosts of the registry were reached at {host:?}: {}. Name the one that serves it with `host` when what you saw tells them apart; otherwise ask the user which one it is.",
+                            s.protocol,
+                            many.len(),
+                            many.iter().map(|h| format!("{} [{}]", host_label(h), h.id)).collect::<Vec<_>>().join(", ")
+                        ),
+                    },
+                }
+            }
+        }
+    }
+
+    /// The fixed audit key of a session of any protocol.
+    pub(crate) fn session_key_of(&self, s: &SessionRef) -> Option<String> {
+        match &s.source {
+            None => self.ssh().and_then(|m| m.session_key(&s.name)),
+            Some(src) => src.session_key(&s.name),
+        }
+    }
+
+    /// The registry's host of a logged-in SSH session. Observing a known host again changes nothing; a new one is
     /// recorded (as the window does after every connect). Facts are filed only for a host the registry is sure of.
     pub(crate) fn host_of_session(&self, session: &str) -> HostOf {
         let Some(ssh) = self.ssh() else {
@@ -148,7 +319,13 @@ impl KnowledgeLayer {
                 message: format!("Session '{session}' has not finished its login, so its host is not known yet. Check it with tmux_ssh_status."),
             };
         };
-        match self.systems.observe(&evidence) {
+        self.observe(&evidence, &format!("session '{session}'"))
+    }
+
+    /// Matches a session's evidence against the registry with the SSH rules. `what` names the session for a message.
+    fn observe(&self, evidence: &partnerit_systems::Evidence, what: &str) -> HostOf {
+        let session = what;
+        match self.systems.observe(evidence) {
             Ok(Observation::New { host }) => {
                 let f = self.new_host.lock().unwrap_or_else(|p| p.into_inner()).clone();
                 if let Some(f) = f {
@@ -160,27 +337,27 @@ impl KnowledgeLayer {
             Ok(Observation::Known { host, name_changed: Some(_), .. }) => HostOf::Refused {
                 status: "machine_name_changed",
                 message: format!(
-                    "The host of session '{session}' has the host key of the known host {} but reports another machine name. Until the user confirms in the application that it is the same machine, nothing is read from or written to the knowledge base for it.",
+                    "The host of {session} has the key or certificate of the known host {} but reports another machine name. Until the user confirms in the application that it is the same machine, nothing is read from or written to the knowledge base for it.",
                     host.short_id()
                 ),
             },
             Ok(Observation::KeyChanged { host }) => HostOf::Refused {
                 status: "host_key_changed",
                 message: format!(
-                    "The host of session '{session}' has the address and name of the known host {} but a different host key (a reinstalled server, or another machine). The user decides in the application; until then nothing is read from or written to the knowledge base for it.",
+                    "The host of {session} has the address and name of the known host {} but a different host key or certificate (a reinstalled server, or another machine). The user decides in the application; until then nothing is read from or written to the knowledge base for it.",
                     host.short_id()
                 ),
             },
             Ok(Observation::Ambiguous { hosts }) => HostOf::Refused {
                 status: "host_ambiguous",
                 message: format!(
-                    "The host of session '{session}' matches {} known hosts equally well (clones with the same host key, name and address). The user decides in the application which one it is; until then nothing is read from or written to the knowledge base for it.",
+                    "The host of {session} matches {} known hosts equally well (clones with the same host key or certificate, name and address). The user decides in the application which one it is; until then nothing is read from or written to the knowledge base for it.",
                     hosts.len()
                 ),
             },
             Ok(Observation::Unidentified) => HostOf::Refused {
                 status: "host_not_identified",
-                message: format!("The host key of session '{session}' could not be read, so the host cannot be identified and nothing is read from or written to the knowledge base for it."),
+                message: format!("The host key or certificate of {session} could not be read, so the host cannot be identified and nothing is read from or written to the knowledge base for it."),
             },
             Err(e) => HostOf::Refused { status: "registry_error", message: format!("The registry of hosts could not record the host: {e}") },
         }

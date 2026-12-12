@@ -4,7 +4,7 @@
 //! `partnerit-secrets` so this test does not depend on `partnerit-ssh`.
 
 use partnerit_classify::guard::{assess_posix, assess_powershell, Assessment, Context};
-use partnerit_kb::{collectors, plan, Platform, PlanOptions, Shell};
+use partnerit_kb::{collectors, plan, Platform, PlanOptions, Shell, WINDOWS_ADMIN_PROBE};
 use partnerit_secrets::{command_secret, credential_file_in_command, CommandShell};
 
 /// Things no collector may print or read, beyond the credential-file list of `partnerit-secrets`.
@@ -79,6 +79,14 @@ fn every_command_passes_the_guard() {
         }
     }
     assert!(failures.is_empty(), "collector commands the guard would not let through as read-only:\n{}", failures.join("\n"));
+}
+
+/// The probe typed before the Windows collectors over RDP passes the same checks.
+#[test]
+fn the_windows_admin_probe_passes_the_guard() {
+    assert!(matches!(assess_powershell(WINDOWS_ADMIN_PROBE, false), Assessment::Pass), "{:?}", assess_powershell(WINDOWS_ADMIN_PROBE, false));
+    assert!(command_secret(WINDOWS_ADMIN_PROBE, CommandShell::PowerShell).is_none());
+    assert!(!WINDOWS_ADMIN_PROBE.contains('\n'));
 }
 
 #[test]

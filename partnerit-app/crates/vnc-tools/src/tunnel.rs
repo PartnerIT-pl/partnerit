@@ -37,6 +37,17 @@ pub trait Tunnels: Send + Sync {
     fn open<'a>(&'a self, who: &'a ConversationId, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
 }
 
+/// What a session's tunnel connects, for a reader outside the VNC tools (see `VncSession::tunnel_view`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TunnelView {
+    /// `account@host:port` of the SSH end.
+    pub ssh_target: String,
+    /// The VNC server's `host:port` as the SSH host sees it.
+    pub remote: String,
+    /// The host-key fingerprints `ssh` accepted, as printed (`SHA256:<digest> (<algorithm>)`).
+    pub host_fingerprints: Vec<String>,
+}
+
 /// One open tunnel.
 pub trait Tunnel: Send + Sync {
     /// The local end the VNC client connects to.

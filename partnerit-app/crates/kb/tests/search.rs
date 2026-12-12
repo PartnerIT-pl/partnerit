@@ -93,7 +93,7 @@ fn digest_for_a_known_and_an_unknown_system() {
     assert!(short.len() <= 300 && short.ends_with("(digest truncated)"));
 
     let unknown = kb.system_digest(&Target::system(SYSTEM_2).unwrap(), &Catalog::default(), 4096).unwrap();
-    assert!(unknown.contains("Nothing is known yet: no collector has run and there are no notes."), "{unknown}");
+    assert!(unknown.contains("Nothing is known yet: no collector has run, no agent recorded a fact and there are no notes."), "{unknown}");
     let unknown_host = kb.system_digest(&Target::host("99999999-9999-4999-8999-999999999999").unwrap(), &cat, 4096).unwrap();
     assert!(unknown_host.contains("Nothing is known yet"));
 }

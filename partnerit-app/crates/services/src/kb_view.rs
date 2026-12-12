@@ -609,7 +609,9 @@ pub fn summarise(changes: &[Change]) -> Changed {
         match &c.event {
             ChangeEvent::DocumentRegenerated { document_id, .. } => out.documents.push(document_id.clone()),
             ChangeEvent::NoteAdded { document_id, .. } => out.notes.push(document_id.clone()),
-            ChangeEvent::FactAdded { .. } | ChangeEvent::FactSuperseded { .. } | ChangeEvent::FactGone { .. } | ChangeEvent::HostPlaced { .. } => out.facts = true,
+            ChangeEvent::FactAdded { .. } | ChangeEvent::FactSuperseded { .. } | ChangeEvent::FactGone { .. } | ChangeEvent::AgentFactAdded { .. } | ChangeEvent::HostPlaced { .. } => {
+                out.facts = true
+            }
         }
     }
     out.documents.sort();

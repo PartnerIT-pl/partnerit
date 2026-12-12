@@ -14,10 +14,10 @@ use crate::changes::{Change, ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::collect::{collector, parse, ParseResult, SecretHit, Unparsed};
 use crate::error::{invalid, Error, Result};
 use crate::model::{
-    check_area, check_uuid, cut, Catalog, Confidence, Fact, Gone, Note, NoteKind, Record, Run, Target, Value, MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES,
-    MAX_NOTE_BYTES, MAX_NOTE_REFS,
+    check_area, check_uuid, cut, AgentFact, Catalog, Confidence, Fact, Gone, Note, NoteKind, Record, Run, Subject, Target, Value, is_channel_name,
+    MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS, MAX_TEXT_BYTES,
 };
-use crate::store::{self, Stage, CHANGES, DOCUMENT, FACTS, NOTES};
+use crate::store::{self, Stage, AGENT_FACTS, CHANGES, DOCUMENT, FACTS, NOTES};
 
 type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
 
@@ -67,6 +67,48 @@ pub struct NoteInput {
     pub refs: Vec<String>,
 }
 
+/// A fact an agent learned (see [`Kb::add_agent_fact`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentFactInput {
+    pub subject: Subject,
+    /// What the subject is (`nginx`, `tcp/5432`, `postgresql`); part of the default key.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The key, when the agent states the value of a key the collectors use; default `<subject>` or
+    /// `<subject>[<name>]`.
+    #[serde(default)]
+    pub key: Option<String>,
+    pub value: String,
+    pub basis: String,
+    /// The channel it was learned over: a channel name ([`is_channel_name`]).
+    pub protocol: String,
+    #[serde(default)]
+    pub session: Option<String>,
+    /// `<cli>:<conversation>`.
+    pub author: String,
+}
+
+/// What [`Kb::add_agent_fact`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentFactOutcome {
+    /// The stored fact, or the current one when nothing changed.
+    pub fact: AgentFact,
+    /// The current agent's fact of this key and place already had this value: nothing was appended.
+    pub unchanged: bool,
+    /// The value was cut to [`MAX_TEXT_BYTES`].
+    pub truncated: bool,
+    /// The collectors' current fact of the same key on the host, when there is one. It wins for display; when its
+    /// value differs, the document shows the conflict.
+    pub collected: Option<Fact>,
+}
+
+impl AgentFactOutcome {
+    /// A collected fact of the same key with another value.
+    pub fn conflict(&self) -> bool {
+        self.collected.as_ref().is_some_and(|c| c.value.display() != self.fact.value.display())
+    }
+}
+
 /// The result of [`Kb::write_document`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentWrite {
@@ -109,6 +151,8 @@ pub(crate) struct Inner {
     /// By document id and the system the notes belong to (see [`Note::system_id`]): `(system:<s>, Some(s))`,
     /// `(host:<h>, Some(s))` for the placement (h, s), `(host:<h>, None)` for unplaced notes, `(area:<a>, None)`.
     pub notes: BTreeMap<(String, Option<String>), Vec<Note>>,
+    /// Agents' current facts by (host, system of the placement or `None` for the host's own) and key.
+    pub agent_facts: BTreeMap<(String, Option<String>), BTreeMap<String, AgentFact>>,
     pub last_seq: u64,
     /// A run's facts were written but its changes were not (the write failed); set until the knowledge base is opened
     /// again, whose recovery writes them. The history is not compacted meanwhile.
@@ -129,6 +173,36 @@ impl Inner {
         out.extend(self.notes_of(&doc, None));
         out
     }
+
+    /// The agents' current facts of a host shown with `systems` (the host's current systems, or the one system of a
+    /// system's document): the host's own, then those of each placement in `systems`, in key order.
+    pub(crate) fn agent_facts_of(&self, host: &str, systems: &[String]) -> Vec<&AgentFact> {
+        let mut out: Vec<&AgentFact> = self.agent_facts.get(&(host.to_string(), None)).into_iter().flat_map(|m| m.values()).collect();
+        for s in systems {
+            out.extend(self.agent_facts.get(&(host.to_string(), Some(s.clone()))).into_iter().flat_map(|m| m.values()));
+        }
+        out
+    }
+}
+
+/// The current agents' facts of one file: the newest per key.
+fn current_agent_facts(lines: Vec<AgentFact>, system: Option<&str>) -> BTreeMap<String, AgentFact> {
+    let mut m = BTreeMap::new();
+    for mut f in lines {
+        f.system_id = system.map(str::to_string);
+        m.insert(f.key.clone(), f);
+    }
+    m
+}
+
+/// A short single-line text an agent gave (a name, a session): trimmed, without control characters, at most `max`
+/// characters.
+fn short_text(what: &'static str, s: &str, max: usize) -> Result<String> {
+    let t = s.trim();
+    if t.is_empty() || t.chars().count() > max || t.chars().any(char::is_control) {
+        return Err(Error::Invalid { what, value: t.chars().take(80).collect(), reason: "must be a short single line" });
+    }
+    Ok(t.to_string())
 }
 
 /// The knowledge base under one data root. Safe to share between threads; one instance per root per machine (a
@@ -142,8 +216,10 @@ impl Inner {
 /// changes.jsonl                                      the change list
 /// hosts/<host-uuid>/facts.jsonl, ARCHITECTURE.md     the host's facts and runs, and the host's document, always here
 /// hosts/<host-uuid>/notes.jsonl                      unplaced notes: written while the host had no system
+/// hosts/<host-uuid>/agent-facts.jsonl                the facts agents recorded about the host
 /// systems/<system-uuid>/notes.jsonl, ARCHITECTURE.md the system's own notes and its document
 /// systems/<system-uuid>/hosts/<host-uuid>/notes.jsonl  the notes of the placement (host, system)
+/// systems/<system-uuid>/hosts/<host-uuid>/agent-facts.jsonl  the agents' facts of the placement
 /// areas/<area-id>/ARCHITECTURE.md, notes.jsonl       what the systems of an area share
 /// ```
 ///
@@ -271,11 +347,19 @@ impl Kb {
                 inner.hosts.insert(h.clone(), hs);
             }
             put(&mut inner, format!("host:{h}"), None, read_notes(&dir.join(NOTES), None)?);
+            let agent = current_agent_facts(store::read_lines::<AgentFact>(&dir.join(AGENT_FACTS))?, None);
+            if !agent.is_empty() {
+                inner.agent_facts.insert((h.clone(), None), agent);
+            }
         }
         for (s, sdir) in store::subdirs(&root.join("systems"), is_uuid)? {
             put(&mut inner, format!("system:{s}"), Some(&s), read_notes(&sdir.join(NOTES), Some(&s))?);
             for (h, hdir) in store::subdirs(&sdir.join("hosts"), is_uuid)? {
                 put(&mut inner, format!("host:{h}"), Some(&s), read_notes(&hdir.join(NOTES), Some(&s))?);
+                let agent = current_agent_facts(store::read_lines::<AgentFact>(&hdir.join(AGENT_FACTS))?, Some(&s));
+                if !agent.is_empty() {
+                    inner.agent_facts.insert((h.clone(), Some(s.clone())), agent);
+                }
             }
         }
         for (a, adir) in store::subdirs(&root.join("areas"), |n| check_area(n).is_ok())? {
@@ -565,6 +649,91 @@ impl Kb {
         Ok(note)
     }
 
+    /// Records a fact an agent learned about `host` while it worked: of the host in every system (`system` `None`), or
+    /// of the placement (host, `system`) (the caller checks that the host is in that system). Kept beside the
+    /// collectors' facts, in `agent-facts.jsonl` of the host or of the placement, never mixed with them: the
+    /// collectors' fact of the same key wins for display (see [`AgentFactOutcome::collected`]).
+    ///
+    /// The value is one line of text, cut to [`MAX_TEXT_BYTES`]. A value equal to the current agent's fact of the key and
+    /// place appends nothing. Refused, with nothing stored, when the name, the key, the value, the basis, the session or
+    /// the author matches a secret rule ([`Error::SecretInFact`] names the rule, never the text).
+    pub fn add_agent_fact(&self, host: &str, system: Option<&str>, input: &AgentFactInput) -> Result<AgentFactOutcome> {
+        let host = check_uuid("host identifier", host)?;
+        let system = system.map(|s| check_uuid("system identifier", s)).transpose()?;
+        let name = input.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(|n| short_text("fact name", n, 200)).transpose()?;
+        let key = match input.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            Some(k) => clean_key(k),
+            None => match &name {
+                Some(n) => clean_key(&format!("{}[{}]", input.subject.as_str(), n.replace(['[', ']'], "_"))),
+                None => input.subject.as_str().to_string(),
+            },
+        };
+        if key.is_empty() {
+            return Err(invalid("fact key", "", "must not be empty"));
+        }
+        let mut value = input.value.trim().replace(['\r', '\n'], " ");
+        if value.is_empty() {
+            return Err(invalid("fact value", "", "must not be empty"));
+        }
+        let basis = input.basis.trim();
+        if basis.is_empty() || basis.len() > MAX_NOTE_BYTES {
+            return Err(invalid("fact basis", basis, "must say how it was learned, in 1 to 4000 bytes"));
+        }
+        if !is_channel_name(&input.protocol) {
+            return Err(invalid("fact protocol", &input.protocol, "must be a channel name: lowercase letters, digits and '-', at most 32 bytes"));
+        }
+        let session = input.session.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| short_text("fact session", s, 100)).transpose()?;
+        let author = short_text("fact author", &input.author, 100)?;
+        for part in [key.as_str(), value.as_str(), basis, author.as_str()].into_iter().chain(name.as_deref()).chain(session.as_deref()) {
+            if let Some(hit) = partnerit_secrets::scan(part).first() {
+                return Err(Error::SecretInFact { rule: hit.rule().id().to_string() });
+            }
+        }
+        let truncated = cut(&mut value, MAX_TEXT_BYTES);
+        let value = Value::Text(value);
+        let mut inner = self.lock();
+        let collected = inner.hosts.get(&host).and_then(|h| h.current.get(&key)).cloned();
+        let place = (host.clone(), system.clone());
+        let current = inner.agent_facts.get(&place).and_then(|m| m.get(&key)).cloned();
+        if let Some(cur) = &current {
+            if cur.value == value {
+                return Ok(AgentFactOutcome { fact: cur.clone(), unchanged: true, truncated, collected });
+            }
+        }
+        let now = self.now();
+        let fact = AgentFact {
+            id: new_uuid(),
+            host_id: host.clone(),
+            subject: input.subject,
+            key: key.clone(),
+            value,
+            basis: basis.to_string(),
+            protocol: input.protocol.clone(),
+            session,
+            author,
+            recorded_at: now.clone(),
+            supersedes: current.map(|c| c.id),
+            system_id: system.clone(),
+        };
+        let dir = match &system {
+            Some(s) => placement_dir(&self.root, &host, s),
+            None => host_dir(&self.root, &host),
+        };
+        store::append_lines(&dir.join(AGENT_FACTS), &[line(&fact)])?;
+        inner.agent_facts.entry(place).or_default().insert(key, fact.clone());
+        let system_id = system.unwrap_or_else(|| UNASSIGNED_SYSTEM_ID.to_string());
+        self.push_changes(&mut inner, &now, vec![(system_id, ChangeEvent::AgentFactAdded { fact_id: fact.id.clone(), host_id: host, fact: fact.clone() })])?;
+        Ok(AgentFactOutcome { fact, unchanged: false, truncated, collected })
+    }
+
+    /// The agents' current facts of a host shown with `systems` (its current systems): its own, then those of each
+    /// placement, each carrying its [`AgentFact::system_id`]. Facts of a system the host has left are not among them.
+    pub fn agent_facts(&self, host: &str, systems: &[String]) -> Vec<AgentFact> {
+        let host = host.to_ascii_lowercase();
+        let systems: Vec<String> = systems.iter().map(|s| s.to_ascii_lowercase()).collect();
+        self.lock().agent_facts_of(&host, &systems).into_iter().cloned().collect()
+    }
+
     /// Identifiers in canonical form.
     pub(crate) fn checked_target(&self, target: &Target) -> Result<Target> {
         match target {
@@ -691,11 +860,12 @@ impl Kb {
         v
     }
 
-    /// The hosts the knowledge base has data for (facts, runs or notes in any system).
+    /// The hosts the knowledge base has data for (facts, runs, agents' facts or notes in any system).
     pub fn hosts(&self) -> Vec<String> {
         let inner = self.lock();
         let mut ids: BTreeSet<String> = inner.hosts.keys().cloned().collect();
         ids.extend(inner.notes.keys().filter_map(|(d, _)| d.strip_prefix("host:").map(str::to_string)));
+        ids.extend(inner.agent_facts.keys().map(|(h, _)| h.clone()));
         ids.into_iter().collect()
     }
 

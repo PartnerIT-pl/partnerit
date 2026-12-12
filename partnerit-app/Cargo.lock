@@ -4151,6 +4151,7 @@ dependencies = [
  "partnerit-desktop-tools",
  "partnerit-gate",
  "partnerit-identity",
+ "partnerit-kb",
  "partnerit-lease",
  "partnerit-mcp",
  "partnerit-rdp",
