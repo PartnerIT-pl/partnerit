@@ -2,16 +2,16 @@
 //! Usage: e2e_auth <phase>. Environment: E2E_BASE_URL, E2E_WORK, E2E_HELPER (path of tests/auth/helper.mjs), E2E_NODE.
 //! Every assertion prints one `PASS:` or `FAIL:` line; the exit code is 1 when any failed.
 //!
-//! The key store is a file in the work directory (never the owner's key store). The "browser" is `helper.mjs`, started
-//! as a separate process by the `BrowserOpener`. The clock is the system clock: the ticket lifetime is 60 s.
+//! The key store is a file in the work directory (never the owner's key store). The logins are the core's: `begin`, the
+//! person's part played by `helper.mjs login-view`, `complete`. The clock is the system clock: the ticket lifetime is 60 s.
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use partnerit_auth::{AuthConfig, AuthError, AuthEvent, AuthManager, BrowserOpener, CancelToken, EndReason, Refusal, Secret, SessionState, SystemClock, TokenStore};
+use partnerit_auth::{AuthConfig, AuthError, AuthEvent, AuthManager, EndReason, FlowError, Refusal, Secret, SessionState, SystemClock, TokenStore};
 use serde_json::Value;
 
 static FAILURES: AtomicBool = AtomicBool::new(false);
@@ -73,53 +73,6 @@ impl TokenStore for FileStore {
     }
 }
 
-/// Starts the helper as the browser. It must not block: the helper's last step is a request to the listener that this
-/// very login is about to serve.
-struct HelperBrowser {
-    email: String,
-    /// The helper command that plays the browser: `browser` (plain HTTP requests) or `chromium` (headless Chromium).
-    command: &'static str,
-    children: Mutex<Vec<Child>>,
-    /// The answers of the helper processes, in the order `finish` collected them.
-    answers: Mutex<Vec<Value>>,
-    opened: AtomicUsize,
-}
-
-impl HelperBrowser {
-    fn new(email: &str) -> Self {
-        Self::with_command("browser", email)
-    }
-
-    fn with_command(command: &'static str, email: &str) -> Self {
-        HelperBrowser { email: email.into(), command, children: Mutex::new(vec![]), answers: Mutex::new(vec![]), opened: AtomicUsize::new(0) }
-    }
-
-    /// Waits for the helper processes and returns whether all of them completed the callback.
-    fn finish(&self) -> bool {
-        let mut all_ok = true;
-        for child in self.children.lock().unwrap().drain(..) {
-            let output = child.wait_with_output().expect("the helper ends");
-            let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
-            all_ok &= answer["ok"] == true;
-            self.answers.lock().unwrap().push(answer.clone());
-            if answer["ok"] != true {
-                println!("# the browser helper reported: {}", String::from_utf8_lossy(&output.stdout).trim());
-                println!("# {}", String::from_utf8_lossy(&output.stderr).trim());
-            }
-        }
-        all_ok
-    }
-}
-
-impl BrowserOpener for HelperBrowser {
-    fn open(&self, url: &str) -> Result<(), String> {
-        self.opened.fetch_add(1, Ordering::SeqCst);
-        let child = Command::new(env("E2E_NODE")).arg(env("E2E_HELPER")).args([self.command, url, &self.email]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-        self.children.lock().unwrap().push(child);
-        Ok(())
-    }
-}
-
 fn helper(args: &[&str]) -> Value {
     let output = Command::new(env("E2E_NODE")).arg(env("E2E_HELPER")).args(args).output().expect("the helper starts");
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("helper {args:?} failed: {}", String::from_utf8_lossy(&output.stderr)))
@@ -177,12 +130,17 @@ fn now() -> i64 {
     SystemClock.now()
 }
 
-fn login(profile: &Profile, manager: &AuthManager, email: &str) -> Result<partnerit_auth::Ticket, AuthError> {
-    let browser = HelperBrowser::new(email);
-    let result = manager.login(&browser, &CancelToken::new());
-    check(browser.finish(), "the browser helper completed the redirect to the loopback listener");
-    let _ = profile;
-    result
+/// A core's login as the window drives it: `begin`, the person's part (`helper.mjs login-view`: the server's two steps for
+/// the authorization URL, the redirect caught and written to a file, never printed), `complete`.
+fn login(profile: &Profile, manager: &AuthManager, email: &str) -> Result<partnerit_auth::Ticket, FlowError> {
+    let url = manager.begin()?;
+    let file = profile.dir.join("login-redirect");
+    let _ = fs::remove_file(&file);
+    let seen = helper(&["login-view", &url, email, &file.to_string_lossy()]);
+    check(seen["ok"] == true, "the login view reached the redirect to the core's callback address");
+    let callback = fs::read_to_string(&file).unwrap_or_default();
+    let _ = fs::remove_file(&file);
+    manager.complete(&callback)
 }
 
 fn end_reasons(events: &[AuthEvent]) -> Vec<EndReason> {
@@ -204,7 +162,7 @@ fn phase_login() {
         Ok(t) => t,
         Err(e) => return check(false, &format!("the first login succeeded ({})", e.code())),
     };
-    check(true, "the first login (registration, browser, loopback callback, code exchange) succeeded");
+    check(true, "the first login (registration, the login view's steps, the redirect, the code exchange) succeeded");
     check(ticket.roles == ["manager", "operator"], &format!("the ticket carries the roles of the account: {:?}", ticket.roles));
     check(ticket.device_id.starts_with("partnerit_dev_") && m.device_id().as_deref() == Some(ticket.device_id.as_str()), "the ticket names this installation's registered device");
     check(m.state() == SessionState::Valid && m.may_start_work().is_ok(), "the state is Valid and work may start");
@@ -245,7 +203,7 @@ fn phase_renew_expired() {
     m.tick();
     check(m.state() == SessionState::Valid && m.may_start_work().is_ok(), "an expired ticket with the server reachable renews and work may start");
     check(matches!(p.take_events().as_slice(), [AuthEvent::Renewed { .. }]), "the only event is Renewed");
-    check(browser_runs() == browsers_before, "the renewal needed no browser step");
+    check(browser_runs() == browsers_before, "the renewal needed no login step");
     check(p.token() != p.copy_text("rt-login"), "the refresh token was rotated");
     p.save_copy("rt-renewed");
 }
@@ -325,30 +283,6 @@ fn phase_logout() {
     check(p.manager(false).state() == SessionState::LoggedOut, "a restart after the logout finds nothing to restore");
 }
 
-/// The login in a real browser: headless Chromium opens the authorization URL, the server's login page renders, the two
-/// steps are completed and the browser lands on the application's return page.
-fn phase_browser_login() {
-    let p = Profile::new("chromium");
-    let m = p.manager(false);
-    let browser = HelperBrowser::with_command("chromium", "alice@example.invalid");
-    let result = m.login(&browser, &CancelToken::new());
-    let completed = browser.finish();
-    let answer = browser.answers.lock().unwrap().first().cloned().unwrap_or(Value::Null);
-    check(completed, &format!("headless Chromium went through the login page to the return page (answer: {})", if completed { "ok".to_string() } else { answer.to_string() }));
-    let seen = &answer["seen"];
-    check(seen["login"]["heading"] == "Sign in" && seen["login"]["title"].as_str().is_some_and(|t| t.contains("Sign in")), &format!("the login page rendered with its heading and title ({})", seen["login"]["heading"]));
-    check(seen["login"]["device_notice"] == true, "the login page names the device that asks (the notice is in the rendered page)");
-    check(seen["login"]["step"].as_str().is_some_and(|t| t.contains("Step 1 of 2")), "the first step is the password");
-    check(seen["code_step"].as_str().is_some_and(|t| t.contains("Step 2 of 2")), "the second step, the code, followed the password in the same page");
-    check(seen["return"]["path"] == "/callback" && seen["return"]["heading"] == "Signed in", &format!("the application's return page rendered its success heading ({})", seen["return"]["heading"]));
-    check(seen["return"]["text"].as_str().is_some_and(|t| t.contains("You can close this tab")), "the return page tells the user to close the tab");
-    check(seen["exceptions"] == 0, "the login page threw no script exception");
-    match result {
-        Ok(ticket) => check(m.state() == SessionState::Valid && ticket.device_id.starts_with("partnerit_dev_"), "the application's login completed: a valid ticket for the registered device"),
-        Err(e) => check(false, &format!("the application's login completed ({})", e.code())),
-    }
-}
-
 /// Login and refresh over HTTPS. The server's address is https and its certificate is signed by a throwaway CA that the
 /// script put into SSL_CERT_FILE (the platform verifier of rustls reads it on Linux).
 fn phase_tls_login() {
@@ -376,13 +310,12 @@ fn phase_tls_untrusted() {
     let case = std::env::var("E2E_TLS_CASE").unwrap_or_default();
     let p = Profile::new(&format!("tls-bad-{case}"));
     let m = p.manager(false);
-    let browser = HelperBrowser::new("alice@example.invalid");
     let before = browser_runs();
-    let error = m.login(&browser, &CancelToken::new()).err();
+    let error = login(&p, &m, "alice@example.invalid").err();
     println!("# {case}: the login was refused with: {error:?}");
     check(error.as_ref().is_some_and(|e| e.code() == "certificate"), &format!("{case}: the login to a server with an untrusted certificate fails with the error code \"certificate\""));
     check(error.as_ref().is_some_and(|e| e.to_string().contains("certificate")), &format!("{case}: the message names the certificate"));
-    check(browser.opened.load(Ordering::SeqCst) == 0 && browser_runs() == before, &format!("{case}: no browser was opened for a server that cannot be trusted"));
+    check(browser_runs() == before, &format!("{case}: no login view was opened for a server that cannot be trusted"));
     check(p.token().is_none() && m.state() == SessionState::LoggedOut, &format!("{case}: nothing was stored"));
     // The installation that logged in over TLS earlier: its renewal is refused the same way and its token is left alone.
     let known = Profile::new("tls");
@@ -404,7 +337,6 @@ fn main() {
         "revoke-device" => phase_revoke_device(),
         "revoke-sessions" => phase_revoke_sessions(),
         "logout" => phase_logout(),
-        "browser-login" => phase_browser_login(),
         "tls-login" => phase_tls_login(),
         "tls-untrusted" => phase_tls_untrusted(),
         "tls-logout" => phase_tls_logout(),

@@ -177,7 +177,6 @@ fn login_error_code(core: &str) -> &'static str {
         "certificate" => "certificate",
         "owner_mismatch" => "owner_mismatch",
         "storage" => "storage",
-        "login_in_progress" => "in_progress",
         _ => "unavailable",
     }
 }

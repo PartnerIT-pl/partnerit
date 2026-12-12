@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{Rig, START};
-use partnerit_auth::{Clock, AuthError, AuthEvent, AuthManager, EndReason, MemoryTokenStore, Refusal, Secret, SessionState, TokenStore};
+use partnerit_auth::{Clock, AuthError, AuthEvent, AuthManager, EndReason, FlowError, MemoryTokenStore, Refusal, Secret, SessionState, TokenStore};
 
 const EXP: i64 = START + 3600;
 const LEEWAY: i64 = 30;
@@ -249,9 +249,7 @@ fn a_refresh_token_without_a_device_id_asks_for_a_login_instead_of_stalling() {
     rig.login(&manager);
     // a second login is refused with invalid_client: the device is forgotten while the first session's token remains
     rig.fake.state.lock().unwrap().token_override = Some((400, r#"{"error":"invalid_client"}"#.into()));
-    let browser = common::TestBrowser::new(&rig.fake, common::Behaviour::Normal);
-    assert!(manager.login(&browser, &partnerit_auth::CancelToken::new()).is_err());
-    browser.join();
+    assert!(rig.try_login(&manager).is_err());
     assert_eq!(manager.device_id(), None);
     assert!(rig.store.load().unwrap().is_some());
     rig.take_events();
@@ -332,8 +330,7 @@ fn a_refused_connection_is_a_network_error() {
     let mut config = rig.config();
     config.server_url = format!("http://127.0.0.1:{port}");
     let manager = rig.manager_with(config);
-    let browser = common::TestBrowser::new(&rig.fake, common::Behaviour::Normal);
-    assert!(matches!(manager.login(&browser, &partnerit_auth::CancelToken::new()), Err(AuthError::Network(_))));
+    assert!(matches!(rig.try_login(&manager), Err(FlowError::Auth(AuthError::Network(_)))));
 }
 
 // ---- rotation and crashes ----
@@ -382,11 +379,7 @@ fn a_crash_between_receiving_and_storing_the_rotated_token_is_recovered_inside_t
     let rig = Rig::new();
     let store = Arc::new(FlakyStore { inner: MemoryTokenStore::new(), fail_save: AtomicBool::new(false) });
     let first = flaky_manager(&rig, &store);
-    {
-        let browser = common::TestBrowser::new(&rig.fake, common::Behaviour::Normal);
-        first.login(&browser, &partnerit_auth::CancelToken::new()).unwrap();
-        browser.join();
-    }
+    rig.login(&first);
     assert_eq!(store.load().unwrap().unwrap().expose(), "fake-refresh-1");
 
     // the server rotates, then the process dies before the key store took the new token
@@ -411,9 +404,7 @@ fn a_crash_followed_by_a_late_restart_loses_the_session_and_says_so() {
     let rig = Rig::new();
     let store = Arc::new(FlakyStore { inner: MemoryTokenStore::new(), fail_save: AtomicBool::new(false) });
     let first = flaky_manager(&rig, &store);
-    let browser = common::TestBrowser::new(&rig.fake, common::Behaviour::Normal);
-    first.login(&browser, &partnerit_auth::CancelToken::new()).unwrap();
-    browser.join();
+    rig.login(&first);
     store.fail_save.store(true, Ordering::SeqCst);
     first.renew_now().unwrap();
     drop(first);
@@ -431,9 +422,7 @@ fn a_key_store_that_refuses_to_save_does_not_lose_the_new_token_while_the_applic
     let rig = Rig::new();
     let store = Arc::new(FlakyStore { inner: MemoryTokenStore::new(), fail_save: AtomicBool::new(false) });
     let manager = flaky_manager(&rig, &store);
-    let browser = common::TestBrowser::new(&rig.fake, common::Behaviour::Normal);
-    manager.login(&browser, &partnerit_auth::CancelToken::new()).unwrap();
-    browser.join();
+    rig.login(&manager);
     store.fail_save.store(true, Ordering::SeqCst);
     manager.renew_now().unwrap();
     manager.renew_now().unwrap(); // uses the token held in memory

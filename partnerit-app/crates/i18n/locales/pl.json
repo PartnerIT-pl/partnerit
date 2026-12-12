@@ -8,9 +8,5 @@
   "login.proxy.bad_gateway.title": "Nie można połączyć się z serwerem",
   "login.proxy.bad_gateway.body": "Połączenie z serwerem PartnerIT przez rdzeń nie powiodło się. Zamknij to okno i spróbuj ponownie.",
   "session.held_by_other_agent": "Zajęta przez innego agenta",
-  "session.held_by_agent": "Zajęta przez agenta {name}",
-  "auth.page.success.title": "Zalogowano",
-  "auth.page.success.body": "Możesz zamknąć tę kartę i wrócić do PartnerIT.",
-  "auth.page.error.title": "Logowanie nie powiodło się",
-  "auth.page.error.body": "Wróć do PartnerIT i spróbuj ponownie."
+  "session.held_by_agent": "Zajęta przez agenta {name}"
 }

@@ -2,12 +2,12 @@
 # End-to-end test of partnerit-auth against the real server: the server fixture (a PostgreSQL container partnerit-test-auth-pg, the
 # migration step, the seeder, the production build on 127.0.0.1), the Rust driver crates/auth/examples/e2e_auth.rs (one
 # phase per run), the core's driver partnerit-core/examples/e2e_login.rs (phase core-login: the login through
-# partnerit-core), and tests/auth/helper.mjs (the "browser", the window's login view and the administrator). Prints one PASS:/FAIL: line per
+# partnerit-core), and tests/auth/helper.mjs (the window's login view and the administrator). Prints one PASS:/FAIL: line per
 # assertion; exits 0 only when every assertion passed. Takes about five minutes: the ticket lifetime is set to 60 s and
 # the test waits for it to run out.
 #
 # The key store is a file in a temporary directory; the owner's key store is not touched (the real key stores are
-# exercised by tests/e2e-keystore.sh). Phases `browser-login` (headless Chromium plays the person) and `tls-*` (the
+# exercised by tests/e2e-keystore.sh). The phases `tls-*` (the
 # server behind a TLS terminator in the container partnerit-test-auth-tls, certificate from a throwaway CA) come after
 # `logout`. The containers and the servers are removed at the end, also after a failure.
 set -uo pipefail
@@ -47,8 +47,8 @@ fi
 
 fixture_up || { echo "FAIL: the server fixture did not start"; exit 1; }
 
-# E2E_ONLY="browser-login tls-login" runs only the named phases (those that need no earlier phase: core-login,
-# browser-login and the tls-* ones; run tls-login before tls-untrusted and tls-logout).
+# E2E_ONLY="core-login tls-login" runs only the named phases (those that need no earlier phase: core-login and the
+# tls-* ones; run tls-login before tls-untrusted and tls-logout).
 wanted() { [ -z "${E2E_ONLY:-}" ] || [[ " $E2E_ONLY " == *" $1 "* ]]; }
 
 phase() {
@@ -89,13 +89,6 @@ if wanted core-login; then
     echo "FAIL: the core's login driver aborted before its last check" | tee -a "$LOG"
     FAILS=$((FAILS+1))
   fi
-fi
-
-# ---- the real browser: headless Chromium plays the person (the login page, the two steps, the return page)
-if command -v "${E2E_CHROMIUM:-chromium}" >/dev/null 2>&1; then
-  phase browser-login
-else
-  echo "SKIP: Chromium is not installed (E2E_CHROMIUM names its path); the real-browser phase did not run"
 fi
 
 # ---- TLS: the same server behind a TLS terminator in a container, with a certificate from a throwaway CA. The

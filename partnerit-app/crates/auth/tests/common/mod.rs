@@ -1,5 +1,4 @@
-//! Test support: an in-process fake of the server's OAuth endpoints, a "browser" that performs the redirect to the
-//! loopback listener, and a rig that wires a manager to a manual clock, a memory store and an event list.
+//! Test support: an in-process fake of the server's OAuth endpoints and a rig that wires a manager to a manual clock, a memory store and an event list.
 #![allow(dead_code)]
 
 use std::collections::HashMap;
@@ -13,7 +12,7 @@ use std::time::Duration;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
-use partnerit_auth::{code_challenge, Clock, AuthConfig, AuthEvent, AuthManager, BrowserOpener, ManualClock, MemoryTokenStore, RESOURCE};
+use partnerit_auth::{code_challenge, Clock, AuthConfig, AuthEvent, AuthManager, ManualClock, MemoryTokenStore, RESOURCE};
 use serde_json::{json, Value};
 
 pub const START: i64 = 1_800_000_000;
@@ -321,107 +320,6 @@ fn route(state: &Arc<Mutex<FakeState>>, clock: &ManualClock, issuer: &str, metho
     }
 }
 
-/// A raw HTTP GET like a browser's: returns the status and the body.
-pub fn http_get(authority: &str, target: &str, host_header: &str) -> (u16, String) {
-    let mut stream = TcpStream::connect(authority).expect("the loopback listener accepts connections");
-    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
-    write!(stream, "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\r\n").unwrap();
-    let mut text = String::new();
-    let _ = stream.read_to_string(&mut text);
-    let status = text.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-    (status, text.split("\r\n\r\n").nth(1).unwrap_or("").to_string())
-}
-
-#[derive(Clone)]
-pub enum Behaviour {
-    /// Redirect with the right state and a valid code.
-    Normal,
-    /// First a callback with another state, then, when `then_normal`, the right one.
-    WrongState { then_normal: bool },
-    /// A request to another path first, then the right callback.
-    WrongPathThenNormal,
-    /// The right state but an `iss` of another server.
-    OtherIssuer,
-    /// The right state and `error=access_denied` (with a description that must not be echoed).
-    Denied,
-    /// The browser never comes back.
-    Silent,
-    /// A callback with the right path and state but a foreign `Host` header, then the right callback.
-    WrongHostThenNormal,
-}
-
-pub const EVIL: &str = "evil<script>alert(1)</script>";
-
-/// The "browser": takes the authorization URL the application opened and performs the redirect to the loopback address.
-pub struct TestBrowser {
-    pub fake: Arc<Fake>,
-    pub behaviour: Behaviour,
-    pub opened: Mutex<Vec<String>>,
-    /// (status, body) of every response the listener gave, in order.
-    pub pages: Arc<Mutex<Vec<(u16, String)>>>,
-    pub threads: Mutex<Vec<JoinHandle<()>>>,
-}
-
-impl TestBrowser {
-    pub fn new(fake: &Arc<Fake>, behaviour: Behaviour) -> TestBrowser {
-        TestBrowser { fake: fake.clone(), behaviour, opened: Mutex::new(vec![]), pages: Arc::new(Mutex::new(vec![])), threads: Mutex::new(vec![]) }
-    }
-
-    pub fn join(&self) {
-        for handle in self.threads.lock().unwrap().drain(..) {
-            let _ = handle.join();
-        }
-    }
-
-    pub fn opened_url(&self) -> url::Url {
-        url::Url::parse(&self.opened.lock().unwrap()[0]).unwrap()
-    }
-}
-
-impl BrowserOpener for TestBrowser {
-    fn open(&self, url: &str) -> Result<(), String> {
-        self.opened.lock().unwrap().push(url.to_string());
-        let parsed = url::Url::parse(url).unwrap();
-        let q: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
-        let redirect = url::Url::parse(&q["redirect_uri"]).unwrap();
-        let authority = format!("{}:{}", redirect.host_str().unwrap().trim_matches(['[', ']']), redirect.port().unwrap());
-        let host = if authority.contains(':') && redirect.host_str().unwrap().starts_with('[') { format!("[::1]:{}", redirect.port().unwrap()) } else { authority.clone() };
-        let state = q["state"].clone();
-        let code = self.fake.issue_code(&q["code_challenge"], &q["redirect_uri"]);
-        let pages = self.pages.clone();
-        let behaviour = self.behaviour.clone();
-        let handle = std::thread::spawn(move || {
-            let visit = |target: String, host_header: &str| {
-                let page = http_get(&authority, &target, host_header);
-                pages.lock().unwrap().push(page);
-            };
-            let good = format!("/callback?code={code}&state={state}");
-            match behaviour {
-                Behaviour::Normal => visit(good, &host),
-                Behaviour::WrongState { then_normal } => {
-                    visit(format!("/callback?code={code}&state={EVIL}"), &host);
-                    if then_normal {
-                        visit(good, &host);
-                    }
-                }
-                Behaviour::WrongPathThenNormal => {
-                    visit(format!("/other?code={code}&state={state}"), &host);
-                    visit(good, &host);
-                }
-                Behaviour::OtherIssuer => visit(format!("{good}&iss=https://other.example.invalid"), &host),
-                Behaviour::Denied => visit(format!("/callback?error=access_denied&error_description={EVIL}&state={state}"), &host),
-                Behaviour::Silent => {}
-                Behaviour::WrongHostThenNormal => {
-                    visit(good.clone(), "evil.example.invalid");
-                    visit(good, &host);
-                }
-            }
-        });
-        self.threads.lock().unwrap().push(handle);
-        Ok(())
-    }
-}
-
 pub struct Rig {
     pub clock: Arc<ManualClock>,
     pub fake: Arc<Fake>,
@@ -467,11 +365,14 @@ impl Rig {
         format!("{}?code={code}&state={}", q["redirect_uri"], q["state"])
     }
 
+    /// A core's login as the window drives it: `begin`, the server's page (the fake issues the code), `complete`.
+    pub fn try_login(&self, manager: &AuthManager) -> Result<partnerit_auth::Ticket, partnerit_auth::FlowError> {
+        let url = manager.begin()?;
+        manager.complete(&self.redirect_for(&url))
+    }
+
     pub fn login(&self, manager: &AuthManager) -> partnerit_auth::Ticket {
-        let browser = TestBrowser::new(&self.fake, Behaviour::Normal);
-        let ticket = manager.login(&browser, &partnerit_auth::CancelToken::new()).expect("login succeeds");
-        browser.join();
-        ticket
+        self.try_login(manager).expect("login succeeds")
     }
 
     pub fn take_events(&self) -> Vec<AuthEvent> {

@@ -8,9 +8,5 @@
   "login.proxy.bad_gateway.title": "The server cannot be reached",
   "login.proxy.bad_gateway.body": "The connection to the PartnerIT server through the core failed. Close this window and try again.",
   "session.held_by_other_agent": "Held by another agent",
-  "session.held_by_agent": "Held by agent {name}",
-  "auth.page.success.title": "Signed in",
-  "auth.page.success.body": "You can close this tab and return to PartnerIT.",
-  "auth.page.error.title": "Sign-in failed",
-  "auth.page.error.body": "Return to PartnerIT and try again."
+  "session.held_by_agent": "Held by agent {name}"
 }

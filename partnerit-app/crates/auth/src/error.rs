@@ -24,22 +24,14 @@ pub enum AuthError {
     Protocol(&'static str),
     #[error("the ticket was not accepted: {0}")]
     Ticket(#[from] VerifyError),
-    #[error("a login is already in progress")]
-    LoginInProgress,
     #[error("the login did not finish in time")]
     LoginTimeout,
-    #[error("the login was cancelled")]
-    LoginCancelled,
-    /// The browser callback carried an OAuth `error` (the user denied the request, the server refused it, ...).
+    /// The redirect the login view caught carried an OAuth `error` (the user denied the request, the server refused it, ...).
     #[error("the authorization was refused: {0}")]
     AuthorizationDenied(String),
     /// The callback named another authorization server than ours (RFC 9207 mix-up protection).
     #[error("the callback came from another issuer")]
     IssuerMismatch,
-    #[error("the browser could not be opened: {0}")]
-    BrowserOpen(String),
-    #[error("the loopback listener could not be started: {0}")]
-    Listener(String),
     #[error("storage error: {0}")]
     Storage(String),
     #[error("not logged in")]
@@ -56,13 +48,9 @@ impl AuthError {
             AuthError::Rejected { .. } => "rejected",
             AuthError::Protocol(_) => "protocol",
             AuthError::Ticket(_) => "ticket_invalid",
-            AuthError::LoginInProgress => "login_in_progress",
             AuthError::LoginTimeout => "login_timeout",
-            AuthError::LoginCancelled => "login_cancelled",
             AuthError::AuthorizationDenied(_) => "authorization_denied",
             AuthError::IssuerMismatch => "issuer_mismatch",
-            AuthError::BrowserOpen(_) => "browser_open",
-            AuthError::Listener(_) => "listener",
             AuthError::Storage(_) => "storage",
             AuthError::NotLoggedIn => "not_logged_in",
         }

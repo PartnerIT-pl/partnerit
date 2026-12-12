@@ -9,7 +9,7 @@
 //! the device. See [`AuthManager`] for the state machine and the module `session` for its table.
 //!
 //! The crate has no window code and no logging. Callers translate `AuthError::code()` and `Refusal::i18n_key()`
-//! through `partnerit-i18n`; the only text shown by this crate is the small page in the browser after the redirect.
+//! through `partnerit-i18n`; this crate shows no text of its own.
 //! The HTTP calls are blocking: call the manager from a worker thread, not from an async task.
 
 mod api;
@@ -25,7 +25,7 @@ pub use api::RESOURCE;
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use error::{AuthError, FlowError};
 pub use jwt::{verify_ticket, Expect, KeySet, Ticket, VerifyError};
-pub use login::{code_challenge, BrowserOpener, CancelToken};
+pub use login::code_challenge;
 pub use partnerit_credentials::Secret;
 pub use session::{AuthConfig, AuthEvent, AuthManager, EndReason, EventSink, LogoutOutcome, Refusal, SessionState};
 pub use store::{KeyringTokenStore, MemoryTokenStore, TokenStore, WindowKeyEntry, WINDOW_KEY_ACCOUNT};
