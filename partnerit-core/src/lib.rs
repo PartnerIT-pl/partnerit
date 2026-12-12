@@ -467,6 +467,17 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, links: Links
     }
 }
 
+/// The resource directory of an installed bundle, from the core's own executable: the release overlay of
+/// `scripts/release.sh` puts the core at `<resource dir>/core/partnerit-core` and the bundled `bd` at
+/// `<resource dir>/sidecars/bin/<target triple>/bd`, so a core in a directory named `core` finds its `bd` through the
+/// directory above. The window cannot hand it over: a core is started with an environment made from the account alone,
+/// and the same core also runs without a window (a jumphost, `partnerit-core@.service`), where this layout is the only
+/// thing it can go by. A core anywhere else has no resource directory (its own `sidecars/bin` is still searched).
+pub fn bundle_resource_dir(exe: &std::path::Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    if dir.file_name()? == "core" { dir.parent().map(PathBuf::from) } else { None }
+}
+
 /// A core built with the test driver: the conversations of its tool calls are shown in the sessions panel as the
 /// self-test's own (holder kind `selftest`, which the window's self-tests wait for), not as unknown holders, and its
 /// `ssh` is isolated from the account's SSH configuration under `<data dir>/test-ssh-home`. A test that gives its own
@@ -480,4 +491,18 @@ fn with_test_hooks(mut hooks: TestHooks, data_dir: &std::path::Path) -> TestHook
         hooks.adjust_ssh = Some(test_driver::isolate_ssh(data_dir.join("test-ssh-home")));
     }
     hooks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bundle_resource_dir;
+    use std::path::Path;
+
+    #[test]
+    fn a_core_in_the_bundle_s_core_directory_has_the_bundle_s_resource_directory() {
+        assert_eq!(bundle_resource_dir(Path::new("/usr/lib/partnerit/core/partnerit-core")), Some("/usr/lib/partnerit".into()));
+        assert_eq!(bundle_resource_dir(Path::new("/usr/bin/partnerit-core")), None);
+        assert_eq!(bundle_resource_dir(Path::new("/opt/core-tools/partnerit-core")), None);
+        assert_eq!(bundle_resource_dir(Path::new("partnerit-core")), None);
+    }
 }

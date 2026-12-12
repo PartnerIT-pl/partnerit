@@ -308,6 +308,11 @@ struct ServeArgs {
     /// A test core's login timers (`--test-login-tuning`, `test_driver::LoginTuning`), checked.
     #[cfg(feature = "test-driver")]
     login_tuning: Option<String>,
+    /// A test core's guard wait in seconds (`--test-guard-wait`) and its `HOME` (`--test-home`).
+    #[cfg(feature = "test-driver")]
+    guard_wait: Option<u64>,
+    #[cfg(feature = "test-driver")]
+    home: Option<PathBuf>,
 }
 
 /// The value of `flag` among `args` (an absolute path) when given, and the arguments that are not it.
@@ -324,6 +329,10 @@ fn serve_args(args: Vec<String>) -> Result<ServeArgs, String> {
     let (system_file, rest) = path_flag(rest, "--system-config")?;
     #[cfg(feature = "test-driver")]
     let (login_tuning, rest) = partnerit_core::test_driver::login_tuning_flag(rest)?;
+    #[cfg(feature = "test-driver")]
+    let (guard_wait, rest) = partnerit_core::test_driver::guard_wait_flag(rest)?;
+    #[cfg(feature = "test-driver")]
+    let (home, rest) = partnerit_core::test_driver::home_flag(rest)?;
     let mut rest: Vec<String> = rest
         .into_iter()
         .filter(|a| {
@@ -357,6 +366,14 @@ fn serve_args(args: Vec<String>) -> Result<ServeArgs, String> {
     if let Some(t) = &login_tuning {
         forwarded.extend([partnerit_core::test_driver::LOGIN_TUNING_FLAG.into(), t.into()]);
     }
+    #[cfg(feature = "test-driver")]
+    if let Some(s) = guard_wait {
+        forwarded.extend([partnerit_core::test_driver::GUARD_WAIT_FLAG.into(), s.to_string().into()]);
+    }
+    #[cfg(feature = "test-driver")]
+    if let Some(h) = &home {
+        forwarded.extend([partnerit_core::test_driver::HOME_FLAG.into(), h.into()]);
+    }
     Ok(ServeArgs {
         state_dir,
         flags,
@@ -364,6 +381,10 @@ fn serve_args(args: Vec<String>) -> Result<ServeArgs, String> {
         forwarded,
         #[cfg(feature = "test-driver")]
         login_tuning,
+        #[cfg(feature = "test-driver")]
+        guard_wait,
+        #[cfg(feature = "test-driver")]
+        home,
     })
 }
 
@@ -508,6 +529,21 @@ fn stop_main() -> i32 {
     2
 }
 
+/// The services' test hooks of a core built with the test driver: the guard's wait the run asks for.
+#[cfg(all(unix, feature = "test-driver"))]
+fn test_hooks(args: &ServeArgs) -> partnerit_services::services::TestHooks {
+    let mut hooks = partnerit_services::services::TestHooks::default();
+    if let Some(s) = args.guard_wait {
+        hooks.adjust_guard_wait = Some(partnerit_core::test_driver::guard_wait_hook(s));
+    }
+    hooks
+}
+
+#[cfg(all(unix, not(feature = "test-driver")))]
+fn test_hooks(_args: &ServeArgs) -> partnerit_services::services::TestHooks {
+    Default::default()
+}
+
 /// `partnerit-core serve`: the core of the account (or of the given directories) for as long as it is not stopped.
 #[cfg(unix)]
 fn serve_main() -> i32 {
@@ -551,6 +587,11 @@ fn serve_main() -> i32 {
     };
     daemon::log_to_file_when_detached(&places.lock_dir);
     daemon::not_dumpable();
+    // A test core's own `HOME` (`--test-home`), before the search path and the runtime read the environment.
+    #[cfg(feature = "test-driver")]
+    if let Some(home) = &args.home {
+        std::env::set_var("HOME", home);
+    }
     for (key, source) in config.overridden() {
         log(&format!("{} from the {source} is ignored: the system file locks it", key.name()));
     }
@@ -571,9 +612,9 @@ fn serve_main() -> i32 {
         state_dir: places.state_dir.clone(),
         data_dir: places.data_dir.clone(),
         helper_dir: partnerit_services::services::helper_dir(),
-        resource_dir: None,
+        resource_dir: std::env::current_exe().ok().and_then(|exe| partnerit_core::bundle_resource_dir(&exe)),
         env,
-        hooks: Default::default(),
+        hooks: test_hooks(&args),
         login: config.server().map(|server| {
             #[allow(unused_mut)]
             let mut login = partnerit_core::login::LoginSettings::new(server, config.refresh_token().and_then(partnerit_core::login::RefreshTokenPlace::parse).unwrap_or(partnerit_core::login::RefreshTokenPlace::Window));

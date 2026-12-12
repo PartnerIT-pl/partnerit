@@ -14,6 +14,14 @@
 //!   built with this feature always isolates it, unless the test that starts it gives its own adjustment.
 //! - `serve --test-login-tuning <timers>` ([`LoginTuning`]): the login's timers, so a test sees a revocation within
 //!   seconds, lets the offline time run out and sees a login completed too late refused.
+//! - `ui.call {command: "test_agent_start", args: {request, prompt?, model?}}` starts an agent like the page's "Start
+//!   agent" (`agent_start`), with the two options only a test gives: a first prompt for the CLI and a model (the paid
+//!   cases). `ui.call {command: "test_agent_state"}` reports the agent programs started and still running (exact pid),
+//!   the launch directories left, the MCP socket, the tools the host offers, the registry's hosts, the launches and the
+//!   latest ends by the program itself.
+//! - `serve --test-guard-wait <seconds>` shortens the wait for an agent launch's guard; `serve --test-home <dir>` gives
+//!   the core (and every program it starts) another `HOME`, so a test can start a launch in `~` without touching the
+//!   account's home. A started core takes nothing from its starter's environment, so these are options, not variables.
 
 use partnerit_identity::ConversationId;
 use partnerit_mcp::CliKind;
@@ -29,6 +37,12 @@ use std::time::Duration;
 
 pub const COMMAND: &str = "test_tool_call";
 pub const SSH_STATE: &str = "test_ssh_state";
+pub const AGENT_START: &str = "test_agent_start";
+pub const AGENT_STATE: &str = "test_agent_state";
+/// The serve option of the guard's wait ([`guard_wait_flag`]).
+pub const GUARD_WAIT_FLAG: &str = "--test-guard-wait";
+/// The serve option of the core's `HOME` ([`home_flag`]).
+pub const HOME_FLAG: &str = "--test-home";
 /// The serve option of the login's timers ([`LoginTuning`]).
 pub const LOGIN_TUNING_FLAG: &str = "--test-login-tuning";
 /// The conversation of the test tool calls.
@@ -56,6 +70,41 @@ pub async fn call(commands: &Commands, raw: &RawValue) -> Result<Box<RawValue>, 
     let conversation = ConversationId::native(id).map_err(|_| ApiError::new("unknown"))?;
     let (text, is_error) = running.host.call_tool_direct(&conversation, CliKind::Claude, &a.tool, a.args).await;
     Ok(serde_json::value::to_raw_value(&json!({ "text": text, "is_error": is_error })).expect("serialises"))
+}
+
+/// `test_agent_start`: the page's `agent_start` with a first prompt and a model; answers the launch's view.
+pub async fn agent_start(commands: &Commands, raw: &RawValue) -> Result<Box<RawValue>, ApiError> {
+    #[derive(Deserialize)]
+    struct A {
+        request: partnerit_services::agents::StartRequest,
+        #[serde(default)]
+        prompt: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+    }
+    let a: A = serde_json::from_str(raw.get()).map_err(|e| ApiError::with("invalid_arguments", json!({ "detail": e.to_string() })))?;
+    let extra = partnerit_services::agents::Extra { prompt: a.prompt, model: a.model };
+    let view = partnerit_services::agents::start_with(&commands.services, &commands.manager, &commands.gate, a.request, extra).await?;
+    serde_json::value::to_raw_value(&view).map_err(|e| ApiError::with("core_error", json!({ "detail": e.to_string() })))
+}
+
+/// `test_agent_state`: `{running, started, alive, launch_dirs, mcp_socket, tools, hosts, agents, ended}`.
+pub fn agent_state(commands: &Commands) -> Box<RawValue> {
+    let services = &commands.services;
+    let running = services.running();
+    let launches = services.runtime_dir().join("launches");
+    let state = json!({
+        "running": running.is_some(),
+        "started": services.agent_processes_started(),
+        "alive": services.agent_processes_alive(),
+        "launch_dirs": std::fs::read_dir(&launches).map(|d| d.count()).unwrap_or(0),
+        "mcp_socket": running.as_ref().is_some_and(|r| r.mcp_dir.join(partnerit_mcp::SOCKET_NAME).exists()) || services.runtime_dir().join("mcp").join(partnerit_mcp::SOCKET_NAME).exists(),
+        "tools": running.as_ref().map(|r| r.host.registry().names()).unwrap_or_default(),
+        "hosts": running.as_ref().and_then(|r| r.systems.as_ref()).map(|s| s.hosts().len()).unwrap_or(0),
+        "agents": running.as_ref().map(|r| r.agents.views()).unwrap_or_default(),
+        "ended": running.as_ref().map(|r| r.agents.ended_by_itself()).unwrap_or_default(),
+    });
+    serde_json::value::to_raw_value(&state).expect("serialises")
 }
 
 /// `test_ssh_state`: `{running, sessions, ssh_processes, askpass_socket}`.
@@ -197,9 +246,66 @@ pub fn login_tuning_flag(args: Vec<String>) -> Result<(Option<String>, Vec<Strin
     Ok((tuning, rest))
 }
 
+/// Takes `flag <value>` out of `args`: the value when given, and the other arguments.
+fn value_flag(args: Vec<String>, flag: &str) -> Result<(Option<String>, Vec<String>), String> {
+    let mut value = None;
+    let mut rest = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == flag {
+            value = Some(it.next().ok_or_else(|| format!("{flag} needs a value"))?);
+        } else {
+            rest.push(a);
+        }
+    }
+    Ok((value, rest))
+}
+
+/// Takes `--test-guard-wait <seconds>` out of `args`: the wait in seconds (more than zero) and the other arguments.
+pub fn guard_wait_flag(args: Vec<String>) -> Result<(Option<u64>, Vec<String>), String> {
+    let (value, rest) = value_flag(args, GUARD_WAIT_FLAG)?;
+    let wait = value.map(|v| v.parse::<u64>().ok().filter(|s| *s > 0).ok_or_else(|| format!("{GUARD_WAIT_FLAG}: not a number of seconds above zero: {v}"))).transpose()?;
+    Ok((wait, rest))
+}
+
+/// The hook that gives an agent launch's guard `seconds` to show.
+pub fn guard_wait_hook(seconds: u64) -> Arc<dyn Fn(&mut Duration) + Send + Sync> {
+    Arc::new(move |wait: &mut Duration| *wait = Duration::from_secs(seconds))
+}
+
+/// Takes `--test-home <dir>` (an absolute path of an existing directory) out of `args`.
+pub fn home_flag(args: Vec<String>) -> Result<(Option<PathBuf>, Vec<String>), String> {
+    let (value, rest) = value_flag(args, HOME_FLAG)?;
+    let home = value
+        .map(|v| {
+            let dir = PathBuf::from(&v);
+            if dir.is_absolute() && dir.is_dir() { Ok(dir) } else { Err(format!("{HOME_FLAG}: not an absolute path of a directory: {v}")) }
+        })
+        .transpose()?;
+    Ok((home, rest))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guard_wait_and_home_flags_are_taken_out_of_the_arguments() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(guard_wait_flag(args(&["--server", "x", "--test-guard-wait", "4"])).unwrap(), (Some(4), args(&["--server", "x"])));
+        assert_eq!(guard_wait_flag(args(&["--server", "x"])).unwrap(), (None, args(&["--server", "x"])));
+        assert!(guard_wait_flag(args(&["--test-guard-wait"])).is_err());
+        assert!(guard_wait_flag(args(&["--test-guard-wait", "0"])).is_err());
+        assert!(guard_wait_flag(args(&["--test-guard-wait", "soon"])).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().display().to_string();
+        assert_eq!(home_flag(args(&["--test-home", &path, "--verbose"])).unwrap(), (Some(dir.path().to_path_buf()), args(&["--verbose"])));
+        assert!(home_flag(args(&["--test-home", "relative/dir"])).is_err());
+        assert!(home_flag(args(&["--test-home", "/nonexistent-test-home-dir"])).is_err());
+        let mut wait = Duration::from_secs(60);
+        guard_wait_hook(4)(&mut wait);
+        assert_eq!(wait, Duration::from_secs(4));
+    }
 
     #[test]
     fn the_login_tuning_flag_is_taken_out_of_the_arguments() {
