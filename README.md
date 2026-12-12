@@ -111,7 +111,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Audit view | what the agents and the application did on this workstation, with the integrity of the log | works on Linux; local file only, no export |
 | Secret-leak control | detection, redaction, an incident to confirm or dismiss, a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
 | System identity | hosts recognised by their SSH host key (or RDP certificate), grouped into named systems, shared through the server | in progress |
-| Knowledge base | collected facts, facts agents record during any work, and a generated architecture description per system, as agent memory | in progress: Linux collectors verified, Windows collectors over RDP not yet run on a real host; Systems view built; the server does not show the agents' facts yet |
+| Knowledge base | collected facts, facts agents record during any work, and a generated architecture description per system, as agent memory | in progress: Linux collectors verified, Windows collectors over RDP verified on Windows 11 without an administrator's rights (the privileged one not yet); Systems view built; the server does not show the agents' facts yet |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; the issue panel in the window is not built |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window takes the colours and the light or dark mode of the current theme and changes with it; colours too close to read are made lighter or darker (WCAG 2.2 limits); "Follow the Omarchy theme" in Settings turns it off | in progress: checked in the page preview with copies of four Omarchy themes, not yet in a window run on Omarchy |
@@ -289,7 +289,8 @@ document and the digest mark a different agent's value as a conflict. Agents' fa
 fact with a secret is refused. `tmux_ssh_connect` returns a digest with the open issues of the host's systems.
 
 The Linux collectors are verified in Debian and Rocky Linux containers; the FreeBSD ones were not run on a real host,
-and the Windows ones over RDP were not run on a real host yet. The Systems view shows each system's generated
+and the Windows ones over RDP were run on Windows 11 with an account without an administrator's rights, so the one that
+needs those rights (`windows.features`) was not run on a real host yet. The Systems view shows each system's generated
 `ARCHITECTURE.md` (with the agents' facts), its notes and the collection settings. The agents' facts travel to the
 server with the other knowledge-base changes; the server's pages do not show them yet.
 
