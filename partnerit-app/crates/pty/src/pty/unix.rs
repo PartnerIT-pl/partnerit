@@ -92,9 +92,57 @@ fn open_pair(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
 }
 
 /// Starts `argv` on a new terminal of `cols` x `rows`, in a new session whose controlling terminal it is. `env` is the
-/// whole environment of the program.
+/// whole environment of the program. Call it inside a tokio runtime.
+///
+/// On Linux the program's leader gets SIGKILL when the core ends in any way, a crash or a SIGKILL included
+/// (`PR_SET_PDEATHSIG`). The kernel sends that signal when the *thread* that forked the program ends, not the
+/// process, so every program is forked on one thread that lives as long as the process ([`on_spawner_thread`]): a
+/// runtime's worker thread may end long before the core does.
+#[cfg(target_os = "linux")]
 pub fn spawn(argv: &[String], cwd: &Path, env: &[(OsString, OsString)], cols: u16, rows: u16) -> io::Result<Spawned> {
+    let runtime = tokio::runtime::Handle::current();
+    let (argv, cwd, env) = (argv.to_vec(), cwd.to_path_buf(), env.to_vec());
+    on_spawner_thread(move || {
+        let _runtime = runtime.enter();
+        spawn_here(&argv, &cwd, &env, cols, rows)
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn spawn(argv: &[String], cwd: &Path, env: &[(OsString, OsString)], cols: u16, rows: u16) -> io::Result<Spawned> {
+    spawn_here(argv, cwd, env, cols, rows)
+}
+
+/// Runs `f` on the thread that forks every program of this process, and returns its result.
+#[cfg(target_os = "linux")]
+fn on_spawner_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    type Job = Box<dyn FnOnce() + Send>;
+    static SPAWNER: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> = std::sync::OnceLock::new();
+    let jobs = SPAWNER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("partnerit-pty-spawner".into())
+            .spawn(move || {
+                for job in rx {
+                    job();
+                }
+            })
+            .expect("the thread that starts the terminals' programs");
+        tx
+    });
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    jobs.send(Box::new(move || {
+        let _ = tx.send(f());
+    }))
+    .expect("the spawner thread lives as long as the process");
+    rx.recv().expect("the spawner thread answers every job")
+}
+
+fn spawn_here(argv: &[String], cwd: &Path, env: &[(OsString, OsString)], cols: u16, rows: u16) -> io::Result<Spawned> {
     let _turn = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(target_os = "linux")]
+    // SAFETY: getpid has no preconditions.
+    let core = unsafe { libc::getpid() };
     let (master, slave) = open_pair(cols, rows)?;
     let mut cmd = tokio::process::Command::new(&argv[0]);
     cmd.args(&argv[1..])
@@ -107,7 +155,7 @@ pub fn spawn(argv: &[String], cwd: &Path, env: &[(OsString, OsString)], cols: u1
         .kill_on_drop(false);
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -115,6 +163,17 @@ pub fn spawn(argv: &[String], cwd: &Path, env: &[(OsString, OsString)], cols: u1
             #[allow(clippy::useless_conversion)]
             if libc::ioctl(0, libc::TIOCSCTTY.into(), 0) < 0 {
                 return Err(io::Error::last_os_error());
+            }
+            // The leader ends with the core, also when the core is killed. A core that ended before this point
+            // would never send the signal, so the program does not start then.
+            #[cfg(target_os = "linux")]
+            {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != core {
+                    return Err(io::Error::other("the core ended while the program was starting"));
+                }
             }
             Ok(())
         });
@@ -242,6 +301,27 @@ impl Ident {
     fn in_session(&self, sid: i32) -> bool {
         matches!(stat_of(self.pid), Some((_, s, start)) if s == sid && start == self.start)
     }
+
+    /// `<pid>:<start>`, the form of the session records (`crate::sessions`).
+    pub fn to_text(&self) -> String {
+        format!("{}:{}", self.pid, self.start)
+    }
+
+    pub fn from_text(text: &str) -> Option<Ident> {
+        let (pid, start) = text.split_once(':')?;
+        Some(Ident { pid: pid.parse().ok()?, start: start.parse().ok()? })
+    }
+}
+
+/// Those of `anchors` that are still in session `sid` (Linux; elsewhere none, since nothing can prove it there).
+#[cfg(target_os = "linux")]
+pub fn still_in_session(sid: i32, anchors: &[Ident]) -> Vec<Ident> {
+    anchors.iter().filter(|a| a.in_session(sid)).copied().collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn still_in_session(_sid: i32, _anchors: &[Ident]) -> Vec<Ident> {
+    Vec::new()
 }
 
 /// Every process now in session `sid` (Linux; elsewhere none).

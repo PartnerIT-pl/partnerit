@@ -6,28 +6,59 @@ their MCP tools, the approval gate, the audit log, the knowledge base, synchroni
 (`partnerit-app/crates/link/PROTOCOL.md`).
 
 ```
-partnerit-core serve --state-dir <dir> --data-dir <dir> [--server <url> [--refresh-token key-store|window]]
+partnerit-core start     # attaches to the account's running core, or starts it detached; prints its pid and socket
+partnerit-core stop      # the core ends every program it started, then exits
+partnerit-core serve     # the account's core in the foreground (what `start` runs detached)
+partnerit-core serve --server <url> [--refresh-token key-store|window]   # the same in the server mode (also for `start`)
 ```
 
-runs the core in the foreground until SIGTERM, SIGINT or SIGHUP. The link listens on `<state-dir>/core.sock` (mode
-0600 in a 0700 directory). A window is accepted only after it has proved that it holds a window key listed in
-`<data-dir>/authorized_windows` (one key per line in its text form, then an optional label; `#` starts a comment; the
-file is read again for every link). Keys get there by pairing:
+No core runs until something needs it. One core runs per account: `serve` holds a lock,
+`~/.local/state/partnerit-core/core.lock`, for its whole life, and writes into it its pid and, once it listens, its
+socket; a second `serve` ends at once. Whoever needs the core (the window on this computer, `start`, later `stdio` over
+SSH and the front listener) reads the socket's name from the lock or starts `serve` detached, and never computes the
+path itself (`partnerit_link::start::attach_or_start`). A detached start has its standard streams on `/dev/null`, a new
+session, and a scope of its own under the account's user manager (`systemd-run --user --scope`) when that manager is
+reachable; its environment is made from the account alone (home, name, shell, a fixed search path, the system locale,
+the account's runtime directory and user bus), nothing of the starter's: no `DISPLAY`, no `XAUTHORITY`, no
+`PARTNERIT_CORE_*`. The core outlives whoever started it and runs until `stop`, SIGTERM, SIGINT or SIGHUP; a detached
+core writes its log to `~/.local/state/partnerit-core/core.log`.
+
+The core's places come from the account, not from variables: the socket in `/run/user/<uid>/partnerit-core/` when
+`/run/user/<uid>` exists at the core's start, else in `~/.local/state/partnerit-core/runtime/` (never `/tmp`; 0700
+directories, a 0600 socket), the data in `~/.local/share/partnerit-core/`. Tests and development builds name their own
+directories, `serve --state-dir <dir> --data-dir <dir>` (and the same for `start`; `stop --state-dir <dir>`); the lock
+and the socket are then in the state directory, so they never meet the account's core.
+
+The welcome to a window says whether the core outlives the account's logout (`outlives_logout`): it does when logind's
+`KillUserProcesses` is off (the default of most distributions) or logind is absent, and under `KillUserProcesses=yes`
+only in a scope of the user manager with lingering on (`loginctl enable-linger <account>`, which an administrator may
+have to run). Both settings are read over the system bus.
+
+Every program the core starts ends with it, also when the core is killed: the closed pseudo-terminals hang up their
+sessions, each session leader gets SIGKILL when the core ends (`PR_SET_PDEATHSIG`), the core records its programs'
+sessions and its scope in the state directory, and the next start on that directory first kills what the record proves
+to be left and everything still in the previous core's scope. The core marks itself non-dumpable, so no other process
+of the account can read its memory with a debugger or a core dump.
+
+A window is accepted only after it has proved that it holds a window key listed in `authorized_windows` in the data
+directory (one key per line in its text form, then an optional label; `#` starts a comment; the file is read again for
+every link). Keys get there by pairing:
 
 ```
-partnerit-core pair --state-dir <dir>                  # prints a one-time code: 16 characters, 10 minutes, 5 attempts
-partnerit-core windows list --data-dir <dir>           # the paired window keys and their labels
-partnerit-core windows revoke <key> --data-dir <dir>   # the key or at least its first 8 characters
+partnerit-core pair                  # prints a one-time code: 16 characters, 10 minutes, 5 attempts
+partnerit-core windows list          # the paired window keys and their labels
+partnerit-core windows revoke <key>  # the key or at least its first 8 characters
 ```
 
-`pair` writes the code to `<state-dir>/pairing_code` (0600), next to the socket, and works with or without a running
+(`pair --state-dir <dir>` and `windows … --data-dir <dir>` for a core with its own directories.) `pair` writes the code
+to `pairing_code` (0600) next to the core's socket, and works with or without a running
 core; a new code replaces the previous one. A window that proves the code in its handshake is paired (the protocol is
 in section 2 of the link's `PROTOCOL.md`); a window on this computer reads the code from that file itself. While a
 paired window is attached, the core asks it to confirm a new pairing (question kind `pairing`) and refuses the pairing
 unless it is confirmed within 2 minutes. `revoke` removes the key at once; a running core closes the link of that
 window within seconds and writes the audit record. Every pairing and revocation is an audit record
 (`window_key_paired`, `window_key_revoked`) and is listed in the welcome of the next window that attaches
-(`<data-dir>/window_key_changes` keeps them until then). Over the link the window calls every command of the services by name
+(`window_key_changes` in the data directory keeps them until then). Over the link the window calls every command of the services by name
 (`ui.call`), subscribes to their events, attaches to terminals as byte streams with their paint first, opens desktop
 views as frame streams and answers the services' questions (passwords, host keys, certificates, approvals). With no
 window attached nothing waits for a person: every such question, and every call the approval gate would hold, is
@@ -45,9 +76,14 @@ server only (`relay.open {target: "server"}`). `--refresh-token` says where the 
 (the workstation's key store; the window's local core) or `window` (memory, with the copy in the window; the default,
 for a jumphost). Without `--server` the core works in the standalone mode, with no server and no login.
 
-Status: in progress. `serve`, `pair` and `windows` work on Linux in the standalone mode and in the server mode; a
-window pairs on the local socket. Still to come: single sign-on by delegation, pairing over SSH, WSS and RDP, the default directories, the lock and the detached start, the named pipe on Windows, and the window as a client of the core (the
-window still runs the services in its own process). macOS is expected to work and is not verified.
+`start` passes `--server` and `--refresh-token` to the `serve` it starts; a core that already runs keeps the mode it
+was started with (`stop` it first to change the mode).
+
+Status: in progress. `serve`, `start`, `stop`, `pair` and `windows` work on Linux in the standalone mode and in the
+server mode; a window pairs on the local socket. Still to come: single sign-on by delegation, pairing over SSH, WSS and
+RDP, `stdio`, the core on Windows (the named pipe, the lock and the detached start there), and the window as a client
+of the core (the window still runs the services in its own process). macOS is expected to work and is not verified; it
+has no `PR_SET_PDEATHSIG`, so there only the hangup ends a killed core's programs.
 
 `partnerit-core --socket <private dir>/core.sock` (on Windows `--pipe \\.\pipe\partnerit-core-<pid>-<random>`, with a
 pipe as standard input) serves only the pseudo-terminals, with the terminal protocol of [PROTOCOL.md](PROTOCOL.md), for

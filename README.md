@@ -465,7 +465,7 @@ partnerit-app  (Tauri 2: Rust + Vue 3)
 ├── helper programs: mcp-bridge · askpass · hook-bridge
 └── sidecar processes: `partnerit-core` · `bd` (Beads, pinned by version and checksum)
 
-partnerit-core  (Rust, one program: `partnerit-core serve`)
+partnerit-core  (Rust, one program: `partnerit-core serve`, one per account, started on demand)
 ├── pseudo-terminals · screen models (in the same process, over an in-process stream)
 ├── the services of partnerit-app/crates/services
 └── the link to a window: one private Unix socket, window keys paired into authorized_windows
@@ -479,21 +479,30 @@ sees its built-in ones. The pseudo-terminals are the project's own (the library 
 protocol in [`partnerit-core/PROTOCOL.md`](partnerit-core/PROTOCOL.md)). The services reach them in their own process
 over an in-process stream, and every program of the terminals ends when that process ends.
 
-`partnerit-core serve --state-dir <dir> --data-dir <dir>` ([`partnerit-core/`](partnerit-core/README.md)) is the one
-program that does the work: the pseudo-terminals, the services and the link to a window
+`partnerit-core serve` ([`partnerit-core/`](partnerit-core/README.md)) is the one program that does the work: the
+pseudo-terminals, the services and the link to a window
 ([`partnerit-app/crates/link/PROTOCOL.md`](partnerit-app/crates/link/PROTOCOL.md)) in one process. The link listens on
-a private socket in the state directory and accepts only a window that proves it holds a key listed in
-`authorized_windows` in the data directory; over it the window calls every command of the services by name, follows
-their events, attaches to terminals, opens desktop views and answers their questions. Every audit record of a core
-names it in `data.context.core` (instance, host, account).
+a private socket and accepts only a window that proves it holds a key listed in `authorized_windows` in the core's data
+directory; over it the window calls every command of the services by name, follows their events, attaches to terminals,
+opens desktop views and answers their questions. Every audit record of a core names it in `data.context.core`
+(instance, host, account).
+
+No core runs until something needs it, and one core runs per account. The core holds a lock under the account's home
+(`~/.local/state/partnerit-core/core.lock`) that names its socket; whoever needs the core reads the socket from it or
+starts the core detached, so it outlives whoever started it. `partnerit-core start` does that from a shell and prints the
+core's pid and socket; `partnerit-core stop` stops it. The socket is in `/run/user/<uid>/partnerit-core/` when that
+directory exists, else under `~/.local/state/partnerit-core/`, and the data in `~/.local/share/partnerit-core/`; tests
+and development builds give `--state-dir` and `--data-dir` instead. Every program the core starts ends with the core,
+also when the core is killed (the terminals' hangup, `PR_SET_PDEATHSIG` on each program, and a sweep of what is left at
+the next start). The welcome tells the window whether the core outlives the account's logout (`outlives_logout`).
 
 A window's key gets into `authorized_windows` by pairing. Each window installation has one Ed25519 window key, made at
-first use, whose secret half stays in the workstation's key store. `partnerit-core pair --state-dir <dir>` prints a
+first use, whose secret half stays in the workstation's key store. `partnerit-core pair` prints a
 one-time code (16 characters, valid 10 minutes, five attempts); the window proves it knows the code and the core proves
 it back, without the code crossing the link. A window on the same computer pairs by itself: it reads the code from
 the core's private runtime directory. While a paired window is attached, a new pairing must also be confirmed in that
-window. `partnerit-core windows list --data-dir <dir>` shows the paired keys and `partnerit-core windows revoke <key>
---data-dir <dir>` removes one (the core closes that window's link within seconds). Every pairing and revocation is an
+window. `partnerit-core windows list` shows the paired keys and `partnerit-core windows revoke <key>` removes one (the
+core closes that window's link within seconds). Every pairing and revocation is an
 audit record (`window_key_paired`, `window_key_revoked`) and is shown to the next window that attaches. Pairing keeps
 an agent of the account from attaching to the core as the window by mistake; it is not a boundary against a hostile
 program of the same account, which can read the code file too (see the protection limits).
@@ -523,9 +532,10 @@ to the attached window, which gives it back after a restart, so nothing is store
 connection to the server runs through the core: `relay.open {target: "server"}` reaches the configured server's host
 and port and nothing else. The `auth.*` commands are served only on the window's link, never to an agent's MCP call.
 
-Status: in progress. The core runs on Linux in the standalone mode and, with `--server`, in the server mode with its
-own login; the window as the core's client (its login view, its pairing dialog), single sign-on by delegation to further
-cores, the window's copies of remote cores' refresh tokens, and pairing over SSH, WSS and RDP are still to come.
+Status: in progress. The core runs on Linux, started on demand, in the standalone mode and, with `--server`, in the
+server mode with its own login; the window as the core's client (its login view, its pairing dialog), single sign-on by
+delegation to further cores, the window's copies of remote cores' refresh tokens, `stdio` over SSH, pairing over SSH,
+WSS and RDP, and the core on Windows are still to come.
 
 The services behind the window live in one library without a window, `partnerit-app/crates/services`
 (`partnerit-services`): the MCP host and its tools, the approval gate, the audit log, the leases, secret detection, the
@@ -917,6 +927,10 @@ scripts/create-admin.mjs`. A `.env` file next to the compose file is optional: a
 overrides the value in the file. `partnerit-server/.env.example` is for development.
 
 ## Tips & Tricks
+
+- A core on a computer whose logind kills a login's processes at logout (`KillUserProcesses=yes`) ends with the login
+  that started it. `loginctl enable-linger <account>` (run by an administrator) lets it outlive the logout; the window
+  is told by `outlives_logout`. `partnerit-core stop` ends the account's core and every program it started.
 
 - Run builds, tests and benchmarks through `scripts/run-limited.sh` (memory cap 4 GiB by default, `-m 6G` for a
   release build of the window): a runaway process is killed alone, with exit code 137, instead of taking the whole

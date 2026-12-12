@@ -1,0 +1,272 @@
+//! The core started on demand: `partnerit-core start` attaches to the running core or starts `serve` detached, one
+//! core runs per lock, the core outlives its starter, `stop` ends it with every program, and a killed core leaves no
+//! program behind. Each test uses its own state and data directories, so it never meets the account's core.
+#![cfg(target_os = "linux")]
+
+mod program;
+
+use partnerit_link::WindowKeyPair;
+use partnerit_services::rt;
+use program::{call, link};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+fn exe() -> &'static str {
+    env!("CARGO_BIN_EXE_partnerit-core")
+}
+
+/// The directories of one test's core, and the core it started (stopped, or killed, when the test ends).
+struct Dirs {
+    dir: tempfile::TempDir,
+    pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Started {
+    pid: u32,
+    socket: PathBuf,
+    started: bool,
+}
+
+impl Dirs {
+    fn new() -> Dirs {
+        // In /tmp: short enough for the socket's path.
+        let dir = tempfile::Builder::new().prefix("pc-od-").tempdir_in("/tmp").unwrap();
+        Dirs { dir, pid: None }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.dir.path().join("s")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.dir.path().join("d")
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn command(&self, verb: &str) -> Command {
+        let mut c = Command::new(exe());
+        c.arg(verb).arg("--state-dir").arg(self.state());
+        if verb != "stop" {
+            c.arg("--data-dir").arg(self.data());
+        }
+        c.stdin(Stdio::null());
+        c
+    }
+
+    fn parse(out: &Output) -> Started {
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "start failed: {text} {}", String::from_utf8_lossy(&out.stderr));
+        let field = |name: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{name} "))).unwrap_or_else(|| panic!("no {name} in {text}")).to_string();
+        Started { pid: field("pid").parse().unwrap(), socket: PathBuf::from(field("socket")), started: text.lines().any(|l| l == "started") }
+    }
+
+    /// Runs `partnerit-core start` to its end.
+    fn start(&mut self) -> Started {
+        let s = Dirs::parse(&self.command("start").output().unwrap());
+        self.pid = Some(s.pid);
+        s
+    }
+
+    /// Lists a window key for the core (before it starts).
+    fn list(&self, key: &WindowKeyPair) {
+        partnerit_link::start::private_dir(&self.data()).unwrap();
+        std::fs::write(self.data().join(partnerit_core::authorized::FILE), format!("{} test\n", key.public().to_text())).unwrap();
+    }
+
+    fn stop(&mut self) -> Output {
+        let out = self.command("stop").output().unwrap();
+        self.pid = None;
+        out
+    }
+}
+
+impl Drop for Dirs {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid {
+            let _ = self.command("stop").output();
+            unsafe {
+                libc::kill(pid as i32, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+/// The process exists and is not a zombie.
+fn alive(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat.rsplit_once(')').and_then(|(_, rest)| rest.trim_start().chars().next()) != Some('Z'),
+        Err(_) => false,
+    }
+}
+
+fn until(limit: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    f()
+}
+
+fn read_pid(path: &Path) -> u32 {
+    assert!(until(Duration::from_secs(10), || std::fs::read_to_string(path).map(|t| !t.trim().is_empty()).unwrap_or(false)), "{} was not written", path.display());
+    std::fs::read_to_string(path).unwrap().trim().parse().unwrap()
+}
+
+/// The `serve` processes of this test's state directory.
+fn serving(state: &Path) -> Vec<u32> {
+    let want = state.as_os_str().as_encoded_bytes().to_vec();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let args: Vec<&[u8]> = cmd.split(|b| *b == 0).collect();
+            args.contains(&b"serve".as_slice()) && args.contains(&want.as_slice()) && alive(*pid)
+        })
+        .collect()
+}
+
+#[test]
+fn a_start_survives_its_starter_and_a_start_with_another_environment_attaches_to_it() {
+    let mut d = Dirs::new();
+    let first = d.start();
+    assert!(first.started, "{first:?}");
+    assert!(first.socket.starts_with(d.state()), "the socket is in the state directory: {first:?}");
+    // The starter has ended; the core lives on, no longer its child.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(alive(first.pid), "the core outlived its starter");
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", first.pid)).unwrap();
+    let ppid: u32 = stat.rsplit_once(')').unwrap().1.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert_ne!(ppid, std::process::id());
+    let lock = std::fs::read_to_string(d.state().join(partnerit_link::start::LOCK_FILE)).unwrap();
+    assert_eq!(lock, format!("pid {}\nsocket {}\n", first.pid, first.socket.display()));
+
+    // Another starter environment: no runtime directory variable, a setting of the core's, another display. The
+    // lock decides, so it is the same core.
+    let mut other = d.command("start");
+    other.env_remove("XDG_RUNTIME_DIR").env("PARTNERIT_CORE_DATA", d.file("elsewhere")).env("DISPLAY", ":99").env("HOME", d.file("home"));
+    let second = Dirs::parse(&other.output().unwrap());
+    assert_eq!(second, Started { started: false, ..first.clone() }, "attached to the running core");
+    assert!(!d.file("elsewhere").exists());
+
+    // When the account's user manager is reachable, the core runs in a scope of its own and records it.
+    let bus = Path::new(&format!("/run/user/{}/bus", unsafe { libc::geteuid() })).exists();
+    if bus {
+        let cg = std::fs::read_to_string(format!("/proc/{}/cgroup", first.pid)).unwrap();
+        assert!(cg.contains("/partnerit-core-") && cg.contains(".scope"), "{cg}");
+        assert!(d.state().join(partnerit_core::leftovers::SCOPE).exists());
+    }
+
+    let out = d.stop();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("stopped {}", first.pid));
+    assert!(!alive(first.pid));
+    assert!(!first.socket.exists(), "the socket is removed");
+    let out = d.stop();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stderr).contains("No core runs"));
+}
+
+#[test]
+fn simultaneous_starts_make_one_core() {
+    let mut d = Dirs::new();
+    let starters: Vec<_> = (0..4).map(|_| d.command("start").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).collect();
+    let results: Vec<Started> = starters.into_iter().map(|c| Dirs::parse(&c.wait_with_output().unwrap())).collect();
+    d.pid = Some(results[0].pid);
+    assert!(results.iter().all(|r| r.pid == results[0].pid && r.socket == results[0].socket), "{results:?}");
+    assert!(results.iter().filter(|r| r.started).count() <= 1, "{results:?}");
+    // A `serve` that lost the race ends at once.
+    assert!(until(Duration::from_secs(5), || serving(&d.state()) == vec![results[0].pid]), "{:?}", serving(&d.state()));
+    assert!(d.stop().status.success());
+}
+
+/// Opens a terminal whose program writes its pid to `leader`, starts a job that ignores the hangup in a process group
+/// of its own and writes its pid to `job`, then waits.
+fn open_terminal(socket: &Path, key: &WindowKeyPair, leader: &Path, job: &Path) {
+    let script = format!("set -m; (trap '' HUP; exec sleep 1001) & echo $! > {}; echo $$ > {}; exec sleep 1000", job.display(), leader.display());
+    rt::block_on(async {
+        let (welcomed, window, _questions) = link(socket, key).await.expect("the listed key is welcomed");
+        // Where nothing ends a login's processes at logout (read here, in the test's process), the core says it
+        // outlives the logout. Under `KillUserProcesses=yes` the answer depends on the core's scope, not this process's.
+        if partnerit_core::logind::outlives_logout() {
+            assert!(welcomed.outlives_logout, "the welcome says the core outlives the logout");
+        }
+        call(&window, "terminal_open", json!({"request": {"argv": ["sh", "-c", script], "cols": 80, "rows": 24}})).await;
+    });
+}
+
+#[test]
+fn stop_ends_every_program() {
+    let mut d = Dirs::new();
+    let key = WindowKeyPair::generate().unwrap();
+    d.list(&key);
+    let core = d.start();
+    let (leader, job) = (d.file("leader"), d.file("job"));
+    open_terminal(&core.socket, &key, &leader, &job);
+    let (leader, job) = (read_pid(&leader), read_pid(&job));
+    assert!(alive(leader) && alive(job));
+    let out = d.stop();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!alive(core.pid));
+    assert!(until(Duration::from_secs(2), || !alive(leader) && !alive(job)), "the programs ended before the core did");
+    assert!(!d.state().join(partnerit_core::leftovers::SESSIONS).exists(), "nothing is left to sweep");
+}
+
+#[test]
+fn a_killed_core_leaves_no_program() {
+    let mut d = Dirs::new();
+    let key = WindowKeyPair::generate().unwrap();
+    d.list(&key);
+    let core = d.start();
+    let (leader_file, job_file) = (d.file("leader"), d.file("job"));
+    open_terminal(&core.socket, &key, &leader_file, &job_file);
+    let (leader, job) = (read_pid(&leader_file), read_pid(&job_file));
+    // The session record names the job once the core has refreshed it.
+    let record = d.state().join(partnerit_core::leftovers::SESSIONS);
+    assert!(
+        until(Duration::from_secs(10), || std::fs::read_to_string(&record).map(|r| r.contains(&format!(" {job}:"))).unwrap_or(false)),
+        "the record names the job: {:?}",
+        std::fs::read_to_string(&record)
+    );
+
+    unsafe {
+        libc::kill(core.pid as i32, libc::SIGKILL);
+    }
+    assert!(until(Duration::from_secs(5), || !alive(core.pid)));
+    // The leader ends with the core (PR_SET_PDEATHSIG and the hangup of its terminal).
+    assert!(until(Duration::from_secs(5), || !alive(leader)), "the terminal's program ended with the core");
+
+    // The job ignored the hangup and is in a process group of its own. The next start on these directories ends it
+    // before anything else (the session record; the previous scope too, when there was one).
+    assert!(alive(job), "the job outlived the hangup, as a job that ignores it does");
+    let again = d.start();
+    assert!(again.started && again.pid != core.pid, "{again:?}");
+    assert!(until(Duration::from_secs(5), || !alive(job)), "the next start swept what the killed core left");
+    assert!(d.stop().status.success());
+}
+
+/// `start --server` passes the server mode to the `serve` it starts.
+#[test]
+fn start_passes_the_server_mode_to_the_core_it_starts() {
+    let mut d = Dirs::new();
+    let mut c = d.command("start");
+    // A visibly fake server: the core logs in only when a window asks it to.
+    c.args(["--server", "http://127.0.0.1:9", "--refresh-token", "window"]);
+    let s = Dirs::parse(&c.output().unwrap());
+    d.pid = Some(s.pid);
+    let cmd = std::fs::read(format!("/proc/{}/cmdline", s.pid)).unwrap();
+    let args: Vec<&[u8]> = cmd.split(|b| *b == 0).collect();
+    let at = args.iter().position(|a| *a == b"--server").expect("--server reached serve");
+    assert_eq!(args[at + 1], b"http://127.0.0.1:9");
+    assert!(args.windows(2).any(|w| w[0] == b"--refresh-token" && w[1] == b"window"));
+    assert!(d.stop().status.success());
+}

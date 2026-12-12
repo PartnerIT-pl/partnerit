@@ -440,6 +440,29 @@ impl Term {
         }
     }
 
+    /// The line of this program's session in the session record (`crate::sessions`): the session and those of its
+    /// known processes that are still in it. A running program's current session members become anchors first, so the
+    /// session stays provable after its leader has ended; anchors that left the session are dropped (a process cannot
+    /// rejoin a session, so they prove nothing any more). `None` when nothing of the session is left.
+    #[cfg(target_os = "linux")]
+    pub fn session_line(&self) -> Option<String> {
+        let sid = self.pid as i32;
+        let live = self.is_live();
+        let mut anchors = self.anchors.lock().unwrap_or_else(|e| e.into_inner());
+        if live {
+            for m in pty::session_members(sid) {
+                if !anchors.contains(&m) {
+                    anchors.push(m);
+                }
+            }
+        }
+        *anchors = pty::still_in_session(sid, &anchors);
+        if anchors.is_empty() {
+            return None;
+        }
+        Some(format!("{sid} {}", anchors.iter().map(pty::Ident::to_text).collect::<Vec<_>>().join(" ")))
+    }
+
     /// Kills what is left in the program's session, as far as it is provably the program's (see
     /// [`pty::kill_session`]). The only way the core sweeps a session.
     pub fn sweep_session(&self) {

@@ -52,6 +52,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 getrandom = "0.3"
 
+# `partnerit-core stop` (kill), the detached core's log and its non-dumpable mark (dup2, prctl), the previous scope's
+# cleanup (src/leftovers.rs).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "net"] }
 tempfile = "3"

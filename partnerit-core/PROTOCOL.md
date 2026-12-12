@@ -296,7 +296,9 @@ When a connection ends, all its attaches end the same way.
 ## 7. Programs
 
 Each program runs in a new session with the terminal as its controlling terminal; its process id is the id of the
-session and of its first process group. A program that ends is finished once its output is drained (at most 0.5 s
+session and of its first process group. On Linux the program gets SIGKILL when the core ends in any way, a crash or a
+SIGKILL included (`PR_SET_PDEATHSIG`; every program is started from one thread that lives as long as the core), and
+the closed terminal hangs up its session. A program that ends is finished once its output is drained (at most 0.5 s
 after it exited, so a process it left behind holding the terminal does not keep it running).
 
 Ending a program (`terminal.kill` and shutdown): SIGHUP to the program's process group and to the terminal's

@@ -51,6 +51,9 @@ pub struct Core {
     /// The environment and directory programs start with, unless `terminal.run` says otherwise.
     env: Vec<(OsString, OsString)>,
     cwd: PathBuf,
+    /// Where the record of the programs' sessions is kept ([`Core::record_sessions`]).
+    #[cfg(target_os = "linux")]
+    record: Mutex<Option<PathBuf>>,
 }
 
 /// A random identifier for this run of the core.
@@ -156,6 +159,8 @@ impl Core {
             conns: Mutex::new(Vec::new()),
             env,
             cwd,
+            #[cfg(target_os = "linux")]
+            record: Mutex::new(None),
         });
         let weak = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -166,6 +171,46 @@ impl Core {
             }
         });
         core
+    }
+
+    /// Keeps the record of the programs' sessions at `path` (`crate::sessions`): written now, whenever a program starts
+    /// and every [`crate::sessions::RECORD_PERIOD`], and removed once [`Core::shutdown`] has ended every program. The
+    /// next core on the same directory sweeps what the record proves to be left ([`crate::sessions::sweep_recorded`]).
+    /// Linux only; elsewhere nothing is recorded. Needs a runtime.
+    pub fn record_sessions(self: &Arc<Self>, path: PathBuf) {
+        #[cfg(target_os = "linux")]
+        {
+            *self.record.lock().unwrap() = Some(path);
+            self.write_record();
+            let weak = Arc::downgrade(self);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(crate::sessions::RECORD_PERIOD).await;
+                    let Some(core) = weak.upgrade() else { return };
+                    if core.shutdown.initialized() {
+                        return;
+                    }
+                    core.write_record();
+                }
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = path;
+    }
+
+    /// Rewrites the session record, if the core keeps one.
+    fn write_record(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            // Held while writing, so shutdown's removal cannot come between the check and the write.
+            let record = self.record.lock().unwrap();
+            let Some(path) = record.as_ref() else { return };
+            let terms: Vec<Arc<Term>> = self.terms.lock().unwrap().values().cloned().collect();
+            let lines: Vec<String> = terms.iter().filter_map(|t| t.session_line()).collect();
+            if let Err(e) = crate::sessions::write(path, &lines) {
+                crate::log(&format!("the session record {} could not be written: {e}", path.display()));
+            }
+        }
     }
 
     /// Resolves with the reason once something asked the core to exit (`server.stop`).
@@ -216,6 +261,11 @@ impl Core {
                 let all: Vec<Arc<Term>> = self.terms.lock().unwrap().values().cloned().collect();
                 for t in all {
                     t.sweep_session();
+                }
+                // Nothing recorded is left to sweep at the next start.
+                #[cfg(target_os = "linux")]
+                if let Some(path) = self.record.lock().unwrap().take() {
+                    let _ = std::fs::remove_file(path);
                 }
                 self.events.lock().unwrap().close_all();
             })
@@ -485,6 +535,7 @@ impl Core {
         let term = Term::start(spec, self.events.clone()).map_err(|e| RpcError::spawn_failed(format!("cannot start {:?}: {e}", argv[0])))?;
         terms.insert(num, term.clone());
         drop(terms);
+        self.write_record();
         let record = term.record(false);
         self.events.lock().unwrap().emit(&term.address, "created", &[&term.labels()], record.clone());
         Ok(record)

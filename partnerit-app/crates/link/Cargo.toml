@@ -28,7 +28,8 @@ hmac = "0.13"
 sha2 = "0.11"
 
 [target.'cfg(unix)'.dependencies]
-# The window checks that the core's socket belongs to this account (geteuid).
+# The window checks that the core's socket belongs to this account (geteuid); the core's lock (fcntl record locks),
+# the account database (getpwuid_r) and the detached start (setsid) of src/start.rs.
 libc = "0.2"
 
 [dev-dependencies]

@@ -20,10 +20,7 @@ fn foreign(what: &str) -> HandshakeError {
     HandshakeError::Refused { code: "foreign_core".into(), message: format!("{what} does not belong to this account, so it is not this account's core") }
 }
 
-fn euid() -> u32 {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    unsafe { libc::geteuid() }
-}
+use crate::start::euid;
 
 /// Connects to the core's socket after checking that its directory is this account's and private (no access for the
 /// group or others), and that the process listening on it runs as this account.

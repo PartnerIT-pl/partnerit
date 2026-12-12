@@ -24,6 +24,9 @@
 //! pairs in the same handshake by proving a one-time code ([`pair`], [`pairing`]); on the local transport
 //! [`link_local`] does that by itself.
 //!
+//! One core runs per account, started on demand: the core holds a lock that names its socket ([`CoreLock`]), and an
+//! accepting side attaches to that core or starts it detached ([`attach_or_start`], module [`start`]).
+//!
 //! The window side also keeps the window key: one Ed25519 pair per window installation, made at first use, its secret
 //! half in the workstation's key store ([`WindowKeyPair::load_or_create`], [`WindowKeyStore`]).
 //!
@@ -42,6 +45,8 @@ mod local;
 mod msg;
 pub mod pairing;
 mod sched;
+#[cfg(unix)]
+pub mod start;
 mod stream;
 mod window;
 
@@ -56,6 +61,8 @@ pub use crate::handshake::{
 pub use crate::key::{WindowKey, WindowKeyPair, WindowKeyStore};
 #[cfg(unix)]
 pub use crate::local::link_local;
+#[cfg(unix)]
+pub use crate::start::{attach_or_start, Attached, CoreLock, Places};
 pub use crate::pairing::{CodeFile, PairingCode};
 pub use crate::msg::{Answer, CallError, CloseReason, EventItem, Lost, Question, QuestionEnded, QuestionEvent, StreamItem, ViewEvent, ViewItem, ViewMessage};
 pub use crate::sched::{is_whole_picture, PIECE, VIEW_WINDOW};

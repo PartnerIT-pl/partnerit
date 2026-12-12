@@ -3,8 +3,8 @@
 //! The library owns the programs started on pseudo-terminals (ConPTY on Windows), a screen model for each of them and
 //! the attach streams of the clients. [`server::Core`] serves the protocol over any pair of asynchronous byte streams
 //! (`Core::serve_connection`), so a client can be a socket, a pipe or an in-process stream alike; `socket` binds the
-//! private Unix socket or named pipe that the `partnerit-core` program listens on, and `lifetime` tells that program
-//! when its parent is gone.
+//! private Unix socket or named pipe that the `partnerit-core` program listens on, `lifetime` tells that program
+//! when its parent is gone, and `sessions` keeps the record a later core uses to end what a killed core left behind.
 
 mod events;
 mod flow;
@@ -14,6 +14,7 @@ pub mod pty;
 mod rpc;
 mod screen;
 pub mod server;
+pub mod sessions;
 pub mod socket;
 mod terminal;
 

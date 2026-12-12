@@ -11,6 +11,10 @@
 //!   ([`link_ui::LinkUi::confirm_pairing`]); every pairing and revocation is an audit record and is listed in the
 //!   welcome of the next window that attaches ([`key_changes`]). [`admin`] holds the `pair` and `windows` commands.
 //!
+//! Every program the core starts ends with it, also when the core is killed ([`leftovers`]), and the welcome says
+//! whether the core outlives the account's logout ([`logind`]). [`places`] and [`daemon`] serve `partnerit-core serve`
+//! as the account's detached core.
+//!
 //! The services' UI port is the link ([`link_ui`]); the window's requests are served by [`requests`]. With a server
 //! configured ([`Settings::login`]) the core works in the server mode: it is the OAuth client of its device, keeps and
 //! renews the ticket, and its login gate lets work start only with a valid ticket ([`login`]); without one it works in
@@ -19,9 +23,14 @@
 
 pub mod admin;
 pub mod authorized;
+pub mod daemon;
 pub mod key_changes;
+pub mod leftovers;
 pub mod link_ui;
 pub mod login;
+pub mod logind;
+#[cfg(unix)]
+pub mod places;
 pub mod requests;
 #[cfg(feature = "test-driver")]
 pub mod test_driver;
@@ -94,8 +103,12 @@ impl Program {
         create_private_dir(&state_dir)?;
         create_private_dir(&data_dir)?;
         let core = core_identity::core_context(&data_dir)?;
+        // What a killed core of this state directory left behind ends before anything new starts.
+        leftovers::sweep(&state_dir);
+        leftovers::note_scope(&state_dir);
 
         let manager = Arc::new(Manager::new(env, PathBuf::from("/")));
+        manager.pty().record_sessions(state_dir.join(leftovers::SESSIONS));
         manager.start().await.map_err(|e| io::Error::other(format!("the terminals could not start: {}", e.code)))?;
         let ui = link_ui::LinkUi::new(&core.instance);
         let standalone = login.is_none();
@@ -160,8 +173,9 @@ impl Program {
         keys.sweep();
         // The code file is in the state directory, next to the socket: the core's private runtime directory, where a
         // window on this computer reads it (`partnerit_link::link_local`).
-        let acceptor = Acceptor::new(CoreConfig::new(&core.instance, &core.host, &core.account), Arc::new(keys.authorized.clone()), Attempts::new(AttemptLimits::default()))
-            .with_pairing(CodeFile::in_dir(&state_dir));
+        let mut config = CoreConfig::new(&core.instance, &core.host, &core.account);
+        config.outlives_logout = logind::outlives_logout();
+        let acceptor = Acceptor::new(config, Arc::new(keys.authorized.clone()), Attempts::new(AttemptLimits::default())).with_pairing(CodeFile::in_dir(&state_dir));
         let sweeping = rt::spawn({
             let keys = keys.clone();
             async move {
