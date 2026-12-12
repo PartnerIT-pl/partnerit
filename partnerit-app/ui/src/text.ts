@@ -16,6 +16,10 @@ export function errorText(t: T, te: Te, e: ApiError): string {
     const short = `tools.short.${String(data.code ?? 'other')}`
     return t(key, { reason: t(te(short) ? short : 'tools.short.other') })
   }
+  // A session action refused for a reason of its own (`data.kind`, e.g. `view_not_open`): that reason in words.
+  if (e.code === 'session_failed' && typeof data.kind === 'string' && te(`errors.session_failed_kind.${data.kind}`)) {
+    return t(`errors.session_failed_kind.${data.kind}`, { ...data })
+  }
   return te(key) ? t(key, { detail: '', reason: '', platform: '', ...data }) : t('errors.unknown', { detail: e.code })
 }
 

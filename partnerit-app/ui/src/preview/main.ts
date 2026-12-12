@@ -9,6 +9,9 @@
 //   screen=login|login-waiting|login-error|starting|mode-choice|workspace (default workspace)
 //   mode=server|standalone the work mode in force (default server); standalone has no account and no synchronisation
 //   pinned=1              the environment variable PARTNERIT_WORK_MODE sets the mode: the settings show it read-only
+//   pinned=core           the local PartnerIT core's configuration locks the mode (source `core`): read-only too
+//   screen=core-failed    the core could not be linked: link=<code> says why (default core_link_lost, a lost link)
+//   dialog=core-question  the linked core asks to confirm another window's pairing; questions=2 queues a second one
 //   modeerror=1           PARTNERIT_WORK_MODE held something that is not a mode and was ignored
 //   modefail=1            the application refuses a change of the mode (the settings file cannot be written)
 //   choice=standalone|server|none  on screen=mode-choice: a tile chosen, or the form sent with nothing chosen
@@ -167,7 +170,7 @@ let agents: AgentView[] = empty
 /** How many more times the next answered text question is asked again (what ssh does after a wrong password). */
 let askAgain = dialog === 'again' ? 1 : 0
 const standalone = q.get('mode') === 'standalone'
-const pinned = q.get('pinned') === '1'
+const pinned = q.get('pinned') === '1' || q.get('pinned') === 'core'
 /** The Omarchy theme of theme=<slug> (desktop-theme.ts), and whether the window follows it. */
 const themeSlug = q.get('theme')
 const themeFixture = themeSlug ? (OMARCHY_THEMES as Record<string, { mode: string; colors: Record<string, string> }>)[themeSlug] : undefined
@@ -178,7 +181,7 @@ const themePalette = (): DesktopPalette | null =>
 const syncState = (standalone ? 'disabled' : (q.get('sync') ?? 'up_to_date')) as SyncView['state']
 const workMode: WorkModeState = {
   value: screen === 'mode-choice' ? null : standalone ? 'standalone' : 'server',
-  source: screen === 'mode-choice' ? 'none' : pinned ? 'environment' : 'file',
+  source: screen === 'mode-choice' ? 'none' : q.get('pinned') === 'core' ? 'core' : pinned ? 'environment' : 'file',
   editable: !pinned,
   error: q.get('modeerror') === '1' ? 'work_mode_env_invalid' : null,
 }
@@ -195,7 +198,7 @@ const LINK_DETAILS: Record<string, string> = {
   untrusted_certificate: 'the jumphost presented a certificate of another authority than the pinned one',
   core_link_lost: 'the link to the core ended',
 }
-const linkCode = q.get('link')
+const linkCode = q.get('link') ?? (screen === 'core-failed' ? 'core_link_lost' : null)
 const coreLink = (name: AppState['screen']): AppState['core'] | undefined =>
   linkCode ? { state: 'failed', code: linkCode, detail: LINK_DETAILS[linkCode] ?? 'the handshake failed' } : name === 'core_setup' ? { state: 'none' } : undefined
 const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppState =>
@@ -275,7 +278,10 @@ mockIPC(
         if (screen === 'login-error') return state('login', { login_error: 'refused' })
         if (screen === 'starting') return state('starting')
         if (screen === 'core-setup') return state('core_setup')
+        if (screen === 'core-failed') return state('starting')
         return state('workspace', { status: q.get('status') })
+      case 'core_question_answer':
+        return null
       case 'cores_list':
       case 'cores_detect':
         return coresList
@@ -795,7 +801,21 @@ async function setupScenario(): Promise<void> {
 /** The list of cores in the settings and its questions (`dialog=cores`, `core-add`, `core-remove…`, `core-repair`). */
 async function coresScenario(): Promise<void> {
   if (!dialog || !(dialog === 'cores' || dialog.startsWith('core-'))) return
-  if (dialog === 'core-question') return
+  if (dialog === 'core-question') {
+    // Another window proved the pairing code (fake key and window id); the page is to confirm or decline it.
+    const ask = (n: number) =>
+      void emit('core-question', {
+        id: `q-pairing-${n}`,
+        kind: 'pairing',
+        core: null,
+        session: null,
+        payload: { key: 'FAKE-window-key-not-real', window: `window-0000-fake-${n}`, transport: n === 1 ? 'wss' : 'local' },
+      })
+    ask(1)
+    if (q.get('questions') === '2') ask(2)
+    await until(() => document.querySelector('[data-testid=core-question]'))
+    return
+  }
   ui.settingsSection = 'cores'
   ui.settingsOpen = true
   await until(() => document.querySelector('[data-testid=cores-setting]'))

@@ -1,0 +1,103 @@
+<script setup lang="ts">
+// A question of the linked PartnerIT core that is not about a session (the event `core-question`, answered with
+// `core_question_answer`). Today that is one kind: `pairing`, asked while this window is attached and another window
+// has proved the core's pairing code. The person confirms only a pairing they started themselves; the core declines it
+// by itself after two minutes without an answer.
+//
+// A native modal dialog (ui-components/dialog), one per question (keyed by its id), on every screen: a pairing can be
+// asked while the login screen is shown. Decline is the safe answer and has the keyboard; Escape declines too. The
+// dialog names the core, the other window and the way it came, as facts. A question the core withdraws (answered
+// elsewhere, timed out) closes the dialog. Other kinds are not shown: the page would not know their answers.
+import { computed, nextTick, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { asApiError, coresApi, type CoreQuestion } from '../api'
+import { activeCore, coreErrorText, coreLabel, cores } from '../cores'
+import Icon from './ui/Icon.vue'
+import ModalDialog from './ui/ModalDialog.vue'
+import ScrollArea from './ui/ScrollArea.vue'
+
+const { t, te } = useI18n()
+
+/** The kinds this dialog knows how to ask. */
+const SHOWN = ['pairing']
+
+const current = computed(() => cores.questions.find((q) => SHOWN.includes(q.kind)) ?? null)
+const waiting = computed(() => cores.questions.filter((q) => SHOWN.includes(q.kind)).length - 1)
+const sending = ref<string | null>(null)
+const problem = ref<string | null>(null)
+const declineButton = ref<HTMLButtonElement | null>(null)
+
+const payload = computed(() => (current.value?.payload ?? {}) as { key?: string; window?: string; transport?: string })
+const transportWords = computed(() => {
+  const k = String(payload.value.transport ?? '')
+  return te(`cores.question.via.${k}`) ? t(`cores.question.via.${k}`) : k
+})
+const coreName = computed(() => coreLabel(t, activeCore()))
+
+async function answer(q: CoreQuestion, choice: 'confirm' | 'decline'): Promise<void> {
+  if (sending.value === q.id) return
+  sending.value = q.id
+  problem.value = null
+  try {
+    await coresApi.questionAnswer(q.id, choice)
+    forget(q.id)
+  } catch (e) {
+    const err = asApiError(e)
+    // Already answered or withdrawn: nothing is left to decide.
+    if (err.code === 'question_not_found') forget(q.id)
+    else {
+      problem.value = coreErrorText(t, te, err)
+      await nextTick()
+      declineButton.value?.focus()
+    }
+  } finally {
+    if (sending.value === q.id) sending.value = null
+  }
+}
+
+function forget(id: string): void {
+  cores.questions = cores.questions.filter((q) => q.id !== id)
+}
+</script>
+
+<template>
+  <ModalDialog
+    v-if="current"
+    :key="current.id"
+    labelledby="core-question-title"
+    describedby="core-question-text"
+    @cancel="answer(current, 'decline')"
+    @dismissed="answer(current, 'decline')"
+  >
+    <div class="modal-body" data-testid="core-question" :data-kind="current.kind" :data-id="current.id">
+      <div class="modal-head">
+        <Icon name="key" />
+        <h2 id="core-question-title">{{ t('cores.question.pairing.title') }}</h2>
+      </div>
+      <!-- The text scrolls when the window is small or the text large; the answers stay in view under it. -->
+      <ScrollArea :label="t('cores.question.scroll')">
+      <div id="core-question-text" class="stack">
+        <p>{{ t('cores.question.pairing.text', { core: coreName }) }}</p>
+        <p>{{ t('cores.question.pairing.only') }}</p>
+      </div>
+      <dl class="facts" data-testid="core-question-facts">
+        <dt>{{ t('cores.question.window') }}</dt>
+        <dd class="core-literal" data-testid="core-question-window">{{ payload.window || t('cores.question.unnamed') }}</dd>
+        <dt>{{ t('cores.question.through') }}</dt>
+        <dd data-testid="core-question-transport">{{ transportWords }}</dd>
+      </dl>
+      <p class="muted">{{ t('cores.question.pairing.timeout') }}</p>
+      <p v-if="waiting > 0" class="muted" data-testid="core-question-waiting">{{ t('cores.question.waiting', { n: waiting }) }}</p>
+      </ScrollArea>
+      <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="core-question-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+      <div class="actions">
+        <button ref="declineButton" type="button" class="btn" autofocus :disabled="sending === current.id" data-testid="core-question-decline" @click="answer(current, 'decline')">
+          {{ t('cores.question.pairing.decline') }}
+        </button>
+        <button type="button" class="btn btn-primary" :disabled="sending === current.id" data-testid="core-question-confirm" @click="answer(current, 'confirm')">
+          {{ t('cores.question.pairing.confirm') }}
+        </button>
+      </div>
+    </div>
+  </ModalDialog>
+</template>

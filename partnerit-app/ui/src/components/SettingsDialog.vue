@@ -114,7 +114,7 @@ async function cancelled(): Promise<void> {
           </div>
         </fieldset>
         <p v-if="!work.editable" id="work-mode-note" class="message" data-tone="info" data-testid="work-mode-pinned">
-          <Icon name="lock" /><span>{{ t('settings.mode.pinned') }}</span>
+          <Icon name="lock" /><span>{{ work.source === 'core' ? t('settings.mode.pinnedCore') : t('settings.mode.pinned') }}</span>
         </p>
         <template v-else>
           <p id="work-mode-note" class="field-hint" data-testid="work-mode-note">{{ changed ? t('settings.mode.willRestart') : t('settings.mode.same') }}</p>

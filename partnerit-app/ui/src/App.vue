@@ -11,6 +11,9 @@ import { app, initAppState } from './state'
 import { errorText } from './text'
 import { resetWorkspace } from './workspace'
 import { activeCore, coreLabel, initCores } from './cores'
+import { watchControl } from './control-notice'
+import CoreLinkFailed from './components/CoreLinkFailed.vue'
+import CoreQuestionDialog from './components/CoreQuestionDialog.vue'
 import CoreSetup from './components/CoreSetup.vue'
 import LoginScreen from './components/LoginScreen.vue'
 import ModeChoice from './components/ModeChoice.vue'
@@ -46,6 +49,7 @@ onMounted(async () => {
     // The list of cores is shown in the settings and the status bar; a window that cannot read it still works.
     await initCores().catch(() => {})
     await initServices()
+    watchControl(t)
     await initTools()
     await initRegistry()
     await initKb()
@@ -84,6 +88,8 @@ watch(
       <p class="message" data-tone="danger" data-testid="app-error"><Icon name="alert" /><span>{{ failure }}</span></p>
     </div>
   </main>
+  <!-- The core could not be linked, or its link was lost: why, and what can be done. -->
+  <CoreLinkFailed v-else-if="app.state?.screen === 'starting' && app.state.core?.state === 'failed'" />
   <main v-else-if="!app.state || app.state.screen === 'starting'" class="center-screen" data-testid="starting">
     <div class="center-column center-column-brief">
       <h1 class="brand-heading"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></h1>
@@ -97,6 +103,8 @@ watch(
   <LoginScreen v-else-if="app.state.screen === 'login'" />
   <TerminalWorkspace v-else-if="app.state.screen === 'workspace'" />
   <PasswordDialog v-if="app.state?.screen === 'workspace'" />
+  <!-- A question of the linked core (a pairing to confirm) can come on any screen. -->
+  <CoreQuestionDialog v-if="app.state" />
   <RdpPromptDialog v-if="app.state?.screen === 'workspace'" />
   <VncPromptDialog v-if="app.state?.screen === 'workspace'" />
   <WebPromptDialog v-if="app.state?.screen === 'workspace'" />

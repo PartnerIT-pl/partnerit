@@ -1,0 +1,108 @@
+<script setup lang="ts">
+// The screen shown while the window cannot link its PartnerIT core (`app_state.core` `failed`): the core could not be
+// started or linked, or a link that was up has ended (`core_link_lost`). It names the core and says why in words
+// (`cores.link.<code>`); the window's English detail is under "Technical details", folded. The actions:
+//   - "Try again" links the same core again (`core_activate` of the core in use);
+//   - "Pair again…" for a WSS core whose certificate is not the pinned one or whose key it no longer accepts: the
+//     registration starts on the WSS step with the core's address typed (CoreAddDialog.vue);
+//   - "Cores and settings…": the settings, opened at the list of cores (use another core, add or remove one, or change
+//     the work mode, which is what `core_other_mode` asks for).
+// The screen opens with the keyboard on its heading, as a view that has just opened does; the reason is in the same
+// region, so it is read next.
+import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { asApiError, coresApi, type CoreLinkState } from '../api'
+import { activeCore, coreAddress, coreErrorText, coreLabel, linkReason, transportText } from '../cores'
+import { ui } from '../panels'
+import { app } from '../state'
+import CoreAddDialog from './CoreAddDialog.vue'
+import BrandLockup from './ui/BrandLockup.vue'
+import Icon from './ui/Icon.vue'
+
+const { t, te } = useI18n()
+/** The link failures a new pairing of a WSS core repairs. */
+const REPAIR = ['untrusted_certificate', 'window_key_not_accepted']
+
+const failed = computed(() => app.state!.core as Extract<CoreLinkState, { state: 'failed' }>)
+const lost = computed(() => failed.value.code === 'core_link_lost')
+const core = computed(() => activeCore())
+const address = computed(() => (core.value ? coreAddress(core.value) : null))
+const repairable = computed(() => core.value?.transport === 'wss' && REPAIR.includes(failed.value.code))
+/** What the person can do about it, where the reason alone does not say. */
+const advice = computed(() => (te(`cores.failed.advice.${failed.value.code}`) ? t(`cores.failed.advice.${failed.value.code}`) : null))
+
+const heading = ref<HTMLElement | null>(null)
+const retrying = ref(false)
+const problem = ref<string | null>(null)
+const pairing = ref(false)
+
+onMounted(() => heading.value?.focus())
+
+async function retry(): Promise<void> {
+  const id = app.state?.active_core
+  if (!id || retrying.value) return
+  problem.value = null
+  retrying.value = true
+  try {
+    await coresApi.activate(id)
+  } catch (e) {
+    problem.value = coreErrorText(t, te, asApiError(e))
+  } finally {
+    retrying.value = false
+  }
+}
+
+function openCores(): void {
+  ui.settingsSection = 'cores'
+  ui.settingsOpen = true
+}
+</script>
+
+<template>
+  <main class="center-screen" data-testid="core-link-failed" :data-code="failed.code">
+    <div class="core-column core-failed">
+      <header class="mode-head">
+        <p class="mode-brand"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></p>
+        <h1 ref="heading" tabindex="-1" data-testid="core-failed-title">{{ lost ? t('cores.failed.lostTitle') : t('cores.failed.title') }}</h1>
+      </header>
+      <dl v-if="core" class="facts core-failed-facts" data-testid="core-failed-core">
+        <dt>{{ t('cores.failed.core') }}</dt>
+        <dd>{{ coreLabel(t, core) }}</dd>
+        <dt>{{ t('cores.failed.reached') }}</dt>
+        <dd>
+          {{ transportText(t, core) }}<template v-if="address"><span aria-hidden="true"> · </span><span class="core-literal">{{ address }}</span></template>
+        </dd>
+      </dl>
+      <div class="message" :data-tone="lost ? 'warning' : 'danger'" data-testid="core-failed-reason">
+        <Icon name="alert" />
+        <div class="stack">
+          <p>{{ linkReason(t, te, failed.code) }}</p>
+          <p v-if="advice">{{ advice }}</p>
+        </div>
+      </div>
+      <details v-if="failed.detail" class="tools-failed-details" data-testid="core-failed-details">
+        <summary>{{ t('cores.failed.details') }}</summary>
+        <code class="tools-failed-detail">{{ failed.code }}: {{ failed.detail }}</code>
+      </details>
+      <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="core-failed-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+      <div class="actions">
+        <button v-if="repairable" type="button" class="btn btn-primary" aria-haspopup="dialog" data-testid="core-failed-repair" @click="pairing = true">
+          <Icon name="key" />{{ t('cores.list.repair') }}
+        </button>
+        <button type="button" :class="['btn', repairable ? '' : 'btn-primary']" :aria-disabled="retrying" data-testid="core-failed-retry" @click="retry">
+          <Icon name="refresh" />{{ retrying ? t('cores.failed.retrying') : t('cores.failed.retry') }}
+        </button>
+        <button type="button" class="btn" aria-haspopup="dialog" data-testid="core-failed-cores" @click="openCores">
+          <Icon name="sliders" />{{ t('cores.failed.cores') }}
+        </button>
+      </div>
+    </div>
+  </main>
+  <CoreAddDialog
+    v-if="pairing && core"
+    activate
+    :preset="{ name: core.name ?? undefined, host: core.host, port: core.port, account: core.account }"
+    @close="pairing = false"
+    @done="pairing = false"
+  />
+</template>

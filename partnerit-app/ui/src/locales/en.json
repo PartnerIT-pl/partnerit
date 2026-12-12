@@ -116,7 +116,14 @@
     "no_pairing_code": "The core has no valid pairing code. Create one there with partnerit-core pair.",
     "bad_pairing_proof": "The core could not prove that it holds the code. Pair again with a new code.",
     "pairing_declined": "The window attached to that core did not confirm the pairing.",
-    "pairing_unavailable": "The core could not record the pairing. Ask its administrator to check the core's files."
+    "pairing_unavailable": "The core could not record the pairing. Ask its administrator to check the core's files.",
+    "work_mode_locked": "The configuration of the PartnerIT core on this computer locks the work mode, so it cannot be changed here.",
+    "login_view_unavailable": "The login window is not available, so you cannot log in from this window.",
+    "core_not_linked": "The window is not linked to its PartnerIT core, so this could not be done. Wait until the link is back, or choose another core in the settings.",
+    "question_not_found": "This question is no longer open.",
+    "session_failed_kind": {
+      "view_not_open": "The view of this session is no longer open, so your keys and pointer did not reach it. Open the view again."
+    }
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -186,7 +193,8 @@
       "same": "To change the mode, choose the other one.",
       "willRestart": "The change ends every terminal, session and agent and restarts the application. You confirm it in the next step.",
       "change": "Change the mode…",
-      "pinned": "The work mode of this installation is set by the PARTNERIT_WORK_MODE environment variable and cannot be changed here."
+      "pinned": "The work mode of this installation is set by the PARTNERIT_WORK_MODE environment variable and cannot be changed here.",
+      "pinnedCore": "The work mode is set by the configuration of the PartnerIT core on this computer (its system file locks it, or its command line sets it), so it cannot be changed here."
     },
     "theme": {
       "legend": "Appearance",
@@ -1190,7 +1198,8 @@
     },
     "control": {
       "take": "Take control",
-      "giveBack": "Give back control"
+      "giveBack": "Give back control",
+      "lost": "{name}: the agents have control again. Your keys and pointer no longer reach this session."
     },
     "takeover": {
       "entry": "Hand to an agent",
@@ -1601,6 +1610,46 @@
       "forceAfter": "on that computer.",
       "forceOk": "Remove anyway",
       "scroll": "What removing does"
+    },
+    "question": {
+      "pairing": {
+        "title": "Let another window use this core?",
+        "text": "Another PartnerIT window has typed the pairing code of the core “{core}” and asks to be let in. If you confirm, it can link this core and work with it as you do.",
+        "only": "Confirm only if you, or someone you trust, started this pairing just now.",
+        "timeout": "Without an answer, the core declines the pairing after two minutes.",
+        "confirm": "Confirm the pairing",
+        "decline": "Decline"
+      },
+      "window": "Window",
+      "through": "Comes",
+      "unnamed": "not named",
+      "via": {
+        "local": "from this computer",
+        "wss": "over the web (WSS)",
+        "ssh": "over SSH",
+        "rdp": "over RDP"
+      },
+      "waiting": "More questions after this one: {n}",
+      "scroll": "The pairing question"
+    },
+    "failed": {
+      "title": "The PartnerIT core could not be linked",
+      "lostTitle": "The link to the PartnerIT core was lost",
+      "core": "Name",
+      "reached": "Reached",
+      "details": "Technical details",
+      "retry": "Try again",
+      "retrying": "Trying again…",
+      "cores": "Cores and settings…",
+      "advice": {
+        "core_other_mode": "Use a core of your work mode and server, or change the window's work mode in the settings.",
+        "version_mismatch": "Update PartnerIT on this computer or on the jumphost, so that both have the same version.",
+        "core_missing": "Install the partnerit-core package, or use a core on another computer.",
+        "ssh_transport_unavailable": "Use this computer's core or a core over the web (WSS) until then.",
+        "link_lost": "Check the network and that the jumphost runs, then try again.",
+        "handshake_timeout": "Check the network and that the jumphost runs, then try again.",
+        "core_link_lost": "Try again: the window links the core anew."
+      }
     }
   }
 }

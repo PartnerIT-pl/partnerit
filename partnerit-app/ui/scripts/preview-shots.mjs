@@ -620,6 +620,12 @@ const VIEWS = [
   ['core-remove-force', 'dialog=core-remove-force&cores=many&unpair=fail'],
   ['core-repair', 'screen=login&dialog=core-repair&cores=remote&link=untrusted_certificate'],
   ['core-indicator', 'tab=1&cores=remote'],
+  ['core-failed-lost', 'screen=core-failed'],
+  ['core-failed-cert', 'screen=core-failed&cores=remote&link=untrusted_certificate'],
+  ['core-failed-mode', 'screen=core-failed&link=core_other_mode'],
+  ['core-question', 'screen=workspace&tab=1&dialog=core-question&questions=2'],
+  ['core-question-login', 'screen=login&dialog=core-question'],
+  ['settings-pinned-core', 'dialog=settings&pinned=core'],
 ]
 const VARIANTS = [
   ['light', { dark: false }, ''],
@@ -639,7 +645,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
+const CRAMPED = new Set(['core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1524,6 +1530,43 @@ async function keyChecks(mode, extra) {
     await sleep(400)
     ok((await calls('core_unregister')) === JSON.stringify([{ id: 'wss:operator@jump.example.test:7443', force: false }]), 'Tab and Enter remove the core, without force', await calls('core_unregister'))
     ok((await evaluate(`document.querySelectorAll('[data-testid=core-row]').length`)) === 2, 'and the list loses its row', 'still there')
+  })
+
+  // The core's questions (a pairing to confirm) and the screen of a link that failed or was lost.
+  await group(mode, 'the core\'s questions and a failed link', async (ok) => {
+    const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
+    await open(`tab=1&dialog=core-question&questions=2${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-question]')`)
+    await sleep(200)
+    ok((await active()) === 'core-question-decline', 'a pairing question opens with the keyboard on Decline', await active())
+    ok(await shown('core-question-waiting'), 'and says that another question waits', 'not said')
+    await key('Escape')
+    await sleep(300)
+    ok((await calls('core_question_answer')) === JSON.stringify([{ id: 'q-pairing-1', choice: 'decline' }]), 'Escape declines it, once', await calls('core_question_answer'))
+    await waitFor(`document.querySelector('[data-testid=core-question][data-id=q-pairing-2]')`)
+    await sleep(200)
+    ok((await active()) === 'core-question-decline', 'the next question follows, again with the keyboard on Decline', await active())
+    await key('Tab')
+    await key('Enter')
+    await sleep(300)
+    ok((await calls('core_question_answer')).endsWith(JSON.stringify({ id: 'q-pairing-2', choice: 'confirm' }) + ']') && !(await shown('core-question')), 'Tab and Enter confirm it, and the dialog closes', await calls('core_question_answer'))
+
+    await open(`screen=core-failed${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-link-failed]')`)
+    await sleep(200)
+    ok((await active()) === 'core-failed-title', 'a lost link opens with the keyboard on its heading', await active())
+    await evaluate(`document.querySelector('[data-testid=core-failed-retry]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok((await calls('core_activate')) === JSON.stringify([{ id: 'local' }]), 'Try again links the core in use again', await calls('core_activate'))
+
+    await open(`screen=core-failed&cores=remote&link=untrusted_certificate${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-failed-repair]')`)
+    await evaluate(`document.querySelector('[data-testid=core-failed-repair]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-add-dialog] [data-testid=core-register][data-step=wss]')`)
+    await sleep(300)
+    ok((await evaluate(`document.querySelector('[data-testid=core-host]').value`)) === 'jump.example.test' && (await active()) === 'core-host', 'a refused certificate offers Pair again, on the WSS step with the address typed', await active())
   })
 
   // Following the Omarchy theme (desktop-theme.ts): the switch in the settings, reached and turned with the keyboard.

@@ -16,7 +16,8 @@ export type WorkMode = 'standalone' | 'server'
 export interface WorkModeState {
   /** Null while nothing is chosen: the screen is then `mode_choice`. */
   value: WorkMode | null
-  source: 'environment' | 'file' | 'none'
+  /** `core`: the core the window links runs in another mode and pins it (`work_mode_locked`). */
+  source: 'environment' | 'file' | 'core' | 'none'
   /** False when the environment variable PARTNERIT_WORK_MODE pins the mode. */
   editable: boolean
   /** PARTNERIT_WORK_MODE held something that is not a mode and was ignored: `errors.<code>`. */
@@ -113,6 +114,21 @@ export const coresApi = {
   /** Revokes the window's key on the core, then removes it; `core_not_unpaired` when the core cannot be reached and `force` is not set. */
   unregister: (id: string, force = false) => invoke<{ revoked: boolean }>('core_unregister', { id, force }),
   activate: (id: string) => invoke<CoresView>('core_activate', { id }),
+  /** Answers a `core-question` (`pairing`: `confirm` or `decline`); `question_not_found` once it is answered or withdrawn. */
+  questionAnswer: (id: string, choice: string) => invoke<void>('core_question_answer', { id, choice }),
+}
+
+/**
+ * A question of the linked core that is not about a session (the event `core-question`, src-tauri/src/core_link.rs).
+ * `pairing` carries `{ key, window, transport }`: another window proved the pairing code and waits for a confirmation.
+ * The window's own `refresh_token` question never reaches the page.
+ */
+export interface CoreQuestion {
+  id: string
+  kind: string
+  core: string | null
+  session: string | null
+  payload: unknown
 }
 
 export interface OpenRequest {

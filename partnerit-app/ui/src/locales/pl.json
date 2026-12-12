@@ -116,7 +116,14 @@
     "no_pairing_code": "Rdzeń nie ma ważnego kodu parowania. Utwórz go tam poleceniem partnerit-core pair.",
     "bad_pairing_proof": "Rdzeń nie potwierdził, że zna kod. Sparuj ponownie, z nowym kodem.",
     "pairing_declined": "Okno podłączone do tamtego rdzenia nie potwierdziło parowania.",
-    "pairing_unavailable": "Rdzeń nie mógł zapisać parowania. Poproś jego administratora o sprawdzenie plików rdzenia."
+    "pairing_unavailable": "Rdzeń nie mógł zapisać parowania. Poproś jego administratora o sprawdzenie plików rdzenia.",
+    "work_mode_locked": "Konfiguracja rdzenia PartnerIT na tym komputerze blokuje tryb pracy, więc nie można go tu zmienić.",
+    "login_view_unavailable": "Okno logowania jest niedostępne, więc nie możesz zalogować się z tego okna.",
+    "core_not_linked": "Okno nie jest połączone ze swoim rdzeniem PartnerIT, więc nie udało się tego zrobić. Poczekaj, aż połączenie wróci, albo wybierz inny rdzeń w ustawieniach.",
+    "question_not_found": "To pytanie nie jest już otwarte.",
+    "session_failed_kind": {
+      "view_not_open": "Widok tej sesji nie jest już otwarty, więc klawisze i ruchy myszy do niej nie dotarły. Otwórz widok ponownie."
+    }
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -186,7 +193,8 @@
       "same": "Aby zmienić tryb, wybierz drugi.",
       "willRestart": "Zmiana kończy wszystkie terminale, sesje i agentów oraz uruchamia aplikację ponownie. Potwierdzisz ją w następnym kroku.",
       "change": "Zmień tryb…",
-      "pinned": "Tryb pracy tej instalacji ustawia zmienna środowiskowa PARTNERIT_WORK_MODE i nie można go tu zmienić."
+      "pinned": "Tryb pracy tej instalacji ustawia zmienna środowiskowa PARTNERIT_WORK_MODE i nie można go tu zmienić.",
+      "pinnedCore": "Tryb pracy ustala konfiguracja rdzenia PartnerIT na tym komputerze (blokuje go plik systemowy rdzenia albo ustawia jego wiersz poleceń), więc nie można go tu zmienić."
     },
     "theme": {
       "legend": "Wygląd",
@@ -1190,7 +1198,8 @@
     },
     "control": {
       "take": "Przejmij sterowanie",
-      "giveBack": "Oddaj sterowanie"
+      "giveBack": "Oddaj sterowanie",
+      "lost": "{name}: sterowanie wróciło do agentów. Twoje klawisze i ruchy myszy nie trafiają już do tej sesji."
     },
     "takeover": {
       "entry": "Przekaż agentowi",
@@ -1601,6 +1610,46 @@
       "forceAfter": "na tamtym komputerze.",
       "forceOk": "Usuń mimo to",
       "scroll": "Co oznacza usunięcie"
+    },
+    "question": {
+      "pairing": {
+        "title": "Wpuścić inne okno do tego rdzenia?",
+        "text": "Inne okno PartnerIT wpisało kod parowania rdzenia „{core}” i prosi o dostęp. Jeśli potwierdzisz, będzie mogło łączyć się z tym rdzeniem i pracować na nim tak jak Ty.",
+        "only": "Potwierdź tylko wtedy, gdy to parowanie przed chwilą rozpoczął ktoś zaufany albo Ty.",
+        "timeout": "Bez odpowiedzi rdzeń odrzuci parowanie po dwóch minutach.",
+        "confirm": "Potwierdź parowanie",
+        "decline": "Odrzuć"
+      },
+      "window": "Okno",
+      "through": "Połączenie",
+      "unnamed": "bez nazwy",
+      "via": {
+        "local": "z tego komputera",
+        "wss": "przez sieć (WSS)",
+        "ssh": "przez SSH",
+        "rdp": "przez RDP"
+      },
+      "waiting": "Kolejne pytania w kolejce: {n}",
+      "scroll": "Treść pytania o parowanie"
+    },
+    "failed": {
+      "title": "Nie udało się połączyć z rdzeniem PartnerIT",
+      "lostTitle": "Połączenie z rdzeniem PartnerIT zostało utracone",
+      "core": "Nazwa",
+      "reached": "Połączenie",
+      "details": "Szczegóły techniczne",
+      "retry": "Spróbuj ponownie",
+      "retrying": "Ponowna próba…",
+      "cores": "Rdzenie i ustawienia…",
+      "advice": {
+        "core_other_mode": "Użyj rdzenia, który pracuje w Twoim trybie i z Twoim serwerem, albo zmień tryb pracy okna w ustawieniach.",
+        "version_mismatch": "Zaktualizuj PartnerIT na tym komputerze albo na jumphoście, tak aby obie strony miały tę samą wersję.",
+        "core_missing": "Zainstaluj pakiet partnerit-core albo użyj rdzenia na innym komputerze.",
+        "ssh_transport_unavailable": "Do tego czasu użyj rdzenia z tego komputera albo rdzenia przez sieć (WSS).",
+        "link_lost": "Sprawdź sieć i to, czy jumphost działa, a potem spróbuj ponownie.",
+        "handshake_timeout": "Sprawdź sieć i to, czy jumphost działa, a potem spróbuj ponownie.",
+        "core_link_lost": "Spróbuj ponownie: okno połączy się z rdzeniem od nowa."
+      }
     }
   }
 }

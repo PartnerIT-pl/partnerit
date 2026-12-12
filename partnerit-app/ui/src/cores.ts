@@ -6,20 +6,37 @@
 // The local core has no name of its own: the page names it ("Core" / "Rdzeń"). A registered core is named by the
 // person, or by Rust after its address.
 import { listen } from '@tauri-apps/api/event'
-import { reactive } from 'vue'
-import { coresApi, type ApiError, type CoreLinkState, type CoreRow, type CoresView } from './api'
+import { reactive, watch } from 'vue'
+import { coresApi, type ApiError, type CoreLinkState, type CoreQuestion, type CoreRow, type CoresView } from './api'
 import { app } from './state'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
 
-export const cores = reactive({ view: null as CoresView | null })
+/** `questions`: the core's open questions for the page (CoreQuestionDialog.vue), oldest first. */
+export const cores = reactive({ view: null as CoresView | null, questions: [] as CoreQuestion[] })
 
-/** Subscribes first, then reads, so a change between the two is not lost. */
+/**
+ * Subscribes first, then reads, so a change between the two is not lost. A question asked before the page subscribed
+ * is not seen: there is no command that lists the open ones.
+ */
 export async function initCores(): Promise<void> {
   await listen<CoresView>('cores-changed', (e) => {
     cores.view = e.payload
   })
+  await listen<CoreQuestion>('core-question', (e) => {
+    if (!cores.questions.some((q) => q.id === e.payload.id)) cores.questions.push(e.payload)
+  })
+  await listen<{ id: string }>('core-question-withdrawn', (e) => {
+    cores.questions = cores.questions.filter((q) => q.id !== e.payload.id)
+  })
+  // A link that ends takes its questions with it (Rust forgets them without a withdrawal).
+  watch(
+    () => app.state?.core?.state,
+    (s) => {
+      if (s !== 'linked') cores.questions = []
+    },
+  )
   cores.view = await coresApi.list()
 }
 
