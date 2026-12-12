@@ -255,6 +255,8 @@ export PARTNERIT_SELFTEST_PASSWORD PARTNERIT_SELFTEST_TOTP_FILE="$WORK/$EMAIL.to
 export PARTNERIT_SELFTEST_EMAIL="$EMAIL" PARTNERIT_SERVER_URL="$E2E_BASE_URL"
 # The cases below test the server mode (the login). Without a work mode the window would show the choice and start no work.
 export PARTNERIT_WORK_MODE=server
+# The timers of the self-test core's login (the window passes them as the core's --test-login-tuning, test_driver.rs): the
+# renewal every 3 seconds, so a revocation on the server is seen within the cases' waits.
 export PARTNERIT_SELFTEST_TUNING="tick=1,renew=3,retry=2,leeway=0"
 mkdir -p "$PARTNERIT_SELFTEST_DIR"
 
@@ -411,10 +413,14 @@ start_sshd() {
   echo "# container $SSHD on 127.0.0.1:$SSHD_PORT"
 }
 
+# The runtime directory of the current case's core (its password socket's directory, `askpass`, is in it); it is under
+# the work directory, so every search of the work directory covers it too.
+core_run_dir() { echo "$PARTNERIT_SELFTEST_DIR/core/s/run"; }
+
 # What the ssh case left and recorded.
 check_ssh_case() {
   local password=$1 private
-  private="${TMPDIR:-/tmp}/partnerit-test-$(printf '%s' "$USER" | tr -cd '[:alnum:]' | cut -c1-16)"
+  private=$(core_run_dir)
   python3 - "$PARTNERIT_SELFTEST_DIR/data/audit" <<'PY' && pass "ssh: the audit log holds the tool calls and the approval records" || fail "ssh: the audit log holds the tool calls and the approval records"
 import json, pathlib, sys
 recs = [json.loads(l) for f in pathlib.Path(sys.argv[1]).glob("*.jsonl") for l in f.read_text().splitlines() if l.strip()]
@@ -525,7 +531,7 @@ check_login_server() {
 # What the sessions case left and recorded.
 check_sessions_case() {
   local password=$1 private
-  private="${TMPDIR:-/tmp}/partnerit-test-$(printf '%s' "$USER" | tr -cd '[:alnum:]' | cut -c1-16)"
+  private=$(core_run_dir)
   python3 - "$PARTNERIT_SELFTEST_DIR/data/audit" <<'PY' && pass "sessions: the audit log holds the pause, the resume, the refused calls and the disconnect by the user" || fail "sessions: the audit log holds the pause, the resume, the refused calls and the disconnect by the user"
 import json, pathlib, sys
 recs = [json.loads(l) for f in pathlib.Path(sys.argv[1]).glob("*.jsonl") for l in f.read_text().splitlines() if l.strip()]
@@ -540,11 +546,11 @@ ok = all([
     has(lambda r: r["kind"] == "ssh_paused_refused" and d(r).get("tool") == "tmux_ssh_run", "ssh_paused_refused of tmux_ssh_run"),
     has(lambda r: r["kind"] == "ssh_lease_refused", "ssh_lease_refused (conversation B)"),
     has(lambda r: r["kind"] == "ssh_session_disconnected_by_user" and d(r).get("by"), "ssh_session_disconnected_by_user"),
-    has(lambda r: r["kind"] == "tool_call_finished" and "second-window-selftest" in json.dumps(r), "a tool call of the second conversation"),
+    has(lambda r: r["kind"] == "tool_call_finished" and "second-core-test" in json.dumps(r), "a tool call of the second conversation"),
 ])
 # The pause and the resume are the user's: they name no conversation.
 for r in recs:
-    if r["kind"] in ("ssh_session_paused", "ssh_session_resumed", "ssh_session_disconnected_by_user") and "conv-window-selftest" in json.dumps(r):
+    if r["kind"] in ("ssh_session_paused", "ssh_session_resumed", "ssh_session_disconnected_by_user") and "conv-core-test" in json.dumps(r):
         print(f"  {r['kind']} names a conversation"); ok = False
 print(f"  {len(recs)} records")
 sys.exit(0 if ok else 1)
@@ -566,7 +572,7 @@ PY
 # What the audit case counted in the page and what the log file says.
 check_audit_case() {
   local password=$1 private stem="FaKe0ExAmPlE1q7W""9z2X" file prefix verifier
-  private="${TMPDIR:-/tmp}/partnerit-test-$(printf '%s' "$USER" | tr -cd '[:alnum:]' | cut -c1-16)"
+  private=$(core_run_dir)
   file=$(audit_file)
   verifier="$ROOT/partnerit-app/crates/audit/tests/verify_chain.mjs"
   python3 - "$WORK/audit.json" "$file" <<'PY' && pass "audit: the counts of the page match the log file (session filter, kind filter, the secret rule)" || fail "audit: the counts of the page match the log file (session filter, kind filter, the secret rule)"
@@ -626,7 +632,7 @@ PY
 check_incidents_case() {
   local stem="FaKe0ExAmPlE1q7W""9z2X" token2 private store file
   token2="gh""p_IncFake0Xq7ZpL2mN8vB4cR6tY1wQ9eD5kS3"
-  private="${TMPDIR:-/tmp}/partnerit-test-$(printf '%s' "$USER" | tr -cd '[:alnum:]' | cut -c1-16)"
+  private=$(core_run_dir)
   store=$(ls "$PARTNERIT_SELFTEST_DIR"/data/incidents/*.json 2>/dev/null | head -1)
   file=$(audit_file)
   python3 - "$WORK/incidents.json" "$WORK/incidents-after.json" "$store" "$file" "$USER_ID" <<'PY' && pass "incidents: the store file holds both incidents with their states and the user who decided, the audit log holds the decisions" || fail "incidents: the store file holds both incidents with their states and the user who decided, the audit log holds the decisions"
@@ -732,7 +738,7 @@ PY
 # What the kb case stored: the files of the registry and of the collection settings must hold what the page reported.
 check_kb_case() {
   local password=$1 private found
-  private="${TMPDIR:-/tmp}/partnerit-test-$(printf '%s' "$USER" | tr -cd '[:alnum:]' | cut -c1-16)"
+  private=$(core_run_dir)
   python3 - "$WORK/kb.json" "$PARTNERIT_SELFTEST_DIR/data/systems/systems.json" "$PARTNERIT_SELFTEST_DIR/data/kb/collection-settings.json" "$SSHD_PORT" <<'PY' && pass "kb: the registry file holds both named systems with the container's host in the second only, and the settings file the switched-off collector" || fail "kb: the registry file holds both named systems with the container's host in the second only, and the settings file the switched-off collector"
 import json, sys
 text = [l for l in open(sys.argv[1]).read().splitlines() if l.startswith("{")][-1]

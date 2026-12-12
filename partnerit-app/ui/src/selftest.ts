@@ -695,8 +695,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const el = await waitFor('the session row', () => row())
       const text = (id: string) => inRow(id)?.textContent?.trim() ?? ''
       await waitFor('the holder of the row', () => inRow('session-holder')?.dataset.kind === 'selftest')
-      if (inRow('session-holder')!.dataset.id !== 'conv-win') throw new Error(`the holder is ${inRow('session-holder')!.dataset.id}`)
-      if (!text('session-holder').includes(tr('sessions.holder.selftest', { id: 'conv-win' }))) throw new Error(`holder text "${text('session-holder')}"`)
+      if (inRow('session-holder')!.dataset.id !== 'conv-cor') throw new Error(`the holder is ${inRow('session-holder')!.dataset.id}`)
+      if (!text('session-holder').includes(tr('sessions.holder.selftest', { id: 'conv-cor' }))) throw new Error(`holder text "${text('session-holder')}"`)
       if (text('session-host') !== 'partnerit-e2e-window') throw new Error(`host "${text('session-host')}"`)
       if (inRow('session-system')?.dataset.assigned !== 'false' || text('session-system') !== tr('sessions.systemNone')) throw new Error(`system "${text('session-system')}"`)
       if (text('session-account') !== tr('sessions.account', { account: 'tester' })) throw new Error(`account "${text('session-account')}"`)
@@ -715,7 +715,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const { r, v } = await callJson('tmux_ssh_run', { session: name, command: 'touch /tmp/partnerit-sessions-b' }, true)
       if (!r.is_error || v.error !== 'held_by_other_conversation') throw new Error(r.text.slice(0, 300))
       await sleep(1200)
-      if (inRow('session-holder')?.dataset.id !== 'conv-win') throw new Error('the panel no longer shows A as the holder')
+      if (inRow('session-holder')?.dataset.id !== 'conv-cor') throw new Error('the panel no longer shows A as the holder')
       return String(v.message).split('\n')[0]
     })
 
@@ -935,7 +935,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (rowOfKind('approval_requested')!.dataset.outcome !== 'held') throw new Error('the held command does not show its outcome')
       if (rowOfKind('ssh_command_blocked')!.dataset.outcome !== 'refused') throw new Error('the refused command does not show its outcome')
       if (cell(rowOfKind('ssh_command_blocked')!, 'audit-outcome') !== tr('audit.outcome.refused')) throw new Error('the outcome text differs')
-      if (cell(started, 'audit-who') !== tr('audit.who.agentUnknown', { id: 'conv-win' })) throw new Error(`who reads "${cell(started, 'audit-who')}"`)
+      if (cell(started, 'audit-who') !== tr('audit.who.agentUnknown', { id: 'conv-cor' })) throw new Error(`who reads "${cell(started, 'audit-who')}"`)
       return `${rows().length} rows, newest ${seqs[0]}; view ${Math.round(view.getBoundingClientRect().width)} px wide`
     })
 
@@ -1183,7 +1183,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         throw new Error(`the state cell reads "${incidentCell(row, 'incident-state')}"`)
       }
       const who = incidentCell(row, 'incident-who')
-      if (who !== tr('incidents.who.agentUnknown', { id: 'conv-win' })) throw new Error(`who reads "${who}"`)
+      if (who !== tr('incidents.who.agentUnknown', { id: 'conv-cor' })) throw new Error(`who reads "${who}"`)
       const where = incidentCell(row, 'incident-where')
       if (!where.includes(tr('audit.route.command')) || !/ssh-[0-9a-f]{12}\b/.test(where)) throw new Error(`where reads "${where}"`)
       const reached = incidentCell(row, 'incident-reached')

@@ -108,8 +108,16 @@ check_package() {
   fi
   case "$pkg" in
     partnerit-app)
-      if grep -a -q -e 'selftest_tool_call' -e 'PARTNERIT_SELFTEST_SSH_PASSWORD' "$binary"; then
+      if grep -a -q -e 'selftest_tool_call' -e 'selftest_ssh_state' -e 'PARTNERIT_SELFTEST_SSH_PASSWORD' "$binary"; then
         echo "FAIL: the executable $binary contains the test-only direct tool call of the self-test"
+        bad=1
+      fi
+      # The self-test's login and its core (selftest_tools.rs): the test account typed into the login view and its TOTP
+      # code written into the view, the reads of the core's refresh token and child processes, and the test core's
+      # login timers (PARTNERIT_SELFTEST_TUNING).
+      if grep -a -q -e 'PARTNERIT_SELFTEST_PASSWORD' -e 'PARTNERIT_SELFTEST_TOTP_FILE' -e '__partneritTotp' \
+        -e 'selftest_core_token' -e 'selftest_core_children' -e 'PARTNERIT_SELFTEST_TUNING' "$binary"; then
+        echo "FAIL: the executable $binary contains a test-only part of the self-test's login or of its core"
         bad=1
       fi
       # The test targets of the self-test's SSH, RDP and web cases (job-dx5): the commands that hand the page a test
@@ -128,9 +136,11 @@ check_package() {
       fi
       ;;
     partnerit-core)
-      # The core's direct tool call (src/test_driver.rs) and the fixed conversation of its test calls.
-      if grep -a -q -e 'test_tool_call' -e 'conv-core-test' "$binary"; then
-        echo "FAIL: the executable $binary contains the test-only direct tool call of the core"
+      # The core's test-only parts (src/test_driver.rs): the direct tool call and its two fixed conversations, the SSH
+      # state, the isolated ssh's home and the option of the login's timers.
+      if grep -a -q -e 'test_tool_call' -e 'conv-core-test' -e 'second-core-test' -e 'test_ssh_state' -e 'test-ssh-home' \
+        -e 'test-login-tuning' "$binary"; then
+        echo "FAIL: the executable $binary contains a test-only part of the core (test_driver.rs)"
         bad=1
       fi
       ;;

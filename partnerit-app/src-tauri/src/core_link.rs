@@ -152,7 +152,12 @@ impl TestCore {
     }
 
     fn serve_args(&self) -> Vec<OsString> {
-        vec!["--user-config".into(), self.user_config.clone().into(), "--system-config".into(), self.system_config.clone().into()]
+        #[allow(unused_mut)]
+        let mut args: Vec<OsString> = vec!["--user-config".into(), self.user_config.clone().into(), "--system-config".into(), self.system_config.clone().into()];
+        // The self-test's core: the options of its test build that the run asks for.
+        #[cfg(feature = "ui-selftest")]
+        args.extend(crate::selftest_tools::core_test_args());
+        args
     }
 }
 

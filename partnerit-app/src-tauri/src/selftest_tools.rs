@@ -3,10 +3,13 @@
 //! and `scripts/check-release-has-no-test-driver.sh` fails when this module is reachable without the feature or its
 //! command names are in a default-feature executable.
 //!
-//! * `selftest_tool_call` runs one tool call through the core's MCP host, as if it came from an agent of the core's
-//!   fixed test conversation (same login check, same audit records; no agent is started). It is the core's own
-//!   test-only command (`test_tool_call`, `partnerit-core/src/test_driver.rs`), so it answers only from a core built
-//!   with the `test-driver` feature.
+//! * `selftest_tool_call` runs one tool call through the core's MCP host, as if it came from an agent of one of the
+//!   core's two fixed test conversations (same login check, same audit records; no agent is started), and
+//!   `selftest_ssh_state` reports what is left of the core's SSH layer. They are the core's own test-only commands
+//!   (`test_tool_call`, `test_ssh_state`, `partnerit-core/src/test_driver.rs`), so they answer only from a core built
+//!   with the `test-driver` feature; `tests/e2e-window.sh` puts such a core next to the self-test's window.
+//! * [`core_test_args`]: the options of the core's test build the run asks for (`PARTNERIT_SELFTEST_TUNING`: the
+//!   timers of the core's login, so a revocation is seen within seconds and a login can come too late).
 //! * `selftest_ssh_target` gives the page the test container's address and its visibly fake password from the test's
 //!   environment (`PARTNERIT_SELFTEST_SSH_TARGET`, `PARTNERIT_SELFTEST_SSH_PORT`, `PARTNERIT_SELFTEST_SSH_PASSWORD`); the page types the
 //!   password into the password window like a user. It is never in a file of the repository.
@@ -92,16 +95,34 @@ pub struct CallResult {
     pub is_error: bool,
 }
 
-/// One tool call through the core's test driver. `second` (the second conversation of the sessions case) is refused:
-/// the core's test driver has one conversation.
+/// One tool call through the core's test driver, from its test conversation or, with `second`, from its second one (the
+/// sessions case).
 #[tauri::command]
 pub async fn selftest_tool_call(link: State<'_, Arc<CoreLink>>, tool: String, arguments: Value, second: Option<bool>) -> Result<CallResult, PageError> {
     enabled()?;
-    if second.unwrap_or(false) {
-        return Err(PageError::new("not_available"));
-    }
-    let result = link.call_json("test_tool_call", json!({ "tool": tool, "args": arguments })).await?;
+    let result = link.call_json("test_tool_call", json!({ "tool": tool, "args": arguments, "second": second.unwrap_or(false) })).await?;
     serde_json::from_value(result).map_err(|_| PageError::new("parse_error"))
+}
+
+/// What is left of the core's SSH layer (the core's test-only `test_ssh_state`): `{running, sessions, ssh_processes,
+/// askpass_socket}`.
+#[tauri::command]
+pub async fn selftest_ssh_state(link: State<'_, Arc<CoreLink>>) -> Result<Value, PageError> {
+    enabled()?;
+    Ok(link.call_json("test_ssh_state", Value::Null).await?)
+}
+
+/// The options of the core's test build that this run asks for: `--test-login-tuning <timers>` from
+/// `PARTNERIT_SELFTEST_TUNING` (`tick=1,renew=3,…`, `partnerit-core/src/test_driver.rs`: the revocation is seen within
+/// seconds, the login-timeout case adds `timeout=0`).
+pub fn core_test_args() -> Vec<std::ffi::OsString> {
+    if enabled().is_err() {
+        return Vec::new();
+    }
+    match std::env::var("PARTNERIT_SELFTEST_TUNING") {
+        Ok(s) if !s.is_empty() => vec!["--test-login-tuning".into(), s.into()],
+        _ => Vec::new(),
+    }
 }
 
 /// Where the core keeps its refresh token and whether it holds one (`auth.status`, without the rest), so the stored case
@@ -165,10 +186,11 @@ fn pid_runs(pid: u32) -> bool {
 
 // ---- the login view
 
-/// The test account of the run, when it names one: (email, password, TOTP secret).
+/// The test account of the run, when it names one: (email, password, TOTP secret). An empty `PARTNERIT_SELFTEST_EMAIL`
+/// names none, so nobody fills in the login view (the login-cancel case).
 fn login_account() -> Option<(String, String, String)> {
     enabled().ok()?;
-    let email = std::env::var("PARTNERIT_SELFTEST_EMAIL").ok()?;
+    let email = std::env::var("PARTNERIT_SELFTEST_EMAIL").ok().filter(|e| !e.is_empty())?;
     let password = std::env::var("PARTNERIT_SELFTEST_PASSWORD").ok()?;
     let secret = std::fs::read_to_string(std::env::var_os("PARTNERIT_SELFTEST_TOTP_FILE")?).ok()?.trim().to_string();
     Some((email, password, secret))

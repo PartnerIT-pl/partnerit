@@ -305,6 +305,9 @@ struct ServeArgs {
     files: partnerit_core::config::Files,
     /// What `start` passes to the `serve` it starts: the settings' flags and the files, as given.
     forwarded: Vec<std::ffi::OsString>,
+    /// A test core's login timers (`--test-login-tuning`, `test_driver::LoginTuning`), checked.
+    #[cfg(feature = "test-driver")]
+    login_tuning: Option<String>,
 }
 
 /// The value of `flag` among `args` (an absolute path) when given, and the arguments that are not it.
@@ -319,6 +322,8 @@ fn serve_args(args: Vec<String>) -> Result<ServeArgs, String> {
     let (state_dir, rest) = dir_flag(args, "--state-dir")?;
     let (user_file, rest) = path_flag(rest, "--user-config")?;
     let (system_file, rest) = path_flag(rest, "--system-config")?;
+    #[cfg(feature = "test-driver")]
+    let (login_tuning, rest) = partnerit_core::test_driver::login_tuning_flag(rest)?;
     let mut rest: Vec<String> = rest
         .into_iter()
         .filter(|a| {
@@ -348,7 +353,18 @@ fn serve_args(args: Vec<String>) -> Result<ServeArgs, String> {
             forwarded.extend([flag.into(), f.into()]);
         }
     }
-    Ok(ServeArgs { state_dir, flags, files, forwarded })
+    #[cfg(feature = "test-driver")]
+    if let Some(t) = &login_tuning {
+        forwarded.extend([partnerit_core::test_driver::LOGIN_TUNING_FLAG.into(), t.into()]);
+    }
+    Ok(ServeArgs {
+        state_dir,
+        flags,
+        files,
+        forwarded,
+        #[cfg(feature = "test-driver")]
+        login_tuning,
+    })
 }
 
 /// The effective configuration of a core started on demand (the files and the flags) or, with `environment`, of a core
@@ -558,7 +574,15 @@ fn serve_main() -> i32 {
         resource_dir: None,
         env,
         hooks: Default::default(),
-        login: config.server().map(|server| partnerit_core::login::LoginSettings::new(server, config.refresh_token().and_then(partnerit_core::login::RefreshTokenPlace::parse).unwrap_or(partnerit_core::login::RefreshTokenPlace::Window))),
+        login: config.server().map(|server| {
+            #[allow(unused_mut)]
+            let mut login = partnerit_core::login::LoginSettings::new(server, config.refresh_token().and_then(partnerit_core::login::RefreshTokenPlace::parse).unwrap_or(partnerit_core::login::RefreshTokenPlace::Window));
+            #[cfg(feature = "test-driver")]
+            if let Some(t) = args.login_tuning.as_deref().and_then(|t| partnerit_core::test_driver::LoginTuning::parse(t).ok()) {
+                t.adjust(&mut login);
+            }
+            login
+        }),
         switches: config.switches(),
         wss_tls: partnerit_core::wss::WssTls { cert: config.tls_cert().map(Into::into), key: config.tls_key().map(Into::into), behind_proxy: config.behind_proxy() },
         display: config.display(),

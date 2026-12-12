@@ -91,6 +91,8 @@ pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode
                     Ok(result) => call.reply.ok(&result),
                     Err(e) => call.reply.err(e.code, e.data),
                 },
+                #[cfg(feature = "test-driver")]
+                Request::Call(call) if call.command == crate::test_driver::SSH_STATE => call.reply.ok(&crate::test_driver::ssh_state(&commands)),
                 Request::Call(call) if [END_ALL, REFUSED_STEPS, REFUSED_STEPS_CLEAR].contains(&call.command.as_str()) => {
                     match core_command(&commands, &call.command, window).await {
                         Ok(result) => call.reply.ok(&result),
