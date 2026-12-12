@@ -100,7 +100,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server, its own data) or "server", chosen at the first start, changeable in the settings | works on Linux |
-| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH (the system `ssh`, pairing by itself over the login); removing a core revokes the window's key on it | in progress: the list, pairing, linking the active core over WSS and over SSH, the work-mode rule and the revocation work and are tested; one core is linked at a time, the registration and settings views are not built (the window shows a notice when it has no core), and the page has no dialog for `ssh`'s questions yet |
+| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH (the system `ssh`, pairing by itself over the login); removing a core revokes the window's key on it | in progress: the list, pairing, linking the active core over WSS and over SSH, the work-mode rule and the revocation work and are tested; the registration, the list in the settings and the dialog for `ssh`'s questions while a core links over SSH are built; one core is linked at a time, and the forwardings of a registered SSH core cannot be changed yet (remove the core and add it again) |
 | Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in on the server's own page in the window's login view, whose only route to the server is the core's relay | in progress: works on Linux with the local core; Windows and macOS are not tested, single sign-on to further cores is not done |
 | Agents in terminals | the agent's CLI started by the application, with the application's tools | works on Linux |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
@@ -376,7 +376,12 @@ certificate authority from that pairing; after `untrusted_certificate` register 
 over SSH with the destination and `ssh_config` options (the window runs the system `ssh -T <destination>
 partnerit-core stdio`; `partnerit-core` must be on the path of the account's non-interactive logins on the jumphost, and
 the first link pairs by itself over that SSH login, so you type no code; agent forwarding is a per-core setting and off
-unless you turn it on). `ssh`'s questions (password, passphrase, host key) are asked in the window and go only to `ssh`.
+unless you turn it on). `ssh`'s questions (the jumphost's host key with its fingerprint, the password, a key's
+passphrase, a one-time code, a confirmation) open as a dialog on whatever screen is shown, also over the workspace while
+a broken link is linked again; Escape cancels, and the answer goes only to `ssh`. A security key waiting for a touch is
+said under the line that tells the link is being made. When a link over SSH fails, the window says why (the login or
+the host key refused, the jumphost unreachable, `partnerit-core` missing on the jumphost, the core's SSH switch off) and
+what to do.
 The list is kept in `cores.json` next to `settings.json`,
 without any password, token or code. The window links one core at a time, the active one: the one you chose, else the
 local core, else the first registered one. A remote core is used only when it works in the window's work mode and with

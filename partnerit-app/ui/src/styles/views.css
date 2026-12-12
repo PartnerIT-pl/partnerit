@@ -544,6 +544,27 @@
   padding: 0;
 }
 
+/* What ssh says while a core is linked over SSH (SshLinkNotice.vue): an inline message under the line that says the
+   link is being made. The region is empty, and takes no room, while there is nothing to say. */
+.ssh-link-notice:empty {
+  display: none;
+}
+
+.center-column-brief > .ssh-link-notice {
+  max-inline-size: 28rem;
+}
+
+.ssh-link-notice-line {
+  margin: 0;
+  max-inline-size: 120ch;
+}
+
+/* ssh's words may carry a key's fingerprint: wrapped anywhere rather than cut off. */
+.ssh-link-notice-text {
+  overflow-wrap: anywhere;
+}
+
+.core-register-busy:focus-visible,
 .core-register > .message:focus {
   outline: var(--focus-width) solid var(--focus);
   outline-offset: var(--focus-offset);

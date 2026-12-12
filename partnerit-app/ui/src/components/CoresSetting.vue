@@ -34,6 +34,9 @@ const CLI_ICON: Record<string, IconName> = { success: 'check', warning: 'alert',
 const REPAIR = ['untrusted_certificate', 'window_key_not_accepted']
 
 const rows = computed(() => cores.view?.cores ?? [])
+/** What an SSH core forwards to the jumphost, if anything: `agent`, `x11` or `both`. */
+const forwards = (row: CoreRow): 'agent' | 'x11' | 'both' | null =>
+  row.transport !== 'ssh' ? null : row.forward_agent && row.forward_x11 ? 'both' : row.forward_agent ? 'agent' : row.forward_x11 ? 'x11' : null
 const link = computed(() => app.state?.core)
 const activating = ref<string | null>(null)
 const problem = ref<string | null>(null)
@@ -161,6 +164,12 @@ async function cancelAdd(): Promise<void> {
               <span class="core-row-link-state">{{ linkShort(t, link) }}</span>
               <template v-if="linkFailed">: {{ linkReason(t, te, linkFailed.code) }}</template>
             </span>
+          </p>
+          <!-- A core over SSH that forwards the SSH agent or X11 says so, as a warning: both reach this computer from the
+               jumphost. The entry is fixed when it is added (no command changes it yet). -->
+          <p v-if="forwards(row)" class="core-row-link" data-tone="warning" data-testid="core-row-forwarding" :data-forwards="forwards(row)">
+            <Icon name="alert" />
+            <span>{{ t(`cores.list.forwards.${forwards(row)}`) }} {{ t('cores.list.forwardsFixed') }}</span>
           </p>
           <p v-if="coreLogin(row)" class="core-row-link" :data-tone="loginTone(coreLogin(row)!)" data-testid="core-row-login" :data-state="coreLogin(row)!.state">
             <Icon :name="LOGIN_ICON[coreLogin(row)!.state]" />

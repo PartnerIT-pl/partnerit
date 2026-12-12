@@ -1516,7 +1516,6 @@
       "core_other_mode": "Ten rdzeń działa w innym trybie pracy albo z innym serwerem niż to okno, więc okno go nie używa.",
       "core_mode_unknown": "Rdzeń nie podał, w jakim trybie pracuje, więc okno go nie używa.",
       "untrusted_certificate": "Certyfikat rdzenia nie jest tym, któremu ufa to okno. Jeśli certyfikat jumphosta został wymieniony, sparuj okno z rdzeniem ponownie.",
-      "ssh_transport_unavailable": "Łączenie z rdzeniem przez SSH nie jest jeszcze dostępne w tej wersji.",
       "window_key_not_accepted": "Rdzeń nie akceptuje już klucza tego okna: został tam unieważniony. Sparuj okno z rdzeniem ponownie.",
       "link_lost": "Połączenie urwało się, zanim okno połączyło się z rdzeniem. Sprawdź, czy jumphost jest osiągalny.",
       "handshake_timeout": "Rdzeń nie odpowiedział na czas.",
@@ -1530,7 +1529,13 @@
       "too_many_attempts": "Za dużo prób połączenia z tego komputera. Odczekaj chwilę i spróbuj ponownie.",
       "transport_refused": "Rdzeń odrzucił ten rodzaj połączenia.",
       "other": "Nie udało się połączyć z rdzeniem ({code}).",
-      "core_link_taken_over": "Inne okno PartnerIT przejęło ten rdzeń. Sesje działają dalej, ale to okno już ich nie otrzymuje."
+      "core_link_taken_over": "Inne okno PartnerIT przejęło ten rdzeń. Sesje działają dalej, ale to okno już ich nie otrzymuje.",
+      "ssh_auth_failed": "Jumphost nie przyjął logowania SSH.",
+      "ssh_host_key_failed": "ssh nie zaakceptował klucza hosta jumphosta, więc okno się nie zalogowało.",
+      "ssh_unreachable": "ssh nie może połączyć się z jumphostem.",
+      "remote_core_missing": "Na jumphoście nie ma partnerit-core albo nie ma go w ścieżce (PATH) logowań nieinteraktywnych.",
+      "ssh_askpass_unavailable": "Okno nie mogło uruchomić mechanizmu, przez który ssh pyta o hasła, więc nie uruchomiło ssh.",
+      "transport_off": "Rdzeń nie przyjmuje połączeń tego rodzaju: jego przełącznik dla tego sposobu łączenia jest wyłączony."
     },
     "indicator": {
       "label": "Rdzeń",
@@ -1551,7 +1556,13 @@
       "switched": "Okno używa teraz rdzenia „{name}”.",
       "removed": "Usunięto „{name}”, a klucz okna został tam unieważniony.",
       "removedKept": "Usunięto „{name}” z listy.",
-      "added": "Dodano rdzeń do listy."
+      "added": "Dodano rdzeń do listy.",
+      "forwards": {
+        "agent": "Przekazuje agenta SSH na jumphosta.",
+        "x11": "Przekazuje X11 na jumphosta.",
+        "both": "Przekazuje agenta SSH i X11 na jumphosta."
+      },
+      "forwardsFixed": "Aby to zmienić, usuń rdzeń i dodaj go ponownie."
     },
     "register": {
       "choose": {
@@ -1603,7 +1614,6 @@
       "ssh": {
         "title": "Rdzeń osiągany przez SSH",
         "intro": "Okno uruchamia ssh do jumphosta i łączy się z tamtejszym rdzeniem. Parowanie odbywa się przez Twoje logowanie SSH, więc kod nie jest potrzebny.",
-        "notYet": "Łączenie przez SSH nie jest jeszcze dostępne w tej wersji. Rdzeń zostanie na liście, a okno połączy się z nim, gdy tylko będzie to możliwe.",
         "destination": "Cel",
         "destinationHint": "Tak jak dla ssh: [konto{'@'}]host, na przykład operator{'@'}jump.example.test",
         "destinationMissing": "Podaj cel.",
@@ -1627,7 +1637,8 @@
       "busy": {
         "detect": "Szukanie rdzenia na tym komputerze…",
         "pair": "Parowanie… Jeśli do tamtego rdzenia jest podłączone okno, zostanie poproszone o potwierdzenie. Może to potrwać do dwóch minut.",
-        "add": "Dodawanie rdzenia…"
+        "add": "Dodawanie rdzenia…",
+        "link": "Łączenie z rdzeniem przez SSH… Jeśli ssh poprosi o hasło, kod albo potwierdzenie klucza jumphosta, otworzy się okno z pytaniem."
       },
       "repair": {
         "title": "Ponowne parowanie z „{name}”",
@@ -1685,11 +1696,16 @@
         "core_other_mode": "Użyj rdzenia, który pracuje w Twoim trybie i z Twoim serwerem, albo zmień tryb pracy okna w ustawieniach.",
         "version_mismatch": "Zaktualizuj PartnerIT na tym komputerze albo na jumphoście, tak aby obie strony miały tę samą wersję.",
         "core_missing": "Zainstaluj pakiet partnerit-core albo użyj rdzenia na innym komputerze.",
-        "ssh_transport_unavailable": "Do tego czasu użyj rdzenia z tego komputera albo rdzenia przez sieć (WSS).",
         "link_lost": "Sprawdź sieć i to, czy jumphost działa, a potem spróbuj ponownie.",
         "handshake_timeout": "Sprawdź sieć i to, czy jumphost działa, a potem spróbuj ponownie.",
         "core_link_lost": "Spróbuj ponownie: okno połączy się z rdzeniem od nowa.",
-        "core_link_taken_over": "Wybierz „Używaj rdzenia tutaj”, aby go odzyskać. Tamto okno straci wtedy rdzeń, tak jak to okno teraz."
+        "core_link_taken_over": "Wybierz „Używaj rdzenia tutaj”, aby go odzyskać. Tamto okno straci wtedy rdzeń, tak jak to okno teraz.",
+        "ssh_auth_failed": "Sprawdź konto w celu połączenia oraz podane hasło, klucz lub kod. „Spróbuj ponownie” zaloguje się od nowa.",
+        "ssh_host_key_failed": "Jeśli klucz jumphosta zmienił się z powodu, który znasz, usuń stary klucz z known_hosts poleceniem ssh-keygen -R z nazwą jumphosta i spróbuj ponownie. W przeciwnym razie zapytaj administratora jumphosta, zanim zaakceptujesz nowy klucz.",
+        "ssh_unreachable": "Sprawdź sieć, nazwę jumphosta i jego port SSH, a potem spróbuj ponownie.",
+        "remote_core_missing": "Zainstaluj partnerit-core na jumphoście albo dodaj jego katalog do PATH logowań nieinteraktywnych: ssh uruchamia polecenie bez powłoki logowania, więc ustawienia zapisane tylko w ~/.profile nie działają.",
+        "ssh_askpass_unavailable": "Uruchom PartnerIT ponownie. Jeśli to się powtórzy, zainstaluj program jeszcze raz: może brakować pomocnika okna do pytań ssh (partnerit-askpass).",
+        "transport_off": "Na jumphoście włącz przełącznik w pliku core.toml rdzenia (ssh = true dla SSH, wss = true dla połączeń przez sieć) i uruchom rdzeń ponownie albo połącz się z nim w inny sposób."
       },
       "takenTitle": "Ten rdzeń jest używany w innym oknie",
       "takeBack": "Używaj rdzenia tutaj"
@@ -1752,6 +1768,33 @@
       "fps": "{n} kl./s",
       "kbit": "{n} kb/s",
       "mbit": "{n} Mb/s"
+    }
+  },
+  "sshLink": {
+    "intro": "Okno łączy się z rdzeniem PartnerIT na {destination} przez SSH, a ssh czeka na Twoją odpowiedź.",
+    "kind": {
+      "host_key_unknown": "Nieznany klucz hosta jumphosta",
+      "host_key_retry": "Nieznany klucz hosta jumphosta",
+      "password": "Hasło do jumphosta",
+      "passphrase": "Hasło do klucza SSH",
+      "keyboard_interactive": "Pytanie jumphosta",
+      "code": "Kod jednorazowy",
+      "confirm": "Potwierdzenie",
+      "su_password": "Hasło dla su",
+      "other": "Pytanie ssh"
+    },
+    "hostKeyHelp": "Zaakceptuj tylko wtedy, gdy odcisk jest taki, jaki podał administrator jumphosta. ssh zapamięta wtedy klucz w Twoim known_hosts.",
+    "noFingerprint": "ssh nie podał odcisku: zobacz jego pytanie poniżej.",
+    "field": {
+      "password": "Hasło do {destination}"
+    },
+    "label": {
+      "jumphost": "Jumphost",
+      "core": "Rdzeń"
+    },
+    "notice": {
+      "touch": "Dotknij klucza sprzętowego.",
+      "says": "ssh informuje:"
     }
   }
 }

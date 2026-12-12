@@ -20,14 +20,15 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type RdpChoice, type RdpQuestion } from '../api'
 import { services } from '../services'
+import { linkAsking } from '../ssh-link'
 import { errorText } from '../text'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const { t, te } = useI18n()
-// An SSH question goes first; the RDP question waits until none is open.
-const current = computed(() => (services.prompts.questions.length ? null : (services.rdpPrompts[0] ?? null)))
+// A question of ssh for the core's link or an SSH question goes first; the RDP question waits until none is open.
+const current = computed(() => (linkAsking() || services.prompts.questions.length ? null : (services.rdpPrompts[0] ?? null)))
 const waiting = computed(() => Math.max(0, services.rdpPrompts.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)

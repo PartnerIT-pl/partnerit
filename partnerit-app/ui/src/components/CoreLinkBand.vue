@@ -20,6 +20,7 @@ import { dismissRefused, link, reconnecting } from '../link'
 import { announce, notify, withdraw } from '../notify'
 import { app } from '../state'
 import { focusActiveTerminal } from '../workspace'
+import SshLinkNotice from './SshLinkNotice.vue'
 import Icon from './ui/Icon.vue'
 
 const { t, te, locale } = useI18n()
@@ -142,6 +143,8 @@ watch(
         <span class="muted" data-testid="core-link-next">{{ nextTry }}</span>
       </div>
       <p v-if="problem" class="link-band-problem" data-testid="core-link-problem">{{ problem }}</p>
+      <!-- A core over SSH: what ssh says meanwhile (a security key waiting for a touch). -->
+      <SshLinkNotice plain />
     </div>
     <button type="button" class="btn link-band-action" :aria-disabled="linking" data-testid="core-link-now" @click="linkNow()">
       <progress v-if="linking" class="spinner" aria-hidden="true"></progress>

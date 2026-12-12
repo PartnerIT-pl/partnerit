@@ -26,6 +26,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type WebChoice, type WebQuestion } from '../api'
 import { services } from '../services'
+import { linkAsking } from '../ssh-link'
 import { errorText } from '../text'
 import { openDesktopTab } from '../workspace'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -33,10 +34,11 @@ import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const { t, te } = useI18n()
-// An SSH, RDP or VNC question goes first. An agent's request the user is doing in the page waits in the page's tab.
+// A question of ssh for the core's link, then an SSH, RDP or VNC question goes first. An agent's request the user is
+// doing in the page waits in the page's tab.
 const queue = computed(() => services.webPrompts.filter((q) => !services.askInPage.includes(q.id)))
 const current = computed(() =>
-  services.prompts.questions.length || services.rdpPrompts.length || services.vncPrompts.length ? null : (queue.value[0] ?? null),
+  linkAsking() || services.prompts.questions.length || services.rdpPrompts.length || services.vncPrompts.length ? null : (queue.value[0] ?? null),
 )
 const waiting = computed(() => Math.max(0, queue.value.length - 1))
 const field = ref<HTMLInputElement | null>(null)

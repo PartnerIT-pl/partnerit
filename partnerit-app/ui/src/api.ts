@@ -186,6 +186,36 @@ export const coresApi = {
 }
 
 /**
+ * A question of `ssh` while the window links a core over SSH (the event `ssh-link-prompt`, src-tauri/src/ssh_link.rs).
+ * `text` is ssh's own English text (public); `purpose` is `ssh <destination>`; `fingerprint` is set for the host key.
+ */
+export interface SshLinkQuestion {
+  id: number
+  kind: 'host_key_unknown' | 'host_key_retry' | 'password' | 'passphrase' | 'keyboard_interactive' | 'confirm' | 'su_password' | 'other'
+  text: string
+  fingerprint: string | null
+  purpose: string
+  /** Answered with Yes or No, not with a text field. */
+  yes_no: boolean
+}
+
+/** Information of `ssh` while a link is made (the event `ssh-link-notice`), for example a security key waiting for a touch. */
+export interface SshLinkNotice {
+  kind: string
+  text: string
+}
+
+/** The answer to an `ssh-link-prompt`: `text` carries the typed value, which goes to Rust and nowhere else. */
+export type SshLinkChoice = 'text' | 'yes' | 'no' | 'cancel'
+
+/** The questions of ssh while a core is linked over SSH (src-tauri/src/ssh_link.rs). */
+export const linkApi = {
+  /** `question_not_found` once the question was answered or withdrawn. */
+  sshPromptAnswer: (id: number, choice: SshLinkChoice, value?: string) => invoke<void>('ssh_link_prompt_answer', { id, choice, value }),
+  sshPromptsOpen: () => invoke<SshLinkQuestion[]>('ssh_link_prompts_open'),
+}
+
+/**
  * A question of the linked core that is not about a session (the event `core-question`, src-tauri/src/core_link.rs).
  * `pairing` carries `{ key, window, transport }`: another window proved the pairing code and waits for a confirmation.
  * The window's own `refresh_token` question never reaches the page.

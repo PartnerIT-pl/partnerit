@@ -18,15 +18,16 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type VncChoice } from '../api'
 import { services } from '../services'
+import { linkAsking } from '../ssh-link'
 import { errorText } from '../text'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const { t, te } = useI18n()
-// An SSH or RDP question goes first; the VNC question waits until none is open.
+// A question of ssh for the core's link, an SSH or an RDP question goes first; the VNC question waits until none is open.
 const current = computed(() =>
-  services.prompts.questions.length || services.rdpPrompts.length ? null : (services.vncPrompts[0] ?? null),
+  linkAsking() || services.prompts.questions.length || services.rdpPrompts.length ? null : (services.vncPrompts[0] ?? null),
 )
 const waiting = computed(() => Math.max(0, services.vncPrompts.length - 1))
 const field = ref<HTMLInputElement | null>(null)

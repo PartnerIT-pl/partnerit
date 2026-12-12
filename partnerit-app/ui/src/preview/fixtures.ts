@@ -16,6 +16,7 @@ import type {
   Question,
   RdpQuestion,
   SessionRow,
+  SshLinkQuestion,
   SyncView,
   VncQuestion,
   WebQuestion,
@@ -558,6 +559,31 @@ export const coreSsh: CoreRow = {
   forward_agent: false,
 }
 
+/** The questions of ssh while the window links the SSH core (`ssh-link-prompt`); fake host, key and fingerprints. */
+const LINK_PURPOSE = `ssh ${coreSsh.destination}`
+export const linkQuestions: Record<string, SshLinkQuestion> = {
+  hostkey: {
+    id: 41,
+    kind: 'host_key_unknown',
+    text:
+      "The authenticity of host '[build-01.example.test]:2222 ([192.0.2.41]:2222)' can't be established.\n" +
+      'ED25519 key fingerprint is SHA256:FAKEjumphostFAKEjumphostFAKEjumphost00041.\n' +
+      'This key is not known by any other names.\n' +
+      'Are you sure you want to continue connecting (yes/no/[fingerprint])?',
+    fingerprint: 'SHA256:FAKEjumphostFAKEjumphostFAKEjumphost00041',
+    purpose: LINK_PURPOSE,
+    yes_no: true,
+  },
+  password: { id: 42, kind: 'password', text: "deploy@build-01.example.test's password:", fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
+  passphrase: { id: 43, kind: 'passphrase', text: "Enter passphrase for key '/home/fake-user/.ssh/id_demo_ed25519':", fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
+  code: { id: 44, kind: 'keyboard_interactive', text: '(deploy@build-01.example.test) Verification code:', fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
+  confirm: { id: 45, kind: 'confirm', text: 'Allow use of key /home/fake-user/.ssh/id_demo_ed25519_sk?\nKey fingerprint SHA256:FAKEkeyFAKEkeyFAKEkey00045.', fingerprint: null, purpose: LINK_PURPOSE, yes_no: true },
+  other: { id: 46, kind: 'other', text: 'Enter PIN for ED25519-SK key /home/fake-user/.ssh/id_demo_ed25519_sk:', fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
+}
+
+/** What ssh says while a security key waits for a touch (`ssh-link-notice`). */
+export const linkNotice = { kind: 'notice', text: 'Confirm user presence for key ED25519-SK SHA256:FAKEkeyFAKEkeyFAKEkey00045' }
+
 /**
  * The agent CLIs of the core in use (`agent_clis`, crates/services/src/agents.rs). `clis=ok` (default): both logged
  * in; `mixed`: Claude Code logged in, Copilot CLI not logged in; `missing`: Claude Code found only outside the core's
@@ -586,7 +612,15 @@ export function agentClis(kind: string | null): AgentCliState[] {
  *  `none`: no core at all. */
 export function coresView(kind: string | null): CoresView {
   const rows =
-    kind === 'many' ? [coreLocal, coreWss, coreSsh] : kind === 'remote' ? [{ ...coreWss, active: true }, coreSsh] : kind === 'none' ? [] : [coreLocal]
+    kind === 'many'
+      ? [coreLocal, coreWss, coreSsh]
+      : kind === 'remote'
+        ? [{ ...coreWss, active: true }, coreSsh]
+        : kind === 'ssh'
+          ? [{ ...coreLocal, active: false }, coreWss, { ...coreSsh, active: true, forward_agent: true }]
+          : kind === 'none'
+            ? []
+            : [coreLocal]
   const cores = rows.map((r) => ({ ...r }))
   const active = cores.find((c) => c.active)?.id ?? null
   return { cores, active, setup_needed: cores.length === 0 }

@@ -12,6 +12,7 @@ import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreQuestion } from '../api'
 import { activeCore, coreErrorText, coreLabel, cores } from '../cores'
+import { linkAsking } from '../ssh-link'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
@@ -21,7 +22,8 @@ const { t, te } = useI18n()
 /** The kinds this dialog knows how to ask. */
 const SHOWN = ['pairing']
 
-const current = computed(() => cores.questions.find((q) => SHOWN.includes(q.kind)) ?? null)
+// A question of ssh for the core's link goes first (SshLinkPromptDialog.vue): two blocking dialogs never stack.
+const current = computed(() => (linkAsking() ? null : (cores.questions.find((q) => SHOWN.includes(q.kind)) ?? null)))
 const waiting = computed(() => cores.questions.filter((q) => SHOWN.includes(q.kind)).length - 1)
 const sending = ref<string | null>(null)
 const problem = ref<string | null>(null)

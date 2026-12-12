@@ -22,6 +22,9 @@ import RdpPromptDialog from './components/RdpPromptDialog.vue'
 import VncPromptDialog from './components/VncPromptDialog.vue'
 import WebPromptDialog from './components/WebPromptDialog.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
+import SshLinkNotice from './components/SshLinkNotice.vue'
+import SshLinkPromptDialog from './components/SshLinkPromptDialog.vue'
+import { initSshLink } from './ssh-link'
 import TerminalWorkspace from './components/TerminalWorkspace.vue'
 import LoadingState from './components/ui/LoadingState.vue'
 import Icon from './components/ui/Icon.vue'
@@ -46,6 +49,8 @@ onMounted(async () => {
   // Following the desktop theme is optional: a failure here must not stop the window.
   void initDesktopTheme().catch(() => {})
   try {
+    // ssh's questions for a link over SSH come while the window starts: they are listened to first.
+    await initSshLink()
     await initAppState()
     // The list of cores is shown in the settings and the status bar; a window that cannot read it still works.
     await initCores().catch(() => {})
@@ -97,6 +102,7 @@ watch(
     <div class="center-column center-column-brief">
       <h1 class="brand-heading"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></h1>
       <LoadingState :label="startingText" :text="startingText" />
+      <SshLinkNotice />
     </div>
   </main>
   <!-- The work mode is not chosen yet: nothing else is offered, and no work has started. -->
@@ -106,6 +112,9 @@ watch(
   <LoginScreen v-else-if="app.state.screen === 'login'" />
   <TerminalWorkspace v-else-if="app.state.screen === 'workspace'" />
   <PasswordDialog v-if="app.state?.screen === 'workspace'" />
+  <!-- A question of ssh while a core is linked over SSH: on the starting screen, over the registration of a core, over
+       the workspace while a broken link is linked again. It goes before every other question. -->
+  <SshLinkPromptDialog v-if="app.state" />
   <!-- A question of the linked core (a pairing to confirm) can come on any screen. -->
   <CoreQuestionDialog v-if="app.state" />
   <RdpPromptDialog v-if="app.state?.screen === 'workspace'" />

@@ -1516,7 +1516,6 @@
       "core_other_mode": "This core works in another work mode or with another server than this window, so the window does not use it.",
       "core_mode_unknown": "The core did not say which work mode it works in, so the window does not use it.",
       "untrusted_certificate": "The core's certificate is not the one this window trusts. If the jumphost's certificate was replaced, pair with the core again.",
-      "ssh_transport_unavailable": "Linking a core over SSH is not available in this version yet.",
       "window_key_not_accepted": "The core no longer accepts this window's key: it was revoked there. Pair with the core again.",
       "link_lost": "The connection ended while the window was linking the core. Check that the jumphost can be reached.",
       "handshake_timeout": "The core did not answer in time.",
@@ -1530,7 +1529,13 @@
       "too_many_attempts": "Too many attempts to link from this computer. Wait a moment and try again.",
       "transport_refused": "The core refused this kind of connection.",
       "other": "The core could not be linked ({code}).",
-      "core_link_taken_over": "Another PartnerIT window took this core over. Its sessions go on there; this window no longer receives them."
+      "core_link_taken_over": "Another PartnerIT window took this core over. Its sessions go on there; this window no longer receives them.",
+      "ssh_auth_failed": "The jumphost did not accept the SSH login.",
+      "ssh_host_key_failed": "ssh did not accept the jumphost's host key, so the window did not log in.",
+      "ssh_unreachable": "ssh could not reach the jumphost.",
+      "remote_core_missing": "partnerit-core is not installed on the jumphost, or it is not on the path of its non-interactive logins.",
+      "ssh_askpass_unavailable": "The window could not start the way ssh asks you for passwords, so it did not run ssh.",
+      "transport_off": "The core does not accept links of this kind: its switch for this way of linking is off."
     },
     "indicator": {
       "label": "Core",
@@ -1551,7 +1556,13 @@
       "switched": "The window now uses “{name}”.",
       "removed": "“{name}” was removed, and the window's key was revoked there.",
       "removedKept": "“{name}” was removed from the list.",
-      "added": "The core was added to the list."
+      "added": "The core was added to the list.",
+      "forwards": {
+        "agent": "Forwards the SSH agent to the jumphost.",
+        "x11": "Forwards X11 to the jumphost.",
+        "both": "Forwards the SSH agent and X11 to the jumphost."
+      },
+      "forwardsFixed": "To change this, remove the core and add it again."
     },
     "register": {
       "choose": {
@@ -1603,7 +1614,6 @@
       "ssh": {
         "title": "Add a core reached over SSH",
         "intro": "The window runs ssh to the jumphost and links the core there. It pairs over your SSH login, so no code is needed.",
-        "notYet": "Linking over SSH is not available in this version yet. The core is kept on the list, and the window links it once it can.",
         "destination": "Destination",
         "destinationHint": "As you give it to ssh: [account{'@'}]host, for example operator{'@'}jump.example.test",
         "destinationMissing": "Enter the destination.",
@@ -1627,7 +1637,8 @@
       "busy": {
         "detect": "Looking for the core on this computer…",
         "pair": "Pairing… If a window is attached to that core, it is asked to confirm. This can take up to two minutes.",
-        "add": "Adding the core…"
+        "add": "Adding the core…",
+        "link": "Linking the core over SSH… If ssh asks for a password, a code or to confirm the jumphost's key, a dialog opens for it."
       },
       "repair": {
         "title": "Pair again with “{name}”",
@@ -1685,11 +1696,16 @@
         "core_other_mode": "Use a core of your work mode and server, or change the window's work mode in the settings.",
         "version_mismatch": "Update PartnerIT on this computer or on the jumphost, so that both have the same version.",
         "core_missing": "Install the partnerit-core package, or use a core on another computer.",
-        "ssh_transport_unavailable": "Use this computer's core or a core over the web (WSS) until then.",
         "link_lost": "Check the network and that the jumphost runs, then try again.",
         "handshake_timeout": "Check the network and that the jumphost runs, then try again.",
         "core_link_lost": "Try again: the window links the core anew.",
-        "core_link_taken_over": "Use the core here to take it back: the other window then loses it, as this one did."
+        "core_link_taken_over": "Use the core here to take it back: the other window then loses it, as this one did.",
+        "ssh_auth_failed": "Check the account in the destination and the password, key or code you gave. Try again logs in anew.",
+        "ssh_host_key_failed": "If the jumphost's key changed for a reason you know, remove the old key from known_hosts with ssh-keygen -R and the jumphost's name, then try again. Otherwise ask the jumphost's administrator before you accept a new key.",
+        "ssh_unreachable": "Check the network, the jumphost's name and its SSH port, then try again.",
+        "remote_core_missing": "Install partnerit-core on the jumphost, or add its directory to the PATH of non-interactive logins: ssh runs the command without a login shell, so settings made only in ~/.profile do not apply.",
+        "ssh_askpass_unavailable": "Restart PartnerIT. If it happens again, install it anew: the window's helper for ssh's questions (partnerit-askpass) may be missing.",
+        "transport_off": "On the jumphost, turn the switch on in the core's core.toml (ssh = true for SSH, wss = true for the web) and restart the core, or reach the core another way."
       },
       "takenTitle": "This core is in use in another window",
       "takeBack": "Use the core here"
@@ -1752,6 +1768,33 @@
       "fps": "{n} frames/s",
       "kbit": "{n} kbit/s",
       "mbit": "{n} Mbit/s"
+    }
+  },
+  "sshLink": {
+    "intro": "The window is linking the PartnerIT core on {destination} over SSH, and ssh needs your answer.",
+    "kind": {
+      "host_key_unknown": "The jumphost's host key is unknown",
+      "host_key_retry": "The jumphost's host key is unknown",
+      "password": "Jumphost password",
+      "passphrase": "Key passphrase",
+      "keyboard_interactive": "Question from the jumphost",
+      "code": "One-time code",
+      "confirm": "Confirmation",
+      "su_password": "Password for su",
+      "other": "Question from ssh"
+    },
+    "hostKeyHelp": "Accept only if the fingerprint is the one the jumphost's administrator gave you. ssh then keeps the key in your known_hosts.",
+    "noFingerprint": "ssh gave no fingerprint: see its question below.",
+    "field": {
+      "password": "Password for {destination}"
+    },
+    "label": {
+      "jumphost": "Jumphost",
+      "core": "Core"
+    },
+    "notice": {
+      "touch": "Touch your security key.",
+      "says": "ssh says:"
     }
   }
 }

@@ -27,6 +27,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type PromptChoice, type Question } from '../api'
 import { sessionOf, services } from '../services'
+import { linkAsking } from '../ssh-link'
 import { errorText } from '../text'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -36,7 +37,8 @@ import ScrollArea from './ui/ScrollArea.vue'
 const AGAIN_MS = 20_000
 
 const { t, te } = useI18n()
-const current = computed(() => services.prompts.questions[0] ?? null)
+// A question of ssh for the core's link goes first (SshLinkPromptDialog.vue): the terminals' question waits meanwhile.
+const current = computed(() => (linkAsking() ? null : (services.prompts.questions[0] ?? null)))
 const waiting = computed(() => Math.max(0, services.prompts.questions.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)

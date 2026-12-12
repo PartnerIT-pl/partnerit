@@ -103,6 +103,13 @@
 //                         terminals and views are marked, the band counts down
 //   link=core_link_taken_over  with screen=core-failed: another window took the core over
 //   refused=1             the core refused three steps while no window was attached (`core-refused-steps`)
+//   dialog=link-hostkey|link-password|link-passphrase|link-code|link-confirm|link-other  a question of ssh while the
+//                         window links the SSH core (`ssh-link-prompt`), on any screen
+//   linknotice=1          ssh says a security key waits for a touch (`ssh-link-notice`): shown on the starting screen,
+//                         in the registration while it links (setup=ssh-link) and in the band of link=reconnecting
+//   setup=ssh-link        with screen=core-setup (or dialog=core-add): the SSH step sent; the window links the core and
+//                         does not answer in the preview
+//   cores=ssh             the SSH core is in use and forwards the SSH agent (the settings' row warns)
 //   quality=1|slow        the link's measurements (`link_quality`): a good link, or a slow one, shown at the foot of a
 //                         desktop view
 import { emit } from '@tauri-apps/api/event'
@@ -110,7 +117,7 @@ import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { outcomeOf } from '../audit'
-import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
+import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
 import { services } from '../services'
 import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
@@ -170,7 +177,8 @@ let webPrompts: WebQuestion[] =
 if (userControl)
   sessions = sessions.map((s) => (s.kind === shownDesktop.kind && s.name === shownDesktop.name ? { ...s, state: 'PAUSED', paused: { by: F.ACCOUNT, since_ms: Date.now() - 45_000 } } : s))
 let rdpPrompts: RdpQuestion[] = dialog?.startsWith('rdp-') && F.rdpQuestions[dialog.slice(4)] ? [F.rdpQuestions[dialog.slice(4)]] : []
-let vncPrompts: VncQuestion[] = dialog?.startsWith('vnc-') && F.vncQuestions[dialog.slice(4)] ? [F.vncQuestions[dialog.slice(4)]] : []
+let linkPrompts: SshLinkQuestion[] = dialog?.startsWith('link-') && F.linkQuestions[dialog.slice(5)] ? [F.linkQuestions[dialog.slice(5)]] : []
+let vncPrompts: VncQuestion[] =dialog?.startsWith('vnc-') && F.vncQuestions[dialog.slice(4)] ? [F.vncQuestions[dialog.slice(4)]] : []
 let incidents: Incident[] = empty ? [] : structuredClone(F.incidents)
 const agentParam = new Set((q.get('agent') ?? '').split(','))
 let agents: AgentView[] = empty
@@ -222,6 +230,12 @@ const LINK_DETAILS: Record<string, string> = {
   untrusted_certificate: 'the jumphost presented a certificate of another authority than the pinned one',
   core_link_lost: 'the link to the core ended',
   core_link_taken_over: 'another window (w-5f2c9a1e, over wss) took this core over',
+  ssh_auth_failed: 'the jumphost did not accept the login: deploy@build-01.example.test: Permission denied (publickey,password).',
+  ssh_host_key_failed: "the jumphost's host key was not accepted: Host key verification failed.",
+  ssh_unreachable: 'ssh could not reach the jumphost: ssh: connect to host build-01.example.test port 2222: Connection refused',
+  remote_core_missing: 'partnerit-core is not installed on the jumphost, or not on the path of its non-interactive logins: bash: line 1: partnerit-core: command not found',
+  ssh_askpass_unavailable: "the window's endpoint for ssh's questions could not start: Address already in use (os error 98)",
+  transport_off: 'this core does not accept links over SSH: its SSH switch is off (ssh = true in core.toml, or --ssh when it is started directly)',
 }
 const linkCode = q.get('link') ?? (screen === 'core-failed' ? 'core_link_lost' : null)
 const coreLink = (name: AppState['screen']): AppState['core'] | undefined =>
@@ -285,7 +299,7 @@ mockIPC(
   async (cmd, raw) => {
     const args = (raw ?? {}) as Record<string, unknown>
     // Never a typed value, and nothing of the user's input or of a channel: only that the call was made.
-    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'web_prompt_answer')
+    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'web_prompt_answer' && cmd !== 'ssh_link_prompt_answer')
       // A pairing code is a credential: the call is noted without its arguments.
       calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd === 'core_register_wss' ? {} : args })
     // The registry of systems and the knowledge base (kb-mock.ts).
@@ -325,7 +339,7 @@ mockIPC(
       case 'core_register_wss':
       case 'core_register_ssh': {
         // Pairing waits for the core (`setup=pairing`: it does not answer in the preview); a refusal names its code.
-        if (q.get('setup') === 'pairing') return new Promise(() => {})
+        if (q.get('setup') === 'pairing' || q.get('setup') === 'ssh-link') return new Promise(() => {})
         if (q.get('setup') === 'wss-wrong') throw { code: 'wrong_pairing_code', data: { detail: 'the pairing code does not match' } }
         const core = args.core as Record<string, unknown>
         const row =
@@ -410,6 +424,14 @@ mockIPC(
       case 'prompt_notice_dismiss':
         prompts = { questions: prompts.questions, notices: [] }
         void emit('ssh-prompts', prompts)
+        return null
+      case 'ssh_link_prompts_open':
+        return linkPrompts
+      case 'ssh_link_prompt_answer':
+        // Only which question and which choice: never the value. The window removes the question without an event.
+        calls.push({ cmd, args: { id: args.id, choice: args.choice } })
+        if (!linkPrompts.some((x) => x.id === args.id)) throw { code: 'question_not_found' }
+        linkPrompts = linkPrompts.filter((x) => x.id !== args.id)
         return null
       case 'rdp_prompts_pending':
         return { questions: rdpPrompts }
@@ -841,6 +863,11 @@ async function setupScenario(): Promise<void> {
     click('core-forward-agent')
     type('core-destination', 'deploy@build-01.example.test')
   }
+  if (setup === 'ssh-link') {
+    type('core-destination', 'deploy@build-01.example.test')
+    type('core-options', 'Port=2222')
+    click('core-register-submit')
+  }
   if (setup === 'wss-filled' || setup === 'wss-wrong' || setup === 'pairing') {
     type('core-host', 'jump.example.test')
     type('core-account', 'operator')
@@ -897,6 +924,14 @@ async function scenario(): Promise<void> {
   if (screen === 'core-setup') await setupScenario()
   await coresScenario()
   if (screen === 'workspace') await kbMock.scenario()
+  if (q.get('linknotice') === '1') {
+    // The page subscribes while it starts (App.vue); the notice is sent once it listens, as the window would.
+    await until(() => calls.some((c) => c.cmd === 'ssh_link_prompts_open'))
+    await new Promise((r) => setTimeout(r, 50))
+    void emit('ssh-link-notice', F.linkNotice)
+    await until(() => document.querySelector('[data-testid=ssh-link-notice]'))
+  }
+  if (linkPrompts.length) await until(() => document.querySelector('[data-testid=ssh-link-prompt]'))
   ;(window as unknown as { __preview: unknown }).__preview = {
     calls,
     ready: true,
@@ -909,6 +944,19 @@ async function scenario(): Promise<void> {
       prompts = F.prompts(kind)
       void emit('ssh-prompts', prompts)
     },
+    /** ssh asks while the window links the SSH core (a key of F.linkQuestions); each call is a new question. */
+    askLink: (kind: string) => {
+      const question = { ...F.linkQuestions[kind], id: F.linkQuestions[kind].id + calls.length * 100 }
+      linkPrompts = [...linkPrompts, question]
+      void emit('ssh-link-prompt', question)
+    },
+    /** ssh stopped asking: every open question of the link is withdrawn. */
+    withdrawLink: () => {
+      for (const x of linkPrompts) void emit('ssh-link-prompt-withdrawn', { id: x.id })
+      linkPrompts = []
+    },
+    /** ssh says a security key waits for a touch. */
+    linkNotice: () => void emit('ssh-link-notice', F.linkNotice),
     /** An RDP connection asks (`unknown`, `changed`, `password`). */
     askRdp: (kind: string) => {
       rdpPrompts = [{ ...F.rdpQuestions[kind], id: F.rdpQuestions[kind].id + calls.length * 100 }]

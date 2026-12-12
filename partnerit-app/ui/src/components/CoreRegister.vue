@@ -16,10 +16,12 @@
 //
 // "On this computer" asks the window to look for the local core again (`cores_detect`); when it is found the window
 // links it and this screen goes by itself.
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type ApiError, type CoresView } from '../api'
-import { codeChars, codeComplete, codeGroups, coreErrorText, localListed } from '../cores'
+import { codeChars, codeComplete, codeGroups, coreErrorText, cores, localListed } from '../cores'
+import { clearSshLinkNotice, sshLink } from '../ssh-link'
+import SshLinkNotice from './SshLinkNotice.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -55,7 +57,8 @@ const kinds = computed(() => KINDS.filter((k) => k.kind !== 'local' || !localLis
 const step = ref<Step>(props.start)
 const kind = ref<Kind | null>(props.start === 'choose' ? null : props.start)
 const missing = ref(false)
-const busy = ref<null | 'detect' | 'pair' | 'add'>(null)
+/** `link`: an SSH core added and linked at once, while ssh may ask (SshLinkPromptDialog.vue opens over this form). */
+const busy = ref<null | 'detect' | 'pair' | 'add' | 'link'>(null)
 const notFound = ref(false)
 const problem = ref<string | null>(null)
 
@@ -273,7 +276,8 @@ async function pair(): Promise<void> {
 async function addSsh(): Promise<void> {
   problem.value = null
   if (busy.value || !(await checkAll(['sshName', 'destination', 'options']))) return
-  busy.value = 'add'
+  // The window links the new core at once when it becomes the active one (app_state.rs `register_ssh`).
+  busy.value = props.activate || !cores.view?.active ? 'link' : 'add'
   try {
     const view = await coresApi.registerSsh({
       name: ssh.name.trim() || undefined,
@@ -288,8 +292,24 @@ async function addSsh(): Promise<void> {
     await refused(asApiError(e), true)
   } finally {
     busy.value = null
+    clearSshLinkNotice()
   }
 }
+
+// The keyboard was on the submit button, which is disabled while the core is linked: when a question of ssh closes,
+// it comes back to the line that says the link is being made, not to the page's body.
+const busyEl = ref<HTMLElement | null>(null)
+watch(
+  () => sshLink.questions.length,
+  (n, before) => {
+    if (n || !before || busy.value !== 'link') return
+    requestAnimationFrame(() => {
+      const now = document.activeElement
+      if (!now || now === document.body) busyEl.value?.focus()
+    })
+  },
+  { flush: 'post' },
+)
 
 function submit(): void {
   if (step.value === 'choose') void choose()
@@ -464,7 +484,6 @@ const title = computed(() =>
 
     <!-- 2b. A core on a jumphost over SSH: the destination as ssh takes it, its options and the forwardings. -->
     <template v-else>
-      <p class="message" data-tone="info" data-testid="core-ssh-unavailable"><Icon name="info" /><span>{{ t('cores.register.ssh.notYet') }}</span></p>
       <FormField id="core-destination" :label="t('cores.register.ssh.destination')" :hint="t('cores.register.ssh.destinationHint')" :error="errors.destination" error-testid="core-destination-error">
         <template #default="{ describedby, invalid }">
           <input
@@ -549,10 +568,11 @@ const title = computed(() =>
     <p v-if="problem" ref="problemEl" class="message" data-tone="danger" role="alert" tabindex="-1" data-testid="core-register-problem">
       <Icon name="alert" /><span>{{ problem }}</span>
     </p>
-    <div v-if="busy" class="core-register-busy" role="status" data-testid="core-register-busy">
+    <div v-if="busy" ref="busyEl" class="core-register-busy" role="status" tabindex="-1" data-testid="core-register-busy" :data-busy="busy">
       <LoadingState :label="t(`cores.register.busy.${busy}`)" />
       <span>{{ t(`cores.register.busy.${busy}`) }}</span>
     </div>
+    <SshLinkNotice v-if="busy === 'link'" />
 
     <div class="actions core-register-actions">
       <button v-if="step !== 'choose' && start === 'choose'" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-register-back" @click="goTo('choose')">

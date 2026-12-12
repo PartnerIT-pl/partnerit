@@ -651,6 +651,24 @@ const VIEWS = [
   ['agent-start-clis', 'dialog=agent&clis=missing'],
   ['agent-refused-login', 'tab=3&agenterror=notloggedin'],
   ['agent-refused-outside', 'tab=3&agenterror=outside'],
+  // A core over SSH (9.7): ssh's questions on the starting screen, over the registration and over the workspace; its
+  // notice in the three places a link is made; the link's failures; the settings' row of a core that forwards.
+  ['sshlink-hostkey', 'screen=starting&cores=ssh&dialog=link-hostkey'],
+  ['sshlink-password', 'screen=starting&cores=ssh&dialog=link-password'],
+  ['sshlink-code', 'screen=starting&cores=ssh&dialog=link-code'],
+  ['sshlink-other', 'screen=starting&cores=ssh&dialog=link-other'],
+  ['sshlink-confirm-workspace', 'tab=1&cores=ssh&link=reconnecting&dialog=link-confirm'],
+  ['sshlink-passphrase-setup', 'screen=core-setup&setup=ssh-link&dialog=link-passphrase'],
+  ['sshlink-notice-starting', 'screen=starting&cores=ssh&linknotice=1'],
+  ['sshlink-notice-setup', 'screen=core-setup&setup=ssh-link&linknotice=1'],
+  ['sshlink-notice-band', 'tab=1&cores=ssh&link=reconnecting&linknotice=1'],
+  ['sshlink-failed-auth', 'screen=core-failed&cores=ssh&link=ssh_auth_failed'],
+  ['sshlink-failed-hostkey', 'screen=core-failed&cores=ssh&link=ssh_host_key_failed'],
+  ['sshlink-failed-unreachable', 'screen=core-failed&cores=ssh&link=ssh_unreachable'],
+  ['sshlink-failed-core-missing', 'screen=core-failed&cores=ssh&link=remote_core_missing'],
+  ['sshlink-failed-askpass', 'screen=core-failed&cores=ssh&link=ssh_askpass_unavailable'],
+  ['sshlink-failed-transport-off', 'screen=core-failed&cores=ssh&link=transport_off'],
+  ['sshlink-cores-list', 'dialog=cores&cores=ssh'],
 ]
 const VARIANTS = [
   ['light', { dark: false }, ''],
@@ -670,7 +688,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
+const CRAMPED = new Set(['sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1226,6 +1244,82 @@ async function keyChecks(mode, extra) {
     ok((await active()) === 'rdp-prompt-reject', 'and opens, with the keyboard, once the SSH question is gone', await active())
     await evaluate(`window.__preview.withdrawRdp()`)
     await waitFor(`!document.querySelector('[data-testid=rdp-prompt]')`)
+  })
+
+  // The questions of ssh while the window links a core over SSH (9.7): the host key with its fingerprint (Refuse has the
+  // keyboard), a masked field whose value is in nothing the page records, Escape is Cancel, a withdrawn question closes
+  // the dialog, the window's other questions wait while it asks, and the notice is a status line.
+  await group(mode, 'the SSH link questions', async (ok) => {
+    const answers = () => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'ssh_link_prompt_answer').map((c) => c.args.choice))`)
+    await open(`screen=starting&cores=ssh&dialog=link-hostkey${extra}`)
+    await sleep(100)
+    ok((await active()) === 'ssh-link-prompt-refuse', 'the host key opens with Refuse focused', await active())
+    ok((await evaluate(`document.querySelector('[data-testid=ssh-link-prompt-fingerprint] code')?.textContent`)) === 'SHA256:FAKEjumphostFAKEjumphostFAKEjumphost00041', 'the fingerprint is shown on its own', 'missing')
+    ok(await evaluate(`document.querySelector('dialog[open]').getAttribute('aria-describedby') === 'ssh-link-prompt-intro' && Boolean(document.getElementById('ssh-link-prompt-intro')?.textContent.includes('deploy@build-01.example.test'))`), 'the dialog is described by the sentence naming the jumphost', 'other description')
+    ok((await evaluate(`document.querySelector('[data-testid=ssh-link-prompt-core]')?.textContent.trim()`)) === 'deploy@build-01.example.test', 'the core on the list is named', 'not named')
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=ssh-link-prompt] input'))`)), 'a yes/no question has no text field', 'a field')
+    await key('Tab')
+    ok((await active()) === 'ssh-link-prompt-accept', 'Tab goes from Refuse to Accept', await active())
+    await key('Escape')
+    await waitFor(`!document.querySelector('[data-testid=ssh-link-prompt]')`, 3000)
+    ok((await answers()) === '["cancel"]', 'Escape cancels, and the dialog closes', await answers())
+
+    await evaluate(`window.__preview.askLink('password')`)
+    await waitFor(`document.querySelector('[data-testid=ssh-link-prompt-field]') === document.activeElement`)
+    ok(true, 'the password question opens with its field focused')
+    ok((await evaluate(`document.querySelector('[data-testid=ssh-link-prompt-field]').type`)) === 'password' && (await evaluate(`document.querySelector('[data-testid=ssh-link-prompt-field]').autocomplete`)) === 'off', 'the field is masked and offers nothing to keep', 'other field')
+    await key('Tab')
+    const second = await active()
+    await key('Tab')
+    const third = await active()
+    ok(second === 'ssh-link-prompt-cancel' && third === 'ssh-link-prompt-submit', 'focus order: the field, Cancel, Send', `${second}, ${third}`)
+    await evaluate(`document.querySelector('[data-testid=ssh-link-prompt-field]').value = 'fake-link-password-0001'`)
+    await evaluate(`document.querySelector('[data-testid=ssh-link-prompt-field]').focus()`)
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=ssh-link-prompt]')`, 3000)
+    ok((await answers()) === '["cancel","text"]', 'Enter sends the answer and the dialog closes', await answers())
+    ok(!(await evaluate(`JSON.stringify(window.__preview.calls).includes('fake-link-password') || document.documentElement.outerHTML.includes('fake-link-password')`)), 'the typed value is nowhere in the page or in what the page recorded', 'found')
+    // ssh asks again after a wrong password: a new dialog that says so, with an empty field.
+    await evaluate(`window.__preview.askLink('password')`)
+    await waitFor(`document.querySelector('[data-testid=ssh-link-prompt-again]')`, 3000)
+    ok((await evaluate(`document.querySelector('[data-testid=ssh-link-prompt-field]').value`)) === '', 'a question asked again says so and its field is empty', 'not empty')
+    await evaluate(`window.__preview.withdrawLink()`)
+    await waitFor(`!document.querySelector('[data-testid=ssh-link-prompt]')`, 3000)
+    ok((await answers()) === '["cancel","text"]', 'a withdrawn question closes the dialog without an answer', await answers())
+
+    // The notice: a status line under the starting screen's words.
+    await evaluate(`window.__preview.linkNotice()`)
+    await waitFor(`document.querySelector('[data-testid=ssh-link-notice]')`, 3000)
+    ok(await evaluate(`document.querySelector('[data-testid=ssh-link-notice]').closest('[role=status]') !== null`), 'the notice is shown in a status region', 'no status region')
+    ok(await evaluate(`Boolean(document.querySelector('[data-testid=ssh-link-notice]').textContent.includes('Confirm user presence'))`), "it quotes ssh's words", 'other words')
+    ok(!(await evaluate(`Boolean(document.querySelector('dialog[open]'))`)), 'the notice blocks nothing', 'a dialog opened')
+
+    // Over the workspace while the link is linked again: a terminal's question waits while ssh asks for the link.
+    await open(`tab=1&cores=ssh&link=reconnecting${extra}`)
+    await evaluate(`window.__preview.ask('password')`)
+    await waitFor(`document.querySelector('[data-testid=prompt-dialog]')`)
+    await evaluate(`window.__preview.askLink('confirm')`)
+    await waitFor(`document.querySelector('[data-testid=ssh-link-prompt]')`, 3000)
+    await sleep(150)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=prompt-dialog]'))`)) && (await active()) === 'ssh-link-prompt-refuse', "the terminal's question waits, the link's opens with Deny focused", await active())
+    await key('Escape')
+    await waitFor(`document.querySelector('[data-testid=prompt-field]') === document.activeElement`, 3000)
+    ok(true, "after Escape the terminal's question comes back with its field focused")
+    await key('Escape')
+    await waitFor(`!document.querySelector('[data-testid=prompt-dialog]')`, 3000)
+
+    // Over the registration: the keyboard comes back to the line that says the link is being made.
+    await open(`screen=core-setup&setup=ssh-link${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-register-busy][data-busy=link]')`)
+    // Sent with Enter on the submit button, which is disabled while the core is linked: the keyboard is nowhere.
+    await evaluate(`document.activeElement?.blur()`)
+    await evaluate(`window.__preview.askLink('passphrase')`)
+    await waitFor(`document.querySelector('[data-testid=ssh-link-prompt-field]') === document.activeElement`, 3000)
+    ok((await evaluate(`document.querySelector('[data-testid=ssh-link-prompt-label]').textContent.trim()`)).length > 0, 'the passphrase question opens over the registration with its field focused', 'no label')
+    await key('Escape')
+    await waitFor(`!document.querySelector('[data-testid=ssh-link-prompt]')`, 3000)
+    await sleep(200)
+    ok((await active()) === 'core-register-busy', 'after Escape the keyboard is on the registration\'s busy line', await active())
   })
 
   // The desktop view: the canvas has the keyboard, draws and acknowledges the stream, sends nothing while the agents
