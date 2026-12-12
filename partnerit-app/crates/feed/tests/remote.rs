@@ -75,6 +75,11 @@ fn fact(id: &str, host: &str, key: &str, value: Value) -> Value {
            "collected_at": "2026-12-01T12:00:00.000Z", "confidence": "read", "supersedes": null, "device": {"id": "device-a", "name": "laptop a"}})
 }
 
+fn agent_fact(id: &str, host: &str, system: Option<&str>, key: &str, value: &str) -> Value {
+    json!({"fact_id": id, "host_id": host, "system_id": system, "key": key, "value": value, "subject": "service", "basis": "systemctl status nginx printed active",
+           "channel": "rdp", "session": "ai-web-example", "author": "claude:conv-remote", "recorded_at": "2026-12-12T09:00:00.000Z", "device": {"id": "device-b", "name": "laptop b"}})
+}
+
 fn description(name: &str) -> Value {
     json!({
         "v": 1,
@@ -97,7 +102,17 @@ fn description(name: &str) -> Value {
             {"note_id": "e0000000-0000-4000-8000-000000000002", "document_id": format!("host:{OTHER_HOST}"), "kind": "observation", "text": "Not this machine",
              "basis": "x", "author": "user-a", "created_at": "2026-12-01T12:07:00.000Z", "refs": []}
         ],
-        "notes_total": 2
+        "notes_total": 2,
+        "agent_facts": [
+            agent_fact("a0000000-0000-4000-8000-000000000001", REMOTE_HOST, None, "svc[nginx].role", "reverse proxy"),
+            agent_fact("a0000000-0000-4000-8000-000000000002", REMOTE_HOST, Some(SYS), "net.listen[tcp/5432].process", "postgres"),
+            agent_fact("a0000000-0000-4000-8000-000000000003", REMOTE_HOST, None, "host.name", "web-alias"),
+            agent_fact("a0000000-0000-4000-8000-000000000004", OTHER_HOST, None, "svc[exim].role", "mail relay of the other machine"),
+            agent_fact("a0000000-0000-4000-8000-000000000005", REMOTE_HOST, Some("5e5e5e5e-0000-4000-8000-0000000000ee"), "svc.other_system", "not here")
+        ],
+        "agent_facts_page": 1,
+        "agent_facts_limit": 500,
+        "agent_facts_total": 5
     })
 }
 
@@ -194,11 +209,27 @@ fn attach_adopts_imports_regenerates_and_twice_changes_nothing() {
     assert!(kb.facts(&host.id).iter().all(|f| f.origin.is_some() && f.host_id == host.id));
     assert!(seen.lock().unwrap().iter().all(|l| l.ends_with("auth=true")));
 
+    // What agents learned on other cores about this machine: its own facts and those of this system, with source,
+    // channel, author and date, marked as coming from another core; nothing of another machine or another system.
+    assert_eq!((rep.import.agent_facts_added, rep.import.agent_facts_rejected.len()), (3, 0), "{rep:?}");
+    let learned = kb.agent_facts(&host.id, &[SYS.to_string()]);
+    let mut keys: Vec<&str> = learned.iter().map(|f| f.key.as_str()).collect();
+    keys.sort();
+    assert_eq!(keys, ["host.name", "net.listen[tcp/5432].process", "svc[nginx].role"], "only this machine's, of the host or of this system");
+    let role = learned.iter().find(|f| f.key == "svc[nginx].role").unwrap();
+    assert_eq!((role.protocol.as_str(), role.session.as_deref(), role.author.as_str(), role.recorded_at.as_str(), role.system_id.as_deref()), ("rdp", Some("ai-web-example"), "claude:conv-remote", "2026-12-12T09:00:00.000Z", None));
+    assert_eq!(role.origin.as_ref().map(|o| (o.from.as_str(), o.device.as_deref(), o.remote_host.as_deref())), Some(("server", Some("device-b"), Some(REMOTE_HOST))));
+    assert_eq!(learned.iter().find(|f| f.key.starts_with("net.listen")).unwrap().system_id.as_deref(), Some(SYS));
+    let host_doc = std::fs::read_to_string(&rep.host_document.path).unwrap();
+    assert!(host_doc.contains("reverse proxy") && host_doc.contains("on another core") && !host_doc.contains("mail relay") && !host_doc.contains("not here"), "{host_doc}");
+    assert!(host_doc.contains("**conflict:**") && host_doc.contains("web-alias"), "the collected host.name wins and the agent's value is a conflict: {host_doc}");
+
     let registry_seq = r.last_change();
     let kb_seq = kb.last_change();
     let again = attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b").unwrap();
     assert!(!again.created && again.import.is_empty() && !again.system_document.changed && !again.host_document.changed, "{again:?}");
-    assert_eq!((r.last_change(), kb.last_change()), (registry_seq, kb_seq), "the second attach changed nothing");
+    assert_eq!(again.import.agent_facts_known, 3);
+    assert_eq!((r.last_change(), kb.last_change()), (registry_seq, kb_seq), "the second attach changed nothing, and the agents' facts of other cores are not uploaded");
     assert_eq!(kb.notes(&Target::system(SYS).unwrap()).len(), 1);
 }
 
@@ -311,6 +342,31 @@ fn download_pages_the_notes_until_the_total() {
     assert_eq!(d.notes[0].text.as_deref(), Some("note 0"));
     assert_eq!(d.notes[1200].text.as_deref(), Some("note 1200"));
     assert_eq!(d.facts.items.len(), 4, "the facts came once");
+}
+
+#[test]
+fn download_pages_the_agents_facts_until_the_total() {
+    let (base, seen) = stand_in(Box::new(|path, _| {
+        let (page, limit) = (param(path, "agent_facts_page").unwrap(), param(path, "agent_facts_limit").unwrap());
+        assert_eq!(limit, 500, "{path}");
+        let items: Vec<Value> = (0..1201)
+            .skip((page - 1) * limit)
+            .take(limit)
+            .map(|i| agent_fact(&format!("a1000000-0000-4000-8000-{i:012}"), REMOTE_HOST, None, &format!("svc[s{i}].role"), "x"))
+            .collect();
+        let mut d = description("Billing");
+        d["agent_facts"] = Value::Array(items);
+        d["agent_facts_page"] = json!(page);
+        d["agent_facts_limit"] = json!(limit);
+        d["agent_facts_total"] = json!(1201);
+        (200, d)
+    }));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    let d = download_system(&client, &Token, SYS).unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 3, "{:?}", seen.lock().unwrap());
+    assert_eq!(d.agent_facts.len(), 1201);
+    assert_eq!(d.agent_facts[1200].key, "svc[s1200].role");
+    assert_eq!((d.facts.items.len(), d.notes.len()), (4, 2), "the facts and the notes came once");
 }
 
 #[test]

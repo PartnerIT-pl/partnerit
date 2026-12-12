@@ -46,7 +46,7 @@ pub use changes::{Change, ChangeEvent, UNASSIGNED_SYSTEM_ID};
 pub use collect::{collector, collectors, parse, plan, Collector, CollectorCommand, ParseResult, ParsedFact, PlanOptions, Platform, SecretHit, Shell, Unparsed, WINDOWS_ADMIN_PROBE};
 pub use error::{Error, Result};
 pub use history::{Compaction, COMPACT_MIN_RECORDS};
-pub use import::{ImportReport, ImportSet, ImportedFact, ImportedNote, NoteDocument, Rejected, MAX_IMPORTED_COMMAND_BYTES, MAX_IMPORT_ITEMS};
+pub use import::{ImportReport, ImportSet, ImportedAgentFact, ImportedFact, ImportedNote, NoteDocument, Rejected, MAX_IMPORTED_COMMAND_BYTES, MAX_IMPORT_ITEMS};
 pub use kb::{AgentFactInput, AgentFactOutcome, CollectorRun, DocumentWrite, Kb, NoteInput, RunOutcome, StoredDocument};
 pub use model::{
     short_id, AgentFact, Catalog, Confidence, Fact, Gone, HostInfo, Note, NoteKind, Origin, Record, Run, Subject, SystemInfo, Target, Value, is_channel_name, AGENT_SOURCE, KNOWN_CHANNELS,

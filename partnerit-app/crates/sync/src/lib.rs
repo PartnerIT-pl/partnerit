@@ -37,8 +37,8 @@ mod uploader;
 pub use error::{Error, Result};
 pub use queue::{QueuedItem, Queue, Rewind, Stream, StreamCounts, MAX_ITEM_BYTES};
 pub use registry::{
-    FactPage, LookupAnswer, LookupRequest, MatchedHost, Named, RegistryClient, RemoteFact, RemoteHost, RemoteNote, RemoteSystem, SeenBy, SystemDescription,
-    SystemHeader, WireFingerprint, FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE,
+    DescriptionPages, FactPage, LookupAnswer, LookupRequest, MatchedHost, Named, RegistryClient, RemoteAgentFact, RemoteFact, RemoteHost, RemoteNote, RemoteSystem, SeenBy,
+    SystemDescription, SystemHeader, WireFingerprint, AGENT_FACTS_MAX_PAGE, FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE,
 };
 pub use token::TokenSource;
 pub use transport::{Answer, HttpTransport, ItemAnswer, ServerState, Transport, TransportError};

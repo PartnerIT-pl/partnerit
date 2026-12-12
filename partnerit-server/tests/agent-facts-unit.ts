@@ -3,7 +3,8 @@
 // several orders and batch cuts give the same rows (the latest of a key wins, whatever arrives first), an invalid fact is
 // ignored, a fact of the host holds in every system it is in, an agent's value that differs from a collector's is a conflict
 // and the collector's value is the one shown, a key a collector reported gone shows the agent's fact, and an operator reads
-// only their own uploads. Every run happens in a transaction that is rolled back, so nothing stays in the database. Run by
+// only their own uploads, and of the download of a system (`describe`, GET /api/sync/registry/systems/<id>), which carries the agents' facts
+// of its hosts, paged on their own, and counts them in the host's last-seen time. Every run happens in a transaction that is rolled back, so nothing stays in the database. Run by
 // tests/e2e.sh as `npx tsx tests/agent-facts-unit.ts` (DATABASE_URL set); one PASS/FAIL line per assertion.
 import { inArray } from 'drizzle-orm'
 import { createDb } from '../server/lib/db'
@@ -11,7 +12,9 @@ import { applyItems } from '../server/lib/models/apply'
 import { listFacts, sameValue } from '../server/lib/manager/knowledge'
 import type { Scope } from '../server/lib/manager/common'
 import type { ModelItem } from '../server/lib/models/util'
-import { kbAgentFact, syncItem } from '../server/db/schema'
+import { describe } from '../server/lib/registry'
+import type { Db } from '../server/lib/db'
+import { kbAgentFact, registryHost, registrySystem, syncItem } from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -150,6 +153,32 @@ const goneRow = (second.withGone.items as any[]).find((i) => i.key === 'os.relea
 check(second.withGone.total === 1 && goneRow?.source === 'collected' && goneRow.gone_at !== null && goneRow.conflict === false && goneRow.agent?.value === '12', 'with include_gone the gone collected fact is the row, with the agent\'s fact attached and no conflict', JSON.stringify(second.withGone.items))
 
 check(sameValue(' 5432 ', 5432) && sameValue(true, 'true') && sameValue({ a: 1 }, { a: 1 }) && !sameValue('a', 'b') && !sameValue(null, 'x'), 'values compare as text for scalars and as JSON otherwise')
+
+// The facts of a system place its hosts (the fold derives the placement), so only the registry rows are added.
+// The download of a system carries the agents' facts of its hosts (what a core on another computer merges), and a host's
+// last-seen time counts them.
+const described = await inRollback(async (tx) => {
+  await applyItems(tx, await store(tx, drafts))
+  const old = new Date('2026-12-01T00:00:00Z')
+  await tx.insert(registrySystem).values({ systemId: SA, name: 'Billing', nameRank: 1, nameAt: old, nameItem: 1, prefix: 'bil', createdRank: 1, createdAt: old, createdItem: 1, firstSeenAt: old, lastSeenAt: old })
+  await tx.insert(registryHost).values({ hostId: HA, machineName: 'web01', nameAt: old, nameItem: 1, firstSeenAt: old, lastSeenAt: old, lastSeenItem: 1, lastSeenUserId: 'user-of-old', lastSeenDeviceId: 'dev-old' })
+  const who = { userId: 'user-of-manager', deviceId: 'dev-af-manager' }
+  const all = await describe(tx as unknown as Db, who, SA, {})
+  const one = await describe(tx as unknown as Db, who, SA, { agent_facts_limit: '1' })
+  const two = await describe(tx as unknown as Db, who, SA, { agent_facts_limit: '3', agent_facts_page: '2' })
+  const bad = await describe(tx as unknown as Db, who, SA, { agent_facts_limit: '501' }).then(() => false, () => true)
+  return { all, one, two, bad }
+})
+const dl = described.all.agent_facts as any[]
+const dlRole = dl.find((f) => f.key === 'svc[nginx].role')
+check(described.all.agent_facts_total === 4 && dl.length === 4 && described.all.agent_facts_page === 1 && described.all.agent_facts_limit === 500,
+  'the download lists the current agent\'s fact of each host and key, one row each, in order of host and key', dl.map((f) => f.key).join())
+check(dlRole?.value === 'web server' && dlRole.system_id === SA && dlRole.channel === 'web' && dlRole.session === null && dlRole.author === 'claude:conv-1' && dlRole.basis.length > 0 && dlRole.subject === 'service' && dlRole.recorded_at === '2026-12-12T11:00:00.000Z' && dlRole.fact_id === FACTS[1] && dlRole.device?.id === 'dev-af-a',
+  'an agent\'s fact in the download keeps its value, channel, session, author, basis, subject, date and the device that uploaded it', JSON.stringify(dlRole))
+check(dl.find((f) => f.key === 'hardware.virtualisation')?.system_id === null, 'a fact of the host in every system has a null system in the download')
+check(described.one.agent_facts.length === 1 && described.one.agent_facts_total === 4 && described.two.agent_facts.length === 1 && described.two.agent_facts[0].key === dl[3].key && described.bad,
+  'the agents\' facts are paged on their own and a page limit above 500 is refused', JSON.stringify(described.two.agent_facts))
+check(described.all.hosts[0]?.last_seen_at === '2026-12-12T11:00:00.000Z', 'the last-seen time of a host counts its agents\' facts', String(described.all.hosts[0]?.last_seen_at))
 
 await pool.end()
 process.exit(fails > 0 ? 1 : 0)

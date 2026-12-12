@@ -331,6 +331,10 @@ pub struct AgentFact {
     /// in every system. Filled from the directory the line is read from, as for notes.
     #[serde(skip)]
     pub system_id: Option<String>,
+    /// Where the fact comes from when it was learned on another core and downloaded from the server ([`crate::Kb::import`]);
+    /// `None` for a fact an agent of this core recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 /// What a document, a note or a digest is about.

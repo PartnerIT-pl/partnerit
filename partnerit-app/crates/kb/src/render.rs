@@ -296,11 +296,17 @@ pub(crate) fn shown_systems(catalog: &Catalog, target: &Target, host: &str) -> V
     }
 }
 
-/// Where an agent's fact came from, for a reader: `rdp session ai-win11`, `web`.
+/// Where an agent's fact came from, for a reader: `rdp session ai-win11`, `web`; a fact learned on another core and
+/// downloaded from the server says so (`ssh, on another core`).
 pub(crate) fn fact_route(f: &AgentFact) -> String {
-    match &f.session {
+    let route = match &f.session {
         Some(s) => format!("{} session {s}", f.protocol),
         None => f.protocol.clone(),
+    };
+    if f.origin.is_some() {
+        format!("{route}, on another core")
+    } else {
+        route
     }
 }
 

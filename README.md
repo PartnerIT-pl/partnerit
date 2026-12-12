@@ -315,6 +315,8 @@ needs those rights (`windows.features`) was not run on a real host yet. The Syst
 `ARCHITECTURE.md` (with the agents' facts), its notes and the collection settings. The agents' facts travel to the
 server with the other knowledge-base changes. The server keeps them (`kb_agent_fact`) and lists them with each system's facts, with source, channel, basis, author and date, beside the collected facts: a collector's fact of the same key wins for display and a differing agent's value is marked as a conflict. The server's pages do not show them yet.
 
+What agents learned on one core is known to the agents of the others. The download of a system, made when a host is attached to it, carries the agents' facts of the matching host records: the host's own facts and those recorded in that system. They are merged into the core's knowledge base, so `kb_system` and `kb_search` show them with their source, channel, session, author and date, marked "on another core". A collector's fact of the same key still wins for display and a differing value is shown as a conflict; a newer fact of the core's own agents is kept. What is downloaded is never uploaded again. The download happens when a host is attached to a system and is not repeated on a schedule, so facts recorded on other cores afterwards arrive with the next download.
+
 Issues: the agents' `bd` tool works on a bundled, pinned `bd` 1.3.4, with one database per system, a write queue across
 conversations, allowed commands only and secrets refused. The window uploads the journals to the server, which shows
 the issues on `/issues`; the issue panel in the window is not built yet.

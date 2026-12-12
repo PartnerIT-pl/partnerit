@@ -12,6 +12,8 @@
 //! - a remote fact replaces the local current value of its key only when it was collected later; the local value
 //!   wins otherwise (it is reported as `facts_older`), so a station's own reading is never overwritten by an older
 //!   one;
+//! - an agent's fact of another core is kept beside the local ones, in the agents' file of the host (or of the
+//!   placement), and replaces the local current fact of its key and place only when it was recorded later;
 //! - nothing is added to the change list: the facts and notes are on the server already (an echo would upload them a
 //!   second time under this station), and a later local reading of the same key supersedes the imported fact in the
 //!   usual way. Moving a host's unplaced notes into the system is the caller's separate step ([`Kb::assign_host`]).
@@ -24,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use crate::collect::{collector, SecretHit};
 use crate::error::Result;
 use crate::kb::{clean_key, host_dir, line, placement_dir, Kb};
-use crate::model::{check_uuid, cut, Confidence, Fact, Note, NoteKind, Origin, Record, Target, Value, MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS};
-use crate::store::{self, FACTS, NOTES};
+use crate::model::{check_uuid, cut, is_channel_name, AgentFact, Confidence, Fact, Note, NoteKind, Origin, Record, Subject, Target, Value, MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS};
+use crate::store::{self, AGENT_FACTS, FACTS, NOTES};
 
 /// Longest command of an imported fact, in bytes.
 pub const MAX_IMPORTED_COMMAND_BYTES: usize = 4000;
@@ -42,6 +44,29 @@ pub struct ImportedFact {
     pub command: String,
     pub collected_at: String,
     pub confidence: Confidence,
+    /// The station that uploaded it.
+    pub device: Option<String>,
+    /// The other station's identifier of the host.
+    pub remote_host: Option<String>,
+}
+
+/// A fact an agent of another core recorded, as the caller parsed it ([`crate::Kb::add_agent_fact`] made it there).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedAgentFact {
+    pub id: String,
+    pub key: String,
+    pub value: Value,
+    /// What the fact is about (`service`, `port`, ...); a name this build does not know becomes `other`.
+    pub subject: Option<String>,
+    pub basis: String,
+    /// The channel it was learned over.
+    pub protocol: String,
+    pub session: Option<String>,
+    /// `<cli>:<conversation>`.
+    pub author: String,
+    pub recorded_at: String,
+    /// True when the fact holds for the host within the import's system; false when it holds for the host in every system.
+    pub placement: bool,
     /// The station that uploaded it.
     pub device: Option<String>,
     /// The other station's identifier of the host.
@@ -78,6 +103,7 @@ pub struct ImportSet {
     pub from: String,
     pub facts: Vec<ImportedFact>,
     pub notes: Vec<ImportedNote>,
+    pub agent_facts: Vec<ImportedAgentFact>,
 }
 
 /// An item that was not imported, and why (English, never the item's text).
@@ -98,6 +124,12 @@ pub struct ImportReport {
     pub notes_added: usize,
     pub notes_known: usize,
     pub notes_rejected: Vec<Rejected>,
+    pub agent_facts_added: usize,
+    /// The host has the agent's fact with that id as the current one of its key and place.
+    pub agent_facts_known: usize,
+    /// The local agent's fact of the key and place was recorded at the same time or later; it stays.
+    pub agent_facts_older: usize,
+    pub agent_facts_rejected: Vec<Rejected>,
     /// Secrets found in keys, values or commands: stored as their markers, reported by rule and key.
     pub secrets: Vec<SecretHit>,
     /// Values cut to the size limits.
@@ -107,7 +139,7 @@ pub struct ImportReport {
 impl ImportReport {
     /// True when the import wrote nothing.
     pub fn is_empty(&self) -> bool {
-        self.facts_added == 0 && self.notes_added == 0
+        self.facts_added == 0 && self.notes_added == 0 && self.agent_facts_added == 0
     }
 }
 
@@ -162,8 +194,8 @@ impl Kb {
         let host = check_uuid("host identifier", host)?;
         let system = check_uuid("system identifier", system)?;
         let from = label(&set.from).ok_or_else(|| crate::error::invalid("origin", "", "must be 1 to 200 characters of public text"))?;
-        if set.facts.len() > MAX_IMPORT_ITEMS || set.notes.len() > MAX_IMPORT_ITEMS {
-            return Err(crate::error::invalid("import", "", "too many facts or notes in one import"));
+        if set.facts.len() > MAX_IMPORT_ITEMS || set.notes.len() > MAX_IMPORT_ITEMS || set.agent_facts.len() > MAX_IMPORT_ITEMS {
+            return Err(crate::error::invalid("import", "", "too many facts, agents' facts or notes in one import"));
         }
         let mut report = ImportReport::default();
         let mut inner = self.lock();
@@ -279,6 +311,101 @@ impl Kb {
                 state.current.insert(f.key.clone(), f.clone());
             }
             report.facts_added = accepted.len();
+        }
+
+        // ---- agents' facts
+        let mut agents: Vec<&ImportedAgentFact> = set.agent_facts.iter().collect();
+        // Oldest first, so that of two versions of one key the later one ends current.
+        agents.sort_by(|a, b| a.recorded_at.cmp(&b.recorded_at).then(a.id.cmp(&b.id)));
+        let mut by_place: BTreeMap<Option<String>, Vec<AgentFact>> = BTreeMap::new();
+        for f in agents {
+            let Ok(id) = check_uuid("fact identifier", &f.id) else {
+                reject(&mut report.agent_facts_rejected, &f.id, "the fact identifier is not a UUID");
+                continue;
+            };
+            let key = clean_key(&f.key);
+            if key.is_empty() {
+                reject(&mut report.agent_facts_rejected, &id, "the key is empty");
+                continue;
+            }
+            if !is_channel_name(&f.protocol) {
+                reject(&mut report.agent_facts_rejected, &id, "the channel is not a channel name");
+                continue;
+            }
+            let basis = f.basis.trim();
+            if basis.is_empty() || basis.len() > MAX_NOTE_BYTES {
+                reject(&mut report.agent_facts_rejected, &id, "the basis is empty or longer than 4000 bytes");
+                continue;
+            }
+            let author = f.author.trim();
+            if author.is_empty() || author.chars().count() > 100 || author.chars().any(char::is_control) {
+                reject(&mut report.agent_facts_rejected, &id, "the author is not 1 to 100 characters without control characters");
+                continue;
+            }
+            let session = f.session.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            if session.is_some_and(|s| s.chars().count() > 100 || s.chars().any(char::is_control)) {
+                reject(&mut report.agent_facts_rejected, &id, "the session is not 1 to 100 characters without control characters");
+                continue;
+            }
+            let Some(recorded_at) = normalize_time(&f.recorded_at) else {
+                reject(&mut report.agent_facts_rejected, &id, "the recording time is not a valid UTC time");
+                continue;
+            };
+            let mut value = f.value.clone();
+            if value.bound() {
+                report.truncated_values += 1;
+            }
+            // As a local agent's fact: one with a secret is refused, never stored redacted.
+            let secret = [key.as_str(), basis, author].into_iter().chain(session).find_map(|p| partnerit_secrets::scan(p).first().map(|h| h.rule().id())).or_else(|| {
+                value.strings_mut().into_iter().find_map(|s| partnerit_secrets::scan(s).first().map(|h| h.rule().id()))
+            });
+            if let Some(rule) = secret {
+                reject(&mut report.agent_facts_rejected, &id, &format!("it holds what looks like a secret (rule {rule})"));
+                continue;
+            }
+            let place = (host.clone(), f.placement.then(|| system.clone()));
+            let current = inner.agent_facts.get(&place).and_then(|m| m.get(&key));
+            match current {
+                Some(cur) if cur.id == id => {
+                    report.agent_facts_known += 1;
+                    continue;
+                }
+                Some(cur) if cur.recorded_at >= recorded_at => {
+                    report.agent_facts_older += 1;
+                    continue;
+                }
+                None if inner.agent_facts.get(&place).is_some_and(|m| m.len() >= MAX_CURRENT_FACTS_PER_HOST) => {
+                    reject(&mut report.agent_facts_rejected, &id, "the host has the most agents' facts it may keep");
+                    continue;
+                }
+                _ => {}
+            }
+            let fact = AgentFact {
+                id,
+                host_id: host.clone(),
+                subject: f.subject.as_deref().and_then(Subject::parse).unwrap_or(Subject::Other),
+                key: key.clone(),
+                value,
+                basis: basis.to_string(),
+                protocol: f.protocol.clone(),
+                session: session.map(str::to_string),
+                author: author.to_string(),
+                recorded_at,
+                supersedes: current.map(|c| c.id.clone()),
+                system_id: place.1.clone(),
+                origin: Some(origin(&f.device, f.remote_host.as_deref().and_then(|h| check_uuid("host identifier", h).ok()))),
+            };
+            inner.agent_facts.entry(place.clone()).or_default().insert(key, fact.clone());
+            by_place.entry(place.1).or_default().push(fact);
+        }
+        for (place, facts) in by_place {
+            let adir = match &place {
+                Some(s) => placement_dir(self.root(), &host, s),
+                None => dir.clone(),
+            };
+            let lines: Vec<String> = facts.iter().map(line).collect();
+            store::append_lines(&adir.join(AGENT_FACTS), &lines)?;
+            report.agent_facts_added += facts.len();
         }
 
         // ---- notes

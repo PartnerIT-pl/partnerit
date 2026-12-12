@@ -9,15 +9,17 @@
 //!       "hosts":[{"host_id","machine_name","same_machine_name","matched":[{"kind","value"}],"last_seen_at",
 //!                 "last_seen_by":{"user":{"id","name"},"device":{"id","name"}}}]}]}
 //!
-//! GET /api/sync/registry/systems/<system id>?page=1&limit=500&notes_page=1&notes_limit=500
+//! GET /api/sync/registry/systems/<system id>?page=1&limit=500&notes_page=1&notes_limit=500&agent_facts_page=1&agent_facts_limit=500
 //! 200 {"v":1,"system":{"system_id","name","prefix","area","collision","first_seen_at","last_seen_at"},
 //!      "hosts":[{"host_id","machine_name","addresses":["host:port"],"fingerprints":[{"kind","algorithm","value"}],"last_seen_at",
 //!                "reachable_from":[{"instance","host","account","last_connected_at"}]}],
 //!      "facts":{"items":[{"fact_id","host_id","key","value","collector","command","collected_at","confidence",
 //!                         "supersedes","device":{"id","name"}}],"page","limit","total"},
 //!      "notes":[{"note_id","document_id","kind","text","basis","author","created_at","refs"}],
-//!      "notes_page","notes_limit","notes_total"}      (the three notes_* fields are absent from an older server,
-//!                                                      which ignores the parameters and sends every note)
+//!      "notes_page","notes_limit","notes_total",
+//!      "agent_facts":[{"fact_id","host_id","system_id" (null: the host in every system),"key","value","subject","basis",
+//!                      "channel","session","author","recorded_at","device":{"id","name"}}],
+//!      "agent_facts_page","agent_facts_limit","agent_facts_total"}
 //! 404 {"error":"not_found"}     the server knows no such system
 //! ```
 //!
@@ -37,6 +39,8 @@ pub const LOOKUP_MAX_FINGERPRINTS: usize = 20;
 pub const FACTS_MAX_PAGE: u32 = 500;
 /// The largest page of notes the server gives.
 pub const NOTES_MAX_PAGE: u32 = 500;
+/// The largest page of agents' facts the server gives.
+pub const AGENT_FACTS_MAX_PAGE: u32 = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireFingerprint {
@@ -185,6 +189,33 @@ pub struct FactPage {
     pub total: u64,
 }
 
+/// A fact an agent of some core recorded, as the server gives it. `value` stays a JSON value: the caller checks its shape.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RemoteAgentFact {
+    pub fact_id: String,
+    pub host_id: String,
+    /// The system the fact was recorded in; `None` for a fact of the host in every system.
+    #[serde(default)]
+    pub system_id: Option<String>,
+    pub key: String,
+    #[serde(default)]
+    pub value: Value,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub basis: Option<String>,
+    #[serde(default)]
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub recorded_at: Option<String>,
+    #[serde(default)]
+    pub device: Option<Named>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RemoteNote {
     pub note_id: String,
@@ -203,8 +234,8 @@ pub struct RemoteNote {
     pub refs: Vec<String>,
 }
 
-/// One page of a system's description (the hosts come with every page; the facts and the notes are paged, each by
-/// its own page number).
+/// One page of a system's description (the hosts come with every page; the facts, the notes and the agents' facts are
+/// paged, each by its own page number).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SystemDescription {
     pub v: u32,
@@ -217,6 +248,19 @@ pub struct SystemDescription {
     /// The total of the notes; `None` when the server does not page notes (an older one): `notes` is then all of them.
     #[serde(default)]
     pub notes_total: Option<u64>,
+    /// What agents learned about the hosts, the current fact of each host and key as it holds in this system.
+    #[serde(default)]
+    pub agent_facts: Vec<RemoteAgentFact>,
+    #[serde(default)]
+    pub agent_facts_total: u64,
+}
+
+/// The page of each of the three lists of a description (each from 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DescriptionPages {
+    pub facts: u32,
+    pub notes: u32,
+    pub agent_facts: u32,
 }
 
 /// Blocking HTTP client of the two registry requests.
@@ -282,19 +326,18 @@ impl RegistryClient {
         parse(&answer(resp)?)
     }
 
-    /// `GET /api/sync/registry/systems/<id>?page=<page>&limit=<limit>&notes_page=<notes_page>&notes_limit=<notes_limit>`.
-    /// `Refused { status: 404, .. }` when the server knows no such system.
-    pub fn system(&self, token: &str, system_id: &str, page: u32, limit: u32, notes_page: u32, notes_limit: u32) -> Result<SystemDescription, TransportError> {
+    /// `GET /api/sync/registry/systems/<id>?page=..&limit=..&notes_page=..&notes_limit=..&agent_facts_page=..&agent_facts_limit=..`,
+    /// each list at its largest page size. `Refused { status: 404, .. }` when the server knows no such system.
+    pub fn system(&self, token: &str, system_id: &str, pages: DescriptionPages) -> Result<SystemDescription, TransportError> {
         // The identifier is checked by the caller (a UUID); it is still encoded so nothing else reaches the path.
         let id: String = system_id.chars().filter(|c| c.is_ascii_hexdigit() || *c == '-').collect();
         let resp = self
             .client
-            .get(format!("{}/api/sync/registry/systems/{id}?page={}&limit={}&notes_page={}&notes_limit={}",
+            .get(format!("{}/api/sync/registry/systems/{id}?page={}&limit={FACTS_MAX_PAGE}&notes_page={}&notes_limit={NOTES_MAX_PAGE}&agent_facts_page={}&agent_facts_limit={AGENT_FACTS_MAX_PAGE}",
                 self.base,
-                page.max(1),
-                limit.clamp(1, FACTS_MAX_PAGE),
-                notes_page.max(1),
-                notes_limit.clamp(1, NOTES_MAX_PAGE)
+                pages.facts.max(1),
+                pages.notes.max(1),
+                pages.agent_facts.max(1)
             ))
             .bearer_auth(token)
             .send()

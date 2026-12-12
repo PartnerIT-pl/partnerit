@@ -5,7 +5,8 @@
 //! [`Lookup::NotKnownNow`] with the reason, and the caller goes on as if nothing were known.
 //!
 //! [`attach_host`], in this order, so that a refusal leaves nothing half done:
-//! 1. downloads the system's description (every page of facts, at most [`MAX_FACT_PAGES`]);
+//! 1. downloads the system's description (every page of facts, at most [`MAX_FACT_PAGES`], and the pages of notes and of
+//!    agents' facts);
 //! 2. checks it: the identifier is the one asked for and a UUID, the name has no secret (else nothing is stored), and
 //!    the prefix/area/name rules of `partnerit-systems`. A host that is in other systems is not refused: it gets one more
 //!    placement (a host belongs to any number of systems);
@@ -15,28 +16,34 @@
 //! 5. imports into the knowledge base the facts of the remote hosts that share a fingerprint with the local host (the
 //!    same machine as the other station knows it) and the notes of the system's document and of those hosts'
 //!    documents (`Kb::import`: every value checked like local input, secrets become markers, a note with a secret
-//!    is refused, each item marked with its origin). The facts go to the host, the system's notes to the system and the
+//!    is refused, each item marked with its origin) and the facts agents recorded on any core about those hosts. The
+//!    agents' facts keep their channel, session, author, basis and date, are marked as coming from another core, and
+//!    the collectors' fact of the same key still wins for display. The facts go to the host, the system's notes to the system and the
 //!    hosts' notes to the placement (host, system); the server sends only the notes of this system. Facts of the system's other hosts are not imported: this station
 //!    has no host record for machines it never reached, and it would make one when it does (matching by fingerprint);
 //! 6. regenerates the system's and the host's documents from the facts and notes. The server holds no document
 //!    text (only hashes), and the document is a function of facts, notes and names, so it is rebuilt here.
+//!
+//! Nothing the import writes is added to the change list, so what is downloaded is never uploaded again.
 //!
 //! Repeating an attach, also to a system the host is in already, repeats the import and changes nothing (the adoption
 //! finds the system, the placement is in place, the import skips known ids, the documents have the same bytes).
 
 use std::time::Duration;
 
-use partnerit_kb::{Catalog, Confidence, DocumentWrite, HostInfo, ImportReport, ImportSet, ImportedFact, ImportedNote, Kb, NoteDocument, NoteKind, SystemInfo, Target, Value};
-use partnerit_sync::{LookupRequest, RegistryClient, RemoteSystem, SystemDescription, TokenSource, TransportError, WireFingerprint, FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE};
+use partnerit_kb::{Catalog, Confidence, DocumentWrite, HostInfo, ImportReport, ImportSet, ImportedAgentFact, ImportedFact, ImportedNote, Kb, NoteDocument, NoteKind, SystemInfo, Target, Value};
+use partnerit_sync::{DescriptionPages, LookupRequest, RegistryClient, RemoteSystem, SystemDescription, TokenSource, TransportError, WireFingerprint, AGENT_FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE};
 use partnerit_systems::{Adoption, FingerprintKind, Host, Reach, Registry, System};
 use serde::Serialize;
 
 /// Timeout of one request of the download side.
 pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(8);
-/// Pages of facts an attach downloads at most ([`FACTS_MAX_PAGE`] each).
+/// Pages of facts an attach downloads at most ([`partnerit_sync::FACTS_MAX_PAGE`] each).
 pub const MAX_FACT_PAGES: u32 = 40;
 /// Pages of notes an attach downloads at most ([`NOTES_MAX_PAGE`] each).
 pub const MAX_NOTE_PAGES: u32 = 40;
+/// Pages of agents' facts an attach downloads at most ([`AGENT_FACTS_MAX_PAGE`] each).
+pub const MAX_AGENT_FACT_PAGES: u32 = 40;
 
 /// What the server knows about a host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -212,18 +219,24 @@ fn candidate(s: RemoteSystem, registry: &Registry, placed: &[String]) -> Option<
     })
 }
 
-/// Downloads every page of the description of `system_id`: the facts and the notes are paged separately, and one
-/// request carries the next page of each. A server that does not page notes (no `notes_total` in its answer) sends all
-/// of them with every page, so its notes are taken from the first answer only.
+/// Downloads every page of the description of `system_id`: the facts, the notes and the agents' facts are paged
+/// separately, and one request carries the next page of each. A server that does not page notes (no `notes_total` in
+/// its answer) sends all of them with every page, so its notes are taken from the first answer only.
 pub fn download_system(client: &RegistryClient, tokens: &dyn TokenSource, system_id: &str) -> Result<SystemDescription, AttachError> {
     let mut first: Option<SystemDescription> = None;
     let mut facts_done = false;
     let mut notes_done = false;
     let mut notes_pages = 0u32;
-    for page in 1..=MAX_FACT_PAGES.max(MAX_NOTE_PAGES) {
+    let mut agents_done = false;
+    let mut agent_pages = 0u32;
+    for page in 1..=MAX_FACT_PAGES.max(MAX_NOTE_PAGES).max(MAX_AGENT_FACT_PAGES) {
         // A finished side asks for the page after its last one, which is empty and cheap.
-        let notes_page = if notes_done { notes_pages + 1 } else { page };
-        let d = match with_token(tokens, |t| client.system(t, system_id, page, FACTS_MAX_PAGE, notes_page, NOTES_MAX_PAGE)) {
+        let pages = DescriptionPages {
+            facts: page,
+            notes: if notes_done { notes_pages + 1 } else { page },
+            agent_facts: if agents_done { agent_pages + 1 } else { page },
+        };
+        let d = match with_token(tokens, |t| client.system(t, system_id, pages)) {
             Ok(d) => d,
             Err(reason) if reason.contains("(404 ") => return Err(AttachError::UnknownSystem(system_id.to_string())),
             Err(reason) => return Err(AttachError::NotKnownNow(reason)),
@@ -232,6 +245,8 @@ pub fn download_system(client: &RegistryClient, tokens: &dyn TokenSource, system
         let total = d.facts.total;
         let paged_notes = d.notes_total;
         let got_notes = d.notes.len();
+        let got_agents = d.agent_facts.len();
+        let agents_total = d.agent_facts_total;
         match &mut first {
             None => first = Some(d),
             Some(f) => {
@@ -240,6 +255,9 @@ pub fn download_system(client: &RegistryClient, tokens: &dyn TokenSource, system
                 }
                 if !notes_done && paged_notes.is_some() {
                     f.notes.extend(d.notes);
+                }
+                if !agents_done {
+                    f.agent_facts.extend(d.agent_facts);
                 }
             }
         }
@@ -257,7 +275,13 @@ pub fn download_system(client: &RegistryClient, tokens: &dyn TokenSource, system
                 notes_done = true;
             }
         }
-        if facts_done && notes_done {
+        if !agents_done {
+            agent_pages = page;
+            if got_agents == 0 || got_agents < AGENT_FACTS_MAX_PAGE as usize || f.agent_facts.len() as u64 >= agents_total || page >= MAX_AGENT_FACT_PAGES {
+                agents_done = true;
+            }
+        }
+        if facts_done && notes_done && agents_done {
             break;
         }
     }
@@ -342,6 +366,35 @@ pub fn attach_described(registry: &Registry, kb: &Kb, host: &Host, system_id: &s
             remote_host: Some(f.host_id.clone()),
         })
         .collect();
+    // What agents learned about this machine on any core: of the host in every system or of this system (the server
+    // sends no other). The server's identifier of the host is kept in the origin, as for the collectors' facts.
+    let agent_facts = d
+        .agent_facts
+        .iter()
+        .filter(|f| matched.contains(&f.host_id.to_ascii_lowercase()))
+        .filter(|f| f.system_id.as_deref().is_none_or(|s| s.to_ascii_lowercase() == system.id))
+        .filter_map(|f| match serde_json::from_value::<Value>(f.value.clone()) {
+            Ok(value) => Some((f, value)),
+            Err(_) => {
+                unreadable_values += 1;
+                None
+            }
+        })
+        .map(|(f, value)| ImportedAgentFact {
+            id: f.fact_id.clone(),
+            key: f.key.clone(),
+            value,
+            subject: f.subject.clone(),
+            basis: f.basis.clone().unwrap_or_default(),
+            protocol: f.channel.clone().unwrap_or_default(),
+            session: f.session.clone(),
+            author: f.author.clone().unwrap_or_default(),
+            recorded_at: f.recorded_at.clone().unwrap_or_default(),
+            placement: f.system_id.is_some(),
+            device: f.device.as_ref().map(|d| d.id.clone()),
+            remote_host: Some(f.host_id.clone()),
+        })
+        .collect();
     let system_doc = format!("system:{system_id}");
     let notes = d
         .notes
@@ -367,7 +420,7 @@ pub fn attach_described(registry: &Registry, kb: &Kb, host: &Host, system_id: &s
             })
         })
         .collect();
-    let import = kb.import(&host.id, &system.id, &ImportSet { from: "server".into(), facts, notes })?;
+    let import = kb.import(&host.id, &system.id, &ImportSet { from: "server".into(), facts, notes, agent_facts })?;
     let catalog = catalog_of(registry);
     let system_document = kb.write_document(&Target::system(&system.id)?, &catalog)?;
     let host_document = kb.write_document(&Target::host(&host.id)?, &catalog)?;

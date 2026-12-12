@@ -11,7 +11,11 @@ import { BadRequest, describe, NotFound } from '../../../../lib/registry'
 //   device:{id,name}}], page, limit (1 to 500, default 500), total} (the current facts that are not gone, by host and key),
 //   notes:[{note_id, document_id, kind, text, basis, author, created_at, refs}] (of `system:<id>` and the notes its hosts have in this system, never
 //   notes of another system; oldest first, paged by notes_page (from 1) and notes_limit (1 to 500, default 500); the facts page and the notes page are
-//   independent), notes_page, notes_limit, notes_total}. A client that ignores notes_page gets the first 500 notes and sees the rest in notes_total. No document text: the application regenerates the document.
+//   independent), notes_page, notes_limit, notes_total,
+//   agent_facts:[{fact_id, host_id, system_id (null for a fact of the host in every system, else the system it was recorded in), key, value, subject, basis,
+//   channel, session, author, recorded_at, device:{id,name}}] (what agents learned about these hosts over any channel: the current one of each host and key,
+//   as it holds in this system; by host and key, paged by agent_facts_page (from 1) and agent_facts_limit (1 to 500, default 500) independently of the
+//   facts and the notes), agent_facts_page, agent_facts_limit, agent_facts_total}. A client that ignores notes_page gets the first 500 notes and sees the rest in notes_total. No document text: the application regenerates the document.
 // 404 when the server knows no such system (and for the id of hosts without a system); 400 for a bad id or paging.
 export default defineEventHandler(async (event) => {
   const who = await requireDevice(event)

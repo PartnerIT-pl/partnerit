@@ -21,7 +21,7 @@
 import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import type { Db } from './db'
-import { kbFact, kbNote, kbSystem, kbSystemUser, registryAddress, registryDownload, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem } from '../db/schema'
+import { kbAgentFact, kbFact, kbNote, kbSystem, kbSystemUser, registryAddress, registryDownload, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem } from '../db/schema'
 import { FINGERPRINT_KINDS } from './models/registry'
 import { isRecord } from './models/util'
 import { namesOf, NotFound, refNamesOf, registryVisible, type Scope } from './manager/common'
@@ -36,6 +36,8 @@ export const DESCRIBE_MAX_HOSTS = 1000
 export const DESCRIBE_MAX_FACTS_PAGE = 500
 /** The most notes in one page of a download; the next ones come with `notes_page`, as facts come with `page`. */
 export const DESCRIBE_MAX_NOTES = 500
+/** The largest page of agents' facts in the download of a system. */
+export const DESCRIBE_MAX_AGENT_FACTS = 500
 const SYSTEM_ID = /^[0-9a-f-]{1,64}$/i
 
 export interface Shared {
@@ -223,7 +225,7 @@ export async function hostsOf(db: Db, hostIds: string[]) {
   })
 }
 
-/** When and by whom a host was last seen: the later of its last registry change and its last uploaded fact. */
+/** When and by whom a host was last seen: the latest of its last registry change, its last uploaded fact and its last agent's fact. */
 async function lastSeen(db: Db, hostIds: string[]) {
   const regs = hostIds.length ? await db.select().from(registryHost).where(inArray(registryHost.hostId, hostIds)) : []
   const facts = hostIds.length
@@ -233,9 +235,16 @@ async function lastSeen(db: Db, hostIds: string[]) {
       .where(inArray(kbFact.hostId, hostIds))
       .orderBy(kbFact.hostId, desc(kbFact.collectedAt), desc(kbFact.itemId))
     : []
+  const agentFacts = hostIds.length
+    ? await db
+      .selectDistinctOn([kbAgentFact.hostId], { hostId: kbAgentFact.hostId, at: kbAgentFact.recordedAt, deviceId: kbAgentFact.deviceId, userId: kbAgentFact.userId })
+      .from(kbAgentFact)
+      .where(inArray(kbAgentFact.hostId, hostIds))
+      .orderBy(kbAgentFact.hostId, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
+    : []
   const out = new Map<string, { at: Date; userId: string; deviceId: string }>()
   for (const r of regs) out.set(r.hostId, { at: r.lastSeenAt, userId: r.lastSeenUserId, deviceId: r.lastSeenDeviceId })
-  for (const f of facts) {
+  for (const f of [...facts, ...agentFacts]) {
     const known = out.get(f.hostId)
     if (!known || f.at > known.at) out.set(f.hostId, { at: f.at, userId: f.userId, deviceId: f.deviceId })
   }
@@ -343,6 +352,8 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   const limit = intParam(query.limit, 1, DESCRIBE_MAX_FACTS_PAGE, 'limit') ?? DESCRIBE_MAX_FACTS_PAGE
   const notesPage = intParam(query.notes_page, 1, 1_000_000, 'notes_page') ?? 1
   const notesLimit = intParam(query.notes_limit, 1, DESCRIBE_MAX_NOTES, 'notes_limit') ?? DESCRIBE_MAX_NOTES
+  const agentPage = intParam(query.agent_facts_page, 1, 1_000_000, 'agent_facts_page') ?? 1
+  const agentLimit = intParam(query.agent_facts_limit, 1, DESCRIBE_MAX_AGENT_FACTS, 'agent_facts_limit') ?? DESCRIBE_MAX_AGENT_FACTS
   const [reg] = await db.select().from(registrySystem).where(eq(registrySystem.systemId, systemId))
   const [kb] = reg ? [undefined] : await db.select().from(kbSystem).where(eq(kbSystem.systemId, systemId))
   if (systemId === UNASSIGNED || (!reg && !kb)) throw new NotFound('system not found')
@@ -359,6 +370,18 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     db.select().from(current).where(isNull(current.goneAt)).orderBy(asc(current.hostId), asc(current.key)).limit(limit).offset((page - 1) * limit),
     db.select({ n: count() }).from(current).where(isNull(current.goneAt)),
   ])
+  // The agents' current fact of each (host, key) as it holds in this system: a fact of this placement or of the host in every
+  // system (the nil system id); of the two the later wins (the order of the manager's fact list).
+  const currentAgent = db
+    .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key], getTableColumns(kbAgentFact))
+    .from(kbAgentFact)
+    .where(and(ids.length ? inArray(kbAgentFact.hostId, ids) : sql`false`, inArray(kbAgentFact.systemId, [systemId, UNASSIGNED])))
+    .orderBy(kbAgentFact.hostId, kbAgentFact.key, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
+    .as('current_agent_fact')
+  const [agentFacts, [agentTotal]] = await Promise.all([
+    db.select().from(currentAgent).orderBy(asc(currentAgent.hostId), asc(currentAgent.key)).limit(agentLimit).offset((agentPage - 1) * agentLimit),
+    db.select({ n: count() }).from(currentAgent),
+  ])
   // The notes of this system's document and the notes the hosts have in this system; never notes of another system.
   const documents = [`system:${systemId}`, ...ids.map((id) => `host:${id}`)]
   const notesWhere = and(inArray(kbNote.documentId, documents), eq(kbNote.systemId, systemId))
@@ -366,7 +389,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     db.select().from(kbNote).where(notesWhere).orderBy(asc(kbNote.createdAt), asc(kbNote.itemId), asc(kbNote.noteId)).limit(notesLimit).offset((notesPage - 1) * notesLimit),
     db.select({ n: count() }).from(kbNote).where(notesWhere),
   ])
-  const names = await namesOf(db, [], facts.map((f) => f.deviceId))
+  const names = await namesOf(db, [], [...facts, ...agentFacts].map((f) => f.deviceId))
   if (page === 1) await db.insert(registryDownload).values({ userId: who.userId, deviceId: who.deviceId, systemId })
   return {
     v: 1,
@@ -392,6 +415,13 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
       limit,
       total: factTotal?.n ?? 0,
     },
+    agent_facts: agentFacts.map((f) => ({
+      fact_id: f.factId, host_id: f.hostId, system_id: f.systemId === UNASSIGNED ? null : f.systemId, key: f.key, value: isRecord(f.value) ? (f.value.v ?? null) : null,
+      subject: f.subject, basis: f.basis, channel: f.channel, session: f.session, author: f.author, recorded_at: iso(f.recordedAt), device: names.device(f.deviceId),
+    })),
+    agent_facts_page: agentPage,
+    agent_facts_limit: agentLimit,
+    agent_facts_total: agentTotal?.n ?? 0,
     notes: notes.map((n) => ({
       note_id: n.noteId, document_id: n.documentId, kind: n.kind, text: n.text, basis: n.basis, author: n.author, created_at: iso(n.createdAt),
       refs: Array.isArray(n.refs) ? n.refs : [],

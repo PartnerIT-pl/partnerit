@@ -714,6 +714,7 @@ impl Kb {
             recorded_at: now.clone(),
             supersedes: current.map(|c| c.id),
             system_id: system.clone(),
+            origin: None,
         };
         let dir = match &system {
             Some(s) => placement_dir(&self.root, &host, s),

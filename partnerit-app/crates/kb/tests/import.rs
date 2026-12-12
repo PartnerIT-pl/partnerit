@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use partnerit_kb::{Confidence, ImportSet, ImportedFact, ImportedNote, NoteDocument, NoteInput, NoteKind, Target, Value};
+use partnerit_kb::{AgentFactInput, Catalog, Confidence, HostInfo, ImportSet, ImportedAgentFact, ImportedFact, ImportedNote, NoteDocument, NoteInput, NoteKind, Scope, Subject, SystemInfo, Target, Value};
 
 const REMOTE_HOST: &str = "99999999-9999-4999-8999-999999999999";
 const F1: &str = "f0000000-0000-4000-8000-000000000001";
@@ -41,7 +41,7 @@ fn note(id: &str, document: NoteDocument, text: &str) -> ImportedNote {
 }
 
 fn set(facts: Vec<ImportedFact>, notes: Vec<ImportedNote>) -> ImportSet {
-    ImportSet { from: "server".into(), facts, notes }
+    ImportSet { from: "server".into(), facts, notes, agent_facts: Vec::new() }
 }
 
 #[test]
@@ -188,4 +188,148 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+const A1: &str = "a0000000-0000-4000-8000-000000000001";
+const A2: &str = "a0000000-0000-4000-8000-000000000002";
+const A3: &str = "a0000000-0000-4000-8000-000000000003";
+const A4: &str = "a0000000-0000-4000-8000-000000000004";
+
+fn agent_fact(id: &str, key: &str, value: &str, at: &str, placement: bool) -> ImportedAgentFact {
+    ImportedAgentFact {
+        id: id.into(),
+        key: key.into(),
+        value: Value::text(value),
+        subject: Some("service".into()),
+        basis: "systemctl status nginx printed active".into(),
+        protocol: "rdp".into(),
+        session: Some("ai-web-example".into()),
+        author: "claude:conv-remote".into(),
+        recorded_at: at.into(),
+        placement,
+        device: Some("device-a".into()),
+        remote_host: Some(REMOTE_HOST.into()),
+    }
+}
+
+fn agent_set(agent_facts: Vec<ImportedAgentFact>) -> ImportSet {
+    ImportSet { from: "server".into(), agent_facts, ..ImportSet::default() }
+}
+
+fn one_host_catalog() -> Catalog {
+    Catalog {
+        systems: vec![SystemInfo { id: SYSTEM.into(), name: "Example shop".into(), role: None, area: None }],
+        hosts: vec![HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: vec![SYSTEM.into()] }],
+    }
+}
+
+#[test]
+fn agents_facts_of_another_core_are_kept_marked_and_never_uploaded_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-12T10:00:00Z");
+    let kb = open(dir.path(), &clock);
+    let changes_before = kb.last_change();
+    let s = agent_set(vec![
+        agent_fact(A1, "svc[nginx].role", "reverse proxy", "2026-12-12T09:00:00Z", false),
+        agent_fact(A2, "net.listen[tcp/5432].process", "postgres", "2026-12-12T09:05:00.5Z", true),
+    ]);
+    let r = kb.import(HOST_A, SYSTEM, &s).unwrap();
+    assert_eq!((r.agent_facts_added, r.agent_facts_known, r.agent_facts_older, r.agent_facts_rejected.len()), (2, 0, 0, 0), "{r:?}");
+    assert!(!r.is_empty());
+    assert_eq!(kb.last_change(), changes_before, "an import adds nothing to the change list (no echo upload)");
+
+    let facts = kb.agent_facts(HOST_A, &[SYSTEM.to_string()]);
+    assert_eq!(facts.len(), 2);
+    let role = facts.iter().find(|f| f.id == A1).unwrap();
+    assert_eq!((role.system_id.as_deref(), role.protocol.as_str(), role.session.as_deref(), role.author.as_str(), role.subject), (None, "rdp", Some("ai-web-example"), "claude:conv-remote", Subject::Service));
+    assert_eq!(role.recorded_at, "2026-12-12T09:00:00.000Z");
+    let origin = role.origin.as_ref().expect("marked as coming from another core");
+    assert_eq!((origin.from.as_str(), origin.device.as_deref(), origin.remote_host.as_deref()), ("server", Some("device-a"), Some(REMOTE_HOST)));
+    assert_eq!(facts.iter().find(|f| f.id == A2).unwrap().system_id.as_deref(), Some(SYSTEM), "a fact of the placement stays with the system");
+    let hosts_file = dir.path().join("hosts").join(HOST_A).join("agent-facts.jsonl");
+    assert!(hosts_file.exists(), "the fact of the host goes beside the host's own agents' facts");
+
+    // Shown with its source, channel, author and date, and marked as coming from another core.
+    let doc = kb.render(&Target::host(HOST_A).unwrap(), &one_host_catalog()).unwrap();
+    let agents_part = doc.split_once("## Facts recorded by agents").expect("the agents' section").1;
+    assert!(agents_part.contains("reverse proxy") && agents_part.contains("claude:conv-remote") && agents_part.contains("2026-12-12") && agents_part.contains("rdp session ai-web-example, on another core"), "{agents_part}");
+    let hit = kb.search("reverse proxy", &Scope::All, &one_host_catalog(), 10).0.into_iter().find(|h| h.key.as_deref() == Some("svc[nginx].role")).expect("found by search");
+    assert!(hit.source.contains("claude:conv-remote") && hit.source.contains("on another core"), "{}", hit.source);
+
+    // The same import again, and an older version of a key: nothing changes.
+    let again = kb.import(HOST_A, SYSTEM, &s).unwrap();
+    assert_eq!((again.agent_facts_added, again.agent_facts_known), (0, 2), "{again:?}");
+    let older = kb.import(HOST_A, SYSTEM, &agent_set(vec![agent_fact(A3, "svc[nginx].role", "web server", "2026-12-12T08:00:00Z", false)])).unwrap();
+    assert_eq!((older.agent_facts_added, older.agent_facts_older), (0, 1), "{older:?}");
+    // A later version replaces it and survives a reopen.
+    let newer = kb.import(HOST_A, SYSTEM, &agent_set(vec![agent_fact(A4, "svc[nginx].role", "load balancer", "2026-12-12T09:30:00Z", false)])).unwrap();
+    assert_eq!(newer.agent_facts_added, 1);
+    assert_eq!(kb.last_change(), changes_before);
+    drop(kb);
+    let kb = open(dir.path(), &clock);
+    let facts = kb.agent_facts(HOST_A, &[SYSTEM.to_string()]);
+    let role = facts.iter().find(|f| f.key == "svc[nginx].role").unwrap();
+    assert_eq!((role.id.as_str(), role.value.display().as_str(), role.supersedes.as_deref(), role.origin.is_some()), (A4, "load balancer", Some(A1), true));
+}
+
+#[test]
+fn a_local_agents_fact_wins_when_newer_the_collected_one_wins_for_display_and_the_conflict_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-12T10:00:00Z");
+    let kb = open(dir.path(), &clock);
+    record_dir(&kb, HOST_A, "linux-handwritten", partnerit_kb::Platform::Linux, "2026-12-12T09:00:00Z");
+    let collected = kb.facts(HOST_A).into_iter().find(|f| matches!(f.value, Value::Text(_))).expect("a text fact");
+    // The local agent's fact of one key is newer than the remote one: it stays. A remote fact of a collected key shows
+    // the conflict, the collected value is the one shown.
+    clock.set("2026-12-12T11:00:00Z");
+    let local = AgentFactInput {
+        subject: Subject::Service,
+        name: None,
+        key: Some("svc[nginx].role".into()),
+        value: "local reading".into(),
+        basis: "ps printed it".into(),
+        protocol: "ssh".into(),
+        session: None,
+        author: "claude:conv-local".into(),
+    };
+    kb.add_agent_fact(HOST_A, None, &local).unwrap();
+    let changes = kb.last_change();
+    let r = kb
+        .import(HOST_A, SYSTEM, &agent_set(vec![
+            agent_fact(A1, "svc[nginx].role", "remote reading", "2026-12-12T10:00:00Z", false),
+            agent_fact(A2, &collected.key, "a value another core's agent saw", "2026-12-12T10:00:00Z", false),
+        ]))
+        .unwrap();
+    assert_eq!((r.agent_facts_added, r.agent_facts_older), (1, 1), "{r:?}");
+    assert_eq!(kb.last_change(), changes);
+    let facts = kb.agent_facts(HOST_A, &[SYSTEM.to_string()]);
+    assert_eq!(facts.iter().find(|f| f.key == "svc[nginx].role").unwrap().value.display(), "local reading");
+    let doc = kb.render(&Target::host(HOST_A).unwrap(), &one_host_catalog()).unwrap();
+    let agents_part = doc.split_once("## Facts recorded by agents").expect("the agents' section").1;
+    assert!(agents_part.contains("**conflict:**") && agents_part.contains("a value another core's agent saw"), "{agents_part}");
+    assert!(doc.split_once("## Facts recorded by agents").unwrap().0.contains(&collected.value.display()), "the collected value stays the one shown");
+}
+
+#[test]
+fn an_agents_fact_with_a_secret_or_a_bad_field_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-12T10:00:00Z");
+    let kb = open(dir.path(), &clock);
+    let token = fake_token();
+    let mut with_secret = agent_fact(A1, "svc.token", "x", "2026-12-12T09:00:00Z", false);
+    with_secret.value = Value::text(format!("the token is {token}"));
+    let mut basis_secret = agent_fact(A2, "svc.a", "x", "2026-12-12T09:00:00Z", false);
+    basis_secret.basis = format!("printed {token}");
+    let mut bad_channel = agent_fact(A3, "svc.b", "x", "2026-12-12T09:00:00Z", false);
+    bad_channel.protocol = "SSH ".into();
+    let mut bad_time = agent_fact(A4, "svc.c", "x", "yesterday", false);
+    bad_time.author = "claude:conv-remote".into();
+    let r = kb.import(HOST_A, SYSTEM, &agent_set(vec![with_secret, basis_secret, bad_channel, bad_time, agent_fact("../x", "svc.d", "x", "2026-12-12T09:00:00Z", false)])).unwrap();
+    assert_eq!((r.agent_facts_added, r.agent_facts_rejected.len()), (0, 5), "{:?}", r.agent_facts_rejected);
+    assert!(r.agent_facts_rejected.iter().any(|x| x.reason.contains("secret")));
+    for entry in walk(dir.path()) {
+        let text = std::fs::read_to_string(&entry).unwrap_or_default();
+        assert!(!text.contains(&token), "{} holds the secret", entry.display());
+    }
+    assert!(kb.agent_facts(HOST_A, &[SYSTEM.to_string()]).is_empty());
 }

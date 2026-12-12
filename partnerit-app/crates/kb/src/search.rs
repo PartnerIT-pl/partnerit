@@ -435,7 +435,7 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
             .filter(|f| !collected.is_some_and(|hs| hs.current.contains_key(&f.key)))
             .map(|f| {
                 let v: String = f.value.display().chars().take(80).collect();
-                format!("{} = {v} ({}, {})", f.key, date(&f.recorded_at), f.protocol)
+                format!("{} = {v} ({}, {}{})", f.key, date(&f.recorded_at), f.protocol, if f.origin.is_some() { ", on another core" } else { "" })
             })
             .collect();
         if !shown.is_empty() {
