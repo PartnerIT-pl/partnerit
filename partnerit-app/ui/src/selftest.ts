@@ -385,7 +385,13 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
   // ---- login steps
 
   async function loginScreenInSystemLanguage(): Promise<string> {
-    await waitFor('the login screen', () => byId('login-screen'))
+    // A missing login screen says where the window stopped: its screen and the state of its link to the core.
+    await waitFor('the login screen', () => byId('login-screen')).catch((e) => {
+      // `core` (the link's state) is in what Rust sends, though the page's type leaves it out.
+      const link = (app.state as { core?: unknown } | null)?.core
+      const error = byId('app-error')?.textContent
+      throw new Error(`${(e as Error).message}; screen ${app.state?.screen}, link ${JSON.stringify(link)}${error ? `, page error "${error}"` : ''}`)
+    })
     const label = byId('login-button')?.textContent?.trim() ?? ''
     report.lang = document.documentElement.lang
     if (document.documentElement.lang !== lang) throw new Error(`page language ${document.documentElement.lang}, expected ${lang}`)

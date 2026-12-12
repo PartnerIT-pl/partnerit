@@ -56,6 +56,9 @@ const KEYRING_SERVICE: &str = "partnerit";
 const STOP_TIME_LIMIT: Duration = Duration::from_secs(60);
 /// How long an answer waits for the link question it belongs to (the page may see the queue's event first).
 const QUESTION_WAIT: Duration = Duration::from_secs(3);
+/// How long a command of the page waits for the link while the window is still connecting: the core's start, a change
+/// of its work mode (it stops and starts again) and the second start ([`CoreLink::connect`]).
+const CONNECTING_WAIT: Duration = Duration::from_secs(2 * START_TIME_LIMIT.as_secs() + STOP_TIME_LIMIT.as_secs());
 
 /// The error of a forwarded command, as the page receives it (`{code, data}`, the shape of `ApiError`).
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -218,6 +221,8 @@ pub struct CoreLink {
     inner: Mutex<Inner>,
     /// How a WSS link reaches the jumphost's front (TCP; a test hands the connection to its own core).
     dialer: Dialer,
+    /// Woken at every change of the link's state (the page's commands that wait for the link, [`CoreLink::call`]).
+    state_changed: tokio::sync::Notify,
     /// Called whenever the link's state, the core's work mode or its login changes.
     on_change: Mutex<Option<Arc<dyn Fn(Change) + Send + Sync>>>,
 }
@@ -276,7 +281,7 @@ impl CoreLink {
             Some(t) => (t.places(), t.serve_args()),
             None => (Places::Account, Vec::new()),
         };
-        Ok(Arc::new(CoreLink { app, key, window_id, places, serve_args, test_core, resource_dir, inner: Mutex::default(), dialer: cores::tcp_dialer(), on_change: Mutex::new(None) }))
+        Ok(Arc::new(CoreLink { app, key, window_id, places, serve_args, test_core, resource_dir, inner: Mutex::default(), dialer: cores::tcp_dialer(), state_changed: tokio::sync::Notify::new(), on_change: Mutex::new(None) }))
     }
 
     /// Looks for the local core: its program (installed with the window, or the development build's) and a core that
@@ -323,6 +328,8 @@ impl CoreLink {
         if let Some(end) = end {
             end.close();
         }
+        // The page's commands waiting for a link (`end_when_linked`) see the new state now, not at their deadline.
+        self.state_changed.notify_waiters();
         self.changed(Change::Link);
     }
 
@@ -352,7 +359,11 @@ impl CoreLink {
     }
 
     fn set_state(&self, state: LinkState) {
+        if let LinkState::Failed { code, detail } = &state {
+            eprintln!("[PartnerIT] no link to the core: {code} ({detail})");
+        }
         lock(&self.inner).state = Some(state);
+        self.state_changed.notify_waiters();
         self.changed(Change::Link);
     }
 
@@ -371,9 +382,31 @@ impl CoreLink {
         lock(&self.inner).end.clone().filter(|e| !e.is_closed()).ok_or_else(|| PageError::new("core_not_linked"))
     }
 
-    /// One command of the core (`ui.call`).
+    /// One command of the core (`ui.call`). While the window is still connecting it waits for the link
+    /// ([`Self::end_when_linked`]).
     pub async fn call(&self, command: &str, args: &RawValue) -> Result<Box<RawValue>, PageError> {
-        Ok(self.end()?.call(command, args).await?)
+        Ok(self.end_when_linked().await?.call(command, args).await?)
+    }
+
+    /// The link's end, waiting (at most [`CONNECTING_WAIT`]) while the window is connecting. The page reads its first
+    /// state from the core as soon as it loads (`App.vue`), which can come before the link is up, above all when the
+    /// core first changes its work mode and starts again; a refusal then left the page on its error screen for good
+    /// (job-4lj.84). `core_not_linked` at once when nothing is connecting (no work mode or no address, or the connect
+    /// failed or the link ended).
+    async fn end_when_linked(&self) -> Result<WindowEnd, PageError> {
+        let deadline = tokio::time::Instant::now() + CONNECTING_WAIT;
+        loop {
+            // Registered before the state is read, so a change in between still wakes this wait.
+            let changed = self.state_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if let Ok(end) = self.end() {
+                return Ok(end);
+            }
+            if !matches!(self.state(), LinkState::Connecting) || tokio::time::timeout_at(deadline, changed).await.is_err() {
+                return self.end();
+            }
+        }
     }
 
     /// One command of the core with JSON arguments, its result as JSON.
@@ -468,6 +501,7 @@ impl CoreLink {
                     let change = crate::app_state::mode_change(wanted.server.as_deref(), wanted.key_store);
                     match end.call(crate::app_state::CORE_WORK_MODE_SET, &serde_json::value::to_raw_value(&change).expect("serialises")).await {
                         Ok(_) => {
+                            eprintln!("[PartnerIT] the core (pid {}) takes the work mode the window wants; it stops and starts again", attached.pid);
                             end.close();
                             if let Err(e) = self.wait_stopped().await {
                                 return self.set_state(failed("core_not_stopped", e));

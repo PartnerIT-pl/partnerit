@@ -122,7 +122,8 @@
 # Prints one PASS:/FAIL: line per assertion; exits 0 only when all pass. The container, the server and the work
 # directory are removed at the end, also after a failure.
 # Environment: PARTNERIT_SELFTEST_TARGET (cargo target directory of the release build, default ~/.cache/partnerit-selftest-target; a
-# separate one, because the shared target/release has crashed the compiler), PARTNERIT_E2E_SKIP_BUILD=1 to reuse the build (refused when a source is newer than the binary; PARTNERIT_E2E_STALE_OK=1 runs it anyway).
+# separate one, because the shared target/release has crashed the compiler), PARTNERIT_E2E_KEEP_WORK=1 to keep the work
+# directory (the windows' logs <case>.err, the reports, each case's core directory with core.log), PARTNERIT_E2E_SKIP_BUILD=1 to reuse the build (refused when a source is newer than the binary; PARTNERIT_E2E_STALE_OK=1 runs it anyway).
 set -uo pipefail
 APP=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$APP/.." && pwd)
@@ -191,7 +192,7 @@ cleanup() {
   [ -n "$VNC_PORT" ] && docker stop -t 1 "$VNC" >/dev/null 2>&1
   [ -n "$VNCSSH_PORT" ] && docker stop -t 1 "$VNCSSH" >/dev/null 2>&1
   [ -n "$WEBPAGES_PORT" ] && docker stop -t 1 "$WEBPAGES" >/dev/null 2>&1
-  rm -rf "$WORK"
+  if [ -n "${PARTNERIT_E2E_KEEP_WORK:-}" ]; then echo "# work directory kept: $WORK"; else rm -rf "$WORK"; fi
   e2e_nested_stop
 }
 trap cleanup EXIT
