@@ -121,6 +121,8 @@ impl Program {
     /// starts and waits for the login.
     pub async fn start(settings: Settings) -> io::Result<Program> {
         let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login, switches, wss_tls, display, work_mode } = settings;
+        #[cfg(feature = "test-driver")]
+        let hooks = with_test_conversation(hooks);
         create_private_dir(&state_dir)?;
         create_private_dir(&data_dir)?;
         let core = core_identity::core_context(&data_dir)?;
@@ -433,4 +435,14 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, links: Links
         let incoming = Incoming { stated: Stated::OnStream, binding: Vec::new(), source: "local".into(), authority: None };
         rt::spawn(links.clone().serve(r, w, incoming));
     }
+}
+
+/// The conversation of the test driver's tool calls is shown in the sessions panel as the self-test's own (holder kind
+/// `selftest`, which the window's self-tests wait for), not as an unknown holder.
+#[cfg(feature = "test-driver")]
+fn with_test_conversation(mut hooks: TestHooks) -> TestHooks {
+    if hooks.test_conversation.is_none() {
+        hooks.test_conversation = Some(std::sync::Arc::new(|c| partnerit_identity::ConversationId::native(test_driver::CONVERSATION).is_ok_and(|t| &t == c)));
+    }
+    hooks
 }
