@@ -40,7 +40,7 @@ fi
 
 cleanup() {
   [ -n "$SERVER_PID" ] && kill -- -"$SERVER_PID" 2>/dev/null
-  docker rm -f "$PG" >/dev/null 2>&1
+  docker rm -fv "$PG" >/dev/null 2>&1
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -56,7 +56,7 @@ export BASE_URL="$B"
 unset NODE_ENV   # the production build must not depend on it (rate limiter, secret check)
 
 echo "# starting PostgreSQL ($PG, 127.0.0.1:$PG_PORT)"
-docker rm -f "$PG" >/dev/null 2>&1
+docker rm -fv "$PG" >/dev/null 2>&1
 docker run -d --name "$PG" -p "127.0.0.1:$PG_PORT:5432" -e POSTGRES_PASSWORD=test-only-fake-pg-password -e POSTGRES_DB=partnerit_test postgres:17-alpine >/dev/null || { echo "FAIL: PostgreSQL did not start"; exit 1; }
 # Over TCP, not the Unix socket: see the same wait in tests/fixture.sh (the image's temporary initialisation server).
 # Readiness is a real query over TCP: pg_isready can pass in the gap before the image's restart after its

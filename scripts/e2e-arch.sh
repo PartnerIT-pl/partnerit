@@ -45,7 +45,7 @@ expect_fail() { # <description> <pattern in the output> <command...>: the comman
 }
 cleanup() {
   local c
-  for c in "${CONTAINERS[@]:-}"; do [ -z "$c" ] || docker rm -f "$c" >/dev/null 2>&1; done
+  for c in "${CONTAINERS[@]:-}"; do [ -z "$c" ] || docker rm -fv "$c" >/dev/null 2>&1; done
   [ -z "$NET" ] || docker network rm "$NET" >/dev/null 2>&1
   gpgconf --homedir "$W/gnupg" --kill gpg-agent >/dev/null 2>&1 || true
   if [ "${PARTNERIT_E2E_KEEP:-0}" = 1 ]; then echo "kept: $W"; else rm -rf "$W"; fi
@@ -123,7 +123,7 @@ serve() { # <repo dir>
   for a in x86_64 aarch64; do [ ! -d "$1/$a" ] || ln -s "$1/$a" "$W/srv/download/arch-$a"; done
 }
 start_container() { # <name>
-  docker rm -f "$1" >/dev/null 2>&1
+  docker rm -fv "$1" >/dev/null 2>&1
   docker run -d --name "$1" --network "$NET" archlinux:latest sleep 3600 >/dev/null || { echo "cannot start $1" >&2; exit 1; }
   CONTAINERS+=("$1")
 }
@@ -190,7 +190,7 @@ if [ "${PARTNERIT_E2E_WINDOW:-1}" != 0 ]; then
   check "no shared library of the window is missing (the dependency names are right)" bash -c "docker exec $CW bash -c 'ldd /usr/bin/partnerit-app | grep \"not found\"; test \$? -ne 0'"
   echo "  desktop entry installed by the package (the one inside the v0.1.1 .deb; later releases get packaging/desktop/partnerit.desktop.template):"
   dx "$CW" "sed 's/^/    /' /usr/share/applications/partnerit.desktop"
-  docker rm -f "$CW" >/dev/null
+  docker rm -fv "$CW" >/dev/null
 fi
 
 # ---------------------------------------------------------------- phase 3: an upgrade, both architectures

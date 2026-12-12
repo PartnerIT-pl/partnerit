@@ -54,7 +54,7 @@ PORT=""
 SECRETS="$(mktemp -d /tmp/partnerit-e2e-rdp-script-XXXXXX)"
 chmod 700 "$SECRETS"
 cleanup() {
-  [ -n "$PORT" ] && docker rm -f "$NAME" > /dev/null 2>&1
+  [ -n "$PORT" ] && docker rm -fv "$NAME" > /dev/null 2>&1
   # The script holds only the visibly fake test password; it is moved aside, not deleted (see the header).
   [ -d "$SECRETS" ] && mv "$SECRETS" "$SECRETS.done" 2> /dev/null
 }

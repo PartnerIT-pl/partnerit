@@ -56,7 +56,7 @@ WEB_NAME="partnerit-e2e-agents-web-$$"
 WEB_PORT=""
 WEB_SECRETS=""
 cleanup() {
-  [ -n "$WEB_PORT" ] && docker rm -f "$WEB_NAME" > /dev/null 2>&1
+  [ -n "$WEB_PORT" ] && docker rm -fv "$WEB_NAME" > /dev/null 2>&1
   # The answer script holds no secret; it is moved aside, not deleted (see the header).
   [ -n "$WEB_SECRETS" ] && [ -d "$WEB_SECRETS" ] && mv "$WEB_SECRETS" "$WEB_SECRETS.done" 2> /dev/null
 }

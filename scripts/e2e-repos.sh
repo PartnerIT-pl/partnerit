@@ -36,7 +36,7 @@ check() { # <description> <command...>: runs the command, prints PASS or FAIL
 }
 cleanup() {
   local c
-  for c in "${CONTAINERS[@]:-}"; do [ -z "$c" ] || docker rm -f "$c" >/dev/null 2>&1; done
+  for c in "${CONTAINERS[@]:-}"; do [ -z "$c" ] || docker rm -fv "$c" >/dev/null 2>&1; done
   [ -z "$NET" ] || docker network rm "$NET" >/dev/null 2>&1
   gpgconf --homedir "$W/gnupg" --kill gpg-agent >/dev/null 2>&1 || true
   if [ "${PARTNERIT_E2E_KEEP:-0}" = 1 ]; then echo "kept: $W"; else rm -rf "$W"; fi
@@ -109,7 +109,7 @@ serve() { # <pages> <assets v0.1.1> [assets v0.1.2] [redirect]
 }
 
 start_container() { # <name> <image>
-  docker rm -f "$1" >/dev/null 2>&1
+  docker rm -fv "$1" >/dev/null 2>&1
   docker run -d --name "$1" --network "$NET" "$2" sleep 3600 >/dev/null || { echo "cannot start $1 ($2)" >&2; exit 1; }
   CONTAINERS+=("$1")
 }
@@ -152,7 +152,7 @@ echo "-- dnf install partnerit-core (repo_gpgcheck=1; the real rpm has no signat
 dx $F "dnf install -y --setopt=partnerit.gpgcheck=0 partnerit-core 2>&1 | grep -Ei 'partnerit|key|import|Complete|error' | head -20"
 check "partnerit-core installed from the real github.com asset" dx $F "rpm -q partnerit-core && test -x /usr/bin/partnerit-core"
 check "repo_gpgcheck=1 is on and the metadata refresh passes it" dx $F "grep -q '^repo_gpgcheck=1' /etc/yum.repos.d/partnerit.repo && dnf makecache --refresh -y"
-docker rm -f $F >/dev/null
+docker rm -fv $F >/dev/null
 
 # ---------------------------------------------------------------- phase 2: apt, packages through a redirect to github.com
 say "2. apt, flat repository; package URLs redirect to the real github.com assets"
@@ -168,7 +168,7 @@ echo "-- apt-get update; apt-get install partnerit-core:"
 dx $D "apt-get update 2>&1 | grep -i partnerit; apt-get install -y partnerit-core 2>&1 | grep -Ei 'partnerit|Get:|error|warn' | head"
 check "partnerit-core installed through apt, packages from github.com" dx $D "dpkg -s partnerit-core | grep -E '^(Status|Version)' && test -x /usr/bin/partnerit-core"
 check "the server redirected the deb to github.com" grep -q 'GET /download/v0.1.1/partnerit-core_0.1.1_amd64.deb' "$W/server.log"
-docker rm -f $D >/dev/null
+docker rm -fv $D >/dev/null
 
 # ---------------------------------------------------------------- phase 3: signed, local, upgrade
 say "3. signed rpm files, signature checks on, then an upgrade to a newer (fake) version"

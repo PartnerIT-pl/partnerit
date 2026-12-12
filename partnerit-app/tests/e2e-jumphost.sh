@@ -82,7 +82,7 @@ LOCK=${PARTNERIT_JH_LOCK:-${XDG_RUNTIME_DIR:-/tmp}/partnerit-e2e-jumphost.lock}
 
 jh_down() {
   local c
-  for c in $(docker ps -aq --filter 'name=^partnerit-jh-'); do docker rm -f "$c" >/dev/null 2>&1; done
+  for c in $(docker ps -aq --filter 'name=^partnerit-jh-'); do docker rm -fv "$c" >/dev/null 2>&1; done
   for c in $(docker network ls -q --filter 'name=^partnerit-jh-'); do docker network rm "$c" >/dev/null 2>&1; done
 }
 

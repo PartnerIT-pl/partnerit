@@ -56,8 +56,8 @@ PORT=""; PORT_NONE=""; PORT_SSH=""
 SECRETS="$(mktemp -d /tmp/partnerit-e2e-vnc-script-XXXXXX)"
 chmod 700 "$SECRETS"
 cleanup() {
-  [ -n "$PORT" ] && docker rm -f "$NAME" > /dev/null 2>&1
-  [ -n "$PORT_SSH" ] && docker rm -f "$NAME_SSH" > /dev/null 2>&1
+  [ -n "$PORT" ] && docker rm -fv "$NAME" > /dev/null 2>&1
+  [ -n "$PORT_SSH" ] && docker rm -fv "$NAME_SSH" > /dev/null 2>&1
   # The scripts hold only the visibly fake test passwords; they are moved aside, not deleted (see the header).
   [ -d "$SECRETS" ] && mv "$SECRETS" "$SECRETS.done" 2> /dev/null
 }

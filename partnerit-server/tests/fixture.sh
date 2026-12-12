@@ -65,7 +65,7 @@ fixture_down() {
   # container and the ports alone, they may be another run's.
   if [ -n "$FIXTURE_OWNED" ]; then
     fixture_stop_server >/dev/null 2>&1
-    docker rm -f "$FIXTURE_PG" >/dev/null 2>&1
+    docker rm -fv "$FIXTURE_PG" >/dev/null 2>&1
     [ -n "$FIXTURE_TMP" ] && rm -rf "$FIXTURE_TMP"
     FIXTURE_TMP=""
     FIXTURE_OWNED=""
@@ -107,7 +107,7 @@ fixture_up() {
   unset NODE_ENV
 
   echo "# starting PostgreSQL ($FIXTURE_PG, 127.0.0.1:$FIXTURE_PG_PORT)"
-  docker rm -f "$FIXTURE_PG" >/dev/null 2>&1
+  docker rm -fv "$FIXTURE_PG" >/dev/null 2>&1
   docker run -d --name "$FIXTURE_PG" -p "127.0.0.1:$FIXTURE_PG_PORT:5432" -e POSTGRES_PASSWORD=test-only-fake-pg-password -e POSTGRES_DB=partnerit_test postgres:17-alpine >/dev/null || { echo "fixture: PostgreSQL did not start" >&2; return 1; }
   # Readiness is a real query over TCP (`-h 127.0.0.1`), not pg_isready and not the Unix socket: the image first runs a
   # temporary server for its initialisation, which listens on the socket only and is then restarted, and pg_isready
@@ -156,7 +156,7 @@ SERVE
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-}" in
-    down) docker rm -f "$FIXTURE_PG" >/dev/null 2>&1; echo "removed $FIXTURE_PG (if it existed)" ;;
+    down) docker rm -fv "$FIXTURE_PG" >/dev/null 2>&1; echo "removed $FIXTURE_PG (if it existed)" ;;
     *) echo "usage: source tests/fixture.sh   or   tests/fixture.sh down" >&2; exit 2 ;;
   esac
 fi

@@ -21,7 +21,7 @@ LIM=()
 source "$SERVER/tests/fixture.sh"
 WORK=$(mktemp -d)
 cleanup() {
-  docker rm -f partnerit-test-auth-tls >/dev/null 2>&1
+  docker rm -fv partnerit-test-auth-tls >/dev/null 2>&1
   [ -n "${TLS_SERVER_PID:-}" ] && kill -- -"$TLS_SERVER_PID" 2>/dev/null
   fixture_down
   rm -rf "$WORK"
@@ -114,7 +114,7 @@ tls_certificates() {
   chmod 644 "$TLS_DIR"/*.pem "$TLS_DIR/leaf.key"
 }
 if command -v openssl >/dev/null 2>&1 && tls_certificates; then
-  docker rm -f "$TLS_CONTAINER" >/dev/null 2>&1
+  docker rm -fv "$TLS_CONTAINER" >/dev/null 2>&1
   if docker run -d --name "$TLS_CONTAINER" --network host -v "$TLS_DIR:/tls:ro" -v "$APP/tests/auth/tls-proxy.py:/tls-proxy.py:ro" python:3-alpine python /tls-proxy.py "$TLS_PORT" "$TLS_BACKEND_PORT" /tls/leaf.pem /tls/leaf.key >/dev/null; then
     TLS_SERVER_LOG="$WORK/tls-server.log"
     setsid env NITRO_HOST=127.0.0.1 NITRO_PORT="$TLS_BACKEND_PORT" BASE_URL="$TLS_URL" TRUST_PROXY=true "${LIM[@]}" bash -c "cd '$SERVER' && exec node .output/server/index.mjs" >"$TLS_SERVER_LOG" 2>&1 &

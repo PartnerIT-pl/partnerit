@@ -61,7 +61,7 @@ HTTP_PORT=""; HTTPS_PORT=""
 SECRETS="$(mktemp -d /tmp/partnerit-e2e-web-script-XXXXXX)"
 chmod 700 "$SECRETS"
 cleanup() {
-  [ -n "$HTTP_PORT" ] && docker rm -f "$NAME" > /dev/null 2>&1
+  [ -n "$HTTP_PORT" ] && docker rm -fv "$NAME" > /dev/null 2>&1
   # The scripts hold only the visibly fake test password; they are moved aside, not deleted (see the header).
   [ -d "$SECRETS" ] && mv "$SECRETS" "$SECRETS.done" 2> /dev/null
 }
