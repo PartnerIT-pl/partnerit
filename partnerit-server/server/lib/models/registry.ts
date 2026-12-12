@@ -1,5 +1,5 @@
 // Folds the `registry` stream (the application's registry of hosts and systems, crates/feed/src/registry.rs) into
-// registry_system, registry_host, registry_fingerprint and registry_address.
+// registry_system, registry_host, registry_fingerprint, registry_address and registry_reach.
 //
 // The tables are shared between devices, so no write depends on the order in which devices' batches arrive: every
 // column is chosen by comparing (rank, time, item id) tuples in SQL, or is a set (insert ignoring a repeat), or a
@@ -10,9 +10,10 @@
 // (registry_placement: one row per host and system, the latest (time, item id) of the pair wins). The read side reports
 // a prefix used twice as a collision, and one machine placed in several systems as information (server/lib/registry.ts).
 import { sql } from 'drizzle-orm'
-import { kbSystemUser, registryAddress, registryFingerprint, registryHost, registryPlacement, registrySystem } from '../../db/schema'
+import { kbSystemUser, registryAddress, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem } from '../../db/schema'
 import type { Conn } from './apply'
 import { clip, isRecord, payloadOf, when, type ModelItem } from './util'
+import { checkLabel, LabelError } from '../device-labels'
 
 export const EPOCH = new Date(0)
 /** Creation ranks: the earlier the better. */
@@ -192,6 +193,14 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         await upsertHost(conn, hostRow(name ? { machineName: name, nameAt: at, nameItem: item.id } : {}))
         break
       }
+      case 'host_reached': {
+        // A core connected to the host's machine at `at`. The labels are the core's own and untrusted: a value that
+        // would be refused as a device label is not stored (the item still counts as a sighting of the host).
+        if (!hostId) break
+        await upsertHost(conn, hostRow({}))
+        await addReach(conn, hostId, p, at, item.id)
+        break
+      }
       case 'host_assigned':
       case 'host_unassigned':
         if (!hostId || !systemId) break
@@ -204,6 +213,38 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         break
     }
   }
+}
+
+const INSTANCE = /^[A-Za-z0-9-]{1,64}$/
+
+/** One core's connection to a host; the later (`at`, `item`) of the same core wins. */
+async function addReach(conn: Conn, hostId: string, p: Record<string, unknown>, at: Date, itemId: number): Promise<void> {
+  const instance = typeof p.instance === 'string' && INSTANCE.test(p.instance) ? p.instance : null
+  if (!instance) return
+  let coreHost: string | null
+  let account: string | null
+  try {
+    coreHost = checkLabel('host', typeof p.core_host === 'string' ? p.core_host : null)
+    account = checkLabel('account', typeof p.account === 'string' ? p.account : null)
+  } catch (e) {
+    if (e instanceof LabelError) return
+    throw e
+  }
+  if (!coreHost || !account) return
+  const r = registryReach
+  const wins = greater(['last_connected_at', 'last_item'], [r.lastConnectedAt, r.lastItem])
+  await conn
+    .insert(registryReach)
+    .values({ hostId, instance, coreHost, account, lastConnectedAt: at, lastItem: itemId })
+    .onConflictDoUpdate({
+      target: [r.hostId, r.instance],
+      set: {
+        coreHost: pick(wins, 'core_host', r.coreHost),
+        account: pick(wins, 'account', r.account),
+        lastConnectedAt: pick(wins, 'last_connected_at', r.lastConnectedAt),
+        lastItem: pick(wins, 'last_item', r.lastItem),
+      },
+    })
 }
 
 async function addFingerprints(conn: Conn, hostId: string, value: unknown): Promise<void> {

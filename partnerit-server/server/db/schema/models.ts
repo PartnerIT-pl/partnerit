@@ -319,6 +319,24 @@ export const registryFingerprint = pgTable(
   (t) => [primaryKey({ columns: [t.hostId, t.kind, t.value] }), index('registry_fingerprint_value_idx').on(t.kind, t.value)],
 )
 
+/**
+ * A core a host record's machine was reached from (the `host_reached` items of the registry stream): one row per host
+ * record and core instance. The latest (`last_connected_at`, `last_item`) wins the labels (the core's computer and
+ * account), so the row does not depend on the order in which devices' batches arrive.
+ */
+export const registryReach = pgTable(
+  'registry_reach',
+  {
+    hostId: text('host_id').notNull(),
+    instance: text('instance').notNull(),
+    coreHost: text('core_host').notNull(),
+    account: text('account').notNull(),
+    lastConnectedAt: timestamp('last_connected_at').notNull(),
+    lastItem: bigint('last_item', { mode: 'number' }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.hostId, t.instance] })],
+)
+
 export const registryAddress = pgTable(
   'registry_address',
   {

@@ -13,7 +13,7 @@ import { applyRegistry } from '../server/lib/models/registry'
 import { collisionsOf, describe, listRegistry, lookup, parseLookup } from '../server/lib/registry'
 import { systemDetail } from '../server/lib/manager/knowledge'
 import type { ModelItem } from '../server/lib/models/util'
-import { kbFact, kbFactGone, kbHost, kbNote, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryPlacement, registrySystem, syncItem } from '../server/db/schema'
+import { kbFact, kbFactGone, kbHost, kbNote, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem, syncItem } from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -55,6 +55,11 @@ const a = [
   item('dev-a', 9, 'host_assigned', { at: '2026-12-07T09:00:00Z', host_id: H4, system_id: S1 }),
   item('dev-a', 10, 'host_unassigned', { at: '2026-12-07T12:30:00Z', host_id: H4, system_id: S1 }),
   item('dev-a', 11, 'host_assigned', { at: '2026-12-07T12:00:00Z', host_id: H5, system_id: S1 }),
+  // Cores that reached H1: core-aaaa (twice, the later one renames the computer), a label that would be refused as a
+  // device label, and an instance that is not a token.
+  item('dev-a', 12, 'host_reached', { at: '2026-12-07T10:30:00Z', host_id: H1, instance: 'core-aaaa', core_host: 'jump1', account: 'ann' }),
+  item('dev-a', 13, 'host_reached', { at: '2026-12-07T10:31:00Z', host_id: H1, instance: 'core-evil', core_host: '<b>jump</b>', account: 'ann' }),
+  item('dev-a', 14, 'host_reached', { at: '2026-12-07T10:32:00Z', host_id: H1, instance: 'not a token!', core_host: 'jump1', account: 'ann' }),
 ]
 // Device B: adopts S1 with the name it had at 11:00 (between A's creation and rename), its own host H2 of the same
 // machine, a second system S2 with the same prefix, and a host H3 (same key and name as H1) placed in S2.
@@ -78,11 +83,16 @@ const b = [
   item('dev-b', 13, 'host_assigned', { at: '2026-12-07T11:30:00Z', host_id: H4, system_id: S2 }),
   // H5: placed in S1 at 12:00, and an unassign of S1 that is older (09:00) arrives later: it changes nothing.
   item('dev-b', 14, 'host_unassigned', { at: '2026-12-07T09:00:00Z', host_id: H5, system_id: S1 }),
+  // The same core later (its computer was renamed) and another core earlier; the older sighting of core-aaaa arrives last in some orders.
+  item('dev-b', 15, 'host_reached', { at: '2026-12-07T11:50:00Z', host_id: H1, instance: 'core-aaaa', core_host: 'jump1-renamed', account: 'ann' }),
+  item('dev-b', 16, 'host_reached', { at: '2026-12-07T09:30:00Z', host_id: H1, instance: 'core-bbbb', core_host: 'laptop2', account: 'bob' }),
+  item('dev-b', 17, 'host_reached', { at: '2026-12-07T11:40:00Z', host_id: H3, instance: 'core-bbbb', core_host: 'laptop2', account: 'bob' }),
+  item('dev-b', 18, 'host_reached', { at: '2026-12-07T09:00:00Z', host_id: H1, instance: 'core-aaaa', core_host: 'jump1-stale', account: 'ann' }),
 ]
 
 class Rollback extends Error {}
-async function run(order: ModelItem[][]): Promise<{ rows: string; collisions: Awaited<ReturnType<typeof collisionsOf>> }> {
-  let out: { rows: string; collisions: Awaited<ReturnType<typeof collisionsOf>> } | undefined
+async function run(order: ModelItem[][]): Promise<{ rows: string; described: string; collisions: Awaited<ReturnType<typeof collisionsOf>> }> {
+  let out: { rows: string; described: string; collisions: Awaited<ReturnType<typeof collisionsOf>> } | undefined
   try {
     await db.transaction(async (tx) => {
       for (const batch of order) await applyRegistry(tx, batch)
@@ -92,8 +102,10 @@ async function run(order: ModelItem[][]): Promise<{ rows: string; collisions: Aw
         fingerprints: await tx.select().from(registryFingerprint).where(inArray(registryFingerprint.hostId, hosts)).orderBy(registryFingerprint.hostId),
         addresses: await tx.select().from(registryAddress).where(inArray(registryAddress.hostId, hosts)).orderBy(registryAddress.hostId, registryAddress.address),
         placements: await tx.select().from(registryPlacement).where(inArray(registryPlacement.hostId, hosts)).orderBy(registryPlacement.hostId, registryPlacement.systemId),
+        reach: await tx.select().from(registryReach).where(inArray(registryReach.hostId, hosts)).orderBy(registryReach.hostId, registryReach.instance),
       }
-      out = { rows: JSON.stringify(rows), collisions: await collisionsOf(tx as unknown as Db, systems, { shared: true }) }
+      const described = JSON.stringify((await describe(tx as unknown as Db, { userId: 'user-of-manager', deviceId: 'dev-fold-reach' }, S1, {})).hosts)
+      out = { rows: JSON.stringify(rows), described, collisions: await collisionsOf(tx as unknown as Db, systems, { shared: true }) }
       throw new Rollback()
     })
   } catch (error) {
@@ -110,10 +122,10 @@ const orders: Array<[string, ModelItem[][]]> = [
 ]
 for (const [name, order] of orders) {
   const other = await run(order)
-  check(other.rows === forward.rows, `the rows do not depend on the order of arrival (${name})`, `${forward.rows}\n${other.rows}`)
+  check(other.rows === forward.rows && other.described === forward.described, `the rows do not depend on the order of arrival (${name})`, `${forward.rows}\n${other.rows}`)
 }
 
-const r = JSON.parse(forward.rows) as { systems: any[]; hosts: any[]; fingerprints: any[]; addresses: any[]; placements: any[] }
+const r = JSON.parse(forward.rows) as { systems: any[]; hosts: any[]; fingerprints: any[]; addresses: any[]; placements: any[]; reach: any[] }
 const s1 = r.systems.find((s) => s.systemId === S1)
 const s2 = r.systems.find((s) => s.systemId === S2)
 const s3 = r.systems.find((s) => s.systemId === S3)
@@ -137,6 +149,15 @@ check(r.fingerprints.length === 3 && r.fingerprints.every((f) => f.kind === 'ssh
 const addr = r.addresses.find((x) => x.hostId === H1 && x.address === 'web01.example.test:22')
 check(r.addresses.filter((x) => x.hostId === H1).length === 2 && new Date(addr.firstSeenAt).toISOString() === '2026-12-07T09:00:00.000Z' && new Date(addr.lastSeenAt).toISOString() === '2026-12-07T10:01:00.000Z',
   'an address keeps the earliest and the latest time it was seen', JSON.stringify(r.addresses))
+
+const reachOf = (host: string) => r.reach.filter((x) => x.hostId === host)
+check(reachOf(H1).map((x) => x.instance).join() === 'core-aaaa,core-bbbb', 'a core that connected is one row per host and core; a refused label and an instance that is no token add none', JSON.stringify(r.reach))
+check(reachOf(H1).find((x) => x.instance === 'core-aaaa')?.coreHost === 'jump1-renamed' && reachOf(H3).length === 1, 'the later connection of a core wins its labels, whatever the order of arrival; a host record of another station has its own row', JSON.stringify(r.reach))
+const downloaded = (JSON.parse(forward.described) as Array<{ host_id: string; reachable_from: any[] }>).find((h) => h.host_id === H1)?.reachable_from
+check(JSON.stringify(downloaded) === JSON.stringify([
+  { instance: 'core-aaaa', host: 'jump1-renamed', account: 'ann', last_connected_at: '2026-12-07T11:50:00.000Z' },
+  { instance: 'core-bbbb', host: 'laptop2', account: 'bob', last_connected_at: '2026-12-07T09:30:00.000Z' },
+]), 'the description of a system gives each host the cores it is reached from, the newest connection first', JSON.stringify(downloaded))
 
 // S1 holds H1 and H2 (same machine, same system), H3 is in S2 and S3.
 const c = forward.collisions

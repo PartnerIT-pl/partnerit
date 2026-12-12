@@ -71,6 +71,13 @@
       "when": 1797029393906,
       "tag": "0009_window_key",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797068303681,
+      "tag": "0010_registry_reach",
+      "breakpoints": true
     }
   ]
 }

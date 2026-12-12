@@ -74,6 +74,7 @@ const regA = [
   reg('host_created', { host_id: HA, machine_name: 'web01', address: 'web01.example.test:22', fingerprints: [fp(FP1)] }),
   reg('host_assigned', { host_id: HA, system_id: S }),
   reg('host_address_added', { host_id: HA, address: '192.0.2.10:22' }),
+  reg('host_reached', { host_id: HA, instance: 'core-aaaa', core_host: 'jump1', account: 'ann' }, '2026-12-05T10:30:00.000Z'),
   reg('system_created', { system_id: S3, name: 'Operations', prefix: 'ops', area: null, created_by: 'user-a' }),
   reg('host_created', { host_id: HX, machine_name: 'app01', address: 'app01.example.test:22', fingerprints: [fp(FP3)] }),
   reg('host_assigned', { host_id: HX, system_id: S3 }),
@@ -130,6 +131,8 @@ check(d.facts?.total === 2 && d.facts.items.map((f) => f.key).join() === 'net.ho
   'the download holds the current facts with command, date and device; the gone fact is not among them', JSON.stringify(d.facts))
 check(d.notes_total === 2 && d.notes.map((n) => n.text).join('|') === 'Invoices are printed at night|Front web server' && !('text' in d.system) && !JSON.stringify(d).includes('"sha256"'),
   'the download holds the notes of the system\'s and the host\'s documents and no document text', JSON.stringify(d.notes))
+check(JSON.stringify(d.hosts?.[0]?.reachable_from) === JSON.stringify([{ instance: 'core-aaaa', host: 'jump1', account: 'ann', last_connected_at: '2026-12-05T10:30:00.000Z' }]),
+  'the download names, for each host, the cores of the organisation it is reached from', JSON.stringify(d.hosts?.[0]))
 const page2 = await download(devB, S, '?page=2&limit=1')
 check(page2.status === 200 && page2.data.facts.items.length === 1 && page2.data.facts.items[0].key === 'os.release.pretty_name' && page2.data.facts.page === 2 && page2.data.facts.total === 2,
   'the facts are paged', page2.text)

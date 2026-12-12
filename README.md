@@ -288,6 +288,16 @@ fact seen in a web panel lands on the host that serves the panel. A collected va
 document and the digest mark a different agent's value as a conflict. Agents' facts are audited as `kb_fact_added`, and a
 fact with a secret is refused. `tmux_ssh_connect` returns a digest with the open issues of the host's systems.
 
+Every host names the cores it is reached from: the core whose terminals or tools connected to it, with the time of the
+last connection. A core records itself when one of its sessions reaches a host (an SSH, RDP, VNC or web session of
+any agent or of the window), at most once in ten minutes per host. Through the server the registry gives every core of the
+organisation the cores of the others: attaching a host to a system downloads the cores of the matching host records. A
+core in the standalone mode knows only itself. `kb_system` (per host, and per host of a system), `kb_search` and the
+digest of `tmux_ssh_connect` return `reachable_from` (the core's name, computer, account and last connection, and
+`this_core` for the core the tool runs on), and the agents' instructions say: connect from this core when it is
+listed; when only other cores are, tell the person which core to use instead of trying a connection this core never made.
+The window's registry commands carry the same list in each host row.
+
 The Linux collectors are verified in Debian and Rocky Linux containers; the FreeBSD ones were not run on a real host,
 and the Windows ones over RDP were run on Windows 11 with an account without an administrator's rights, so the one that
 needs those rights (`windows.features`) was not run on a real host yet. The Systems view shows each system's generated
@@ -722,7 +732,7 @@ filtering, sorting and paging. Every model can be dropped and rebuilt from `sync
 | `audit` | `audit_record` | the fields a manager filters by; the chain state per device comes from `sync_stream` and the `chain_break` flags |
 | `beads` | `beads_database`, `beads_issue` | events merge the issue's fields; a complete export replaces every issue of the database |
 | `kb` | `kb_system`, `kb_host`, `kb_fact`, `kb_note`, `kb_document_version` and others | facts kept in every version; a host is in every system it has a current placement in |
-| `registry` | `registry_system`, `registry_host`, `registry_placement`, `registry_fingerprint`, `registry_address` | every rule compares (time, item), so the order of uploads does not matter; nothing is merged, collisions are reported |
+| `registry` | `registry_system`, `registry_host`, `registry_placement`, `registry_fingerprint`, `registry_address`, `registry_reach` (the cores each host record is reached from) | every rule compares (time, item), so the order of uploads does not matter; nothing is merged, collisions are reported |
 
 All routes are `GET`, JSON, version `"v":1`, and need a signed-in user with the second factor; `admin` and `manager`
 see everything, an `operator` only their own devices' data. Lists take `page`, `limit` (1 to 200), `sort`, `order`

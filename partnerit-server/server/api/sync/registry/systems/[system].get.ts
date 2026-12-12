@@ -4,7 +4,8 @@ import { BadRequest, describe, NotFound } from '../../../../lib/registry'
 // host to it. Any user with a registered device (a bearer access token, as the other sync routes). Every first page is
 // recorded (who, device, system, when) for the managers (GET /api/manager/knowledge/downloads).
 // Answer: {"v":1, system:{system_id, name, prefix, area, collision, first_seen_at, last_seen_at},
-//   hosts:[{host_id, machine_name, addresses, fingerprints:[{kind, algorithm, value}], last_seen_at}] (the host records placed
+//   hosts:[{host_id, machine_name, addresses, fingerprints:[{kind, algorithm, value}], last_seen_at,
+//   reachable_from:[{instance, host, account, last_connected_at}] (the cores that connected to the host record, newest first)}] (the host records placed
 //   in this system now, at most 1000),
 //   facts:{items:[{fact_id, host_id, key, value, collector, command, collected_at, confidence, supersedes,
 //   device:{id,name}}], page, limit (1 to 500, default 500), total} (the current facts that are not gone, by host and key),
