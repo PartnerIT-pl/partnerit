@@ -1,8 +1,11 @@
 //! The requests of one window's link: commands, terminals and desktop views.
 //!
 //! - `ui.call {command, args}` runs the command by name ([`partnerit_services::dispatch`]).
-//! - `terminal.attach {terminal}` opens a terminal of the core (the address `terminal_open` or `session_view`
-//!   answered) as a byte stream: one paint first, then the bytes from the moment of the paint on. Typed input and the
+//! - `terminal.attach {terminal, history?}` opens a terminal of the core (the address `terminal_open` or `session_view`
+//!   answered) as a byte stream: one paint first, then the bytes from the moment of the paint on. With `history` (rows,
+//!   at most [`MAX_HISTORY`]) the paint, and every repaint after the window fell behind, starts with up to that many
+//!   rows of the terminal's history, so a window that attaches again (after its link broke, or a reload of its page)
+//!   gets back what scrolled off the screen. Typed input and the
 //!   size go through the same rules as `terminal_input` and `terminal_resize` (the view of an SSH session takes input
 //!   only while the person has paused the session, and keeps its size). When the window falls behind, the link drops
 //!   what waits and the stream gets a fresh paint once the window returns credit.
@@ -26,7 +29,7 @@
 //!   parameter, is refused with `relay_refused`; so is every relay of a core in the standalone mode.
 
 use crate::login::{self, Login};
-use partnerit_client::Output;
+use partnerit_client::{AttachOptions, Output};
 use partnerit_link::{ByteSender, CoreView, FrameSender, OpenStream, OpenView, PushError, Request, Requests, StreamItem, ViewEvent, ViewMessage};
 use partnerit_services::dispatch::Commands;
 use partnerit_services::error::ApiError;
@@ -39,6 +42,10 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+
+/// The most rows of history a terminal's paint carries: the history the core's terminals keep, and the window's
+/// scrollback.
+pub const MAX_HISTORY: u32 = 10_000;
 
 /// The command that ends every session and launch of the core.
 pub const END_ALL: &str = "core_end_all";
@@ -211,17 +218,32 @@ fn invalid(e: serde_json::Error) -> ApiError {
 
 async fn attach(commands: &Commands, open: OpenStream) {
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Params {
         terminal: String,
+        #[serde(default)]
+        history: u32,
     }
     let opened = async {
         let p: Params = serde_json::from_str(open.params.get()).map_err(invalid)?;
-        let term = commands.manager.core_now()?.term(&p.terminal)?;
-        let sub = term.stream_subscription().await?;
-        Ok::<_, ApiError>((p.terminal, term, sub))
+        let terminals = commands.manager.core_now()?;
+        let term = terminals.term(&p.terminal)?;
+        // With history: an attach of the window's own that only watches (the terminal's size stays the one its typing
+        // claims) and paints the history first; it ends when this stream does.
+        let (watcher, sub) = if p.history > 0 {
+            let (cols, rows) = term.attached().size();
+            let mut opts = AttachOptions::new(cols, rows);
+            opts.history = p.history.min(MAX_HISTORY);
+            opts.observe = true;
+            let (watcher, sub) = terminals.client.attach(&p.terminal, opts).await?;
+            (Some(watcher), sub)
+        } else {
+            (None, term.stream_subscription().await?)
+        };
+        Ok::<_, ApiError>((p.terminal, term, watcher, sub))
     }
     .await;
-    let (address, term, mut sub) = match opened {
+    let (address, term, _watcher, mut sub) = match opened {
         Ok(o) => o,
         Err(e) => return open.refuse(e.code, e.data),
     };

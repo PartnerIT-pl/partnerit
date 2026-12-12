@@ -10,6 +10,9 @@
 //!   (`partnerit_link::pairing`). A pairing while another window is attached must be confirmed in that window
 //!   ([`link_ui::LinkUi::confirm_pairing`]); every pairing and revocation is an audit record and is listed in the
 //!   welcome of the next window that attaches ([`key_changes`]). [`admin`] holds the `pair` and `windows` commands.
+//!   One window is attached at a time: [`window_session`] keeps its window session (resumed by the token of the last
+//!   welcome), numbers the links, hands the core to a second window and tells the first one, and writes the links'
+//!   audit records.
 //!
 //! Every program the core starts ends with it, also when the core is killed ([`leftovers`]), and the welcome says
 //! whether the core outlives the account's logout ([`logind`]). [`places`] and [`daemon`] serve `partnerit-core serve`
@@ -41,6 +44,7 @@ pub mod requests;
 pub mod search_path;
 #[cfg(feature = "test-driver")]
 pub mod test_driver;
+pub mod window_session;
 pub mod work_mode;
 pub mod wss;
 
@@ -50,7 +54,7 @@ use link_ui::Confirmation;
 use login::{Login, LoginSettings};
 use partnerit_audit::{Context, Event};
 use partnerit_link::pairing::CONFIRMATION_TIME_LIMIT;
-use partnerit_link::{Acceptor, AttemptLimits, Attempts, CodeFile, CoreConfig, CoreEnd, Incoming, KeyChange, Options, Secret, Stated, WindowKey, WindowKeys, Welcome};
+use partnerit_link::{Acceptor, AttemptLimits, Attempts, CodeFile, CoreConfig, Incoming, KeyChange, Options, Stated, WindowKey, WindowKeys, Welcome};
 use partnerit_services::audit_view::FacetCache;
 use partnerit_services::core_identity::{self, CoreContext};
 use partnerit_services::dispatch::Commands;
@@ -61,8 +65,7 @@ use partnerit_services::{rt, tools_status};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
@@ -104,6 +107,7 @@ pub struct Program {
     services: Arc<Services>,
     manager: Arc<Manager>,
     ui: Arc<link_ui::LinkUi>,
+    sessions: Arc<window_session::WindowSessions>,
     login: Option<Arc<Login>>,
     core: CoreContext,
     socket: PathBuf,
@@ -186,10 +190,11 @@ impl Program {
 
         let socket = state_dir.join(SOCKET);
         let (listener, guard) = partnerit_pty::socket::bind_private(&socket).map_err(io::Error::other)?;
+        let sessions = window_session::WindowSessions::new(ui.clone(), services.clone());
         let keys = Keys {
             authorized: AuthorizedWindows::in_data_dir(&data_dir),
             changes: KeyChanges::in_data_dir(&data_dir),
-            current: Arc::new(Mutex::new(None)),
+            sessions: sessions.clone(),
             services: services.clone(),
         };
         keys.sweep();
@@ -217,12 +222,11 @@ impl Program {
             login: login.clone(),
             switches,
             mode,
-            session: format!("ws-{}", &new_token().expose()[..16]),
-            generation: Arc::new(AtomicU64::new(0)),
+            sessions: sessions.clone(),
         };
         let wss = wss::WssLinks::new(switches.wss, &wss_tls, &data_dir, &core, links.clone());
         let accepting = rt::spawn(accept_loop(listener, links));
-        Ok(Program { services, manager, ui, login, core, socket, accepting, sweeping, stop, wss, _guard: guard })
+        Ok(Program { services, manager, ui, sessions, login, core, socket, accepting, sweeping, stop, wss, _guard: guard })
     }
 
     /// Where the WSS connections the front listener hands over go ([`front::handoff::handed`] on Linux).
@@ -261,6 +265,11 @@ impl Program {
         self.ui.attached()
     }
 
+    /// The generation of the attached window's link ([`window_session`]); `None` while no window is attached.
+    pub fn link_generation(&self) -> Option<u64> {
+        self.sessions.current_generation()
+    }
+
     /// Stops listening, ends the services (their sessions, agents, the last upload) and the terminals' programs, and
     /// removes the socket. Call it from a thread that is not a runtime worker.
     pub fn stop_blocking(self) {
@@ -274,19 +283,13 @@ impl Program {
     }
 }
 
-/// The window session of this core: one per process (resuming a session across links is a later work package).
-fn new_token() -> Secret {
-    let mut b = [0u8; 32];
-    let _ = getrandom::fill(&mut b);
-    Secret::new(b.iter().map(|x| format!("{x:02x}")).collect::<String>())
-}
-
-/// The window keys of one core: the accepted keys, the journal of their changes, and the key of the attached link.
+/// The window keys of one core: the accepted keys, the journal of their changes, and the window sessions (the key of
+/// the attached link).
 #[derive(Clone)]
 struct Keys {
     authorized: AuthorizedWindows,
     changes: KeyChanges,
-    current: Arc<Mutex<Option<(WindowKey, CoreEnd)>>>,
+    sessions: Arc<window_session::WindowSessions>,
     services: Arc<Services>,
 }
 
@@ -317,11 +320,10 @@ impl Keys {
         if let Err(e) = self.changes.sweep(|c| self.audit(c)) {
             eprintln!("[PartnerIT] the window key changes could not be read: {e}");
         }
-        let current = self.current.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        if let Some((key, end)) = current {
+        if let Some((key, end)) = self.sessions.current_link() {
             if !end.is_closed() && !self.authorized.accepts(&key) {
                 eprintln!("[PartnerIT] the window key {key} was revoked; its link is closed");
-                end.close();
+                self.sessions.close_revoked(&key);
             }
         }
     }
@@ -389,8 +391,7 @@ pub(crate) struct Links {
     login: Option<Arc<Login>>,
     switches: config::Switches,
     mode: Arc<requests::Mode>,
-    session: String,
-    generation: Arc<AtomicU64>,
+    sessions: Arc<window_session::WindowSessions>,
 }
 
 impl Links {
@@ -400,7 +401,7 @@ impl Links {
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let Links { acceptor, ui, commands, keys, login, switches, mode, session, generation } = self;
+        let Links { acceptor, ui, commands, keys, login, switches, mode, sessions } = self;
         let verified = match acceptor.accept(r, w, incoming).await {
             Ok(v) => v,
             // The refusal was written to the window; the attempt limits count it.
@@ -424,12 +425,14 @@ impl Links {
             }
         }
         let shown = keys.changes.to_show();
-        let welcome = Welcome { window_session: session, resume_token: new_token(), generation: generation.fetch_add(1, Ordering::SeqCst) + 1, key_changes: shown.clone() };
+        let (begun, token) = sessions.begin(&key, verified.hello().resume.as_ref());
+        let welcome = Welcome { window_session: begun.session.clone(), resume_token: token, generation: begun.generation, key_changes: shown.clone(), events: begun.events.clone() };
         let transport = verified.transport();
         let Ok((hello, end, requests)) = verified.welcome(welcome, Options::default()).await else { return };
-        // The desktop of the programs the core starts from now on: the person's own on a local link, display
-        // sessions on any other (`partnerit_services::display`).
-        keys.services.link().attach(transport == partnerit_link::Transport::Local, hello.desktop.as_deref());
+        // The link becomes the current one: the desktop of the programs the core starts from now on is the person's
+        // own on a local link, display sessions on any other (`partnerit_services::display`); a window attached before
+        // is told it was taken over.
+        sessions.attach(&begun, end.clone(), window_session::LinkInfo { key: &key, window_id: &window_id, transport, desktop: hello.desktop.as_deref() });
         if let Err(e) = keys.changes.seen(&key, &shown) {
             eprintln!("[PartnerIT] the window key changes could not be updated: {e}");
         }
@@ -443,8 +446,6 @@ impl Links {
                 })
             })
         };
-        *keys.current.lock().unwrap_or_else(|p| p.into_inner()) = Some((key, end.clone()));
-        ui.attach(end);
         if let Some(login) = &login {
             login.on_attach();
         }

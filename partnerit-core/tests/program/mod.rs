@@ -4,7 +4,7 @@
 
 use partnerit_core::login::LoginSettings;
 use partnerit_core::{Program, Settings};
-use partnerit_link::{connect, state_transport, HandshakeError, Options, Questions, Transport, Welcomed, WindowEnd, WindowHello, WindowKey, WindowKeyPair, WINDOW_TIME_LIMIT};
+use partnerit_link::{connect, state_transport, HandshakeError, Options, Questions, Resume, Transport, Welcomed, WindowEnd, WindowHello, WindowKey, WindowKeyPair, WINDOW_TIME_LIMIT};
 use partnerit_services::rt;
 use partnerit_services::services::TestHooks;
 use serde_json::value::RawValue;
@@ -101,11 +101,51 @@ pub async fn link_over(socket: &Path, key: &WindowKeyPair, transport: Transport)
 
 /// The same link with the hello's desktop values.
 pub async fn link_as(socket: &Path, key: &WindowKeyPair, transport: Transport, desktop: Option<&RawValue>) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    link_resuming(socket, key, transport, desktop, None).await
+}
+
+/// The same link asking to resume a window session.
+pub async fn link_resuming(socket: &Path, key: &WindowKeyPair, transport: Transport, desktop: Option<&RawValue>, resume: Option<&Resume>) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
     let stream = tokio::net::UnixStream::connect(socket).await.expect("the socket answers");
     let (r, mut w) = stream.into_split();
     state_transport(&mut w, transport).await.unwrap();
-    let hello = WindowHello { id: "window-test", key, resume: None, desktop, x11: None };
+    let hello = WindowHello { id: "window-test", key, resume, desktop, x11: None };
     connect(r, w, &hello, &[], WINDOW_TIME_LIMIT, Options::default()).await
+}
+
+/// What a welcome gave to resume its session.
+pub fn resume_of(welcomed: &Welcomed) -> Resume {
+    Resume { session: welcomed.window_session.clone(), token: welcomed.resume_token.clone() }
+}
+
+/// The kinds of the audit records in the log of a core in the standalone mode, in order.
+pub fn kinds(data: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(data.join("standalone/audit")).unwrap().flatten() {
+        if e.path().extension().is_some_and(|x| x == "jsonl") {
+            for l in std::fs::read_to_string(e.path()).unwrap().lines() {
+                let v: Value = serde_json::from_str(l).unwrap();
+                out.push(v["kind"].as_str().unwrap_or("?").to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The audit records of `kind` in the log of a core in the standalone mode.
+pub fn records(data: &Path, kind: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(data.join("standalone/audit")).unwrap().flatten() {
+        if e.path().extension().is_some_and(|x| x == "jsonl") {
+            for l in std::fs::read_to_string(e.path()).unwrap().lines() {
+                let v: Value = serde_json::from_str(l).unwrap();
+                if v["kind"] == kind {
+                    out.push(v);
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn raw(text: &str) -> Box<RawValue> {

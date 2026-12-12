@@ -7,7 +7,10 @@
 //!   `Secret` that is never formatted or logged. A question that leaves its queue (answered in another way, timed out,
 //!   its session ended) is withdrawn.
 //! - One window is attached at a time: a newer link replaces the previous one, and everything still open is asked
-//!   again on it.
+//!   again on it. Closing the replaced link, and telling its window why, is the window sessions' part
+//!   ([`crate::window_session`]).
+//! - Events emitted while no link is attached still take a number of the window session ([`EventSeq::skip`]), so the
+//!   window that subscribes again learns that it missed some.
 //! - Without a link nothing waits for a person: the port reports no window ([`UiPort::attached`]), so the services
 //!   refuse every step that needs one at once (`partnerit_services::operator`) and the events are dropped. When the
 //!   attached link ends and no newer one replaced it, what was still open is refused then
@@ -20,7 +23,7 @@
 //! `rdp_prompt_answer`, `vnc_prompt_answer`, `web_prompt_answer`). The payload is the item of the queue as the event
 //! shows it.
 
-use partnerit_link::{Answer, CoreEnd};
+use partnerit_link::{Answer, CoreEnd, EventSeq};
 use partnerit_services::services::{self as svc, Decision, Services};
 use partnerit_services::ui::{QuestionQueue, UiPort, APPROVALS_EVENT};
 use partnerit_services::{rdp, rdp_prompts, rt, vnc, vnc_prompts, web, web_prompts};
@@ -66,6 +69,8 @@ struct Item {
 struct State {
     link: Option<(u64, CoreEnd)>,
     generation: u64,
+    /// The event numbers of the window session of the last link.
+    events: Option<EventSeq>,
     /// The last view of each queue (and of the holds), to ask again on a new link.
     views: BTreeMap<&'static str, Vec<Item>>,
     /// The questions asked on the current link, by source.
@@ -93,16 +98,15 @@ impl LinkUi {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Attaches a window's link: it replaces the previous one, and every open question is asked on it. When the link
-    /// ends, its questions end with it.
-    pub fn attach(&self, end: CoreEnd) {
+    /// Attaches a window's link of the window session numbered by `events`: it replaces the previous one (which the
+    /// caller closes), and every open question is asked on it. When the link ends, its questions end with it.
+    pub fn attach(&self, end: CoreEnd, events: EventSeq) {
         let generation = {
             let mut st = self.lock();
             st.generation += 1;
             let g = st.generation;
-            if let Some((_, old)) = st.link.replace((g, end.clone())) {
-                old.close();
-            }
+            st.link = Some((g, end.clone()));
+            st.events = Some(events);
             for (_, task) in std::mem::take(&mut st.asked) {
                 task.abort();
             }
@@ -333,9 +337,17 @@ impl UiPort for LinkUi {
     }
 
     fn emit(&self, event: &str, payload: &RawValue) {
-        let link = self.lock().link.clone();
-        if let Some((_, end)) = link {
-            end.emit(event, payload);
+        let (link, events) = {
+            let st = self.lock();
+            (st.link.clone(), st.events.clone())
+        };
+        match (link, events) {
+            (Some((_, end)), _) => end.emit(event, payload),
+            // No window: the event is not carried, but it is counted in the window session.
+            (None, Some(events)) => {
+                events.skip();
+            }
+            (None, None) => {}
         }
     }
 

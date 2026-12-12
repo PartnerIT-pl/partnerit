@@ -1,13 +1,243 @@
 //! The whole core in the test's process: only a listed window key gets a link, commands run by name over it, and a
-//! terminal of the core is a byte stream that carries more output than one credit window without losing any.
+//! terminal of the core is a byte stream that carries more output than one credit window without losing any. The
+//! window session: a link that broke is resumed with its token (and the window hears what it missed), a wrong or used
+//! token opens a new session, a second window takes the core over and the first is told, a terminal attached again is
+//! painted with its history, and the desktop values of a link are given only while it is the current one.
 
 mod program;
 
-use partnerit_link::{StreamItem, WindowKeyPair};
+use partnerit_link::{EventItem, Resume, Secret, StreamItem, Transport, WindowEnd, WindowKeyPair};
+use partnerit_services::display::LinkPlace;
 use partnerit_services::rt;
 use program::*;
 use serde_json::json;
 use std::time::Duration;
+use tokio::time::timeout;
+
+/// Waits (at most ten seconds) until `f` holds.
+async fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(tokio::time::Instant::now() < end, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// An event of the services, as they emit it to the attached window (or count it while none is attached).
+fn emit(core: &Core, n: u64) {
+    partnerit_services::ui::emit(core.program().services().ui().as_ref(), "test_probe", json!({ "n": n }));
+}
+
+/// The number of the next `test_probe` event on `events`.
+async fn probe(events: &mut partnerit_link::EventReceiver) -> u64 {
+    loop {
+        match timeout(Duration::from_secs(10), events.recv()).await.expect("an event in time") {
+            Some(EventItem::Event { seq, name, .. }) if name == "test_probe" => return seq,
+            Some(EventItem::Event { .. }) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_window_resumes_its_session_after_its_link_broke_and_hears_what_it_missed() {
+    let core = Core::start(Default::default());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    rt::block_on(async {
+        let (first, window, _q) = link(&socket, &key).await.unwrap();
+        let mut events = window.subscribe().await.unwrap();
+        emit(&core, 1);
+        let seen = probe(&mut events).await;
+
+        // The link breaks; the core goes on and counts what nobody got.
+        window.close();
+        until("the core sees the window detach", || !core.program().window_attached()).await;
+        emit(&core, 2);
+
+        let (second, window, _q) = link_resuming(&socket, &key, Transport::Local, None, Some(&resume_of(&first))).await.unwrap();
+        assert_eq!(second.window_session, first.window_session, "the session is resumed");
+        assert!(second.generation > first.generation, "a new generation: {} after {}", second.generation, first.generation);
+        assert_ne!(second.resume_token.expose(), first.resume_token.expose(), "a fresh token");
+        let mut events = window.subscribe_since(Some(seen)).await.unwrap();
+        let missed = timeout(Duration::from_secs(10), events.recv()).await.unwrap();
+        assert!(matches!(missed, Some(EventItem::Missed { seq }) if seq > seen), "the window hears that it missed events: {missed:?}");
+        emit(&core, 3);
+        assert!(probe(&mut events).await > seen + 1);
+        assert_eq!(core.program().link_generation(), Some(second.generation));
+
+        // The records are written after the welcome went out: wait for them.
+        let core_data = core.data.clone();
+        until("the links' records are written", || kinds(&core_data).iter().filter(|k| k.starts_with("core_link_")).count() >= 3).await;
+        let opened = records(&core.data, "core_link_opened");
+        assert_eq!(opened.len(), 1, "{opened:?} of {:?}", kinds(&core.data));
+        assert_eq!(opened[0]["data"]["session"], first.window_session.as_str());
+        assert_eq!(opened[0]["data"]["window"]["key"], key.public().to_text());
+        assert_eq!(opened[0]["data"]["window"]["transport"], "local");
+        let resumed = records(&core.data, "core_link_resumed");
+        assert_eq!(resumed.len(), 1, "{resumed:?}");
+        assert_eq!(resumed[0]["data"]["generation"], second.generation);
+        let closed = records(&core.data, "core_link_closed");
+        assert_eq!(closed.len(), 1, "{closed:?}");
+        assert_eq!((closed[0]["data"]["generation"].as_u64(), closed[0]["data"]["reason"].as_str()), (Some(first.generation), Some("ended")));
+    });
+    core.stop();
+}
+
+#[test]
+fn a_wrong_or_used_token_opens_a_new_session() {
+    let core = Core::start(Default::default());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    rt::block_on(async {
+        let (first, window, _q) = link(&socket, &key).await.unwrap();
+        window.close();
+        let wrong = Resume { session: first.window_session.clone(), token: Secret::new("visibly-fake-token") };
+        let (second, window, _q) = link_resuming(&socket, &key, Transport::Local, None, Some(&wrong)).await.unwrap();
+        assert_ne!(second.window_session, first.window_session, "a wrong token resumes nothing");
+        window.close();
+
+        // The second session's token resumes once; presented again it opens a new session.
+        let (third, window, _q) = link_resuming(&socket, &key, Transport::Local, None, Some(&resume_of(&second))).await.unwrap();
+        assert_eq!(third.window_session, second.window_session);
+        window.close();
+        let (fourth, _window, _q) = link_resuming(&socket, &key, Transport::Local, None, Some(&resume_of(&second))).await.unwrap();
+        assert_ne!(fourth.window_session, second.window_session, "a used token resumes nothing");
+
+        // Another window key cannot resume a session it did not open, even with its token.
+        let other = WindowKeyPair::generate().unwrap();
+        let both = format!("{} first\n{} other\n", key.public().to_text(), other.public().to_text());
+        std::fs::write(core.data.join(partnerit_core::authorized::FILE), both).unwrap();
+        let (fifth, _other_window, _q) = link_resuming(&socket, &other, Transport::Local, None, Some(&resume_of(&fourth))).await.unwrap();
+        assert_ne!(fifth.window_session, fourth.window_session, "a session belongs to its window key");
+    });
+    core.stop();
+}
+
+#[test]
+fn a_second_window_takes_the_core_over_and_the_first_is_told() {
+    let core = Core::start(Default::default());
+    let first_key = WindowKeyPair::generate().unwrap();
+    let second_key = WindowKeyPair::generate().unwrap();
+    let both = format!("{} first\n{} second\n", first_key.public().to_text(), second_key.public().to_text());
+    std::fs::write(core.data.join(partnerit_core::authorized::FILE), both).unwrap();
+    let socket = core.socket();
+    rt::block_on(async {
+        let (first, first_window, _q1) = link(&socket, &first_key).await.unwrap();
+        let (second, second_window, _q2) = link_over(&socket, &second_key, Transport::Ssh).await.unwrap();
+        timeout(Duration::from_secs(10), first_window.closed()).await.expect("the first window's link ends");
+        let closing = first_window.closing().expect("the first window is told why");
+        assert_eq!(closing.reason, "taken_over");
+        assert_eq!(closing.data, json!({ "window": "window-test", "transport": "ssh" }));
+        assert!(!second_window.is_closed());
+        assert_eq!(core.program().link_generation(), Some(second.generation));
+        let status = call(&second_window, "tools_status", json!(null)).await;
+        assert_eq!(status["state"], "ready", "the second window works the core");
+
+        let core_data = core.data.clone();
+        until("the takeover is recorded", || !records(&core_data, "core_link_taken_over").is_empty()).await;
+        let taken = records(&core.data, "core_link_taken_over");
+        assert_eq!(taken.len(), 1, "{taken:?}");
+        assert_eq!(taken[0]["data"]["window"]["key"], second_key.public().to_text());
+        assert_eq!(taken[0]["data"]["window"]["transport"], "ssh");
+        assert_eq!(taken[0]["data"]["previous"]["window"]["key"], first_key.public().to_text());
+        assert_eq!(taken[0]["data"]["previous"]["session"], first.window_session.as_str());
+        until("the first link's end is recorded", || records(&core_data, "core_link_closed").iter().any(|r| r["data"]["reason"] == "taken_over")).await;
+
+        // The first window comes back with its token: the session is gone, it opens a new one and takes the core back.
+        let (third, _third_window, _q3) = link_resuming(&socket, &first_key, Transport::Local, None, Some(&resume_of(&first))).await.unwrap();
+        assert_ne!(third.window_session, first.window_session);
+        timeout(Duration::from_secs(10), second_window.closed()).await.expect("the second window's link ends");
+        assert_eq!(second_window.closing().map(|c| c.reason).as_deref(), Some("taken_over"));
+    });
+    core.stop();
+}
+
+/// Attaches terminal `id` with `history` rows of history; the first DATA frame (the paint) as text, and the stream.
+async fn paint_of(window: &WindowEnd, id: &str, history: u32) -> (String, partnerit_link::ByteStream) {
+    let params = serde_json::value::to_raw_value(&json!({ "terminal": id, "history": history })).unwrap();
+    let (_, mut stream) = window.attach(&params).await.unwrap();
+    let first = timeout(Duration::from_secs(10), stream.receiver.recv()).await.unwrap().unwrap();
+    let StreamItem::Data(paint) = first else { panic!("the paint comes first: {first:?}") };
+    (String::from_utf8_lossy(&paint).into_owned(), stream)
+}
+
+#[test]
+fn a_terminal_attached_again_after_a_resume_is_painted_with_its_history() {
+    let core = Core::start(Default::default());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    rt::block_on(async {
+        let (first, window, _q) = link(&socket, &key).await.unwrap();
+        // The first line scrolls off a screen of 24 rows long before the program waits.
+        let script = "echo HISTORY-FIRST; seq 1 200; echo OUTPUT-DONE; read x";
+        let opened = call(&window, "terminal_open", json!({"request": {"argv": ["sh", "-c", script], "cols": 80, "rows": 24}})).await;
+        let id = opened["id"].as_str().unwrap().to_string();
+        let (mut text, mut stream) = paint_of(&window, &id, 0).await;
+        timeout(Duration::from_secs(10), async {
+            while !text.contains("OUTPUT-DONE") {
+                if let Some(StreamItem::Data(b)) = stream.receiver.recv().await {
+                    text.push_str(&String::from_utf8_lossy(&b));
+                }
+            }
+        })
+        .await
+        .expect("the program printed everything");
+        window.close();
+
+        let (_, window, _q) = link_resuming(&socket, &key, Transport::Local, None, Some(&resume_of(&first))).await.unwrap();
+        let (screen_only, _s1) = paint_of(&window, &id, 0).await;
+        assert!(screen_only.contains("OUTPUT-DONE") && !screen_only.contains("HISTORY-FIRST"), "without history the paint is the screen: {screen_only:?}");
+        let (with_history, mut s2) = paint_of(&window, &id, 10_000).await;
+        assert!(with_history.contains("HISTORY-FIRST") && with_history.contains("OUTPUT-DONE"), "the paint carries the history: {with_history:?}");
+        // The attach that paints history only watches the terminal; typing on its stream still reaches the program.
+        s2.sender.write(b"bye\n").await.unwrap();
+        timeout(Duration::from_secs(10), async {
+            loop {
+                match s2.receiver.recv().await {
+                    Some(StreamItem::Closed(_)) | None => return,
+                    Some(_) => {}
+                }
+            }
+        })
+        .await
+        .expect("the program read the line and ended");
+    });
+    core.stop();
+}
+
+#[test]
+fn the_desktop_values_of_a_link_are_given_only_while_it_is_the_current_one() {
+    let core = Core::start(Default::default());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    let place = || core.program().services().link().place();
+    let desktop = |d: &str| LinkPlace::Local { desktop: vec![("DISPLAY".to_string(), d.to_string())] };
+    rt::block_on(async {
+        let d77 = serde_json::value::to_raw_value(&json!({"DISPLAY": ":77"})).unwrap();
+        let (_, old, _q1) = link_as(&socket, &key, Transport::Local, Some(&d77)).await.unwrap();
+        // The core attaches the link right after its welcome went out.
+        until("the link's values are given", || place() == desktop(":77")).await;
+
+        // A newer link replaces the values; the end of the older link, which comes after, takes nothing back.
+        let d88 = serde_json::value::to_raw_value(&json!({"DISPLAY": ":88"})).unwrap();
+        let (_, current, _q2) = link_as(&socket, &key, Transport::Local, Some(&d88)).await.unwrap();
+        timeout(Duration::from_secs(10), old.closed()).await.unwrap();
+        let core_data = core.data.clone();
+        until("the older link's end is recorded", || records(&core_data, "core_link_closed").len() == 1).await;
+        assert_eq!(place(), desktop(":88"), "the values of the current link stay");
+
+        // The current link ends: its values are no longer given.
+        current.close();
+        until("the values of an ended link are taken back", || place() == LinkPlace::Local { desktop: Vec::new() }).await;
+        assert_eq!(core.program().link_generation(), None);
+    });
+    core.stop();
+}
 
 #[test]
 fn only_a_listed_window_key_gets_a_link() {
