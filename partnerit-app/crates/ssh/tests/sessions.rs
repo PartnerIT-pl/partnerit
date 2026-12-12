@@ -17,7 +17,7 @@ fn s(v: &serde_json::Value, k: &str) -> String {
 async fn connect_run_leases_guard_su_jobs() {
     let Some(sshd) = Sshd::start("connect_run_leases_guard_su_jobs") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("connect_run_leases_guard_su_jobs", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let (c1, c2) = (conv(1), conv(2));
     let target = || Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap();
@@ -132,7 +132,7 @@ async fn connect_run_leases_guard_su_jobs() {
 async fn failed_connects_leave_nothing() {
     let Some(sshd) = Sshd::start("failed_connects_leave_nothing") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("failed_connects_leave_nothing", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let c = conv(3);
     let target = || Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap();
@@ -192,10 +192,7 @@ async fn failed_connects_leave_nothing() {
 async fn concurrent_calls_keep_the_longest_reservation() {
     let Some(sshd) = Sshd::start("concurrent_calls_keep_the_longest_reservation") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("concurrent_calls_keep_the_longest_reservation", script.clone(), |s| s.lease_ttl = Duration::from_secs(2)).await
-    else {
-        return;
-    };
+    let fx = Fx::new(script.clone(), |s| s.lease_ttl = Duration::from_secs(2)).await;
     let m = fx.mgr().clone();
     let (c1, c2) = (conv(21), conv(22));
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);

@@ -178,8 +178,7 @@ pub async fn vnc_session_disconnect(services: &Arc<Services>, name: String) -> R
 /// user's input follows the pause, a session through a real SSH tunnel (the SSH layer, the window's SSH questions) ends
 /// before the SSH layer at the end of the login, and nothing is left. The containers are named
 /// `partnerit-vnc-window-test-<pid>-<n>`, published on 127.0.0.1 only, have the visibly fake passwords of the images, and
-/// are stopped (they run with `--rm`) when the test ends. Without docker the tests print SKIP and pass; without the
-/// bundled core (`sidecars/bin`) the tunnel test prints SKIP.
+/// are stopped (they run with `--rm`) when the test ends. Without docker the tests print SKIP and pass.
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -532,27 +531,23 @@ mod tests {
 
     // ---- through a real SSH tunnel
 
-    /// The SSH layer of the window against the container, as `services.rs` builds it: the bundled core, the askpass
-    /// endpoint answering through the window's `WindowPrompts`, and a fake page that answers the SSH questions.
+    /// The SSH layer of the window against the container, as `services.rs` builds it: the pseudo-terminals in this
+    /// process, the askpass endpoint answering through the window's `WindowPrompts`, and a fake page that answers the
+    /// SSH questions.
     struct SshSide {
         mgr: Arc<partnerit_ssh::SshManager>,
         client: partnerit_core_client::Client,
-        core: partnerit_core_client::CoreProcess,
+        pty: Arc<partnerit_pty::server::Core>,
         askpass: Arc<partnerit_ssh::askpass::AskpassService>,
         page: tokio::task::JoinHandle<()>,
         told: Arc<Mutex<Vec<String>>>,
         dir: tempfile::TempDir,
     }
 
-    async fn ssh_side(audit: Arc<Writer>) -> Option<SshSide> {
-        use partnerit_core_client::{bundled_file_name, EnvPolicy, Launcher, LauncherConfig};
+    async fn ssh_side(audit: Arc<Writer>) -> SshSide {
+        use partnerit_core_client::{EnvPolicy, InProcessTransport};
         use partnerit_ssh::askpass::{AskpassConfig, AskpassService};
         let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let exe = app_dir.join("sidecars/bin").join(bundled_file_name().unwrap_or_default());
-        if !exe.is_file() {
-            println!("SKIP the tunnelled VNC session: the bundled partnerit-core is not at {}", exe.display());
-            return None;
-        }
         // The askpass helper in `target/debug` (the test executable is in a build directory of its own), built when stale.
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let st = Command::new(cargo).args(["build", "-q", "-p", "partnerit-askpass"]).current_dir(&app_dir).status().expect("cargo build partnerit-askpass");
@@ -560,20 +555,19 @@ mod tests {
         let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| app_dir.join("target"));
         let helper = target.join("debug/partnerit-askpass");
         assert!(helper.is_file(), "{} missing", helper.display());
-        // In /tmp: socket paths are limited to about 100 bytes.
+        // In /tmp: the askpass socket's path is limited to about 100 bytes.
         let dir = tempfile::Builder::new().prefix("partnerit-test-").tempdir_in("/tmp").unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let launcher = Launcher::new(LauncherConfig {
-            exe: std::fs::canonicalize(exe).unwrap(),
-            socket: dir.path().join("run/core.sock"),
-            owner: format!("partnerit-test-owner-{}", std::process::id()),
-            env: EnvPolicy::private(dir.path()).unwrap(),
-            client: Default::default(),
-        })
-        .unwrap();
-        let core = launcher.start().await.expect("start the private core");
-        let client = core.connect().await.expect("connect to the private core");
+        let env = EnvPolicy::private(dir.path()).unwrap().vars().iter().map(|(k, v)| (k.into(), v.into())).collect();
+        let pty = partnerit_pty::server::Core::with_environment(env, "/".into());
+        let serving = pty.clone();
+        let transport = InProcessTransport::new(move |d| {
+            tokio::spawn(serving.clone().serve_connection(d.read, d.write));
+        });
+        let client = partnerit_core_client::Client::connect(Arc::new(transport), format!("partnerit-test-owner-{}", std::process::id()), Default::default())
+            .await
+            .expect("connect to the private core");
 
         // The window's own queue of SSH questions and a fake page that answers them.
         let told = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -629,7 +623,7 @@ mod tests {
         s.term.poll = Duration::from_millis(300);
         s.user_id = Some("user-test".into());
         let mgr = partnerit_ssh::SshManager::new(client.clone(), askpass.clone(), audit, s);
-        Some(SshSide { mgr, client, core, askpass, page, told, dir })
+        SshSide { mgr, client, pty, askpass, page, told, dir }
     }
 
     #[test]
@@ -670,7 +664,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let (audit, audit_path) = audit_writer(dir.path());
-        let Some(ssh) = ssh_side(audit.clone()).await else { return };
+        let ssh = ssh_side(audit.clone()).await;
         let (layer, page) = layer_with_page(audit);
         assert!(layer.mgr.set_tunnels(ssh.mgr.clone()));
         let who = ConversationId::native("test-window-conversation-a").unwrap();
@@ -744,14 +738,14 @@ mod tests {
         assert!(ended[0].contains("the user logged out") && !ended[0].contains("tunnel ended"), "the end of the login is the reason, not a dying tunnel: {}", ended[0]);
         assert!(audit_text.contains("ssh_forward_closed") && audit_text.lines().filter(|l| l.contains("ssh_forward_closed")).all(|l| l.contains("the user logged out")));
 
-        // Nothing of this test is left: no ssh, askpass helper or core process names its state directory.
-        let SshSide { mgr, client, mut core, askpass, dir: ssh_dir, .. } = ssh;
+        // Nothing of this test is left: no ssh or askpass helper process names its state directory.
+        let SshSide { mgr, client, pty, askpass, dir: ssh_dir, .. } = ssh;
         drop(mgr);
         assert_eq!(askpass.launches(), 0, "askpass launches left");
         drop(askpass);
         drop(client);
-        let r = core.stop(Duration::from_secs(15)).await.expect("stop the core");
-        assert!(!r.killed && r.status.is_some_and(|s| s.success()) && !r.socket_left, "the core did not end cleanly: {r:?}");
+        pty.shutdown().await;
+        pty.flush(Duration::from_secs(5)).await;
         let needle = ssh_dir.path().to_string_lossy().into_owned();
         let mut left = Vec::new();
         for _ in 0..50 {

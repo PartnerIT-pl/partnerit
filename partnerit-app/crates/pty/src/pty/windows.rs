@@ -247,8 +247,8 @@ pub fn spawn(argv: &[String], cwd: &Path, env: &[(OsString, OsString)], cols: u1
     let attrs = Attributes::with_console(hpc)?;
     let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-    // The core's own standard handles are a pipe (the parent pipe) and NUL; explicitly invalid handles keep the program
-    // from picking them up instead of the pseudo-console's.
+    // Explicitly invalid handles keep the program from picking up the core's own standard handles instead of the
+    // pseudo-console's.
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     si.StartupInfo.hStdInput = INVALID_HANDLE_VALUE;
     si.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;

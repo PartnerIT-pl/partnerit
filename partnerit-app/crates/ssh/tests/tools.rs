@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tools_through_the_host() {
-    let Some(fx) = Fx::new("tools_through_the_host", Script::new(), |_| {}).await else { return };
+    let fx = Fx::new(Script::new(), |_| {}).await;
     let audit = Arc::new(
         partnerit_audit::Writer::open(
             fx.dir.path().join("host-audit.jsonl"),

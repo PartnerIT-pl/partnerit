@@ -1,9 +1,9 @@
 //! The knowledge layer against the SSH test container (`tests/sshd`, bound to 127.0.0.1, named `partnerit-test-sshd-...`,
-//! removed at the end), through a private bundled core, as `crates/ssh/tests` do: the collection describes the
+//! removed at the end), through the pseudo-terminals served in the test's own process, as `crates/ssh/tests` do: the collection describes the
 //! container's real system, every command is recorded with its collector id, nothing of the collectors stays in the
 //! session, the pause, the lease, the user's switches, the freshness window and the time budget hold, a fake secret
 //! planted where a collector reads it is stored as a marker and becomes an incident, and a note with a fake secret is
-//! refused. Skipped (loudly) without Docker or the bundled core.
+//! refused. Skipped (loudly) without Docker.
 
 #[path = "../../ssh/tests/common/mod.rs"]
 mod common;
@@ -62,7 +62,7 @@ fn all_text(dir: &std::path::Path) -> String {
 async fn a_collection_describes_the_container_through_the_guarded_session() {
     let Some(sshd) = Sshd::start("a_collection_describes_the_container") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("a_collection_describes_the_container", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let data = tempfile::tempdir().unwrap();
     let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
@@ -251,7 +251,7 @@ async fn a_collection_describes_the_container_through_the_guarded_session() {
 async fn a_connect_to_an_unknown_host_is_announced_once() {
     let Some(sshd) = Sshd::start("a_connect_to_an_unknown_host_is_announced_once") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("a_connect_to_an_unknown_host_is_announced_once", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let data = tempfile::tempdir().unwrap();
     let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());

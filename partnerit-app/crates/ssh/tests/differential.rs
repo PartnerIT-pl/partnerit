@@ -13,7 +13,7 @@
 //!   `AI_TMUX_OKNO=tak` and a dummy `DISPLAY` (no window opens: the stub is not a GUI program);
 //! * the private tmux server is ended through its own socket, also when the test panics.
 //!
-//! Skipped (with a message) when `tmux`, Docker, the original driver or the bundled core is missing.
+//! Skipped (with a message) when `tmux`, Docker or the original driver is missing.
 // Unix-only test: Unix permissions, sockets or signals (job-8vg.26).
 #![cfg(unix)]
 
@@ -171,7 +171,7 @@ async fn differential_run_against_tmux_sh() {
     }
     let Some(sshd) = Sshd::start("differential_run_against_tmux_sh") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("differential_run_against_tmux_sh", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let orig = Original::new(&source);
 
     // Both sides connect to the same container.

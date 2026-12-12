@@ -1,89 +1,31 @@
-//! The core on Windows: ConPTY terminals, the named pipe and the parent pipe. Started the way the application starts
-//! it (a pipe as standard input, `--pipe` with a name of its own) and driven with the application's client library.
-//! The other integration tests are Unix-only (`/proc`, process groups, Unix sockets).
+//! The terminals on Windows: ConPTY through the pseudo-terminal library served in the test's own process, driven with
+//! the application's client library. The other integration tests are Unix-only (`/proc`, process groups).
 #![cfg(windows)]
 
-use partnerit_client::{AttachOptions, Client, ClientOptions, Error, HistoryPolicy, NamedPipeTransport, Output, RunSpec, Subscription};
-use std::os::windows::process::CommandExt;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use partnerit_client::{AttachOptions, Client, ClientOptions, HistoryPolicy, InProcessTransport, Output, RunSpec, Subscription};
+use partnerit_pty::server::Core as PtyCore;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const T: Duration = Duration::from_secs(30);
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-static COUNTER: AtomicU32 = AtomicU32::new(0);
-
-fn pipe_name() -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    format!(r"\\.\pipe\partnerit-core-test-{}-{}-{nanos}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
-}
-
-fn core_command(pipe: &str) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_partnerit-core"));
-    c.arg("--pipe").arg(pipe).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit()).creation_flags(CREATE_NO_WINDOW);
-    for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().starts_with("PARTNERIT_") {
-            c.env_remove(k);
-        }
-    }
-    c
-}
 
 struct Core {
-    child: Option<Child>,
-    stdin: Option<ChildStdin>,
-    pipe: String,
+    pty: Arc<PtyCore>,
 }
 
 impl Core {
+    /// Needs a runtime: the library's heartbeat runs on it.
     fn start() -> Core {
-        let pipe = pipe_name();
-        let mut child = core_command(&pipe).spawn().unwrap();
-        let stdin = child.stdin.take();
-        let core = Core { child: Some(child), stdin, pipe };
-        let end = Instant::now() + T;
-        while tokio::net::windows::named_pipe::ClientOptions::new().open(&core.pipe).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-            assert!(Instant::now() < end, "the core did not start listening");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        core
-    }
-
-    fn pid(&self) -> u32 {
-        self.child.as_ref().unwrap().id()
+        Core { pty: PtyCore::new() }
     }
 
     async fn connect(&self) -> Client {
-        let t = Arc::new(NamedPipeTransport::new(self.pipe.clone(), Some(self.pid())));
-        Client::connect(t, format!("test-{}", std::process::id()), ClientOptions::default()).await.unwrap()
-    }
-
-    fn wait_exit(&mut self, timeout: Duration) -> Option<std::process::ExitStatus> {
-        let child = self.child.as_mut()?;
-        let end = Instant::now() + timeout;
-        loop {
-            if let Some(s) = child.try_wait().unwrap() {
-                self.child = None;
-                return Some(s);
-            }
-            if Instant::now() >= end {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-}
-
-impl Drop for Core {
-    fn drop(&mut self) {
-        self.stdin = None;
-        if self.wait_exit(Duration::from_secs(15)).is_none() {
-            if let Some(c) = self.child.as_mut() {
-                let _ = c.kill();
-                let _ = c.wait();
-            }
-        }
+        let pty = self.pty.clone();
+        let transport = InProcessTransport::new(move |d| {
+            tokio::spawn(pty.clone().serve_connection(d.read, d.write));
+        });
+        Client::connect(Arc::new(transport), format!("test-{}", std::process::id()), ClientOptions::default()).await.unwrap()
     }
 }
 
@@ -213,64 +155,16 @@ async fn output_of_a_short_program_is_kept() {
     assert!(text.contains("pc-short-1") && text.contains("pc-short-2"), "screen:\n{text}");
 }
 
-/// The pipe refuses a second core under the same name, and a client refuses a pipe served by another process.
+/// `server.stop` ends the programs and asks the core to exit.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_pipe_belongs_to_one_core() {
+async fn server_stop_ends_the_programs_and_asks_the_core_to_exit() {
     let core = Core::start();
-    let mut second = core_command(&core.pipe).spawn().unwrap();
-    let status = second.wait().unwrap();
-    assert_eq!(status.code(), Some(2), "a second core on the same pipe must be refused");
-
-    let wrong = Arc::new(NamedPipeTransport::new(core.pipe.clone(), Some(core.pid() + 1)));
-    match Client::connect(wrong, "test", ClientOptions::default()).await {
-        Err(Error::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}"),
-        Err(e) => panic!("unexpected error {e}"),
-        Ok(_) => panic!("a pipe served by another process was accepted"),
-    }
-    // A pipe name outside \\.\pipe\ is refused at start.
-    let mut bad = core_command(r"C:\not-a-pipe").spawn().unwrap();
-    assert_eq!(bad.wait().unwrap().code(), Some(2));
-}
-
-/// When the parent pipe closes, the core ends its programs and exits 0.
-#[tokio::test(flavor = "multi_thread")]
-async fn closing_the_parent_pipe_ends_the_core_and_its_programs() {
-    let mut core = Core::start();
-    let c = core.connect().await;
-    let t = c.run(RunSpec::argv(["cmd.exe", "/d"])).await.unwrap();
-    let pid = t.pid.unwrap();
-    assert!(alive(pid));
-    drop(c);
-    core.stdin = None;
-    let s = core.wait_exit(T).expect("the core did not exit after its parent pipe closed");
-    assert!(s.success(), "exit status {s:?}");
-    assert!(gone_within(pid, Duration::from_secs(10)), "the program outlived the core");
-}
-
-/// A core that is killed takes its programs with it (each terminal's job ends with its last handle).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_killed_core_takes_its_programs_with_it() {
-    let mut core = Core::start();
-    let c = core.connect().await;
-    let t = c.run(RunSpec::argv(["cmd.exe", "/d"])).await.unwrap();
-    let pid = t.pid.unwrap();
-    assert!(alive(pid));
-    drop(c);
-    core.child.as_mut().unwrap().kill().unwrap();
-    core.wait_exit(T).expect("the killed core");
-    assert!(gone_within(pid, Duration::from_secs(10)), "the program outlived the killed core");
-}
-
-/// `server.stop` ends the programs and the core.
-#[tokio::test(flavor = "multi_thread")]
-async fn server_stop_ends_everything() {
-    let mut core = Core::start();
     let c = core.connect().await;
     let t = c.run(RunSpec::default()).await.unwrap();
     let pid = t.pid.unwrap();
     screen_until(&c, &t.address, "PS ").await;
     c.server_stop().await.unwrap();
-    let s = core.wait_exit(T).expect("the core did not exit after server.stop");
-    assert!(s.success(), "exit status {s:?}");
+    let why = tokio::time::timeout(T, core.pty.exit_requested()).await.expect("the core asks to exit after server.stop");
+    assert_eq!(why, "server.stop");
     assert!(gone_within(pid, Duration::from_secs(10)), "the shell outlived server.stop");
 }

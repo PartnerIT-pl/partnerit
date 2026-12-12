@@ -2,7 +2,7 @@
 //! attached sources with the SSH rules (the person decides what is ambiguous), `kb_fact` records an agent's fact with its
 //! source, and `kb_collect` runs the Windows collectors through an RDP session's PowerShell channel. The sources here are
 //! fakes with the far ends the application's adapters give; the channel answers with the Windows fixtures of
-//! `partnerit-kb`. Needs only the bundled core (no container), skipped loudly without it. All values are fake.
+//! `partnerit-kb`. Needs no container. All values are fake.
 
 #[path = "../../ssh/tests/common/mod.rs"]
 mod common;
@@ -88,7 +88,7 @@ fn ssh_fp(v: &str) -> partnerit_systems::Fingerprint {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sessions_of_every_protocol_name_their_host_and_agents_record_facts() {
     let script = Script::new();
-    let Some(fx) = Fx::new("sessions_of_every_protocol_name_their_host_and_agents_record_facts", script, |_| {}).await else { return };
+    let fx = Fx::new(script, |_| {}).await;
     let data = tempfile::tempdir().unwrap();
     let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
     std::fs::create_dir_all(data.path().join("registry")).unwrap();
@@ -211,7 +211,7 @@ async fn sessions_of_every_protocol_name_their_host_and_agents_record_facts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_name_two_protocols_share_needs_the_protocol() {
     let script = Script::new();
-    let Some(fx) = Fx::new("a_name_two_protocols_share_needs_the_protocol", script, |_| {}).await else { return };
+    let fx = Fx::new(script, |_| {}).await;
     let data = tempfile::tempdir().unwrap();
     let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
     std::fs::create_dir_all(data.path().join("registry")).unwrap();
@@ -233,7 +233,7 @@ async fn a_name_two_protocols_share_needs_the_protocol() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tools_tell_which_cores_a_host_is_reached_from() {
     let script = Script::new();
-    let Some(fx) = Fx::new("tools_tell_which_cores_a_host_is_reached_from", script, |_| {}).await else { return };
+    let fx = Fx::new(script, |_| {}).await;
     let data = tempfile::tempdir().unwrap();
     let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
     std::fs::create_dir_all(data.path().join("registry")).unwrap();
@@ -292,7 +292,7 @@ async fn tools_tell_which_cores_a_host_is_reached_from() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_machine_reached_over_ssh_and_rdp_becomes_one_host() {
     let script = Script::new();
-    let Some(fx) = Fx::new("a_machine_reached_over_ssh_and_rdp_becomes_one_host", script, |_| {}).await else { return };
+    let fx = Fx::new(script, |_| {}).await;
     let data = tempfile::tempdir().unwrap();
     let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
     std::fs::create_dir_all(data.path().join("registry")).unwrap();

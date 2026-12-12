@@ -753,7 +753,9 @@ first, and `build-core.sh` again after a change in `partnerit-core/` or `partner
 `build-core.sh` runs in Git Bash with the MSVC toolchain and installs `partnerit-core-x86_64-pc-windows-msvc.exe`. The core's
 own tests: `scripts/run-limited.sh -- cargo test --manifest-path partnerit-app/Cargo.toml -p partnerit-pty -p partnerit-core` from the repository root;
 the SSH case of the whole core over its link (Docker, the test sshd container) needs the test feature:
-`... -p partnerit-core --features test-driver --test ssh_audit`.
+`... -p partnerit-core --features test-driver --test ssh_audit`. The integration tests of the libraries
+(`partnerit-core-client`, `partnerit-term-proto`, `partnerit-ssh`, `partnerit-kb-tools`) serve the pseudo-terminal
+library in the test's own process and need no built core.
 
 <details>
 <summary><b>End-to-end tests</b> (<code>partnerit-app/tests/e2e-*.sh</code>)</summary>

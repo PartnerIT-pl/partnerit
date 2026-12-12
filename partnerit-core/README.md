@@ -144,16 +144,14 @@ over RDP, X11 forwarding, the core on Windows (the named pipe, the lock and the 
 of the core (the window still runs the services in its own process). macOS is expected to work and is not verified; it
 has no `PR_SET_PDEATHSIG`, so there only the hangup ends a killed core's programs.
 
-`partnerit-core --socket <private dir>/core.sock` (on Windows `--pipe \\.\pipe\partnerit-core-<pid>-<random>`, with a
-pipe as standard input) serves only the pseudo-terminals, with the terminal protocol of [PROTOCOL.md](PROTOCOL.md), for
-as long as its parent keeps standard input open; the programs and tests that drive pseudo-terminals directly start it
-so (`partnerit-core-client`'s launcher). Windows runs on ConPTY (`partnerit-app/crates/pty/src/pty/windows.rs`,
-`socket/windows.rs`, `lifetime/windows.rs`); its tests (`tests/windows.rs`) pass on a Windows 11 virtual machine.
+The terminal protocol of [PROTOCOL.md](PROTOCOL.md) is served inside the program, over an in-memory stream, for the
+services; there is no separate pseudo-terminal process. Windows runs on ConPTY (`partnerit-app/crates/pty/src/pty/windows.rs`);
+its tests (`tests/windows.rs`) serve the library in the test's own process.
 
 ## Build and test
 
 The pseudo-terminals are the library `partnerit-app/crates/pty` (`partnerit-pty`: screen models, attach streams, the
-server over any byte stream, the private socket or pipe, the parent watch), the services `partnerit-app/crates/services`,
+server over any byte stream, the private socket or pipe of the link), the services `partnerit-app/crates/services`,
 the link `partnerit-app/crates/link`. This directory is the `partnerit-core` program: its library (`src/lib.rs`, the
 composition, the window keys, the link's UI port and requests), its command line and the integration tests; it is a
 member of the application's workspace. On the owner's workstation,
@@ -176,12 +174,10 @@ closed, the audit records and the welcome's list of changes, and a local window 
 password question as the window would and reads `data.context.core` in the audit records; with no window attached it
 checks that the questions of a connect and of `su` and a held command are refused at once, that the next window lists
 the refused steps, and that `core_end_all` ends the session while the services stay. The other integration tests
-in `tests/` start the built core as a child, in a private temporary directory, and drive it with
-the application's own client library (a development dependency by path, named once in `Cargo.toml`). They cover the
-methods, the attach stream and flow control, several viewers of one terminal under continuous output, the events, the
-socket rules and the core ending when its parent is killed. They are Unix-only; on Windows `tests/windows.rs` covers a
-PowerShell session (write, read, resize, kill), `cmd.exe` by `argv` with its exit code and last output, the pipe's
-rules (a second core on the same name, a client that finds another process serving the pipe), and the core ending its
-programs when the parent pipe closes, on `server.stop` and when the core itself is killed. On Windows build and test
+in `tests/` serve the pseudo-terminal library in the test's own process, in a private temporary directory, and drive it
+with the application's own client library (a development dependency by path, named once in `Cargo.toml`). They cover the
+methods, the attach stream and flow control, several viewers of one terminal under continuous output and the events.
+They are Unix-only; on Windows `tests/windows.rs` covers a PowerShell session (write, read, resize, kill), `cmd.exe` by
+`argv` with its exit code and last output, and `server.stop`. On Windows build and test
 from a Developer PowerShell or Git Bash with the MSVC toolchain (`cargo test --manifest-path partnerit-app/Cargo.toml -p partnerit-pty -p partnerit-core`). `echo_round_trip_is_fast` prints the measured key-echo
 latency (`cargo test --test attach echo_round_trip -- --nocapture`).

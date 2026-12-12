@@ -26,7 +26,7 @@ impl From<partnerit_core_client::Error> for ApiError {
         match &e {
             E::Rpc(r) if r.kind() == Some("not_found") => ApiError::new("terminal_not_found"),
             E::Disconnected => ApiError::new("core_disconnected"),
-            E::Timeout(_) | E::Launch(_) => {
+            E::Timeout(_) => {
                 ApiError::with("core_start_failed", json!({ "detail": e.to_string() }))
             }
             _ => ApiError::with("core_error", json!({ "detail": e.to_string() })),

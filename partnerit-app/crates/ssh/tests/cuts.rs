@@ -20,7 +20,7 @@ fn fake_key() -> (String, Vec<String>) {
 async fn a_key_line_cut_from_its_block_is_redacted_once() {
     let Some(sshd) = Sshd::start("a_key_line_cut_from_its_block_is_redacted_once") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("a_key_line_cut_from_its_block_is_redacted_once", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let c = conv(1);
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);
@@ -74,7 +74,7 @@ fn private_key_incidents(fx: &Fx) -> usize {
 async fn a_key_block_that_grows_between_two_cuts_is_one_incident() {
     let Some(sshd) = Sshd::start("a_key_block_that_grows_between_two_cuts_is_one_incident") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("a_key_block_that_grows_between_two_cuts_is_one_incident", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let c = conv(1);
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);
@@ -106,7 +106,7 @@ async fn a_key_block_that_grows_between_two_cuts_is_one_incident() {
 async fn the_same_key_in_a_returned_screen_and_in_a_cut_is_one_incident() {
     let Some(sshd) = Sshd::start("the_same_key_in_a_returned_screen_and_in_a_cut_is_one_incident") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("the_same_key_in_a_returned_screen_and_in_a_cut_is_one_incident", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let c = conv(1);
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);

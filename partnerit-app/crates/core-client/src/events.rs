@@ -6,7 +6,7 @@
 //! * `Event::Missed`: the core says this subscriber fell behind (or this crate's own queue overflowed). Call
 //!   [`EventStream::resync`] to take a new snapshot.
 //! * `Event::Lost`: the connection dropped or the core went silent for longer than the liveness timeout. The stream
-//!   ends. Reconnect (`Client::reconnect`; a core that died must be started again with `Launcher::start`) and subscribe again,
+//!   ends. Reconnect (`Client::reconnect`) and subscribe again,
 //!   which takes a new snapshot.
 
 use crate::client::Client;

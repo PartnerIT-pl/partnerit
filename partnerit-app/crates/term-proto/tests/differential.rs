@@ -11,7 +11,7 @@
 //! * the private tmux server is ended through its own socket (`tmux -S <socket> kill-server`), also when the test
 //!   panics.
 //!
-//! Skipped (with a message) when `tmux`, the original driver or the bundled core is missing.
+//! Skipped (with a message) when `tmux` or the original driver is missing.
 // Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
 #![cfg(unix)]
 
@@ -363,7 +363,7 @@ async fn differential_against_tmux_sh() {
         eprintln!("SKIPPED differential_against_tmux_sh: tmux or {} is missing", source.display());
         return;
     }
-    let Some(fx) = Fx::new("differential").await else { return };
+    let fx = Fx::new().await;
     let orig = Original::new(&source);
 
     // Set up both sides: `tmux.sh local`, and a terminal of the same size here.

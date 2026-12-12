@@ -1,24 +1,19 @@
-//! Shared fixture: the core as a child of the test, the way the application starts it: a socket in a private
-//! temporary directory and a pipe as standard input whose write end the test holds. Driven with the application's
-//! own client library.
+//! Shared fixture: the pseudo-terminal library (`partnerit-pty`) served in the test's own process, reached through an
+//! `InProcessTransport` with the application's own client library, the way the program `partnerit-core` reaches it.
 #![allow(dead_code)]
 
 pub use partnerit_client as client;
 
-use client::{Client, ClientOptions, Output, Subscription, UnixTransport};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use client::{Client, ClientOptions, InProcessTransport, Output, Subscription};
+use partnerit_pty::server::Core as PtyCore;
+use std::ffi::OsString;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
-pub fn exe() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_partnerit-core"))
-}
-
-/// A private directory with a short path (socket paths are limited to about 100 bytes).
+/// A private directory with a short path.
 pub fn private_dir() -> tempfile::TempDir {
     let d = tempfile::Builder::new().prefix("pc-").tempdir_in("/tmp").unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -27,26 +22,15 @@ pub fn private_dir() -> tempfile::TempDir {
 }
 
 /// The environment programs see: nothing of the test's own, so a test cannot depend on the workstation.
-pub fn core_command(socket: &Path, home: &Path) -> Command {
-    let mut c = Command::new(exe());
-    c.arg("--socket")
-        .arg(socket)
-        .env_clear()
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .env("HOME", home)
-        .env("LANG", "C.UTF-8")
-        .env("SHELL", "/bin/sh")
-        .current_dir(home)
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit());
-    c
+fn environment(home: &std::path::Path) -> Vec<(OsString, OsString)> {
+    [("PATH", "/usr/local/bin:/usr/bin:/bin"), ("HOME", home.to_str().unwrap()), ("LANG", "C.UTF-8"), ("SHELL", "/bin/sh")]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect()
 }
 
 pub struct Core {
-    pub child: Option<Child>,
-    /// The parent pipe: the core stops when this is dropped.
-    pub stdin: Option<ChildStdin>,
-    pub socket: PathBuf,
+    pub pty: Arc<PtyCore>,
     pub dir: tempfile::TempDir,
     pub owner: String,
 }
@@ -88,88 +72,39 @@ pub fn session_members(sid: u32) -> Vec<u32> {
 }
 
 impl Core {
+    /// Needs a runtime: the library's heartbeat runs on it.
     pub fn start() -> Core {
         let dir = private_dir();
-        let socket = dir.path().join("core.sock");
-        let mut child = core_command(&socket, dir.path()).stdin(Stdio::piped()).spawn().unwrap();
-        let stdin = child.stdin.take();
-        let mut core = Core {
-            child: Some(child),
-            stdin,
-            socket,
-            dir,
-            owner: format!("test-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)),
-        };
-        let ok = wait_until(Duration::from_secs(10), || {
-            core.socket.exists() || core.child.as_mut().unwrap().try_wait().unwrap().is_some()
-        });
-        assert!(ok && core.socket.exists(), "the core did not start listening");
-        core
+        let pty = PtyCore::with_environment(environment(dir.path()), dir.path().to_path_buf());
+        Core { pty, dir, owner: format!("test-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)) }
     }
 
-    /// A core started by somebody else (a test's own parent process) listening on `socket`.
-    pub fn attach_to(socket: &Path, dir: tempfile::TempDir) -> Core {
-        assert!(wait_until(Duration::from_secs(10), || socket.exists()), "the core did not start listening");
-        Core {
-            child: None,
-            stdin: None,
-            socket: socket.to_path_buf(),
-            dir,
-            owner: format!("test-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)),
-        }
-    }
-
+    /// The pid of the process that holds the terminals: this test's.
     pub fn pid(&self) -> u32 {
-        self.child.as_ref().unwrap().id()
+        std::process::id()
     }
 
     pub async fn connect(&self) -> Client {
-        Client::connect(Arc::new(UnixTransport::new(&self.socket)), self.owner.clone(), ClientOptions::default()).await.unwrap()
+        let pty = self.pty.clone();
+        let transport = InProcessTransport::new(move |d| {
+            tokio::spawn(pty.clone().serve_connection(d.read, d.write));
+        });
+        Client::connect(Arc::new(transport), self.owner.clone(), ClientOptions::default()).await.unwrap()
     }
 
-    /// Waits for the core to exit (at most `timeout`); its exit status.
-    pub fn wait_exit(&mut self, timeout: Duration) -> Option<std::process::ExitStatus> {
-        let child = self.child.as_mut()?;
-        let end = Instant::now() + timeout;
-        loop {
-            if let Some(s) = child.try_wait().unwrap() {
-                self.child = None;
-                return Some(s);
-            }
-            if Instant::now() >= end {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    /// A raw byte stream to the library, for a client that speaks the framing itself.
+    pub fn raw_connection(&self) -> tokio::io::DuplexStream {
+        let (near, far) = tokio::io::duplex(256 * 1024);
+        let (r, w) = tokio::io::split(far);
+        tokio::spawn(self.pty.clone().serve_connection(r, w));
+        near
     }
 
-    /// Closes the parent pipe and checks that the core exits cleanly, removes its socket and leaves none of
-    /// `programs` (pids of terminals' programs, as sessions) behind.
-    pub fn finish(mut self, programs: &[u32]) {
-        self.stdin = None;
-        let s = self.wait_exit(Duration::from_secs(15)).expect("the core did not exit after its parent pipe closed");
-        assert!(s.success(), "the core's exit status: {s:?}");
-        assert!(!self.socket.exists(), "the socket was left behind");
+    /// Shuts the core down and checks that none of `programs` (pids of terminals' programs, as sessions) is left behind.
+    pub async fn finish(self, programs: &[u32]) {
+        self.pty.shutdown().await;
         for p in programs {
             assert!(wait_until(Duration::from_secs(5), || session_members(*p).is_empty()), "processes of session {p} left: {:?}", session_members(*p));
-        }
-    }
-}
-
-impl Drop for Core {
-    fn drop(&mut self) {
-        // A test failed before `finish`: close the parent pipe and wait; kill only the core this test started.
-        self.stdin = None;
-        if let Some(c) = self.child.as_mut() {
-            let end = Instant::now() + Duration::from_secs(10);
-            while c.try_wait().ok().flatten().is_none() {
-                if Instant::now() >= end {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
         }
     }
 }

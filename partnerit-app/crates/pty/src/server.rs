@@ -284,20 +284,6 @@ impl Core {
         }
     }
 
-    pub async fn serve(self: Arc<Self>, mut listener: crate::socket::Listener) {
-        loop {
-            match listener.accept().await {
-                Ok((r, w)) => {
-                    tokio::spawn(self.clone().serve_connection(r, w));
-                }
-                Err(e) => {
-                    crate::log(&format!("accept failed: {e}"));
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            }
-        }
-    }
-
     /// Serves one client over any pair of byte streams: the hello, then frames until either side ends.
     pub async fn serve_connection<R, W>(self: Arc<Self>, r: R, mut w: W)
     where

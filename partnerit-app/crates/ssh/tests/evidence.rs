@@ -28,9 +28,9 @@ fn container_fingerprints(sshd: &Sshd, scratch: &std::path::Path) -> BTreeSet<St
     out
 }
 
-async fn connect_and_read(test: &str, sshd: &Sshd) -> Option<(partnerit_systems::Evidence, serde_json::Value)> {
+async fn connect_and_read(sshd: &Sshd) -> (partnerit_systems::Evidence, serde_json::Value) {
     let script = Script::new();
-    let fx = Fx::new(test, script.clone(), |s| s.connect_wait = Duration::from_secs(60)).await?;
+    let fx = Fx::new(script.clone(), |s| s.connect_wait = Duration::from_secs(60)).await;
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);
     script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
     let target = Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap();
@@ -39,7 +39,7 @@ async fn connect_and_read(test: &str, sshd: &Sshd) -> Option<(partnerit_systems:
     let session = v["session"].as_str().unwrap().to_string();
     let ev = fx.mgr().host_evidence(&session).expect("the session holds evidence");
     fx.finish().await;
-    Some((ev, v))
+    (ev, v)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -48,7 +48,7 @@ async fn evidence_has_the_real_host_key_and_a_changed_key_is_noticed() {
     let Some(first) = Sshd::start(test) else { return };
     let scratch = tempfile::tempdir().unwrap();
     let real_first = container_fingerprints(&first, scratch.path());
-    let Some((ev1, result1)) = connect_and_read(test, &first).await else { return };
+    let (ev1, result1) = connect_and_read(&first).await;
 
     assert_eq!(ev1.address, format!("127.0.0.1:{}", first.port));
     assert_eq!(ev1.machine_name.as_deref(), Some(CONTAINER_HOSTNAME));
@@ -78,7 +78,7 @@ async fn evidence_has_the_real_host_key_and_a_changed_key_is_noticed() {
     assert_eq!(second.port, port);
     let real_second = container_fingerprints(&second, scratch.path());
     assert!(real_first.is_disjoint(&real_second), "the second container has the same keys");
-    let Some((ev2, _)) = connect_and_read(test, &second).await else { return };
+    let (ev2, _) = connect_and_read(&second).await;
     assert_eq!(ev2.address, ev1.address);
     assert!(!ev2.fingerprints.is_empty());
     for f in &ev2.fingerprints {

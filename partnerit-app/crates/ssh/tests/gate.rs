@@ -38,7 +38,7 @@ fn pending_summary(panel: &Panel, id: &ApprovalId) -> String {
 async fn destructive_commands_are_held_measured_decided_and_redeemed_once() {
     let Some(sshd) = Sshd::start("destructive_commands_are_held") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("destructive_commands_are_held", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let mut cfg = Config::new(Arc::new(partnerit_mcp::PassThroughRedactor), Some("partnerit-test-user".into()));
     cfg.hold_limit = LIMIT;
@@ -210,7 +210,7 @@ async fn destructive_commands_are_held_measured_decided_and_redeemed_once() {
 async fn the_tools_hold_and_redeem_through_the_mcp_host() {
     let Some(sshd) = Sshd::start("the_tools_hold_and_redeem_through_the_mcp_host") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("the_tools_hold_and_redeem_through_the_mcp_host", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
     let (svc, panel) = Approvals::new(fx.audit.clone(), Config::new(Arc::new(partnerit_mcp::PassThroughRedactor), Some("partnerit-test-user".into())));
     host.enable_approvals(svc.clone()).unwrap();
@@ -271,7 +271,7 @@ async fn the_tools_hold_and_redeem_through_the_mcp_host() {
 async fn a_changed_session_ends_the_approval() {
     let Some(sshd) = Sshd::start("a_changed_session_ends_the_approval") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("a_changed_session_ends_the_approval", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let (svc, panel) = Approvals::new(fx.audit.clone(), Config::new(Arc::new(partnerit_mcp::PassThroughRedactor), Some("partnerit-test-user".into())));
     m.set_approvals(svc.clone());
@@ -363,7 +363,7 @@ async fn a_changed_session_ends_the_approval() {
 async fn an_application_read_between_hold_and_redeem_keeps_the_approval() {
     let Some(sshd) = Sshd::start("an_application_read_keeps_the_approval") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("an_application_read_keeps_the_approval", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let (svc, panel) = Approvals::new(fx.audit.clone(), Config::new(Arc::new(partnerit_mcp::PassThroughRedactor), Some("partnerit-test-user".into())));
     m.set_approvals(svc.clone());

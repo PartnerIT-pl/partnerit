@@ -1,4 +1,4 @@
-//! The listening endpoint on Windows: a named pipe, `--pipe \\.\pipe\<name>`.
+//! The listening endpoint on Windows: a named pipe, `\\.\pipe\<name>`.
 //!
 //! It keeps the Unix socket's rule (a 0700 directory and a 0600 socket: only this user, only this machine) this way:
 //! - The pipe's DACL has one entry, full access for the user the core runs as, and inherits nothing (SDDL

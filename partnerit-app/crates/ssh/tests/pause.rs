@@ -25,7 +25,7 @@ fn exists(sshd: &Sshd, path: &str) -> bool {
 async fn a_paused_session_refuses_every_sending_tool_and_resumes_with_the_checks() {
     let Some(sshd) = Sshd::start("a_paused_session_refuses_every_sending_tool") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("a_paused_session_refuses_every_sending_tool", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let (c1, c2) = (conv(51), conv(52));
     let target = || Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap();
@@ -138,7 +138,7 @@ async fn a_paused_session_refuses_every_sending_tool_and_resumes_with_the_checks
 async fn an_approval_from_before_a_pause_is_withdrawn() {
     let Some(sshd) = Sshd::start("an_approval_from_before_a_pause_is_withdrawn") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("an_approval_from_before_a_pause_is_withdrawn", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let mut cfg = Config::new(Arc::new(partnerit_mcp::PassThroughRedactor), Some("partnerit-test-user".into()));
     cfg.hold_limit = Duration::from_secs(20);

@@ -1,8 +1,8 @@
 //! A host in several systems (epic job-1tm, work package 1tm.2).
 //!
 //! - `kb_note` follows the system rule: a host in several systems needs the system (`system_required`), a system the
-//!   host is not in is refused (`not_in_system`), each of its systems stores the note in that placement. Needs only the
-//!   bundled core (no container), skipped loudly without it.
+//!   host is not in is refused (`not_in_system`), each of its systems stores the note in that placement. Needs no
+//!   container.
 //! - The connect's `knowledge` has one digest per system, and the switches of the host and of each of its systems
 //!   apply together, against the SSH test container (`tests/sshd`, 127.0.0.1, removed at the end).
 
@@ -44,7 +44,7 @@ fn evidence() -> partnerit_systems::Evidence {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kb_note_names_the_system_of_a_host_in_several() {
     let script = Script::new();
-    let Some(fx) = Fx::new("kb_note_names_the_system_of_a_host_in_several", script, |_| {}).await else { return };
+    let fx = Fx::new(script, |_| {}).await;
     let data = tempfile::tempdir().unwrap();
     let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
     std::fs::create_dir_all(data.path().join("registry")).unwrap();
@@ -138,7 +138,7 @@ async fn a_host_in_several_systems_gets_a_digest_per_system_and_its_own_switches
     let name = "a_host_in_several_systems_gets_a_digest_per_system";
     let Some(sshd) = Sshd::start(name) else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new(name, script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let data = tempfile::tempdir().unwrap();
     let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());

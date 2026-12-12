@@ -1,5 +1,5 @@
 //! Attach: the paint, live bytes, input, size ownership, focus, flow control and the echo latency.
-// Unix only: Unix sockets, process groups and /proc. Windows has tests/windows.rs.
+// Unix only: process groups and /proc. Windows has tests/windows.rs.
 #![cfg(unix)]
 
 mod common;
@@ -9,7 +9,7 @@ use common::*;
 use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
+use tokio::io::DuplexStream;
 
 const T: Duration = Duration::from_secs(10);
 
@@ -49,7 +49,7 @@ async fn paint_then_live_bytes_in_order() {
     let want = c.read(&t.address, 0, common::client::HistoryPolicy::Refuse).await.unwrap().text;
     assert_eq!(p.screen().contents().trim_end(), want);
     drop((att, sub));
-    core.finish(&[]);
+    core.finish(&[]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -75,7 +75,7 @@ async fn input_resize_and_focus() {
     att.focus(true).unwrap();
     read_until(&mut sub, &mut buf, T, |b| contains(b, b"033   [   O 033   [   I")).await.unwrap();
     drop((att, sub));
-    core.finish(&[t.pid.unwrap()]);
+    core.finish(&[t.pid.unwrap()]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -110,7 +110,7 @@ async fn size_belongs_to_the_latest_active_attach() {
     assert!(wait_size(&c1, &t.address, (200, 120)).await);
     let screen = c1.read(&t.address, 0, common::client::HistoryPolicy::Refuse).await.unwrap().text;
     assert_eq!(screen, "xy", "typed and automatic input both reached the program");
-    core.finish(&[t.pid.unwrap()]);
+    core.finish(&[t.pid.unwrap()]).await;
 }
 
 async fn wait_size(c: &common::client::Client, t: &str, want: (u16, u16)) -> bool {
@@ -155,7 +155,7 @@ async fn echo_round_trip_is_fast() {
     assert!(p99 < Duration::from_millis(100), "p99 {p99:?}");
     assert!(median < Duration::from_millis(20), "median {median:?}");
     drop((att, sub));
-    core.finish(&[t.pid.unwrap()]);
+    core.finish(&[t.pid.unwrap()]).await;
 }
 
 // ---- a raw framed client, for what the library never does (withhold credit)
@@ -172,7 +172,7 @@ fn frame(ch: u32, kind: u8, p: &[u8]) -> Vec<u8> {
     v
 }
 
-async fn read_frame(s: &mut UnixStream) -> (u32, u8, Vec<u8>) {
+async fn read_frame(s: &mut DuplexStream) -> (u32, u8, Vec<u8>) {
     let mut h = [0u8; 9];
     s.read_exact(&mut h).await.unwrap();
     let len = u32::from_le_bytes([h[5], h[6], h[7], h[8]]) as usize;
@@ -181,8 +181,8 @@ async fn read_frame(s: &mut UnixStream) -> (u32, u8, Vec<u8>) {
     (u32::from_le_bytes([h[0], h[1], h[2], h[3]]), h[4], p)
 }
 
-async fn raw_attach(core: &Core, terminal: &str) -> (UnixStream, u32) {
-    let mut s = UnixStream::connect(&core.socket).await.unwrap();
+async fn raw_attach(core: &Core, terminal: &str) -> (DuplexStream, u32) {
+    let mut s = core.raw_connection();
     s.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{\"framed\":true,\"generation\":1}}\n").await.unwrap();
     let mut b = [0u8; 1];
     loop {
@@ -207,7 +207,7 @@ async fn raw_attach(core: &Core, terminal: &str) -> (UnixStream, u32) {
 
 /// DATA bytes on `channel` until nothing comes for `quiet`; frames that start with the paint's reset are counted
 /// separately.
-async fn drain(s: &mut UnixStream, channel: u32, quiet: Duration, credit: bool, out: &mut Vec<u8>) -> (usize, usize) {
+async fn drain(s: &mut DuplexStream, channel: u32, quiet: Duration, credit: bool, out: &mut Vec<u8>) -> (usize, usize) {
     let (mut bytes, mut paints) = (0, 0);
     while let Ok((ch, kind, p)) = tokio::time::timeout(quiet, read_frame(s)).await {
         assert_eq!((ch, kind), (channel, DATA), "only data");
@@ -266,5 +266,5 @@ async fn output_waits_for_credit_and_an_overflow_becomes_a_repaint() {
     s.write_all(&frame(ch, CLOSE, b"")).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(c.get(&t.address).await.unwrap().is_live());
-    core.finish(&[t.pid.unwrap()]);
+    core.finish(&[t.pid.unwrap()]).await;
 }

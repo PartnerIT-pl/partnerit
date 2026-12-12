@@ -25,6 +25,8 @@ tokio = { version = "1", features = ["rt", "sync", "time"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "net", "io-util"] }
 partnerit-core-client = { path = "../core-client" }
+# The pseudo-terminal library the shared SSH fixture serves in the test's own process (`../ssh/tests/common`).
+partnerit-pty = { path = "../pty" }
 partnerit-term-proto = { path = "../term-proto" }
 # The tests call the tools through the host as the test driver does; dev-dependency only, absent from the application.
 partnerit-mcp = { path = "../mcp", features = ["test-driver"] }

@@ -1,53 +1,28 @@
 # partnerit-core protocol
 
-This is the complete description of how a client talks to `partnerit-core`: how the core is started, the wire format,
+This is the complete description of how a client talks to the pseudo-terminals of `partnerit-core`: where the protocol runs, the wire format,
 every method, the attach and events streams, and what the core does with the programs it runs. Where the core
 deliberately behaves differently from the terminal core the application used before ("the previous core"), the
 difference is stated next to the behaviour and summarised at the end.
 
-## 1. Starting and stopping the core
+## 1. Where the protocol runs
 
-```
-partnerit-core --socket <path> [--no-parent-watch] [--verbose]          (Linux, macOS)
-partnerit-core --pipe \\.\pipe\<name> [--no-parent-watch] [--verbose]    (Windows)
-```
+The pseudo-terminals are held by the program `partnerit-core` itself, in its own process: the library `partnerit-pty`
+serves this protocol over any pair of asynchronous byte streams (`Core::serve_connection`), and the services of the
+program reach it through an in-memory stream (`InProcessTransport` in `partnerit-core-client`). There is no second
+process, no socket and no named pipe between the services and the terminals, so nothing here is reachable from outside
+the program. The window reaches the program over its own link, not this protocol (`crates/link/PROTOCOL.md`).
 
-The application starts the core as its own child process. The core stays in the foreground, never detaches, keeps
-nothing on disk and adopts nothing from an earlier run.
+The library keeps nothing on disk for its protocol and adopts nothing from an earlier run.
 
-**Standard input is the parent pipe.** The parent creates a pipe, gives the read end to the core as standard input,
-keeps the write end open for as long as it lives and never writes to it. The write end must not be inherited by any
-other process (Rust's standard library opens pipes close-on-exec, so `Stdio::piped()` is right). When the parent ends
-for any reason, SIGKILL and crashes included, the operating system closes the write end, the core reads end-of-file
-and shuts down. A terminal, a regular file or `/dev/null` as standard input is refused at start (exit code 2), unless
-`--no-parent-watch` is given (for manual runs only; the core then stops only by a signal or `server.stop`).
-
-**The socket.** `--socket` is an absolute path of at most 103 bytes. Its directory must be a real directory (not a
-symbolic link), owned by the user the core runs as, with no permissions for the group or others (mode 0700). The core
-creates the socket with mode 0600. A socket file left at the path by a core that was killed is replaced; a socket on
-which a process is listening, or any other file at the path, is refused (exit code 2). The core removes the socket when
-it exits.
-
-**The named pipe (Windows).** `--pipe` names a local pipe, `\\.\pipe\<name>` (at most 256 characters). The core creates
-it for the user it runs as only (a DACL with one entry, full access for that user; the default DACL of a pipe would also
-give read access to Everyone), refuses remote clients (`PIPE_REJECT_REMOTE_CLIENTS`) and creates its first instance with
-`FILE_FLAG_FIRST_PIPE_INSTANCE`, so a name that any process already uses is refused (exit code 2) instead of shared.
-Between clients one instance of the core's own always waits, so the name is never free while the core runs. The
-application chooses a new name with 128 random bits for every start and connects only when the pipe's server process
-(`GetNamedPipeServerProcessId`) is the core it started. A pipe is not a file: nothing is left to remove at exit. On
-Windows the parent pipe is an anonymous pipe; reading it fails with `ERROR_BROKEN_PIPE` once the parent has ended,
-which counts as end-of-file. Ctrl+C, Ctrl+Break and closing the console stand in for the signals below.
-
-**Shutdown.** The core shuts down when the parent pipe reaches end-of-file, on SIGTERM, SIGINT or SIGHUP, and after
-`server.stop`. It stops accepting connections and removes the socket; ends every running program (section 7); sends
-CLOSE with the reason `server_stop` on every attach and events channel; writes what is queued to the clients (at most
-one second); and exits with code 0.
-
-**Exit codes.** 0 after a shutdown; 2 for a bad command line, a refused standard input or a refused socket; 1 if the
-signal handlers cannot be installed.
+**Shutdown.** The terminals end with the program (`partnerit-core serve` ends on SIGTERM, SIGINT or SIGHUP and after
+`partnerit-core stop`). `server.stop` ends every running program (section 7) and sends CLOSE with the reason
+`server_stop` on every attach and events channel; the library then resolves `Core::exit_requested` with the reason
+`server.stop` and leaves it to whoever holds the library to end the process (`partnerit-core serve` does not wait on
+it).
 
 **Logging.** Lines on standard error, prefixed `partnerit-core[<pid>]:`. Errors are always logged, connections and
-lifetime events only with `--verbose`. Terminal content and program arguments are never logged.
+lifetime events only with `--verbose` of `partnerit-core serve`. Terminal content and program arguments are never logged.
 
 **Environment.** The core reads no variables of its own and exports none to its programs (the previous core exported
 `*_TERMINAL_ID`, `*_TERMINAL_SOCKET`, `*_SCOPE` and `*_SESSION` variables; nothing in the application reads them).
@@ -55,7 +30,7 @@ Variables whose names start with `PARTNERIT_` are removed from the environment p
 
 ## 2. Connection
 
-A client connects to the socket and sends one line of JSON (the hello), ending with `\n`:
+A client opens a byte stream to the library and sends one line of JSON (the hello), ending with `\n`:
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"hello","params":{"framed":true,"generation":1}}
@@ -357,8 +332,8 @@ attached. Every other query passes through to the clients, whose terminals answe
 
 ## 10. Differences from the previous core
 
-* Started as a child on an explicit socket in a private directory; ends with its parent through the parent pipe.
-  No server daemon, sessions, systemd units, state files, adoption of programs after a restart or marker files.
+* Runs inside the program `partnerit-core`, reached over an in-memory stream. No server daemon, sessions, systemd units,
+  state files, adoption of programs after a restart or marker files.
 * No exported variables in programs' environments.
 * Paints keep wrapped rows joined (5.2).
 * `terminal.read` never scrolls a full-screen program (`stitched` does not exist).

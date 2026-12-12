@@ -3,7 +3,7 @@
 //! A viewer that joins late or falls behind gets a paint of its own (a private `observe` channel). The first
 //! subscriber of the shared channel must see none of it: no `Repaint`, no gap, no duplicate. Every late viewer's
 //! screen, rebuilt from its paint and the bytes after it, must equal the first subscriber's screen.
-// Unix only: Unix sockets, process groups and /proc. Windows has tests/windows.rs.
+// Unix only: process groups and /proc. Windows has tests/windows.rs.
 #![cfg(unix)]
 
 mod common;
@@ -304,5 +304,5 @@ async fn late_and_lagged_viewers_leave_the_shared_stream_alone() {
     assert_eq!(client.get(&t.address).await.unwrap().cols, 90, "observe channels never resized the terminal");
 
     drop((att, main, late, slow, joined, alt));
-    core.finish(&[t.pid.unwrap()]);
+    core.finish(&[t.pid.unwrap()]).await;
 }

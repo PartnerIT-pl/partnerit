@@ -1,4 +1,4 @@
-//! job-8vg.52: late and lagged viewers of one terminal, against the bundled `partnerit-core` started privately for the test.
+//! job-8vg.52: late and lagged viewers of one terminal, against the pseudo-terminal library served in the test's own process.
 //!
 //! A viewer that joins late or falls behind gets a paint of its own (a private `observe` channel). The first
 //! subscriber of the shared channel must see none of it: no `Repaint`, no gap, no duplicate. Every late viewer's
@@ -179,7 +179,7 @@ fn count(s: &vt100::Screen, t: &str) -> usize {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn late_and_lagged_viewers_leave_the_shared_stream_alone() {
-    let Some(fx) = Fx::new("viewers").await else { return };
+    let fx = Fx::new().await;
     let client = fx.connect().await;
     let t = client.run(RunSpec::argv(["/bin/bash", "--norc", "--noprofile"])).await.unwrap();
     let mut opts = AttachOptions::new(COLS, ROWS);

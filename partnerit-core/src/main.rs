@@ -6,13 +6,10 @@
 //! directories of a test or development core instead. It runs until a signal (TERM, INT, HUP), then ends the services
 //! and every program of its terminals and removes the socket. `partnerit-core start` attaches to the running core or
 //! starts it detached; `partnerit-core stop` stops it.
-//!
-//! `partnerit-core --socket <path>` serves only the pseudo-terminals, on that socket, with the terminal protocol of
-//! `PROTOCOL.md`, for as long as its parent keeps standard input open: the programs and tests that drive pseudo-terminals
-//! directly use it (`partnerit-core-client`'s launcher).
 
-use partnerit_pty::{debug, lifetime, log, server, set_verbose, socket};
+use partnerit_pty::{debug, log, server, set_verbose};
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -28,7 +25,6 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
        partnerit-core windows revoke <key> [--data-dir <dir>]
        partnerit-core config show [--on-demand] [settings]
        partnerit-core front [--listen <address>] [--system-config <file>] [--handoff <socket>] [--verbose]
-       partnerit-core --socket <path> [--no-parent-watch] [--verbose]
 
   serve                The whole core: terminals, services and the link to a window, accepted only from the window
                        keys listed in authorized_windows in the data directory, or from a window that proves the
@@ -102,67 +98,40 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
                        linked to it, it starts partnerit-core@<account>.service and waits for that core. It sees no
                        plaintext and holds no key. --listen (else listen in [front], else [::]:7443) is the address.
 
-  --socket <path>      Unix socket to listen on. Its directory must belong to this user and have mode 0700.
-                       The socket gets mode 0600 and is removed when the core exits.
-  --no-parent-watch    Do not treat end-of-file on standard input as the parent being gone (manual runs only;
-                       the core then runs until a signal or server.stop).
   --verbose            Log connections and lifetime events (never terminal content).
   --version, --help
-
-Standard input must be a pipe whose write end the parent keeps open and never writes to. When the parent ends,
-also by SIGKILL, the pipe reaches end-of-file and the core ends every program it started and exits.
 ";
 
 #[cfg(windows)]
 const HELP: &str = "\
-partnerit-core: pseudo-consoles for the PartnerIT application
+partnerit-core: the PartnerIT core
 
-Usage: partnerit-core --pipe \\\\.\\pipe\\<name> [--no-parent-watch] [--verbose]
+The core does not run on Windows yet: serve, start, stop and stdio are not available there (a core on Windows is to
+be reached over RDP or WSS).
 
-  --pipe <name>        Named pipe to listen on, created for this user only and refused when any process already
-                       has a pipe of that name. Choose a name nobody can guess.
-  --no-parent-watch    Do not treat end-of-file on standard input as the parent being gone (manual runs only;
-                       the core then runs until Ctrl+C, Ctrl+Break or server.stop).
-  --verbose            Log connections and lifetime events (never terminal content).
-  --version, --help
-
-Standard input must be a pipe whose write end the parent keeps open and never writes to. When the parent ends,
-also when it is killed, the pipe breaks and the core ends every program it started and exits.
+Usage: partnerit-core --version | --help
 ";
 
-/// The command-line flag that names where the core listens.
-#[cfg(unix)]
-const ENDPOINT_FLAG: &str = "--socket";
-#[cfg(windows)]
-const ENDPOINT_FLAG: &str = "--pipe";
-
-struct Args {
-    /// The Unix socket's path, or on Windows the pipe's name.
-    socket: PathBuf,
-    parent_watch: bool,
-}
-
-fn args() -> Result<Args, String> {
-    let mut socket = None;
-    let mut parent_watch = true;
-    let mut it = std::env::args_os().skip(1);
-    while let Some(a) = it.next() {
-        match a.to_str() {
-            Some(f) if f == ENDPOINT_FLAG => socket = Some(PathBuf::from(it.next().ok_or(format!("{ENDPOINT_FLAG} needs a value"))?)),
-            Some("--no-parent-watch") => parent_watch = false,
-            Some("--verbose") => set_verbose(true),
-            Some("--version") => {
-                println!("{} {}", server::NAME, server::VERSION);
-                std::process::exit(0);
-            }
-            Some("--help") | Some("-h") => {
-                print!("{HELP}");
-                std::process::exit(0);
-            }
-            _ => return Err(format!("unknown argument {a:?}; see --help")),
+/// The options that need no subcommand: `--version` and `--help`.
+fn top_level() -> i32 {
+    match std::env::args_os().nth(1).as_deref().and_then(|a| a.to_str()) {
+        Some("--version") => {
+            println!("{} {}", server::NAME, server::VERSION);
+            0
+        }
+        Some("--help") | Some("-h") => {
+            print!("{HELP}");
+            0
+        }
+        Some(a) => {
+            log(&format!("unknown argument {a:?}; see --help"));
+            2
+        }
+        None => {
+            log("a command is required; see --help");
+            2
         }
     }
-    Ok(Args { socket: socket.ok_or(format!("{ENDPOINT_FLAG} is required; see --help"))?, parent_watch })
 }
 
 fn main() {
@@ -175,26 +144,8 @@ fn main() {
         Some("windows") => std::process::exit(windows_main()),
         Some("config") => std::process::exit(config_main()),
         Some("front") => std::process::exit(front_main()),
-        _ => {}
+        _ => std::process::exit(top_level()),
     }
-    let args = match args() {
-        Ok(a) => a,
-        Err(e) => {
-            log(&e);
-            std::process::exit(2);
-        }
-    };
-    if args.parent_watch {
-        if let Err(e) = lifetime::check_parent_pipe() {
-            log(&e);
-            std::process::exit(2);
-        }
-    }
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime");
-    let code = rt.block_on(run(args));
-    // Tasks still blocked on a terminal must not keep the process.
-    rt.shutdown_timeout(Duration::from_millis(100));
-    std::process::exit(code);
 }
 
 /// Resolves with the name of the first stop signal: SIGTERM, SIGINT or SIGHUP.
@@ -213,60 +164,6 @@ fn stop_signals() -> Option<impl std::future::Future<Output = &'static str>> {
             _ = hup.recv() => "SIGHUP",
         }
     })
-}
-
-/// Windows: the console's control events stand in for the signals (the application starts the core without a
-/// window, so they come only from a manual run or from the system closing the console).
-#[cfg(windows)]
-fn stop_signals() -> Option<impl std::future::Future<Output = &'static str>> {
-    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
-    let (Ok(mut c), Ok(mut b), Ok(mut close)) = (ctrl_c(), ctrl_break(), ctrl_close()) else {
-        return None;
-    };
-    Some(async move {
-        tokio::select! {
-            _ = c.recv() => "Ctrl+C",
-            _ = b.recv() => "Ctrl+Break",
-            _ = close.recv() => "console closed",
-        }
-    })
-}
-
-async fn run(args: Args) -> i32 {
-    let (listener, guard) = match socket::bind_private(&args.socket) {
-        Ok(x) => x,
-        Err(e) => {
-            log(&e);
-            return 2;
-        }
-    };
-    let Some(signals) = stop_signals() else {
-        log("cannot install signal handlers");
-        return 1;
-    };
-    let core = server::Core::new();
-    debug(&format!("listening, run {}", core.id));
-    let serve = tokio::spawn(core.clone().serve(listener));
-    let parent = async {
-        if args.parent_watch {
-            lifetime::parent_gone().await
-        } else {
-            std::future::pending().await
-        }
-    };
-    let why = tokio::select! {
-        _ = parent => "the parent is gone",
-        s = signals => s,
-        r = core.exit_requested() => r,
-    };
-    debug(&format!("stopping: {why}"));
-    // New clients are refused from here on; the socket file goes with the guard.
-    serve.abort();
-    drop(guard);
-    core.shutdown().await;
-    core.flush(Duration::from_secs(1)).await;
-    debug("stopped");
-    0
 }
 
 /// How long `partnerit-core stop` waits for the core to end its programs and exit.

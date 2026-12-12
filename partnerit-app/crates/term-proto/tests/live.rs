@@ -1,5 +1,5 @@
-//! Live tests on local shells in a private bundled core. Each test has its own core, stops it at the end and
-//! asserts that nothing of it is left.
+//! Live tests on local shells in pseudo-terminals served in the test's own process. Each test has its own core, shuts it
+//! down at the end and asserts that nothing of it is left.
 // Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
 #![cfg(unix)]
 
@@ -83,7 +83,7 @@ async fn run(s: &TermSession, cmd: &str) -> partnerit_term_proto::RunOutput {
 #[tokio::test(flavor = "multi_thread")]
 async fn run_basics() {
     for sh in installed_shells() {
-        let Some(fx) = Fx::new("run_basics_on_bash").await else { return };
+        let fx = Fx::new().await;
         let s = sh.open(&fx, test_config()).await;
 
         let o = run(&s, "echo hello").await;
@@ -139,7 +139,7 @@ async fn run_basics() {
 #[tokio::test(flavor = "multi_thread")]
 async fn long_output_about_200_kb() {
     for sh in installed_shells() {
-        let Some(fx) = Fx::new("long_output_about_200_kb").await else { return };
+        let fx = Fx::new().await;
         let s = sh.open(&fx, test_config()).await;
         // 40000 lines, about 229 KB: far past tmux's default history of 2000 lines (where the original loses the
         // start marker and reports a protocol error).
@@ -162,7 +162,7 @@ async fn long_output_about_200_kb() {
 #[tokio::test(flavor = "multi_thread")]
 async fn program_waiting_for_input_is_refused_not_typed_into() {
     for sh in installed_shells() {
-        let Some(fx) = Fx::new("program_waiting_for_input").await else { return };
+        let fx = Fx::new().await;
         let s = sh.open(&fx, test_config()).await;
         run(&s, "true").await; // detect the shell first
 
@@ -211,7 +211,7 @@ async fn program_waiting_for_input_is_refused_not_typed_into() {
 #[tokio::test(flavor = "multi_thread")]
 async fn full_screen_program_is_detected_by_the_alternate_screen() {
     for sh in installed_shells() {
-        let Some(fx) = Fx::new("full_screen_program").await else { return };
+        let fx = Fx::new().await;
         let s = sh.open(&fx, test_config()).await;
         run(&s, "seq 1 1000 > numbers.txt").await;
         s.send_raw("less numbers.txt", None).await.unwrap();
@@ -257,7 +257,7 @@ async fn full_screen_program_is_detected_by_the_alternate_screen() {
 #[tokio::test(flavor = "multi_thread")]
 async fn timeout_marks_dirty_and_recovery_works() {
     for sh in installed_shells() {
-        let Some(fx) = Fx::new("timeout_dirty_recovery").await else { return };
+        let fx = Fx::new().await;
         let s = sh.open(&fx, test_config()).await;
         run(&s, "true").await;
 
@@ -297,7 +297,7 @@ async fn timeout_marks_dirty_and_recovery_works() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn shell_detection_on_installed_shells() {
-    let Some(fx) = Fx::new("shell_detection").await else { return };
+    let fx = Fx::new().await;
     let mut tested = Vec::new();
     for sh in installed_shells() {
         let name = sh.name;
@@ -318,7 +318,7 @@ async fn shell_detection_on_installed_shells() {
 #[tokio::test(flavor = "multi_thread")]
 async fn capture_since_baseline() {
     for sh in installed_shells() {
-        let Some(fx) = Fx::new("capture_since_baseline").await else { return };
+        let fx = Fx::new().await;
         let s = sh.open(&fx, test_config()).await;
         run(&s, "echo BEFORE-BASELINE").await;
         let b = s.baseline();
@@ -355,7 +355,7 @@ impl partnerit_term_proto::PreSendCheck for BlockWord {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pre_send_check_blocks_before_typing() {
-    let Some(fx) = Fx::new("pre_send_check").await else { return };
+    let fx = Fx::new().await;
     let cfg = partnerit_term_proto::SessionConfig { pre_send: std::sync::Arc::new(BlockWord("forbidden-word")), ..test_config() };
     let s = fx.session(BASH, None, cfg).await;
     for e in [
@@ -378,7 +378,7 @@ async fn pre_send_check_blocks_before_typing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn late_subscriber_gets_a_repaint_and_a_closed_terminal_is_reported() {
-    let Some(fx) = Fx::new("late_subscriber").await else { return };
+    let fx = Fx::new().await;
     let client = fx.client();
     let mut spec = partnerit_core_client::RunSpec::argv(BASH.iter().copied());
     spec.env = fx.shell_env(None);
@@ -408,7 +408,7 @@ async fn late_subscriber_gets_a_repaint_and_a_closed_terminal_is_reported() {
 /// returns its complete output and exit code and the terminal stays clean.
 #[tokio::test(flavor = "multi_thread")]
 async fn viewers_joining_and_lagging_do_not_break_a_running_command() {
-    let Some(fx) = Fx::new("viewers_during_a_command").await else { return };
+    let fx = Fx::new().await;
     let s = std::sync::Arc::new(fx.session(BASH, Some("$ "), test_config()).await);
     run(&s, "true").await;
     let generation = s.baseline().generation;
@@ -468,7 +468,7 @@ async fn viewers_joining_and_lagging_do_not_break_a_running_command() {
 #[tokio::test(flavor = "multi_thread")]
 async fn background_jobs_with_ownership() {
     for sh in installed_shells() {
-        let Some(fx) = Fx::new("background_jobs").await else { return };
+        let fx = Fx::new().await;
         let s = sh.open(&fx, test_config()).await;
         let a = partnerit_identity::ConversationId::external("partnerit-test-conv-a1").unwrap();
         let b = partnerit_identity::ConversationId::external("partnerit-test-conv-b2").unwrap();
@@ -551,7 +551,7 @@ async fn background_jobs_with_ownership() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn terminal_ending_during_a_command() {
-    let Some(fx) = Fx::new("terminal_ending_during_a_command").await else { return };
+    let fx = Fx::new().await;
     let s = fx.session(BASH, None, test_config()).await;
     run(&s, "true").await;
     // The shell exits inside the command: no end marker ever comes. The run ends at once with the original's
@@ -586,7 +586,7 @@ fn tab_file(lines: usize) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn tabs_come_back_byte_for_byte() {
-    let Some(fx) = Fx::new("tabs_come_back_byte_for_byte").await else { return };
+    let fx = Fx::new().await;
     let s = fx.session(BASH, Some("$ "), test_config()).await;
     for (name, lines) in [("small.txt", 16), ("tabs.txt", 3000)] {
         let content = tab_file(lines);
@@ -628,7 +628,7 @@ async fn tabs_come_back_byte_for_byte() {
 /// program. The session waits for a reaction, then marks the terminal dirty and types nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn raw_input_not_yet_shown_holds_back_the_next_command() {
-    let Some(fx) = Fx::new("raw_input_not_yet_shown").await else { return };
+    let fx = Fx::new().await;
     let cfg = partnerit_term_proto::SessionConfig { raw_echo_wait: Duration::from_millis(1500), ..test_config() };
     let s = fx.session(BASH, Some("$ "), cfg).await;
     run(&s, "true").await;

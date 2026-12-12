@@ -1,5 +1,5 @@
 //! The methods of the core, driven through the application's client library.
-// Unix only: Unix sockets, process groups and /proc. Windows has tests/windows.rs.
+// Unix only: process groups and /proc. Windows has tests/windows.rs.
 #![cfg(unix)]
 
 mod common;
@@ -36,7 +36,7 @@ async fn hello_and_status() {
     c.kill(&t.address).await.unwrap();
     let s = c.server_status().await.unwrap();
     assert_eq!((s.live, s.finished), (0, 1));
-    core.finish(&[t.pid.unwrap()]);
+    core.finish(&[t.pid.unwrap()]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -114,7 +114,7 @@ async fn run_list_get_label_kill_rm() {
     c.rm("t1").await.unwrap();
     assert_eq!(rpc_kind(&c.get("t1").await.unwrap_err()).as_deref(), Some("not_found"));
     assert_eq!(c.list_owned(true).await.unwrap().len(), 2);
-    core.finish(&[pid, u.pid.unwrap(), t3.pid.unwrap()]);
+    core.finish(&[pid, u.pid.unwrap(), t3.pid.unwrap()]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -141,7 +141,7 @@ async fn errors_have_kinds() {
         Error::Rpc(r) => assert!(r.hint().is_some(), "errors carry a hint"),
         other => panic!("{other}"),
     }
-    core.finish(&[]);
+    core.finish(&[]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -182,7 +182,7 @@ async fn exit_code_signal_and_close_reasons() {
     screen_until(&c, &t.address, "READY", T).await;
     let k = c.kill(&t.address).await.unwrap();
     assert_eq!((k.reason.as_deref(), k.exit_code, k.signal), (Some("killed"), Some(0), None));
-    core.finish(&[]);
+    core.finish(&[]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -225,7 +225,7 @@ async fn read_with_each_history_policy() {
     assert_eq!(rec.exit_code, Some(255));
     let r = c.read(&t3.address, 200, HistoryPolicy::Allow).await.unwrap();
     assert_eq!(r.text, "ssh: connect to host failed");
-    core.finish(&[]);
+    core.finish(&[]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -248,7 +248,7 @@ async fn programs_get_a_plain_environment() {
     spec.size = Some((0, 5000));
     let t = c.run(spec).await.unwrap();
     assert_eq!((t.cols, t.rows), (1, 1000));
-    core.finish(&[]);
+    core.finish(&[]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -262,7 +262,7 @@ async fn queries_are_answered_without_a_viewer() {
     let t = c.run(RunSpec::argv(["sh", "-c", script])).await.unwrap();
     let s = screen_until(&c, &t.address, "CPR[", T).await;
     assert!(s.starts_with("DA[033[?62;22c]CPR[033[3;5R]"), "{s}");
-    core.finish(&[]);
+    core.finish(&[]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -302,12 +302,12 @@ async fn events_follow_the_terminals() {
     assert_eq!(got[3].1["exit_code"], 3);
     assert_eq!(got[3].1["reason"], "exited");
     drop(att);
-    core.finish(&[early.pid.unwrap()]);
+    core.finish(&[early.pid.unwrap()]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn server_stop_ends_programs_and_the_core() {
-    let mut core = Core::start();
+async fn server_stop_ends_programs_and_asks_the_core_to_exit() {
+    let core = Core::start();
     let c = core.connect().await;
     let t = c.run(RunSpec::argv(["sh", "-c", "trap '' HUP; sleep 1000 & wait"])).await.unwrap();
     let (_att, mut sub) = c.attach(&t.address, AttachOptions::new(80, 24)).await.unwrap();
@@ -322,8 +322,8 @@ async fn server_stop_ends_programs_and_the_core() {
         }
     }
     assert_eq!(reason.as_deref(), Some("server_stop"));
-    let s = core.wait_exit(T).expect("the core exits after server.stop");
-    assert!(s.success());
-    assert!(!core.socket.exists());
-    assert!(session_members(pid).is_empty(), "{:?}", session_members(pid));
+    let why = tokio::time::timeout(T, core.pty.exit_requested()).await.expect("the core asks to exit after server.stop");
+    assert_eq!(why, "server.stop");
+    core.pty.flush(T).await;
+    assert!(wait_until(T, || session_members(pid).is_empty()), "{:?}", session_members(pid));
 }

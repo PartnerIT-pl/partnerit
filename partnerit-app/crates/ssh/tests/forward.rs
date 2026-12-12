@@ -83,7 +83,7 @@ fn tunnel_sockets(dir: &Path) -> Vec<String> {
 async fn a_tunnel_carries_traffic_and_is_closed_once() {
     let Some(sshd) = Sshd::start("a_tunnel_carries_traffic_and_is_closed_once") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("a_tunnel_carries_traffic_and_is_closed_once", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);
     script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
@@ -138,7 +138,7 @@ async fn a_tunnel_carries_traffic_and_is_closed_once() {
 async fn a_tunnel_whose_ssh_exits_ends_with_its_last_line() {
     let Some(sshd) = Sshd::start("a_tunnel_whose_ssh_exits_ends_with_its_last_line") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("a_tunnel_whose_ssh_exits_ends_with_its_last_line", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);
     script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
@@ -168,7 +168,7 @@ async fn a_tunnel_whose_ssh_exits_ends_with_its_last_line() {
 async fn tunnel_failures_say_why_and_leave_nothing_running() {
     let Some(sshd) = Sshd::start("tunnel_failures_say_why_and_leave_nothing_running") else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new("tunnel_failures_say_why_and_leave_nothing_running", script.clone(), |s| s.connect_wait = Duration::from_secs(15)).await else { return };
+    let fx = Fx::new(script.clone(), |s| s.connect_wait = Duration::from_secs(15)).await;
     let m = fx.mgr().clone();
     let c = conv(1);
 
@@ -220,7 +220,7 @@ async fn tunnel_failures_say_why_and_leave_nothing_running() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_login_that_ends_before_the_terminal_is_attached_reports_ssh_last_lines() {
     let script = Script::new();
-    let Some(fx) = Fx::new("a_login_that_ends_before_the_terminal_is_attached_reports_ssh_last_lines", script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     // A port that was free a moment ago: nothing listens on it.
     let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();

@@ -32,6 +32,8 @@ time = { version = "0.3", default-features = false, features = ["std"] }
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "net", "io-util"] }
 tempfile = "3"
+# The pseudo-terminal library the tests serve in their own process (`tests/common`).
+partnerit-pty = { path = "../pty" }
 # The tests call tools through the host as the test driver does; dev-dependency only, absent from the application.
 partnerit-mcp = { path = "../mcp", features = ["test-driver"] }
 # Scripted decisions in place of the window's approval panel; dev-dependency only.

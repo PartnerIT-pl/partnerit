@@ -56,8 +56,6 @@ pub enum Error {
     HistoryReadRefused,
     #[error("not supported by this attach: {0}")]
     Unsupported(&'static str),
-    #[error("could not start the core: {0}")]
-    Launch(String),
     #[error("the terminal closed before the first paint: {0}")]
     ClosedEarly(String),
 }

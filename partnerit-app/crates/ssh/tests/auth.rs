@@ -8,7 +8,7 @@
 //! is left and that no password, code or passphrase is in any file of the test's state directory.
 //!
 //! Every password, code and seed is a visibly fake value of the container; the key pair is generated here, in a
-//! temporary directory. Skipped with a printed reason when Docker or the bundled core is missing.
+//! temporary directory. Skipped with a printed reason when Docker is missing.
 // Unix-only test: Unix permissions, sockets or signals (job-8vg.26).
 #![cfg(unix)]
 
@@ -120,7 +120,7 @@ async fn second_factor() {
 
     // The right password and code: two questions with their own texts; READY.
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), kbd).await else { return };
+    let fx = Fx::new(script.clone(), kbd).await;
     let m = fx.mgr().clone();
     script.push(PromptKind::KeyboardInteractive, Answer::Text(MFA_PASSWORD));
     script.push(PromptKind::KeyboardInteractive, Answer::Text(CODE_1));
@@ -138,14 +138,11 @@ async fn second_factor() {
 
     // A wrong code with one attempt allowed: authentication failure, not a time-out; nothing typed.
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |s| {
+    let fx = Fx::new(script.clone(), |s| {
         kbd(s);
         opts(s, &[("NumberOfPasswordPrompts", "1")]);
     })
-    .await
-    else {
-        return;
-    };
+    .await;
     script.push(PromptKind::KeyboardInteractive, Answer::Text(MFA_PASSWORD));
     script.push(PromptKind::KeyboardInteractive, Answer::Text(WRONG_CODE));
     let t0 = Instant::now();
@@ -160,14 +157,11 @@ async fn second_factor() {
     // ssh's default attempts: after a wrong code the server asks again from the password; the human retries and gets
     // in.
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |s| {
+    let fx = Fx::new(script.clone(), |s| {
         kbd(s);
         opts(s, &[("NumberOfPasswordPrompts", "")]);
     })
-    .await
-    else {
-        return;
-    };
+    .await;
     for a in [MFA_PASSWORD, WRONG_CODE, MFA_PASSWORD, CODE_2] {
         script.push(PromptKind::KeyboardInteractive, Answer::Text(a));
     }
@@ -210,7 +204,7 @@ async fn key_with_passphrase() {
 
     // A wrong passphrase, then the right one.
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |s| key_opts(s, &key)).await else { return };
+    let fx = Fx::new(script.clone(), |s| key_opts(s, &key)).await;
     script.push(PromptKind::Passphrase, Answer::Text(WRONG_PASSWORD));
     script.push(PromptKind::Passphrase, Answer::Text(PASSPHRASE));
     let v = fx.mgr().connect(&conv(1), target("keyuser", sshd.port), None, false, None).await.unwrap();
@@ -225,7 +219,7 @@ async fn key_with_passphrase() {
 
     // Cancel: one question, the attempt ends with cancelled_by_user.
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |s| key_opts(s, &key)).await else { return };
+    let fx = Fx::new(script.clone(), |s| key_opts(s, &key)).await;
     script.push(PromptKind::Passphrase, Answer::Cancel);
     let f = failed(fx.mgr().connect(&conv(2), target("keyuser", sshd.port), None, false, None).await, "cancelled_by_user");
     assert!(f.message.contains("the user cancelled the password window"), "{}", f.message);
@@ -243,9 +237,7 @@ async fn password_cancel_wrong_and_locked() {
     let Some(sshd) = Sshd::start_auth(test, &[]) else { return };
     // ssh's default of three attempts: a cancel must not lead to further windows (job-8vg.12, item 1).
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |s| opts(s, &[("NumberOfPasswordPrompts", ""), ("StrictHostKeyChecking", "no")])).await else {
-        return;
-    };
+    let fx = Fx::new(script.clone(), |s| opts(s, &[("NumberOfPasswordPrompts", ""), ("StrictHostKeyChecking", "no")])).await;
     let m = fx.mgr().clone();
 
     script.push(PromptKind::Password, Answer::Cancel);
@@ -282,7 +274,7 @@ async fn password_cancel_wrong_and_locked() {
     drop(m);
     fx.finish_checked(ALL_SECRETS).await;
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await else { return };
+    let fx = Fx::new(script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await;
     script.push(PromptKind::Password, Answer::Text(LOCKED_PASSWORD));
     failed(fx.mgr().connect(&conv(2), target("locked", sshd.port), None, false, None).await, "authentication_failed");
     nothing_typed(&fx);
@@ -296,7 +288,7 @@ async fn host_keys_unknown_and_changed() {
     let test = "host_keys_unknown_and_changed";
     let Some(sshd) = Sshd::start_auth(test, &[]) else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
     let kh = known_hosts(&fx);
 
@@ -380,7 +372,7 @@ async fn ssh_killed_while_asking() {
     let test = "ssh_killed_while_asking";
     let Some(sshd) = Sshd::start_auth(test, &[]) else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await else { return };
+    let fx = Fx::new(script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await;
     let m = fx.mgr().clone();
     script.push(PromptKind::Password, Answer::Hang);
     let (m2, port) = (m.clone(), sshd.port);
@@ -424,7 +416,7 @@ async fn expired_password_is_not_typed_into() {
     let test = "expired_password_is_not_typed_into";
     let Some(sshd) = Sshd::start_auth(test, &[]) else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await else { return };
+    let fx = Fx::new(script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await;
     script.push(PromptKind::Password, Answer::Text(EXPIRED_PASSWORD));
     let t0 = Instant::now();
     let f = failed(fx.mgr().connect(&conv(1), target("expired", sshd.port), None, false, None).await, "password_change_required");
@@ -445,7 +437,7 @@ async fn expired_password_is_not_typed_into() {
 async fn closed_by_server_and_nothing_listening() {
     let test = "closed_by_server_and_nothing_listening";
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |_| {}).await else { return };
+    let fx = Fx::new(script.clone(), |_| {}).await;
     let m = fx.mgr().clone();
 
     // A server that answers with a banner and closes during the key exchange.
@@ -483,7 +475,7 @@ async fn closed_by_server_and_nothing_listening() {
     // answer comes: a limit of ssh, the same with the original.
     let Some(sshd) = Sshd::start_auth(test, &[]) else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await else { return };
+    let fx = Fx::new(script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await;
     script.push(PromptKind::Password, Answer::Late(Duration::from_secs(3), USER_PASSWORD));
     let m = fx.mgr().clone();
     let port = sshd.port;
@@ -512,7 +504,7 @@ async fn su_cases() {
     let test = "su_cases";
     let Some(sshd) = Sshd::start_auth(test, &[]) else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await else { return };
+    let fx = Fx::new(script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await;
     let m: Arc<partnerit_ssh::SshManager> = fx.mgr().clone();
     let c = conv(1);
     script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
@@ -598,7 +590,7 @@ async fn right_hand_prompt_login_run_and_su() {
     let test = "right_hand_prompt";
     let Some(sshd) = Sshd::start_auth(test, &[]) else { return };
     let script = Script::new();
-    let Some(fx) = Fx::new(test, script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await else { return };
+    let fx = Fx::new(script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await;
     let m: Arc<partnerit_ssh::SshManager> = fx.mgr().clone();
     let c = conv(1);
     script.push(PromptKind::Password, Answer::Text(RPROMPT_PASSWORD));

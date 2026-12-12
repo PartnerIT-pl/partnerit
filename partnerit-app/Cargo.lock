@@ -3911,13 +3911,13 @@ dependencies = [
 name = "partnerit-core-client"
 version = "0.1.0"
 dependencies = [
+ "partnerit-pty",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "vt100",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4054,6 +4054,7 @@ dependencies = [
  "partnerit-identity",
  "partnerit-kb",
  "partnerit-mcp",
+ "partnerit-pty",
  "partnerit-secrets",
  "partnerit-ssh",
  "partnerit-systems",
@@ -4295,6 +4296,7 @@ dependencies = [
  "partnerit-identity",
  "partnerit-lease",
  "partnerit-mcp",
+ "partnerit-pty",
  "partnerit-secrets",
  "partnerit-systems",
  "partnerit-term-proto",
@@ -4343,6 +4345,7 @@ dependencies = [
  "getrandom 0.3.4",
  "partnerit-core-client",
  "partnerit-identity",
+ "partnerit-pty",
  "regex",
  "tempfile",
  "thiserror 2.0.21",

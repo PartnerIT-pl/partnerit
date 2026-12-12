@@ -1,58 +1,43 @@
-//! Shared fixture: the bundled core started for the test as its child, on a socket in a temporary directory, and shells
-//! in it whose `HOME` is that temporary directory too (the core copies the real `HOME`; without the override,
-//! background jobs and shell history would land in the owner's home).
+//! Shared fixture: the pseudo-terminal library (`partnerit-pty`) served in the test's own process, and shells in it
+//! whose `HOME` is a temporary directory (the core copies the real `HOME`; without the override, background jobs and
+//! shell history would land in the owner's home).
 //!
-//! Safety, as in `core-client`'s tests: the core is the bundled executable, started by `Launcher` with
-//! `EnvPolicy::private`; `finish` stops it, and a panicking test drops the handle, which closes the core's parent pipe,
-//! so the core ends its programs and exits by itself. Nothing here signals a process chosen by name.
+//! Safety, as in `core-client`'s tests: the core gets `EnvPolicy::private`; `finish` shuts it down, and a panicking test
+//! drops the core, which ends its programs. Nothing here signals a process chosen by name.
 #![allow(dead_code)]
 
-use partnerit_core_client::{bundled_file_name, AttachOptions, Client, CoreProcess, EnvPolicy, Launcher, LauncherConfig, RunSpec};
+use partnerit_core_client::{AttachOptions, Client, EnvPolicy, InProcessTransport, RunSpec};
+use partnerit_pty::server::Core as PtyCore;
 use partnerit_term_proto::{SessionConfig, TermSession};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const COLS: u16 = 120;
 pub const ROWS: u16 = 40;
 
-/// `partnerit-app/sidecars/bin/partnerit-core-<triple>`, made by `partnerit-app/sidecars/build-core.sh`.
-pub fn exe_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../sidecars/bin").join(bundled_file_name().unwrap_or_default())
-}
-
 pub struct Fx {
-    pub launcher: Launcher,
-    pub core: CoreProcess,
-    pub exe: PathBuf,
+    pub pty: Arc<PtyCore>,
     pub dir: tempfile::TempDir,
     pub home: PathBuf,
     pub client: Option<Client>,
 }
 
 impl Fx {
-    /// `None` (with a message on stderr) when the bundled executable is missing: the test is skipped, loudly.
-    pub async fn new(test: &str) -> Option<Fx> {
-        let p = exe_path();
-        if !p.is_file() {
-            eprintln!("SKIPPED {test}: the bundled partnerit-core is not at {}; run partnerit-app/sidecars/build-core.sh", p.display());
-            return None;
-        }
-        let exe = std::fs::canonicalize(p).unwrap();
-        // In /tmp: socket paths are limited to about 100 bytes.
+    pub async fn new() -> Fx {
         let dir = tempfile::Builder::new().prefix("partnerit-t-").tempdir_in("/tmp").unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let launcher = Launcher::new(LauncherConfig {
-            exe: exe.clone(),
-            socket: dir.path().join("run/core.sock"),
-            owner: format!("partnerit-test-owner-{}", std::process::id()),
-            env: EnvPolicy::private(dir.path()).unwrap(),
-            client: Default::default(),
-        })
-        .unwrap();
-        let core = launcher.start().await.expect("start the private core");
-        let client = core.connect().await.expect("connect to the private core");
-        Some(Fx { launcher, core, exe, dir, home, client: Some(client) })
+        let env = EnvPolicy::private(dir.path()).unwrap().vars().iter().map(|(k, v)| (k.into(), v.into())).collect();
+        let pty = PtyCore::with_environment(env, "/".into());
+        let serving = pty.clone();
+        let transport = InProcessTransport::new(move |d| {
+            tokio::spawn(serving.clone().serve_connection(d.read, d.write));
+        });
+        let client = Client::connect(Arc::new(transport), format!("partnerit-test-owner-{}", std::process::id()), Default::default())
+            .await
+            .expect("connect to the private core");
+        Fx { pty, dir, home, client: Some(client) }
     }
 
     pub fn client(&self) -> Client {
@@ -94,13 +79,11 @@ impl Fx {
         s
     }
 
-    /// Stops the core and asserts that it ended cleanly and removed its socket.
+    /// Shuts the core down: every program of its terminals ends.
     pub async fn finish(mut self) {
         drop(self.client.take());
-        let r = self.core.stop(Duration::from_secs(15)).await.expect("stop the core");
-        assert!(!r.killed, "the core did not end within the grace time");
-        assert!(r.status.is_some_and(|s| s.success()), "exit status {:?}", r.status);
-        assert!(!r.socket_left, "socket left");
+        self.pty.shutdown().await;
+        self.pty.flush(Duration::from_secs(5)).await;
     }
 }
 

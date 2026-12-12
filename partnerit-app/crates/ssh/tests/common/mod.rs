@@ -1,5 +1,5 @@
-//! Shared fixture of the SSH tests: the bundled core started privately for the test (as in `partnerit-term-proto`'s tests), the
-//! test sshd container (`tests/sshd`, bound to 127.0.0.1, named `partnerit-test-sshd-...`, removed at the end), the
+//! Shared fixture of the SSH tests: the pseudo-terminal library served in the test's own process (as in
+//! `partnerit-term-proto`'s tests), the test sshd container (`tests/sshd`, bound to 127.0.0.1, named `partnerit-test-sshd-...`, removed at the end), the
 //! `partnerit-askpass` helper, and a scripted answerer in place of the window.
 //!
 //! The passwords are the container's visibly fake test values. `ssh` runs with `-F /dev/null` and a private
@@ -7,7 +7,8 @@
 #![allow(dead_code)]
 
 use partnerit_audit::{SystemClock, Writer, WriterConfig};
-use partnerit_core_client::{bundled_file_name, Client, CoreProcess, EnvPolicy, Launcher, LauncherConfig};
+use partnerit_core_client::{Client, EnvPolicy, InProcessTransport};
+use partnerit_pty::server::Core as PtyCore;
 use partnerit_ssh::askpass::{AskpassConfig, AskpassService, PromptAnswer, PromptFuture, PromptKind, PromptRequest, PromptResponder, Secret};
 use partnerit_ssh::audit::AskpassAudit;
 use partnerit_ssh::{SshManager, SshSettings};
@@ -202,16 +203,9 @@ impl PromptResponder for Script {
 
 // ---- the core and the manager
 
-/// `partnerit-app/sidecars/bin/partnerit-core-<triple>`, made by `partnerit-app/sidecars/build-core.sh`.
-pub fn core_exe() -> PathBuf {
-    app_dir().join("sidecars/bin").join(bundled_file_name().unwrap_or_default())
-}
-
 pub struct Fx {
-    pub launcher: Launcher,
-    /// The core, a child of the test: dropping it (a panicking test) closes its parent pipe and it ends by itself.
-    pub core: CoreProcess,
-    pub exe: PathBuf,
+    /// The pseudo-terminals, served in this process.
+    pub pty: Arc<PtyCore>,
     pub dir: tempfile::TempDir,
     pub client: Option<Client>,
     pub askpass: Option<Arc<AskpassService>>,
@@ -223,27 +217,20 @@ pub struct Fx {
 }
 
 impl Fx {
-    pub async fn new(test: &str, script: Arc<Script>, tweak: impl FnOnce(&mut SshSettings)) -> Option<Fx> {
-        let p = core_exe();
-        if !p.is_file() {
-            eprintln!("SKIPPED {test}: the bundled partnerit-core is not at {}; run partnerit-app/sidecars/build-core.sh", p.display());
-            return None;
-        }
-        let exe = std::fs::canonicalize(p).unwrap();
-        // In /tmp: socket paths are limited to about 100 bytes.
+    pub async fn new(script: Arc<Script>, tweak: impl FnOnce(&mut SshSettings)) -> Fx {
+        // In /tmp: the askpass socket's path is limited to about 100 bytes.
         let dir = tempfile::Builder::new().prefix("partnerit-test-").tempdir_in("/tmp").unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let launcher = Launcher::new(LauncherConfig {
-            exe: exe.clone(),
-            socket: dir.path().join("run/core.sock"),
-            owner: format!("partnerit-test-owner-{}", std::process::id()),
-            env: EnvPolicy::private(dir.path()).unwrap(),
-            client: Default::default(),
-        })
-        .unwrap();
-        let core = launcher.start().await.expect("start the private core");
-        let client = core.connect().await.expect("connect to the private core");
+        let env = EnvPolicy::private(dir.path()).unwrap().vars().iter().map(|(k, v)| (k.into(), v.into())).collect();
+        let pty = PtyCore::with_environment(env, "/".into());
+        let serving = pty.clone();
+        let transport = InProcessTransport::new(move |d| {
+            tokio::spawn(serving.clone().serve_connection(d.read, d.write));
+        });
+        let client = Client::connect(Arc::new(transport), format!("partnerit-test-owner-{}", std::process::id()), Default::default())
+            .await
+            .expect("connect to the private core");
         let audit_path = dir.path().join("audit.jsonl");
         let audit = Arc::new(
             Writer::open(&audit_path, WriterConfig { device_id: "partnerit-test-device".into() }, Arc::new(partnerit_mcp::PassThroughRedactor), Arc::new(SystemClock)).unwrap(),
@@ -257,7 +244,7 @@ impl Fx {
         let mut settings = test_settings(&home);
         tweak(&mut settings);
         let mgr = SshManager::new(client.clone(), askpass.clone(), audit.clone(), settings);
-        Some(Fx { launcher, core, exe, dir, client: Some(client), askpass: Some(askpass), mgr: Some(mgr), audit_path, audit, script })
+        Fx { pty, dir, client: Some(client), askpass: Some(askpass), mgr: Some(mgr), audit_path, audit, script }
     }
 
     pub fn mgr(&self) -> &Arc<SshManager> {
@@ -288,7 +275,7 @@ impl Fx {
         self.client().list_owned(true).await.unwrap().len()
     }
 
-    /// Ends every session, stops the core and asserts that nothing is left; checks no test password reached the
+    /// Ends every session, shuts the core down and asserts that nothing is left; checks no test password reached the
     /// audit log.
     pub async fn finish(mut self) {
         self.mgr().end_all("test finished").await;
@@ -307,7 +294,7 @@ impl Fx {
 }
 
 impl Fx {
-    /// [`Fx::finish`] with the checks of the login cases: besides no terminal, no launch and no core process, the
+    /// [`Fx::finish`] with the checks of the login cases: besides no terminal and no launch, the
     /// askpass socket is removed, no process of this test is left (an `ssh` or `partnerit-askpass` whose command line or
     /// environment names the test's state directory), and none of `secrets` is in any file of the state directory
     /// (audit log, the core's logs and state, `known_hosts`).
@@ -372,7 +359,7 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
 
 /// Processes of this user whose command line or environment contains `dir` (pid, command name). Only processes of
 /// this test name its private state directory: its `ssh` (`UserKnownHostsFile=<dir>/home/...`), its `partnerit-askpass`
-/// (`PARTNERIT_ASKPASS_SOCK=<dir>/ap/...`) and its core.
+/// (`PARTNERIT_ASKPASS_SOCK=<dir>/ap/...`).
 pub fn processes_naming(dir: &Path) -> Vec<(u32, String)> {
     let needle = dir.to_string_lossy().into_owned();
     let mut out = Vec::new();
@@ -395,12 +382,10 @@ pub fn processes_naming(dir: &Path) -> Vec<(u32, String)> {
 }
 
 impl Fx {
-    /// Stops the core and asserts that it ended cleanly and removed its socket.
+    /// Shuts the core down: every program of its terminals ends.
     async fn stop_core(&mut self) {
-        let r = self.core.stop(Duration::from_secs(15)).await.expect("stop the core");
-        assert!(!r.killed, "the core did not end within the grace time");
-        assert!(r.status.is_some_and(|s| s.success()), "exit status {:?}", r.status);
-        assert!(!r.socket_left, "socket left");
+        self.pty.shutdown().await;
+        self.pty.flush(Duration::from_secs(5)).await;
     }
 }
 

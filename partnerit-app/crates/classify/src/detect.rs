@@ -798,7 +798,7 @@ mod tests {
         assert_eq!(runs("echo h | xargs -n1 ssh"), ["ssh"]);
         assert_eq!(runs("sudo -u root -- scp a h:b"), ["scp"]);
         assert_eq!(runs("nohup nice -n 5 sftp h &"), ["sftp"]);
-        assert_eq!(runs("ls && { partnerit-core --socket s; }"), ["partnerit-core"]);
+        assert_eq!(runs("ls && { partnerit-core serve; }"), ["partnerit-core"]);
         assert_eq!(runs("command bd ready"), ["bd"]);
         assert_eq!(runs("exec -a x ssh h"), ["ssh"]);
         assert_eq!(runs("FOO=1 BAR=2 'ssh' h"), ["ssh"]);

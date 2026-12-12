@@ -18,3 +18,5 @@ thiserror = "2"
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
 tempfile = "3"
+# The pseudo-terminal library the tests serve in their own process (`tests/common`).
+partnerit-pty = { path = "../pty" }

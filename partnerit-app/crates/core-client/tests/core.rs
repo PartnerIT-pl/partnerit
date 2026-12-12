@@ -1,13 +1,13 @@
-//! Integration tests against the bundled `partnerit-core`. Each test starts its own core as a child, in a private
-//! temporary directory, and ends by stopping it and checking that it ended cleanly. The core's own behaviour is tested
-//! in `partnerit-core/tests`; these cover the client and the launcher.
+//! Integration tests of the client against the pseudo-terminal library served in the test's own process. Each test
+//! makes its own core in a private temporary directory and ends by shutting it down. The core's own behaviour is
+//! tested in `partnerit-core/tests`; these cover the client.
 // Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
 #![cfg(unix)]
 
 mod common;
 
 use common::*;
-use partnerit_core_client::{AttachOptions, Event, EventFilter, Error, HistoryPolicy, LostReason, Output, RunSpec};
+use partnerit_core_client::{AttachOptions, Error, Event, EventFilter, HistoryPolicy, LostReason, Output, RunSpec};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ fn bash() -> RunSpec {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn type_and_round_trip() {
-    let Some(fx) = Fx::new("type_and_round_trip").await else { return };
+    let fx = Fx::new().await;
     let client = fx.connect().await;
     assert!(client.hello().features.iter().any(|f| f == "framed"));
     let t = client.run(bash()).await.unwrap();
@@ -51,7 +51,7 @@ async fn type_and_round_trip() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn flood_credit_and_slow_subscriber() {
-    let Some(fx) = Fx::new("flood").await else { return };
+    let fx = Fx::new().await;
     let client = fx.connect().await;
     let t = client.run(bash()).await.unwrap();
     let mut opts = AttachOptions::new(120, 40);
@@ -107,7 +107,7 @@ async fn flood_credit_and_slow_subscriber() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn resize_is_reflected() {
-    let Some(fx) = Fx::new("resize").await else { return };
+    let fx = Fx::new().await;
     let client = fx.connect().await;
     let t = client.run(bash()).await.unwrap();
     let (att, mut sub) = client.attach(&t.address, AttachOptions::new(100, 30)).await.unwrap();
@@ -126,7 +126,7 @@ async fn resize_is_reflected() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn labels_get_list_read() {
-    let Some(fx) = Fx::new("labels").await else { return };
+    let fx = Fx::new().await;
     let client = fx.connect().await;
     let mut spec = RunSpec::argv(["/bin/sleep", "60"]);
     spec.labels.insert("target".into(), "local".into());
@@ -180,7 +180,7 @@ async fn labels_get_list_read() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn events_and_close_reasons() {
-    let Some(fx) = Fx::new("events").await else { return };
+    let fx = Fx::new().await;
     let client = fx.connect().await;
     let mut filter = EventFilter::default();
     filter.labels.insert("owner".into(), client.owner().into());
@@ -226,7 +226,7 @@ async fn events_and_close_reasons() {
 async fn events_liveness_timeout() {
     // The core's heartbeat is 15 s, so 500 ms of silence must be declared lost.
     let opts = partnerit_core_client::ClientOptions { events_liveness: Duration::from_millis(500), ..Default::default() };
-    let Some(fx) = Fx::with_options("liveness", opts).await else { return };
+    let fx = Fx::with_options(opts).await;
     let client = fx.connect().await;
     let mut ev = client.events(EventFilter::default()).await.unwrap();
     assert!(matches!(ev.recv().await, Some(Event::Snapshot { .. })));
@@ -236,46 +236,13 @@ async fn events_liveness_timeout() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stop_ends_the_programs_and_removes_the_socket() {
-    let Some(fx) = Fx::new("stop").await else { return };
+async fn shutting_the_core_down_ends_the_programs() {
+    let fx = Fx::new().await;
     let client = fx.connect().await;
     let t = client.run(RunSpec::argv(["/bin/sleep", "60"])).await.unwrap();
     let pid = t.pid.expect("the record names the program's pid");
     assert!(alive(pid));
-    let socket = fx.core.socket_path().to_path_buf();
     drop(client);
     fx.finish().await;
-    assert!(!alive(pid), "the program outlived the core");
-    assert!(!socket.exists());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn dropping_the_handle_closes_the_parent_pipe_and_the_core_ends() {
-    let Some(fx) = Fx::new("drop").await else { return };
-    let client = fx.connect().await;
-    let t = client.run(RunSpec::argv(["/bin/sleep", "60"])).await.unwrap();
-    let program = t.pid.unwrap();
-    let core = fx.core.pid().unwrap();
-    let socket = fx.core.socket_path().to_path_buf();
-    let Fx { core: handle, dir, .. } = fx;
-    drop(handle);
-    let ended = wait_for(T, || (!alive(core) && !alive(program) && !socket.exists()).then_some(())).await;
-    assert!(ended.is_some(), "core alive {}, program alive {}, socket {}", alive(core), alive(program), socket.exists());
-    tokio::time::timeout(T, client.disconnected()).await.expect("the client noticed the end");
-    drop(dir);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_socket_directory_open_to_others_is_refused_at_start() {
-    use std::os::unix::fs::PermissionsExt;
-    let Some(exe) = exe_or_skip("refused") else { return };
-    let dir = private_dir();
-    let l = launcher(exe, dir.path(), Default::default());
-    // `EnvPolicy::private` (in `launcher`) made `run` with mode 0700; open it to others.
-    std::fs::set_permissions(dir.path().join("run"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let t0 = Instant::now();
-    let err = l.start().await.unwrap_err();
-    assert!(matches!(err, Error::Launch(_)), "{err}");
-    assert!(t0.elapsed() < Duration::from_secs(5), "the exit was noticed only after {:?}", t0.elapsed());
-    assert!(!l.socket_path().exists());
+    assert!(wait_for(T, || (!alive(pid)).then_some(())).await.is_some(), "the program outlived the core");
 }

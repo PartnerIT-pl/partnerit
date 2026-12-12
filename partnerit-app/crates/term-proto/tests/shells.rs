@@ -8,7 +8,7 @@
 //! Safety: the containers are this project's own (`partnerit-test-shells-...`), published on 127.0.0.1 only, removed when the
 //! test ends (also when it panics). The passwords are the images' visibly fake values; `ssh` reads the user password
 //! from a throwaway askpass script in the test's temporary directory, and `su` gets the root password the way a human
-//! types it. Skipped, loudly, when Docker or the bundled core is missing.
+//! types it. Skipped, loudly, when Docker is missing.
 // Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
 #![cfg(unix)]
 
@@ -250,7 +250,7 @@ fn expected_version(c: &Container, a: &Account) -> String {
 async fn matrix(a: Account) {
     let _serial = SERIAL.lock().await;
     let test = format!("matrix_{}", a.user);
-    let Some(fx) = Fx::new(&test).await else { return };
+    let fx = Fx::new().await;
     let Some(c) = Container::start(&test, a.image) else { return };
     let s = login(&fx, &c, a.user, config(), COLS, ROWS).await;
     let login_shell = c.exec(&format!("getent passwd {} | cut -d: -f7", a.user)).trim().to_string();
@@ -502,7 +502,7 @@ async fn matrix_busybox_ash_with_bash_for_jobs() {
 async fn refused(user: &str) {
     let _serial = SERIAL.lock().await;
     let test = format!("refused_{user}");
-    let Some(fx) = Fx::new(&test).await else { return };
+    let fx = Fx::new().await;
     let Some(c) = Container::start(&test, Image::Debian) else { return };
     let cfg = SessionConfig { probe_timeout: Duration::from_secs(5), ..config() };
     let s = login(&fx, &c, user, cfg, COLS, ROWS).await;
@@ -558,7 +558,7 @@ async fn refused_tcsh() {
 #[tokio::test(flavor = "multi_thread")]
 async fn zsh_right_prompt_is_judged_left_of_the_cursor() {
     let _serial = SERIAL.lock().await;
-    let Some(fx) = Fx::new("zsh_right_prompt").await else { return };
+    let fx = Fx::new().await;
     let Some(c) = Container::start("zsh_right_prompt", Image::Debian) else { return };
     let s = login(&fx, &c, "tzshrp", config(), COLS, ROWS).await;
     let line = s.wait_screen(Duration::from_secs(10), |m| m.last_nonblank_line().trim_end().ends_with(']').then(|| m.last_nonblank_line())).await.expect("the right prompt");
@@ -599,7 +599,7 @@ async fn zsh_right_prompt_is_judged_left_of_the_cursor() {
 #[tokio::test(flavor = "multi_thread")]
 async fn bash_resize_repaint_and_log_limit_during_a_command() {
     let _serial = SERIAL.lock().await;
-    let Some(fx) = Fx::new("bash_stream_events").await else { return };
+    let fx = Fx::new().await;
     let Some(c) = Container::start("bash_stream_events", Image::Debian) else { return };
     let s = Arc::new(login(&fx, &c, "tbash", config(), COLS, ROWS).await);
     run(&s, "true").await;
@@ -678,7 +678,7 @@ async fn bash_resize_repaint_and_log_limit_during_a_command() {
 #[tokio::test(flavor = "multi_thread")]
 async fn capture_after_a_repaint_keeps_wrapped_lines_joined() {
     let _serial = SERIAL.lock().await;
-    let Some(fx) = Fx::new("capture_after_repaint").await else { return };
+    let fx = Fx::new().await;
     let Some(c) = Container::start("capture_after_repaint", Image::Debian) else { return };
     let s = login(&fx, &c, "tbash", config(), 60, 20).await;
     let long = format!("echo {}", "y".repeat(80));
@@ -716,7 +716,7 @@ async fn capture_after_a_repaint_keeps_wrapped_lines_joined() {
 #[tokio::test(flavor = "multi_thread")]
 async fn command_typed_into_tcsh_or_fish_does_not_run() {
     let _serial = SERIAL.lock().await;
-    let Some(fx) = Fx::new("typed_into_csh").await else { return };
+    let fx = Fx::new().await;
     let Some(c) = Container::start("typed_into_csh", Image::Debian) else { return };
     for (shell, prompt) in [("tcsh", "set prompt = 'other%# '"), ("fish", "function fish_prompt; echo -n 'other> '; end")] {
         let s = login(&fx, &c, "tbash", config(), COLS, ROWS).await;
