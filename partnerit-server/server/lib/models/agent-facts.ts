@@ -1,0 +1,73 @@
+// Folds the change kind `agent_fact_added` of the `kb` stream (the application's kb_fact, crates/kb/src/changes.rs) into
+// kb_agent_fact: one row per (host, system, key), the latest (recorded_at, item id) wins. Both the intake and the rebuild
+// use it, and nothing in a write depends on the rows already stored, so the order of arrival does not matter.
+// The payload comes from a client: a field of the wrong type or length refuses the fact, and no value is ever logged.
+import { kbAgentFact } from '../../db/schema'
+import type { Conn } from './apply'
+import { greater, pick } from './registry'
+import { clip, isRecord, when, type ModelItem } from './util'
+
+const CHANNEL = /^[a-z][a-z0-9-]{0,31}$/
+const SUBJECT = /^[a-z][a-z_]{0,31}$/
+/** The longest JSON text of a value that is stored (the application cuts a value to a line of text; this is the server's own bound). */
+const VALUE_MAX = 8000
+
+type Row = typeof kbAgentFact.$inferInsert
+
+/** The row of one `agent_fact_added` item, or null when the fact is not valid (it is then ignored, as the other folds do). */
+export function agentFactRow(item: ModelItem, p: Record<string, unknown>, systemId: string, seen: Date): Row | null {
+  const fact = isRecord(p.fact) ? p.fact : null
+  if (!fact) return null
+  const factId = clip(fact.id) ?? clip(p.fact_id)
+  const hostId = clip(fact.host_id) ?? clip(p.host_id)
+  const key = clip(fact.key, 500)
+  const basis = clip(fact.basis, 8000)
+  const author = clip(fact.author, 200)
+  const channel = typeof fact.protocol === 'string' && CHANNEL.test(fact.protocol) ? fact.protocol : null
+  if (!factId || !hostId || !key || !basis || !author || !channel) return null
+  const value = fact.value ?? null
+  const json = JSON.stringify(value)
+  if (json === undefined || json.length > VALUE_MAX) return null
+  return {
+    hostId, systemId, key, factId, itemId: item.id, deviceId: item.deviceId, userId: item.userId,
+    subject: typeof fact.subject === 'string' && SUBJECT.test(fact.subject) ? fact.subject : null,
+    value: { v: value }, basis, channel, session: clip(fact.session, 64), author, recordedAt: when(fact.recorded_at) ?? seen,
+  }
+}
+
+const later = (a: Row, b: Row) => a.recordedAt! > b.recordedAt! || (a.recordedAt!.getTime() === b.recordedAt!.getTime() && a.itemId > b.itemId)
+
+/** Writes the rows; per (host, system, key) the later (recorded_at, item id) wins, whatever the order of the writes. */
+export async function upsertAgentFacts(conn: Conn, rows: Row[]): Promise<void> {
+  // An upsert may not touch a row twice, so the writes of one key are reduced to the latest first.
+  const latest = new Map<string, Row>()
+  for (const row of rows) {
+    const k = `${row.hostId}\u0000${row.systemId}\u0000${row.key}`
+    const known = latest.get(k)
+    if (!known || later(row, known)) latest.set(k, row)
+  }
+  const t = kbAgentFact
+  const wins = greater(['recorded_at', 'item_id'], [t.recordedAt, t.itemId])
+  const all = [...latest.values()]
+  for (let i = 0; i < all.length; i += 200) {
+    await conn
+      .insert(kbAgentFact)
+      .values(all.slice(i, i + 200))
+      .onConflictDoUpdate({
+        target: [t.hostId, t.systemId, t.key],
+        set: {
+          factId: pick(wins, 'fact_id', t.factId),
+          deviceId: pick(wins, 'device_id', t.deviceId),
+          userId: pick(wins, 'user_id', t.userId),
+          subject: pick(wins, 'subject', t.subject),
+          value: pick(wins, 'value', t.value),
+          basis: pick(wins, 'basis', t.basis),
+          channel: pick(wins, 'channel', t.channel),
+          session: pick(wins, 'session', t.session),
+          author: pick(wins, 'author', t.author),
+          recordedAt: pick(wins, 'recorded_at', t.recordedAt),
+          itemId: pick(wins, 'item_id', t.itemId),
+        },
+      })
+  }
+}

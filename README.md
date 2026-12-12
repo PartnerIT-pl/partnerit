@@ -112,7 +112,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Audit view | what the agents and the application did on this workstation, with the integrity of the log | works on Linux; local file only, no export |
 | Secret-leak control | detection, redaction, an incident to confirm or dismiss, a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
 | System identity | hosts recognised by their SSH host key (or RDP certificate), grouped into named systems, shared through the server | in progress |
-| Knowledge base | collected facts, facts agents record during any work, and a generated architecture description per system, as agent memory | in progress: Linux collectors verified, Windows collectors over RDP verified on Windows 11 without an administrator's rights (the privileged one not yet); Systems view built; the server does not show the agents' facts yet |
+| Knowledge base | collected facts, facts agents record during any work, and a generated architecture description per system, as agent memory | in progress: Linux collectors verified, Windows collectors over RDP verified on Windows 11 without an administrator's rights (the privileged one not yet); Systems view built; the server keeps the agents' facts and serves them beside the collected ones (its pages do not show them yet) |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; the issue panel in the window is not built |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window takes the colours and the light or dark mode of the current theme and changes with it; colours too close to read are made lighter or darker (WCAG 2.2 limits); "Follow the Omarchy theme" in Settings turns it off | in progress: checked in the page preview with copies of four Omarchy themes, not yet in a window run on Omarchy |
@@ -313,7 +313,7 @@ The Linux collectors are verified in Debian and Rocky Linux containers; the Free
 and the Windows ones over RDP were run on Windows 11 with an account without an administrator's rights, so the one that
 needs those rights (`windows.features`) was not run on a real host yet. The Systems view shows each system's generated
 `ARCHITECTURE.md` (with the agents' facts), its notes and the collection settings. The agents' facts travel to the
-server with the other knowledge-base changes; the server's pages do not show them yet.
+server with the other knowledge-base changes. The server keeps them (`kb_agent_fact`) and lists them with each system's facts, with source, channel, basis, author and date, beside the collected facts: a collector's fact of the same key wins for display and a differing agent's value is marked as a conflict. The server's pages do not show them yet.
 
 Issues: the agents' `bd` tool works on a bundled, pinned `bd` 1.3.4, with one database per system, a write queue across
 conversations, allowed commands only and secrets refused. The window uploads the journals to the server, which shows
@@ -771,7 +771,7 @@ filtering, sorting and paging. Every model can be dropped and rebuilt from `sync
 | `incidents` | `incident` | the newest item decides the state (`open`, `confirmed`, `dismissed`) |
 | `audit` | `audit_record` | the fields a manager filters by; the chain state per device comes from `sync_stream` and the `chain_break` flags |
 | `beads` | `beads_database`, `beads_issue` | events merge the issue's fields; a complete export replaces every issue of the database |
-| `kb` | `kb_system`, `kb_host`, `kb_fact`, `kb_note`, `kb_document_version` and others | facts kept in every version; a host is in every system it has a current placement in |
+| `kb` | `kb_system`, `kb_host`, `kb_fact`, `kb_agent_fact` (the agents' facts: per host, system and key the latest wins), `kb_note`, `kb_document_version` and others | facts kept in every version; a host is in every system it has a current placement in |
 | `registry` | `registry_system`, `registry_host`, `registry_placement`, `registry_fingerprint`, `registry_address`, `registry_reach` (the cores each host record is reached from) | every rule compares (time, item), so the order of uploads does not matter; nothing is merged, collisions are reported |
 
 All routes are `GET`, JSON, version `"v":1`, and need a signed-in user with the second factor; `admin` and `manager`

@@ -134,6 +134,9 @@ E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" E
 # The registry fold against the database, in transactions that are rolled back (nothing stays).
 "${LIM[@]}" npx tsx tests/registry-fold.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+# Agents' facts: the fold and the fact list over them, also in rolled-back transactions.
+"${LIM[@]}" npx tsx tests/agent-facts-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" "${LIM[@]}" node tests/e2e-manager.mjs
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 

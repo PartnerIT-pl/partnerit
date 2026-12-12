@@ -78,6 +78,13 @@
       "when": 1797068303681,
       "tag": "0010_registry_reach",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797074768127,
+      "tag": "0011_kb_agent_fact",
+      "breakpoints": true
     }
   ]
 }

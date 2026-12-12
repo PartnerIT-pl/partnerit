@@ -44,9 +44,9 @@ const t = registrySystem
 const h = registryHost
 
 /** `excluded` wins when its tuple is greater than the stored one. */
-const greater = (cols: string[], stored: unknown[]) => sql`(${sql.raw(cols.map((c) => `excluded."${c}"`).join(', '))}) > (${sql.join(stored.map((s) => sql`${s}`), sql`, `)})`
+export const greater = (cols: string[], stored: unknown[]) => sql`(${sql.raw(cols.map((c) => `excluded."${c}"`).join(', '))}) > (${sql.join(stored.map((s) => sql`${s}`), sql`, `)})`
 const smaller = (cols: string[], stored: unknown[]) => sql`(${sql.raw(cols.map((c) => `excluded."${c}"`).join(', '))}) < (${sql.join(stored.map((s) => sql`${s}`), sql`, `)})`
-const pick = (cond: ReturnType<typeof sql>, column: string, stored: unknown) => sql`case when ${cond} then excluded."${sql.raw(column)}" else ${stored} end`
+export const pick = (cond: ReturnType<typeof sql>, column: string, stored: unknown) => sql`case when ${cond} then excluded."${sql.raw(column)}" else ${stored} end`
 
 async function upsertSystem(conn: Conn, row: typeof registrySystem.$inferInsert): Promise<void> {
   const nameWins = greater(['name_rank', 'name_at', 'name_item'], [t.nameRank, t.nameAt, t.nameItem])

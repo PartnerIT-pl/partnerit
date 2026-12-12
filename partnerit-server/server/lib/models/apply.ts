@@ -6,15 +6,17 @@
 //  - the knowledge-base tables are shared between devices, so their writes do not depend on the order across devices:
 //    inserts that ignore a repeat, LEAST / GREATEST for times, and "latest (time, item id) wins" for each placement of
 //    a host in a system (registry_placement: one row per pair, so a host may be in several systems);
+//  - agents' facts (kb_agent_fact) likewise: per (host, system, key) the latest (time, item id) wins;
 //  - the registry tables likewise (server/lib/models/registry.ts).
 import { and, asc, eq, getTableColumns, inArray, lt, sql } from 'drizzle-orm'
 import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres'
 import type { PgDatabase, PgTable } from 'drizzle-orm/pg-core'
 import type * as schema from '../../db/schema'
-import { auditRecord, beadsDatabase, beadsIssue, incident, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, syncItem } from '../../db/schema'
+import { auditRecord, beadsDatabase, beadsIssue, incident, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, syncItem } from '../../db/schema'
 import { foldAudit } from './audit'
 import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, type DatabaseState, type IssueState } from './beads'
 import { foldIncident, type IncidentRow } from './incidents'
+import { agentFactRow, upsertAgentFacts } from './agent-facts'
 import { applyRegistry, EPOCH, upsertPlacements, type PlacementWrite } from './registry'
 import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
 
@@ -177,6 +179,7 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
   const moves: Array<{ hostId: string; systemId: string; deviceId: string; item: number }> = []
   const facts: Array<typeof kbFact.$inferInsert> = []
   const gone: Array<{ factId: string; at: Date }> = []
+  const agentFacts: Array<typeof kbAgentFact.$inferInsert> = []
   const notes: Array<typeof kbNote.$inferInsert> = []
   const versions: Array<typeof kbDocumentVersion.$inferInsert> = []
   for (const item of items) {
@@ -209,6 +212,13 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
           collector: clip(fact.collector, 100), command: clip(fact.command, 2000), collectedAt: when(fact.collected_at) ?? seen,
           confidence: clip(fact.confidence, 32), supersedes: clip(fact.supersedes),
         })
+        break
+      }
+      case 'agent_fact_added': {
+        const row = agentFactRow(item, p, systemId, seen)
+        if (!row) break
+        touchHost(row.hostId, true)
+        agentFacts.push(row)
         break
       }
       case 'fact_gone': {
@@ -275,6 +285,7 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
   for (const part of chunks(touched)) {
     await conn.execute(sql`update kb_fact set gone_at = g.gone_at from kb_fact_gone g where kb_fact.fact_id = g.fact_id and kb_fact.fact_id in (${sql.join(part.map((id) => sql`${id}`), sql`, `)})`)
   }
+  await upsertAgentFacts(conn, agentFacts)
   for (const part of chunks(notes)) await conn.insert(kbNote).values(part).onConflictDoNothing()
   for (const move of moves) {
     await conn

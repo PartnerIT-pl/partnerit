@@ -11,7 +11,7 @@
 import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNull, like, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
-import { kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, registryPlacement, registrySystem } from '../../db/schema'
+import { kbAgentFact, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, registryPlacement, registrySystem } from '../../db/schema'
 import { isRecord } from '../models/util'
 import { collisionsOf, duplicateOf, hostInSystem, hostsOf, placedAnywhere, placedIn, registryOf } from '../registry'
 import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
@@ -22,7 +22,12 @@ export const UNASSIGNED_SYSTEM_ID = '00000000-0000-0000-0000-000000000000'
 
 /** The hosts the caller may see: all for a manager, those they have facts of for an operator. */
 const hostsMine = (scope: Scope): SQL | undefined =>
-  scope.all ? undefined : inArray(kbHost.hostId, scope.db.select({ id: kbFact.hostId }).from(kbFact).where(eq(kbFact.userId, scope.userId)))
+  scope.all
+    ? undefined
+    : or(
+      inArray(kbHost.hostId, scope.db.select({ id: kbFact.hostId }).from(kbFact).where(eq(kbFact.userId, scope.userId))),
+      inArray(kbHost.hostId, scope.db.select({ id: kbAgentFact.hostId }).from(kbAgentFact).where(eq(kbAgentFact.userId, scope.userId))),
+    )
 
 /** The hosts of a system (the nil system: those without any system) that the caller may see. */
 const hostsWhere = (scope: Scope, systemId: string): SQL | undefined => and(hostInSystem(scope.db, kbHost.hostId, systemId), hostsMine(scope))
@@ -36,6 +41,29 @@ function currentFacts(scope: Scope, where: SQL | undefined) {
     .orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId))
     .as('current_fact')
 }
+
+/**
+ * The agents' current fact of every (host, key) of the hosts in `where` (a condition on `kb_agent_fact.host_id`) as shown in
+ * `systemId`: a fact of that placement, or a fact of the host in every system (the nil system id); of the two the later wins.
+ */
+function currentAgentFacts(scope: Scope, systemId: string, where: SQL | undefined) {
+  return scope.db
+    .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key], getTableColumns(kbAgentFact))
+    .from(kbAgentFact)
+    .where(and(inArray(kbAgentFact.systemId, systemId === UNASSIGNED_SYSTEM_ID ? [systemId] : [systemId, UNASSIGNED_SYSTEM_ID]), own(scope, kbAgentFact.userId), where))
+    .orderBy(kbAgentFact.hostId, kbAgentFact.key, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
+    .as('current_agent_fact')
+}
+
+/** One value in a form that compares: a scalar as its text (an agent writes `5432`, a collector may keep a number), anything else as JSON. */
+function comparable(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  return JSON.stringify(value ?? null)
+}
+
+/** Whether an agent's value and a collector's value of one key say the same (a difference is shown as a conflict). */
+export const sameValue = (agent: unknown, collected: unknown): boolean => comparable(agent) === comparable(collected)
 
 /** The document ids `host:<id>` of the hosts that have no system (a subquery). */
 const unplacedHostDocuments = (db: Db) => db.select({ id: sql<string>`'host:' || ${kbHost.hostId}` }).from(kbHost).where(notInArray(kbHost.hostId, placedAnywhere(db)))
@@ -136,16 +164,68 @@ async function systemCounts(scope: Scope, ids: string[]) {
 }
 
 type FactRow = typeof kbFact.$inferSelect
+type AgentFactRow = typeof kbAgentFact.$inferSelect
+type Names = Awaited<ReturnType<typeof namesOf>>
+type RefNames = Awaited<ReturnType<typeof refNamesOf>>
 
-function presentFact(row: FactRow, who: Awaited<ReturnType<typeof namesOf>>, refs: Awaited<ReturnType<typeof refNamesOf>>, current: boolean) {
+const valueOf = (value: unknown): unknown => (isRecord(value) ? (value.v ?? null) : null)
+
+/** What the page shows of an agent's fact: how and where it was learned, by whom and when. */
+function presentAgent(row: AgentFactRow, who: Names) {
   return {
+    fact_id: row.factId,
+    value: valueOf(row.value),
+    subject: row.subject,
+    channel: row.channel,
+    session: row.session,
+    basis: row.basis,
+    author: row.author,
+    recorded_at: iso(row.recordedAt),
+    device: who.device(row.deviceId),
+    uploaded_by: who.user(row.userId),
+  }
+}
+
+/** A key only an agent has recorded (the collectors have no current fact of it). */
+function presentAgentOnly(row: AgentFactRow, who: Names, refs: RefNames) {
+  return {
+    source: 'agent' as const,
+    agent: presentAgent(row, who),
+    conflict: false,
+    collected_value: null,
+    fact_id: row.factId,
+    host_id: row.hostId,
+    host_name: refs.host(row.hostId),
+    current: true,
+    key: row.key,
+    value: valueOf(row.value),
+    collector: null,
+    command: null,
+    collected_at: iso(row.recordedAt),
+    confidence: null,
+    supersedes: null,
+    gone_at: null,
+    device: who.device(row.deviceId),
+    uploaded_by: who.user(row.userId),
+  }
+}
+
+function presentFact(row: FactRow, who: Names, refs: RefNames, current: boolean, agent: AgentFactRow | null = null) {
+  const conflict = agent !== null && row.goneAt === null && !sameValue(valueOf(agent.value), valueOf(row.value))
+  return {
+    // `collected`: the collector's fact, which wins for display. `agent` is the agent's fact of the same key, when there is one.
+    source: 'collected' as const,
+    agent: agent ? presentAgent(agent, who) : null,
+    // The agent's value differs from the collector's current value: the page marks it and shows both (`value` stays the collector's).
+    conflict,
+    collected_value: conflict ? valueOf(row.value) : null,
     fact_id: row.factId,
     host_id: row.hostId,
     host_name: refs.host(row.hostId),
     // Whether this is the current version of its (host, key): always true unless `history=1`, which lists older versions too.
     current,
     key: row.key,
-    value: isRecord(row.value) ? (row.value.v ?? null) : null,
+    value: valueOf(row.value),
     collector: row.collector,
     command: row.command,
     collected_at: iso(row.collectedAt),
@@ -162,6 +242,12 @@ const FACT_SORTS = ['key', 'collected_at'] as const
 /**
  * The facts of one system: the current value of each key (or, with `history=1`, every stored version), with the command and
  * the time. Filters: host, key (exact), prefix (start of the key), q (part of the key), include_gone.
+ *
+ * The agents' facts (`kb_agent_fact`) are listed with them, one row per key. `source` is `collected` (a collector's fact;
+ * it wins for display) or `agent` (a key only an agent recorded). `agent` carries the agent's fact when there is one
+ * (value, subject, channel, session, basis, author, recorded_at); `conflict` is true, with `collected_value`, when the
+ * agent's value differs from the collector's current one. A fact of the host (nil system) holds in each system it is in.
+ * `history=1` lists the collectors' versions only.
  */
 export async function listFacts(scope: Scope, systemId: string, query: Query, defaultLimit?: number) {
   known(query, ['host', 'key', 'prefix', 'q', 'history', 'include_gone'])
@@ -171,43 +257,74 @@ export async function listFacts(scope: Scope, systemId: string, query: Query, de
   const [host, key, prefix, q] = ['host', 'key', 'prefix', 'q'].map((n) => text(query, n, 500))
   const history = flag(query, 'history')
   const includeGone = history || flag(query, 'include_gone')
-  const filters = [
-    host ? eq(kbFact.hostId, host) : undefined,
-    key ? eq(kbFact.key, key) : undefined,
-    prefix ? like(kbFact.key, `${prefix.replace(/[\\%_]/g, '\\$&')}%`) : undefined,
-    q ? ilike(kbFact.key, contains(q)) : undefined,
+  const filters = (hostColumn: PgColumn, keyColumn: PgColumn) => [
+    host ? eq(hostColumn, host) : undefined,
+    key ? eq(keyColumn, key) : undefined,
+    prefix ? like(keyColumn, `${prefix.replace(/[\\%_]/g, '\\$&')}%`) : undefined,
+    q ? ilike(keyColumn, contains(q)) : undefined,
   ]
   const direction = p.order === 'asc' ? asc : desc
-  let rows: FactRow[]
+  // One entry per listed row: the collector's fact and/or the agent's fact of the key.
+  let entries: Array<{ fact: FactRow | null; agent: AgentFactRow | null }>
   let total: number
   let currentIds: Set<string> | null = null
   if (history) {
-    const where = and(hostInSystem(scope.db, kbFact.hostId, systemId), own(scope, kbFact.userId), ...filters)
+    // The versions the collectors stored; the agents keep no versions.
+    const where = and(hostInSystem(scope.db, kbFact.hostId, systemId), own(scope, kbFact.userId), ...filters(kbFact.hostId, kbFact.key))
     const column = p.sort === 'key' ? kbFact.key : kbFact.collectedAt
+    let rows: FactRow[]
     ;[rows, total] = await Promise.all([
       scope.db.select(getTableColumns(kbFact)).from(kbFact).where(where)
         .orderBy(direction(column), asc(kbFact.hostId), desc(kbFact.collectedAt), desc(kbFact.itemId)).limit(page.limit).offset(page.offset),
       scope.db.select({ n: count() }).from(kbFact).where(where).then((r) => r[0]?.n ?? 0),
     ])
+    entries = rows.map((fact) => ({ fact, agent: null }))
+    if (rows.length) {
+      // The versions on this page that are the latest of their host and key (among the facts the caller may read).
+      const hosts = [...new Set(rows.map((r) => r.hostId))]
+      const keys = [...new Set(rows.map((r) => r.key))]
+      const cur = currentFacts(scope, and(inArray(kbFact.hostId, hosts), inArray(kbFact.key, keys)))
+      currentIds = new Set((await scope.db.select({ id: cur.factId }).from(cur)).map((r) => r.id))
+    }
   } else {
     // The current version of each key is picked among the facts of the host and key, then the filters on the key apply.
-    const cur = currentFacts(scope, and(hostInSystem(scope.db, kbFact.hostId, systemId), ...filters))
-    const where = includeGone ? undefined : isNull(cur.goneAt)
-    const column = p.sort === 'key' ? cur.key : cur.collectedAt
-    ;[rows, total] = await Promise.all([
-      scope.db.select().from(cur).where(where).orderBy(direction(column), asc(cur.hostId), asc(cur.key)).limit(page.limit).offset(page.offset) as Promise<FactRow[]>,
-      scope.db.select({ n: count() }).from(cur).where(where).then((r) => r[0]?.n ?? 0),
+    // The agents' current facts of the same hosts are joined by (host, key): a key either side has is one row, and where both
+    // have it the collector's fact is the row and the agent's is attached to it. A key the collector reported gone shows
+    // the agent's fact alone (with include_gone the gone fact itself).
+    const cur = currentFacts(scope, and(hostInSystem(scope.db, kbFact.hostId, systemId), ...filters(kbFact.hostId, kbFact.key)))
+    const live = includeGone ? cur : scope.db.select().from(cur).where(isNull(cur.goneAt)).as('live_fact')
+    const agents = currentAgentFacts(scope, systemId, and(hostInSystem(scope.db, kbAgentFact.hostId, systemId), ...filters(kbAgentFact.hostId, kbAgentFact.key)))
+    const joined = and(eq(live.hostId, agents.hostId), eq(live.key, agents.key))
+    const rowHost = sql<string>`coalesce(${live.hostId}, ${agents.hostId})`
+    const rowKey = sql<string>`coalesce(${live.key}, ${agents.key})`
+    const rowAt = sql<Date>`coalesce(${live.collectedAt}, ${agents.recordedAt})`
+    const [pairs, counted] = await Promise.all([
+      scope.db.select({ hostId: rowHost, key: rowKey }).from(live).fullJoin(agents, joined)
+        .orderBy(direction(p.sort === 'key' ? rowKey : rowAt), asc(rowHost), asc(rowKey)).limit(page.limit).offset(page.offset),
+      scope.db.select({ n: count() }).from(live).fullJoin(agents, joined).then((r) => r[0]?.n ?? 0),
     ])
+    total = counted
+    const hosts = [...new Set(pairs.map((r) => r.hostId))]
+    const keys = [...new Set(pairs.map((r) => r.key))]
+    const [facts, agentRows] = pairs.length
+      ? await Promise.all([
+        scope.db.select().from(live).where(and(inArray(live.hostId, hosts), inArray(live.key, keys))) as Promise<FactRow[]>,
+        scope.db.select().from(agents).where(and(inArray(agents.hostId, hosts), inArray(agents.key, keys))) as Promise<AgentFactRow[]>,
+      ])
+      : [[], []]
+    const at = (h: string, k: string) => `${h}\u0000${k}`
+    const factBy = new Map(facts.map((f) => [at(f.hostId, f.key), f]))
+    const agentBy = new Map(agentRows.map((a) => [at(a.hostId, a.key), a]))
+    entries = pairs.map((r) => ({ fact: factBy.get(at(r.hostId, r.key)) ?? null, agent: agentBy.get(at(r.hostId, r.key)) ?? null }))
   }
-  if (history && rows.length) {
-    // The versions on this page that are the latest of their host and key (among the facts the caller may read).
-    const hosts = [...new Set(rows.map((r) => r.hostId))]
-    const keys = [...new Set(rows.map((r) => r.key))]
-    const cur = currentFacts(scope, and(inArray(kbFact.hostId, hosts), inArray(kbFact.key, keys)))
-    currentIds = new Set((await scope.db.select({ id: cur.factId }).from(cur)).map((r) => r.id))
-  }
-  const [who, refs] = await Promise.all([namesOf(scope.db, rows.map((r) => r.userId), rows.map((r) => r.deviceId)), refNamesOf(scope, [], rows.map((r) => r.hostId))])
-  return pageOf(rows.map((r) => presentFact(r, who, refs, currentIds ? currentIds.has(r.factId) : true)), total, page)
+  const users = entries.flatMap((e) => [e.fact?.userId, e.agent?.userId]).filter((u): u is string => !!u)
+  const devices = entries.flatMap((e) => [e.fact?.deviceId, e.agent?.deviceId]).filter((d): d is string => !!d)
+  const [who, refs] = await Promise.all([namesOf(scope.db, users, devices), refNamesOf(scope, [], entries.map((e) => (e.fact ?? e.agent)!.hostId))])
+  return pageOf(
+    entries.map((e) => (e.fact ? presentFact(e.fact, who, refs, currentIds ? currentIds.has(e.fact.factId) : true, e.agent) : presentAgentOnly(e.agent!, who, refs))),
+    total,
+    page,
+  )
 }
 
 interface DocumentVersionRow {

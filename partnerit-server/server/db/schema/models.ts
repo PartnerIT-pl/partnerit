@@ -197,6 +197,37 @@ export const kbFact = pgTable(
 )
 
 /**
+ * The facts agents recorded (`kb_fact` of the application, change kind `agent_fact_added`), one row per host, system and
+ * key: `system_id` is the placement the fact holds in, or the nil UUID for a fact of the host in every system. The row of
+ * the latest (`recorded_at`, `item_id`) wins, so it does not depend on the order in which devices' batches arrive. Kept
+ * apart from `kb_fact`: a collector's fact of the same key wins for display and a difference is a conflict (read side).
+ */
+export const kbAgentFact = pgTable(
+  'kb_agent_fact',
+  {
+    hostId: text('host_id').notNull(),
+    systemId: text('system_id').notNull(),
+    key: text('key').notNull(),
+    factId: text('fact_id').notNull(),
+    itemId: bigint('item_id', { mode: 'number' }).notNull(),
+    deviceId: text('device_id').notNull(),
+    userId: text('user_id').notNull(),
+    /** What the fact is about: `os`, `service`, `port`, ... */
+    subject: text('subject'),
+    /** `{"v": <the value>}`, as in `kb_fact`. */
+    value: jsonb('value'),
+    basis: text('basis').notNull(),
+    /** The channel it was learned over (`ssh`, `rdp`, `web`, ...; open to new names). */
+    channel: text('channel').notNull(),
+    session: text('session'),
+    /** `<cli>:<conversation>`. */
+    author: text('author').notNull(),
+    recordedAt: timestamp('recorded_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.hostId, t.systemId, t.key] }), index('kb_agent_fact_system_idx').on(t.systemId), index('kb_agent_fact_user_idx').on(t.userId)],
+)
+
+/**
  * The time a fact was reported gone, kept apart from `kb_fact` so that it does not depend on which arrives first, the
  * fact or its `fact_gone` (two devices upload in any order). The earliest report wins; `kb_fact.gone_at` is copied from here.
  */

@@ -27,7 +27,7 @@ async function dump(): Promise<Record<string, string[]>> {
   }
   return out
 }
-const names = ['incident', 'audit_record', 'beads_database', 'beads_issue', 'kb_system', 'kb_system_user', 'kb_host', 'kb_fact', 'kb_fact_gone', 'kb_note', 'kb_document_version',
+const names = ['incident', 'audit_record', 'beads_database', 'beads_issue', 'kb_system', 'kb_system_user', 'kb_host', 'kb_fact', 'kb_fact_gone', 'kb_agent_fact', 'kb_note', 'kb_document_version',
   'registry_system', 'registry_host', 'registry_fingerprint', 'registry_address', 'registry_placement', 'registry_reach']
 const differences = (a: Record<string, string[]>, b: Record<string, string[]>) =>
   Object.keys(a).filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])).map((k) => names[Number(k)])

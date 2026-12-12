@@ -168,7 +168,13 @@ const kbA = [
   change(10, S1, 'note_added', { document_id: `system:${S1}`, note_id: 'note-2', note: { id: 'note-2', document_id: `system:${S1}`, kind: 'conclusion', text: `Token is ${BEARER}`, basis: 'x', author: 'user-a', created_at: '2026-12-01T12:10:00Z' } }, '2026-12-01T12:10:00Z'),
   change(11, S1, 'fact_added', { fact_id: F(6), host_id: H2, fact: fact(F(6), H2, 'os.release.version_id', '11', '2026-12-01T12:11:00Z') }, '2026-12-01T12:11:00Z'),
 ]
-const kbB = [change(1, S2, 'fact_added', { fact_id: F(7), host_id: H3, fact: fact(F(7), H3, 'net.hostname', 'srv3.example.test', '2026-12-02T12:01:00Z') }, '2026-12-02T12:01:00Z')]
+// Agents' facts (kb_fact of the application): one that differs from the collected value of the same key, one of a key only the agent has.
+const agentFact = (id, host, key, value, at) => ({ id, host_id: host, subject: 'service', key, value, basis: 'systemctl status nginx', protocol: 'ssh', session: 'ai-web03', author: 'claude:conv-b', recorded_at: at })
+const kbB = [
+  change(1, S2, 'fact_added', { fact_id: F(7), host_id: H3, fact: fact(F(7), H3, 'net.hostname', 'srv3.example.test', '2026-12-02T12:01:00Z') }, '2026-12-02T12:01:00Z'),
+  change(2, S2, 'agent_fact_added', { fact_id: F(8), host_id: H3, fact: agentFact(F(8), H3, 'net.hostname', 'srv3-alias.example.test', '2026-12-02T12:02:00Z') }, '2026-12-02T12:02:00Z'),
+  change(3, S2, 'agent_fact_added', { fact_id: F(9), host_id: H3, fact: agentFact(F(9), H3, 'svc[nginx].role', 'reverse proxy', '2026-12-02T12:03:00Z') }, '2026-12-02T12:03:00Z'),
+]
 
 // ---- upload ----
 const ups = {
@@ -369,7 +375,14 @@ check(v2.data?.version.version === 2 && v2.data.previous.version === 1 && v2.dat
 check((await get('mgr', `/api/manager/knowledge/documents/${docId}/versions/3`)).status === 404 && (await get('mgr', `/api/manager/knowledge/documents/${docId}/versions/x`)).status === 400 && (await get('mgr', '/api/manager/knowledge/documents/area%3Anone')).status === 404 && (await get('b', `/api/manager/knowledge/documents/${docId}`)).status === 404, 'a version beyond the last is 404, a bad number 400, an unknown document 404, a document of another operator 404')
 const opAsys = await get('a', '/api/manager/knowledge/systems')
 const opBsys = await get('b', '/api/manager/knowledge/systems')
-check(ids(opAsys, 'system_id').sort().join() === `${NIL},${S1}` && ids(opBsys, 'system_id').join() === S2 && (await facts('', 'a')).total === 3 && (await facts('', 'b')).total === 0 && (await get('b', `/api/manager/knowledge/systems/${S2}`)).data?.facts.total === 1, 'an operator sees only the systems, hosts and facts their device uploaded')
+check(ids(opAsys, 'system_id').sort().join() === `${NIL},${S1}` && ids(opBsys, 'system_id').join() === S2 && (await facts('', 'a')).total === 3 && (await facts('', 'b')).total === 0 && (await get('b', `/api/manager/knowledge/systems/${S2}`)).data?.facts.total === 2, 'an operator sees only the systems, hosts and facts their device uploaded')
+
+const s2facts = (await get('mgr', `/api/manager/knowledge/systems/${S2}/facts`)).data
+const alias = s2facts?.items.find((f) => f.key === 'net.hostname')
+const proxy = s2facts?.items.find((f) => f.key === 'svc[nginx].role')
+check(s2facts?.total === 2 && alias?.source === 'collected' && alias.value === 'srv3.example.test' && alias.conflict === true && alias.collected_value === 'srv3.example.test' && alias.agent?.value === 'srv3-alias.example.test' && alias.agent.channel === 'ssh' && alias.agent.session === 'ai-web03' && alias.agent.author === 'claude:conv-b' && alias.agent.basis === 'systemctl status nginx' && alias.agent.recorded_at === '2026-12-02T12:02:00.000Z' &&
+  proxy?.source === 'agent' && proxy.conflict === false && proxy.value === 'reverse proxy' && proxy.collector === null && (await get('a', `/api/manager/knowledge/systems/${S2}`)).status === 404,
+  'agents\' facts are listed beside the collected ones: a key only an agent recorded has source "agent", a differing value is a conflict and the collected value is the one shown; another operator sees nothing of them', JSON.stringify(s2facts?.items))
 
 // ---- the ticket lifetime ----
 const setGet = await get('mgr', '/api/manager/settings/ticket-lifetime')

@@ -1,0 +1,155 @@
+// Unit checks of the fold of agents' facts (change kind `agent_fact_added`, server/lib/models/agent-facts.ts) and of how the
+// manager's fact list shows them (server/lib/manager/knowledge.ts) against the test database: the same items applied in
+// several orders and batch cuts give the same rows (the latest of a key wins, whatever arrives first), an invalid fact is
+// ignored, a fact of the host holds in every system it is in, an agent's value that differs from a collector's is a conflict
+// and the collector's value is the one shown, a key a collector reported gone shows the agent's fact, and an operator reads
+// only their own uploads. Every run happens in a transaction that is rolled back, so nothing stays in the database. Run by
+// tests/e2e.sh as `npx tsx tests/agent-facts-unit.ts` (DATABASE_URL set); one PASS/FAIL line per assertion.
+import { inArray } from 'drizzle-orm'
+import { createDb } from '../server/lib/db'
+import { applyItems } from '../server/lib/models/apply'
+import { listFacts, sameValue } from '../server/lib/manager/knowledge'
+import type { Scope } from '../server/lib/manager/common'
+import type { ModelItem } from '../server/lib/models/util'
+import { kbAgentFact, syncItem } from '../server/db/schema'
+
+let fails = 0
+const check = (ok: boolean, message: string, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}: ${message}${!ok && detail ? ` (${detail.slice(0, 600)})` : ''}`)
+  if (!ok) fails++
+}
+const url = process.env.DATABASE_URL?.trim()
+if (!url) throw new Error('DATABASE_URL is not set')
+const { db, pool } = createDb(url)
+
+const NIL = '00000000-0000-0000-0000-000000000000'
+const SA = 'af010000-0000-4000-8000-000000000001'
+const HA = 'af010000-0000-4000-8000-0000000000a1'
+const FACTS = Array.from({ length: 12 }, (_, i) => `af010000-0000-4000-8000-0000000000f${i.toString(16)}`)
+
+interface Draft { device: string; kind: string; payload: Record<string, unknown> }
+const agentFact = (n: number, key: string, value: unknown, at: string, extra: Record<string, unknown> = {}, system = SA, device = 'dev-af-a'): Draft => ({
+  device,
+  kind: 'agent_fact_added',
+  payload: {
+    seq: n, at, system_id: system, fact_id: FACTS[n], host_id: HA,
+    fact: { id: FACTS[n], host_id: HA, subject: 'service', key, value, basis: 'systemctl status nginx: active (running)', protocol: 'ssh', session: 'ai-web01', author: 'claude:conv-1', recorded_at: at, ...extra },
+  },
+})
+const collected = (n: number, key: string, value: unknown, at: string): Draft => ({
+  device: 'dev-af-a',
+  kind: 'fact_added',
+  payload: { seq: n, at, system_id: SA, fact_id: FACTS[n], host_id: HA, fact: { id: FACTS[n], host_id: HA, key, value, collector: 'linux.identity', command: `read ${key}`, collected_at: at, confidence: 'read' } },
+})
+const gone = (n: number, factId: string, at: string): Draft => ({ device: 'dev-af-a', kind: 'fact_gone', payload: { seq: n, at, system_id: SA, fact_id: factId, host_id: HA, key: 'x', collector: 'linux.identity', gone_at: at } })
+
+const drafts: Draft[] = [
+  agentFact(0, 'svc[nginx].role', 'reverse proxy', '2026-12-12T10:00:00Z'),
+  agentFact(1, 'svc[nginx].role', 'web server', '2026-12-12T11:00:00Z', { basis: 'the nginx.conf on the host', protocol: 'web', session: null }),
+  agentFact(2, 'svc[nginx].role', 'stale value', '2026-12-12T09:00:00Z'),
+  agentFact(3, 'net.hostname', 'web-alias', '2026-12-12T10:00:00Z'),
+  agentFact(4, 'hardware.virtualisation', 'kvm', '2026-12-12T10:00:00Z', {}, NIL),
+  agentFact(5, 'net.listen[tcp/5432].process', '5432', '2026-12-12T10:00:00Z', { subject: 'port' }),
+  // not valid: no basis, a channel that is not a name, an author missing, a value that is too large, a key missing
+  agentFact(6, 'invalid.basis', 'x', '2026-12-12T10:00:00Z', { basis: '' }),
+  agentFact(7, 'invalid.channel', 'x', '2026-12-12T10:00:00Z', { protocol: 'SSH ' }),
+  agentFact(8, 'invalid.author', 'x', '2026-12-12T10:00:00Z', { author: null }),
+  agentFact(9, 'invalid.size', 'x'.repeat(9000), '2026-12-12T10:00:00Z'),
+  agentFact(10, '', 'x', '2026-12-12T10:00:00Z'),
+  collected(11, 'net.hostname', 'web01', '2026-12-12T08:00:00Z'),
+  collected(0, 'net.listen[tcp/5432].process', 5432, '2026-12-12T08:00:00Z'),
+]
+// A collected fact the agent also recorded, then reported gone: the agent's fact is shown alone.
+const agentAndGone: Draft[] = [
+  agentFact(1, 'os.release.version_id', '12', '2026-12-12T10:00:00Z', { subject: 'os' }),
+  collected(2, 'os.release.version_id', '11', '2026-12-12T08:00:00Z'),
+  gone(3, FACTS[2]!, '2026-12-12T09:00:00Z'),
+]
+
+class Rollback extends Error {}
+async function inRollback<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+  let out: T | undefined
+  try {
+    await db.transaction(async (tx) => {
+      out = await fn(tx)
+      throw new Rollback()
+    })
+  } catch (error) {
+    if (!(error instanceof Rollback)) throw error
+  }
+  return out!
+}
+
+const counters = new Map<string, number>()
+async function store(tx: any, list: Draft[]): Promise<ModelItem[]> {
+  const out: ModelItem[] = []
+  for (const d of list) {
+    const key = `${d.device}/kb`
+    const number = (counters.get(key) ?? 0) + 1
+    counters.set(key, number)
+    const [row] = await tx.insert(syncItem).values({
+      deviceId: d.device, userId: `user-of-${d.device}`, stream: 'kb', number, sha256: 'c'.repeat(64), kind: d.kind, subject: String(d.payload.host_id), payload: { kind: d.kind, ...d.payload },
+    }).returning()
+    out.push(row as ModelItem)
+  }
+  return out
+}
+
+const manager = (tx: any): Scope => ({ db: tx, userId: 'user-of-manager', all: true })
+
+async function run(cut: (items: ModelItem[]) => ModelItem[][], list: Draft[] = drafts) {
+  return inRollback(async (tx) => {
+    for (const batch of cut(await store(tx, list))) await applyItems(tx, batch)
+    const rows = await tx.select().from(kbAgentFact).where(inArray(kbAgentFact.hostId, [HA])).orderBy(kbAgentFact.systemId, kbAgentFact.key)
+    // the ids of items differ between runs: compare what the fold decided
+    const decided = JSON.stringify(rows.map(({ itemId: _item, ...row }: any) => row))
+    const listed = await listFacts(manager(tx), SA, {})
+    const mine = await listFacts({ db: tx, userId: 'user-of-dev-af-b', all: false }, SA, {})
+    return { decided, rows, listed, listedText: JSON.stringify(listed), mineTotal: mine.total }
+  })
+}
+
+const forward = await run((items) => [items])
+const orders: Array<[string, (items: ModelItem[]) => ModelItem[][]]> = [
+  ['every item reversed', (items) => [[...items].reverse()]],
+  ['one item per batch', (items) => items.map((i) => [i])],
+  ['one item per batch, reversed', (items) => [...items].reverse().map((i) => [i])],
+]
+for (const [name, cut] of orders) {
+  const other = await run(cut)
+  check(other.decided === forward.decided && other.listedText === forward.listedText, `the rows and the listing do not depend on the order or the cut of the batches (${name})`, `${forward.decided}\n${other.decided}`)
+}
+
+const row = (key: string, system = SA) => forward.rows.find((r: any) => r.key === key && r.systemId === system)
+check(row('svc[nginx].role')?.value?.v === 'web server' && row('svc[nginx].role')?.channel === 'web' && row('svc[nginx].role')?.session === null, 'of the facts of one key the latest (time, item) wins, with its own channel, session and basis', JSON.stringify(row('svc[nginx].role')))
+check(forward.rows.length === 4 && ['invalid.basis', 'invalid.channel', 'invalid.author', 'invalid.size'].every((k) => !row(k)), 'a fact without a basis, with a channel that is not a name, without an author, with a value that is too large or without a key is ignored', forward.rows.map((r: any) => r.key).join())
+check(row('hardware.virtualisation', NIL)?.systemId === NIL && row('svc[nginx].role')?.author === 'claude:conv-1' && row('net.listen[tcp/5432].process')?.subject === 'port', 'a fact of the host is kept under the nil system, with its author and subject')
+
+const items = forward.listed.items as any[]
+const item = (key: string) => items.find((i) => i.key === key)
+check(forward.listed.total === 4 && items.length === 4, 'the list holds one row per key: the collected key and the agent key of the same name are one row, the host-wide fact is among them', items.map((i) => i.key).join())
+const hostname = item('net.hostname')
+check(hostname?.source === 'collected' && hostname.value === 'web01' && hostname.conflict === true && hostname.collected_value === 'web01' && hostname.agent?.value === 'web-alias' && hostname.agent.channel === 'ssh' && hostname.agent.session === 'ai-web01' && hostname.agent.author === 'claude:conv-1' && hostname.agent.basis.length > 0 && hostname.agent.recorded_at === '2026-12-12T10:00:00.000Z',
+  'a value that differs from the collector\'s is a conflict: the collector\'s value is shown, the agent\'s fact is attached with its channel, session, basis, author and date', JSON.stringify(hostname))
+const listen = item('net.listen[tcp/5432].process')
+check(listen?.source === 'collected' && listen.conflict === false && listen.collected_value === null && listen.agent?.value === '5432', 'an agent\'s value that says the same as the collector\'s (text against a number) is no conflict')
+const role = item('svc[nginx].role')
+check(role?.source === 'agent' && role.conflict === false && role.value === 'web server' && role.collector === null && role.collected_at === '2026-12-12T11:00:00.000Z' && role.agent.channel === 'web', 'a key only an agent recorded is a row of source "agent" with the agent\'s value and date', JSON.stringify(role))
+check(item('hardware.virtualisation')?.source === 'agent', 'a fact of the host (nil system) is shown in each system the host is in')
+check(forward.mineTotal === 0, 'an operator whose device uploaded nothing sees none of the facts')
+
+const second = await inRollback(async (tx) => {
+  await applyItems(tx, await store(tx, agentAndGone))
+  const all = await listFacts(manager(tx), SA, {})
+  const withGone = await listFacts(manager(tx), SA, { include_gone: '1' })
+  return { all, withGone }
+})
+const only = (second.all.items as any[]).find((i) => i.key === 'os.release.version_id')
+check(second.all.total === 1 && only?.source === 'agent' && only.value === '12' && only.conflict === false, 'a key the collector reported gone shows the agent\'s fact alone', JSON.stringify(second.all.items))
+const goneRow = (second.withGone.items as any[]).find((i) => i.key === 'os.release.version_id')
+check(second.withGone.total === 1 && goneRow?.source === 'collected' && goneRow.gone_at !== null && goneRow.conflict === false && goneRow.agent?.value === '12', 'with include_gone the gone collected fact is the row, with the agent\'s fact attached and no conflict', JSON.stringify(second.withGone.items))
+
+check(sameValue(' 5432 ', 5432) && sameValue(true, 'true') && sameValue({ a: 1 }, { a: 1 }) && !sameValue('a', 'b') && !sameValue(null, 'x'), 'values compare as text for scalars and as JSON otherwise')
+
+await pool.end()
+process.exit(fails > 0 ? 1 : 0)
