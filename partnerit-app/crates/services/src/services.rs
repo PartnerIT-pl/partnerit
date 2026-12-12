@@ -150,6 +150,8 @@ pub struct Running {
     sync: Result<Arc<SyncRun>, String>,
     /// Sends the `sync` event when the status changes.
     sync_watcher: tokio::task::JoinHandle<()>,
+    /// Refreshes the systems this core's hosts are attached to (`registry_refresh.rs`); only in the server mode, with a login and a running synchronisation.
+    registry_refresh: Option<tokio::task::JoinHandle<()>>,
     /// The standalone work mode: the status of the synchronisation is `disabled`.
     standalone: bool,
     /// The logged-in user whose `Login` record was written; the `Logout` record names the same user. `None` without
@@ -1033,6 +1035,10 @@ impl Services {
                 }
             })
         };
+        let registry_refresh = match (&sync, &systems, &kb) {
+            (Ok(_), Some(systems), Some(kb)) => crate::registry_refresh::start(self, systems.clone(), kb.clone(), &device),
+            _ => None,
+        };
         Ok(Arc::new(Running {
             rdp,
             vnc,
@@ -1058,6 +1064,7 @@ impl Services {
             incidents,
             sync,
             sync_watcher,
+            registry_refresh,
             standalone: self.standalone,
             login_user: user,
         }))
@@ -1148,6 +1155,9 @@ impl Services {
             }
             // After the SSH sessions: their closing records are in the audit log now, and the feeder takes them.
             r.sync_watcher.abort();
+            if let Some(t) = &r.registry_refresh {
+                t.abort();
+            }
             if let Ok(sync) = &r.sync {
                 sync.stop();
             }

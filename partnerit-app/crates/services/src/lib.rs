@@ -26,6 +26,7 @@ pub mod rdp;
 pub mod rdp_prompts;
 pub mod rdp_view;
 pub mod registry;
+pub mod registry_refresh;
 pub mod rt;
 pub mod services;
 pub mod sessions;

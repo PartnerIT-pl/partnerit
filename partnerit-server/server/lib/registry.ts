@@ -343,7 +343,8 @@ async function hostIdsOf(db: Db, systemId: string): Promise<string[]> {
 /**
  * The description of a system for a device (GET /api/sync/registry/systems/<id>): the registry entry with its hosts,
  * the current facts (not gone) of those hosts, one page at a time, and the system's notes and the notes of its hosts in
- * this system, also one page at a time (`notes_page`, `notes_limit`). The first page is recorded in registry_download.
+ * this system, also one page at a time (`notes_page`, `notes_limit`). The first page is recorded in registry_download,
+ * except that of a `refresh=1` request from a device that has a record of this system already.
  */
 export async function describe(db: Db, who: { userId: string; deviceId: string }, systemIdParam: string, query: Query) {
   const systemId = systemIdParam.toLowerCase()
@@ -354,6 +355,8 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   const notesLimit = intParam(query.notes_limit, 1, DESCRIBE_MAX_NOTES, 'notes_limit') ?? DESCRIBE_MAX_NOTES
   const agentPage = intParam(query.agent_facts_page, 1, 1_000_000, 'agent_facts_page') ?? 1
   const agentLimit = intParam(query.agent_facts_limit, 1, DESCRIBE_MAX_AGENT_FACTS, 'agent_facts_limit') ?? DESCRIBE_MAX_AGENT_FACTS
+  if (query.refresh !== undefined && query.refresh !== '1') throw new BadRequest('refresh must be 1 when given')
+  const refresh = query.refresh === '1'
   const [reg] = await db.select().from(registrySystem).where(eq(registrySystem.systemId, systemId))
   const [kb] = reg ? [undefined] : await db.select().from(kbSystem).where(eq(kbSystem.systemId, systemId))
   if (systemId === UNASSIGNED || (!reg && !kb)) throw new NotFound('system not found')
@@ -390,7 +393,14 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     db.select({ n: count() }).from(kbNote).where(notesWhere),
   ])
   const names = await namesOf(db, [], [...facts, ...agentFacts].map((f) => f.deviceId))
-  if (page === 1) await db.insert(registryDownload).values({ userId: who.userId, deviceId: who.deviceId, systemId })
+  // A refresh (the periodic repeat of a download the device made before) is not recorded again: the list is of who took
+  // a system's knowledge, and a core refreshes every few minutes. One from a device that never downloaded the system is a download.
+  if (page === 1) {
+    const [before] = refresh
+      ? await db.select({ id: registryDownload.id }).from(registryDownload).where(and(eq(registryDownload.deviceId, who.deviceId), eq(registryDownload.userId, who.userId), eq(registryDownload.systemId, systemId))).limit(1)
+      : []
+    if (!before) await db.insert(registryDownload).values({ userId: who.userId, deviceId: who.deviceId, systemId })
+  }
   return {
     v: 1,
     system: {

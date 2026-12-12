@@ -2,7 +2,8 @@ import { BadRequest, describe, NotFound } from '../../../../lib/registry'
 
 // GET /api/sync/registry/systems/<system id>?page=1&limit=500&notes_page=1&notes_limit=500: the description of a system for a device that attaches a
 // host to it. Any user with a registered device (a bearer access token, as the other sync routes). Every first page is
-// recorded (who, device, system, when) for the managers (GET /api/manager/knowledge/downloads).
+// recorded (who, device, system, when) for the managers (GET /api/manager/knowledge/downloads), except a first page asked with `refresh=1` by a device that
+// has a record of this system already (the periodic refresh of an attached system; any other value of `refresh` is a 400).
 // Answer: {"v":1, system:{system_id, name, prefix, area, collision, first_seen_at, last_seen_at},
 //   hosts:[{host_id, machine_name, addresses, fingerprints:[{kind, algorithm, value}], last_seen_at,
 //   reachable_from:[{instance, host, account, last_connected_at}] (the cores that connected to the host record, newest first)}] (the host records placed

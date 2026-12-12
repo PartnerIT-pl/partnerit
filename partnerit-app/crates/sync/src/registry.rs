@@ -261,6 +261,10 @@ pub struct DescriptionPages {
     pub facts: u32,
     pub notes: u32,
     pub agent_facts: u32,
+    /// The download repeats one this device made before (the periodic refresh of an attached system): the server then
+    /// does not record it again in the managers' list of downloads. Ignored by the server for a device that never
+    /// downloaded the system.
+    pub refresh: bool,
 }
 
 /// Blocking HTTP client of the two registry requests.
@@ -326,18 +330,19 @@ impl RegistryClient {
         parse(&answer(resp)?)
     }
 
-    /// `GET /api/sync/registry/systems/<id>?page=..&limit=..&notes_page=..&notes_limit=..&agent_facts_page=..&agent_facts_limit=..`,
+    /// `GET /api/sync/registry/systems/<id>?page=..&limit=..&notes_page=..&notes_limit=..&agent_facts_page=..&agent_facts_limit=..[&refresh=1]`,
     /// each list at its largest page size. `Refused { status: 404, .. }` when the server knows no such system.
     pub fn system(&self, token: &str, system_id: &str, pages: DescriptionPages) -> Result<SystemDescription, TransportError> {
         // The identifier is checked by the caller (a UUID); it is still encoded so nothing else reaches the path.
         let id: String = system_id.chars().filter(|c| c.is_ascii_hexdigit() || *c == '-').collect();
         let resp = self
             .client
-            .get(format!("{}/api/sync/registry/systems/{id}?page={}&limit={FACTS_MAX_PAGE}&notes_page={}&notes_limit={NOTES_MAX_PAGE}&agent_facts_page={}&agent_facts_limit={AGENT_FACTS_MAX_PAGE}",
+            .get(format!("{}/api/sync/registry/systems/{id}?page={}&limit={FACTS_MAX_PAGE}&notes_page={}&notes_limit={NOTES_MAX_PAGE}&agent_facts_page={}&agent_facts_limit={AGENT_FACTS_MAX_PAGE}{}",
                 self.base,
                 pages.facts.max(1),
                 pages.notes.max(1),
-                pages.agent_facts.max(1)
+                pages.agent_facts.max(1),
+                if pages.refresh { "&refresh=1" } else { "" }
             ))
             .bearer_auth(token)
             .send()

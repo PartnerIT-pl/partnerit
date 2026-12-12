@@ -6,7 +6,7 @@
 // only their own uploads, and of the download of a system (`describe`, GET /api/sync/registry/systems/<id>), which carries the agents' facts
 // of its hosts, paged on their own, and counts them in the host's last-seen time. Every run happens in a transaction that is rolled back, so nothing stays in the database. Run by
 // tests/e2e.sh as `npx tsx tests/agent-facts-unit.ts` (DATABASE_URL set); one PASS/FAIL line per assertion.
-import { inArray } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { createDb } from '../server/lib/db'
 import { applyItems } from '../server/lib/models/apply'
 import { listFacts, sameValue } from '../server/lib/manager/knowledge'
@@ -14,7 +14,7 @@ import type { Scope } from '../server/lib/manager/common'
 import type { ModelItem } from '../server/lib/models/util'
 import { describe } from '../server/lib/registry'
 import type { Db } from '../server/lib/db'
-import { kbAgentFact, registryHost, registrySystem, syncItem } from '../server/db/schema'
+import { kbAgentFact, registryDownload, registryHost, registrySystem, syncItem } from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -167,7 +167,18 @@ const described = await inRollback(async (tx) => {
   const one = await describe(tx as unknown as Db, who, SA, { agent_facts_limit: '1' })
   const two = await describe(tx as unknown as Db, who, SA, { agent_facts_limit: '3', agent_facts_page: '2' })
   const bad = await describe(tx as unknown as Db, who, SA, { agent_facts_limit: '501' }).then(() => false, () => true)
-  return { all, one, two, bad }
+  // The downloads list: a refresh is recorded only when the device has no record of the system yet.
+  const downloadsOf = async (device: string) => (await tx.select().from(registryDownload).where(eq(registryDownload.deviceId, device))).length
+  const refresher = { userId: 'user-of-manager', deviceId: 'dev-af-refresh' }
+  await describe(tx as unknown as Db, refresher, SA, { refresh: '1' })
+  const afterFirstRefresh = await downloadsOf(refresher.deviceId)
+  await describe(tx as unknown as Db, refresher, SA, {})
+  const afterDownload = await downloadsOf(refresher.deviceId)
+  await describe(tx as unknown as Db, refresher, SA, { refresh: '1' })
+  await describe(tx as unknown as Db, refresher, SA, { refresh: '1', agent_facts_page: '2' })
+  const afterRefreshes = await downloadsOf(refresher.deviceId)
+  const badRefresh = await describe(tx as unknown as Db, refresher, SA, { refresh: 'yes' }).then(() => false, () => true)
+  return { all, one, two, bad, afterFirstRefresh, afterDownload, afterRefreshes, badRefresh }
 })
 const dl = described.all.agent_facts as any[]
 const dlRole = dl.find((f) => f.key === 'svc[nginx].role')
@@ -179,6 +190,8 @@ check(dl.find((f) => f.key === 'hardware.virtualisation')?.system_id === null, '
 check(described.one.agent_facts.length === 1 && described.one.agent_facts_total === 4 && described.two.agent_facts.length === 1 && described.two.agent_facts[0].key === dl[3].key && described.bad,
   'the agents\' facts are paged on their own and a page limit above 500 is refused', JSON.stringify(described.two.agent_facts))
 check(described.all.hosts[0]?.last_seen_at === '2026-12-12T11:00:00.000Z', 'the last-seen time of a host counts its agents\' facts', String(described.all.hosts[0]?.last_seen_at))
+check(described.afterFirstRefresh === 1 && described.afterDownload === 2 && described.afterRefreshes === 2 && described.badRefresh,
+  'a refresh from a device without a record counts as a download, one from a device with a record is not recorded again, and refresh accepts only 1', JSON.stringify([described.afterFirstRefresh, described.afterDownload, described.afterRefreshes, described.badRefresh]))
 
 await pool.end()
 process.exit(fails > 0 ? 1 : 0)

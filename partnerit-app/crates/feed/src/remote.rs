@@ -223,6 +223,10 @@ fn candidate(s: RemoteSystem, registry: &Registry, placed: &[String]) -> Option<
 /// separately, and one request carries the next page of each. A server that does not page notes (no `notes_total` in
 /// its answer) sends all of them with every page, so its notes are taken from the first answer only.
 pub fn download_system(client: &RegistryClient, tokens: &dyn TokenSource, system_id: &str) -> Result<SystemDescription, AttachError> {
+    download(client, tokens, system_id, false)
+}
+
+fn download(client: &RegistryClient, tokens: &dyn TokenSource, system_id: &str, refresh: bool) -> Result<SystemDescription, AttachError> {
     let mut first: Option<SystemDescription> = None;
     let mut facts_done = false;
     let mut notes_done = false;
@@ -235,6 +239,7 @@ pub fn download_system(client: &RegistryClient, tokens: &dyn TokenSource, system
             facts: page,
             notes: if notes_done { notes_pages + 1 } else { page },
             agent_facts: if agents_done { agent_pages + 1 } else { page },
+            refresh,
         };
         let d = match with_token(tokens, |t| client.system(t, system_id, pages)) {
             Ok(d) => d,
@@ -298,6 +303,43 @@ pub fn attach_host(client: &RegistryClient, tokens: &dyn TokenSource, registry: 
     let host = registry.host(host_id).ok_or_else(|| AttachError::UnknownHost(host_id.chars().take(80).collect()))?;
     let description = download_system(client, tokens, &system_id)?;
     attach_described(registry, kb, &host, &system_id, by, &description)
+}
+
+/// What one [`refresh_system`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RefreshReport {
+    /// Local hosts placed in the system that were brought up to date.
+    pub hosts: usize,
+    /// Facts, notes and agents' facts that were new to this core, all hosts together.
+    pub added: usize,
+}
+
+/// Brings the local hosts placed in `system_id` up to date with the server: one download of the system's description,
+/// then [`attach_described`] for each such host, which merges the cores that reached the machine (`reachable_from`) and
+/// imports the facts and notes this core does not have, among them the agents' facts of other cores. Nothing is
+/// uploaded again (the import is not in the change list) and a repeat that finds nothing new changes nothing. The
+/// download is marked as a refresh, so the server's list of downloads, which shows who took a system's knowledge,
+/// does not grow with every pass. A system the local registry does not hold, or one without a local host, is not
+/// downloaded: [`AttachError::UnknownSystem`] is for a system the server dropped.
+pub fn refresh_system(client: &RegistryClient, tokens: &dyn TokenSource, registry: &Registry, kb: &Kb, system_id: &str, by: &str) -> Result<RefreshReport, AttachError> {
+    let system_id = system_id.trim().to_ascii_lowercase();
+    if !is_uuid(&system_id) {
+        return Err(AttachError::Invalid("the system identifier is not a UUID".into()));
+    }
+    let placed = |hosts: Vec<Host>| -> Vec<Host> { hosts.into_iter().filter(|h| h.systems.iter().any(|s| s.eq_ignore_ascii_case(&system_id))).collect() };
+    if placed(registry.hosts()).is_empty() {
+        return Ok(RefreshReport { hosts: 0, added: 0 });
+    }
+    let description = download(client, tokens, &system_id, true)?;
+    // The hosts after the download: one placed meanwhile is brought up to date too, one removed is not.
+    let hosts = placed(registry.hosts());
+    let mut report = RefreshReport { hosts: 0, added: 0 };
+    for host in &hosts {
+        let attached = attach_described(registry, kb, host, &system_id, by, &description)?;
+        report.hosts += 1;
+        report.added += attached.import.facts_added + attached.import.notes_added + attached.import.agent_facts_added;
+    }
+    Ok(report)
 }
 
 /// [`attach_host`] with the description already downloaded (tests and callers that show it first).

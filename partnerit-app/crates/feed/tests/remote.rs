@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::fake_token;
-use partnerit_feed::{attach_host, download_system, lookup_host, AttachError, Lookup};
+use partnerit_feed::{attach_host, download_system, lookup_host, refresh_system, AttachError, Lookup};
 use partnerit_kb::{Kb, Target};
 use partnerit_sync::{RegistryClient, TokenSource};
 use partnerit_systems::{Evidence, Fingerprint, FingerprintKind, Observation, Registry};
@@ -396,4 +396,56 @@ fn download_stops_at_the_page_cap_when_the_server_never_ends() {
     let d = download_system(&client, &Token, SYS).unwrap();
     assert_eq!(seen.lock().unwrap().len() as u32, partnerit_feed::MAX_NOTE_PAGES);
     assert_eq!(d.notes.len() as u32, 500 * partnerit_feed::MAX_NOTE_PAGES);
+}
+
+#[test]
+fn refresh_brings_new_reach_and_agent_facts_marks_the_download_and_changes_nothing_when_repeated() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(&dir.path().join("systems")).unwrap();
+    let kb = Kb::open(&dir.path().join("kb")).unwrap();
+    let host = local_host(&r);
+    let current = Arc::new(Mutex::new(description("Billing")));
+    let served = current.clone();
+    let (base, seen) = stand_in(Box::new(move |_, _| (200, served.lock().unwrap().clone())));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+
+    // A host with no system is not refreshed: nothing is downloaded.
+    let none = refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap();
+    assert_eq!((none.hosts, none.added), (0, 0));
+    assert!(seen.lock().unwrap().is_empty(), "no request for a system without a local host");
+
+    attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b").unwrap();
+    let after_attach = seen.lock().unwrap().len();
+    assert!(seen.lock().unwrap().iter().all(|l| !l.contains("refresh=1")), "an attach is a download, not a refresh");
+    assert_eq!(r.host(&host.id).unwrap().reachable_from.len(), 1);
+
+    // Later another core connected to the machine and an agent there recorded a fact.
+    {
+        let mut d = current.lock().unwrap();
+        d["hosts"][0]["reachable_from"].as_array_mut().unwrap().push(json!({"instance": "core-cccc", "host": "jump3", "account": "account-fake", "last_connected_at": "2026-12-12T10:00:00.000Z"}));
+        d["agent_facts"].as_array_mut().unwrap().push(agent_fact("a0000000-0000-4000-8000-000000000009", REMOTE_HOST, None, "svc[exim].role", "mail relay"));
+        d["agent_facts_total"] = json!(6);
+    }
+    let first = refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap();
+    assert_eq!((first.hosts, first.added), (1, 1), "{first:?}");
+    assert!(seen.lock().unwrap().iter().skip(after_attach).all(|l| l.contains("refresh=1")), "{:?}", seen.lock().unwrap());
+    let mut instances: Vec<String> = r.host(&host.id).unwrap().reachable_from.iter().map(|x| x.instance.clone()).collect();
+    instances.sort();
+    assert_eq!(instances, ["core-aaaa", "core-cccc"], "the connection made after the attach is known now");
+    assert!(kb.agent_facts(&host.id, &[SYS.to_string()]).iter().any(|f| f.key == "svc[exim].role"));
+
+    let registry_seq = r.last_change();
+    let kb_seq = kb.last_change();
+    let again = refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap();
+    assert_eq!((again.hosts, again.added), (1, 0), "{again:?}");
+    assert_eq!((r.last_change(), kb.last_change()), (registry_seq, kb_seq), "a repeat that finds nothing new writes nothing, so nothing is uploaded");
+
+    // Refusals leave everything as it was: an unknown system is told apart, a refusal of the server is "not now".
+    let (base404, _) = stand_in(Box::new(|_, _| (404, json!({"error": "not_found"}))));
+    let c404 = RegistryClient::new(&base404, Duration::from_secs(5)).unwrap();
+    assert!(matches!(refresh_system(&c404, &Token, &r, &kb, SYS, "user-b"), Err(AttachError::UnknownSystem(_))));
+    let (base500, _) = stand_in(Box::new(|_, _| (500, json!({"error": "boom"}))));
+    let c500 = RegistryClient::new(&base500, Duration::from_secs(5)).unwrap();
+    assert!(matches!(refresh_system(&c500, &Token, &r, &kb, SYS, "user-b"), Err(AttachError::NotKnownNow(_))));
+    assert_eq!((r.last_change(), kb.last_change()), (registry_seq, kb_seq));
 }
