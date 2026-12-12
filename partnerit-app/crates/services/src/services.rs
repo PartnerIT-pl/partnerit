@@ -9,7 +9,8 @@
 //!   session" hook) and when the window closes ([`Services::stop_blocking`]), in this order: open password questions
 //!   are answered with a cancel and pending holds are withdrawn as cancelled by the application; the MCP socket stops
 //!   (its open connections are cut, so no agent can start a new call); every agent launch ends (its program is killed,
-//!   its credentials stop working, its directory is removed); every web session ends (`web.rs`: its open questions
+//!   its credentials stop working, its directory is removed); every display session ends (`display.rs`); every web
+//!   session ends (`web.rs`: its open questions
 //!   cancelled, its views closed, its browser closed, its profile removed; the web depends on nothing of the SSH
 //!   layer); every VNC session ends (its open question cancelled, its
 //!   views closed, its tunnel closed: `vnc.rs`), before the SSH sessions, because the tunnels are `ssh` processes of the
@@ -113,6 +114,9 @@ pub struct Running {
     pub vnc: Arc<crate::vnc::VncLayer>,
     /// The web layer (`web.rs`): the manager of the agents' web sessions, the window's questions and the views.
     pub web: Arc<crate::web::WebLayer>,
+    /// The display sessions (`display.rs`): the desktops of programs with a graphical interface when the window is
+    /// not on this computer.
+    pub display: Arc<crate::display::DisplayLayer>,
     /// Read by the self-test (direct tool call, the tools offered); the agents and the socket hold their own handles.
     pub host: Arc<Host>,
     pub ssh: Arc<SshManager>,
@@ -277,6 +281,11 @@ pub struct Services {
     /// Whether a window is attached, and the steps refused because none was (`crate::operator`). For the life of the
     /// process: the list waits for the window that attaches next.
     operator: Arc<Operator>,
+    /// Where the window of the current link is, for the desktop of the programs the core starts (`display.rs`). For the
+    /// life of the process.
+    link: Arc<crate::display::CurrentLink>,
+    /// Display sessions are switched on (the core's `display` setting).
+    display_enabled: AtomicBool,
 }
 
 /// The runtime directory of this application: the password socket's directory and the core's socket (`core/`) go there.
@@ -399,7 +408,19 @@ impl Services {
             failure: Mutex::new(None),
             starting: AtomicBool::new(false),
             last_status: Mutex::new(None),
+            link: Arc::new(crate::display::CurrentLink::default()),
+            display_enabled: AtomicBool::new(true),
         })
+    }
+
+    /// Where the window of the current link is (`display.rs`); the core's program sets it each time a window links.
+    pub fn link(&self) -> &Arc<crate::display::CurrentLink> {
+        &self.link
+    }
+
+    /// Switches display sessions on or off (on by default). Takes effect at the next start of the services.
+    pub fn set_display_enabled(&self, enabled: bool) {
+        self.display_enabled.store(enabled, Ordering::SeqCst);
     }
 
     /// The agent programs the window started that are still running (the self-test's report).
@@ -740,6 +761,7 @@ impl Services {
                 ui::questions(&*self.ui, QuestionQueue::Vnc, running.vnc.prompts.view());
                 ui::questions(&*self.ui, QuestionQueue::Web, running.web.prompts.view());
                 crate::sessions::emit(&self.ui, crate::sessions::rows_of(&running));
+                ui::emit(&*self.ui, crate::display::EVENT, running.display.list());
                 ui::emit(&*self.ui, crate::sync::EVENT, running.sync_view());
                 crate::inbox::emit(&*self.ui, running.incident_store());
             }
@@ -957,6 +979,14 @@ impl Services {
             guard_wait,
             self.hooks.test_conversation.clone(),
         );
+        // The display sessions (`display.rs`), in the private runtime directory; the sweep removes what a killed core
+        // left. The agent launches take their conversation's display from it.
+        let display = {
+            let source: Option<Arc<dyn partnerit_display::RfbSource>> =
+                self.display_enabled.load(Ordering::SeqCst).then(|| Arc::from(partnerit_display::platform_source()));
+            crate::display::DisplayLayer::new(self.ui.clone(), self.link.clone(), source, self.runtime_dir.join("display"))
+        };
+        agents.set_displays(display.clone());
 
         let watcher = {
             let ui = self.ui.clone();
@@ -995,6 +1025,7 @@ impl Services {
             rdp,
             vnc,
             web,
+            display,
             host,
             ssh,
             agents,
@@ -1067,6 +1098,10 @@ impl Services {
             lock(&r.server).take();
             if tokio::time::timeout(AGENTS_END_LIMIT, r.agents.end_all()).await.is_err() {
                 eprintln!("[PartnerIT] ending the agent launches timed out");
+            }
+            // The display sessions after the agents (their programs ended with the agents' terminals).
+            if tokio::time::timeout(END_LIMIT, r.display.end()).await.is_err() {
+                eprintln!("[PartnerIT] ending the display sessions timed out");
             }
             // The web has no dependency on the other layers: its sessions are browsers of their own.
             if tokio::time::timeout(END_LIMIT, r.web.end(reason)).await.is_err() {
@@ -1147,6 +1182,7 @@ impl Services {
             ui::approvals(ui, Vec::<HoldView>::new());
             ui::emit(ui, crate::agents::AGENTS_EVENT, Vec::<crate::agents::AgentView>::new());
             ui::emit(ui, crate::sessions::EVENT, Vec::<crate::sessions::SessionRow>::new());
+            ui::emit(ui, crate::display::EVENT, Vec::<crate::display::DisplayView>::new());
             ui::emit(ui, crate::sync::EVENT, if self.standalone { SyncView::disabled() } else { SyncView::stopped() });
         }
     }
@@ -1191,7 +1227,7 @@ impl Services {
         }
     }
 
-    /// "End all" on this core: ends every SSH, RDP, VNC and web session and every agent launch, cancels the pending
+    /// "End all" on this core: ends every SSH, RDP, VNC, web and display session and every agent launch, cancels the pending
     /// holds, and writes `core_ended_all`. Unlike the end of the login, the services stay: the login, the MCP socket,
     /// the synchronisation and the audit log go on, and new work may start at once. `window` names the window that
     /// asked (its key and transport), for the record. Returns how many of each ended.
@@ -1204,6 +1240,7 @@ impl Services {
         if tokio::time::timeout(AGENTS_END_LIMIT, r.agents.end_launches()).await.is_err() {
             eprintln!("[PartnerIT] ending the agent launches timed out");
         }
+        let display = tokio::time::timeout(END_LIMIT, r.display.end_sessions()).await.unwrap_or(0);
         // The same order as the end of the login: the web on its own, VNC before SSH (its tunnels are ssh), RDP.
         let web = tokio::time::timeout(END_LIMIT, r.web.end_sessions(reason)).await.unwrap_or(0);
         let vnc = tokio::time::timeout(END_LIMIT, r.vnc.end_sessions(reason)).await.unwrap_or(0);
@@ -1212,7 +1249,7 @@ impl Services {
             eprintln!("[PartnerIT] ending the SSH sessions timed out");
         }
         let rdp = tokio::time::timeout(END_LIMIT, r.rdp.end_sessions(reason)).await.unwrap_or(0);
-        let ended = json!({ "agents": agents, "ssh": ssh, "rdp": rdp, "vnc": vnc, "web": web, "holds": holds });
+        let ended = json!({ "agents": agents, "ssh": ssh, "rdp": rdp, "vnc": vnc, "web": web, "display": display, "holds": holds });
         let ctx = Context { user_id: r.login_user.clone(), ..Context::default() };
         let data = json!({ "ended": ended, "window": window });
         if let Err(e) = r.audit.append(&ctx, Event::Unknown { kind: CORE_ENDED_ALL.into(), data }) {

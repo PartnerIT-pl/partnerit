@@ -106,6 +106,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and a Windows 11 virtual machine (local account); not against Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC compiled into the application, directly or through an SSH tunnel | in progress: tested against TigerVNC, never against a macOS or Windows VNC server |
 | `tmux_web_*` | a browser in the window for a system's web panels, driven by the agents with the same guards | in progress: tested against local test pages only |
+| Display sessions | programs with a graphical interface that an agent or the person starts on a core the window reaches over SSH, WSS or RDP appear in a desktop the core owns (TigerVNC `Xvnc` on Linux), read by the core's own VNC client | in progress: the core's side works on Linux (tested with Xvnc on this workstation); the window does not show them yet, the agents' display tools and the Windows source are not built |
 | Sessions panel | who holds which session, the last command, background jobs, pausing the agents to take the keyboard | works for SSH, RDP, VNC and web sessions |
 | Approval gate | holds a risky command, measures its impact read-only, Cancel or Approve | works on Linux for the SSH tools and the agent's own shell |
 | Audit view | what the agents and the application did on this workstation, with the integrity of the log | works on Linux; local file only, no export |
@@ -530,9 +531,24 @@ when the window detaches are refused then. The connect results, the `tmux_*_sess
 `operator_window` (`attached` or `none`), and the agents' instructions tell them to finish what needs no person,
 record the rest as an issue and not retry. Every refusal is an audit record (`operator_step_refused`) and an entry in
 the core's list of refused steps (kind, session, time and a summary without secrets), which the next window reads with
-the core's command `core_refused_steps`. The core's command `core_end_all` ends every session and agent launch of the
-core and cancels its held approvals (`core_ended_all`); the login and the services stay. The window does not show the
-list or offer "end all" yet.
+the core's command `core_refused_steps`. The core's command `core_end_all` ends every session, display session and
+agent launch of the core and cancels its held approvals (`core_ended_all`); the login and the services stay. The window
+does not show the list or offer "end all" yet.
+
+Programs with a graphical interface follow the window's current link. On a local link they open on the person's own
+desktop: the core gives the person's terminals and the agents the `DISPLAY` (or `WAYLAND_DISPLAY`), `XAUTHORITY` and
+session bus the window sent when it linked. On any other link the core gives them a *display session*: a desktop the core
+owns, one per agent conversation and one for the person's terminals. On Linux it is TigerVNC's `Xvnc`, started with the
+first program that needs it (about 50 ms), on a Unix socket in the core's private runtime directory with no TCP port,
+with its own cookie and the display number it picks itself; the program gets `DISPLAY` and `XAUTHORITY` of it, with no
+window manager. The core's own VNC client reads it, and the window opens it as a desktop view (`view.open` with
+`kind: "display"`, the list in the event `display_sessions`). A conversation's display session ends when the agent
+launch ends; all of them end with "end all", the end of the login and the core's stop, and the next start removes what a
+killed core left. Display sessions are on by default; the core's `display` setting (`--no-display`,
+`PARTNERIT_CORE_DISPLAY=0` or `display = false` in a `core.toml`) switches them off.
+Without `Xvnc` (Debian and Ubuntu: `tigervnc-standalone-server`, Fedora and RHEL: `tigervnc-server`, Arch: `tigervnc`)
+programs start without a desktop, and an agent launch says why in its warnings. The X socket of a display
+(`/tmp/.X11-unix/X<n>`) is visible to other accounts of a shared computer; only the cookie keeps them out.
 
 With `--server <url>` the core works in the server mode and is the OAuth client of its own device: it registers as
 `<host> (<account>)` at its first login, answers the window's `auth.begin` with the authorization URL (PKCE), and

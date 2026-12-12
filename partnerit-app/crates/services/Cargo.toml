@@ -13,6 +13,8 @@ partnerit-audit = { path = "../audit" }
 partnerit-auth = { path = "../auth" }
 partnerit-beads = { path = "../beads" }
 partnerit-core-client = { path = "../core-client" }
+# The RFB sources of the display sessions (src/display.rs).
+partnerit-display = { path = "../display" }
 # The pseudo-terminals run in the same process as the services (`src/pty_host.rs`).
 partnerit-pty = { path = "../pty" }
 partnerit-feed = { path = "../feed" }

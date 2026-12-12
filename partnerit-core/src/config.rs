@@ -26,7 +26,7 @@
 //! | `data` | `PARTNERIT_CORE_DATA` | `--data-dir` | `~/.local/share/partnerit-core` |
 //!
 //! The system file's `[front]` section (`listen`, `group`) is only parsed here; the front listener reads it.
-//! The core itself acts on `ssh`, `wss` ([`Switches`]), `server`, `refresh_token` and `data`; the other settings are
+//! The core itself acts on `ssh`, `wss` ([`Switches`]), `server`, `refresh_token`, `display` and `data`; the other settings are
 //! read, checked and shown for the packages that build their features.
 
 use partnerit_link::Transport;

@@ -6,8 +6,8 @@
 //!   size go through the same rules as `terminal_input` and `terminal_resize` (the view of an SSH session takes input
 //!   only while the person has paused the session, and keeps its size). When the window falls behind, the link drops
 //!   what waits and the stream gets a fresh paint once the window returns credit.
-//! - `view.open {session, kind?}` opens the desktop view of an RDP, VNC or web session (`kind` `rdp`, `vnc` or `web`;
-//!   without it the session is looked up in that order) as a frame stream. The window's TEXT messages are input
+//! - `view.open {session, kind?}` opens the desktop view of an RDP, VNC, web or display session (`kind` `rdp`, `vnc`,
+//!   `web` or `display`; without it the session is looked up in that order) as a frame stream. The window's TEXT messages are input
 //!   events (one event or an array of them), its ACK releases binary messages.
 //! - The commands of the core itself, also by `ui.call`: `core_end_all` ends every session and agent launch of the core
 //!   and cancels its held approvals while the login and the services stay (`core_ended_all`); `core_refused_steps`
@@ -26,7 +26,7 @@ use partnerit_link::{ByteSender, CoreView, OpenStream, OpenView, PushError, Requ
 use partnerit_services::dispatch::Commands;
 use partnerit_services::error::ApiError;
 use partnerit_services::ui::{Frame, FrameSink, SinkClosed};
-use partnerit_services::{rdp_view, rt, vnc_view, web_view};
+use partnerit_services::{display, rdp_view, rt, vnc_view, web_view};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -251,6 +251,7 @@ enum Kind {
     Rdp,
     Vnc,
     Web,
+    Display,
 }
 
 impl Kind {
@@ -259,6 +260,7 @@ impl Kind {
             "rdp" => Some(Kind::Rdp),
             "vnc" => Some(Kind::Vnc),
             "web" => Some(Kind::Web),
+            "display" => Some(Kind::Display),
             _ => None,
         }
     }
@@ -283,6 +285,7 @@ async fn open_kind(commands: &Commands, kind: Kind, name: &str, sink: Arc<dyn Fr
         Kind::Rdp => rdp_view::rdp_view_open(s, name.to_string(), sink).await,
         Kind::Vnc => vnc_view::vnc_view_open(s, name.to_string(), sink).await,
         Kind::Web => web_view::web_view_open(s, name.to_string(), sink).await,
+        Kind::Display => display::display_view_open(s, name.to_string(), sink).await,
     }
 }
 
@@ -299,7 +302,7 @@ async fn view(commands: &Commands, open: OpenView) {
         let p: Params = serde_json::from_str(open.params.get()).map_err(invalid)?;
         let kinds = match p.kind.as_deref() {
             Some(k) => vec![Kind::parse(k).ok_or_else(|| ApiError::with("invalid_arguments", json!({ "detail": "kind" })))?],
-            None => vec![Kind::Rdp, Kind::Vnc, Kind::Web],
+            None => vec![Kind::Rdp, Kind::Vnc, Kind::Web, Kind::Display],
         };
         let mut last = None;
         for kind in kinds {
@@ -343,12 +346,18 @@ async fn view(commands: &Commands, open: OpenView) {
                             let _ = web_view::web_view_input(&services, name.clone(), ev).await;
                         }
                     }
+                    Kind::Display => {
+                        if let Some(ev) = events_of(&text) {
+                            let _ = display::display_view_input(&services, name.clone(), ev).await;
+                        }
+                    }
                 },
                 ViewEvent::Released(n) => {
                     let _ = match kind {
                         Kind::Rdp => rdp_view::rdp_view_ack(&services, id, n).await,
                         Kind::Vnc => vnc_view::vnc_view_ack(&services, id, n).await,
                         Kind::Web => web_view::web_view_ack(&services, id, n).await,
+                        Kind::Display => display::display_view_ack(&services, id, n).await,
                     };
                 }
                 ViewEvent::Closed(_) => break,
@@ -358,6 +367,7 @@ async fn view(commands: &Commands, open: OpenView) {
             Kind::Rdp => rdp_view::rdp_view_close(&services, id).await,
             Kind::Vnc => vnc_view::vnc_view_close(&services, id).await,
             Kind::Web => web_view::web_view_close(&services, id).await,
+            Kind::Display => display::display_view_close(&services, id).await,
         };
     });
 

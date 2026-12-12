@@ -296,9 +296,21 @@ pub struct OpenRequest {
 #[derive(Serialize)]
 pub struct Opened {
     pub id: String,
+    /// Why the terminal's programs have no desktop for a graphical interface (`{code, detail}`), when the link is not
+    /// local and the person's display session is not there (`display.rs`). Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_unavailable: Option<serde_json::Value>,
 }
 
+/// Opens a terminal of the person with the core's own environment for graphical programs (no link has given another
+/// one).
 pub async fn terminal_open(manager: &Manager, gate: &Gate, request: OpenRequest) -> Result<Opened, ApiError> {
+    open_for_person(manager, gate, request, None).await
+}
+
+/// Opens a terminal of the person. With `displays`, its programs get the desktop of the current link
+/// (`display.rs`): the person's own on a local link, the person's display session on any other.
+pub async fn open_for_person(manager: &Manager, gate: &Gate, request: OpenRequest, displays: Option<&crate::display::DisplayLayer>) -> Result<Opened, ApiError> {
     gate.may_start_work()?;
     let (cols, rows) = clamp_size(request.cols, request.rows);
     let argv = match request.argv.filter(|a| !a.is_empty()) {
@@ -307,12 +319,21 @@ pub async fn terminal_open(manager: &Manager, gate: &Gate, request: OpenRequest)
     };
     let home = std::env::var("HOME").ok().or_else(|| std::env::var("USERPROFILE").ok());
     let mut env = terminal_env(|k| std::env::var(k).ok());
+    let graphics = match displays {
+        Some(d) => d.graphical_env(&crate::display::Owner::Person).await,
+        None => crate::display::GraphicalEnv::Inherited,
+    };
+    graphics.apply(&mut env);
+    let display_unavailable = match &graphics {
+        crate::display::GraphicalEnv::Unavailable(e) => Some(serde_json::json!({ "code": e.code, "detail": e.detail })),
+        _ => None,
+    };
     env.extend(request.env.unwrap_or_default());
     let mut labels = BTreeMap::new();
     labels.insert("kind".to_string(), "terminal".to_string());
     let spec = RunSpec { argv, cwd: request.cwd.or(home), env, labels, size: Some((cols, rows)), name: None };
     let t = open_spec(&manager, &gate, spec).await?;
-    Ok(Opened { id: t.address })
+    Ok(Opened { id: t.address, display_unavailable })
 }
 
 /// Runs `spec` (its size already clamped) as a new terminal of the core, attaches it and keeps it for the page; the

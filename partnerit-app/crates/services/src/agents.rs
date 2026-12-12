@@ -7,13 +7,15 @@
 //!
 //! Lifecycle of one launch:
 //! - [`Agents::start`]: register on the host, prepare the directory under `<runtime directory>/launches` (mode 0700),
-//!   open the terminal, record the program's pid. Any failure after the registration ends the launch again;
+//!   take the conversation's desktop (`display.rs`: on a link that is not local, the conversation's display session
+//!   starts before the CLI and the CLI gets its `DISPLAY`), open the terminal, record the program's pid. Any failure
+//!   after the registration ends the launch again;
 //! - while it runs, the page sees an [`AgentView`] per launch (event [`AGENTS_EVENT`]): the CLI, the directory, the
 //!   guard state and the tools it used. Never the launch token, the hook key or anything the agent was told;
 //! - it ends when the tab is closed, when the program ends by itself, and for every launch when the login ends or the
 //!   window closes ([`Agents::end_all`], called before the SSH sessions end). Ending kills the terminal's program,
 //!   waits for its pid to go, ends the launch on the host (its credentials stop working, `agent_stopped` is written,
-//!   with how it ended) and removes the launch directory;
+//!   with how it ended), removes the launch directory and ends the conversation's display session;
 //! - a program that ended by itself (the user typed `/exit`, the CLI crashed) ends its launch the same way, the launch
 //!   leaves the list, and the page gets [`AGENT_ENDED_EVENT`] with the terminal and the exit code, so it can close the
 //!   tab (job-4ga). The terminal itself stays in the core, finished, until the tab is closed.
@@ -453,6 +455,9 @@ pub struct Agents {
     test_conversation: Option<TestConversation>,
     /// The latest [`AgentEnded`] of this login, for the self-test ([`ENDED_KEPT`] at most).
     ended: Mutex<Vec<AgentEnded>>,
+    /// The display sessions (`display.rs`): a launch gets its conversation's desktop, and a conversation's display
+    /// session ends with its launch. Set once by the services.
+    displays: std::sync::OnceLock<Arc<crate::display::DisplayLayer>>,
 }
 
 impl Agents {
@@ -485,6 +490,7 @@ impl Agents {
             host_watcher: Mutex::new(None),
             test_conversation,
             ended: Mutex::new(Vec::new()),
+            displays: std::sync::OnceLock::new(),
         });
         // Launch directories an earlier run of the application left when it ended without removing them (a crash, a
         // kill): they hold launch credentials and Copilot CLI's session state with unredacted tool results (job-5d5.1).
@@ -507,6 +513,26 @@ impl Agents {
         });
         *lock(&agents.host_watcher) = Some(watcher);
         agents
+    }
+
+    /// The display sessions the launches take their desktop from (set once; later calls are ignored).
+    pub fn set_displays(&self, displays: Arc<crate::display::DisplayLayer>) {
+        let _ = self.displays.set(displays);
+    }
+
+    /// The desktop of a program started for `conversation` (`display.rs`).
+    async fn graphical_env(&self, conversation: &ConversationId) -> crate::display::GraphicalEnv {
+        match self.displays.get() {
+            Some(d) => d.graphical_env(&crate::display::Owner::Conversation(conversation.clone())).await,
+            None => crate::display::GraphicalEnv::Inherited,
+        }
+    }
+
+    /// The conversation ended: its display session ends with it.
+    async fn end_display(&self, conversation: &ConversationId) {
+        if let Some(d) = self.displays.get() {
+            d.end_conversation(conversation).await;
+        }
     }
 
     /// A conversation of the self-test itself (its direct tool calls), shown as such in the sessions panel.
@@ -625,6 +651,7 @@ impl Agents {
         let start_directory = workdir.display().to_string();
         self.host.set_launch_directory(&conversation, &start_directory);
         // From here on, every failure ends the launch again (its credentials must not outlive it).
+        let mut display_warning = None;
         let result = async {
             let mut extra_args = Vec::new();
             if let Some(p) = extra.prompt.filter(|p| !p.is_empty()) {
@@ -652,12 +679,17 @@ impl Agents {
                 extra_args,
             };
             let prepared = prepare(&request, &secrets).map_err(|e| failed(e.to_string()))?;
-            for w in prepared.warnings() {
+            // The conversation's desktop: on a link that is not local, its display session, started before the CLI.
+            let graphics = self.graphical_env(&conversation).await;
+            display_warning = graphics.warning();
+            let warnings: Vec<String> = prepared.warnings().iter().cloned().chain(display_warning.clone()).collect();
+            for w in &warnings {
                 eprintln!("[PartnerIT] agent launch: {w}");
             }
-            self.host.record_launch_warnings(&conversation, cli, prepared.warnings());
+            self.host.record_launch_warnings(&conversation, cli, &warnings);
             let argv: Vec<String> = prepared.argv().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
-            let env = agent_env(|k| std::env::var(k).ok(), prepared.env());
+            let mut env = agent_env(|k| std::env::var(k).ok(), prepared.env());
+            graphics.apply(&mut env);
             let mut labels = BTreeMap::new();
             labels.insert("kind".to_string(), "agent".to_string());
             labels.insert("cli".to_string(), cli.as_str().to_string());
@@ -680,6 +712,7 @@ impl Agents {
             Ok(v) => v,
             Err(e) => {
                 self.host.end_launch_as(&conversation, &LaunchEnd::by(EndedBy::StartFailed));
+                self.end_display(&conversation).await;
                 return Err(e);
             }
         };
@@ -702,7 +735,7 @@ impl Agents {
             current: Mutex::new(self.host.launch_directory(&conversation).unwrap_or(start_directory)),
             deadline_from: Mutex::new(if waits_for_prompt { None } else { Some(Instant::now()) }),
             launch_dir,
-            warnings: prepared.warnings().to_vec(),
+            warnings: prepared.warnings().iter().cloned().chain(display_warning).collect(),
             prepared: Mutex::new(Some(prepared)),
             used: Mutex::new(BTreeSet::new()),
             final_guard: Mutex::new(None),
@@ -838,6 +871,8 @@ impl Agents {
             *lock(&l.final_guard) = Some(state);
         }
         lock(&l.prepared).take();
+        // After the program: what it started in its display session ended with its terminal.
+        self.end_display(&l.conversation).await;
     }
 
     /// The tab of `terminal` is closing: its launch ends and is forgotten. False when the terminal is not an agent's.

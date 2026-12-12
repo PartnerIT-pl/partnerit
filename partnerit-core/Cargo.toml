@@ -82,6 +82,9 @@ section = "admin"
 priority = "optional"
 extended-description = "The PartnerIT core: it owns pseudo-terminals, runs the services (SSH, RDP, VNC and web sessions, agents, the approval gate, the audit log) and serves the link to a PartnerIT window on a private Unix socket. The PartnerIT window carries its own private copy; install this package to run the core on its own, for example on a jump host."
 depends = "libc6"
+# Display sessions for programs with a graphical interface run TigerVNC's Xvnc; without it they are refused with the
+# reason.
+recommends = "tigervnc-standalone-server"
 assets = [
     ["target/release/partnerit-core", "usr/bin/", "755"],
     ["../LICENSE", "usr/share/doc/partnerit-core/LICENSE", "644"],

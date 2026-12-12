@@ -54,6 +54,7 @@ impl Core {
             hooks,
             login,
             switches,
+            display: true,
         };
         // One start at a time: binding a socket sets the process-wide umask for a moment
         // (`partnerit_pty::socket::bind_private`), and a core starting on another test thread would then make its
@@ -100,10 +101,15 @@ pub async fn link(socket: &Path, key: &WindowKeyPair) -> Result<(Welcomed, Windo
 
 /// The same link over the transport the accepting side states (`partnerit-core stdio` states `ssh`).
 pub async fn link_over(socket: &Path, key: &WindowKeyPair, transport: Transport) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    link_as(socket, key, transport, None).await
+}
+
+/// The same link with the hello's desktop values.
+pub async fn link_as(socket: &Path, key: &WindowKeyPair, transport: Transport, desktop: Option<&RawValue>) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
     let stream = tokio::net::UnixStream::connect(socket).await.expect("the socket answers");
     let (r, mut w) = stream.into_split();
     state_transport(&mut w, transport).await.unwrap();
-    let hello = WindowHello { id: "window-test", key, resume: None, desktop: None, x11: None };
+    let hello = WindowHello { id: "window-test", key, resume: None, desktop, x11: None };
     connect(r, w, &hello, &[], WINDOW_TIME_LIMIT, Options::default()).await
 }
 

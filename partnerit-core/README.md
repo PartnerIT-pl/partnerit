@@ -104,10 +104,20 @@ inherits them. A file that cannot be read or understood stops the core with a me
 
 The system file also has a `[front]` section (`listen`, `group`); it is parsed, and read by the front listener (in progress).
 The core enforces `ssh` and `wss` itself: a link over a switched-off transport is refused with the reason (`transport_off`).
-WSS is never on by default; it is on only when `wss` is set. The core acts on `ssh`, `wss`, `server`, `refresh_token` and `data`;
-the other settings are read, checked and shown for the features that use them (in progress).
+WSS is never on by default; it is on only when `wss` is set. The core acts on `ssh`, `wss`, `server`, `refresh_token`,
+`display` and `data`; the other settings are read, checked and shown for the features that use them (in progress).
 `partnerit-core config show` prints every effective value and where it comes from (`--on-demand` shows what a core started
 on demand has). `--user-config <file>` and `--system-config <file>` name other files, for tests.
+
+Programs with a graphical interface that the core starts (the person's terminals, agent launches) open on the person's
+desktop when the window's link is local, from the desktop values of its hello. On any other link they get a display
+session: TigerVNC's `Xvnc` per agent conversation and one for the person, on a Unix socket in `<state-dir>/run/display/`
+with its own cookie and no TCP port, read by the core's VNC client and opened by the window with `view.open`
+(`kind: "display"`); the commands `display_sessions`, `display_view_close` and `display_view_input` and the event
+`display_sessions` go with it. A conversation's display session ends with its agent launch; all end with
+`core_end_all`, the end of the login and the core's stop. The `display` setting (`--no-display`,
+`PARTNERIT_CORE_DISPLAY=0` or `display = false` in a `core.toml`) switches display sessions off; without `Xvnc`
+installed they are refused with the package to install.
 
 Status: in progress. `serve`, `start`, `stop`, `pair` and `windows` work on Linux in the standalone mode and in the
 server mode; a window pairs on the local socket. Still to come: single sign-on by delegation, pairing over SSH, WSS and

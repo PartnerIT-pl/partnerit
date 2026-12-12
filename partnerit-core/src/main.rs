@@ -543,6 +543,7 @@ fn serve_main() -> i32 {
         hooks: Default::default(),
         login: config.server().map(|server| partnerit_core::login::LoginSettings::new(server, config.refresh_token().and_then(partnerit_core::login::RefreshTokenPlace::parse).unwrap_or(partnerit_core::login::RefreshTokenPlace::Window))),
         switches: config.switches(),
+        display: config.display(),
     };
     let program = match runtime.block_on(partnerit_core::Program::start(settings)) {
         Ok(p) => p,

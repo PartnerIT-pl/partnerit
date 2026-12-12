@@ -1,0 +1,776 @@
+//! Display sessions (plan: "Programs with a graphical interface"): a desktop the core owns for programs with a
+//! graphical interface, served as RFB by a source of `partnerit-display` (Xvnc on Linux), read by the core's own VNC
+//! client (`partnerit-vnc`) and shown in the window through the desktop view like a VNC session.
+//!
+//! # Which desktop a program gets
+//!
+//! Every program the core starts for the person (a terminal) or for an agent (a launch) gets the graphical variables
+//! ([`GraphicalEnv`]) of the window's current link ([`CurrentLink`]):
+//! - **a local link**: the person's own desktop, from the values the window sent in its hello (`DISPLAY` or
+//!   `WAYLAND_DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS`; nothing else is taken); a hello without them leaves
+//!   the core's own environment, which is the person's desktop the window started the core in;
+//! - **any other link** (SSH, WSS, RDP): a display session. One per conversation (its agent launch's), one for the
+//!   person (their terminals). It starts with the first program that needs it, before that program (a program's
+//!   environment cannot change once it runs; the start takes about 50 ms), and the program gets `DISPLAY` and
+//!   `XAUTHORITY` of it. When display sessions are switched off (the core's `display` setting) or cannot
+//!   start (Xvnc is not installed), the program starts without graphical variables and the agent launch carries the
+//!   reason among its warnings;
+//! - **no link yet**: the core's own environment.
+//!
+//! # Lifetime
+//!
+//! A conversation's display session ends when its conversation ends (its agent launch ends: the tab closed, the
+//! program ended, "end all", the end of the login). Every display session ends with "end all" on the core, with the
+//! end of the login and when the core stops; a display session's programs are the programs of the terminals that
+//! started them and end with those. A display session keeps running while no window is attached: nothing of it needs
+//! the person. Directories that a killed core left are swept at the next start of the services.
+//!
+//! # The page's commands
+//!
+//! - `display_sessions` → the list of [`DisplayView`]; the event [`EVENT`] carries the whole list after each change.
+//! - The view, as the VNC view (`vnc_view.rs`): `view.open {session, kind: "display"}` on the link
+//!   (`display_view_open`, `display_view_ack`), `display_view_close({view})`, `display_view_input({name, events})` with
+//!   the events of `vnc_view.rs`. The person's input is always taken, also on a conversation's display session: a
+//!   password the person types into a program reaches it as input events and is recorded nowhere.
+//! - While a source reports its desktop gone ([`partnerit_display::SourceState::Disconnected`], a Windows session that
+//!   is disconnected or locked), opening a view and sending input answer [`DISCONNECTED`].
+
+use crate::desktop_view::{ViewOpened, Views};
+use crate::error::ApiError;
+use crate::services::Services;
+use crate::ui::{self, FrameSink, UiPort};
+use crate::vnc_view::{to_events, VncInput};
+use partnerit_display::{Endpoint, RfbSource, RunningDisplay, SourceState, StartRequest, DEFAULT_HEIGHT, DEFAULT_WIDTH};
+use partnerit_identity::ConversationId;
+use partnerit_vnc::{CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Session};
+use serde::Serialize;
+use serde_json::json;
+use serde_json::value::RawValue;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+/// The event with the list of display sessions.
+pub const EVENT: &str = "display_sessions";
+/// The name of the person's display session.
+pub const PERSON: &str = "display-person";
+/// The answer while a display session's desktop is gone (a disconnected or locked Windows session).
+pub const DISCONNECTED: &str = "display_session_disconnected";
+
+/// The graphical variables a program's environment loses before it gets those of its desktop.
+const GRAPHICAL: &[&str] = &["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"];
+/// The person's desktop values a local link's hello may carry.
+const DESKTOP_VALUES: &[&str] = &["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"];
+/// The longest desktop value taken from a hello.
+const VALUE_MAX: usize = 4096;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+// ---- the current link
+
+/// Where the window of the current link is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum LinkPlace {
+    /// No window has linked since the core started.
+    #[default]
+    None,
+    /// A window on this computer, with the desktop values of its hello (empty when it sent none).
+    Local { desktop: Vec<(String, String)> },
+    /// A window on another computer (SSH, WSS, RDP).
+    Remote,
+}
+
+/// The place of the current link, kept by the services for the life of the process and set by the core's program
+/// each time a window links.
+#[derive(Debug, Default)]
+pub struct CurrentLink(Mutex<LinkPlace>);
+
+impl CurrentLink {
+    /// A window linked: `local` for the local transport, `desktop` the hello's desktop values as the window sent them.
+    pub fn attach(&self, local: bool, desktop: Option<&RawValue>) {
+        let place = if local { LinkPlace::Local { desktop: desktop_values(desktop) } } else { LinkPlace::Remote };
+        *lock(&self.0) = place;
+    }
+
+    pub fn place(&self) -> LinkPlace {
+        lock(&self.0).clone()
+    }
+}
+
+/// The desktop values of a hello: an object of variable names and string values. Only the names of [`DESKTOP_VALUES`]
+/// are taken, a value must be a non-empty string without NUL of at most [`VALUE_MAX`] bytes; anything else is ignored.
+pub fn desktop_values(raw: Option<&RawValue>) -> Vec<(String, String)> {
+    let Some(map) = raw.and_then(|r| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(r.get()).ok()) else { return Vec::new() };
+    map.into_iter()
+        .filter(|(k, _)| DESKTOP_VALUES.contains(&k.as_str()))
+        .filter_map(|(k, v)| match v {
+            serde_json::Value::String(s) if !s.is_empty() && s.len() <= VALUE_MAX && !s.contains('\0') => Some((k, s)),
+            _ => None,
+        })
+        .collect()
+}
+
+// ---- the environment of a program
+
+/// Why a display session is not there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayError {
+    pub code: &'static str,
+    pub detail: String,
+}
+
+impl DisplayError {
+    fn new(code: &'static str, detail: impl Into<String>) -> DisplayError {
+        DisplayError { code, detail: detail.into() }
+    }
+
+    fn off() -> DisplayError {
+        DisplayError::new("display_sessions_off", "display sessions are switched off on this core (its display setting: --no-display, PARTNERIT_CORE_DISPLAY=0 or display = false in core.toml)")
+    }
+
+    fn ended() -> DisplayError {
+        DisplayError::new("display_sessions_ended", "the services of this core are ending")
+    }
+
+    pub fn to_api(&self) -> ApiError {
+        ApiError::with(self.code, json!({ "detail": self.detail }))
+    }
+}
+
+impl std::fmt::Display for DisplayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+/// The graphical variables of one program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphicalEnv {
+    /// The core's own environment, unchanged.
+    Inherited,
+    /// The person's desktop, from a local link's hello.
+    Desktop(Vec<(String, String)>),
+    /// A display session.
+    Display { name: String, vars: Vec<(String, String)> },
+    /// No desktop: the link is not local and no display session is there.
+    Unavailable(DisplayError),
+}
+
+impl GraphicalEnv {
+    /// Puts these variables into `env` (the variables that name another desktop are removed first).
+    pub fn apply(&self, env: &mut BTreeMap<String, String>) {
+        let vars = match self {
+            GraphicalEnv::Inherited => return,
+            GraphicalEnv::Desktop(v) => v.as_slice(),
+            GraphicalEnv::Display { vars, .. } => vars.as_slice(),
+            GraphicalEnv::Unavailable(_) => &[],
+        };
+        for k in GRAPHICAL {
+            env.remove(*k);
+        }
+        env.extend(vars.iter().cloned());
+    }
+
+    /// The reason a program gets no desktop, for a launch's warnings.
+    pub fn warning(&self) -> Option<String> {
+        match self {
+            GraphicalEnv::Unavailable(e) => Some(format!("programs with a graphical interface cannot be shown: {e}")),
+            _ => None,
+        }
+    }
+}
+
+// ---- the sessions
+
+/// Whose display session it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    Person,
+    Conversation(ConversationId),
+}
+
+impl Owner {
+    /// `display-person`, or `display-<the conversation's first 8 characters>`.
+    pub fn name(&self) -> String {
+        match self {
+            Owner::Person => PERSON.to_string(),
+            Owner::Conversation(c) => format!("display-{}", c.id8()),
+        }
+    }
+}
+
+/// What the page sees of a display session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DisplayView {
+    pub name: String,
+    /// `person` or `conversation`.
+    pub owner: &'static str,
+    /// The conversation's identifier, for a conversation's display session.
+    pub conversation: Option<String>,
+    /// The display as programs name it (`:5`).
+    pub display: String,
+    pub width: u16,
+    pub height: u16,
+    /// `active`, or `disconnected` while the source's desktop is gone.
+    pub state: &'static str,
+    pub started_ms: u64,
+}
+
+/// One display session: the running display and the core's VNC client on it.
+pub struct DisplaySession {
+    pub name: String,
+    pub owner: Owner,
+    display: Box<dyn RunningDisplay>,
+    vnc: Arc<Session>,
+    started_ms: u64,
+}
+
+impl DisplaySession {
+    /// The core's VNC client of this display (frames, input, clipboard).
+    pub fn vnc(&self) -> &Arc<Session> {
+        &self.vnc
+    }
+
+    /// The variables a program needs to appear in it.
+    pub fn child_env(&self) -> Vec<(String, String)> {
+        self.display.child_env()
+    }
+
+    /// The display as programs name it.
+    pub fn label(&self) -> String {
+        self.display.label()
+    }
+
+    /// The display server runs and the client is connected.
+    pub fn live(&self) -> bool {
+        self.vnc.end_reason().is_none() && self.display.alive()
+    }
+
+    /// `Err` with [`DISCONNECTED`] while the source's desktop is gone.
+    pub fn shown(&self) -> Result<(), DisplayError> {
+        match self.display.state() {
+            SourceState::Active => Ok(()),
+            SourceState::Disconnected => Err(DisplayError::new(DISCONNECTED, "the desktop of this display session is disconnected or locked")),
+        }
+    }
+
+    pub fn view(&self) -> DisplayView {
+        let (width, height) = self.vnc.size();
+        let (owner, conversation) = match &self.owner {
+            Owner::Person => ("person", None),
+            Owner::Conversation(c) => ("conversation", Some(c.as_str().to_string())),
+        };
+        let state = match self.display.state() {
+            SourceState::Active => "active",
+            SourceState::Disconnected => "disconnected",
+        };
+        DisplayView { name: self.name.clone(), owner, conversation, display: self.label(), width, height, state, started_ms: self.started_ms }
+    }
+
+    /// Ends the client, then the server (in a blocking thread: the stop waits for the server).
+    async fn end(self: Arc<Self>) {
+        let _ = self.vnc.disconnect().await;
+        let me = self.clone();
+        let _ = crate::rt::spawn_blocking(move || me.display.stop()).await;
+    }
+}
+
+/// The credential source of the core's VNC client on a display: the RFB socket is the account's only and asks for no
+/// password (`-SecurityTypes None`), so a question never comes; one that did is cancelled.
+struct NoCredentials;
+
+impl CredentialSource<CredentialRequest, CredentialAnswer> for NoCredentials {
+    fn credentials(&self, _request: CredentialRequest) -> CredentialFuture {
+        Box::pin(async { CredentialAnswer::Cancel })
+    }
+}
+
+/// The display sessions of one login of the services.
+pub struct DisplayLayer {
+    ui: Arc<dyn UiPort>,
+    link: Arc<CurrentLink>,
+    /// `None` while display sessions are switched off.
+    source: Option<Arc<dyn RfbSource>>,
+    /// The private directory of the displays (`<runtime directory>/display`).
+    root: PathBuf,
+    sessions: Mutex<BTreeMap<String, Arc<DisplaySession>>>,
+    /// One start at a time, so two programs of one owner never start two displays.
+    starting: tokio::sync::Mutex<()>,
+    /// The end of the login: nothing starts any more.
+    closed: AtomicBool,
+    pub views: Views,
+    me: Weak<DisplayLayer>,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+impl DisplayLayer {
+    /// `source` is `None` when display sessions are switched off. Sweeps what displays of an earlier run left in
+    /// `root`.
+    pub fn new(ui: Arc<dyn UiPort>, link: Arc<CurrentLink>, source: Option<Arc<dyn RfbSource>>, root: PathBuf) -> Arc<DisplayLayer> {
+        if let Some(s) = &source {
+            for d in s.sweep(&root) {
+                eprintln!("[PartnerIT] removed the display session directory {} left by an earlier run of the core", d.display());
+            }
+        }
+        Arc::new_cyclic(|me| DisplayLayer {
+            ui,
+            link,
+            source,
+            root,
+            sessions: Mutex::new(BTreeMap::new()),
+            starting: tokio::sync::Mutex::new(()),
+            closed: AtomicBool::new(false),
+            views: Views::default(),
+            me: me.clone(),
+        })
+    }
+
+    /// The graphical variables of a program started for `owner` (see the module documentation).
+    pub async fn graphical_env(&self, owner: &Owner) -> GraphicalEnv {
+        match self.link.place() {
+            LinkPlace::None => GraphicalEnv::Inherited,
+            LinkPlace::Local { desktop } if desktop.is_empty() => GraphicalEnv::Inherited,
+            LinkPlace::Local { desktop } => GraphicalEnv::Desktop(desktop),
+            LinkPlace::Remote => match self.open(owner).await {
+                Ok(s) => GraphicalEnv::Display { name: s.name.clone(), vars: s.child_env() },
+                Err(e) => {
+                    eprintln!("[PartnerIT] no display session for {}: {e}", owner.name());
+                    GraphicalEnv::Unavailable(e)
+                }
+            },
+        }
+    }
+
+    /// The display session of `owner`, started when it is not running.
+    pub async fn open(&self, owner: &Owner) -> Result<Arc<DisplaySession>, DisplayError> {
+        let name = owner.name();
+        let _turn = self.starting.lock().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(DisplayError::ended());
+        }
+        let existing = lock(&self.sessions).get(&name).cloned();
+        if let Some(s) = existing {
+            if s.live() {
+                return Ok(s);
+            }
+            lock(&self.sessions).remove(&name);
+            s.end().await;
+        }
+        let source = self.source.clone().ok_or_else(DisplayError::off)?;
+        source.check().map_err(|e| DisplayError::new(e.code(), e.to_string()))?;
+        let dir = self.root.join(&name);
+        let desktop = format!("PartnerIT {name}");
+        let started = crate::rt::spawn_blocking(move || source.start(&StartRequest { dir: &dir, name: &desktop, width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT })).await;
+        let display = match started {
+            Ok(Ok(d)) => d,
+            Ok(Err(e)) => return Err(DisplayError::new(e.code(), e.to_string())),
+            Err(e) => return Err(DisplayError::new("display_start_failed", format!("the display start failed: {e}"))),
+        };
+        let vnc = match connect(display.as_ref()).await {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = crate::rt::spawn_blocking(move || display.stop()).await;
+                return Err(e);
+            }
+        };
+        let session = Arc::new(DisplaySession { name: name.clone(), owner: owner.clone(), display, vnc, started_ms: now_ms() });
+        lock(&self.sessions).insert(name.clone(), session.clone());
+        self.watch(&session);
+        eprintln!("[PartnerIT] display session {name} started on {}", session.label());
+        self.emit();
+        Ok(session)
+    }
+
+    /// Forgets a display session whose server or client ended by itself.
+    fn watch(&self, session: &Arc<DisplaySession>) {
+        let (me, weak) = (self.me.clone(), Arc::downgrade(session));
+        let vnc = session.vnc.clone();
+        crate::rt::spawn(async move {
+            vnc.wait_ended().await;
+            let (Some(layer), Some(session)) = (me.upgrade(), weak.upgrade()) else { return };
+            let removed = {
+                let mut map = lock(&layer.sessions);
+                match map.get(&session.name) {
+                    Some(s) if Arc::ptr_eq(s, &session) => map.remove(&session.name),
+                    _ => None,
+                }
+            };
+            if removed.is_some() {
+                eprintln!("[PartnerIT] display session {} ended by itself", session.name);
+                session.end().await;
+                layer.emit();
+            }
+        });
+    }
+
+    pub fn session(&self, name: &str) -> Option<Arc<DisplaySession>> {
+        lock(&self.sessions).get(name).filter(|s| s.live()).cloned()
+    }
+
+    pub fn list(&self) -> Vec<DisplayView> {
+        let all: Vec<Arc<DisplaySession>> = lock(&self.sessions).values().cloned().collect();
+        all.iter().filter(|s| s.live()).map(|s| s.view()).collect()
+    }
+
+    fn emit(&self) {
+        ui::emit(&*self.ui, EVENT, self.list());
+    }
+
+    /// The conversation ended: its display session ends. Returns whether it had one.
+    pub async fn end_conversation(&self, conversation: &ConversationId) -> bool {
+        let name = Owner::Conversation(conversation.clone()).name();
+        let found = lock(&self.sessions).remove(&name);
+        let Some(s) = found else { return false };
+        s.end().await;
+        eprintln!("[PartnerIT] display session {name} ended with its conversation");
+        self.emit();
+        true
+    }
+
+    /// "End all": every display session ends; new ones may start afterwards. Returns how many ran.
+    pub async fn end_sessions(&self) -> usize {
+        let _turn = self.starting.lock().await;
+        self.views.close_all();
+        let all: Vec<Arc<DisplaySession>> = std::mem::take(&mut *lock(&self.sessions)).into_values().collect();
+        let running = all.iter().filter(|s| s.live()).count();
+        let mut set = tokio::task::JoinSet::new();
+        for s in all {
+            set.spawn(s.end());
+        }
+        while set.join_next().await.is_some() {}
+        self.emit();
+        running
+    }
+
+    /// The end of the login and the stop of the core: every display session ends and none starts any more.
+    pub async fn end(&self) -> usize {
+        self.closed.store(true, Ordering::SeqCst);
+        self.end_sessions().await
+    }
+}
+
+/// The core's VNC client on a display's endpoint.
+async fn connect(display: &dyn RunningDisplay) -> Result<Arc<Session>, DisplayError> {
+    let failed = |e: String| DisplayError::new("display_start_failed", format!("the core's VNC client could not read the display: {e}"));
+    // The target only names the display in the client's records; nothing connects to it.
+    let target = partnerit_vnc::Target::new("localhost", partnerit_vnc::DEFAULT_PORT).map_err(|e| failed(e.to_string()))?;
+    match display.endpoint() {
+        #[cfg(unix)]
+        Endpoint::Unix(socket) => partnerit_vnc::connect_unix(&socket, &target, &partnerit_vnc::ConnectOptions::default(), &NoCredentials)
+            .await
+            .map(Arc::new)
+            .map_err(|e| failed(e.to_string())),
+    }
+}
+
+// ---- commands of the page
+
+fn layer(services: &Services) -> Result<Arc<DisplayLayer>, ApiError> {
+    Ok(services.require()?.display.clone())
+}
+
+pub fn no_session(name: &str) -> ApiError {
+    ApiError::with("session_failed", json!({ "kind": "no_session", "detail": format!("There is no display session '{name}'.") }))
+}
+
+/// The display sessions (the page reads them once, then follows [`EVENT`]).
+pub fn display_sessions(services: &Arc<Services>) -> Vec<DisplayView> {
+    services.running().map(|r| r.display.list()).unwrap_or_default()
+}
+
+pub async fn display_view_open(services: &Arc<Services>, name: String, on_frame: Arc<dyn FrameSink>) -> Result<ViewOpened, ApiError> {
+    let l = layer(services)?;
+    let s = l.session(&name).ok_or_else(|| no_session(&name))?;
+    s.shown().map_err(|e| e.to_api())?;
+    // The person may always type into a display session (see the module documentation): the view takes input.
+    Ok(l.views.open(s.vnc().clone(), true, on_frame))
+}
+
+pub async fn display_view_ack(services: &Arc<Services>, view: u64, count: u32) -> Result<(), ApiError> {
+    if let Some(r) = services.running() {
+        r.display.views.ack(view, count);
+    }
+    Ok(())
+}
+
+pub async fn display_view_close(services: &Arc<Services>, view: u64) -> Result<(), ApiError> {
+    if let Some(r) = services.running() {
+        r.display.views.close(view);
+    }
+    Ok(())
+}
+
+/// The person's input to a display session. Returns the number of events skipped (as `vnc_view_input`).
+pub async fn display_view_input(services: &Arc<Services>, name: String, events: Vec<VncInput>) -> Result<usize, ApiError> {
+    let l = layer(services)?;
+    let s = l.session(&name).ok_or_else(|| no_session(&name))?;
+    s.shown().map_err(|e| e.to_api())?;
+    let (events, skipped) =
+        to_events(&events, s.vnc().size()).map_err(|e| ApiError::with("session_failed", json!({ "kind": "bad_input", "detail": e.0 })))?;
+    s.vnc()
+        .input_from_user(&events)
+        .await
+        .map_err(|e| ApiError::with("session_failed", json!({ "kind": "input_failed", "detail": e.to_string() })))?;
+    Ok(skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(v: serde_json::Value) -> Box<RawValue> {
+        serde_json::value::to_raw_value(&v).unwrap()
+    }
+
+    #[test]
+    fn a_hello_gives_only_the_desktop_values_it_may() {
+        let r = raw(json!({
+            "DISPLAY": ":0",
+            "XAUTHORITY": "/run/user/1000/xauth",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+            "LD_PRELOAD": "/tmp/evil.so",
+            "WAYLAND_DISPLAY": "",
+            "PATH": "/tmp",
+        }));
+        let v = desktop_values(Some(&r));
+        let names: Vec<&str> = v.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "XAUTHORITY"]);
+        assert!(desktop_values(Some(&raw(json!(["DISPLAY", ":0"])))).is_empty(), "not an object");
+        assert!(desktop_values(Some(&raw(json!({ "DISPLAY": 0 })))).is_empty(), "not a string");
+        assert!(desktop_values(None).is_empty());
+    }
+
+    #[test]
+    fn the_link_decides_which_desktop_a_program_gets() {
+        let link = CurrentLink::default();
+        assert_eq!(link.place(), LinkPlace::None);
+        link.attach(true, Some(&raw(json!({ "WAYLAND_DISPLAY": "wayland-1" }))));
+        assert_eq!(link.place(), LinkPlace::Local { desktop: vec![("WAYLAND_DISPLAY".into(), "wayland-1".into())] });
+        link.attach(false, Some(&raw(json!({ "DISPLAY": ":0" }))));
+        assert_eq!(link.place(), LinkPlace::Remote, "a remote window's desktop values are not used");
+    }
+
+    #[test]
+    fn a_desktop_replaces_the_graphical_variables_and_none_removes_them() {
+        let base = || -> BTreeMap<String, String> {
+            [("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-0"), ("XAUTHORITY", "/home/a/.Xauthority"), ("PATH", "/bin")]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let mut env = base();
+        GraphicalEnv::Inherited.apply(&mut env);
+        assert_eq!(env, base());
+
+        let mut env = base();
+        GraphicalEnv::Display { name: PERSON.into(), vars: vec![("DISPLAY".into(), ":7".into()), ("XAUTHORITY".into(), "/run/x/xauth".into())] }.apply(&mut env);
+        assert_eq!(env.get("DISPLAY").map(String::as_str), Some(":7"));
+        assert_eq!(env.get("XAUTHORITY").map(String::as_str), Some("/run/x/xauth"));
+        assert!(!env.contains_key("WAYLAND_DISPLAY"), "a toolkit must not choose the person's Wayland desktop");
+        assert_eq!(env.get("PATH").map(String::as_str), Some("/bin"));
+
+        let mut env = base();
+        GraphicalEnv::Desktop(vec![("WAYLAND_DISPLAY".into(), "wayland-1".into())]).apply(&mut env);
+        assert_eq!(env.get("WAYLAND_DISPLAY").map(String::as_str), Some("wayland-1"));
+        assert!(!env.contains_key("DISPLAY") && !env.contains_key("XAUTHORITY"));
+
+        let mut env = base();
+        let none = GraphicalEnv::Unavailable(DisplayError::off());
+        none.apply(&mut env);
+        assert!(GRAPHICAL.iter().all(|k| !env.contains_key(*k)));
+        assert!(none.warning().unwrap().contains("switched off"));
+    }
+
+    #[test]
+    fn a_local_link_gives_the_persons_desktop_and_starts_no_display_session() {
+        let root = tempfile::tempdir().unwrap();
+        let link = Arc::new(CurrentLink::default());
+        // A source that would fail loudly: nothing may start one on a local link.
+        let layer = DisplayLayer::new(Arc::new(crate::ui::NoUi), link.clone(), Some(Arc::new(Refusing)), root.path().join("display"));
+        let conversation = Owner::Conversation(ConversationId::native("0123456789abcdef").unwrap());
+        crate::rt::block_on(async {
+            assert_eq!(layer.graphical_env(&conversation).await, GraphicalEnv::Inherited, "no link yet");
+            link.attach(true, Some(&raw(json!({ "DISPLAY": ":0", "XAUTHORITY": "/run/user/1000/xauth" }))));
+            let g = layer.graphical_env(&conversation).await;
+            assert_eq!(g, GraphicalEnv::Desktop(vec![("DISPLAY".into(), ":0".into()), ("XAUTHORITY".into(), "/run/user/1000/xauth".into())]));
+            // The agent's environment then names the person's desktop.
+            let mut env = crate::agents::agent_env(|k| (k == "DISPLAY").then(|| ":42".to_string()), &BTreeMap::new());
+            g.apply(&mut env);
+            assert_eq!(env.get("DISPLAY").map(String::as_str), Some(":0"));
+            assert!(layer.list().is_empty());
+            link.attach(true, None);
+            assert_eq!(layer.graphical_env(&Owner::Person).await, GraphicalEnv::Inherited, "a hello without values keeps the core's own");
+        });
+    }
+
+    #[test]
+    fn switched_off_or_missing_display_sessions_are_a_clear_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        let link = Arc::new(CurrentLink::default());
+        link.attach(false, None);
+        crate::rt::block_on(async {
+            let off = DisplayLayer::new(Arc::new(crate::ui::NoUi), link.clone(), None, root.path().join("a"));
+            let GraphicalEnv::Unavailable(e) = off.graphical_env(&Owner::Person).await else { panic!("not unavailable") };
+            assert_eq!(e.code, "display_sessions_off");
+            let missing = DisplayLayer::new(Arc::new(crate::ui::NoUi), link.clone(), Some(Arc::new(Refusing)), root.path().join("b"));
+            let e = missing.open(&Owner::Person).await.err().unwrap();
+            assert_eq!(e.code, "display_source_missing");
+            assert!(e.detail.contains("TigerVNC"), "{e}");
+        });
+    }
+
+    /// A source whose server is not installed.
+    struct Refusing;
+
+    impl RfbSource for Refusing {
+        fn kind(&self) -> &'static str {
+            "refusing"
+        }
+        fn check(&self) -> Result<(), partnerit_display::StartError> {
+            Err(partnerit_display::StartError::NotInstalled { program: "Xvnc", hint: "install TigerVNC" })
+        }
+        fn start(&self, _request: &StartRequest<'_>) -> Result<Box<dyn RunningDisplay>, partnerit_display::StartError> {
+            panic!("a refusing source was started")
+        }
+        fn sweep(&self, _root: &std::path::Path) -> Vec<PathBuf> {
+            Vec::new()
+        }
+    }
+
+    /// Display sessions on the TigerVNC `Xvnc` of this computer: a program started with a session's variables appears
+    /// in the frame the core's VNC client reads (the person's terminal on a remote link, and a conversation's program),
+    /// the conversation's session ends with the conversation, and "end all" ends the person's. Without `Xvnc` or a
+    /// program that draws a window (python3 with tkinter) the test prints SKIP and passes. The X server picks a free
+    /// display number itself: nobody's own display is touched.
+    #[cfg(target_os = "linux")]
+    mod xvnc {
+        use super::*;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        /// A window of 240x160 at the top left, all red (no window manager places it elsewhere).
+        const RED_WINDOW: &str = "import tkinter as tk\nr = tk.Tk()\nr.geometry('240x160+0+0')\nr.configure(bg='#ff0000')\nr.mainloop()\n";
+
+        fn ready() -> Option<partnerit_display::XvncSource> {
+            let Some(xvnc) = partnerit_display::find_xvnc(std::env::var_os("PATH").as_deref()) else {
+                println!("SKIP: Xvnc (TigerVNC) is not installed on this computer");
+                return None;
+            };
+            let tk = Command::new("python3").args(["-c", "import tkinter"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+            if !tk {
+                println!("SKIP: python3 with tkinter is not installed (the test's program with a window)");
+                return None;
+            }
+            Some(partnerit_display::XvncSource::with_program(xvnc))
+        }
+
+        fn red_at(frame: &partnerit_vnc::Frame, x: usize, y: usize) -> bool {
+            if x >= frame.width as usize || y >= frame.height as usize {
+                return false;
+            }
+            let i = (y * frame.width as usize + x) * 4;
+            let p = &frame.rgba[i..i + 4];
+            p[0] > 200 && p[1] < 60 && p[2] < 60
+        }
+
+        async fn wait_red(s: &DisplaySession) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline {
+                if red_at(&s.vnc().frame(), 120, 80) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            false
+        }
+
+        #[test]
+        fn a_program_in_a_display_session_is_in_the_frame_and_the_session_ends_with_its_conversation() {
+            let Some(source) = ready() else { return };
+            let root = tempfile::tempdir().unwrap();
+            let link = Arc::new(CurrentLink::default());
+            link.attach(false, None);
+            let layer = DisplayLayer::new(Arc::new(crate::ui::NoUi), link, Some(Arc::new(source)), root.path().join("display"));
+            let c = ConversationId::native("conversation-display-test").unwrap();
+            let owner = Owner::Conversation(c.clone());
+            crate::rt::block_on(async {
+                let t = Instant::now();
+                let GraphicalEnv::Display { name, vars } = layer.graphical_env(&owner).await else { panic!("no display session") };
+                println!("display session {name} ready in {:?}: {vars:?}", t.elapsed());
+                assert_eq!(name, "display-conversa");
+                let session = layer.session(&name).unwrap();
+                let dir = root.path().join("display").join(&name);
+                assert!(dir.join("rfb.sock").exists());
+
+                // The program gets only the session's variables (and PATH): it appears in the frame of the VNC client.
+                let mut program = Command::new("python3");
+                program.args(["-c", RED_WINDOW]).env_clear().env("PATH", std::env::var("PATH").unwrap_or_default()).stdout(Stdio::null()).stderr(Stdio::null());
+                for (k, v) in &vars {
+                    program.env(k, v);
+                }
+                let mut program = program.spawn().unwrap();
+                assert!(wait_red(&session).await, "the program's window is not in the frame");
+                assert_eq!(layer.list().len(), 1);
+
+                // The same conversation gets the same display session.
+                let GraphicalEnv::Display { vars: again, .. } = layer.graphical_env(&owner).await else { panic!() };
+                assert_eq!(again, vars);
+
+                // The conversation ends: its display session ends, the program loses its display, the directory goes.
+                assert!(layer.end_conversation(&c).await);
+                assert!(layer.session(&name).is_none() && layer.list().is_empty());
+                assert!(session.vnc().end_reason().is_some(), "the VNC client ended");
+                assert!(!dir.exists(), "the display's directory is removed");
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while program.try_wait().unwrap().is_none() && Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                let ended = program.try_wait().unwrap().is_some();
+                if !ended {
+                    let _ = program.kill();
+                }
+                let _ = program.wait();
+                assert!(ended, "the program did not end with its display");
+            });
+        }
+
+        #[test]
+        fn the_persons_terminal_on_a_remote_link_shows_its_programs_in_the_persons_display_session_until_end_all() {
+            let Some(source) = ready() else { return };
+            let root = tempfile::tempdir().unwrap();
+            let link = Arc::new(CurrentLink::default());
+            link.attach(false, Some(&raw(json!({ "DISPLAY": ":0" }))));
+            let layer = DisplayLayer::new(Arc::new(crate::ui::NoUi), link, Some(Arc::new(source)), root.path().join("display"));
+            let manager = Arc::new(crate::pty_host::Manager::new(Vec::new(), PathBuf::from("/")));
+            let gate = crate::gate::Gate::new(true);
+            crate::rt::block_on(async {
+                manager.start().await.unwrap();
+                let request = crate::terminals::OpenRequest {
+                    argv: Some(vec!["python3".into(), "-c".into(), RED_WINDOW.into()]),
+                    cwd: None,
+                    env: None,
+                    cols: 80,
+                    rows: 24,
+                };
+                let opened = crate::terminals::open_for_person(&manager, &gate, request, Some(&layer)).await.unwrap();
+                assert!(opened.display_unavailable.is_none());
+                let session = layer.session(PERSON).expect("the person's display session started with the terminal");
+                assert!(wait_red(&session).await, "the terminal's program is not in the person's display session");
+
+                assert_eq!(layer.end_sessions().await, 1);
+                assert!(layer.list().is_empty() && session.vnc().end_reason().is_some());
+                // A later program starts a new one: "end all" leaves the services usable.
+                assert!(layer.open(&Owner::Person).await.is_ok());
+                assert_eq!(layer.end().await, 1);
+                assert_eq!(layer.open(&Owner::Person).await.err().map(|e| e.code), Some("display_sessions_ended"));
+                manager.shutdown().await;
+            });
+        }
+    }
+}

@@ -1,7 +1,7 @@
 //! `partnerit-services`: the application's services without a window (work package 9.1).
 //!
 //! Everything that acts on systems and on the server lives here: the MCP host and its tools, the approval gate, the
-//! audit writer, the leases, secret detection, the SSH, RDP, VNC and web layers, the knowledge base, Beads, the registry
+//! audit writer, the leases, secret detection, the SSH, RDP, VNC and web layers, the display sessions, the knowledge base, Beads, the registry
 //! of hosts and systems, the synchronisation and the agent launches. The services reach a person only through the
 //! [`ui::UiPort`] (events, questions, the approvals panel) and the [`ui::FrameSink`] of each open stream; no type of
 //! Tauri appears here. The program `partnerit-core` composes them with the pseudo-terminals of its own process
@@ -12,6 +12,7 @@ pub mod audit_view;
 pub mod core_identity;
 pub mod desktop_view;
 pub mod dispatch;
+pub mod display;
 pub mod error;
 pub mod gate;
 pub mod inbox;

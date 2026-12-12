@@ -9,10 +9,10 @@
 //! What travels on the link's other classes instead:
 //! - `terminal_subscribe` and `terminal_ack`: a terminal is a byte stream (`terminal.attach`), metered by the link's
 //!   CREDIT;
-//! - `rdp_view_open`, `vnc_view_open`, `web_view_open` and their `*_view_ack`: a desktop view is a frame stream
-//!   (`view.open`), acknowledged by the link's ACK.
+//! - `rdp_view_open`, `vnc_view_open`, `web_view_open`, `display_view_open` and their `*_view_ack`: a desktop view is
+//!   a frame stream (`view.open`), acknowledged by the link's ACK.
 //!
-//! Those six answer `stream_command` with the method to use. Every other command, `*_view_close` and `*_view_input`
+//! Those answer `stream_command` with the method to use. Every other command, `*_view_close` and `*_view_input`
 //! included, is reached here. `approval_picture` answers `{"png": "<base64>"}`: a command result is JSON.
 
 use crate::agents::StartRequest;
@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{agents, audit_view, inbox, kb_view, rdp, rdp_view, registry, services, sessions, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
+use crate::{agents, audit_view, display, inbox, kb_view, rdp, rdp_view, registry, services, sessions, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,11 @@ pub const COMMANDS: &[&str] = &[
     "vnc_view_ack",
     "vnc_view_close",
     "vnc_view_input",
+    "display_sessions",
+    "display_view_open",
+    "display_view_ack",
+    "display_view_close",
+    "display_view_input",
     "web_prompts_pending",
     "web_prompt_answer",
     "web_session_pause",
@@ -208,7 +213,8 @@ impl Commands {
                     request: OpenRequest,
                 }
                 let a: A = args(raw)?;
-                done(terminals::terminal_open(m, &self.gate, a.request).await)
+                let displays = s.running().map(|r| r.display.clone());
+                done(terminals::open_for_person(m, &self.gate, a.request, displays.as_deref()).await)
             }
             "terminal_subscribe" | "terminal_ack" => stream("terminal.attach"),
             "terminal_input" => {
@@ -335,6 +341,15 @@ impl Commands {
             "vnc_view_input" => {
                 let a: Events<vnc_view::VncInput> = args(raw)?;
                 done(vnc_view::vnc_view_input(s, a.name, a.events).await)
+            }
+
+            // ---- display sessions
+            "display_sessions" => ok(display::display_sessions(s)),
+            "display_view_open" | "display_view_ack" => stream("view.open"),
+            "display_view_close" => done(display::display_view_close(s, args::<View>(raw)?.view).await),
+            "display_view_input" => {
+                let a: Events<vnc_view::VncInput> = args(raw)?;
+                done(display::display_view_input(s, a.name, a.events).await)
             }
 
             // ---- web
@@ -570,13 +585,13 @@ mod tests {
     }
 
     /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
-    /// `unknown_command`), the list has the 86 commands of the window, and a name outside it is unknown.
+    /// `unknown_command`), the list has the 91 commands of the window, and a name outside it is unknown.
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 86);
+        assert_eq!(COMMANDS.len(), 91);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 86);
+        assert_eq!(unique.len(), 91);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

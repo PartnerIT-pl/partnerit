@@ -81,6 +81,9 @@ pub struct Settings {
     pub login: Option<LoginSettings>,
     /// The transports the core accepts links over ([`config::Switches`]); a link over another is refused with the reason.
     pub switches: config::Switches,
+    /// Display sessions for programs with a graphical interface: the `display` setting ([`config::Effective::display`];
+    /// `partnerit_services::display`).
+    pub display: bool,
 }
 
 /// A running core.
@@ -102,7 +105,7 @@ impl Program {
     /// only with a valid ticket (restored from the cache, renewed, or from the next login), and a core without one
     /// starts and waits for the login.
     pub async fn start(settings: Settings) -> io::Result<Program> {
-        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login, switches } = settings;
+        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login, switches, display } = settings;
         create_private_dir(&state_dir)?;
         create_private_dir(&data_dir)?;
         let core = core_identity::core_context(&data_dir)?;
@@ -129,6 +132,7 @@ impl Program {
             hooks,
         });
         ui.set_services(&services);
+        services.set_display_enabled(display);
         let login = match login {
             Some(settings) => {
                 // A revoked device, a disabled user and the logout end everything the core runs: the services' sessions
@@ -353,7 +357,11 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Ac
             }
             let shown = keys.changes.to_show();
             let welcome = Welcome { window_session: session, resume_token: new_token(), generation: generation.fetch_add(1, Ordering::SeqCst) + 1, key_changes: shown.clone() };
-            let Ok((_hello, end, requests)) = verified.welcome(welcome, Options::default()).await else { return };
+            let transport = verified.transport();
+            let Ok((hello, end, requests)) = verified.welcome(welcome, Options::default()).await else { return };
+            // The desktop of the programs the core starts from now on: the person's own on a local link, display
+            // sessions on any other (`partnerit_services::display`).
+            keys.services.link().attach(transport == partnerit_link::Transport::Local, hello.desktop.as_deref());
             if let Err(e) = keys.changes.seen(&key, &shown) {
                 eprintln!("[PartnerIT] the window key changes could not be updated: {e}");
             }
