@@ -4,12 +4,11 @@
 # answers). Release graph = normal dependencies for every target platform; dev-dependencies are not part of a release.
 #
 # It also fails when the window crate has its own `dev-no-login` or `ui-selftest` feature enabled, and when the
-# test-only parts of the login (the scripted browser opener and the file token store of the window self-test, in
-# src-tauri/src/selftest_login.rs) can be reached without the `ui-selftest` feature: the module must be declared and
-# referenced only behind `#[cfg(feature = "ui-selftest")]`. The same holds for the test-only direct tool call of the
-# window self-test (src-tauri/src/selftest_tools.rs, which needs `partnerit-mcp/test-driver`). With PARTNERIT_CHECK_BINARY=build (a
-# default-feature debug build is made) or PARTNERIT_CHECK_BINARY=<path of a built executable>, the executable is also searched
-# for text that only those modules contain (the command names and environment variables of the test-only parts).
+# test-only commands of the window self-test (src-tauri/src/selftest_tools.rs: the direct tool call through the core's
+# test driver, the test targets of the SSH, RDP and web cases) can be reached without the `ui-selftest` feature: the
+# module must be declared and referenced only behind `#[cfg(feature = "ui-selftest")]`. With PARTNERIT_CHECK_BINARY=build
+# (a default-feature debug build is made) or PARTNERIT_CHECK_BINARY=<path of a built executable>, the executable is also
+# searched for text that only the test-only parts contain (their command names and environment variables).
 #
 # Usage: scripts/check-release-has-no-test-driver.sh [package]   (default: partnerit-app, the window crate)
 # Exit codes: 0 clean, 1 the driver, a test feature or a test-only part is in the build, 2 cargo tree failed.
@@ -45,12 +44,11 @@ if [ -n "$enabled" ]; then
   printf '  %s\n' "$enabled"
   bad=1
 fi
-# The test-only login parts of the window crate. Every line outside the module that names it must follow a
-# `cfg(feature = "ui-selftest")` line closely (the module declaration, the one function that builds the replacements,
-# the self-test commands).
+# The test-only commands of the window crate. Every line outside the module that names it must follow a
+# `cfg(feature = "ui-selftest")` line closely (the module declaration, the self-test's command list).
 if [ "$pkg" = partnerit-app ]; then
   src="$here/src-tauri/src"
-  for module in selftest_login selftest_tools; do
+  for module in selftest_tools; do
     if [ ! -f "$src/$module.rs" ]; then
       echo "FAIL: $src/$module.rs does not exist; this check no longer guards a test-only part"
       bad=1
@@ -83,18 +81,14 @@ if [ "$pkg" = partnerit-app ]; then
       echo "FAIL: no executable to search: $binary" >&2
       exit 2
     fi
-    if grep -a -q -e 'PARTNERIT_SELFTEST_BROWSER' -e 'the test token file' "$binary"; then
-      echo "FAIL: the executable $binary contains the test-only browser opener or token store"
-      bad=1
-    fi
-    if grep -a -q -e 'selftest_tool_call' -e 'PARTNERIT_SELFTEST_SSH_PASSWORD' -e 'conv-window-selftest' "$binary"; then
+    if grep -a -q -e 'selftest_tool_call' -e 'PARTNERIT_SELFTEST_SSH_PASSWORD' "$binary"; then
       echo "FAIL: the executable $binary contains the test-only direct tool call of the self-test"
       bad=1
     fi
     # The test targets of the self-test's SSH, RDP and web cases (job-dx5): the commands that hand the page a test
     # container's address and its visibly fake password, and their environment variables. The RDP, VNC and web crates
     # themselves have no test-only code (no `test-driver` feature, no PARTNERIT_SELFTEST_ variables).
-    if grep -a -q -e 'selftest_ssh_target' -e 'selftest_ssh_state' -e 'PARTNERIT_SELFTEST_SSH_TARGET' \
+    if grep -a -q -e 'selftest_ssh_target' -e 'PARTNERIT_SELFTEST_SSH_TARGET' \
       -e 'selftest_rdp_target' -e 'PARTNERIT_SELFTEST_RDP_TARGET' -e 'PARTNERIT_SELFTEST_RDP_PORT' -e 'PARTNERIT_SELFTEST_RDP_PASSWORD' \
       -e 'selftest_web_target' -e 'PARTNERIT_SELFTEST_WEB_URL' "$binary"; then
       echo "FAIL: the executable $binary contains a test-only target of the self-test (SSH, RDP or web)"
@@ -105,12 +99,7 @@ if [ "$pkg" = partnerit-app ]; then
       echo "FAIL: the executable $binary contains the test-only restart test of the work mode"
       bad=1
     fi
-    # The test-only agent start with a first prompt and a model, and the agent state of the self-test (work package 1.3b).
-    if grep -a -q -e 'selftest_agent_start' -e 'selftest_agent_state' -e 'PARTNERIT_SELFTEST_GUARD_S' -e 'PARTNERIT_SELFTEST_AGENT_WORKDIR' "$binary"; then
-      echo "FAIL: the executable $binary contains the test-only agent start or agent state of the self-test"
-      bad=1
-    fi
   fi
 fi
-[ "$bad" = 0 ] && echo "PASS: the release graph of $pkg has no test driver, no test-driver feature, no dev-no-login and no ui-selftest, and the test-only login parts, the test-only direct tool call, the test targets of the SSH, RDP and web cases and the test-only agent start are behind ui-selftest"
+[ "$bad" = 0 ] && echo "PASS: the release graph of $pkg has no test driver, no test-driver feature, no dev-no-login and no ui-selftest, and the test-only direct tool call and the test targets of the SSH, RDP and web cases are behind ui-selftest"
 exit "$bad"

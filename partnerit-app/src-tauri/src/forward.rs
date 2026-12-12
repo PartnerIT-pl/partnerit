@@ -13,7 +13,7 @@
 //!   the account (`partnerit-core/src/link_ui.rs`).
 //! - `approval_picture` answers the page with the picture's bytes (the core answers `{png: <base64>}`).
 //!
-//! The desktop views (`rdp_view_open`, `vnc_view_open`, `web_view_open` and their acknowledgements) are frame streams of
+//! The desktop views (`rdp_view_open`, `vnc_view_open`, `web_view_open`, `display_view_open` and their acknowledgements) are frame streams of
 //! the link; until the window opens them as such, the core answers their commands with `stream_command`.
 
 use crate::core_link::{CoreLink, PageError};
@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn the_core_s_commands_go_to_the_core_and_the_streams_stay_in_the_window() {
-        for c in ["sessions_list", "terminal_open", "terminal_input", "approval_decide", "core_end_all", "kb_overview", "agent_clis"] {
+        for c in ["sessions_list", "terminal_open", "terminal_input", "approval_decide", "core_end_all", "kb_overview", "agent_clis", "display_sessions", "display_view_input"] {
             assert!(handles(c), "{c}");
         }
         for c in ["terminal_subscribe", "terminal_ack", "app_state", "get_locale", "selftest_report", "desktop_theme_get"] {
