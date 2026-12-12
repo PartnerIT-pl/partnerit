@@ -1,7 +1,7 @@
 //! partnerit-core: the PartnerIT core.
 //!
 //! `partnerit-core serve` runs the whole core: the pseudo-terminals, the services and the link to a window (see
-//! `src/lib.rs`). Without directories it is the account's core, one per account: it holds a lock under the account's
+//! `src/lib.rs`). Its settings come from `src/config.rs` (flags, variables, the two `core.toml` files). Without directories it is the account's core, one per account: it holds a lock under the account's
 //! home that names its socket (`partnerit_link::start`, `src/places.rs`). `--state-dir` and `--data-dir` name the
 //! directories of a test or development core instead. It runs until a signal (TERM, INT, HUP), then ends the services
 //! and every program of its terminals and removes the socket. `partnerit-core start` attaches to the running core or
@@ -19,12 +19,13 @@ use std::time::Duration;
 const HELP: &str = "\
 partnerit-core: pseudo-terminals for the PartnerIT application
 
-Usage: partnerit-core serve [--state-dir <dir> --data-dir <dir>] [--server <url> [--refresh-token key-store|window]] [--verbose]
-       partnerit-core start [--state-dir <dir> --data-dir <dir>] [--server <url> [--refresh-token key-store|window]]
+Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
+       partnerit-core start [--state-dir <dir>] [settings]
        partnerit-core stop [--state-dir <dir>]
        partnerit-core pair [--state-dir <dir>]
        partnerit-core windows list [--data-dir <dir>]
        partnerit-core windows revoke <key> [--data-dir <dir>]
+       partnerit-core config show [--on-demand] [settings]
        partnerit-core --socket <path> [--no-parent-watch] [--verbose]
 
   serve                The whole core: terminals, services and the link to a window, accepted only from the window
@@ -32,23 +33,42 @@ Usage: partnerit-core serve [--state-dir <dir> --data-dir <dir>] [--server <url>
                        pairing code. One core runs per account: it holds the lock
                        ~/.local/state/partnerit-core/core.lock, which names its socket, and a second serve ends at
                        once. The socket is in /run/user/<uid>/partnerit-core/ when /run/user/<uid> exists, else in
-                       ~/.local/state/partnerit-core/runtime/; the data is in ~/.local/share/partnerit-core/.
-                       --state-dir and --data-dir name a test or development core instead, with its lock and socket
-                       in the state directory. The directories are made private (0700). Runs until SIGTERM, SIGINT
-                       or SIGHUP. Every program it started ends with it, also when it is killed.
+                       ~/.local/state/partnerit-core/runtime/; the data is in ~/.local/share/partnerit-core/ unless
+                       the data setting names another directory. --state-dir (with a data directory) names a test
+                       or development core instead, with its lock and socket in the state directory. The directories
+                       are made private (0700). Runs until SIGTERM, SIGINT or SIGHUP. Every program it started ends
+                       with it, also when it is killed.
+  settings             Each setting is given, strongest first, by its flag, its PARTNERIT_CORE_* variable (read only
+                       by a serve started directly: a core started on demand has a cleared environment), the user's
+                       file ~/.config/partnerit-core/core.toml and the system file /etc/partnerit-core/core.toml.
+                       lock = true in the system file makes every setting it sets binding. Both files are TOML with
+                       the settings' names as keys (--user-config <file> and --system-config <file> name other files,
+                       for tests); a file that cannot be read or understood stops the core.
+    --ssh, --no-ssh    Accept links from `stdio` (default: on; PARTNERIT_CORE_SSH=0|1).
+    --wss, --no-wss    Accept links handed over by the front listener (default: off, never on by default;
+                       PARTNERIT_CORE_WSS=0|1). A link over a switched-off transport is refused with the reason.
+    --tls-cert <file>, --tls-key <file>
+                       The WSS certificate of this account's core (PARTNERIT_CORE_TLS_CERT, PARTNERIT_CORE_TLS_KEY).
+    --behind-proxy     Drop the exporter binding, for a core behind a TLS proxy (PARTNERIT_CORE_BEHIND_PROXY=1).
+    --web-local, --no-web-local
+                       Web sessions may run the browser on the operator's machine (default: off;
+                       PARTNERIT_CORE_WEB_LOCAL=0|1).
+    --display, --no-display
+                       Display sessions for GUI programs (default: on; PARTNERIT_CORE_DISPLAY=0|1).
+    --data-dir <dir>   The data directory (PARTNERIT_CORE_DATA; key data).
     --server <url>     The server mode: the core logs in to this PartnerIT server (the window shows the server's
                        login page; the core registers itself as a device named <host> (<account>)), keeps and
                        renews the ticket, and lets work start only with a valid one. Without it the core works in
-                       the standalone mode, with no server and no login.
+                       the standalone mode, with no server and no login (PARTNERIT_CORE_SERVER).
     --refresh-token key-store|window
                        Where the core keeps its refresh token: the workstation's key store, or memory with a copy
                        in the attached window, so that nothing is stored on this computer (the default; use it on
-                       a jumphost). The window's local core uses key-store.
+                       a jumphost). The window's local core uses key-store (PARTNERIT_CORE_REFRESH_TOKEN).
   start                Attaches to the running core, or starts serve detached (standard streams on /dev/null, a new
                        session, a scope of the account's user manager when that is reachable), and prints its pid,
-                       its socket and whether it was started. The core outlives start. --server and
-                       --refresh-token are passed to the serve it starts; a core that already runs keeps the mode
-                       it was started with.
+                       its socket and whether it was started. The core outlives start. The settings' flags are
+                       passed to the serve it starts; a core that already runs keeps the configuration it was
+                       started with.
   stop                 Stops the running core: it ends every program it started, then exits.
   pair                 Issues a one-time pairing code (16 characters, valid 10 minutes, five attempts) into the
                        pairing_code file next to the core's socket and prints it; it replaces the code issued
@@ -58,6 +78,10 @@ Usage: partnerit-core serve [--state-dir <dir> --data-dir <dir>] [--server <url>
   windows revoke <key> Removes a window key (the whole key or at least its first 8 characters). The next link with
                        it is refused, a running core closes its current link within seconds, and the revocation is
                        an audit record shown to the next window that attaches.
+
+  config show          Prints the effective value of every setting and where it comes from. It reads the
+                       variables as a serve started directly does; --on-demand shows what a core started on demand
+                       has (the files and the flags only).
 
   --socket <path>      Unix socket to listen on. Its directory must belong to this user and have mode 0700.
                        The socket gets mode 0600 and is removed when the core exits.
@@ -129,6 +153,7 @@ fn main() {
         Some("stop") => std::process::exit(stop_main()),
         Some("pair") => std::process::exit(pair_main()),
         Some("windows") => std::process::exit(windows_main()),
+        Some("config") => std::process::exit(config_main()),
         _ => {}
     }
     let args = match args() {
@@ -255,47 +280,69 @@ fn no_more(rest: &[String]) -> Result<(), String> {
     }
 }
 
-/// The arguments of `serve` and `start`.
+/// The arguments of `serve`, `start` and `config show`.
 #[cfg(unix)]
 struct ServeArgs {
-    /// `--state-dir` and `--data-dir` together, or neither for the account's core.
-    places: partnerit_core::places::Places,
-    /// The server mode (`--server`).
-    server: Option<String>,
-    refresh_token: Option<partnerit_core::login::RefreshTokenPlace>,
-    /// `--server` and `--refresh-token` as given: what `start` passes to the `serve` it starts.
-    mode_args: Vec<std::ffi::OsString>,
+    /// `--state-dir`: a test or development core (it needs a data directory too).
+    state_dir: Option<PathBuf>,
+    /// The settings' flags (`partnerit_core::config`).
+    flags: partnerit_core::config::Layer,
+    /// The configuration files: the account's, or the ones `--user-config` and `--system-config` name.
+    files: partnerit_core::config::Files,
+    /// What `start` passes to the `serve` it starts: the settings' flags and the files, as given.
+    forwarded: Vec<std::ffi::OsString>,
+}
+
+/// The value of `flag` among `args` (an absolute path) when given, and the arguments that are not it.
+#[cfg(unix)]
+fn path_flag(args: Vec<String>, flag: &str) -> Result<(Option<PathBuf>, Vec<String>), String> {
+    dir_flag(args, flag)
 }
 
 #[cfg(unix)]
 fn serve_args(args: Vec<String>) -> Result<ServeArgs, String> {
+    use partnerit_core::config::{Files, Layer};
     let (state_dir, rest) = dir_flag(args, "--state-dir")?;
-    let (data_dir, rest) = dir_flag(rest, "--data-dir")?;
-    let (mut server, mut refresh_token, mut mode_args) = (None, None, Vec::new());
-    let mut it = rest.into_iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--server" => {
-                let url = it.next().ok_or("--server needs a value")?;
-                if !(url.starts_with("https://") || url.starts_with("http://")) {
-                    return Err("--server must be an http or https address".into());
-                }
-                mode_args.extend(["--server".into(), url.clone().into()]);
-                server = Some(url);
+    let (user_file, rest) = path_flag(rest, "--user-config")?;
+    let (system_file, rest) = path_flag(rest, "--system-config")?;
+    let mut rest: Vec<String> = rest
+        .into_iter()
+        .filter(|a| {
+            let verbose = a == "--verbose";
+            if verbose {
+                set_verbose(true);
             }
-            "--refresh-token" => {
-                let v = it.next().ok_or("--refresh-token needs a value")?;
-                refresh_token = Some(partnerit_core::login::RefreshTokenPlace::parse(&v).ok_or("--refresh-token is key-store or window")?);
-                mode_args.extend(["--refresh-token".into(), v.into()]);
-            }
-            "--verbose" => set_verbose(true),
-            _ => return Err(format!("unknown argument {a:?}; see --help")),
+            !verbose
+        })
+        .collect();
+    let (flags, left) = Layer::from_flags(rest.clone())?;
+    no_more(&left)?;
+    let mut files = Files::account();
+    if let Some(f) = &user_file {
+        files.user = Some(f.clone());
+    }
+    if let Some(f) = &system_file {
+        files.system = f.clone();
+    }
+    // With `--state-dir` the places carry the data directory (`Places::serve_args`), so it is not forwarded twice.
+    if state_dir.is_some() {
+        rest = dir_flag(rest, "--data-dir")?.1;
+    }
+    let mut forwarded: Vec<std::ffi::OsString> = rest.into_iter().map(Into::into).collect();
+    for (flag, file) in [("--user-config", &user_file), ("--system-config", &system_file)] {
+        if let Some(f) = file {
+            forwarded.extend([flag.into(), f.into()]);
         }
     }
-    if server.is_none() && refresh_token.is_some() {
-        return Err("--refresh-token needs --server".into());
-    }
-    Ok(ServeArgs { places: partnerit_core::places::Places::from_flags(state_dir, data_dir)?, server, refresh_token, mode_args })
+    Ok(ServeArgs { state_dir, flags, files, forwarded })
+}
+
+/// The effective configuration of a core started on demand (the files and the flags) or, with `environment`, of a core
+/// started directly.
+#[cfg(unix)]
+fn effective(args: &ServeArgs, environment: bool) -> Result<partnerit_core::config::Effective, String> {
+    let var = |k: &str| std::env::var(k).ok();
+    partnerit_core::config::Effective::load(&args.files, &args.flags, environment.then_some(&var as &dyn Fn(&str) -> Option<String>))
 }
 
 /// The state directory of the account's core (the running core's, else the next one's).
@@ -309,10 +356,12 @@ fn account_state_dir() -> Result<PathBuf, String> {
     Err("--state-dir is required on Windows; see --help".into())
 }
 
-/// The data directory of the account's core.
+/// The data directory of the account's core: the one the configuration files name, else the fixed one.
 #[cfg(unix)]
 fn account_data_dir() -> Result<PathBuf, String> {
-    partnerit_core::places::Places::account().map(|p| p.data_dir).map_err(|e| format!("the core's data directory could not be found: {e}"))
+    let files = partnerit_core::config::Files::account();
+    let configured = partnerit_core::config::Effective::load(&files, &Default::default(), None)?;
+    partnerit_core::places::Places::account_with_data(configured.data()).map(|p| p.data_dir).map_err(|e| format!("the core's data directory could not be found: {e}"))
 }
 
 #[cfg(windows)]
@@ -378,6 +427,39 @@ fn windows_main() -> i32 {
     })())
 }
 
+/// `partnerit-core config show [--on-demand] [setting flags]`: the effective values and where each comes from.
+#[cfg(unix)]
+fn config_main() -> i32 {
+    exit_code((|| {
+        let mut args = args_after(2)?;
+        match args.first().map(String::as_str) {
+            Some("show") => {
+                args.remove(0);
+            }
+            _ => return Err("usage: partnerit-core config show [--on-demand] [settings' flags]; see --help".into()),
+        }
+        // A core started on demand reads the files alone; one started directly reads its environment too.
+        let on_demand = args.iter().any(|a| a == "--on-demand");
+        args.retain(|a| a != "--on-demand");
+        let args = serve_args(args)?;
+        let config = effective(&args, !on_demand).map_err(|e| format!("the configuration is not valid: {e}"))?;
+        for (name, file) in [("user file", args.files.user.as_deref()), ("system file", Some(args.files.system.as_path()))] {
+            match file {
+                Some(f) => eprintln!("{name}: {} ({})", f.display(), if f.is_file() { "read" } else { "not there" }),
+                None => eprintln!("{name}: none"),
+            }
+        }
+        print!("{}", config.show());
+        Ok(())
+    })())
+}
+
+#[cfg(windows)]
+fn config_main() -> i32 {
+    log("config is not available on Windows yet");
+    2
+}
+
 #[cfg(windows)]
 fn serve_main() -> i32 {
     log("serve is not available on Windows yet: the core's named pipe is still to come");
@@ -408,7 +490,22 @@ fn serve_main() -> i32 {
             return 2;
         }
     };
-    let places = &args.places;
+    // `serve` started directly reads the variables of its environment, the one source a core started on demand lacks.
+    let config = match effective(&args, true) {
+        Ok(c) => c,
+        Err(e) => {
+            log(&format!("the configuration is not valid: {e}"));
+            return 2;
+        }
+    };
+    let places = match partnerit_core::places::Places::resolve(args.state_dir.clone(), config.data()) {
+        Ok(p) => p,
+        Err(e) => {
+            log(&e);
+            return 2;
+        }
+    };
+    let places = &places;
     // One core per account: the lock is held until the process ends, after every program has ended.
     let lock = match partnerit_link::CoreLock::take(&places.lock_dir) {
         Ok(Ok(lock)) => lock,
@@ -424,6 +521,14 @@ fn serve_main() -> i32 {
     };
     daemon::log_to_file_when_detached(&places.lock_dir);
     daemon::not_dumpable();
+    for (key, source) in config.overridden() {
+        log(&format!("{} from the {source} is ignored: the system file locks it", key.name()));
+    }
+    // The settings are read: no program the core starts inherits them.
+    let own: Vec<_> = std::env::vars_os().map(|(k, _)| k).filter(|k| k.to_string_lossy().starts_with("PARTNERIT_CORE_")).collect();
+    for k in own {
+        std::env::remove_var(k);
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
     rt::set(runtime.handle().clone());
     // The programs of the core's terminals get the account's usual environment, not the variables of whoever started
@@ -436,7 +541,8 @@ fn serve_main() -> i32 {
         resource_dir: None,
         env,
         hooks: Default::default(),
-        login: args.server.map(|server| partnerit_core::login::LoginSettings::new(server, args.refresh_token.unwrap_or(partnerit_core::login::RefreshTokenPlace::Window))),
+        login: config.server().map(|server| partnerit_core::login::LoginSettings::new(server, config.refresh_token().and_then(partnerit_core::login::RefreshTokenPlace::parse).unwrap_or(partnerit_core::login::RefreshTokenPlace::Window))),
+        switches: config.switches(),
     };
     let program = match runtime.block_on(partnerit_core::Program::start(settings)) {
         Ok(p) => p,
@@ -472,10 +578,13 @@ fn serve_main() -> i32 {
 fn start_main() -> i32 {
     exit_code((|| {
         let args = serve_args(args_after(2)?)?;
+        // The core it starts reads the files alone; a configuration it would refuse is told here, where the person sees it.
+        let config = effective(&args, false).map_err(|e| format!("the configuration is not valid: {e}"))?;
+        let places = partnerit_core::places::Places::resolve(args.state_dir.clone(), config.data())?;
         let program = std::env::current_exe().map_err(|e| format!("this program's path could not be read: {e}"))?;
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
         let attached = rt
-            .block_on(partnerit_link::attach_or_start(&program, &args.places.link, &args.mode_args, partnerit_link::start::START_TIME_LIMIT))
+            .block_on(partnerit_link::attach_or_start(&program, &places.link, &args.forwarded, partnerit_link::start::START_TIME_LIMIT))
             .map_err(|e| format!("the core could not be started: {e}"))?;
         println!("pid {}", attached.pid);
         println!("socket {}", attached.socket.display());

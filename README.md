@@ -491,8 +491,12 @@ No core runs until something needs it, and one core runs per account. The core h
 (`~/.local/state/partnerit-core/core.lock`) that names its socket; whoever needs the core reads the socket from it or
 starts the core detached, so it outlives whoever started it. `partnerit-core start` does that from a shell and prints the
 core's pid and socket; `partnerit-core stop` stops it. The socket is in `/run/user/<uid>/partnerit-core/` when that
-directory exists, else under `~/.local/state/partnerit-core/`, and the data in `~/.local/share/partnerit-core/`; tests
-and development builds give `--state-dir` and `--data-dir` instead. Every program the core starts ends with the core,
+directory exists, else under `~/.local/state/partnerit-core/`, and the data in `~/.local/share/partnerit-core/` (or the directory the `data` setting names); tests
+and development builds give `--state-dir` and `--data-dir` instead. The core's settings (the SSH and WSS switches, the server, the data
+directory and others) come from the command line, `PARTNERIT_CORE_*` variables (read only by a `serve` started by hand), and the
+files `~/.config/partnerit-core/core.toml` and `/etc/partnerit-core/core.toml`, whose `lock = true` makes a system setting binding; a
+core started on demand reads the files alone, and `partnerit-core config show` prints each value with its source. WSS is never on by
+default. Every program the core starts ends with the core,
 also when the core is killed (the terminals' hangup, `PR_SET_PDEATHSIG` on each program, and a sweep of what is left at
 the next start). The welcome tells the window whether the core outlives the account's logout (`outlives_logout`).
 

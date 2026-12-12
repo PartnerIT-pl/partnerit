@@ -23,6 +23,7 @@
 
 pub mod admin;
 pub mod authorized;
+pub mod config;
 pub mod daemon;
 pub mod key_changes;
 pub mod leftovers;
@@ -78,6 +79,8 @@ pub struct Settings {
     pub hooks: TestHooks,
     /// The server and the login of the server mode; `None` is the standalone mode.
     pub login: Option<LoginSettings>,
+    /// The transports the core accepts links over ([`config::Switches`]); a link over another is refused with the reason.
+    pub switches: config::Switches,
 }
 
 /// A running core.
@@ -99,7 +102,7 @@ impl Program {
     /// only with a valid ticket (restored from the cache, renewed, or from the next login), and a core without one
     /// starts and waits for the login.
     pub async fn start(settings: Settings) -> io::Result<Program> {
-        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login } = settings;
+        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login, switches } = settings;
         create_private_dir(&state_dir)?;
         create_private_dir(&data_dir)?;
         let core = core_identity::core_context(&data_dir)?;
@@ -185,7 +188,7 @@ impl Program {
                 }
             }
         });
-        let accepting = rt::spawn(accept_loop(listener, acceptor, ui.clone(), commands, keys, login.clone()));
+        let accepting = rt::spawn(accept_loop(listener, acceptor, ui.clone(), commands, keys, login.clone(), switches));
         Ok(Program { services, manager, ui, login, core, socket, accepting, sweeping, _guard: guard })
     }
 
@@ -312,7 +315,7 @@ impl Keys {
     }
 }
 
-async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Acceptor, ui: Arc<link_ui::LinkUi>, commands: Commands, keys: Keys, login: Option<Arc<Login>>) {
+async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Acceptor, ui: Arc<link_ui::LinkUi>, commands: Commands, keys: Keys, login: Option<Arc<Login>>, switches: config::Switches) {
     let session = format!("ws-{}", &new_token().expose()[..16]);
     let generation = Arc::new(AtomicU64::new(0));
     loop {
@@ -332,6 +335,11 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Ac
                 // The refusal was written to the window; the attempt limits count it.
                 Err(_) => return,
             };
+            if !switches.allows(verified.transport()) {
+                let (code, message) = config::Switches::refusal(verified.transport());
+                verified.refuse(code, message).await;
+                return;
+            }
             let key = verified.hello().key.clone();
             // The window of this link, for the records of the core's own commands.
             let link_window = serde_json::json!({ "key": key.to_string(), "transport": verified.transport().as_str() });

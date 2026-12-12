@@ -76,8 +76,38 @@ server only (`relay.open {target: "server"}`). `--refresh-token` says where the 
 (the workstation's key store; the window's local core) or `window` (memory, with the copy in the window; the default,
 for a jumphost). Without `--server` the core works in the standalone mode, with no server and no login.
 
-`start` passes `--server` and `--refresh-token` to the `serve` it starts; a core that already runs keeps the mode it
-was started with (`stop` it first to change the mode).
+`start` passes the settings' flags to the `serve` it starts; a core that already runs keeps the configuration it
+was started with (`stop` it first to change it).
+
+## Configuration
+
+Each setting has a flag, a variable and a key in the two TOML files. Strongest first: the command line, the
+`PARTNERIT_CORE_*` variable, `~/.config/partnerit-core/core.toml`, `/etc/partnerit-core/core.toml`, the default. `lock = true`
+in the system file makes every setting that file sets binding: the flag, the variable and the user's file cannot change it, and
+the window shows it as read-only. Variables are read only by a `serve` started directly (by hand, by a unit file's
+`Environment=`, by a test). A core started on demand (the window, `start`, later `stdio`, the front and the RDP worker) is
+started with a cleared environment, so it is configured by the two files alone and is the same core whoever starts it. Once
+`serve` has read its settings it removes the `PARTNERIT_CORE_*` variables from its own environment, so no program it starts
+inherits them. A file that cannot be read or understood stops the core with a message that names the file.
+
+| Key | Variable | Flag | Default |
+|---|---|---|---|
+| `ssh` | `PARTNERIT_CORE_SSH` (`0`/`1`) | `--ssh` / `--no-ssh` | on |
+| `wss` | `PARTNERIT_CORE_WSS` | `--wss` / `--no-wss` | off |
+| `tls_cert`, `tls_key` | `PARTNERIT_CORE_TLS_CERT`, `PARTNERIT_CORE_TLS_KEY` | `--tls-cert`, `--tls-key` | the core's own authority |
+| `behind_proxy` | `PARTNERIT_CORE_BEHIND_PROXY` | `--behind-proxy` | off |
+| `server` | `PARTNERIT_CORE_SERVER` | `--server` | none (standalone) |
+| `refresh_token` | `PARTNERIT_CORE_REFRESH_TOKEN` | `--refresh-token` | `window` |
+| `web_local` | `PARTNERIT_CORE_WEB_LOCAL` | `--web-local` / `--no-web-local` | off |
+| `display` | `PARTNERIT_CORE_DISPLAY` | `--display` / `--no-display` | on |
+| `data` | `PARTNERIT_CORE_DATA` | `--data-dir` | `~/.local/share/partnerit-core` |
+
+The system file also has a `[front]` section (`listen`, `group`); it is parsed, and read by the front listener (in progress).
+The core enforces `ssh` and `wss` itself: a link over a switched-off transport is refused with the reason (`transport_off`).
+WSS is never on by default; it is on only when `wss` is set. The core acts on `ssh`, `wss`, `server`, `refresh_token` and `data`;
+the other settings are read, checked and shown for the features that use them (in progress).
+`partnerit-core config show` prints every effective value and where it comes from (`--on-demand` shows what a core started
+on demand has). `--user-config <file>` and `--system-config <file>` name other files, for tests.
 
 Status: in progress. `serve`, `start`, `stop`, `pair` and `windows` work on Linux in the standalone mode and in the
 server mode; a window pairs on the local socket. Still to come: single sign-on by delegation, pairing over SSH, WSS and

@@ -27,13 +27,19 @@ pub struct Places {
 impl Places {
     /// The account's core.
     pub fn account() -> io::Result<Places> {
+        Places::account_with_data(None)
+    }
+
+    /// The account's core, with the data directory the configuration names (`data` in `core.toml`, `PARTNERIT_CORE_DATA`)
+    /// in place of the fixed one.
+    pub fn account_with_data(data_dir: Option<&std::path::Path>) -> io::Result<Places> {
         let account = Account::current()?;
         let lock_dir = account.lock_dir();
         let state_dir = match account.runtime_dir() {
             Some(run) => run.join("partnerit-core"),
             None => lock_dir.join("runtime"),
         };
-        Ok(Places { state_dir, data_dir: account.home.join(".local/share/partnerit-core"), lock_dir, link: partnerit_link::Places::Account })
+        Ok(Places { state_dir, data_dir: data_dir.map(PathBuf::from).unwrap_or_else(|| account.home.join(".local/share/partnerit-core")), lock_dir, link: partnerit_link::Places::Account })
     }
 
     /// A core with explicit directories (tests, development builds).
@@ -42,17 +48,16 @@ impl Places {
         Places { lock_dir: state_dir.clone(), state_dir, data_dir, link }
     }
 
-    /// From the command line: both directories (absolute) or neither.
-    pub fn from_flags(state_dir: Option<PathBuf>, data_dir: Option<PathBuf>) -> Result<Places, String> {
-        for (p, flag) in [(&state_dir, "--state-dir"), (&data_dir, "--data-dir")] {
-            if matches!(p, Some(p) if !p.is_absolute()) {
-                return Err(format!("{flag} must be an absolute path"));
-            }
+    /// From the command line and the configuration: `--state-dir` (a test or development core) needs a data directory
+    /// too; without it the places are the account's, with the data directory the configuration names, if any.
+    pub fn resolve(state_dir: Option<PathBuf>, data_dir: Option<&std::path::Path>) -> Result<Places, String> {
+        if matches!(&state_dir, Some(p) if !p.is_absolute()) {
+            return Err("--state-dir must be an absolute path".into());
         }
         match (state_dir, data_dir) {
-            (Some(s), Some(d)) => Ok(Places::dirs(s, d)),
-            (None, None) => Places::account().map_err(|e| format!("the account's places could not be found: {e}")),
-            _ => Err("give both --state-dir and --data-dir, or neither for the account's core; see --help".into()),
+            (Some(s), Some(d)) => Ok(Places::dirs(s, d.to_path_buf())),
+            (None, d) => Places::account_with_data(d).map_err(|e| format!("the account's places could not be found: {e}")),
+            (Some(_), None) => Err("--state-dir needs a data directory too (--data-dir); see --help".into()),
         }
     }
 
@@ -85,9 +90,17 @@ mod tests {
 
     #[test]
     fn explicit_directories_keep_the_lock_in_the_state_directory() {
-        let p = Places::from_flags(Some("/s".into()), Some("/d".into())).unwrap();
+        let p = Places::resolve(Some("/s".into()), Some("/d".as_ref())).unwrap();
         assert_eq!((p.lock_dir.as_path(), p.state_dir.as_path(), p.data_dir.as_path()), ("/s".as_ref(), "/s".as_ref(), "/d".as_ref()));
-        assert!(Places::from_flags(Some("/s".into()), None).is_err());
-        assert!(Places::from_flags(Some("s".into()), Some("/d".into())).is_err());
+        assert!(Places::resolve(Some("/s".into()), None).is_err());
+        assert!(Places::resolve(Some("s".into()), Some("/d".as_ref())).is_err());
+    }
+
+    #[test]
+    fn the_configured_data_directory_replaces_the_fixed_one_for_the_accounts_core() {
+        let p = Places::resolve(None, Some("/configured".as_ref())).unwrap();
+        assert_eq!(p.data_dir, PathBuf::from("/configured"));
+        assert_eq!(p.link, partnerit_link::Places::Account);
+        assert_eq!(p.lock_dir, Places::account().unwrap().lock_dir);
     }
 }
