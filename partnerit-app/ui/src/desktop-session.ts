@@ -12,8 +12,9 @@
 // and the merged ones follow, so the picture is current at once and nothing piles up in the page.
 //
 // The user's mouse, wheel and keyboard go to the session only while the user has control (the session is paused for
-// the agents); Rust refuses them otherwise as well (`not_paused`). What is typed is never kept or logged: it may be a
-// password.
+// the agents); the core drops them otherwise as well. They travel on the view's stream of the link, which has no
+// answer, so a drop is not reported back; the input call fails only when the view is not open. What is typed is never
+// kept or logged: it may be a password.
 import { markRaw, reactive } from 'vue'
 import { api, asApiError, Channel, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage } from './api'
 
@@ -316,7 +317,7 @@ export class DesktopSession {
             await VIEW[this.protocol].input(this.name, batch)
             this.stats.sent += batch.length
           } catch (e) {
-            // Refused (the control went back to the agents meanwhile, the session ended): drop what is waiting.
+            // Refused (the view is not open, the core is not linked): drop what is waiting.
             this.input = []
             this.state.problem = asApiError(e)
           }

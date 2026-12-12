@@ -1,20 +1,18 @@
-//! The page's commands of the core: each command of the services (`partnerit_services::dispatch::COMMANDS`) and the
-//! core's own ones ([`CORE_COMMANDS`]) is passed to the local core as `ui.call {command, args}` with the page's
-//! arguments unchanged, and the core's result or error goes back to the page as the command's own. One invoke handler
-//! does it for all of them ([`handles`], [`invoke`]); the page keeps the names and shapes it always used.
+//! The page's commands of the core: every command that is not the window's own (`main.rs`, [`handles`]) is passed to
+//! the local core as `ui.call {command, args}` with the page's arguments unchanged, and the core's result or error goes
+//! back to the page as the command's own ([`invoke`]). The core knows its commands; one it does not know is refused there
+//! (`unknown_method`), so the window keeps no list of them.
 //!
 //! What does not travel as `ui.call`:
-//! - `terminal_subscribe` and `terminal_ack` are the window's own commands (`terminals.rs`): a terminal is a byte stream
-//!   of the link.
+//! - The streams are the window's own commands: a terminal is a byte stream of the link (`terminal_subscribe`,
+//!   `terminal_ack`, `terminals.rs`), a desktop view a frame stream (`<kind>_view_open`, `_ack`, `_input`, `_close`,
+//!   `views.rs`).
 //! - The answers to the core's questions (`prompt_answer`, `prompt_notice_dismiss`, `rdp_prompt_answer`,
 //!   `vnc_prompt_answer`, `web_prompt_answer`, `approval_decide`) become the answers of the link questions they belong
 //!   to ([`crate::core_link::CoreLink::answer_queue`]), so a typed value travels only in the link's zeroed answer frame.
 //!   A web answer that also changes the account goes as the command itself, since the link's answer has no field for
 //!   the account (`partnerit-core/src/link_ui.rs`).
 //! - `approval_picture` answers the page with the picture's bytes (the core answers `{png: <base64>}`).
-//!
-//! The desktop views (`rdp_view_open`, `vnc_view_open`, `web_view_open`, `display_view_open` and their acknowledgements) are frame streams of
-//! the link; until the window opens them as such, the core answers their commands with `stream_command`.
 
 use crate::core_link::{CoreLink, PageError};
 use base64::Engine as _;
@@ -24,15 +22,15 @@ use std::sync::Arc;
 use tauri::ipc::{Invoke, InvokeBody, InvokeError, InvokeResponseBody};
 use tauri::{Manager as _, Runtime};
 
-/// The commands of the core program itself (`partnerit-core/src/requests.rs`).
-pub const CORE_COMMANDS: &[&str] = &["core_end_all", "core_refused_steps", "core_refused_steps_clear"];
+/// Whether the page's command `name` goes to the core: it is none of the window's own commands `own` (the paths the
+/// window's handler names, `main.rs`). Plugin commands (`plugin:…`) never reach the application's handler.
+pub fn handles(own: &[&str], name: &str) -> bool {
+    !own.iter().any(|path| command_name(path) == name)
+}
 
-/// The commands the window answers itself although the services' table names them.
-const WINDOW_OWN: &[&str] = &["terminal_subscribe", "terminal_ack"];
-
-/// Whether the page's command `name` goes to the core.
-pub fn handles(name: &str) -> bool {
-    !WINDOW_OWN.contains(&name) && (partnerit_services::dispatch::COMMANDS.contains(&name) || CORE_COMMANDS.contains(&name))
+/// The command name of a handler's path (`terminals :: terminal_ack` is `terminal_ack`).
+fn command_name(path: &str) -> &str {
+    path.rsplit(':').next().unwrap_or(path).trim()
 }
 
 /// Passes one command of the page to the core and answers the page with the core's result.
@@ -95,12 +93,13 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_core_s_commands_go_to_the_core_and_the_streams_stay_in_the_window() {
-        for c in ["sessions_list", "terminal_open", "terminal_input", "approval_decide", "core_end_all", "kb_overview", "agent_clis", "display_sessions", "display_view_input"] {
-            assert!(handles(c), "{c}");
+    fn the_core_s_commands_go_to_the_core_and_the_window_s_stay_in_the_window() {
+        let own = ["get_locale", "terminals :: terminal_ack", "views :: rdp_view_open", "app_state::app_state"];
+        for c in ["sessions_list", "terminal_open", "terminal_input", "approval_decide", "core_end_all", "kb_overview", "display_sessions", "web_view_resize"] {
+            assert!(handles(&own, c), "{c}");
         }
-        for c in ["terminal_subscribe", "terminal_ack", "app_state", "get_locale", "selftest_report", "desktop_theme_get"] {
-            assert!(!handles(c), "{c}");
+        for c in ["get_locale", "terminal_ack", "rdp_view_open", "app_state"] {
+            assert!(!handles(&own, c), "{c}");
         }
     }
 

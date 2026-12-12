@@ -277,12 +277,18 @@ impl CoreLink {
         Ok(self.end()?.attach(&params).await?.1)
     }
 
+    /// Opens a desktop view of the core (`view.open {session, kind}`): the core's result and the view's frame stream.
+    pub async fn view(&self, session: &str, kind: &str) -> Result<(Box<RawValue>, partnerit_link::WindowView), PageError> {
+        let params = serde_json::value::to_raw_value(&json!({ "session": session, "kind": kind })).expect("serialises");
+        Ok(self.end()?.view(&params).await?)
+    }
+
     /// Links the core in the mode the window wants: attaches to it or starts it, links it (pairing by itself), puts it
     /// in that mode when its setting is the user file's to change, and starts passing its events and questions.
     pub async fn connect(self: &Arc<Self>, wanted: Wanted) {
         self.set_state(LinkState::Connecting);
         let failed = |code: &str, detail: String| LinkState::Failed { code: code.to_string(), detail };
-        let program = match partnerit_services::sidecar::locate(self.resource_dir.as_deref()) {
+        let program = match crate::sidecar::locate(self.resource_dir.as_deref()) {
             Ok(p) => p,
             Err(e) => return self.set_state(failed("core_missing", e.code.to_string())),
         };

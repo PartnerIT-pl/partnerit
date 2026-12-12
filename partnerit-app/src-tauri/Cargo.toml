@@ -24,18 +24,17 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 partnerit-i18n = { path = "../crates/i18n" }
-# The core's executable (`sidecar::locate`), the names of its commands (`dispatch::COMMANDS`), the page's error shape.
-partnerit-services = { path = "../crates/services" }
 # The window key's entry in the workstation's key store.
 partnerit-auth = { path = "../crates/auth" }
-# The link to the core: the window key, attach or start, pairing, commands, events, questions, terminal streams.
+# The link to the core: the window key, attach or start, pairing, commands, events, questions, terminal and view streams.
 partnerit-link = { path = "../crates/link" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-# The picture of a held web action arrives as base64 (the version partnerit-services uses).
+# The picture of a held web action arrives as base64 (the version the core uses).
 base64 = "0.23"
-# The terminal streams' window of unacknowledged chunks and the waits of the link (Tauri's runtime is tokio).
-tokio = { version = "1", features = ["sync", "time"] }
+# The terminal streams' window of unacknowledged chunks, the desktop views' tasks and the waits of the link (Tauri's
+# runtime is tokio).
+tokio = { version = "1", features = ["sync", "time", "macros"] }
 # Validation of the server address (the same version that partnerit-auth uses).
 url = "=2.5.9"
 

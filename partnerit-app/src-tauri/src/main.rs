@@ -2,7 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 //! The PartnerIT window: the interface of the local core. It links the core of this account (`core_link.rs`), passes
-//! the page's commands to it (`forward.rs`, `terminals.rs`) and shows its events and questions; the window settings,
+//! the page's commands to it (`forward.rs`), its terminals and desktop views (`terminals.rs`, `views.rs`) and shows its events and questions; the window settings,
 //! the theme and the self-test are the window's own (`app_state.rs`, `desktop_theme.rs`, `selftest.rs`).
 
 mod app_state;
@@ -19,6 +19,7 @@ mod selftest_tools;
 mod settings;
 mod sidecar;
 mod terminals;
+mod views;
 
 use std::sync::Arc;
 use tauri::{Manager as _, RunEvent};
@@ -55,9 +56,13 @@ fn test_core(iso: mode::Isolation, selftest_dir: Option<&std::path::Path>, user:
 }
 
 /// The commands of the page; the self-test build adds its test-only ones.
+/// The handler of the window's own commands and their paths (`forward::handles` sends every other command to the core).
 macro_rules! commands {
+    (@list $($command:path),*) => {
+        (tauri::generate_handler![$($command),*], [$(stringify!($command)),*])
+    };
     ($($extra:path),*) => {
-        tauri::generate_handler![
+        commands!(@list
             get_locale,
             desktop_theme::desktop_theme_get,
             desktop_theme::desktop_theme_settings,
@@ -70,6 +75,22 @@ macro_rules! commands {
             app_state::work_mode_set,
             terminals::terminal_subscribe,
             terminals::terminal_ack,
+            views::rdp_view_open,
+            views::rdp_view_ack,
+            views::rdp_view_close,
+            views::rdp_view_input,
+            views::vnc_view_open,
+            views::vnc_view_ack,
+            views::vnc_view_close,
+            views::vnc_view_input,
+            views::web_view_open,
+            views::web_view_ack,
+            views::web_view_close,
+            views::web_view_input,
+            views::display_view_open,
+            views::display_view_ack,
+            views::display_view_close,
+            views::display_view_input,
             core_link::core_question_answer,
             selftest::selftest_config,
             selftest::selftest_report,
@@ -78,13 +99,13 @@ macro_rules! commands {
             selftest::selftest_server_url,
             selftest::selftest_signal
             $(, $extra)*
-        ]
+        )
     };
 }
 
 /// Names the type of the window's own command handler (`generate_handler!` alone leaves its argument to inference).
-fn typed<F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool>(f: F) -> F {
-    f
+fn typed<F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool, const N: usize>((f, names): (F, [&'static str; N])) -> (F, [&'static str; N]) {
+    (f, names)
 }
 
 /// The bundle identifier of `tauri.conf.json`, the base of the single-instance guard's identifier.
@@ -110,16 +131,16 @@ fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 }
 
 fn main() {
-    let builder = single_instance(tauri::Builder::default()).manage(Arc::new(terminals::Subscriptions::default()));
+    let builder = single_instance(tauri::Builder::default()).manage(Arc::new(terminals::Subscriptions::default())).manage(Arc::new(views::Views::default()));
     // The commands of the window, and the self-test build's test-only ones; the list is kept on one line because the
     // release check looks for the cfg line just before every line that names the module.
     #[cfg(feature = "ui-selftest")]
-    let own = typed(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_pids_alive));
+    let (own, own_names) = typed(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_pids_alive));
     #[cfg(not(feature = "ui-selftest"))]
-    let own = typed(commands!());
-    // Every command of the core goes to the core; the rest are the window's.
+    let (own, own_names) = typed(commands!());
+    // The window's own commands stay in the window; every other command goes to the core.
     let builder = builder.invoke_handler(move |invoke| {
-        if forward::handles(invoke.message.command()) {
+        if forward::handles(&own_names, invoke.message.command()) {
             forward::invoke(invoke);
             true
         } else {

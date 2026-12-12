@@ -3790,7 +3790,6 @@ dependencies = [
  "partnerit-auth",
  "partnerit-i18n",
  "partnerit-link",
- "partnerit-services",
  "serde",
  "serde_json",
  "tauri",

@@ -624,10 +624,13 @@ view opens. `partnerit-core` implements that interface on the link.
 The window is only the interface. At start it loads its window key, attaches to the account's core or starts it
 detached, pairs by itself at the first link and sends its desktop's values (display, Wayland, D-Bus) in the hello. Each
 command of the page goes to the core by name (`ui.call`) and the core's events reach the page under their own names;
-a terminal is a byte stream of the link whose flow follows what the page has written; a question of the core (a
-password, a host key, an approval, a pairing) is shown in the window, and a typed answer travels only in the link's
-answer frame. Status: in progress; the desktop views (RDP, VNC, web) do not open over the link yet, and the window has
-no dialog for a pairing confirmation or for a lost link to its core.
+a terminal is a byte stream of the link whose flow follows what the page has written; a desktop view (RDP, VNC, web or
+a display session) is a frame stream of the link: the core's pictures reach the page unchanged, at most three are
+unacknowledged, a whole picture replaces those still waiting, and the page's mouse and keyboard go back on the same
+stream; a question of the core (a password, a host key, an approval, a pairing) is shown in the window, and a typed
+answer travels only in the link's answer frame. The window links none of the services: its program carries the link,
+its key and its own settings only. Status: in progress; the window has no dialog for a pairing confirmation or for a
+lost link to its core.
 
 The guards are a port of proven shell drivers and approval hooks. A test on a shared corpus keeps the command patterns
 consistent with the original; where the port is deliberately stricter, the difference is listed with its reason. It

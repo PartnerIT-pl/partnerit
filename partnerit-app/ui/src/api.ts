@@ -676,7 +676,8 @@ export const api = {
   rdpViewOpen: (name: string, onFrame: Channel<RdpViewMessage>) => invoke<RdpViewOpened>('rdp_view_open', { name, onFrame }),
   rdpViewAck: (view: number, count: number) => invoke<void>('rdp_view_ack', { view, count }),
   rdpViewClose: (view: number) => invoke<void>('rdp_view_close', { view }),
-  /** Refused (`session_failed`, kind `not_paused`) unless the user has control; returns how many events were skipped. */
+  /** Sent on the view's stream (src-tauri/src/views.rs) and applied only while the user has control; answers 0. Refused
+   * (`session_failed`, kind `view_not_open`) when no view of the session is open. */
   rdpViewInput: (name: string, events: RdpInput[]) => invoke<number>('rdp_view_input', { name, events }),
   vncPromptsPending: () => invoke<VncPromptsView>('vnc_prompts_pending'),
   /** `value` only with `choice: 'text'` (the password); it goes to Rust and nowhere else. */

@@ -1,7 +1,33 @@
 //! What this build may do and how it isolates itself. Pure functions, so the rules are unit-tested; the cfg values
 //! are read in one place (`current_*`).
 
-pub use partnerit_services::mode::{isolation, private_dir_name, Isolation};
+/// Where a build keeps its state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Isolation {
+    /// The user's real directories: the installed application.
+    User,
+    /// Every directory under a private directory: development and the self-test.
+    Private { selftest: bool },
+}
+
+/// A development build (`debug_assertions`) and any build with `dev-no-login` or `ui-selftest` use the private policy,
+/// so developing or testing the application never leaves state in the developer's home and never meets the account's
+/// core. The `User` policy is only for a release build without test features.
+pub fn isolation(debug_assertions: bool, dev_no_login: bool, selftest: bool) -> Isolation {
+    if debug_assertions || dev_no_login || selftest {
+        Isolation::Private { selftest }
+    } else {
+        Isolation::User
+    }
+}
+
+/// Short fixed directory name under the temp directory for the private policy (socket paths are limited to about
+/// 100 bytes); fixed, so the files of a kind of run are in one known place. The core names its private directories
+/// the same way (`partnerit_services::mode`); the tests of both pin the same names.
+pub fn private_dir_name(selftest: bool, user: &str) -> String {
+    let safe: String = user.chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
+    format!("{}-{}", if selftest { "partnerit-test" } else { "partnerit-dev" }, if safe.is_empty() { "u" } else { &safe })
+}
 
 pub fn current_isolation() -> Isolation {
     isolation(cfg!(debug_assertions), cfg!(feature = "dev-no-login"), cfg!(feature = "ui-selftest"))
@@ -29,6 +55,21 @@ fn short_hash(text: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_release_build_without_test_features_uses_the_user_policy() {
+        assert_eq!(isolation(false, false, false), Isolation::User);
+        assert_eq!(isolation(true, false, false), Isolation::Private { selftest: false });
+        assert_eq!(isolation(false, true, false), Isolation::Private { selftest: false });
+        assert_eq!(isolation(false, false, true), Isolation::Private { selftest: true });
+    }
+
+    #[test]
+    fn private_dir_name_is_short_and_safe() {
+        assert_eq!(private_dir_name(false, "asmante"), "partnerit-dev-asmante");
+        assert_eq!(private_dir_name(true, "a/b../c"), "partnerit-test-abc");
+        assert_eq!(private_dir_name(false, ""), "partnerit-dev-u");
+    }
 
     #[test]
     fn the_instance_guard_of_a_test_run_is_not_the_installed_application() {

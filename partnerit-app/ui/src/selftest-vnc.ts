@@ -144,19 +144,21 @@ export async function vncCase(k: VncKit): Promise<void> {
     return `${c.width}x${c.height}, ${colours()} colours sampled, ${tab.desktop.stats.rects} rectangles (${tab.desktop.stats.raw} raw, ${tab.desktop.stats.jpeg} JPEG)`
   })
 
-  await step('keys typed while the agents have control are not sent, and Rust refuses them as well', async () => {
+  await step('keys typed while the agents have control are not sent, and the core drops those sent on the view anyway', async () => {
     const tab = desktop()!
     const before = tab.desktop.stats.sent
     canvas()!.focus()
     press(canvas()!, 'KeyQ', 'q')
     await sleep(300)
     if (tab.desktop.stats.sent !== before) throw new Error(`${tab.desktop.stats.sent - before} events were sent`)
-    const refused = await api.vncViewInput(name, [{ type: 'key', code: 'KeyQ', key: 'q', down: true }, { type: 'key', code: 'KeyQ', key: 'q', down: false }]).then(
+    // Input travels on the view's stream, which has no answer: the window takes it and the core drops it while the
+    // agents have control. The script checks afterwards that the q never reached the session.
+    const taken = await api.vncViewInput(name, [{ type: 'key', code: 'KeyQ', key: 'q', down: true }, { type: 'key', code: 'KeyQ', key: 'q', down: false }]).then(
       () => 'taken',
       (e) => asApiError(e).data?.kind ?? asApiError(e).code,
     )
-    if (refused !== 'not_paused') throw new Error(`the direct input was ${refused}`)
-    return refused
+    if (taken !== 'taken') throw new Error(`the window refused the direct input: ${taken}`)
+    return 'sent on the view'
   })
 
   await step('Take control: the bar, the tab and the row say that the user has control, and the desktop has the keyboard', async () => {

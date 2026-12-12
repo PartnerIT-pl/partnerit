@@ -172,19 +172,21 @@ export async function webCase(k: WebKit): Promise<void> {
     return `${c.width}x${c.height}, ${tab.desktop.stats.rects} frames, address ${address.value}`
   })
 
-  await step('keys typed while the agents drive are not sent, and Rust refuses them as well', async () => {
+  await step('keys typed while the agents drive are not sent, and the core drops those sent on the view anyway', async () => {
     const tab = page()!
     const before = tab.desktop.stats.sent
     canvas()!.focus()
     press(canvas()!, 'KeyQ', 'q')
     await sleep(300)
     if (tab.desktop.stats.sent !== before) throw new Error(`${tab.desktop.stats.sent - before} events were sent`)
-    const refused = await api.webViewInput(name, [{ type: 'key', code: 'KeyQ', key: 'q', down: true }, { type: 'key', code: 'KeyQ', key: 'q', down: false }]).then(
+    // Input travels on the view's stream, which has no answer: the window takes it and the core drops it while the
+    // agents drive (the services' `web_view_input` refuses it; its tests cover the refusal).
+    const taken = await api.webViewInput(name, [{ type: 'key', code: 'KeyQ', key: 'q', down: true }, { type: 'key', code: 'KeyQ', key: 'q', down: false }]).then(
       () => 'taken',
       (e) => asApiError(e).data?.kind ?? asApiError(e).code,
     )
-    if (refused !== 'not_paused') throw new Error(`the direct input was ${refused}`)
-    return refused
+    if (taken !== 'taken') throw new Error(`the window refused the direct input: ${taken}`)
+    return 'sent on the view'
   })
 
   let userRef = ''
