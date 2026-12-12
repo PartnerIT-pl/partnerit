@@ -117,6 +117,8 @@ pub struct Running {
     /// The display sessions (`display.rs`): the desktops of programs with a graphical interface when the window is
     /// not on this computer.
     pub display: Arc<crate::display::DisplayLayer>,
+    /// The agents' `tmux_display_*` tools on the display sessions (`partnerit-display-tools`).
+    pub display_tools: Arc<partnerit_display_tools::DisplayManager>,
     /// Read by the self-test (direct tool call, the tools offered); the agents and the socket hold their own handles.
     pub host: Arc<Host>,
     pub ssh: Arc<SshManager>,
@@ -875,10 +877,26 @@ impl Services {
             Arc::new(crate::vnc::VncLayer::new(audit.clone(), settings, move |view| ui::questions(&*ui, QuestionQueue::Vnc, view)))
         };
         vnc.prompts.set_operator(self.operator.clone());
-        vnc.mgr.set_approvals(approvals);
+        vnc.mgr.set_approvals(approvals.clone());
         #[cfg(unix)]
         vnc.mgr.set_tunnels(ssh.clone());
         partnerit_vnc_tools::register_tools(host.registry(), &vnc.mgr).map_err(|e| format!("the VNC tools: {e:?}"))?;
+
+        // The display sessions (`display.rs`), in the private runtime directory; the sweep removes what a killed core
+        // left. The agent launches take their conversation's display from it, and the `tmux_display_*` tools of the
+        // agents (`partnerit-display-tools`) work on it with the same approvals as the other tools; the incident sink
+        // is set below with SSH's.
+        let display = {
+            let source: Option<Arc<dyn partnerit_display::RfbSource>> =
+                self.display_enabled.load(Ordering::SeqCst).then(|| Arc::from(partnerit_display::platform_source()));
+            crate::display::DisplayLayer::new(self.ui.clone(), self.link.clone(), source, self.runtime_dir.join("display"))
+        };
+        let display_tools = {
+            let backend = Arc::new(crate::display::ToolBackend::new(display.clone(), self.manager.clone(), self.gate.clone()));
+            partnerit_display_tools::DisplayManager::new(audit.clone(), backend, partnerit_display_tools::DisplaySettings { user_id: user.clone(), ..Default::default() })
+        };
+        display_tools.set_approvals(approvals.clone());
+        partnerit_display_tools::register_tools(host.registry(), &display_tools).map_err(|e| format!("the display tools: {e:?}"))?;
 
         // The registry of hosts and systems, and the `bd` tool on it. Either may be missing; the other tools still work.
         let systems = match self.open_registry().await {
@@ -921,6 +939,7 @@ impl Services {
         ssh.set_incident_sink(sink.clone());
         rdp.mgr.set_incident_sink(sink.clone());
         vnc.mgr.set_incident_sink(sink.clone());
+        display_tools.set_incident_sink(sink.clone());
         web.mgr.set_incident_sink(sink.clone());
 
         // The knowledge tools of the agents (and the digest after a connect). They need the registry and the knowledge
@@ -979,13 +998,6 @@ impl Services {
             guard_wait,
             self.hooks.test_conversation.clone(),
         );
-        // The display sessions (`display.rs`), in the private runtime directory; the sweep removes what a killed core
-        // left. The agent launches take their conversation's display from it.
-        let display = {
-            let source: Option<Arc<dyn partnerit_display::RfbSource>> =
-                self.display_enabled.load(Ordering::SeqCst).then(|| Arc::from(partnerit_display::platform_source()));
-            crate::display::DisplayLayer::new(self.ui.clone(), self.link.clone(), source, self.runtime_dir.join("display"))
-        };
         agents.set_displays(display.clone());
 
         let watcher = {
@@ -1026,6 +1038,7 @@ impl Services {
             vnc,
             web,
             display,
+            display_tools,
             host,
             ssh,
             agents,
@@ -1103,6 +1116,7 @@ impl Services {
             if tokio::time::timeout(END_LIMIT, r.display.end()).await.is_err() {
                 eprintln!("[PartnerIT] ending the display sessions timed out");
             }
+            r.display_tools.settle().await;
             // The web has no dependency on the other layers: its sessions are browsers of their own.
             if tokio::time::timeout(END_LIMIT, r.web.end(reason)).await.is_err() {
                 eprintln!("[PartnerIT] ending the web sessions timed out");
@@ -1241,6 +1255,7 @@ impl Services {
             eprintln!("[PartnerIT] ending the agent launches timed out");
         }
         let display = tokio::time::timeout(END_LIMIT, r.display.end_sessions()).await.unwrap_or(0);
+        r.display_tools.settle().await;
         // The same order as the end of the login: the web on its own, VNC before SSH (its tunnels are ssh), RDP.
         let web = tokio::time::timeout(END_LIMIT, r.web.end_sessions(reason)).await.unwrap_or(0);
         let vnc = tokio::time::timeout(END_LIMIT, r.vnc.end_sessions(reason)).await.unwrap_or(0);
@@ -1437,6 +1452,8 @@ pub fn hold_view(
                 None => OriginView::Ssh { session: key.clone(), target: None },
             }
         }
+        // A hold of a `tmux_display_*` call: its report names the display session; the page has no kind of its own for it.
+        (Some(key), _) if key.starts_with("display-") => OriginView::Other { origin: "display session".into() },
         (None, Some(o)) if o.origin == "local shell" => OriginView::Local { directory: o.cwd.map(|d| d.display().to_string()) },
         (None, None) => OriginView::Local { directory: None },
         (_, o) => OriginView::Other { origin: o.map(|o| o.origin).unwrap_or_default() },

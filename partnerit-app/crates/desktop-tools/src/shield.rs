@@ -32,7 +32,7 @@ impl ShieldCtx for DesktopCtx {
     fn reach(&self) -> Reached {
         match self.transport {
             Transport::Web => PAGE_REACH,
-            Transport::Rdp | Transport::Vnc => TOOL_RESULT_REACH,
+            Transport::Rdp | Transport::Vnc | Transport::Display => TOOL_RESULT_REACH,
         }
     }
 }

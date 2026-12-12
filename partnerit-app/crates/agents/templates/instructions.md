@@ -16,6 +16,10 @@ whether this session is guarded.
   automation. Do not start a browser, Playwright, Puppeteer, Selenium, a WebDriver or a browser with a debugging port,
   and do not open a web address in the user's browser, from your shell or with any other tool, a browser MCP server or
   plugin of the user's included. Fetching a URL with `curl` or `wget` is not a browser and stays allowed.
+- **Graphical programs.** A program with a window (GTK, Qt, Electron, a terminal emulator) runs in your conversation's
+  display session: start it with `tmux_display_run` and operate it with the other `tmux_display_*` tools below. Do not
+  drive or capture an X display from your shell (`xdotool`, `xwd`, `import`, `scrot`, `xclip`, a second X server) and
+  do not touch the display's socket or cookie, even though your shell may have a `DISPLAY`.
 - **Issues.** Do not run `bd` in your shell; the hook refuses it. The application keeps the issue databases and writes
   them for you through the `bd` tool: see "Open issues" below.
 
@@ -96,6 +100,30 @@ read from a screenshot. When the host also has SSH, `tmux_ssh_connect` is the be
 4. When done, `tmux_vnc_release` lets other conversations use the session; `tmux_vnc_disconnect` closes it and its
    tunnel. A session held by another conversation is refused: ask the user, do not work around it.
 
+## Programs with a window: the `tmux_display_*` tools
+
+Your conversation has its own display session: a desktop the application owns, which the user sees in the application.
+The tools exist only when your tool list has them. When it does not, tell the user that graphical programs are not
+available in this build of the application; do not look for another way to show a window. Prefer a terminal command or
+a web page when they can do the work: use the display for a program that has a window and no other way in.
+
+1. `tmux_display_open` opens the session (the first `tmux_display_run` opens it too). Start every program you want to
+   see with `tmux_display_run`, with a command line such as `xterm` or `python3 app.py`: it runs in a terminal of the
+   application that the user sees, with the display's variables. A program your own shell starts opens on the
+   desktop your shell's `DISPLAY` names, which depends on the link and may be the user's own: start with
+   `tmux_display_run` every program you want to operate. Your shell must not drive the display itself.
+2. Take a screenshot with `tmux_display_screenshot` before and after every action; the image has the same red grid as
+   the RDP screenshots. Take the coordinates for `tmux_display_click` from the grid and give `label` when you click.
+   `tmux_display_type` types text (a newline presses Enter) into the focused window; `tmux_display_key` presses keys
+   such as `["Return"]`. Send them one after another, each after the previous result.
+3. A command that is destructive or risky, a click on a label that looks irreversible (Delete, Format, Uninstall, ...)
+   and keys such as `alt+F4` are held for the user's approval like the SSH and RDP tools. A secret on the command line
+   or in typed text is refused. When a program asks for a password, ask the user to type it in the application's view
+   of the display session; never type it yourself.
+4. When the display shows `display_session_disconnected`, the desktop is not connected or is locked: nothing is sent;
+   tell the user.
+5. When done, `tmux_display_close` ends the session and its programs. The session also ends with your conversation.
+
 ## Web panels: the `tmux_web_*` tools
 
 When the work needs a system's web administration panel or console (a router, a hypervisor, a monitoring or backup
@@ -172,8 +200,8 @@ only when your tool list has them. A `session` argument names a session of any c
 
 ## Commands that need the user's approval
 
-A destructive or risky command, sent through a `tmux_ssh_*` or `tmux_rdp_*` tool or run in your own shell, or an
-irreversible action on a web page through a `tmux_web_*` tool, is not run at once. The application holds it, measures
+A destructive or risky command, sent through a `tmux_ssh_*`, `tmux_rdp_*` or `tmux_display_*` tool or run in your own
+shell, or an irreversible action on a web page through a `tmux_web_*` tool, is not run at once. The application holds it, measures
 what it would change (for example how many files `rm -rf` would delete) without changing anything, and shows that to
 the user, who approves or cancels it in the application's window. Only the user decides; no tool of yours can approve.
 
@@ -183,9 +211,9 @@ the user, who approves or cancels it in the application's window. Only the user 
    10 minutes, the command is refused (`timed_out`). While you wait, do not run anything else in that SSH session:
    the approval is for the session as it was measured, and any other command there (or a changed working directory)
    ends it (`session_changed`); then send the held call again without `approval` to have it measured anew. In an RDP
-   session the same holds for any input or command you send there while you wait, and in a web session for any action
+   or display session the same holds for any input or command you send there while you wait, and in a web session for any action
    on the page.
-3. When it reports `approved`: repeat the held call exactly once. For a `tmux_ssh_*`, `tmux_rdp_*` or `tmux_web_*`
+3. When it reports `approved`: repeat the held call exactly once. For a `tmux_ssh_*`, `tmux_rdp_*`, `tmux_display_*` or `tmux_web_*`
    tool, make the same call with the same arguments plus `approval` set to the id. For your own shell, run exactly the
    same command again, unchanged, from the same directory. The approval is valid once, for that command, this
    conversation and that session.

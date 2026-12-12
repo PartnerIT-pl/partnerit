@@ -960,7 +960,7 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
                 a.extend(["Bash".into(), "Read".into(), "Write".into()]);
             }
             a.push("--disallowedTools".into());
-            a.extend(DENIED_PROGRAMS.iter().chain(DENIED_BROWSER_PROGRAMS).map(|p| format!("Bash({p} *)")));
+            a.extend(DENIED_PROGRAMS.iter().chain(DENIED_BROWSER_PROGRAMS).chain(partnerit_mcp::DISPLAY_PROGRAMS).map(|p| format!("Bash({p} *)")));
             a.extend(["Bash(*tmux.sh*)".into(), "Bash(*rdp.sh*)".into(), "Bash(npx playwright *)".into()]);
             a.extend([
                 "--mcp-config".into(),
@@ -1062,7 +1062,7 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             }
             // Copilot rules match the command name only (spike 0.4: `env`, `bash -c` and variables get through, and a
             // `shell(tmux.sh:*)` rule matched no form, so it is left out).
-            a.extend(DENIED_PROGRAMS.iter().chain(DENIED_BROWSER_PROGRAMS).map(|p| format!("--deny-tool=shell({p}:*)")));
+            a.extend(DENIED_PROGRAMS.iter().chain(DENIED_BROWSER_PROGRAMS).chain(partnerit_mcp::DISPLAY_PROGRAMS).map(|p| format!("--deny-tool=shell({p}:*)")));
             // Without the user's configuration the user's own MCP servers (a Playwright or Chrome DevTools server among
             // them) stay out: the user-level `mcp-config.json` is not in the launch's COPILOT_HOME. With it they load
             // (job-k55). Workspace servers (`.mcp.json`,
@@ -1313,7 +1313,11 @@ mod tests {
             "web administration panel", "tmux_web_open", "`purpose`", "tmux_web_snapshot", "last snapshot of this conversation",
             "asked of the user", "Passwords and one-time codes are entered by the user", "tmux_web_ask_user", "passkey",
             "approval like a destructive command", "replaces any other browser or browser", "automation. Do not start a browser",
-            "Playwright", "debugging port", "`curl` or `wget`", "tmux_web_release"] {
+            "Playwright", "debugging port", "`curl` or `wget`", "tmux_web_release",
+            // The display session of work package 9.17c: what it is for, how a program is started, the screenshot loop,
+            // approvals, credentials, and that the shell must not drive the display.
+            "tmux_display_open", "tmux_display_run", "tmux_display_screenshot", "tmux_display_click", "tmux_display_close", "display_session_disconnected",
+            "every program you want to operate", "Your shell must not drive the display itself", "`xdotool`"] {
             assert!(INSTRUCTIONS.contains(needle), "{needle}");
         }
     }
@@ -1336,6 +1340,28 @@ mod tests {
             assert!(partnerit_web_tools::TOOL_NAMES.contains(&n.as_str()), "the instructions name {n}, which is not a web tool");
         }
         for n in ["tmux_web_open", "tmux_web_snapshot", "tmux_web_click", "tmux_web_type", "tmux_web_ask_user", "tmux_web_close"] {
+            assert!(named.iter().any(|x| x == n), "{n}");
+        }
+    }
+
+    /// Work package 9.17c: every `tmux_display_*` name in the instructions is a tool `partnerit-display-tools` registers,
+    /// and every tool is named.
+    #[test]
+    fn the_instructions_name_only_display_tools_that_exist() {
+        let mut named = Vec::new();
+        let mut rest = INSTRUCTIONS.as_str();
+        while let Some(i) = rest.find("tmux_display_") {
+            let tail = &rest[i..];
+            let end = tail.find(|c: char| !(c.is_ascii_lowercase() || c == '_')).unwrap_or(tail.len());
+            named.push(tail[..end].to_string());
+            rest = &tail[end..];
+        }
+        // `tmux_display_*` as the family's name.
+        named.retain(|n| n != "tmux_display_");
+        for n in &named {
+            assert!(partnerit_display_tools::TOOL_NAMES.contains(&n.as_str()), "the instructions name {n}, which is not a display tool");
+        }
+        for n in partnerit_display_tools::TOOL_NAMES {
             assert!(named.iter().any(|x| x == n), "{n}");
         }
     }

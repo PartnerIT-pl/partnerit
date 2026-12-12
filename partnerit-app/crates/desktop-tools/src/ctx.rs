@@ -9,33 +9,38 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-/// The tool family a session belongs to. It names the records (`rdp_…`, `vnc_…`, `web_…`), the session key
-/// (`rdp-<uid>`, `vnc-<uid>`, `web-<uid>`), the tools (`tmux_rdp_…`, `tmux_vnc_…`, `tmux_web_…`) and the texts for the
-/// agent.
+/// The tool family a session belongs to. It names the records (`rdp_…`, `vnc_…`, `display_…`, `web_…`), the session key
+/// (`rdp-<uid>`, `vnc-<uid>`, `display-<uid>`, `web-<uid>`), the tools (`tmux_rdp_…`, `tmux_vnc_…`, `tmux_display_…`,
+/// `tmux_web_…`) and the texts for the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     Rdp,
     Vnc,
+    /// A display session of the core (`partnerit-display-tools`): a desktop the core owns for programs with a graphical
+    /// interface, read by the core's own VNC client.
+    Display,
     /// A web session of the web tools (`partnerit-web-tools`): not a remote desktop, but the same session context,
     /// leases and redaction (job-jmb).
     Web,
 }
 
 impl Transport {
-    /// `rdp`, `vnc` or `web`: the prefix of the audit record kinds and of the session key.
+    /// `rdp`, `vnc`, `display` or `web`: the prefix of the audit record kinds and of the session key.
     pub fn prefix(self) -> &'static str {
         match self {
             Transport::Rdp => "rdp",
             Transport::Vnc => "vnc",
+            Transport::Display => "display",
             Transport::Web => "web",
         }
     }
 
-    /// `RDP`, `VNC` or `web`, for texts.
+    /// `RDP`, `VNC`, `display` or `web`, for texts.
     pub fn label(self) -> &'static str {
         match self {
             Transport::Rdp => "RDP",
             Transport::Vnc => "VNC",
+            Transport::Display => "display",
             Transport::Web => "web",
         }
     }
@@ -116,7 +121,7 @@ impl DesktopCtx {
         self.sends.load(Ordering::SeqCst)
     }
 
-    /// `rdp-<uid>`, `vnc-<uid>` or `web-<uid>`: unique for the session and fixed for its life (job-8vg.51).
+    /// `rdp-<uid>`, `vnc-<uid>`, `display-<uid>` or `web-<uid>`: unique for the session and fixed for its life (job-8vg.51).
     pub fn session_key(&self) -> String {
         format!("{}-{}", self.transport.prefix(), self.uid)
     }

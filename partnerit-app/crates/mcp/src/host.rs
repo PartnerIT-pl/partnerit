@@ -762,7 +762,7 @@ impl Host {
 
 impl Host {
     /// Adds `operator_window` (`attached` or `none`) to the result of every connect (`tmux_*_connect`,
-    /// `tmux_web_open`), of every sessions tool (`tmux_*_sessions`) and of every refusal (an error whose text is a JSON
+    /// `tmux_web_open`, `tmux_display_open`), of every sessions tool (`tmux_*_sessions`) and of every refusal (an error whose text is a JSON
     /// object), so the agent knows whether a step that needs the person can be asked now. A field the tool set itself
     /// is kept. Without the approval gate there is no operator to ask, and nothing is added.
     fn with_operator_window(&self, tool: &str, is_error: bool, text: String) -> String {
@@ -778,7 +778,7 @@ impl Host {
 
 /// The tools whose successful result carries `operator_window`: the connects and the sessions lists.
 fn reports_operator_window(tool: &str) -> bool {
-    tool.starts_with("tmux_") && (tool.ends_with("_connect") || tool.ends_with("_sessions") || tool == "tmux_web_open")
+    tool.starts_with("tmux_") && (tool.ends_with("_connect") || tool.ends_with("_sessions") || tool == "tmux_web_open" || tool == "tmux_display_open")
 }
 
 /// Short summary of tool arguments for the audit log (the writer redacts it).

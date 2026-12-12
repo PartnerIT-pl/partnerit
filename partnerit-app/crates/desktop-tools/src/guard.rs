@@ -56,6 +56,11 @@ impl Block {
                      application's VNC view or password window; a sign-in password is typed by the user, never \
                      through tmux_vnc_type. Ask the user (tmux_vnc_pause hands them the desktop)."
                 ),
+                Transport::Display => format!(
+                    "BLOCKED (secret, rule {rule}): nothing was {what}. Credentials are typed only by the user, in the \
+                     application's view of the display session; a password of a program is typed by the user, never \
+                     through tmux_display_type or tmux_display_run. Ask the user."
+                ),
                 // The web tools' own text (their manager refuses a typed secret itself; this arm keeps the match whole).
                 Transport::Web => format!(
                     "BLOCKED (secret, rule {rule}): nothing was {what}. Credentials are entered only by the user: type into \

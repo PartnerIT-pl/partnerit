@@ -106,7 +106,8 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and a Windows 11 virtual machine (local account); not against Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC compiled into the application, directly or through an SSH tunnel | in progress: tested against TigerVNC, never against a macOS or Windows VNC server |
 | `tmux_web_*` | a browser in the window for a system's web panels, driven by the agents with the same guards | in progress: tested against local test pages only |
-| Display sessions | programs with a graphical interface that an agent or the person starts on a core the window reaches over SSH, WSS or RDP appear in a desktop the core owns (TigerVNC `Xvnc` on Linux), read by the core's own VNC client | in progress: the core's side works on Linux (tested with Xvnc on this workstation); the window does not show them yet, the agents' display tools and the Windows source are not built |
+| Display sessions | programs with a graphical interface that an agent or the person starts on a core the window reaches over SSH, WSS or RDP appear in a desktop the core owns (TigerVNC `Xvnc` on Linux), read by the core's own VNC client | in progress: the core's side works on Linux (tested with Xvnc on this workstation); the window does not show them yet and the Windows source is not built |
+| `tmux_display_*` | an agent starts a program with a window in its conversation's display session, sees it in screenshots with a grid and operates it, with the same lease, guards, approval gate and audit as the RDP and VNC tools | in progress: works on Linux against `Xvnc` in the core's tests; not yet run by an agent CLI, and the window does not list the programs' terminals yet |
 | Sessions panel | who holds which session, the last command, background jobs, pausing the agents to take the keyboard | works for SSH, RDP, VNC and web sessions |
 | Approval gate | holds a risky command, measures its impact read-only, Cancel or Approve | works on Linux for the SSH tools and the agent's own shell |
 | Audit view | what the agents and the application did on this workstation, with the integrity of the log | works on Linux; local file only, no export |
@@ -482,8 +483,8 @@ launch ends; it is started with `--sync-session=off`. Export commands such as `/
 outside the redaction.
 
 Secret detection reads text only. When a tool hands the agent an image, a secret visible in that image reaches the
-model unchecked and is not recorded as an incident. That includes the application's own `tmux_rdp_screenshot` and
-`tmux_vnc_screenshot`: whatever the remote desktop shows goes to the agent as it is, and the audit's size of an RDP
+model unchecked and is not recorded as an incident. That includes the application's own `tmux_rdp_screenshot`,
+`tmux_vnc_screenshot` and `tmux_display_screenshot`: whatever the remote desktop shows goes to the agent as it is, and the audit's size of an RDP
 command's output (`output_bytes`) counts its text only. `tmux_web_screenshot` is refused while the page's text holds a
 secret and covers the fields you edited, but text drawn inside a picture or a canvas on the page is not read either.
 The same goes for a PDF page that Claude Code's Read tool returns as a picture, or a screenshot from another tool.
@@ -618,6 +619,18 @@ killed core left. Display sessions are on by default; the core's `display` setti
 Without `Xvnc` (Debian and Ubuntu: `tigervnc-standalone-server`, Fedora and RHEL: `tigervnc-server`, Arch: `tigervnc`)
 programs start without a desktop, and an agent launch says why in its warnings. The X socket of a display
 (`/tmp/.X11-unix/X<n>`) is visible to other accounts of a shared computer; only the cookie keeps them out.
+
+An agent sees and operates its conversation's display session only through the `tmux_display_*` tools:
+`tmux_display_open`, `tmux_display_run`, `tmux_display_screenshot`, `tmux_display_click`, `tmux_display_type`,
+`tmux_display_key` and `tmux_display_close`. `tmux_display_run` starts a program from a command line in a terminal of
+the core that you see (what the program prints is shown there, never returned to the agent) with the display's
+variables; the command is checked like typed text: a secret is refused, a destructive or risky command is held for your
+approval. The screenshot has the red coordinate grid of the RDP and VNC tools, a click gives the label of the element
+and a label such as Delete is held for your approval like a command, typed text and keys are checked like those of the
+VNC tools, and a password a program asks for is typed by you in the window's view, never by the agent. Each call keeps
+the conversation's lease on the session and writes the audit records `display_opened`, `display_program_started` and
+`display_closed` besides its tool-call record. The agent's own shell may not drive the display (`xdotool`, `xwd`,
+`import`, `scrot`, `xclip`, a second X server) or touch its socket and cookie: the hook refuses those commands.
 
 With `--server <url>` the core works in the server mode and is the OAuth client of its own device: it registers as
 `<host> (<account>)` at its first login, answers the window's `auth.begin` with the authorization URL (PKCE), and

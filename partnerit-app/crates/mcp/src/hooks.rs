@@ -7,7 +7,8 @@
 //! Policy, first version (work package 1.3):
 //! - pre-tool event of a shell tool: [`partnerit_classify::detect_with`] over the command line for the programs in
 //!   [`GUARDED_PROGRAMS`] and for a web browser or browser automation ([`partnerit_classify::browser_launch`], work
-//!   package 8.5). `Runs` is denied with a message that points the agent to the application's tools;
+//!   package 8.5) and for a program that drives or captures a display session, or names its socket or cookie
+//!   ([`display_access`], work package 9.17c). `Runs` is denied with a message that points the agent to the application's tools;
 //!   `CannotTell` is allowed and the reasons are recorded; anything else is allowed;
 //! - every other pre-tool event is allowed;
 //! - post-tool and prompt events are received and recorded. [`OutputFilter`] and [`PromptFilter`] stay extension
@@ -224,13 +225,45 @@ pub struct ShellProgramPolicy;
 
 /// Whether a command line runs a guarded program or starts a browser: the matcher of [`ShellProgramPolicy`].
 pub fn guarded_command(words: &[&str]) -> Option<String> {
-    program_named(words, GUARDED_PROGRAMS).or_else(|| browser_launch(words))
+    program_named(words, GUARDED_PROGRAMS).or_else(|| browser_launch(words)).or_else(|| display_access(words))
+}
+
+/// Programs that drive or capture an X display or read its cookie: the agent's shell has the `DISPLAY` and
+/// `XAUTHORITY` of its conversation's display session (`partnerit-services`, `display.rs`), so these would give it the
+/// mouse, the keyboard, the screen and the clipboard without the lease, the approval gate and the audit of the
+/// `tmux_display_*` tools. Also the programs that start an X server of its own, outside the application's displays.
+pub const DISPLAY_PROGRAMS: &[&str] = &[
+    "xdotool", "ydotool", "xte", "xvkbd", "xwd", "xwud", "import", "scrot", "maim", "xclip", "xsel", "xauth", "vncviewer", "xtigervncviewer", "Xvnc",
+    "Xvfb", "xvfb-run", "Xephyr", "Xnest",
+];
+
+/// The label of a command that names the Unix socket or the cookie of a display session (`<runtime>/display/display-…/`).
+pub const DISPLAY_PATH_LABEL: &str = "the socket or the cookie of a display session";
+
+/// Commands whose words are text, not a program's arguments (`echo xdotool`, `grep rfb.sock`): the display path rule
+/// does not apply to them, as the browser rules.
+const TEXT_COMMANDS: &[&str] = &["echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "man", "which", "whereis", "type", "apropos"];
+
+/// A command that would reach a display session around the application's tools: a program of [`DISPLAY_PROGRAMS`], or
+/// any command (other than a text tool) with a word that names the socket (`rfb.sock`) or the directory of a display
+/// session (`/display/display-…`).
+pub fn display_access(words: &[&str]) -> Option<String> {
+    let base = words.first()?.rsplit('/').next().unwrap_or("");
+    if let Some(p) = DISPLAY_PROGRAMS.iter().find(|p| **p == base) {
+        return Some((*p).to_string());
+    }
+    if TEXT_COMMANDS.contains(&base) {
+        return None;
+    }
+    let names_display = |w: &&str| w.ends_with("rfb.sock") || w.contains("/display/display-");
+    words[1..].iter().any(names_display).then(|| DISPLAY_PATH_LABEL.to_string())
 }
 
 /// The message the agent sees when a command is denied (English). `programs` are the labels of the detection: names
 /// from [`GUARDED_PROGRAMS`], or what [`browser_launch`] found.
 pub fn denial_message(programs: &[String]) -> String {
-    let (guarded, browser): (Vec<&String>, Vec<&String>) = programs.iter().partition(|p| GUARDED_PROGRAMS.contains(&p.as_str()));
+    let (guarded, rest): (Vec<&String>, Vec<&String>) = programs.iter().partition(|p| GUARDED_PROGRAMS.contains(&p.as_str()));
+    let (display, browser): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|p| DISPLAY_PROGRAMS.contains(&p.as_str()) || p.as_str() == DISPLAY_PATH_LABEL);
     let list = |v: &[&String]| v.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
     let mut text = String::from("Denied by the PartnerIT application:");
     if !guarded.is_empty() {
@@ -238,6 +271,16 @@ pub fn denial_message(programs: &[String]) -> String {
             " this command runs {}. The agent's own shell must not run ssh, scp, sftp, sshpass, partnerit-core, bd, \
              tmux.sh or rdp.sh. Use the application's MCP tools (server `partnerit`) for remote sessions and issues instead.",
             list(&guarded)
+        ));
+    }
+    if !display.is_empty() {
+        text.push_str(&format!(
+            " this command reaches a display session around the application's tools ({}). The agent's own shell must not \
+             drive, capture or read the display of its conversation (no xdotool, xwd, screenshot or clipboard tools, no \
+             second X server, no access to the display's socket or cookie). Use the application's display tools instead: \
+             tmux_display_open, tmux_display_run, tmux_display_screenshot, tmux_display_click, tmux_display_type and \
+             tmux_display_key (server `partnerit`).",
+            list(&display)
         ));
     }
     if !browser.is_empty() {
@@ -413,6 +456,39 @@ mod tests {
         let d = decide(CliKind::Claude, claude_bash("ssh -V"));
         let Decision::Deny { reason } = d.decision else { panic!() };
         assert!(reason.contains("application's MCP tools") && !reason.contains("tmux_web_open"), "{reason}");
+    }
+
+    /// Work package 9.17c: the agent's shell has the `DISPLAY` and `XAUTHORITY` of its conversation's display session, so
+    /// the programs that drive or capture an X display, and the paths of the display's socket and cookie, are denied
+    /// with a message that points to the `tmux_display_*` tools; the same words as text stay allowed.
+    #[test]
+    fn display_policy_table() {
+        let deny = [
+            ("xdotool click 1", "xdotool"),
+            ("/usr/bin/xdotool key Return", "xdotool"),
+            ("env DISPLAY=:5 xwd -root -out /tmp/x.xwd", "xwd"),
+            ("sh -c 'import -window root /tmp/s.png'", "import"),
+            ("xclip -selection clipboard -o", "xclip"),
+            ("xauth list", "xauth"),
+            ("Xvfb :99 &", "Xvfb"),
+            ("cat /run/user/1000/partnerit/display/display-ab12cd34/xauth", DISPLAY_PATH_LABEL),
+            ("socat - UNIX-CONNECT:/run/user/1000/partnerit/display/display-person/rfb.sock", DISPLAY_PATH_LABEL),
+            ("vncviewer ./rfb.sock", "vncviewer"),
+        ];
+        for (cmd, label) in deny {
+            for p in [claude_bash(cmd), copilot_bash(cmd)] {
+                let d = decide(CliKind::Claude, p);
+                assert_eq!(d.basis, Basis::Runs(vec![label.to_string()]), "{cmd}");
+                let Decision::Deny { reason } = &d.decision else { panic!("{cmd}: {d:?}") };
+                assert!(reason.contains("tmux_display_screenshot") && reason.contains(label) && !reason.contains("must not run ssh") && !reason.contains("tmux_web_open"), "{cmd}: {reason}");
+            }
+        }
+        for cmd in ["echo xdotool", "grep -rn rfb.sock src", "man xwd", "ls /home/a/projects/display-app", "cargo test display", "which xdotool", "python3 display.py"] {
+            for p in [claude_bash(cmd), copilot_bash(cmd)] {
+                let d = decide(CliKind::Copilot, p);
+                assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::No), "{cmd}");
+            }
+        }
     }
 
     #[test]

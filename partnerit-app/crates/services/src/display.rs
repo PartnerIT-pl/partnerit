@@ -217,6 +217,8 @@ pub struct DisplayView {
     /// `active`, or `disconnected` while the source's desktop is gone.
     pub state: &'static str,
     pub started_ms: u64,
+    /// The core's terminals of the programs `tmux_display_run` started in it: the person sees them in the window.
+    pub programs: Vec<String>,
 }
 
 /// One display session: the running display and the core's VNC client on it.
@@ -226,6 +228,8 @@ pub struct DisplaySession {
     display: Box<dyn RunningDisplay>,
     vnc: Arc<Session>,
     started_ms: u64,
+    /// The terminals of the programs `tmux_display_run` started in this display.
+    programs: Mutex<Vec<String>>,
 }
 
 impl DisplaySession {
@@ -267,7 +271,8 @@ impl DisplaySession {
             SourceState::Active => "active",
             SourceState::Disconnected => "disconnected",
         };
-        DisplayView { name: self.name.clone(), owner, conversation, display: self.label(), width, height, state, started_ms: self.started_ms }
+        let programs = lock(&self.programs).clone();
+        DisplayView { name: self.name.clone(), owner, conversation, display: self.label(), width, height, state, started_ms: self.started_ms, programs }
     }
 
     /// Ends the client, then the server (in a blocking thread: the stop waits for the server).
@@ -379,7 +384,7 @@ impl DisplayLayer {
                 return Err(e);
             }
         };
-        let session = Arc::new(DisplaySession { name: name.clone(), owner: owner.clone(), display, vnc, started_ms: now_ms() });
+        let session = Arc::new(DisplaySession { name: name.clone(), owner: owner.clone(), display, vnc, started_ms: now_ms(), programs: Mutex::new(Vec::new()) });
         lock(&self.sessions).insert(name.clone(), session.clone());
         self.watch(&session);
         eprintln!("[PartnerIT] display session {name} started on {}", session.label());
@@ -420,6 +425,14 @@ impl DisplayLayer {
 
     fn emit(&self) {
         ui::emit(&*self.ui, EVENT, self.list());
+    }
+
+    /// A program of `tmux_display_run` runs in `terminal` for the display session `name`: the list the page reads
+    /// names it, so the person can open that terminal.
+    pub fn note_program(&self, name: &str, terminal: &str) {
+        let Some(s) = lock(&self.sessions).get(name).cloned() else { return };
+        lock(&s.programs).push(terminal.to_string());
+        self.emit();
     }
 
     /// The conversation ended: its display session ends. Returns whether it had one.
@@ -466,6 +479,114 @@ async fn connect(display: &dyn RunningDisplay) -> Result<Arc<Session>, DisplayEr
             .await
             .map(Arc::new)
             .map_err(|e| failed(e.to_string())),
+    }
+}
+
+// ---- the agents' tools
+
+/// How long `tmux_display_run` waits to see whether the terminal's program ended at once.
+const EARLY_EXIT_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// The display sessions for the `tmux_display_*` tools (`partnerit-display-tools`): the conversation's display from
+/// the layer, and the program in a terminal of the core, so the person sees it in the window.
+pub struct ToolBackend {
+    layer: Arc<DisplayLayer>,
+    manager: Arc<crate::pty_host::Manager>,
+    gate: Arc<crate::gate::Gate>,
+}
+
+impl ToolBackend {
+    pub fn new(layer: Arc<DisplayLayer>, manager: Arc<crate::pty_host::Manager>, gate: Arc<crate::gate::Gate>) -> ToolBackend {
+        ToolBackend { layer, manager, gate }
+    }
+}
+
+fn refusal(e: DisplayError) -> partnerit_display_tools::Refusal {
+    partnerit_display_tools::Refusal::new(e.code, e.detail)
+}
+
+fn desktop_of(s: &DisplaySession) -> partnerit_display_tools::Desktop {
+    partnerit_display_tools::Desktop { name: s.name.clone(), vnc: s.vnc().clone(), label: s.label() }
+}
+
+/// The argument vector that runs `command` in the core's shell.
+fn shell_argv(command: &str) -> Vec<String> {
+    #[cfg(unix)]
+    {
+        vec!["/bin/sh".into(), "-c".into(), command.into()]
+    }
+    #[cfg(not(unix))]
+    {
+        let mut argv = crate::terminals::default_argv(None);
+        argv.extend(["-NoProfile".into(), "-Command".into(), command.into()]);
+        argv
+    }
+}
+
+impl partnerit_display_tools::DisplayBackend for ToolBackend {
+    fn open<'a>(&'a self, who: &'a ConversationId) -> partnerit_display_tools::BackendFuture<'a, partnerit_display_tools::Desktop> {
+        Box::pin(async move {
+            let s = self.layer.open(&Owner::Conversation(who.clone())).await.map_err(refusal)?;
+            Ok(desktop_of(&s))
+        })
+    }
+
+    fn current(&self, who: &ConversationId) -> Option<partnerit_display_tools::Desktop> {
+        self.layer.session(&Owner::Conversation(who.clone()).name()).map(|s| desktop_of(&s))
+    }
+
+    fn shown(&self, desktop: &partnerit_display_tools::Desktop) -> Result<(), partnerit_display_tools::Refusal> {
+        match self.layer.session(&desktop.name) {
+            Some(s) => s.shown().map_err(refusal),
+            // Gone: the tools see it ended through the VNC client.
+            None => Ok(()),
+        }
+    }
+
+    fn run<'a>(&'a self, desktop: &'a partnerit_display_tools::Desktop, command: &'a str) -> partnerit_display_tools::BackendFuture<'a, partnerit_display_tools::Program> {
+        Box::pin(async move {
+            let session = self.layer.session(&desktop.name).ok_or_else(|| partnerit_display_tools::Refusal::new("no_session", format!("The display session {} is not running.", desktop.name)))?;
+            let mut env = crate::terminals::terminal_env(|k| std::env::var(k).ok());
+            GraphicalEnv::Display { name: session.name.clone(), vars: session.child_env() }.apply(&mut env);
+            let home = std::env::var("HOME").ok().or_else(|| std::env::var("USERPROFILE").ok());
+            let mut labels = BTreeMap::new();
+            labels.insert("kind".to_string(), "display_program".to_string());
+            labels.insert("display".to_string(), session.name.clone());
+            let spec = partnerit_core_client::RunSpec { argv: shell_argv(command), cwd: home, env, labels, size: Some((120, 30)), name: None };
+            let failed = |e: ApiError| partnerit_display_tools::Refusal::new("display_run_failed", format!("The program's terminal could not be opened ({})", e.code));
+            let t = crate::terminals::open_spec(&self.manager, &self.gate, spec).await.map_err(failed)?;
+            self.layer.note_program(&session.name, &t.address);
+            // A program that did not start ends at once: say so, with its exit code.
+            let core = self.manager.core_now().map_err(failed)?;
+            let deadline = std::time::Instant::now() + EARLY_EXIT_WAIT;
+            let mut exit_code = None;
+            while std::time::Instant::now() < deadline {
+                match core.client.get(&t.address).await {
+                    Ok(now) if !now.is_live() => {
+                        exit_code = Some(now.exit_code.unwrap_or(-1));
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Ok(partnerit_display_tools::Program { terminal: t.address, exit_code })
+        })
+    }
+
+    fn close<'a>(&'a self, who: &'a ConversationId) -> partnerit_display_tools::BackendFuture<'a, bool> {
+        Box::pin(async move { Ok(self.layer.end_conversation(who).await) })
+    }
+
+    fn end_program<'a>(&'a self, terminal: &'a str) -> partnerit_display_tools::BackendFuture<'a, ()> {
+        Box::pin(async move {
+            if let Ok(core) = self.manager.core_now() {
+                core.remove(terminal);
+                crate::terminals::discard(&core, terminal).await;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -771,6 +892,149 @@ mod tests {
                 assert_eq!(layer.open(&Owner::Person).await.err().map(|e| e.code), Some("display_sessions_ended"));
                 manager.shutdown().await;
             });
+        }
+
+        /// A window with an `OK` button (writes `ok`), a `Delete all` button (writes `deleted`), an entry (Return writes its
+        /// text to `entry`), all at fixed places; the first argument is the directory the files go to.
+        const TOOLS_WINDOW: &str = r#"
+import sys, tkinter as tk
+out = sys.argv[1]
+def write(name, text=''):
+    open(out + '/' + name, 'w').write(text)
+r = tk.Tk()
+r.geometry('400x300+0+0')
+r.configure(bg='#ff0000')
+tk.Button(r, text='OK', command=lambda: write('ok')).place(x=20, y=20, width=100, height=40)
+tk.Button(r, text='Delete all', command=lambda: write('deleted')).place(x=20, y=100, width=100, height=40)
+e = tk.Entry(r)
+e.place(x=20, y=200, width=300, height=30)
+e.bind('<Return>', lambda ev: write('entry', e.get()))
+r.mainloop()
+"#;
+
+        async fn wait_file(path: &std::path::Path) -> Option<String> {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if let Ok(t) = std::fs::read_to_string(path) {
+                    return Some(t);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            None
+        }
+
+        /// The tools of an agent's conversation on the Xvnc of this computer (`partnerit-display-tools` through the
+        /// services' backend): a program started by `tmux_display_run` is in the screenshot, a click and typed text land in
+        /// it, a click on a destructive label is held by the approval gate, a secret is refused, the records are in the audit
+        /// log, and closing the session ends the program and its terminal.
+        #[test]
+        fn the_display_tools_start_a_program_see_it_operate_it_and_hold_a_destructive_label() {
+            use partnerit_approvals::{Approvals, Config as ApprovalsConfig};
+            use partnerit_audit::{SystemClock, Writer, WriterConfig};
+            use partnerit_display_tools::{DisplayManager, DisplaySettings};
+
+            let Some(source) = ready() else { return };
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("out");
+            std::fs::create_dir_all(&out).unwrap();
+            let app = dir.path().join("app.py");
+            std::fs::write(&app, TOOLS_WINDOW).unwrap();
+            let audit_path = dir.path().join("audit.jsonl");
+            let audit = Arc::new(Writer::open(&audit_path, WriterConfig { device_id: "device-test-display-tools".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+            let (approvals, panel) = Approvals::new(audit.clone(), ApprovalsConfig::new(Arc::new(partnerit_secrets::AuditRedactor), Some("user-test".into())));
+            let link = Arc::new(CurrentLink::default());
+            link.attach(false, None);
+            let layer = DisplayLayer::new(Arc::new(crate::ui::NoUi), link, Some(Arc::new(source)), dir.path().join("display"));
+            let manager = Arc::new(crate::pty_host::Manager::new(Vec::new(), PathBuf::from("/")));
+            let gate = crate::gate::Gate::new(true);
+            let backend = Arc::new(ToolBackend::new(layer.clone(), manager.clone(), gate));
+            let tools = DisplayManager::new(audit.clone(), backend, DisplaySettings { user_id: Some("user-test".into()), ..DisplaySettings::default() });
+            tools.set_approvals(approvals);
+            let c = ConversationId::native("conversation-display-tools").unwrap();
+
+            crate::rt::block_on(async {
+                manager.start().await.unwrap();
+
+                // Nothing before the open.
+                let f = tools.screenshot(&c, None, true).await.expect_err("no session yet");
+                assert_eq!(f.kind, "no_session", "{}", f.message);
+
+                // The first program opens the session.
+                let command = format!("python3 {} {}", app.display(), out.display());
+                let v = tools.run(&c, &command, None).await.expect("the program starts");
+                assert_eq!(v["started"], true, "{v}");
+                assert!(v["session"].as_str().unwrap().starts_with("display-"), "{v}");
+                assert!(v.get("exit_code").is_none(), "the program is running: {v}");
+                let terminal = v["terminal"].as_str().unwrap().to_string();
+                let session = layer.session("display-conversa").expect("the conversation's display session");
+                assert_eq!(layer.list()[0].programs, vec![terminal.clone()], "the page can open the program's terminal");
+                assert!(wait_red(&session).await, "the program's window is not in the display");
+
+                // `open` returns the same session.
+                let v = tools.open(&c).await.unwrap();
+                assert_eq!((v["already_open"].clone(), v["state"].clone()), (json!(true), json!("READY")), "{v}");
+
+                // A screenshot is a PNG with the grid.
+                let (v, image) = tools.screenshot(&c, None, true).await.expect("a screenshot");
+                assert_eq!(&image.data[..8], b"\x89PNG\r\n\x1a\n");
+                assert_eq!(v["grid_step"], 100, "{v}");
+
+                // A click lands: the OK button writes its file.
+                let v = tools.click(&c, 70, 40, "left", Some("OK"), None).await.expect("a click");
+                assert_eq!(v["clicked"], json!([70, 40]), "{v}");
+                assert!(wait_file(&out.join("ok")).await.is_some(), "the click did not reach the program");
+
+                // Typed text and a key land in the entry.
+                tools.click(&c, 150, 215, "left", Some("Name"), None).await.expect("click into the entry");
+                tools.type_text(&c, "hello", None).await.expect("typed text");
+                tools.key(&c, &["Return".to_string()], None).await.expect("a key");
+                assert_eq!(wait_file(&out.join("entry")).await.as_deref(), Some("hello"), "the typed text did not reach the program");
+
+                // A destructive label is held by the approval gate and nothing is clicked.
+                let held = tools.click(&c, 70, 120, "left", Some("Delete all"), None).await.expect_err("the click is held");
+                assert_eq!((held.kind, held.code), ("held_for_approval", partnerit_display_tools::manager::exit_code::BLOCKED), "{}", held.message);
+                let pending = panel.pending();
+                assert_eq!(pending.len(), 1, "one hold");
+                let origin = crate::services::hold_view(&pending[0], panel.origin(&pending[0].id), &[], &[], &[], &[]).origin;
+                assert_eq!(origin, crate::services::OriginView::Other { origin: "display session".into() });
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                assert!(!out.join("deleted").exists(), "a held click was sent");
+
+                // A secret is refused outright; a program that is not installed is reported.
+                let f = tools.type_text(&c, "export API_TOKEN=fake-not-secret-e2e-0001", None).await.expect_err("a secret is refused");
+                assert_eq!(f.kind, "blocked_secret", "{}", f.message);
+                let f = tools.run(&c, "echo token=fake-not-secret-e2e-0002", None).await.expect_err("a secret on the command line is refused");
+                assert_eq!(f.kind, "blocked_secret", "{}", f.message);
+                let v = tools.run(&c, "sleep 0.3; exit 3", None).await.expect("a command that ends at once");
+                assert_eq!(v["exit_code"], 3, "{v}");
+
+                // Closing ends the session, its programs and their terminals.
+                let v = tools.close(&c).await.expect("close");
+                assert_eq!(v["state"], "CLOSED", "{v}");
+                assert!(layer.list().is_empty() && session.vnc().end_reason().is_some());
+                let until = Instant::now() + Duration::from_secs(5);
+                while manager.live_terminals().await != 0 && Instant::now() < until {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                assert_eq!(manager.live_terminals().await, 0, "the programs terminals ended with the display");
+                let f = tools.screenshot(&c, None, true).await.expect_err("the session is closed");
+                assert_eq!(f.kind, "no_session");
+                assert!(f.message.contains("closed by the agent"), "{}", f.message);
+
+                // A new open starts a new session.
+                assert_eq!(tools.open(&c).await.unwrap()["already_open"], false);
+                assert_eq!(tools.end_all("test over").await, 1);
+                assert_eq!(layer.end().await, 1);
+                manager.shutdown().await;
+            });
+
+            // The audit log holds the records of the session, and not the secret.
+            let log = std::fs::read_to_string(&audit_path).unwrap();
+            for kind in ["display_opened", "display_program_started", "display_closed", "display_input_blocked", "session_opened", "session_closed"] {
+                assert!(log.contains(&format!("\"kind\":\"{kind}\"")), "{kind} is not in the audit log:\n{log}");
+            }
+            assert!(!log.contains("fake-not-secret-e2e-000"), "a secret reached the audit log");
+            assert!(log.contains("\"started_by\":\"tool\"") && log.contains("python3"), "the opening and the program's command are recorded");
         }
     }
 }

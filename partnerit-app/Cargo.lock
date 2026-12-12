@@ -3773,6 +3773,7 @@ dependencies = [
  "libc",
  "partnerit-audit",
  "partnerit-beads",
+ "partnerit-display-tools",
  "partnerit-identity",
  "partnerit-mcp",
  "partnerit-web-tools",
@@ -3951,6 +3952,24 @@ dependencies = [
  "getrandom 0.3.4",
  "libc",
  "tempfile",
+]
+
+[[package]]
+name = "partnerit-display-tools"
+version = "0.1.0"
+dependencies = [
+ "partnerit-approvals",
+ "partnerit-audit",
+ "partnerit-desktop-tools",
+ "partnerit-identity",
+ "partnerit-lease",
+ "partnerit-mcp",
+ "partnerit-secrets",
+ "partnerit-vnc",
+ "partnerit-vnc-tools",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -4212,6 +4231,7 @@ dependencies = [
  "partnerit-beads",
  "partnerit-core-client",
  "partnerit-display",
+ "partnerit-display-tools",
  "partnerit-feed",
  "partnerit-gate",
  "partnerit-identity",
