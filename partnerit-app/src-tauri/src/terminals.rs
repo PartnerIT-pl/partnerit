@@ -1,51 +1,148 @@
-//! The page's commands of this module: each forwards to the function of the same name in
-//! [`partnerit_services::terminals`], where the logic and its documentation are. Everything else of the module is
-//! re-exported from there.
+//! A terminal of the core on the page: `terminal_subscribe` attaches it over the link (`terminal.attach`, a byte
+//! stream whose first DATA is the paint) and passes its bytes to the page's channel in the form the page has always
+//! read: a `{"type":"repaint"}` control message before the paint, the bytes in chunks of at most [`CHUNK`], and a
+//! `{"type":"closed","reason","exit_code","signal"}` message when the program ends. The page acknowledges each chunk
+//! with `terminal_ack`; at most [`WINDOW`] chunks are unacknowledged, and the window takes bytes from the link (which
+//! returns them to the core as CREDIT) only as the page makes room, so a slow page slows the core's stream and the core
+//! repaints after an overflow.
+//!
+//! Every other terminal command (`terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`,
+//! `terminal_list`, `core_ready`) is a command of the core (`forward.rs`).
 
-pub use partnerit_services::terminals::*;
-use crate::pty_host::Manager;
-use crate::error::ApiError;
-use crate::gate::Gate;
-use std::sync::Arc;
-use tauri::State;
+use crate::core_link::{CoreLink, PageError};
+use partnerit_link::{ByteStream, CloseReason, StreamItem};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::State;
+use tokio::sync::Semaphore;
 
-#[tauri::command]
-pub async fn core_ready(manager: State<'_, Arc<Manager>>) -> Result<(), ApiError> {
-    partnerit_services::terminals::core_ready(manager.inner()).await
+/// The largest chunk the page receives.
+const CHUNK: usize = 64 * 1024;
+/// How many chunks the page may have unacknowledged.
+const WINDOW: usize = 16;
+
+/// The page's current subscription of each terminal.
+#[derive(Default)]
+pub struct Subscriptions {
+    by_terminal: Mutex<BTreeMap<String, Sub>>,
+    next: Mutex<u64>,
 }
 
-#[tauri::command]
-pub async fn terminal_open(manager: State<'_, Arc<Manager>>, gate: State<'_, Arc<Gate>>, request: OpenRequest) -> Result<Opened, ApiError> {
-    partnerit_services::terminals::terminal_open(manager.inner(), gate.inner(), request).await
+struct Sub {
+    generation: u64,
+    window: Arc<Semaphore>,
+    task: tauri::async_runtime::JoinHandle<()>,
 }
 
-#[tauri::command]
-pub async fn terminal_subscribe( manager: State<'_, Arc<Manager>>, id: String, on_data: Channel<InvokeResponseBody>, ) -> Result<Subscribed, ApiError> {
-    partnerit_services::terminals::terminal_subscribe(manager.inner(), id, Arc::new(crate::page::PageChannel(on_data))).await
+impl Drop for Sub {
+    fn drop(&mut self) {
+        // Replacing a subscription (a page reload) ends the old one: its stream is dropped and closed.
+        self.task.abort();
+    }
 }
 
-#[tauri::command]
-pub async fn terminal_ack(manager: State<'_, Arc<Manager>>, id: String, subscription: u64, count: u32) -> Result<(), ApiError> {
-    partnerit_services::terminals::terminal_ack(manager.inner(), id, subscription, count).await
+#[derive(Serialize)]
+pub struct Subscribed {
+    /// Acknowledgements must carry this number; those of an older subscription are ignored.
+    pub subscription: u64,
 }
 
+/// Starts (or restarts, after a page reload) the stream of one terminal to the page.
 #[tauri::command]
-pub async fn terminal_input( manager: State<'_, Arc<Manager>>, services: State<'_, Arc<crate::services::Services>>, id: String, data: String, ) -> Result<(), ApiError> {
-    partnerit_services::terminals::terminal_input(manager.inner(), services.inner(), id, data).await
+pub async fn terminal_subscribe(link: State<'_, Arc<CoreLink>>, subs: State<'_, Arc<Subscriptions>>, id: String, on_data: Channel<InvokeResponseBody>) -> Result<Subscribed, PageError> {
+    let stream = link.attach(&id).await?;
+    let generation = {
+        let mut n = subs.next.lock().unwrap_or_else(|p| p.into_inner());
+        *n += 1;
+        *n
+    };
+    let window = Arc::new(Semaphore::new(WINDOW));
+    let task = tauri::async_runtime::spawn(pass(stream, on_data, window.clone()));
+    subs.by_terminal.lock().unwrap_or_else(|p| p.into_inner()).insert(id, Sub { generation, window, task });
+    Ok(Subscribed { subscription: generation })
 }
 
+/// The page has written `count` chunks into the terminal view.
 #[tauri::command]
-pub async fn terminal_resize(manager: State<'_, Arc<Manager>>, id: String, cols: u16, rows: u16) -> Result<(), ApiError> {
-    partnerit_services::terminals::terminal_resize(manager.inner(), id, cols, rows).await
+pub fn terminal_ack(subs: State<'_, Arc<Subscriptions>>, id: String, subscription: u64, count: u32) {
+    let by = subs.by_terminal.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(s) = by.get(&id).filter(|s| s.generation == subscription) {
+        // Never more credits than the window, whatever the page sends.
+        let room = WINDOW.saturating_sub(s.window.available_permits());
+        s.window.add_permits((count as usize).min(room));
+    }
 }
 
-#[tauri::command]
-pub async fn terminal_close(manager: State<'_, Arc<Manager>>, services: State<'_, Arc<crate::services::Services>>, id: String) -> Result<(), ApiError> {
-    partnerit_services::terminals::terminal_close(manager.inner(), services.inner(), id).await
+fn control(ch: &Channel<InvokeResponseBody>, message: Value) -> bool {
+    ch.send(InvokeResponseBody::Json(message.to_string())).is_ok()
 }
 
-#[tauri::command]
-pub async fn terminal_list(manager: State<'_, Arc<Manager>>) -> Result<Vec<TerminalInfo>, ApiError> {
-    partnerit_services::terminals::terminal_list(manager.inner()).await
+/// The page's form of the core's CLOSE reason of a terminal.
+fn closed(reason: Option<&Value>) -> Value {
+    let field = |k: &str| reason.and_then(|r| r.get(k)).cloned().unwrap_or(Value::Null);
+    let text = reason.and_then(|r| r.get("reason")).and_then(Value::as_str).unwrap_or("exited");
+    json!({ "type": "closed", "reason": text, "exit_code": field("exit_code"), "signal": field("signal") })
+}
+
+/// Passes one terminal stream to the page until either side ends it.
+async fn pass(stream: ByteStream, ch: Channel<InvokeResponseBody>, window: Arc<Semaphore>) {
+    let ByteStream { sender, mut receiver } = stream;
+    let mut first = true;
+    loop {
+        // Room on the page first: taking the next item returns its bytes to the core as credit.
+        let Ok(permit) = window.acquire().await else { break };
+        permit.forget();
+        let Some(item) = receiver.recv().await else { break };
+        match item {
+            StreamItem::Data(bytes) => {
+                if first {
+                    first = false;
+                    if !control(&ch, json!({ "type": "repaint" })) {
+                        break;
+                    }
+                }
+                // The permit taken above covers the first chunk; a larger item takes one per further chunk.
+                let mut pieces = bytes.chunks(CHUNK);
+                let mut ok = pieces.next().is_none_or(|c| ch.send(InvokeResponseBody::Raw(c.to_vec())).is_ok());
+                for c in pieces {
+                    if !ok {
+                        break;
+                    }
+                    let Ok(p) = window.acquire().await else { return };
+                    p.forget();
+                    ok = ch.send(InvokeResponseBody::Raw(c.to_vec())).is_ok();
+                }
+                if !ok {
+                    break;
+                }
+            }
+            StreamItem::Closed(CloseReason::Closed(reason)) => {
+                control(&ch, closed(reason.as_ref()));
+                return;
+            }
+            // The link ended: the terminal goes on in the core; the window's state says the core is not linked.
+            StreamItem::Closed(CloseReason::Lost) => return,
+            _ => {
+                // Nothing was sent to the page: give the room back.
+                window.add_permits(1);
+            }
+        }
+    }
+    // The page left: the terminal stays in the core.
+    sender.close(None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_core_s_close_reason_becomes_the_page_s_closed_message() {
+        let r = json!({ "exit_code": 3, "finished_ms": 1, "reason": "exited", "signal": null });
+        assert_eq!(closed(Some(&r)), json!({ "type": "closed", "reason": "exited", "exit_code": 3, "signal": null }));
+        assert_eq!(closed(None), json!({ "type": "closed", "reason": "exited", "exit_code": null, "signal": null }));
+    }
 }

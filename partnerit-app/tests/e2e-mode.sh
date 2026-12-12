@@ -8,16 +8,21 @@
 # pid, the pid it replaced, `screen` and `work_mode` of its snapshot) and exits. The script reads that report from the
 # stdout file both processes share, so it does not rely on `wait` for the first pid.
 #
-# Directions:
-#   forward  standalone -> server: the second process shows the login screen, settings.json holds the new mode, the audit
-#            log of the standalone mode holds one `work_mode_changed` record (from standalone to server) whose chain
-#            verifies with the Node verifier of crates/audit; the first process had a core running and left nothing, and
-#            wrote nothing recorded outside <data>/standalone/.
-#   reverse  server (login screen) -> standalone: the second process opens the workspace; no audit record (nobody is
-#            logged in, so the device of the log is not known).
+# Each window links a core of its own: its directories are under the run's directory (`<dir>/core`, the data in
+# `<dir>/data`), and the window of a self-test stops it at its end.
 #
-# Everything is in a private temporary directory per direction (configuration, data, TMPDIR with the private directory of
-# the bundled core), removed at the end. Prints one PASS:/FAIL: line per assertion; exits 0 only when all pass.
+# Directions:
+#   forward  standalone -> server: the first window sends the change to its core, which records `work_mode_changed` in
+#            the audit log of the standalone mode, ends what it runs and stops; the second process shows the login
+#            screen (no server address, so it starts no core), settings.json holds the new mode, the record (from
+#            standalone to server) is there once and its chain verifies with the Node verifier of crates/audit; the first
+#            process had a core running and nothing recorded outside <data>/standalone/ (the files directly in <data>
+#            are the core's own).
+#   reverse  server (login screen, no core) -> standalone: the second process starts its core and opens the workspace;
+#            no audit record (no core ran in the server mode).
+#
+# Everything is in a private temporary directory per direction (configuration, the core's directories, data, TMPDIR),
+# removed at the end. Prints one PASS:/FAIL: line per assertion; exits 0 only when all pass.
 # Environment: PARTNERIT_SELFTEST_TARGET (cargo target directory of the release build, default ~/.cache/partnerit-selftest-target, the
 # one of e2e-window.sh), PARTNERIT_E2E_SKIP_BUILD=1 to reuse the build.
 set -uo pipefail
@@ -40,6 +45,8 @@ check() { if "${@:2}"; then pass "$1"; else fail "$1"; fi; }
 cleanup() {
   # Only processes this script started, by pid; the second process normally ended long before.
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null && kill "$p" 2>/dev/null; done
+  # A core a failed run left (the windows stop theirs).
+  for d in "${DIRS[@]:-}"; do [ -n "$d" ] && [ -e "$d/core/s/core.lock" ] && "$TARGET/release/partnerit-core" stop --state-dir "$d/core/s" >/dev/null 2>&1; done
   for d in "${DIRS[@]:-}"; do [ -n "$d" ] && rm -rf "$d"; done
   e2e_nested_stop
 }
@@ -63,7 +70,7 @@ e2e_nested_start
 command -v node >/dev/null && command -v python3 >/dev/null || { echo "FAIL: node and python3 are needed"; exit 1; }
 
 gone() { ! kill -0 "$1" 2>/dev/null; }
-nothing_of_the_run_runs() { ! pgrep -f -- "$D/t" >/dev/null; }
+nothing_of_the_run_runs() { ! pgrep -f -- "$D/" >/dev/null; }
 no_record_in_data() { ! grep -rqa work_mode_changed "$D/data"; }
 
 # json <file> <python expression over the parsed object d>: prints the value.
@@ -79,7 +86,7 @@ run_direction() {
   echo "# direction $name: $from -> $to (directory $D)"
   # Neither the address nor the mode may come from the environment of the caller.
   env -u PARTNERIT_SERVER_URL -u PARTNERIT_WORK_MODE TMPDIR="$D/t" PARTNERIT_SIDECAR_DIR="$APP/sidecars/bin" \
-    PARTNERIT_UI_SELFTEST=1 PARTNERIT_SELFTEST_DIR="$D" PARTNERIT_SELFTEST_BROWSER=/bin/true PARTNERIT_SELFTEST_MODE_RESTART="$to" \
+    PARTNERIT_UI_SELFTEST=1 PARTNERIT_SELFTEST_DIR="$D" PARTNERIT_SELFTEST_MODE_RESTART="$to" \
     "${LIM[@]}" "$BIN" >"$D/out" 2>"$D/err" &
   local first_pid=$!
   PIDS+=("$first_pid")
@@ -119,10 +126,10 @@ common_checks() {
   check "$name: the second process reports work_mode $to from the file" \
     test "$(json "$SECOND" 'd["work_mode"]["value"] + "/" + d["work_mode"]["source"] + "/" + str(d["work_mode"]["editable"])')" = "$to/file/True"
   check "$name: settings.json holds work_mode $to" test "$(json "$D/config/settings.json" 'd["work_mode"]')" = "$to"
-  check "$name: the second process ended cleanly (report ok, no core process, no socket, no ssh)" \
+  check "$name: the second process ended cleanly (report ok, its core stopped, no socket)" \
     test "$(json "$SECOND" 'd["ok"] and d["cleanup"]["core_processes"] == 0 and not d["cleanup"]["socket_present"]')" = "True"
   check "$name: no process of this run is left" nothing_of_the_run_runs
-  check "$name: no socket of the private core directory is left" test -z "$(find "$D/t" -type s 2>/dev/null)"
+  check "$name: no socket of the run's core is left" test -z "$(find "$D/core" "$D/t" -type s 2>/dev/null)"
   check "$name: the first process wrote nothing to the configuration directory besides settings.json" \
     test "$(json "$FIRST" 'd["config_entries"]')" = "['settings.json']"
 }
@@ -130,17 +137,18 @@ common_checks() {
 # ---- forward: standalone -> server
 if run_direction forward standalone server; then
   common_checks forward standalone server login
-  check "forward: the first process had a core running before the restart (it ended with the first process)" test "$(json "$FIRST" 'd["core_processes"] > 0')" = "True"
+  check "forward: the first process had a core running before the change (the core stopped on the change)" test "$(json "$FIRST" 'd["core_processes"] > 0')" = "True"
   check "forward: the second process had no core running and no socket at its report" \
     test "$(json "$SECOND" 'd["core_at_report"]["processes"] == 0 and not d["core_at_report"]["socket_present"]')" = "True"
-  check "forward: the first process had recorded nothing outside <data>/standalone/" test "$(json "$FIRST" 'd["data_entries"]')" = "['standalone']"
+  # The files directly in <data> are the core's own (its instance, the authorised windows, the key changes, their locks).
+  check "forward: the first process had recorded nothing outside <data>/standalone/" test "$(json "$FIRST" '[e for e in d["data_entries"] if not e.startswith(("instance", "authorized_windows", "window_key_changes"))]')" = "['standalone']"
   LOG="$D/data/standalone/audit/device-standalone.jsonl"
   check "forward: the audit log of the standalone mode exists" test -f "$LOG"
-  check "forward: it holds one work_mode_changed record, from standalone to server" python3 - "$LOG" <<'PY'
+  check "forward: it holds one work_mode_changed record, from standalone to server, naming the core" python3 - "$LOG" <<'PY'
 import json, sys
 recs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 hits = [r for r in recs if r.get("kind") == "work_mode_changed"]
-sys.exit(0 if len(hits) == 1 and hits[0]["data"] == {"from": "standalone", "to": "server"} else 1)
+sys.exit(0 if len(hits) == 1 and {k: hits[0]["data"].get(k) for k in ("from", "to")} == {"from": "standalone", "to": "server"} and "core" in hits[0]["data"].get("context", {}) else 1)
 PY
   if [ -f "$LOG" ] && node "$VERIFIER" "$LOG" | grep -q '^OK'; then pass "forward: the chain of that log verifies (Node verifier of crates/audit)"; else fail "forward: the chain of that log does not verify"; fi
 fi
@@ -148,7 +156,7 @@ fi
 # ---- reverse: server (login screen) -> standalone
 if run_direction reverse server standalone; then
   common_checks reverse server standalone workspace
-  check "reverse: no work_mode_changed record anywhere (nobody was logged in)" no_record_in_data
+  check "reverse: no work_mode_changed record anywhere (no core ran in the server mode)" no_record_in_data
 fi
 
 echo "# $FAILS failure(s)"

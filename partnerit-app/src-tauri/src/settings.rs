@@ -14,8 +14,6 @@ pub const ENV_VAR: &str = "PARTNERIT_SERVER_URL";
 /// Environment variable that pins the work mode (`standalone` or `server`); the window cannot change it then.
 pub const WORK_MODE_ENV_VAR: &str = "PARTNERIT_WORK_MODE";
 const FILE_NAME: &str = "settings.json";
-/// The subdirectory of the data directory that holds everything the standalone mode records.
-const STANDALONE_DIR: &str = "standalone";
 
 /// Why an address was refused. The code is translated by the page (`errors.<code>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +102,8 @@ pub enum Source {
     /// `PARTNERIT_SERVER_URL` or `PARTNERIT_WORK_MODE`: read-only in the window.
     Environment,
     File,
+    /// The local core's configuration binds it (its system file locks it, or its command line sets it): read-only.
+    Core,
     None,
 }
 
@@ -147,16 +147,6 @@ impl WorkMode {
     pub fn parse(text: &str) -> Option<WorkMode> {
         let text = text.trim();
         [WorkMode::Standalone, WorkMode::Server].into_iter().find(|m| m.as_str().eq_ignore_ascii_case(text))
-    }
-}
-
-/// The directory for everything the application records in `mode`. The server mode keeps the directory it always
-/// had (no migration of existing installations); the standalone mode has its own subdirectory, so what it records is
-/// never uploaded and never mixes with the data of a login.
-pub fn data_dir_for(mode: Option<WorkMode>, base: &Path) -> PathBuf {
-    match mode {
-        Some(WorkMode::Standalone) => base.join(STANDALONE_DIR),
-        Some(WorkMode::Server) | None => base.to_path_buf(),
     }
 }
 
@@ -247,14 +237,6 @@ mod tests {
         assert_eq!(load(dir.path()), saved);
         save(dir.path(), &SettingsFile::default()).unwrap();
         assert!(!std::fs::read_to_string(settings_path(dir.path())).unwrap().contains("work_mode"));
-    }
-
-    #[test]
-    fn each_mode_has_its_own_data_directory_and_the_server_keeps_the_old_one() {
-        let base = Path::new("/data/app");
-        assert_eq!(data_dir_for(Some(WorkMode::Server), base), PathBuf::from("/data/app"));
-        assert_eq!(data_dir_for(None, base), PathBuf::from("/data/app"));
-        assert_eq!(data_dir_for(Some(WorkMode::Standalone), base), PathBuf::from("/data/app/standalone"));
     }
 
     #[test]

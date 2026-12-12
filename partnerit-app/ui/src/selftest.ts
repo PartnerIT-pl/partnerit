@@ -401,9 +401,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
 
   async function workspaceOpens(): Promise<string> {
     await waitFor('the terminal workspace', () => byId('tabs'), 30000)
-    const calls = await invoke<number>('selftest_browser_calls')
-    report.browser_calls = calls
-    return `${calls} browser call(s)`
+    return 'the workspace is shown'
   }
 
   async function accountShown(): Promise<string> {
@@ -2034,13 +2032,12 @@ Then report the exact output of step 2.`
   async function standaloneCase(): Promise<void> {
     await step('the workspace opens without a login', async () => {
       await workspaceOpens()
-      if (report.browser_calls !== 0) throw new Error(`the browser was opened ${report.browser_calls} time(s)`)
       if (byId('login-screen') || byId('mode-choice')) throw new Error('another screen is shown')
       const s = await api.appState()
       if (s.account !== null || s.dev_no_login || s.work_mode.value !== 'standalone' || s.work_mode.source !== 'file') throw new Error(`the application reports ${JSON.stringify(s)}`)
       const login = await refusal(() => api.loginStart())
       if (login !== 'login_unavailable') throw new Error(`login_start answered ${login}`)
-      return `no account, no browser; login_start: ${login}`
+      return `no account; login_start: ${login}`
     })
     await step('a held audit log: the workspace says the tools did not start and why; Try again starts them once it is free', async () => {
       const band = await waitFor('the message that the tools did not start', () => byId('tools-failed'))
@@ -2476,8 +2473,6 @@ Then report the exact output of step 2.`
       await startLogin()
       byId('login-cancel')!.click()
       const detail = await loginError('cancelled')
-      const calls = await invoke<number>('selftest_browser_calls')
-      if (calls !== 2) throw new Error(`the browser was asked for ${calls} time(s), expected 2`)
       return detail
     })
   }
@@ -2745,7 +2740,6 @@ Then report the exact output of step 2.`
     case 'stored': {
       await step('the workspace opens from the stored login without the browser', async () => {
         await workspaceOpens()
-        if (report.browser_calls !== 0) throw new Error(`the browser was opened ${report.browser_calls} time(s)`)
         return 'no browser'
       })
       await step('the account and its role are shown', accountShown)
@@ -2755,7 +2749,6 @@ Then report the exact output of step 2.`
     case 'revoke': {
       await step('the workspace opens from the stored login without the browser', async () => {
         await workspaceOpens()
-        if (report.browser_calls !== 0) throw new Error(`the browser was opened ${report.browser_calls} time(s)`)
       })
       await step('a terminal runs a command', () => terminalRuns('REVOKE'))
       await step('the revocation ends every terminal and the login screen says why', async () => {

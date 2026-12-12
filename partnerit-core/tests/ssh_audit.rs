@@ -174,7 +174,7 @@ fn a_listed_window_runs_an_ssh_command_and_the_audit_record_names_the_core() {
         assert!(!text.contains(USER_PASSWORD), "the test password reached the audit log");
 
         // The audit file itself: every record names the core.
-        let audit_dir = core.data.join("audit");
+        let audit_dir = core.data.join("standalone/audit");
         let file = std::fs::read_dir(&audit_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "jsonl")).expect("an audit file");
         let body = std::fs::read_to_string(&file).unwrap();
         assert!(!body.contains(USER_PASSWORD), "the test password reached the audit file");
@@ -302,7 +302,7 @@ fn without_a_window_every_step_that_needs_the_person_is_refused_at_once_and_list
         assert_eq!(call(&window, "core_refused_steps_clear", json!(null)).await, json!({"cleared": 4}));
         assert_eq!(call(&window, "core_refused_steps", json!(null)).await["steps"], json!([]));
 
-        let audit_dir = core.data.join("audit");
+        let audit_dir = core.data.join("standalone/audit");
         let file = std::fs::read_dir(&audit_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "jsonl")).expect("an audit file");
         let body = std::fs::read_to_string(&file).unwrap();
         assert!(!body.contains(USER_PASSWORD));

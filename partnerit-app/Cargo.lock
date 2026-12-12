@@ -3785,21 +3785,19 @@ dependencies = [
 name = "partnerit-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "libc",
  "partnerit-auth",
- "partnerit-feed",
  "partnerit-i18n",
- "partnerit-identity",
- "partnerit-mcp",
+ "partnerit-link",
  "partnerit-services",
- "partnerit-sidecar",
- "partnerit-ssh",
- "partnerit-web",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
  "tempfile",
+ "tokio",
  "url",
 ]
 

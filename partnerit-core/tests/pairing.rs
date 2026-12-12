@@ -33,7 +33,7 @@ async fn pair_with(socket: &Path, key: &WindowKeyPair, code: &PairingCode) -> Re
 /// The audit records of `kind` in the core's log.
 fn records(data: &Path, kind: &str) -> Vec<Value> {
     let mut out = Vec::new();
-    for e in std::fs::read_dir(data.join("audit")).unwrap().flatten() {
+    for e in std::fs::read_dir(data.join("standalone/audit")).unwrap().flatten() {
         if e.path().extension().is_some_and(|x| x == "jsonl") {
             for l in std::fs::read_to_string(e.path()).unwrap().lines() {
                 let v: Value = serde_json::from_str(l).unwrap();

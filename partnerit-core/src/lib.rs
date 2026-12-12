@@ -18,7 +18,9 @@
 //! The services' UI port is the link ([`link_ui`]); the window's requests are served by [`requests`]. With a server
 //! configured ([`Settings::login`]) the core works in the server mode: it is the OAuth client of its device, keeps and
 //! renews the ticket, and its login gate lets work start only with a valid ticket ([`login`]); without one it works in
-//! the standalone mode, with no server and no login. `main.rs` runs it as `partnerit-core serve`; the tests and the
+//! the standalone mode, with no server and no login, and keeps the services' data in `<data>/standalone`. The window
+//! changes the mode through [`work_mode`]: the core records the change, writes its user configuration file and stops
+//! ([`Program::stop_requested`]). `main.rs` runs it as `partnerit-core serve`; the tests and the
 //! test driver start it in their own process.
 
 pub mod admin;
@@ -35,6 +37,7 @@ pub mod places;
 pub mod requests;
 #[cfg(feature = "test-driver")]
 pub mod test_driver;
+pub mod work_mode;
 
 use authorized::AuthorizedWindows;
 use key_changes::KeyChanges;
@@ -84,6 +87,8 @@ pub struct Settings {
     /// Display sessions for programs with a graphical interface: the `display` setting ([`config::Effective::display`];
     /// `partnerit_services::display`).
     pub display: bool,
+    /// The work-mode setting as the window sees and changes it ([`work_mode`]).
+    pub work_mode: work_mode::WorkModeConfig,
 }
 
 /// A running core.
@@ -96,6 +101,7 @@ pub struct Program {
     socket: PathBuf,
     accepting: JoinHandle<()>,
     sweeping: JoinHandle<()>,
+    stop: Arc<tokio::sync::Notify>,
     _guard: partnerit_pty::socket::SocketGuard,
 }
 
@@ -105,7 +111,7 @@ impl Program {
     /// only with a valid ticket (restored from the cache, renewed, or from the next login), and a core without one
     /// starts and waits for the login.
     pub async fn start(settings: Settings) -> io::Result<Program> {
-        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login, switches, display } = settings;
+        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login, switches, display, work_mode } = settings;
         create_private_dir(&state_dir)?;
         create_private_dir(&data_dir)?;
         let core = core_identity::core_context(&data_dir)?;
@@ -123,7 +129,7 @@ impl Program {
             ui: ui.clone(),
             gate: gate.clone(),
             manager: manager.clone(),
-            data_dir: data_dir.clone(),
+            data_dir: work_mode::services_data_dir(&data_dir, standalone),
             runtime_dir: state_dir.join("run"),
             resource_dir,
             helper_dir,
@@ -160,12 +166,10 @@ impl Program {
         services.want();
         services.start().await;
         if gate.may_start_work().is_ok() && services.running().is_none() {
+            // The core still listens: a window that attaches sees why in `tools_status` and starts them again with
+            // `tools_retry` (a held audit log, a missing helper), as it does for every other failure of the tools.
             let status = serde_json::to_string(&tools_status::tools_status(&services)).unwrap_or_default();
-            if let Some(login) = &login {
-                login.stop();
-            }
-            manager.shutdown().await;
-            return Err(io::Error::other(format!("the services could not start: {status}")));
+            eprintln!("[PartnerIT] the services could not start: {status}");
         }
         let commands = Commands { services: services.clone(), manager: manager.clone(), gate, facets: Arc::new(FacetCache::default()) };
 
@@ -192,8 +196,10 @@ impl Program {
                 }
             }
         });
-        let accepting = rt::spawn(accept_loop(listener, acceptor, ui.clone(), commands, keys, login.clone(), switches));
-        Ok(Program { services, manager, ui, login, core, socket, accepting, sweeping, _guard: guard })
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let mode = Arc::new(requests::Mode { config: work_mode, stop: stop.clone() });
+        let accepting = rt::spawn(accept_loop(listener, acceptor, ui.clone(), commands, keys, login.clone(), switches, mode));
+        Ok(Program { services, manager, ui, login, core, socket, accepting, sweeping, stop, _guard: guard })
     }
 
     pub fn socket(&self) -> &Path {
@@ -215,6 +221,11 @@ impl Program {
     /// The login of the server mode; `None` in the standalone mode.
     pub fn login(&self) -> Option<&Arc<Login>> {
         self.login.as_ref()
+    }
+
+    /// Resolves when a window has changed the work mode and the core must stop ([`work_mode`]).
+    pub async fn stop_requested(&self) {
+        self.stop.notified().await
     }
 
     /// Whether a window's link is attached.
@@ -319,7 +330,8 @@ impl Keys {
     }
 }
 
-async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Acceptor, ui: Arc<link_ui::LinkUi>, commands: Commands, keys: Keys, login: Option<Arc<Login>>, switches: config::Switches) {
+#[allow(clippy::too_many_arguments)]
+async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Acceptor, ui: Arc<link_ui::LinkUi>, commands: Commands, keys: Keys, login: Option<Arc<Login>>, switches: config::Switches, mode: Arc<requests::Mode>) {
     let session = format!("ws-{}", &new_token().expose()[..16]);
     let generation = Arc::new(AtomicU64::new(0));
     loop {
@@ -330,7 +342,7 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Ac
                 return;
             }
         };
-        let (acceptor, ui, commands, session, generation, keys, login) = (acceptor.clone(), ui.clone(), commands.clone(), session.clone(), generation.clone(), keys.clone(), login.clone());
+        let (acceptor, ui, commands, session, generation, keys, login, mode) = (acceptor.clone(), ui.clone(), commands.clone(), session.clone(), generation.clone(), keys.clone(), login.clone(), mode.clone());
         rt::spawn(async move {
             // A local socket: the window itself states the transport on the stream.
             let incoming = Incoming { stated: Stated::OnStream, binding: Vec::new(), source: "local".into() };
@@ -370,7 +382,7 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, acceptor: Ac
             if let Some(login) = &login {
                 login.on_attach();
             }
-            requests::serve(commands, login, requests, link_window).await;
+            requests::serve(commands, login, mode, requests, link_window).await;
         });
     }
 }

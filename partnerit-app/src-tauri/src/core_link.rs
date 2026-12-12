@@ -1,0 +1,578 @@
+//! The window's link to the local core: the window is only the interface, and everything it shows comes from the
+//! core of this account over one link (`partnerit-app/crates/link/PROTOCOL.md`).
+//!
+//! - **The window key.** One Ed25519 pair per window installation, made at first use; its secret half is in the
+//!   workstation's key store (`partnerit_auth::WindowKeyEntry`). Development builds and the self-test keep it in
+//!   memory, so every run of theirs pairs anew with its own core. The window's id is derived from the public key.
+//! - **Attach or start.** [`CoreLink::connect`] attaches to the account's core or starts `partnerit-core serve`
+//!   detached (`partnerit_link::attach_or_start`), and links it over its socket, pairing by itself when the core does
+//!   not know the key yet (`partnerit_link::link_local`). The hello carries the person's desktop (`DISPLAY`,
+//!   `WAYLAND_DISPLAY`, `XAUTHORITY`, the session bus), so the programs of a local core open on it.
+//! - **Places.** The installed window uses the account's core. A development build and the self-test start a core of
+//!   their own with explicit directories under their private directory ([`TestCore`]), configured by files there, so a
+//!   run never meets, reconfigures or stops the account's core.
+//! - **The work mode.** At every link the window compares the core's work mode with its own ([`Wanted`]): when they
+//!   differ and the core's setting is the user file's to change, the window sends the change (`core_work_mode_set`),
+//!   the core writes it and stops, and the window starts it again in the new mode. A setting the core's system file
+//!   locks (or its command line sets) wins, and the window shows it read-only.
+//! - **Events** of the core (`ui.subscribe`) go to the page under their names ([`crate::page::emit`]); the core's
+//!   `auth` event goes to the window's state instead.
+//! - **Questions** of the core are kept by their kind and payload: the page answers them with the commands it always
+//!   used (`prompt_answer`, `approval_decide`, …), and [`CoreLink::answer_queue`] turns such a command into the answer of
+//!   the link question it belongs to, so a typed value travels only in the link's zeroed answer frame. A question of
+//!   another kind (`pairing`, `refresh_token`) goes to the page as the event `core-question` and is answered with
+//!   `core_question_answer`; its withdrawal is `core-question-withdrawn`.
+//!
+//! The link is not resumed after it breaks (window sessions are a later work package): the window's state then says
+//! that the core is not linked.
+
+use crate::error::ApiError;
+use crate::mode::Isolation;
+use partnerit_link::start::{probe, Holder, START_TIME_LIMIT};
+use partnerit_link::{CallError, Options, Places, Question, QuestionEvent, Secret, WindowEnd, WindowHello, WindowKeyPair};
+use serde::Serialize;
+use serde_json::value::RawValue;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tauri::AppHandle;
+
+/// The service name of the window key's entry in the workstation's key store.
+const KEYRING_SERVICE: &str = "partnerit";
+/// How long the window waits for a core that was asked to stop.
+const STOP_TIME_LIMIT: Duration = Duration::from_secs(60);
+/// How long an answer waits for the link question it belongs to (the page may see the queue's event first).
+const QUESTION_WAIT: Duration = Duration::from_secs(3);
+
+/// The error of a forwarded command, as the page receives it (`{code, data}`, the shape of `ApiError`).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PageError {
+    pub code: String,
+    pub data: Value,
+}
+
+impl PageError {
+    pub fn new(code: &str) -> PageError {
+        PageError { code: code.to_string(), data: Value::Null }
+    }
+}
+
+impl From<CallError> for PageError {
+    fn from(e: CallError) -> PageError {
+        match e {
+            CallError::Api { code, data } => PageError { code, data },
+            CallError::Lost => PageError::new("core_not_linked"),
+            CallError::Refused { kind, message } => PageError { code: kind, data: json!({ "detail": message }) },
+        }
+    }
+}
+
+impl From<ApiError> for PageError {
+    fn from(e: ApiError) -> PageError {
+        PageError { code: e.code.to_string(), data: e.data }
+    }
+}
+
+/// The work mode the window wants its core in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    /// `None`: the standalone mode.
+    pub server: Option<String>,
+    /// The core keeps its refresh token in the workstation's key store (the installed window's own core).
+    pub key_store: bool,
+}
+
+/// The core's work mode as it reports it (`core_work_mode`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, Serialize)]
+pub struct CoreMode {
+    pub mode: String,
+    pub server: Option<String>,
+    pub source: String,
+    pub changeable: bool,
+}
+
+impl CoreMode {
+    fn matches(&self, wanted: &Wanted) -> bool {
+        self.server.as_deref().map(|s| s.trim_end_matches('/')) == wanted.server.as_deref().map(|s| s.trim_end_matches('/'))
+    }
+}
+
+/// Where the link stands, as the window's state shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum LinkState {
+    /// Nothing is linked yet (no work mode, or the server mode without an address).
+    None,
+    Connecting,
+    Linked {
+        instance: String,
+        host: String,
+        account: String,
+        /// Whether the core outlives the account's logout.
+        outlives_logout: bool,
+        /// Whether this link paired the window's key.
+        paired: bool,
+        /// The pairings and revocations on the core no window had seen yet.
+        key_changes: usize,
+    },
+    /// The core could not be started or linked (`code`, `detail`), or the link ended (`core_link_lost`).
+    Failed { code: String, detail: String },
+}
+
+/// The core of a development build or of the self-test: explicit directories and configuration files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestCore {
+    pub state_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub user_config: PathBuf,
+    pub system_config: PathBuf,
+}
+
+impl TestCore {
+    /// The core under `base` (its state directory short, for the socket's path); `data_dir` holds its data.
+    pub fn under(base: &Path, data_dir: PathBuf) -> TestCore {
+        TestCore { state_dir: base.join("s"), data_dir, user_config: base.join("core.toml"), system_config: base.join("system.toml") }
+    }
+
+    pub fn places(&self) -> Places {
+        Places::Dirs { state_dir: self.state_dir.clone(), data_dir: self.data_dir.clone() }
+    }
+
+    fn serve_args(&self) -> Vec<OsString> {
+        vec!["--user-config".into(), self.user_config.clone().into(), "--system-config".into(), self.system_config.clone().into()]
+    }
+}
+
+/// A question of the core the page answers.
+struct Open {
+    question: Question,
+    /// The `id` of the payload: the item of the services' queue (a number) or the approval (text).
+    item: Option<Value>,
+}
+
+#[derive(Default)]
+struct Inner {
+    end: Option<WindowEnd>,
+    state: Option<LinkState>,
+    mode: Option<CoreMode>,
+    /// The open questions of the current link, by their link id.
+    questions: BTreeMap<String, Open>,
+    /// Counts the links, so a task of an older link changes nothing.
+    generation: u64,
+}
+
+/// The window's link to its local core.
+pub struct CoreLink {
+    app: AppHandle,
+    key: WindowKeyPair,
+    window_id: String,
+    places: Places,
+    serve_args: Vec<OsString>,
+    test_core: Option<TestCore>,
+    /// The resource directory, where an installed bundle may keep `partnerit-core`.
+    resource_dir: Option<PathBuf>,
+    inner: Mutex<Inner>,
+    /// Called whenever the link's state, the core's work mode or its login changes.
+    on_change: Mutex<Option<Arc<dyn Fn(Change) + Send + Sync>>>,
+}
+
+/// What changed on the link.
+pub enum Change {
+    Link,
+    /// The payload of the core's `auth` event (its login status).
+    Auth(Value),
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The person's desktop, for the programs of a local core.
+fn desktop() -> Option<Box<RawValue>> {
+    let mut d = serde_json::Map::new();
+    for k in ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"] {
+        if let Some(v) = std::env::var(k).ok().filter(|v| !v.is_empty()) {
+            d.insert(k.to_string(), Value::String(v));
+        }
+    }
+    (!d.is_empty()).then(|| serde_json::value::to_raw_value(&Value::Object(d)).expect("serialises"))
+}
+
+/// The window's key pair: the workstation's key store for the installed window, memory otherwise (and when the key
+/// store cannot be used: the window then pairs again at its next start).
+fn window_key(iso: Isolation) -> std::io::Result<WindowKeyPair> {
+    use partnerit_auth::{KeyringTokenStore, MemoryTokenStore, TokenStore, WindowKeyEntry, WINDOW_KEY_ACCOUNT};
+    if iso == Isolation::User {
+        let store = KeyringTokenStore::new(KEYRING_SERVICE, WINDOW_KEY_ACCOUNT);
+        match store.load() {
+            Ok(_) => return WindowKeyPair::load_or_create(&WindowKeyEntry(store)),
+            Err(e) => eprintln!("[PartnerIT] the system key store is not usable ({e}); the window key is kept in memory and paired again at the next start"),
+        }
+    }
+    WindowKeyPair::load_or_create(&WindowKeyEntry(MemoryTokenStore::new()))
+}
+
+impl CoreLink {
+    pub fn new(app: AppHandle, iso: Isolation, test_core: Option<TestCore>, resource_dir: Option<PathBuf>) -> std::io::Result<Arc<CoreLink>> {
+        let key = window_key(iso)?;
+        let window_id = format!("w-{}", &key.public().to_text()[..12]);
+        let (places, serve_args) = match &test_core {
+            Some(t) => (t.places(), t.serve_args()),
+            None => (Places::Account, Vec::new()),
+        };
+        Ok(Arc::new(CoreLink { app, key, window_id, places, serve_args, test_core, resource_dir, inner: Mutex::default(), on_change: Mutex::new(None) }))
+    }
+
+    pub fn on_change(&self, f: Arc<dyn Fn(Change) + Send + Sync>) {
+        *lock(&self.on_change) = Some(f);
+    }
+
+    fn changed(&self, c: Change) {
+        let f = lock(&self.on_change).clone();
+        if let Some(f) = f {
+            f(c);
+        }
+    }
+
+    /// The core of a development build or of the self-test, when this window has one.
+    pub fn test_core(&self) -> Option<&TestCore> {
+        self.test_core.as_ref()
+    }
+
+    pub fn state(&self) -> LinkState {
+        lock(&self.inner).state.clone().unwrap_or(LinkState::None)
+    }
+
+    /// The core's work mode as it reported it at the last link.
+    pub fn core_mode(&self) -> Option<CoreMode> {
+        lock(&self.inner).mode.clone()
+    }
+
+    fn set_state(&self, state: LinkState) {
+        lock(&self.inner).state = Some(state);
+        self.changed(Change::Link);
+    }
+
+    fn end(&self) -> Result<WindowEnd, PageError> {
+        lock(&self.inner).end.clone().filter(|e| !e.is_closed()).ok_or_else(|| PageError::new("core_not_linked"))
+    }
+
+    /// One command of the core (`ui.call`).
+    pub async fn call(&self, command: &str, args: &RawValue) -> Result<Box<RawValue>, PageError> {
+        Ok(self.end()?.call(command, args).await?)
+    }
+
+    /// One command of the core with JSON arguments, its result as JSON.
+    pub async fn call_json(&self, command: &str, args: Value) -> Result<Value, PageError> {
+        let raw = self.call(command, &serde_json::value::to_raw_value(&args).expect("serialises")).await?;
+        serde_json::from_str(raw.get()).map_err(|_| PageError::new("parse_error"))
+    }
+
+    /// Attaches a terminal of the core (`terminal.attach`).
+    pub async fn attach(&self, terminal: &str) -> Result<partnerit_link::ByteStream, PageError> {
+        let params = serde_json::value::to_raw_value(&json!({ "terminal": terminal })).expect("serialises");
+        Ok(self.end()?.attach(&params).await?.1)
+    }
+
+    /// Links the core in the mode the window wants: attaches to it or starts it, links it (pairing by itself), puts it
+    /// in that mode when its setting is the user file's to change, and starts passing its events and questions.
+    pub async fn connect(self: &Arc<Self>, wanted: Wanted) {
+        self.set_state(LinkState::Connecting);
+        let failed = |code: &str, detail: String| LinkState::Failed { code: code.to_string(), detail };
+        let program = match partnerit_services::sidecar::locate(self.resource_dir.as_deref()) {
+            Ok(p) => p,
+            Err(e) => return self.set_state(failed("core_missing", e.code.to_string())),
+        };
+        // Twice at most: a core in the other mode is changed and stops, and the second start is in the wanted mode.
+        for attempt in 0..2 {
+            let attached = match partnerit_link::attach_or_start(&program, &self.places, &self.serve_args, START_TIME_LIMIT).await {
+                Ok(a) => a,
+                Err(e) => return self.set_state(failed("core_not_started", e.to_string())),
+            };
+            let desktop = desktop();
+            let hello = WindowHello { id: &self.window_id, key: &self.key, resume: None, desktop: desktop.as_deref(), x11: None };
+            let (welcomed, end, questions) = match partnerit_link::link_local(&attached.socket, &hello, Options::default()).await {
+                Ok(l) => l,
+                Err(e) => return self.set_state(failed(e.code(), e.to_string())),
+            };
+            let mode = match end.call(crate::app_state::CORE_WORK_MODE, &RawValue::from_string("null".into()).expect("valid")).await {
+                Ok(raw) => serde_json::from_str::<CoreMode>(raw.get()).ok(),
+                Err(e) => {
+                    eprintln!("[PartnerIT] the core did not report its work mode: {:?}", PageError::from(e));
+                    None
+                }
+            };
+            if let Some(m) = &mode {
+                if !m.matches(&wanted) && m.changeable && attempt == 0 {
+                    let change = crate::app_state::mode_change(wanted.server.as_deref(), wanted.key_store);
+                    match end.call(crate::app_state::CORE_WORK_MODE_SET, &serde_json::value::to_raw_value(&change).expect("serialises")).await {
+                        Ok(_) => {
+                            end.close();
+                            if let Err(e) = self.wait_stopped().await {
+                                return self.set_state(failed("core_not_stopped", e));
+                            }
+                            continue;
+                        }
+                        Err(e) => eprintln!("[PartnerIT] the core did not take the work mode: {:?}", PageError::from(e)),
+                    }
+                }
+            }
+            self.linked(welcomed, end, questions, mode).await;
+            return;
+        }
+    }
+
+    /// Takes a new link: its events, its questions, its end.
+    async fn linked(self: &Arc<Self>, welcomed: partnerit_link::Welcomed, end: WindowEnd, mut questions: partnerit_link::Questions, mode: Option<CoreMode>) {
+        let generation = {
+            let mut inner = lock(&self.inner);
+            inner.generation += 1;
+            inner.end = Some(end.clone());
+            inner.mode = mode.clone();
+            inner.questions.clear();
+            inner.generation
+        };
+        let core = welcomed.core.clone();
+        // The login status of a core in the server mode, before the page is told about the link.
+        if mode.as_ref().is_some_and(|m| m.mode == "server") {
+            match self.call_json("auth.status", Value::Null).await {
+                Ok(status) => self.changed(Change::Auth(status)),
+                Err(e) => eprintln!("[PartnerIT] the core's login status could not be read: {}", e.code),
+            }
+        }
+        match end.subscribe().await {
+            Ok(mut events) => {
+                let me = Arc::downgrade(self);
+                tauri::async_runtime::spawn(async move {
+                    while let Some(item) = events.recv().await {
+                        let Some(me) = me.upgrade() else { return };
+                        match item {
+                            partnerit_link::EventItem::Event { name, payload, .. } if name == crate::app_state::AUTH_EVENT => {
+                                me.changed(Change::Auth(serde_json::from_str(payload.get()).unwrap_or(Value::Null)));
+                            }
+                            partnerit_link::EventItem::Event { name, payload, .. } => crate::page::emit(&me.app, &name, payload),
+                            // The window read too slowly: the page loads its state again.
+                            partnerit_link::EventItem::Missed { seq } => crate::page::emit(&me.app, "core-events-missed", json!({ "seq": seq })),
+                            partnerit_link::EventItem::Closed(_) => return,
+                        }
+                    }
+                });
+            }
+            Err(e) => eprintln!("[PartnerIT] the core's events could not be subscribed: {:?}", PageError::from(e)),
+        }
+        let me = Arc::downgrade(self);
+        tauri::async_runtime::spawn(async move {
+            while let Some(event) = questions.recv().await {
+                let Some(me) = me.upgrade() else { return };
+                me.on_question(generation, event);
+            }
+        });
+        let me = Arc::downgrade(self);
+        let watched = end.clone();
+        tauri::async_runtime::spawn(async move {
+            watched.closed().await;
+            let Some(me) = me.upgrade() else { return };
+            let current = {
+                let mut inner = lock(&me.inner);
+                let current = inner.generation == generation;
+                if current {
+                    inner.end = None;
+                    inner.questions.clear();
+                }
+                current
+            };
+            if current {
+                me.set_state(LinkState::Failed { code: "core_link_lost".into(), detail: "the link to the core ended".into() });
+            }
+        });
+        self.set_state(LinkState::Linked {
+            instance: core.instance,
+            host: core.host,
+            account: core.account,
+            outlives_logout: welcomed.outlives_logout,
+            paired: welcomed.paired,
+            key_changes: welcomed.key_changes.len(),
+        });
+    }
+
+    fn on_question(&self, generation: u64, event: QuestionEvent) {
+        let mut inner = lock(&self.inner);
+        if inner.generation != generation {
+            return;
+        }
+        match event {
+            QuestionEvent::Asked(q) => {
+                let item = serde_json::from_str::<Value>(q.payload.get()).ok().and_then(|p| p.get("id").cloned());
+                let for_page = queue_of(&q.kind).is_none();
+                let shown = for_page.then(|| json!({ "id": q.id, "kind": q.kind, "core": q.core, "session": q.session, "payload": q.payload }));
+                inner.questions.insert(q.id.clone(), Open { question: q, item });
+                drop(inner);
+                if let Some(shown) = shown {
+                    crate::page::emit(&self.app, "core-question", shown);
+                }
+            }
+            QuestionEvent::Withdrawn { id } => {
+                let gone = inner.questions.remove(&id);
+                drop(inner);
+                if gone.is_some_and(|o| queue_of(&o.question.kind).is_none()) {
+                    crate::page::emit(&self.app, "core-question-withdrawn", json!({ "id": id }));
+                }
+            }
+        }
+    }
+
+    /// The link question of `queue` whose payload has the id `item`, waiting a moment for it to arrive.
+    async fn find(&self, queue: &str, item: &Value) -> Option<String> {
+        let deadline = tokio::time::Instant::now() + QUESTION_WAIT;
+        loop {
+            let found = lock(&self.inner)
+                .questions
+                .iter()
+                .find(|(_, o)| queue_of(&o.question.kind) == Some(queue) && o.item.as_ref() == Some(item))
+                .map(|(id, _)| id.clone());
+            if found.is_some() || tokio::time::Instant::now() >= deadline {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Answers the link question a page command belongs to (see the module): `queue` names the services' queue,
+    /// `item` the queue's id, `value` the typed answer. `Ok(false)` when no such question is open and the command
+    /// carries no value (the caller then sends the command itself); a typed value never goes anywhere but a question's
+    /// answer.
+    pub async fn answer_queue(&self, queue: &str, item: &Value, choice: &str, value: Option<Secret>) -> Result<bool, PageError> {
+        let end = self.end()?;
+        match self.find(queue, item).await {
+            Some(id) => {
+                end.answer(&id, choice, value.as_ref()).map_err(|_| PageError::new("core_not_linked"))?;
+                lock(&self.inner).questions.remove(&id);
+                Ok(true)
+            }
+            None if value.is_some() => Err(PageError::new("question_not_found")),
+            None => Ok(false),
+        }
+    }
+
+    /// Answers a question the page was shown as `core-question`.
+    pub fn answer_question(&self, id: &str, choice: &str) -> Result<(), PageError> {
+        let end = self.end()?;
+        let known = lock(&self.inner).questions.remove(id).is_some();
+        if !known {
+            return Err(PageError::new("question_not_found"));
+        }
+        end.answer(id, choice, None).map_err(|_| PageError::new("core_not_linked"))
+    }
+
+    /// Ends the link and waits until the core it was linked to has stopped (after a change of its work mode).
+    pub async fn close_and_wait_stopped(&self) -> Result<(), String> {
+        if let Some(end) = lock(&self.inner).end.take() {
+            end.close();
+        }
+        self.wait_stopped().await
+    }
+
+    /// Waits until no core holds the lock of this window's places.
+    async fn wait_stopped(&self) -> Result<(), String> {
+        let dir = self.places.lock_dir().map_err(|e| e.to_string())?;
+        let deadline = tokio::time::Instant::now() + STOP_TIME_LIMIT;
+        loop {
+            match probe(&dir) {
+                Ok(Holder::None) => return Ok(()),
+                Ok(_) if tokio::time::Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(100)).await,
+                Ok(_) => return Err(format!("the core did not stop within {STOP_TIME_LIMIT:?}")),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+}
+
+/// Answers a question of the core the page was shown as `core-question` (`pairing`: `confirm` or `decline`;
+/// `refresh_token`: `none`).
+#[tauri::command]
+pub fn core_question_answer(link: tauri::State<'_, Arc<CoreLink>>, id: String, choice: String) -> Result<(), PageError> {
+    link.answer_question(&id, &choice)
+}
+
+/// The services' queue a link question of `kind` belongs to; `None` for a question the page is shown directly.
+pub fn queue_of(kind: &str) -> Option<&'static str> {
+    match kind {
+        "ssh_password" | "su_password" | "host_key" => Some("ssh"),
+        "ssh_notice" => Some("ssh_notice"),
+        "rdp_certificate" | "rdp_password" => Some("rdp"),
+        "vnc_password" => Some("vnc"),
+        "approval" => Some("approvals"),
+        k if k.starts_with("web_") => Some("web"),
+        _ => None,
+    }
+}
+
+/// What is left of a core of these places: (processes, socket present). A running core is one process.
+pub fn leftovers(places: &Places) -> (usize, bool) {
+    let Ok(dir) = places.lock_dir() else { return (0, false) };
+    match probe(&dir) {
+        Ok(Holder::Ready { socket, .. }) => (1, socket.exists()),
+        Ok(Holder::Starting { .. }) => (1, false),
+        _ => (0, false),
+    }
+}
+
+/// Stops the core of these places (SIGTERM to the process that holds its lock) and waits until it has ended. The
+/// tests and the self-test stop their own cores this way; the installed window never stops the account's core.
+pub fn stop_core(places: &Places) -> Result<(), String> {
+    let dir = places.lock_dir().map_err(|e| e.to_string())?;
+    let pid = match probe(&dir).map_err(|e| e.to_string())? {
+        Holder::None => return Ok(()),
+        h => h.pid().ok_or("the core's process cannot be seen from here")?,
+    };
+    // SAFETY: kill takes plain integers; the lock in this window's own private directory names its own core.
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    }
+    let deadline = std::time::Instant::now() + STOP_TIME_LIMIT;
+    while !matches!(probe(&dir), Ok(Holder::None)) {
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("the core (pid {pid}) did not stop within {STOP_TIME_LIMIT:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_questions_belong_to_the_queues_the_page_answers() {
+        for (kind, queue) in [("ssh_password", Some("ssh")), ("host_key", Some("ssh")), ("su_password", Some("ssh")), ("ssh_notice", Some("ssh_notice")), ("rdp_certificate", Some("rdp")), ("vnc_password", Some("vnc")), ("web_sign_in", Some("web")), ("approval", Some("approvals")), ("pairing", None), ("refresh_token", None)] {
+            assert_eq!(queue_of(kind), queue, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_core_matches_the_wanted_mode_by_its_server() {
+        let core = |server: Option<&str>| CoreMode { mode: if server.is_some() { "server" } else { "standalone" }.into(), server: server.map(str::to_string), source: "user_file".into(), changeable: true };
+        assert!(core(None).matches(&Wanted { server: None, key_store: false }));
+        assert!(core(Some("https://a.example/")).matches(&Wanted { server: Some("https://a.example".into()), key_store: false }));
+        assert!(!core(Some("https://a.example")).matches(&Wanted { server: None, key_store: false }));
+        assert!(!core(None).matches(&Wanted { server: Some("https://a.example".into()), key_store: false }));
+    }
+
+    #[test]
+    fn a_test_core_has_its_directories_and_files_under_its_base() {
+        let t = TestCore::under(Path::new("/run1/core"), PathBuf::from("/run1/data"));
+        assert_eq!(t.places(), Places::Dirs { state_dir: "/run1/core/s".into(), data_dir: "/run1/data".into() });
+        assert_eq!(t.serve_args(), ["--user-config", "/run1/core/core.toml", "--system-config", "/run1/core/system.toml"].map(OsString::from).to_vec());
+        assert_eq!(leftovers(&t.places()), (0, false), "no core runs there");
+    }
+
+    #[test]
+    fn forwarded_errors_keep_the_core_s_code_and_data() {
+        assert_eq!(PageError::from(CallError::Api { code: "work_mode_locked".into(), data: json!({"source": "system_file_locked"}) }), PageError { code: "work_mode_locked".into(), data: json!({"source": "system_file_locked"}) });
+        assert_eq!(PageError::from(CallError::Lost).code, "core_not_linked");
+    }
+}

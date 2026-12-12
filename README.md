@@ -100,7 +100,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server, its own data) or "server", chosen at the first start, changeable in the settings | works on Linux |
-| Login | OAuth 2.0 with PKCE in the system browser; offline ticket renewed with a refresh token | works on Linux; the window shows the account's id and roles, not its name |
+| Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in through the window's login view | in progress: the core's side works on Linux; the window's login view is not built, so the server mode cannot be logged into from the window |
 | Agents in terminals | the agent's CLI started by the application, with the application's tools | works on Linux |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
 | `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and a Windows 11 virtual machine (local account); not against Windows Server or domain accounts |
@@ -340,25 +340,27 @@ A step-by-step walk through one session is not written yet; the parts below desc
 <summary><b>Work mode, server address and login</b></summary>
 
 **Work mode.** At the first start the window asks for the work mode: "Standalone" or "Multi-user (server)". Later
-change it in Settings (account menu, or under the login form); a change ends every terminal, session and agent,
-writes `work_mode_changed` to the audit log and restarts the application. Standalone needs no server: no login, no
-request to any server, and its data (audit log, incidents, knowledge base, registry, Beads databases) lives in the
-`standalone/` subdirectory of the data directory and is never uploaded. The environment variable
-`PARTNERIT_WORK_MODE` (`standalone` or `server`) pins the mode; the window then cannot change it.
+change it in Settings (account menu, or under the login form). The window sends the change to its local core, which
+writes `work_mode_changed` to the audit log, ends every terminal, session and agent it runs, saves the setting in its
+`~/.config/partnerit-core/core.toml` and stops; the window then restarts and starts the core in the new mode.
+Standalone needs no server: no login, no request to any server, and its data (audit log, incidents, knowledge base,
+registry, Beads databases) lives in the `standalone/` subdirectory of the core's data directory and is never uploaded.
+The environment variable `PARTNERIT_WORK_MODE` (`standalone` or `server`) pins the window's mode, and a server set
+with `lock = true` in `/etc/partnerit-core/core.toml` pins the core's; the settings then show the mode read-only.
 
 **Server address.** The login screen has a field for it: `https://…`, or `http://` only for `localhost`,
-`127.0.0.0/8` and `::1`. It is saved in `settings.json` (on Linux `~/.config/pl.partnerit.app/`).
-`PARTNERIT_SERVER_URL` overrides it.
+`127.0.0.0/8` and `::1`. The window saves it in `settings.json` (on Linux `~/.config/pl.partnerit.app/`) and hands it
+to its local core at the first link; `PARTNERIT_SERVER_URL` overrides it. Without an address the window starts no core
+and shows the login screen.
 
-**Logging in.** "Log in" opens the system browser on the server's page, where you enter the password and the TOTP
-code; the application never sees them. The refresh token is kept in the system key store (Secret Service, Credential
-Manager, Keychain); without one it stays in memory and you log in at every start. It is never written to a file.
+**Logging in.** The core logs in as the OAuth client of its device (see the architecture below); the person enters the
+password and the TOTP code on the server's page in the window's login view, and the core never sees them. The local
+core keeps its refresh token in the workstation's key store (Secret Service, Credential Manager, Keychain). Status:
+the login view is not built yet, so in the server mode the window shows its login screen and cannot log in.
 
-**While you work.** The ticket renews in the background. With an expired ticket and no server, new terminals are
-refused, the open ones keep running, and after ten minutes of retries every terminal ends. An administrator's
-revocation ends them at once. "Log out" ends every terminal and deletes the stored token; closing the window ends the
-terminals but keeps the token. With a valid ticket you can work offline until its term (24 hours by default, set by
-the manager).
+**While you work.** The core renews the ticket in the background, also with no window attached. An expired ticket that
+cannot be renewed refuses new work and ends nothing; an administrator's revocation and "Log out" end everything the
+core runs. Closing the window ends nothing: the core keeps its terminals, sessions and agents.
 </details>
 
 <details>
@@ -472,7 +474,8 @@ Hand text to the agent where you can: `tmux_rdp_exec` output and web page snapsh
 
 ```
 partnerit-app  (Tauri 2: Rust + Vue 3)
-├── window: terminals (xterm.js), RDP/VNC/web view, sessions panel, approval panel, incidents, systems
+├── window: the interface of the local core: terminals (xterm.js), RDP/VNC/web view, sessions panel, approval panel,
+│   incidents, systems; it runs no service itself and reaches everything over the link
 ├── Rust libraries: identity and leases · terminal protocol · command patterns and classification ·
 │   gate · audit · SSH / RDP (IronRDP) / VNC / web · MCP server · knowledge base · Beads · secrets · synchronisation
 ├── helper programs: mcp-bridge · askpass · hook-bridge
@@ -565,18 +568,24 @@ connection to the server runs through the core: `relay.open {target: "server"}` 
 and port and nothing else. The `auth.*` commands are served only on the window's link, never to an agent's MCP call.
 
 Status: in progress. The core runs on Linux, started on demand, in the standalone mode and, with `--server`, in the
-server mode with its own login; the window as the core's client (its login view, its pairing dialog), single sign-on by
+server mode with its own login, and the window works as its client; the window's login view and pairing dialog, single sign-on by
 delegation to further cores, the window's copies of remote cores' refresh tokens, `stdio` over SSH, pairing over SSH,
 WSS and RDP, and the core on Windows are still to come.
 
-The services behind the window live in one library without a window, `partnerit-app/crates/services`
-(`partnerit-services`): the MCP host and its tools, the approval gate, the audit log, the leases, secret detection, the
-SSH, RDP, VNC and web sessions, the knowledge base, Beads, the registry of hosts and systems, the synchronisation, the
-agent launches and the pseudo-terminals they use. They reach a person only through one interface, `UiPort`
-(events, open questions including password answers, the approval panel), and send terminal bytes and desktop pictures
-to a stream sink handed in when a view opens. `partnerit-core` implements that interface on the link; the window
-implements it on its page and keeps a thin Tauri command for each of the library's functions, because it still runs
-the services in its own process.
+The services live in one library without a window, `partnerit-app/crates/services` (`partnerit-services`): the MCP
+host and its tools, the approval gate, the audit log, the leases, secret detection, the SSH, RDP, VNC and web sessions,
+the knowledge base, Beads, the registry of hosts and systems, the synchronisation, the agent launches and the
+pseudo-terminals they use. They reach a person only through one interface, `UiPort` (events, open questions including
+password answers, the approval panel), and send terminal bytes and desktop pictures to a stream sink handed in when a
+view opens. `partnerit-core` implements that interface on the link.
+
+The window is only the interface. At start it loads its window key, attaches to the account's core or starts it
+detached, pairs by itself at the first link and sends its desktop's values (display, Wayland, D-Bus) in the hello. Each
+command of the page goes to the core by name (`ui.call`) and the core's events reach the page under their own names;
+a terminal is a byte stream of the link whose flow follows what the page has written; a question of the core (a
+password, a host key, an approval, a pairing) is shown in the window, and a typed answer travels only in the link's
+answer frame. Status: in progress; the desktop views (RDP, VNC, web) do not open over the link yet, and the window has
+no dialog for a pairing confirmation or for a lost link to its core.
 
 The guards are a port of proven shell drivers and approval hooks. A test on a shared corpus keeps the command patterns
 consistent with the original; where the port is deliberately stricter, the difference is listed with its reason. It
@@ -598,7 +607,7 @@ cargo test --workspace
 (cd ui && npm run check:i18n)             # the English and Polish catalogues have the same keys
 ```
 
-For a development window without a login: `cargo run -p partnerit-app --features dev-no-login` (it loads the page from
+For a development window in the standalone mode (it links a core of its own under the temporary directory): `cargo run -p partnerit-app --features dev-no-login` (it loads the page from
 the Vite dev server, `npm --prefix ui run dev`; add `custom-protocol` to use the built page). A development build keeps
 its files and its login under the temporary directory and leaves nothing in your home. A release build always asks
 for the login; `scripts/check-release-has-no-test-driver.sh` (in `partnerit-app/`) fails when test-only features

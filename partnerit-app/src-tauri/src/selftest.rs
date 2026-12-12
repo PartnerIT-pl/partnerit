@@ -1,19 +1,16 @@
-//! Self-test of the window: the page runs a scripted check (`PARTNERIT_SELFTEST_CASE` names the case: the real login against
-//! the server fixture, a start with a stored login, a revocation, offline starts, and the terminal panel steps) and
-//! reports to Rust, which prints one JSON object to stdout and ends the process with 0 or 1. Only with the
-//! `ui-selftest` feature and `PARTNERIT_UI_SELFTEST=1`. The login uses the test browser opener and token store of
-//! `selftest_login.rs`.
+//! Self-test of the window: the page runs a scripted check (`PARTNERIT_SELFTEST_CASE` names the case) and reports to Rust,
+//! which prints one JSON object to stdout and ends the process with 0 or 1. Only with the `ui-selftest` feature and
+//! `PARTNERIT_UI_SELFTEST=1`.
 //!
-//! The report is printed at exit, after the terminal core has been stopped, so the object also says whether the core
-//! process or its socket remained. A watchdog thread ends a hung run after [`LIMIT`] with a failure report.
-//! Nothing here takes screenshots; the page reads the DOM and the xterm buffer.
+//! The window of a self-test links a core of its own, with its directories under `PARTNERIT_SELFTEST_DIR`
+//! (`core_link::TestCore`). The test stops that core itself: the report is printed after the core has been stopped,
+//! so the object also says whether the core's process or its socket remained. A watchdog thread ends a hung run after
+//! [`LIMIT`] with a failure report. Nothing here takes screenshots; the page reads the DOM and the xterm buffer.
 //!
-//! The SSH case (`ssh`) gets a longer limit ([`LIMIT_SSH`]); its report also says whether an `ssh` process of the
-//! application or the password socket remained. Every event sent to the page is copied to
-//! `$PARTNERIT_SELFTEST_DIR/events.jsonl`, so the test can prove that no typed password was in one.
+//! Every event sent to the page is copied to `$PARTNERIT_SELFTEST_DIR/events.jsonl`, so the test can prove that no
+//! typed password was in one.
 
-use crate::pty_host::Manager;
-use crate::services::Services;
+use crate::core_link::CoreLink;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,24 +69,14 @@ pub fn selftest_config() -> Config {
     Config { enabled: enabled() && mode_restart_target().is_none(), lang_env: std::env::var("LANG").ok(), case: std::env::var("PARTNERIT_SELFTEST_CASE").ok() }
 }
 
-/// What is left of the core's session: (processes, socket present). The self-test uses it to prove that the end of
-/// the login left no terminal behind; it needs no login, unlike `terminal_list`.
+/// What is left of the self-test's core: (processes, socket present). The self-test uses it to prove that a change of
+/// the work mode stopped the core; it needs no login, unlike `terminal_list`.
 #[tauri::command]
 pub fn selftest_leftovers(app: AppHandle) -> Result<(usize, bool), crate::error::ApiError> {
     if !enabled() {
         return Err(crate::error::ApiError::new("not_available"));
     }
     Ok(leftovers(&app))
-}
-
-/// How many times the application asked for a browser in this run.
-#[tauri::command]
-pub fn selftest_browser_calls() -> Result<usize, crate::error::ApiError> {
-    #[cfg(feature = "ui-selftest")]
-    if enabled() {
-        return Ok(crate::selftest_login::browser_calls());
-    }
-    Err(crate::error::ApiError::new("not_available"))
 }
 
 /// The server address the script wants the page to type into the login screen (`PARTNERIT_SELFTEST_SERVER_URL`): the
@@ -108,7 +95,7 @@ pub fn selftest_server_url() -> Result<String, crate::error::ApiError> {
 pub fn selftest_signal(name: String) -> Result<(), crate::error::ApiError> {
     #[cfg(feature = "ui-selftest")]
     if enabled() {
-        crate::selftest_login::signal(&name);
+        crate::selftest_tools::signal(&name);
         return Ok(());
     }
     let _ = name;
@@ -197,10 +184,10 @@ pub fn restart_begins() {}
 /// The second process is told apart by `replaced_pid` (the first passes its pid in `PARTNERIT_SELFTEST_REPLACED_PID`).
 #[cfg(feature = "ui-selftest")]
 fn mode_restart_test(app: AppHandle) {
-    use crate::screen::Screen;
+    use crate::app_state::Screen;
     let Some(target) = mode_restart_target() else { return };
     std::thread::spawn(move || {
-        let controller = app.state::<Arc<crate::auth::Controller>>().inner().clone();
+        let controller = app.state::<Arc<crate::app_state::Controller>>().inner().clone();
         let started = std::time::Instant::now();
         let wait = |done: &dyn Fn() -> bool| {
             while !done() && started.elapsed() < Duration::from_secs(60) {
@@ -244,16 +231,16 @@ fn mode_restart_test(app: AppHandle) {
         });
         let _ = std::fs::write(dir.join("mode-first.json"), first.to_string());
         std::env::set_var("PARTNERIT_SELFTEST_REPLACED_PID", std::process::id().to_string());
-        if let Err(e) = controller.set_work_mode(target.as_str()) {
-            finish(&app, None, &format!("the mode restart test: the change to {} was refused: {}", target.as_str(), e.code));
+        if let Err(e) = tauri::async_runtime::block_on(controller.set_work_mode(target.as_str())) {
+            finish(&app, None, &format!("the mode restart test: the change to {} was refused: {}", target.as_str(), e.code()));
         }
         // A real restart does not return. Reaching this line means the change did nothing.
         finish(&app, None, "the mode restart test: the change returned without restarting");
     });
 }
 
-/// Called from the exit event. Ordinary runs end the services and stop the core; a self-test run also prints its report and
-/// exits.
+/// Called from the exit event. A self-test run prints its report (after stopping its core) and exits; every other run
+/// leaves its core running: the core keeps its sessions while no window is attached.
 pub fn on_exit(app: &AppHandle) {
     // A restart for the mode test ends this process without a report: the second process writes it.
     if enabled() && !RESTARTING.load(Ordering::SeqCst) {
@@ -263,12 +250,16 @@ pub fn on_exit(app: &AppHandle) {
     shut_down(app);
 }
 
-/// The end of the application: the services first (they end the SSH sessions in the core), then the core.
+/// The end of a self-test run: it stops its own core (the installed window never stops the account's core).
 pub fn shut_down(app: &AppHandle) {
-    if let Some(services) = app.try_state::<Arc<Services>>() {
-        services.close_blocking("the application window was closed");
+    if !enabled() {
+        return;
     }
-    partnerit_services::rt::block_on(app.state::<Arc<Manager>>().shutdown());
+    if let Some(core) = app.try_state::<Arc<CoreLink>>().and_then(|l| l.test_core().cloned()) {
+        if let Err(e) = crate::core_link::stop_core(&core.places()) {
+            eprintln!("[PartnerIT] the self-test's core did not stop: {e}");
+        }
+    }
 }
 
 /// Keeps a copy of an event sent to the page (self-test runs only).
@@ -290,20 +281,6 @@ pub fn record_event<S: Serialize>(event: &str, payload: &S) {
 #[cfg(not(feature = "ui-selftest"))]
 pub fn record_event<S: Serialize>(_event: &str, _payload: &S) {}
 
-/// After the services end: `ssh` processes of the application and whether the password socket is still there.
-#[cfg(feature = "ui-selftest")]
-fn ssh_leftovers(app: &AppHandle) -> Option<(usize, bool)> {
-    let services = app.try_state::<Arc<Services>>()?;
-    services.close_blocking("the application window was closed");
-    let state = crate::selftest_tools::settled_state(&services);
-    Some((state.ssh_processes, state.askpass_socket))
-}
-
-#[cfg(not(feature = "ui-selftest"))]
-fn ssh_leftovers(_app: &AppHandle) -> Option<(usize, bool)> {
-    None
-}
-
 fn finish(app: &AppHandle, page: Option<Value>, failure: &str) -> ! {
     if FINISHED.swap(true, Ordering::SeqCst) {
         // The other path (watchdog or exit event) is already finishing the process.
@@ -311,12 +288,8 @@ fn finish(app: &AppHandle, page: Option<Value>, failure: &str) -> ! {
             std::thread::sleep(Duration::from_secs(1));
         }
     }
-    // What the SSH layer leaves: measured after its end, before the core (which would end any ssh anyway) is stopped.
-    let ssh = ssh_leftovers(app);
     shut_down(app);
-    let (processes, socket) = leftovers(&app);
-    // Agent programs the window started that still run after the end (by exact pid and start time, never by name).
-    let agents_alive = app.try_state::<Arc<Services>>().map(|s| s.agent_processes_alive()).unwrap_or_default();
+    let (processes, socket) = leftovers(app);
     let mut obj = match page {
         Some(Value::Object(m)) => m,
         _ => serde_json::Map::new(),
@@ -325,14 +298,8 @@ fn finish(app: &AppHandle, page: Option<Value>, failure: &str) -> ! {
     if !failure.is_empty() {
         obj.insert("failure".into(), json!(failure));
     }
-    let ssh_clean = ssh.as_ref().is_none_or(|(p, s)| *p == 0 && !s);
-    let mut cleanup = json!({ "core_processes": processes, "socket_present": socket, "agent_processes": agents_alive });
-    if let Some((ssh_processes, askpass_socket)) = ssh {
-        cleanup["ssh_processes"] = json!(ssh_processes);
-        cleanup["askpass_socket_present"] = json!(askpass_socket);
-    }
-    obj.insert("cleanup".into(), cleanup);
-    let ok = page_ok && processes == 0 && !socket && ssh_clean && agents_alive.is_empty();
+    obj.insert("cleanup".into(), json!({ "core_processes": processes, "socket_present": socket }));
+    let ok = page_ok && processes == 0 && !socket;
     obj.insert("ok".into(), json!(ok));
     println!("{}", Value::Object(obj));
     use std::io::Write;
@@ -340,7 +307,10 @@ fn finish(app: &AppHandle, page: Option<Value>, failure: &str) -> ! {
     std::process::exit(if ok { 0 } else { 1 });
 }
 
-/// What is left of the pseudo-terminals: (running terminals, a socket present: always false, they are in this process).
+/// What is left of the self-test's core: (a core process, its socket present).
 fn leftovers(app: &AppHandle) -> (usize, bool) {
-    (partnerit_services::rt::block_on(app.state::<Arc<Manager>>().live_terminals()), false)
+    match app.try_state::<Arc<CoreLink>>().and_then(|l| l.test_core().cloned()) {
+        Some(core) => crate::core_link::leftovers(&core.places()),
+        None => (0, false),
+    }
 }

@@ -544,6 +544,11 @@ fn serve_main() -> i32 {
         login: config.server().map(|server| partnerit_core::login::LoginSettings::new(server, config.refresh_token().and_then(partnerit_core::login::RefreshTokenPlace::parse).unwrap_or(partnerit_core::login::RefreshTokenPlace::Window))),
         switches: config.switches(),
         display: config.display(),
+        work_mode: partnerit_core::work_mode::WorkModeConfig {
+            user_file: args.files.user.clone(),
+            server: config.server().map(str::to_string),
+            source: config.source(partnerit_core::config::Key::Server),
+        },
     };
     let program = match runtime.block_on(partnerit_core::Program::start(settings)) {
         Ok(p) => p,
@@ -559,12 +564,18 @@ fn serve_main() -> i32 {
     }
     log(&format!("serving {} as {}", program.socket().display(), program.core().instance));
     let why = runtime.block_on(async {
-        match stop_signals() {
-            Some(s) => s.await,
-            None => {
-                log("cannot install signal handlers");
-                "no signal handlers"
+        let signals = async {
+            match stop_signals() {
+                Some(s) => s.await,
+                None => {
+                    log("cannot install signal handlers");
+                    std::future::pending().await
+                }
             }
+        };
+        tokio::select! {
+            why = signals => why,
+            _ = program.stop_requested() => "the window changed the work mode",
         }
     });
     debug(&format!("stopping: {why}"));

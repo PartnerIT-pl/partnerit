@@ -7,19 +7,16 @@ publish.workspace = true
 description = "PartnerIT — desktop application"
 
 [features]
-# Development builds: bypasses the login. Absent from release builds:
-# scripts/check-release-has-no-test-driver.sh fails when a default-feature build has it enabled.
+# Development builds: the window works in the standalone mode without asking for a work mode. Absent from release
+# builds: scripts/check-release-has-no-test-driver.sh fails when a default-feature build has it enabled.
 dev-no-login = []
 # Without it a cargo build loads `devUrl` (the dev server) instead of the built page, even in release; the Tauri CLI
 # turns it on for `tauri build`.
 custom-protocol = ["tauri/custom-protocol"]
-# Scripted check of the window, run by the page when PARTNERIT_UI_SELFTEST=1. It goes through the real login: this feature
-# adds the test-only browser opener and token store (src/selftest_login.rs) and the test tuning of the renewal timers.
-# It implies the embedded page, so a plain `cargo build --release --features ui-selftest` is self-contained. It does
-# not imply dev-no-login.
-# It also turns on `partnerit-mcp/test-driver` for the test-only direct tool call of `src/selftest_tools.rs`; a default-feature
-# build has neither (checked by scripts/check-release-has-no-test-driver.sh).
-ui-selftest = ["custom-protocol", "partnerit-mcp/test-driver"]
+# Scripted check of the window, run by the page when PARTNERIT_UI_SELFTEST=1: the self-test's commands (src/selftest.rs,
+# src/selftest_tools.rs) and a core of its own under PARTNERIT_SELFTEST_DIR. It implies the embedded page, so a plain
+# `cargo build --release --features ui-selftest` is self-contained. It does not imply dev-no-login.
+ui-selftest = ["custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -27,18 +24,24 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 partnerit-i18n = { path = "../crates/i18n" }
+# The core's executable (`sidecar::locate`), the names of its commands (`dispatch::COMMANDS`), the page's error shape.
 partnerit-services = { path = "../crates/services" }
-partnerit-sidecar = { path = "../crates/sidecar" }
+# The window key's entry in the workstation's key store.
 partnerit-auth = { path = "../crates/auth" }
-partnerit-mcp = { path = "../crates/mcp" }
-partnerit-ssh = { path = "../crates/ssh" }
-partnerit-identity = { path = "../crates/identity" }
-partnerit-feed = { path = "../crates/feed" }
-partnerit-web = { path = "../crates/web" }
+# The link to the core: the window key, attach or start, pairing, commands, events, questions, terminal streams.
+partnerit-link = { path = "../crates/link" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+# The picture of a held web action arrives as base64 (the version partnerit-services uses).
+base64 = "0.23"
+# The terminal streams' window of unacknowledged chunks and the waits of the link (Tauri's runtime is tokio).
+tokio = { version = "1", features = ["sync", "time"] }
 # Validation of the server address (the same version that partnerit-auth uses).
 url = "=2.5.9"
+
+[target.'cfg(unix)'.dependencies]
+# The self-test stops its own core (kill).
+libc = "0.2"
 
 # A second start of the window focuses the first one and exits (job-8vg.27, see `single_instance` in main.rs). On Linux the
 # plugin uses the D-Bus session bus (zbus, already in the tree through the key ring) and starts normally without one.

@@ -14,6 +14,8 @@
 //!   lists the steps refused while no window was attached (`{operator_window, steps: [{kind, session, conversation,
 //!   at_ms, summary}]}`, oldest first, no secret in them) and `core_refused_steps_clear` empties that list once the
 //!   person has seen it (`{cleared}`).
+//! - `core_work_mode` and `core_work_mode_set`, the work mode as the window sees and changes it
+//!   ([`crate::work_mode`]); after a change has been answered the core stops.
 //! - `ui.call` of an `auth.*` command goes to the core's login ([`crate::login::call`]), never to the services'
 //!   commands: the services' command table has no such name, so an agent's MCP call cannot reach them.
 //! - `relay.open {target: "server"}` opens a TCP connection to the configured server's host and port (the window's
@@ -42,13 +44,35 @@ pub const REFUSED_STEPS: &str = "core_refused_steps";
 /// The command that empties the list of refused steps.
 pub const REFUSED_STEPS_CLEAR: &str = "core_refused_steps_clear";
 
+/// The work mode of the core and the way to stop it after a change ([`crate::work_mode`]).
+pub struct Mode {
+    pub config: crate::work_mode::WorkModeConfig,
+    pub stop: Arc<tokio::sync::Notify>,
+}
+
 /// Serves the requests of one link until it ends. `login` is `None` in the standalone mode; `window` names the window
 /// of the link (its key and transport) in the records of the core's own commands.
-pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mut requests: Requests, window: Value) {
+pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode>, mut requests: Requests, window: Value) {
     while let Some(req) = requests.recv().await {
-        let (commands, login, window) = (commands.clone(), login.clone(), window.clone());
+        let (commands, login, window, mode) = (commands.clone(), login.clone(), window.clone(), mode.clone());
         rt::spawn(async move {
             match req {
+                Request::Call(call) if call.command == crate::work_mode::STATUS => call.reply.ok(&serde_json::value::to_raw_value(&mode.config.status()).expect("serialises")),
+                Request::Call(call) if call.command == crate::work_mode::SET => {
+                    let changed = serde_json::from_str::<crate::work_mode::Change>(call.args.get())
+                        .map_err(invalid)
+                        .and_then(|change| crate::work_mode::apply(&mode.config, &commands.services, change));
+                    match changed {
+                        Ok(changed) => {
+                            call.reply.ok(&serde_json::value::to_raw_value(&json!({ "changed": changed })).expect("serialises"));
+                            if changed {
+                                // The answer is queued first; stopping ends everything the core runs.
+                                mode.stop.notify_one();
+                            }
+                        }
+                        Err(e) => call.reply.err(e.code, e.data),
+                    }
+                }
                 #[cfg(feature = "test-driver")]
                 Request::Call(call) if call.command == crate::test_driver::COMMAND => match crate::test_driver::call(&commands, &call.args).await {
                     Ok(result) => call.reply.ok(&result),

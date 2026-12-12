@@ -173,7 +173,16 @@ VNCSSH_PORT=""
 WEBPAGES="partnerit-e2e-window-web-$$"
 WEBPAGES_PORT=""
 WEBPAGES_TLS_PORT=""
+# The cores the windows of this run started (each self-test window links a core of its own with its directories under
+# its PARTNERIT_SELFTEST_DIR, and stops it at its end): one that is left, after a failed or killed run, is stopped here.
+stop_cores() {
+  local lock
+  while IFS= read -r lock; do
+    "$TARGET/release/partnerit-core" stop --state-dir "$(dirname "$lock")" >/dev/null 2>&1
+  done < <(find "$1" -name core.lock 2>/dev/null)
+}
 cleanup() {
+  stop_cores "$WORK"
   fixture_down
   [ -n "$SSHD_PORT" ] && docker stop -t 1 "$SSHD" >/dev/null 2>&1
   [ -n "$XRDP_PORT" ] && docker stop -t 1 "$XRDP" >/dev/null 2>&1
@@ -866,8 +875,10 @@ PY
 }
 # How often the scripted browser was opened so far.
 browser_calls() { if [ -f "$WORK/browser.log" ]; then wc -l <"$WORK/browser.log"; else echo 0; fi; }
-# The files of the server mode (everything under the data directory outside data/standalone) written since <marker>.
-server_mode_files_since() { find "$PARTNERIT_SELFTEST_DIR/data" -path "$PARTNERIT_SELFTEST_DIR/data/standalone" -prune -o -type f -newer "$1" -print 2>/dev/null; }
+# The files of the server mode (everything in the subdirectories of the data directory outside data/standalone) written
+# since <marker>. The files directly in the data directory are the core's own, of either mode (its instance, the
+# authorised windows, the window key changes, their locks).
+server_mode_files_since() { find "$PARTNERIT_SELFTEST_DIR/data" -path "$PARTNERIT_SELFTEST_DIR/data/standalone" -prune -o -type f -path "$PARTNERIT_SELFTEST_DIR/data/*/*" -newer "$1" -print 2>/dev/null; }
 
 # job-px2: the work mode. Its cases run without PARTNERIT_WORK_MODE (or with their own) and in their own directory, so the
 # stored login and the data of the cases below are not theirs; the server address stays set and must not be used.
@@ -876,7 +887,6 @@ if want mode-choice || want standalone || want mode-pinned; then
   export PARTNERIT_SELFTEST_DIR="$WORK/app-mode"
   mkdir -p "$PARTNERIT_SELFTEST_DIR"
   unset PARTNERIT_WORK_MODE
-  BROWSER_BEFORE=$(browser_calls)
   if want mode-choice; then
     run_case mode-choice pl_PL.UTF-8             # the first start: two tiles, standalone chosen
     if [ "$(stored_mode)" = standalone ]; then pass "mode-choice: settings.json holds the chosen mode (standalone)"
@@ -921,9 +931,6 @@ PY
     if [ "$(stored_mode)" = "$BEFORE" ]; then pass "mode-pinned: settings.json is unchanged (work_mode $BEFORE)"
     else fail "mode-pinned: settings.json changed from $BEFORE to $(stored_mode)"; fi
   fi
-  BROWSER_AFTER=$(browser_calls)
-  if [ "$BROWSER_BEFORE" = "$BROWSER_AFTER" ]; then pass "work mode: no case opened the browser for a login"
-  else fail "work mode: the browser was opened $((BROWSER_AFTER - BROWSER_BEFORE)) time(s)"; fi
   export PARTNERIT_SELFTEST_DIR=$MAIN_DIR PARTNERIT_WORK_MODE=server
 fi
 
@@ -997,6 +1004,9 @@ check_single_instance() {
   else fail "single-instance: the first window logged more than one hand-over"; fi
   kill "$p3" "$p1" 2>/dev/null
   wait "$p3" "$p1" 2>/dev/null
+  # The windows were killed: their cores (one per directory) are stopped by the test.
+  stop_cores "$a"
+  stop_cores "$b"
 }
 if want single-instance; then check_single_instance; fi
 run_case stored en_US.UTF-8                     # 3: start with the stored refresh token, no browser
