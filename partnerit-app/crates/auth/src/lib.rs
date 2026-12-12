@@ -26,4 +26,4 @@ pub use jwt::{verify_ticket, Expect, KeySet, Ticket, VerifyError};
 pub use login::{code_challenge, BrowserOpener, CancelToken};
 pub use partnerit_credentials::Secret;
 pub use session::{AuthConfig, AuthEvent, AuthManager, EndReason, EventSink, LogoutOutcome, Refusal, SessionState};
-pub use store::{KeyringTokenStore, MemoryTokenStore, TokenStore};
+pub use store::{KeyringTokenStore, MemoryTokenStore, TokenStore, WindowKeyEntry, WINDOW_KEY_ACCOUNT};

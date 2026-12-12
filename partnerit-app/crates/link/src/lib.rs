@@ -20,7 +20,12 @@
 //! ([`state_transport`]), the window sends its hello and signs the core's nonce, its instance id and the transport's
 //! binding value with its window key ([`WindowKeyPair`]), and the core checks the version, the signature and whether it
 //! accepts the key ([`Acceptor::accept`], [`WindowKeys`]). The core's end exists only after that
-//! ([`Verified::welcome`]); the window opens its end with [`connect`].
+//! ([`Verified::welcome`]); the window opens its end with [`connect`]. A window whose key the core does not accept yet
+//! pairs in the same handshake by proving a one-time code ([`pair`], [`pairing`]); on the local transport
+//! [`link_local`] does that by itself.
+//!
+//! The window side also keeps the window key: one Ed25519 pair per window installation, made at first use, its secret
+//! half in the workstation's key store ([`WindowKeyPair::load_or_create`], [`WindowKeyStore`]).
 //!
 //! Both ends ([`CoreEnd`], [`WindowEnd`]) run over any `AsyncRead + AsyncWrite` (a Unix socket, a named pipe, ssh's
 //! standard streams, a TLS stream, an RDP virtual channel) inside a tokio runtime, and depend on no window: the core
@@ -32,7 +37,10 @@ mod flow;
 pub mod frame;
 mod handshake;
 mod key;
+#[cfg(unix)]
+mod local;
 mod msg;
+pub mod pairing;
 mod sched;
 mod stream;
 mod window;
@@ -41,10 +49,14 @@ pub use crate::conn::{Log, Options, EVENTS_BACKLOG, MAX_VIEW_MESSAGE, TERMINAL_B
 pub use crate::core::{Asked, Call, CoreEnd, OpenStream, OpenView, Reply, Request, Requests};
 pub use crate::flow::WINDOW as CREDIT_WINDOW;
 pub use crate::handshake::{
-    connect, connect_stream, state_transport, window_handshake, Acceptor, AttemptLimits, Attempts, CoreConfig, CoreInfo, HandshakeError, Hello, Incoming,
-    Resume, Stated, Transport, Verified, Welcome, Welcomed, WindowHello, WindowKeys, CORE_TIME_LIMIT, MAX_HANDSHAKE_MESSAGE, VERSION, WINDOW_TIME_LIMIT,
+    connect, connect_stream, pair, pair_stream, state_transport, window_handshake, window_pairing_handshake, Acceptor, AttemptLimits, Attempts, CoreConfig,
+    CoreInfo, HandshakeError, Hello, Incoming, KeyChange, Resume, Stated, Transport, Verified, Welcome, Welcomed, WindowHello, WindowKeys, CORE_TIME_LIMIT,
+    MAX_HANDSHAKE_MESSAGE, MAX_KEY_CHANGES, VERSION, WINDOW_TIME_LIMIT,
 };
-pub use crate::key::{WindowKey, WindowKeyPair};
+pub use crate::key::{WindowKey, WindowKeyPair, WindowKeyStore};
+#[cfg(unix)]
+pub use crate::local::link_local;
+pub use crate::pairing::{CodeFile, PairingCode};
 pub use crate::msg::{Answer, CallError, CloseReason, EventItem, Lost, Question, QuestionEnded, QuestionEvent, StreamItem, ViewEvent, ViewItem, ViewMessage};
 pub use crate::sched::{is_whole_picture, PIECE, VIEW_WINDOW};
 pub use crate::stream::{ByteReceiver, ByteSender, ByteStream, CoreView, EventReceiver, FrameSender, PushError, WindowView};

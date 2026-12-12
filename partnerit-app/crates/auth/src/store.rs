@@ -1,4 +1,4 @@
-//! Where the refresh token lives: the operating system's key store in the product, memory in tests.
+//! Where the refresh token and the window key live: the operating system's key store in the product, memory in tests.
 
 use std::sync::Mutex;
 
@@ -88,5 +88,38 @@ impl TokenStore for KeyringTokenStore {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(map_keyring_error(error)),
         }
+    }
+}
+
+/// The account name of the window key's entry in the key store, next to the refresh token's entry of the same service.
+pub const WINDOW_KEY_ACCOUNT: &str = "window-key";
+
+/// The window key's entry: the secret half of the window's Ed25519 key ([`partnerit_link::WindowKeyPair`]) in a
+/// [`TokenStore`]. The product gives it `KeyringTokenStore::new(<service>, WINDOW_KEY_ACCOUNT)`, the tests a
+/// [`MemoryTokenStore`]. The key never leaves the workstation: it is not synchronised and not sent anywhere; the window
+/// sends only its public half (to the cores it pairs with, and to the server at an interactive login).
+pub struct WindowKeyEntry<S: TokenStore>(pub S);
+
+impl<S: TokenStore> partnerit_link::WindowKeyStore for WindowKeyEntry<S> {
+    fn load(&self) -> std::io::Result<Option<Secret>> {
+        self.0.load().map_err(|e| std::io::Error::other(e.to_string()))
+    }
+
+    fn save(&self, secret: &Secret) -> std::io::Result<()> {
+        self.0.save(secret).map_err(|e| std::io::Error::other(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use partnerit_link::WindowKeyPair;
+
+    #[test]
+    fn the_window_key_entry_keeps_one_key() {
+        let entry = WindowKeyEntry(MemoryTokenStore::new());
+        let first = WindowKeyPair::load_or_create(&entry).unwrap();
+        assert!(entry.0.load().unwrap().is_some());
+        assert_eq!(WindowKeyPair::load_or_create(&entry).unwrap().public(), first.public());
     }
 }

@@ -4,7 +4,9 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use partnerit_credentials::Secret;
 use std::fmt;
+use std::io;
 use zeroize::{Zeroize, Zeroizing};
 
 /// The public half of a window key. Its text form (`to_text`) is the 32 bytes in URL-safe base64 without padding.
@@ -84,6 +86,29 @@ impl WindowKeyPair {
 
     pub(crate) fn sign(&self, message: &[u8]) -> [u8; 64] {
         self.signing.sign(message).to_bytes()
+    }
+}
+
+/// Where a window keeps the secret half of its key: the workstation's key store in the product
+/// (`partnerit_auth::WindowKeyEntry`), memory in tests. The value is the 32 secret bytes in URL-safe base64 without
+/// padding.
+pub trait WindowKeyStore: Send + Sync {
+    fn load(&self) -> io::Result<Option<Secret>>;
+    /// Replaces the stored value.
+    fn save(&self, secret: &Secret) -> io::Result<()>;
+}
+
+impl WindowKeyPair {
+    /// The window's key pair from its store, made and stored at first use. A stored value that is not a key is an
+    /// error, never silently replaced: a new key would have to be paired again with every core.
+    pub fn load_or_create(store: &dyn WindowKeyStore) -> io::Result<WindowKeyPair> {
+        if let Some(stored) = store.load()? {
+            let secret: Zeroizing<[u8; 32]> = Zeroizing::new(decode(stored.expose()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the stored window key is not a key"))?);
+            return Ok(WindowKeyPair::from_secret_bytes(&secret));
+        }
+        let pair = WindowKeyPair::generate().map_err(|_| io::Error::other("the system random generator failed"))?;
+        store.save(&Secret::new(encode(pair.secret_bytes().as_slice())))?;
+        Ok(pair)
     }
 }
 

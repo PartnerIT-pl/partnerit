@@ -1,12 +1,14 @@
 //! The handshake that opens every link (`PROTOCOL.md`, section 2): the accepting side's statement of the transport,
 //! the window's hello, the core's nonce and instance id, the window key's signature over them and the transport's
 //! binding value, and the core's welcome. The core's end of a link exists only after it ([`Verified::welcome`]), so no
-//! call or stream of a window is acted on before its key has been proved.
+//! call or stream of a window is acted on before its key has been proved. A window whose key the core does not accept
+//! yet may pair in the same handshake by proving a pairing code ([`pair`], [`crate::pairing`]).
 
 use crate::conn::{Log, Options};
 use crate::core::{CoreEnd, Requests};
 use crate::frame::{self, DATA, HEADER_LEN};
 use crate::key::{self, WindowKey, WindowKeyPair};
+use crate::pairing::{self, CodeCheck, CodeFile, PairingCode, ProofInput, Role};
 use crate::msg::SecretIn;
 use crate::window::{Questions, WindowEnd};
 use partnerit_credentials::Secret;
@@ -86,6 +88,16 @@ pub enum HandshakeError {
     TooManyAttempts,
     /// The transport was stated on the stream where only the core may know it (`wss`).
     TransportRefused,
+    /// The window tried to pair, and its proof of the code does not check (the attempt is counted against the code).
+    WrongPairingCode,
+    /// The window tried to pair, and the core has no valid code (none issued, expired, spent, or this core does not
+    /// pair on this transport).
+    NoPairingCode,
+    /// The core could not read or write its pairing code.
+    PairingUnavailable,
+    /// The window's side of a pairing: the core's proof of the code does not check, so the core is not the one the
+    /// code came from.
+    BadPairingProof,
     /// The core refused the link: a refusal received by the window, or one the core's program gave
     /// ([`Verified::refuse`]).
     Refused { code: String, message: String },
@@ -102,6 +114,10 @@ impl HandshakeError {
             HandshakeError::KeyNotAccepted => "window_key_not_accepted",
             HandshakeError::TooManyAttempts => "too_many_attempts",
             HandshakeError::TransportRefused => "transport_refused",
+            HandshakeError::WrongPairingCode => "wrong_pairing_code",
+            HandshakeError::NoPairingCode => "no_pairing_code",
+            HandshakeError::PairingUnavailable => "pairing_unavailable",
+            HandshakeError::BadPairingProof => "bad_pairing_proof",
             HandshakeError::Refused { code, .. } => code,
         }
     }
@@ -118,6 +134,10 @@ impl HandshakeError {
             HandshakeError::KeyNotAccepted => "this core does not accept the window's key; pair the window first".into(),
             HandshakeError::TooManyAttempts => "too many handshakes; try again later".into(),
             HandshakeError::TransportRefused => "the transport cannot be stated on the stream".into(),
+            HandshakeError::WrongPairingCode => "the pairing code is wrong".into(),
+            HandshakeError::NoPairingCode => "this core has no valid pairing code; run `partnerit-core pair` on the core's computer".into(),
+            HandshakeError::PairingUnavailable => "the core could not read its pairing code".into(),
+            HandshakeError::BadPairingProof => "the core's proof of the pairing code does not check".into(),
             HandshakeError::Refused { message, .. } => message.clone(),
         }
     }
@@ -181,6 +201,19 @@ struct HelloIn {
     desktop: Option<Box<RawValue>>,
     #[serde(default)]
     x11: Option<Box<RawValue>>,
+    #[serde(default)]
+    pair: Option<PairIn>,
+}
+
+/// The hello's request to pair: the window's own nonce, so the core's proof of the code is fresh for the window too.
+#[derive(Deserialize)]
+struct PairIn {
+    nonce: String,
+}
+
+#[derive(Serialize)]
+struct PairOut {
+    nonce: String,
 }
 
 #[derive(Deserialize)]
@@ -207,6 +240,8 @@ struct HelloOut<'a> {
     desktop: Option<&'a RawValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     x11: Option<&'a RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pair: Option<PairOut>,
 }
 
 #[derive(Serialize)]
@@ -235,7 +270,47 @@ struct ProofMsg {
     #[serde(rename = "type")]
     kind: String,
     signature: String,
+    /// The window's proof of the pairing code, when its hello asked to pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pairing_proof: Option<String>,
 }
+
+/// The core's side of a pairing, sent before the welcome once the key is added. An object, so later transports can
+/// carry more in it (the core's certificate authority on WSS).
+#[derive(Serialize, Deserialize)]
+struct PairedMsg {
+    #[serde(rename = "type")]
+    kind: String,
+    /// The core's proof of the pairing code.
+    proof: String,
+}
+
+/// A pairing or a revocation of a window key on a core, as the welcome lists them for the windows that did not see
+/// them yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyChange {
+    /// `window_key_paired` or `window_key_revoked`: the kind of its audit record.
+    pub event: String,
+    /// The window key, in its text form.
+    pub key: String,
+    /// When, in Unix seconds.
+    pub at: u64,
+    /// The window id the pairing window gave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    /// The key's label in `authorized_windows`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The transport of the pairing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<Transport>,
+    /// Who made the change: `pairing` (a window paired), `confirmed` (a window paired and the attached window
+    /// confirmed it), `command` (`partnerit-core windows revoke`), `link` (the core).
+    pub by: String,
+}
+
+/// The most key changes one welcome lists (the newest); a welcome must stay under [`MAX_HANDSHAKE_MESSAGE`].
+pub const MAX_KEY_CHANGES: usize = 50;
 
 #[derive(Serialize)]
 struct WelcomeOut<'a> {
@@ -249,6 +324,8 @@ struct WelcomeOut<'a> {
     generation: u64,
     outlives_logout: bool,
     transports: &'a [Transport],
+    #[serde(skip_serializing_if = "<[KeyChange]>::is_empty")]
+    key_changes: &'a [KeyChange],
 }
 
 #[derive(Deserialize)]
@@ -260,6 +337,8 @@ struct WelcomeIn {
     generation: u64,
     outlives_logout: bool,
     transports: Vec<Transport>,
+    #[serde(default)]
+    key_changes: Vec<KeyChange>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -548,12 +627,21 @@ impl fmt::Debug for Hello {
     }
 }
 
+/// What a pairing handshake proved, kept until the core's program has added the key and the welcome goes out.
+struct PairingState {
+    code: PairingCode,
+    core_nonce: [u8; 32],
+    window_nonce: [u8; 32],
+    binding: Vec<u8>,
+}
+
 /// Accepts links for one core.
 #[derive(Clone)]
 pub struct Acceptor {
     config: Arc<CoreConfig>,
     keys: Arc<dyn WindowKeys>,
     attempts: Attempts,
+    codes: Option<CodeFile>,
 }
 
 impl fmt::Debug for Acceptor {
@@ -564,7 +652,15 @@ impl fmt::Debug for Acceptor {
 
 impl Acceptor {
     pub fn new(config: CoreConfig, keys: Arc<dyn WindowKeys>, attempts: Attempts) -> Acceptor {
-        Acceptor { config: Arc::new(config), keys, attempts }
+        Acceptor { config: Arc::new(config), keys, attempts, codes: None }
+    }
+
+    /// Lets windows pair with the code in `codes`: a window whose key is not accepted yet and whose hello asks to pair
+    /// is checked against it, and a match gives a [`Verified`] that [`Verified::is_pairing`]. Without it every
+    /// pairing is refused with `no_pairing_code`.
+    pub fn with_pairing(mut self, codes: CodeFile) -> Acceptor {
+        self.codes = Some(codes);
+        self
     }
 
     fn log(&self, line: &str) {
@@ -603,9 +699,10 @@ impl Acceptor {
         };
         drop(slot);
         match outcome {
-            Ok((transport, hello)) => {
-                self.log(&format!("handshake from {} over {transport}: window key {} verified", incoming.source, hello.key));
-                Ok(Verified { read, write, hello, transport, config: self.config.clone() })
+            Ok((transport, hello, pairing)) => {
+                let what = if pairing.is_some() { "proved the pairing code" } else { "verified" };
+                self.log(&format!("handshake from {} over {transport}: window key {} {what}", incoming.source, hello.key));
+                Ok(Verified { read, write, hello, transport, config: self.config.clone(), keys: self.keys.clone(), pairing })
             }
             Err(e) => {
                 self.attempts.failed(&incoming.source);
@@ -616,7 +713,7 @@ impl Acceptor {
         }
     }
 
-    async fn steps<R, W>(&self, read: &mut R, write: &mut W, incoming: &Incoming) -> Result<(Transport, Hello), HandshakeError>
+    async fn steps<R, W>(&self, read: &mut R, write: &mut W, incoming: &Incoming) -> Result<(Transport, Hello, Option<PairingState>), HandshakeError>
     where
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
@@ -660,6 +757,10 @@ impl Acceptor {
             Some(_) => return Err(HandshakeError::Malformed("the resumed session id is empty, too long or has control characters")),
             None => None,
         };
+        let window_nonce = match &h.pair {
+            Some(p) => Some(key::decode::<32>(&p.nonce).ok_or(HandshakeError::Malformed("the pairing nonce is not 32 bytes"))?),
+            None => None,
+        };
 
         let nonce = key::random32().map_err(|_| io_error(io::Error::other("the system random generator failed")))?;
         let challenge = ChallengeMsg { kind: "challenge".into(), nonce: key::encode(&nonce), instance: self.config.instance.clone() };
@@ -674,10 +775,33 @@ impl Acceptor {
         if !key.verify(&proof_message(&key, &nonce, &self.config.instance, &incoming.binding), &signature) {
             return Err(HandshakeError::BadSignature);
         }
-        if !self.keys.accepts(&key) {
-            return Err(HandshakeError::KeyNotAccepted);
+        let hello = Hello { window_id: h.window.id, key, resume, desktop: h.desktop, x11: h.x11 };
+        if self.keys.accepts(&hello.key) {
+            // A window that asked to pair with a key the core already accepts is simply welcomed; its code is not
+            // spent.
+            return Ok((transport, hello, None));
         }
-        Ok((transport, Hello { window_id: h.window.id, key, resume, desktop: h.desktop, x11: h.x11 }))
+        let Some(window_nonce) = window_nonce else { return Err(HandshakeError::KeyNotAccepted) };
+        let proof: [u8; 32] = p.pairing_proof.as_deref().and_then(key::decode).ok_or(HandshakeError::Malformed("a pairing hello needs a pairing proof"))?;
+        let Some(codes) = &self.codes else { return Err(HandshakeError::NoPairingCode) };
+        let input = ProofInput { key: &hello.key, core_nonce: &nonce, window_nonce: &window_nonce, instance: &self.config.instance, binding: &incoming.binding };
+        let mut matched = None;
+        let check = codes.check(|code| {
+            let ok = pairing::proof_checks(code, Role::Window, &input, &proof);
+            if ok {
+                matched = PairingCode::parse(code.as_str());
+            }
+            ok
+        });
+        match check {
+            Ok(CodeCheck::Matched) => {
+                let code = matched.expect("set by the match");
+                Ok((transport, hello, Some(PairingState { code, core_nonce: nonce, window_nonce, binding: incoming.binding.clone() })))
+            }
+            Ok(CodeCheck::Wrong) => Err(HandshakeError::WrongPairingCode),
+            Ok(CodeCheck::NoCode) => Err(HandshakeError::NoPairingCode),
+            Err(_) => Err(HandshakeError::PairingUnavailable),
+        }
     }
 }
 
@@ -702,16 +826,22 @@ pub struct Welcome {
     pub resume_token: Secret,
     /// The link's generation: it grows with every link to the core.
     pub generation: u64,
+    /// The pairings and revocations this window has not seen (at most [`MAX_KEY_CHANGES`], the newest).
+    pub key_changes: Vec<KeyChange>,
 }
 
-/// A handshake whose window key is proved and accepted. The core's program reads the hello, decides on the window
-/// session and then opens the link ([`Verified::welcome`]) or refuses it.
+/// A handshake whose window key is proved and accepted, or whose window proved the pairing code
+/// ([`Verified::is_pairing`]). The core's program reads the hello, decides on the window session and then opens the
+/// link ([`Verified::welcome`]) or refuses it. A pairing window is welcomed only once the program has added its key
+/// (after the confirmation in an attached window, outside the handshake's time limit).
 pub struct Verified<R, W> {
     read: R,
     write: W,
     hello: Hello,
     transport: Transport,
     config: Arc<CoreConfig>,
+    keys: Arc<dyn WindowKeys>,
+    pairing: Option<PairingState>,
 }
 
 impl<R, W> fmt::Debug for Verified<R, W> {
@@ -733,9 +863,26 @@ where
         self.transport
     }
 
+    /// Whether the window proved the pairing code rather than an accepted key: the core's program must add the key
+    /// (after asking an attached window to confirm) before it welcomes the window.
+    pub fn is_pairing(&self) -> bool {
+        self.pairing.is_some()
+    }
+
     /// Sends the welcome and opens the link: from here on the core's end reads the window's frames. Returns the hello
-    /// with the core's end.
+    /// with the core's end. A pairing window first gets the core's proof of the code (`paired`); it is welcomed only
+    /// when the core now accepts its key, and refused with `window_key_not_accepted` otherwise.
     pub async fn welcome(mut self, welcome: Welcome, opts: Options) -> Result<(Hello, CoreEnd, Requests), HandshakeError> {
+        if let Some(p) = self.pairing.take() {
+            if !self.keys.accepts(&self.hello.key) {
+                let e = HandshakeError::KeyNotAccepted;
+                refuse_and_close(&mut self.write, &e).await;
+                return Err(e);
+            }
+            let input = ProofInput { key: &self.hello.key, core_nonce: &p.core_nonce, window_nonce: &p.window_nonce, instance: &self.config.instance, binding: &p.binding };
+            let proof = pairing::prove(&p.code, Role::Core, &input);
+            write_message(&mut self.write, &PairedMsg { kind: "paired".into(), proof: key::encode(&proof) }).await?;
+        }
         let core = CoreInfo { instance: self.config.instance.clone(), host: self.config.host.clone(), account: self.config.account.clone(), version: VERSION.into() };
         let msg = WelcomeOut {
             kind: "welcome",
@@ -746,6 +893,7 @@ where
             generation: welcome.generation,
             outlives_logout: self.config.outlives_logout,
             transports: &self.config.transports,
+            key_changes: &welcome.key_changes,
         };
         write_message(&mut self.write, &msg).await?;
         let (end, requests) = CoreEnd::from_parts(self.read, self.write, opts);
@@ -795,6 +943,10 @@ pub struct Welcomed {
     pub generation: u64,
     pub outlives_logout: bool,
     pub transports: Vec<Transport>,
+    /// Whether this handshake paired the window's key (and the core proved that it knows the code).
+    pub paired: bool,
+    /// The pairings and revocations on this core that no window has seen yet, newest last.
+    pub key_changes: Vec<KeyChange>,
 }
 
 /// Runs the window's side of the handshake on a stream and leaves the stream at the link's first frame. `binding` is
@@ -805,18 +957,37 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    match timeout(time_limit, window_steps(read, write, hello, binding)).await {
+    match timeout(time_limit, window_steps(read, write, hello, None, binding)).await {
         Ok(r) => r,
         Err(_) => Err(HandshakeError::Timeout),
     }
 }
 
-async fn window_steps<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, binding: &[u8]) -> Result<Welcomed, HandshakeError>
+/// Runs the window's side of a pairing handshake: like [`window_handshake`], and when the core does not accept the
+/// window's key yet, the window proves `code` and the core proves it back before its welcome. A core that already
+/// accepts the key welcomes the window without spending the code ([`Welcomed::paired`] is false). `time_limit` must
+/// allow for a confirmation in an attached window ([`crate::pairing::PAIRING_TIME_LIMIT`]).
+pub async fn window_pairing_handshake<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, code: &PairingCode, binding: &[u8], time_limit: Duration) -> Result<Welcomed, HandshakeError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    match timeout(time_limit, window_steps(read, write, hello, Some(code), binding)).await {
+        Ok(r) => r,
+        Err(_) => Err(HandshakeError::Timeout),
+    }
+}
+
+async fn window_steps<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, code: Option<&PairingCode>, binding: &[u8]) -> Result<Welcomed, HandshakeError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let key = hello.key.public();
+    let window_nonce = match code {
+        Some(_) => Some(key::random32().map_err(|_| io_error(io::Error::other("the system random generator failed")))?),
+        None => None,
+    };
     let msg = HelloOut {
         kind: "hello",
         version: VERSION,
@@ -824,6 +995,7 @@ where
         resume: hello.resume.map(|r| ResumeOut { session: &r.session, token: &r.token }),
         desktop: hello.desktop,
         x11: hello.x11,
+        pair: window_nonce.map(|n| PairOut { nonce: key::encode(&n) }),
     };
     write_message(write, &msg).await?;
 
@@ -837,11 +1009,30 @@ where
     }
     let nonce: [u8; 32] = key::decode(&c.nonce).ok_or(HandshakeError::Malformed("the nonce is not 32 bytes"))?;
     let signature = hello.key.sign(&proof_message(&key, &nonce, &c.instance, binding));
-    write_message(write, &ProofMsg { kind: "proof".into(), signature: key::encode(&signature) }).await?;
+    let pairing = match (code, &window_nonce) {
+        (Some(code), Some(window_nonce)) => Some((code, ProofInput { key: &key, core_nonce: &nonce, window_nonce, instance: &c.instance, binding })),
+        _ => None,
+    };
+    let pairing_proof = pairing.as_ref().map(|(code, input)| key::encode(&pairing::prove(code, Role::Window, input)));
+    write_message(write, &ProofMsg { kind: "proof".into(), signature: key::encode(&signature), pairing_proof }).await?;
 
-    let m = read_message(read).await?;
+    let mut m = read_message(read).await?;
     if let Some(e) = refusal_of(&m) {
         return Err(e);
+    }
+    let mut paired = false;
+    if message_type(&m).as_deref() == Some("paired") {
+        let Some((code, input)) = &pairing else { return Err(HandshakeError::Malformed("the core sent `paired` to a window that did not ask to pair")) };
+        let p: PairedMsg = serde_json::from_slice(&m).map_err(|_| HandshakeError::Malformed("`paired` does not have the expected shape"))?;
+        let proof: [u8; 32] = key::decode(&p.proof).ok_or(HandshakeError::BadPairingProof)?;
+        if !pairing::proof_checks(code, Role::Core, input, &proof) {
+            return Err(HandshakeError::BadPairingProof);
+        }
+        paired = true;
+        m = read_message(read).await?;
+        if let Some(e) = refusal_of(&m) {
+            return Err(e);
+        }
     }
     if message_type(&m).as_deref() != Some("welcome") {
         return Err(HandshakeError::Malformed("expected the welcome"));
@@ -861,6 +1052,8 @@ where
         generation: w.generation,
         outlives_logout: w.outlives_logout,
         transports: w.transports,
+        paired,
+        key_changes: w.key_changes,
     })
 }
 
@@ -882,4 +1075,24 @@ where
 {
     let (r, w) = tokio::io::split(stream);
     connect(r, w, hello, binding, time_limit, opts).await
+}
+
+/// Runs the window's side of a pairing handshake ([`window_pairing_handshake`]) and opens the link.
+pub async fn pair<R, W>(mut read: R, mut write: W, hello: &WindowHello<'_>, code: &PairingCode, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let welcomed = window_pairing_handshake(&mut read, &mut write, hello, code, binding, time_limit).await?;
+    let (end, questions) = WindowEnd::from_parts(read, write, opts);
+    Ok((welcomed, end, questions))
+}
+
+/// [`pair`] over one byte stream.
+pub async fn pair_stream<S>(stream: S, hello: &WindowHello<'_>, code: &PairingCode, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (r, w) = tokio::io::split(stream);
+    pair(r, w, hello, code, binding, time_limit, opts).await
 }

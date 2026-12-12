@@ -9,6 +9,8 @@ description = "OAuth 2.0 login with PKCE, the offline ticket and its background 
 [dependencies]
 partnerit-credentials = { path = "../credentials" }
 partnerit-i18n = { path = "../i18n" }
+# The window key's type and its store trait (src/store.rs, `WindowKeyEntry`).
+partnerit-link = { path = "../link" }
 base64 = "0.23"
 ed25519-dalek = "3"
 getrandom = "0.3"

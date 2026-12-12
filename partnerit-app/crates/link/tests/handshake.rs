@@ -69,7 +69,7 @@ async fn a_window_with_an_accepted_key_is_welcomed_and_its_link_works() {
         let r = h.resume.as_ref().unwrap();
         assert_eq!((r.session.as_str(), r.token.expose()), ("ws-0", "visibly-fake-old-token"));
         assert_eq!(h.desktop.as_ref().unwrap().get(), r#"{"DISPLAY":":0"}"#);
-        let welcome = Welcome { window_session: "ws-0".into(), resume_token: Secret::new(TOKEN), generation: 7 };
+        let welcome = Welcome { window_session: "ws-0".into(), resume_token: Secret::new(TOKEN), generation: 7, key_changes: Vec::new() };
         verified.welcome(welcome, Options::default()).await.unwrap()
     };
     let (window_side, (_, core, mut requests)) = tokio::join!(window_side, core_side);

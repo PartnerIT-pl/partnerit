@@ -31,7 +31,7 @@ core -> window           {"type":"challenge","nonce":"<32 random bytes>","instan
 window -> core           {"type":"proof","signature":"<64 bytes>"}
 core -> window           {"type":"welcome","core":{"instance":"…","host":"…","account":"…","version":"0.1.0"},
                           "transport":"ssh","window_session":"ws-…","resume_token":"<fresh token>","generation":7,
-                          "outlives_logout":true,"transports":["local","ssh"]}
+                          "outlives_logout":true,"transports":["local","ssh"],"key_changes":[…]}
 either step, core -> window  {"type":"refused","code":"…","message":"…","versions":{"core":"…","window":"…"}}
 ```
 
@@ -78,11 +78,60 @@ asked about a key whose holder has not proved it.
 accepting side stated. `window_session` is the window session the link is attached to: the resumed one, or a new one.
 `resume_token` is a fresh token for that session. `generation` is the link's generation, which grows with every link to
 the core. `outlives_logout` says whether the core will outlive the account's logout. `transports` lists the transports
-the core offers. The window checks that `core.instance` is the one it signed and that `core.version` is its own. The
+the core offers. `key_changes` (left out when empty) lists the pairings and revocations of window keys that no other
+window has seen yet, oldest first, at most 50: `{event, key, at, window?, label?, transport?, by}`, where `event` is
+`window_key_paired` or `window_key_revoked` (the kind of the change's audit record), `at` is in Unix seconds and `by`
+is `pairing` (no window was attached), `confirmed` (the attached window confirmed it) or `command` (`partnerit-core
+windows revoke`). A change leaves the list once a window with another key than the one it is about has been welcomed
+with it. The window checks that `core.instance` is the one it signed and that `core.version` is its own. The
 link's frames (section 3) start with the next byte in both directions; a window may send its first call right behind
 its proof, and the core reads it once the welcome has gone out.
 
 The core's program may still refuse a proved window (`Verified::refuse`) with a code and a message of its own.
+
+**Pairing.** A core accepts a window key only after a pairing, which runs inside the handshake. `partnerit-core pair`
+issues a one-time code: 16 characters of Crockford's base32 (`0-9`, `A-Z` without `I`, `L`, `O`, `U`), 80 random bits,
+valid 10 minutes, at most five attempts; a new code replaces the previous one. It is kept in the code file
+`pairing_code` (mode 0600) in the core's private runtime directory, the directory of its socket. A person types it
+grouped as `ABCD-EFGH-JKMN-PQRS`; case, dashes and spaces do not matter, and `I`, `L` are read as `1`, `O` as `0`.
+
+```
+window -> core   {"type":"hello", …, "pair":{"nonce":"<32 random bytes of the window>"}}
+core -> window   {"type":"challenge", …}
+window -> core   {"type":"proof","signature":"…","pairing_proof":"<32 bytes>"}
+core -> window   {"type":"paired","proof":"<32 bytes>"}          (then the welcome, or a refusal)
+```
+
+Both proofs are HMAC-SHA256 keyed with the code's 16 canonical characters (ASCII) over:
+
+```
+"PartnerIT link: pairing code proof\0"
+|| u32 LE length || the role: "window" or "core"
+|| u32 LE length || the window's public key (32 bytes)
+|| u32 LE length || the core's nonce (32 bytes)
+|| u32 LE length || the window's nonce (32 bytes)
+|| u32 LE length || the core's instance id (UTF-8)
+|| u32 LE length || the transport's binding value
+```
+
+The core checks the signature first, as for every hello. When it already accepts the key, the window is welcomed
+without `paired`, and the code is not spent. Otherwise it checks the window's proof against the code file: each check
+counts one attempt (written before the comparison, under a lock), a match spends the code, and the fifth wrong attempt
+spends it too. A wrong proof is refused with `wrong_pairing_code`; no valid code with `no_pairing_code`. A matching
+proof leaves the decision to the core's program: while a paired window is attached, the program asks it to confirm
+(question kind `pairing`, section 5.5) outside the handshake's 10-second limit, for at most 2 minutes, and refuses with
+`pairing_declined` unless the answer is `confirm`. It then adds the key to `authorized_windows`, writes the audit
+record `window_key_paired`, and sends `paired` with its own proof before the welcome; the window checks it
+(`bad_pairing_proof` otherwise) and so knows the core holds the code. `paired` is an object so that later transports can
+carry more in it. A pairing window waits up to 150 seconds for the welcome (`PAIRING_TIME_LIMIT`).
+
+Who carries the code: on the local transport the window reads it from the code file (or issues one there, as `pair`
+does) after the socket's owner checked out, and the person types nothing (`link_local`); over SSH and RDP the window
+runs `partnerit-core pair` in its own login; over WSS the person types it.
+
+**The window key.** One Ed25519 key pair per window installation, made at first use; its secret half stays in the
+workstation's key store (`WindowKeyPair::load_or_create` over a `WindowKeyStore`), and only the public half leaves the
+workstation.
 
 **Resume tokens are secrets.** Neither end logs or formats them (`Debug` shows `Secret(hidden)`). Each end builds the
 hello and the welcome in a buffer reserved in advance that never grows, and zeroes it once written; received handshake
@@ -111,6 +160,10 @@ The window gives up after 30 seconds by default (the accepting side may have to 
 | `window_key_not_accepted` | the signature checks, but the core does not accept the key |
 | `too_many_attempts` | the source is over its limit |
 | `handshake_timeout` | the time limit passed |
+| `wrong_pairing_code` | the window's proof of the pairing code does not check |
+| `no_pairing_code` | the window asked to pair, and the core has no valid code |
+| `pairing_unavailable` | the core could not read or write its code file or `authorized_windows` |
+| `pairing_declined` | the attached window did not confirm the pairing |
 | any other | the core's program refused the proved window |
 
 ## 3. Frames
@@ -227,7 +280,9 @@ replaced, so the window of `desktop_view.rs` and the link's window agree.
 ```
 
 The core asks; `id` is unique on the link, `kind` is one of `ssh_password`, `host_key`, `su_password`,
-`rdp_certificate`, `rdp_password`, `vnc_password`, the web kinds and `approval`; `payload` is what the window shows. The
+`rdp_certificate`, `rdp_password`, `vnc_password`, the web kinds, `approval` and `pairing` (another window proved a
+pairing code while this one is attached; the payload is `{key, window, transport}` and the choices are `confirm` and
+`decline`); `payload` is what the window shows. The
 window answers with a `choice` and, for a credential, a `value`. The core sends `withdrawn` when it no longer waits (the
 question was dropped, answered elsewhere, timed out, or its session ended); an answer to a question that is not open is
 ignored. With no window attached the core does not ask.

@@ -26,7 +26,7 @@ pub fn incoming(source: &str) -> Incoming {
 }
 
 pub fn welcome() -> Welcome {
-    Welcome { window_session: "ws-1".into(), resume_token: Secret::new(TOKEN), generation: 1 }
+    Welcome { window_session: "ws-1".into(), resume_token: Secret::new(TOKEN), generation: 1, key_changes: Vec::new() }
 }
 
 pub fn hello<'a>(key: &'a WindowKeyPair) -> WindowHello<'a> {

@@ -11,7 +11,8 @@ description = "The link between a PartnerIT window and a partnerit-core: framing
 # streams, a TLS stream, an RDP virtual channel).
 [dependencies]
 partnerit-credentials = { path = "../credentials" }
-tokio = { version = "1", features = ["rt", "io-util", "sync", "time", "macros"] }
+# `net`: the window's side of the local transport (src/local.rs) connects to the core's socket.
+tokio = { version = "1", features = ["rt", "io-util", "sync", "time", "macros", "net"] }
 serde = { version = "1", features = ["derive"] }
 # `raw_value`: command arguments, results and event payloads pass through the link as the JSON text they were
 # serialised to, never re-parsed.
@@ -22,6 +23,14 @@ zeroize = "=1.9.2"
 ed25519-dalek = "3"
 getrandom = "0.3"
 base64 = "0.23"
+# Pairing: the code proofs are HMAC-SHA256 keyed with the code (the versions already in the workspace lock file).
+hmac = "0.13"
+sha2 = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+# The window checks that the core's socket belongs to this account (geteuid).
+libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util"] }
+tempfile = "3"
