@@ -41,9 +41,21 @@ export interface AppState {
   server: { url: string | null; source: 'environment' | 'file' | 'none'; error: string | null; editable: boolean }
   /** False when the system key store is not used: the user logs in at every start. */
   persistent_store: boolean
+  /** The link to the active core (src-tauri/src/core_link.rs, `LinkState`). */
+  core: CoreLinkState
   /** The id of the active core on the list of cores (`cores_list`); null while there is none. */
   active_core: string | null
 }
+
+/**
+ * Where the link to the active core stands. `failed` carries a code (`cores.link.<code>`) and an English detail that may
+ * name hosts or versions; `core_link_lost` is a link that was up and ended.
+ */
+export type CoreLinkState =
+  | { state: 'none' }
+  | { state: 'connecting' }
+  | { state: 'linked'; instance: string; host: string; account: string; outlives_logout: boolean; paired: boolean; key_changes: number }
+  | { state: 'failed'; code: string; detail: string }
 
 /** One core on the window's list (src-tauri/src/cores.rs). The local core has the id `local` and no name. */
 export interface CoreRow {

@@ -239,6 +239,8 @@ const LINT = `(() => {
   const name = (e) => e.dataset?.testid || e.id || (e.getAttribute?.('aria-label') ?? '') || (e.textContent || '').trim().slice(0, 28) || e.tagName
   const visible = (e) => {
     const r = e.getBoundingClientRect()
+    // The content of a closed <details> keeps its box but is not painted.
+    if (e.closest('details:not([open]) > :not(summary)')) return false
     return r.width > 1.5 && r.height > 1.5 && getComputedStyle(e).visibility !== 'hidden'
   }
   const scrollParent = (e) => {
@@ -601,6 +603,23 @@ const VIEWS = [
   ['tools-retry-ok', 'tools=audit_locked&toolsretry=ok'],
   ['tools-starting', 'tools=starting'],
   ['tools-agent-refused', 'tools=audit_locked&agenterror=tools&tab=3'],
+  // The PartnerIT cores: the registration's steps on its own screen, the list in the settings and its questions.
+  ['core-setup', 'screen=core-setup'],
+  ['core-setup-missing', 'screen=core-setup&setup=choose-missing'],
+  ['core-setup-local', 'screen=core-setup&setup=local-missing'],
+  ['core-setup-wss', 'screen=core-setup&setup=wss-filled'],
+  ['core-setup-wss-errors', 'screen=core-setup&setup=wss-errors'],
+  ['core-setup-wss-wrong', 'screen=core-setup&setup=wss-wrong'],
+  ['core-setup-pairing', 'screen=core-setup&setup=pairing'],
+  ['core-setup-ssh', 'screen=core-setup&setup=ssh-warn'],
+  ['cores-list', 'dialog=cores&cores=many'],
+  ['cores-list-failed', 'screen=login&dialog=cores&cores=remote&link=untrusted_certificate'],
+  ['core-add', 'dialog=core-add&cores=many'],
+  ['core-add-wss', 'dialog=core-add&cores=many&setup=wss-filled'],
+  ['core-remove', 'dialog=core-remove&cores=many'],
+  ['core-remove-force', 'dialog=core-remove-force&cores=many&unpair=fail'],
+  ['core-repair', 'screen=login&dialog=core-repair&cores=remote&link=untrusted_certificate'],
+  ['core-indicator', 'tab=1&cores=remote'],
 ]
 const VARIANTS = [
   ['light', { dark: false }, ''],
@@ -620,7 +639,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
+const CRAMPED = new Set(['core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1449,6 +1468,62 @@ async function keyChecks(mode, extra) {
     await open(`mode=standalone&pinned=1&dialog=settings${extra}`)
     ok(await evaluate(`[...document.querySelectorAll('[data-testid=work-mode-setting] input')].every((r) => r.matches(':disabled'))`), 'a mode set by the environment is shown read-only', 'a radio button is enabled')
     ok((await active()) === 'settings-close' && !(await shown('work-mode-change')), 'with the keyboard on Close and no change button', await active())
+  })
+
+  // The PartnerIT cores: the registration's steps, the list in the settings and the question before removing a core.
+  await group(mode, 'the PartnerIT cores', async (ok) => {
+    const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
+    await open(`screen=core-setup${extra}`)
+    ok((await active()) === 'core-register-title', 'the registration opens with the keyboard on its heading', await active())
+    await key('Tab')
+    ok((await evaluate(`document.activeElement?.name`)) === 'core-kind', 'Tab enters the group of ways', await active())
+    await key('ArrowDown')
+    ok((await evaluate(`document.querySelector('[data-testid=core-kind-radio-wss]').checked`)), 'ArrowDown chooses the next way (WSS)', 'not chosen')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-register][data-step=wss]')`)
+    await sleep(200)
+    ok((await active()) === 'core-register-title', 'Enter goes to the next step, with the keyboard on its heading', await active())
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=core-host]'); f.value = 'jump.example.test'; f.dispatchEvent(new Event('input')) })()`)
+    await evaluate(`document.querySelector('[data-testid=core-account]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok((await active()) === 'core-account' && (await shown('core-account-error')), 'an empty account: Enter puts the keyboard on it with its error', await active())
+    ok((await calls('core_register_wss')) === '[]', 'and nothing is sent', await calls('core_register_wss'))
+    await evaluate(`document.querySelector('[data-testid=core-register-back]').click()`)
+    await sleep(200)
+    await evaluate(`document.querySelector('[data-testid=core-register-submit]').click()`)
+    await waitFor(`document.querySelector('[data-testid=core-register][data-step=wss]')`)
+    ok((await evaluate(`document.querySelector('[data-testid=core-host]').value`)) === 'jump.example.test', 'Back and Continue keep what was typed', 'lost')
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=core-code]'); f.focus(); f.value = 'fake'; f.dispatchEvent(new Event('input')); f.value = 'fakec0de'; f.dispatchEvent(new Event('input')) })()`)
+    ok((await evaluate(`document.querySelector('[data-testid=core-code]').value`)) === 'FAKE-C0DE', 'the code is grouped as it is typed', await evaluate(`document.querySelector('[data-testid=core-code]').value`))
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=core-code]'); f.value = 'FAKE-C0DE-0000-0001'; f.dispatchEvent(new Event('input')); const a = document.querySelector('[data-testid=core-account]'); a.value = 'operator'; a.dispatchEvent(new Event('input')) })()`)
+    await evaluate(`document.querySelector('[data-testid=core-register-submit]').click()`)
+    await sleep(300)
+    ok((await count('core_register_wss')) === 1 && (await evaluate(`document.querySelector('[data-testid=core-code]')?.value ?? ''`)) === '', 'sending pairs once and empties the code field', `${await count('core_register_wss')} call(s)`)
+
+    // The list in the settings, opened from the status bar's core indicator, then the question before removing.
+    await open(`tab=1&cores=many${extra}`)
+    await evaluate(`document.querySelector('[data-testid=core-indicator]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=cores-setting]')`)
+    await sleep(300)
+    ok((await active()) === 'cores-legend', 'the core indicator opens the settings with the keyboard on the cores', await active())
+    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-remove-entry]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-remove]')`)
+    await sleep(200)
+    ok((await active()) === 'core-remove-cancel', 'Remove… asks first, with Cancel focused', await active())
+    await key('Escape')
+    await sleep(300)
+    ok(!(await shown('core-remove')) && (await calls('core_unregister')) === '[]', 'Escape cancels and removes nothing', await calls('core_unregister'))
+    ok((await active()) === 'core-remove-entry', 'and the keyboard is back on Remove…', await active())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-remove]')`)
+    await key('Tab')
+    await key('Enter')
+    await sleep(400)
+    ok((await calls('core_unregister')) === JSON.stringify([{ id: 'wss:operator@jump.example.test:7443', force: false }]), 'Tab and Enter remove the core, without force', await calls('core_unregister'))
+    ok((await evaluate(`document.querySelectorAll('[data-testid=core-row]').length`)) === 2, 'and the list loses its row', 'still there')
   })
 
   // Following the Omarchy theme (desktop-theme.ts): the switch in the settings, reached and turned with the keyboard.

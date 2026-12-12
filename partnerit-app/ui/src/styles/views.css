@@ -370,6 +370,313 @@
   margin-inline-start: calc(1em + var(--space-2));
 }
 
+/* ---- PartnerIT cores: the registration (CoreRegister.vue) on its own screen and in a dialog, the list in the
+   settings (CoresSetting.vue), the screen of a failed link (CoreLinkFailed.vue). Quiet: plain rows and fields, a line
+   between parts, no card around the form. */
+
+.core-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  inline-size: min(100%, 36rem);
+}
+
+.core-register {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+
+.core-register-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.core-register-head > h2 {
+  font-size: var(--text-lg);
+}
+
+/* Where the core runs: one radio group, a row per way, the whole row the click target. The chosen row has the accent
+   on its edge; the radio button is the mark that does not depend on colour. */
+.core-kinds {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.core-kind {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .core-kind:hover {
+    border-color: var(--border-strong);
+  }
+}
+
+.core-kind[data-checked='true'] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.core-kind > .icon {
+  color: var(--text-muted);
+}
+
+.core-kind-title {
+  font-weight: var(--weight-strong);
+}
+
+.core-kind-hint {
+  grid-column: 3;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+@supports selector(:has(a)) {
+  :root:not(.no-enhance) .core-kind:has(input:focus-visible) {
+    outline: var(--focus-width) solid var(--focus);
+    outline-offset: var(--focus-offset);
+  }
+
+  :root:not(.no-enhance) .core-kind input:focus-visible {
+    outline: none;
+  }
+}
+
+/* Two short fields side by side while each keeps a readable width, one under the other otherwise. */
+.field-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: var(--space-3) var(--space-4);
+  align-items: start;
+}
+
+/* The pairing code: one field, wide enough for the 19 characters of its four groups, spaced so the groups read
+   apart (forms/sms-otp-form). It never falls below the size the WebView zooms at. The field's own font rule (.input
+   inherits the font) would undo .mono, so the monospace face is set here: the width in ch counts its characters. */
+.pairing-code {
+  font-family: var(--font-mono);
+  inline-size: min(100%, calc(19ch * 1.25 + 2 * var(--space-2) + 2px));
+  font-size: max(1rem, var(--text-lg));
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.pairing-code::placeholder {
+  letter-spacing: 0.12em;
+  text-transform: none;
+}
+
+.input-short {
+  inline-size: min(100%, 8rem);
+}
+
+.core-more > summary {
+  inline-size: fit-content;
+  min-block-size: var(--target-size);
+  align-content: center;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.core-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-block-start: var(--space-2);
+}
+
+/* A hint that has become a warning (a forwarding switched on): the warning's colour and icon, and still words. */
+.field-hint[data-tone='warning'] {
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-start;
+  color: var(--warning);
+}
+
+/* The icon stands beside the text, so a wrapped line starts under the first line's words, not under the icon. */
+.field-hint > .icon {
+  flex: none;
+  margin-block-start: 0.15em;
+}
+
+.core-register-busy {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.core-register-busy > .loading {
+  padding: 0;
+}
+
+.core-register > .message:focus {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
+
+/* A command in a sentence is not broken at its hyphens. */
+.core-command {
+  white-space: nowrap;
+}
+
+/* A host, an account, a destination: data, wrapped anywhere rather than cut off. */
+.core-literal {
+  overflow-wrap: anywhere;
+}
+
+/* The list of cores: a row per core, its icon, its words and its actions; a line between rows, no card. */
+.core-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block: var(--border-width) solid var(--border);
+}
+
+.core-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-1) var(--space-3);
+  padding-block: var(--space-3);
+}
+
+.core-row + .core-row {
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+.core-row > .icon {
+  margin-block-start: 0.2em;
+  color: var(--text-muted);
+}
+
+.core-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.core-row-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-weight: var(--weight-strong);
+  overflow-wrap: anywhere;
+}
+
+.core-row-name > .badge {
+  font-weight: 400;
+}
+
+.core-row-meta {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.core-row-link {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+.core-row-link > .icon {
+  flex: none;
+  margin-block-start: 0.15em;
+}
+
+.core-row-link-state {
+  font-weight: var(--weight-strong);
+}
+
+.core-row-link[data-tone='success'] > .icon {
+  color: var(--success);
+}
+
+.core-row-link[data-tone='warning'] {
+  color: var(--warning);
+}
+
+.core-row-link[data-tone='danger'] {
+  color: var(--danger);
+}
+
+.core-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+/* A small window or large text: the actions go under the row's words. */
+@media (max-width: 48rem) {
+  .core-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .core-row-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}
+
+/* The live status of the list says nothing until an action has done something. */
+.setting-state:empty {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* The core's name in the status bar gives way before the other items do: the end of the bar may shrink, only the
+   indicator shrinks in it, and its name is cut with an ellipsis (the whole name is in the settings it opens). */
+.statusbar-end:has(> .core-indicator) {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+}
+
+.statusbar-end > .status-item {
+  flex: none;
+}
+
+.statusbar-end > .core-indicator {
+  flex: 0 1 auto;
+  min-inline-size: 3em;
+}
+
+.core-indicator > * {
+  flex: none;
+}
+
+.core-indicator > .core-indicator-name {
+  flex: 0 1 auto;
+  min-inline-size: 1.5em;
+  max-inline-size: 16em;
+}
+
+@media (forced-colors: active) {
+  .core-kind[data-checked='true'] {
+    border-color: Highlight;
+  }
+}
+
 /* ---- the workspace shell: top bar, work area, status bar */
 
 .shell {

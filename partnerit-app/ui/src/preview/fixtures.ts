@@ -6,6 +6,8 @@ import type {
   AgentView,
   AppState,
   AuditFacets,
+  CoreRow,
+  CoresView,
   AuditRecord,
   HoldView,
   Incident,
@@ -41,6 +43,12 @@ export function appState(screen: AppState['screen'], extra: Partial<AppState> = 
     login_error: null,
     server: { url: 'https://partnerit.example.test', source: 'file', error: null, editable: true },
     persistent_store: true,
+    core:
+      screen === 'workspace' || screen === 'login'
+        ? { state: 'linked', instance: 'core-demo-0001', host: 'workstation', account: 'operator', outlives_logout: true, paired: false, key_changes: 0 }
+        : screen === 'starting'
+          ? { state: 'connecting' }
+          : { state: 'none' },
     active_core: screen === 'core_setup' ? null : 'local',
     ...extra,
   }
@@ -523,4 +531,38 @@ export const toolsFailures: Record<string, { code: 'audit_locked' | 'audit_unwri
     code: 'other',
     detail: 'the MCP host could not listen on its socket /run/user/1000/partnerit/mcp-demo.sock: Address already in use (os error 98)',
   },
+}
+
+// ---- the list of PartnerIT cores (cores.rs): the local core, a core on a jumphost over WSS, one over SSH. Names,
+// hosts and accounts are visibly fake; nothing here is a key or a code.
+export const coreLocal: CoreRow = { id: 'local', transport: 'local', name: null, active: true, local: { installed: true, running: true } }
+export const coreWss: CoreRow = {
+  id: 'wss:operator@jump.example.test:7443',
+  transport: 'wss',
+  name: 'Jumphost of the operations team',
+  active: false,
+  host: 'jump.example.test',
+  port: 7443,
+  account: 'operator',
+  core: { instance: 'core-demo-0002', host: 'jump', account: 'operator' },
+}
+export const coreSsh: CoreRow = {
+  id: 'ssh:deploy@build-01.example.test',
+  transport: 'ssh',
+  name: 'deploy@build-01.example.test',
+  active: false,
+  destination: 'deploy@build-01.example.test',
+  options: ['Port=2222'],
+  forward_x11: false,
+  forward_agent: false,
+}
+
+/** `cores=one` (default): the local core only; `many`: three cores; `remote`: no local core, the WSS core in use;
+ *  `none`: no core at all. */
+export function coresView(kind: string | null): CoresView {
+  const rows =
+    kind === 'many' ? [coreLocal, coreWss, coreSsh] : kind === 'remote' ? [{ ...coreWss, active: true }, coreSsh] : kind === 'none' ? [] : [coreLocal]
+  const cores = rows.map((r) => ({ ...r }))
+  const active = cores.find((c) => c.active)?.id ?? null
+  return { cores, active, setup_needed: cores.length === 0 }
 }

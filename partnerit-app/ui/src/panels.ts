@@ -11,7 +11,8 @@ export type Side = 'approvals' | 'sessions' | 'sync'
 export type View = 'audit' | 'incidents' | 'kb'
 
 /** Dialogs that the workspace opens (the shortcuts reach them too); the settings also open from the login screen. */
-export const ui = reactive({ agentStartOpen: false, shortcutsOpen: false, settingsOpen: false })
+/** `settingsSection`: the setting the settings open at (the core indicator of the status bar opens them at the cores). */
+export const ui = reactive({ agentStartOpen: false, shortcutsOpen: false, settingsOpen: false, settingsSection: null as 'cores' | null })
 
 export function side(): Side | null {
   if (services.panelOpen) return 'approvals'

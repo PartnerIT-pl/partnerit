@@ -101,7 +101,22 @@
     "bad_url": "That is not a web address. Type an address that starts with http:// or https://.",
     "tools_failed": "The application's tools did not start ({reason}). The message at the top of the window says what to do.",
     "login_request_invalid": "The PartnerIT core prepared a login that does not lead to the configured server.",
-    "login_view_failed": "The login window could not be opened: {detail}"
+    "login_view_failed": "The login window could not be opened: {detail}",
+    "core_name_invalid": "A name can have at most 64 characters and no control characters.",
+    "core_host_invalid": "This is not a host name or an IPv4 address.",
+    "core_account_invalid": "An account name has lower-case letters, digits, _ and -, starts with a letter or _, and has at most 32 characters.",
+    "core_port_invalid": "The port is a number from 1 to 65535.",
+    "core_destination_invalid": "The destination is [account{'@'}]host, without spaces, and cannot start with -.",
+    "core_option_invalid": "Each option is Key=Value on its own line, for example Port=2222.",
+    "pairing_code_invalid": "A pairing code has 16 letters and digits, like ABCD-EFGH-JKMN-PQRS.",
+    "core_not_found": "This core is no longer on the list.",
+    "core_local_not_removable": "The core on this computer cannot be removed: the window finds it again at every start.",
+    "core_not_unpaired": "The core could not be reached, so the window's key was not revoked there. {reason}",
+    "wrong_pairing_code": "The core did not accept this code. Check it, or create a new one with partnerit-core pair: five wrong attempts use the code up.",
+    "no_pairing_code": "The core has no valid pairing code. Create one there with partnerit-core pair.",
+    "bad_pairing_proof": "The core could not prove that it holds the code. Pair again with a new code.",
+    "pairing_declined": "The window attached to that core did not confirm the pairing.",
+    "pairing_unavailable": "The core could not record the pairing. Ask its administrator to check the core's files."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -1430,6 +1445,162 @@
     }
   },
   "cores": {
-    "setup_none": "No PartnerIT core was found on this computer, and no core is registered."
+    "setup_none": "No PartnerIT core was found on this computer, and no core is registered. The window needs one: the core runs your terminals, sessions and agents.",
+    "setup_settings": "The work mode can be changed in the settings.",
+    "linking": "Linking the PartnerIT core “{name}”…",
+    "linkingLocal": "Linking the PartnerIT core on this computer…",
+    "unknown": "Unknown core",
+    "local": {
+      "name": "Core"
+    },
+    "transport": {
+      "local": "On this computer",
+      "wss": "Over the web (WSS)",
+      "ssh": "Over SSH"
+    },
+    "state": {
+      "none": "Not linked",
+      "connecting": "Linking…",
+      "linked": "Linked",
+      "failed": "Not linked",
+      "lost": "Link lost"
+    },
+    "link": {
+      "core_other_mode": "This core works in another work mode or with another server than this window, so the window does not use it.",
+      "core_mode_unknown": "The core did not say which work mode it works in, so the window does not use it.",
+      "untrusted_certificate": "The core's certificate is not the one this window trusts. If the jumphost's certificate was replaced, pair with the core again.",
+      "ssh_transport_unavailable": "Linking a core over SSH is not available in this version yet.",
+      "window_key_not_accepted": "The core no longer accepts this window's key: it was revoked there. Pair with the core again.",
+      "link_lost": "The connection ended while the window was linking the core. Check that the jumphost can be reached.",
+      "handshake_timeout": "The core did not answer in time.",
+      "version_mismatch": "The core runs another version of PartnerIT than this window. Both must be the same version.",
+      "core_link_lost": "The link to the core was lost.",
+      "core_missing": "The PartnerIT core program was not found on this computer.",
+      "core_not_started": "The PartnerIT core could not be started on this computer.",
+      "core_not_stopped": "The core did not stop after the change of its work mode.",
+      "malformed_handshake": "The core's answer was not understood.",
+      "bad_signature": "The core could not check the window's key.",
+      "too_many_attempts": "Too many attempts to link from this computer. Wait a moment and try again.",
+      "transport_refused": "The core refused this kind of connection.",
+      "other": "The core could not be linked ({code})."
+    },
+    "indicator": {
+      "label": "Core",
+      "tip": "The PartnerIT core in use. Opens the list of cores"
+    },
+    "list": {
+      "legend": "PartnerIT cores",
+      "hint": "The window works with one core at a time: the core in use runs your terminals, sessions and agents.",
+      "unread": "The list of cores could not be read.",
+      "inUse": "in use",
+      "use": "Use",
+      "switching": "Switching…",
+      "remove": "Remove…",
+      "repair": "Pair again…",
+      "add": "Add a core…",
+      "switchHint": "When you use another core, the work on the current one goes on there without this window.",
+      "switched": "The window now uses “{name}”.",
+      "removed": "“{name}” was removed, and the window's key was revoked there.",
+      "removedKept": "“{name}” was removed from the list.",
+      "added": "The core was added to the list."
+    },
+    "register": {
+      "choose": {
+        "title": "Where does your PartnerIT core run?",
+        "legend": "Where the core runs",
+        "missing": "Choose where the core runs."
+      },
+      "kind": {
+        "local": {
+          "title": "On this computer",
+          "hint": "Look again for a core installed here, for example after installing the partnerit-core package."
+        },
+        "wss": {
+          "title": "On another computer, over the web (WSS)",
+          "hint": "Pair with a core that runs under your account on a jumphost. You need a pairing code from that computer."
+        },
+        "ssh": {
+          "title": "On another computer, over SSH",
+          "hint": "The window logs in with ssh and links the core there."
+        }
+      },
+      "local": {
+        "notFound": "No PartnerIT core was found on this computer. Install the partnerit-core package, then look again."
+      },
+      "name": "Name (optional)",
+      "wss": {
+        "title": "Pair with a core over the web",
+        "intro": "The window links the core through the PartnerIT front on the jumphost, and remembers the front's certificate when it pairs.",
+        "host": "Jumphost",
+        "hostHint": "A DNS name or an IPv4 address, for example jump.example.test",
+        "hostMissing": "Enter the jumphost's name or address.",
+        "account": "Account on the jumphost",
+        "accountHint": "The account the core runs under, for example operator",
+        "accountMissing": "Enter the account the core runs under.",
+        "nameHint": "Shown on the list of cores. Left empty: account{'@'}jumphost.",
+        "more": "Connection options",
+        "port": "Port",
+        "portHint": "7443, unless the jumphost's administrator gave you another one.",
+        "proxy": "The jumphost is behind a proxy that ends TLS",
+        "proxyHint": "Only when the administrator set the core up that way. The link is then less protected: the proxy sees it unencrypted."
+      },
+      "code": {
+        "label": "Pairing code",
+        "hintBefore": "On the jumphost, run",
+        "hintAfter": "under that account and type the code it shows.",
+        "missing": "Enter the pairing code.",
+        "characters": "A pairing code has only letters and digits, with dashes between the groups."
+      },
+      "ssh": {
+        "title": "Add a core reached over SSH",
+        "intro": "The window runs ssh to the jumphost and links the core there. It pairs over your SSH login, so no code is needed.",
+        "notYet": "Linking over SSH is not available in this version yet. The core is kept on the list, and the window links it once it can.",
+        "destination": "Destination",
+        "destinationHint": "As you give it to ssh: [account{'@'}]host, for example operator{'@'}jump.example.test",
+        "destinationMissing": "Enter the destination.",
+        "options": "ssh options (optional)",
+        "optionsHint": "One Key=Value per line, as in ssh_config, for example Port=2222",
+        "nameHint": "Shown on the list of cores. Left empty: the destination.",
+        "forwarding": "Forwarding",
+        "x11": "Forward X11",
+        "x11Hint": "Programs on the jumphost can then see what you type and what is on your screen. Turn it on only for a jumphost you trust.",
+        "agent": "Forward the SSH agent",
+        "agentHint": "Anyone with root on the jumphost can use your SSH keys while the link is open."
+      },
+      "back": "Back",
+      "cancel": "Cancel",
+      "submit": {
+        "choose": "Continue",
+        "local": "Look for the core",
+        "wss": "Pair and add",
+        "ssh": "Add the core"
+      },
+      "busy": {
+        "detect": "Looking for the core on this computer…",
+        "pair": "Pairing… If a window is attached to that core, it is asked to confirm. This can take up to two minutes.",
+        "add": "Adding the core…"
+      },
+      "repair": {
+        "title": "Pair again with “{name}”",
+        "intro": "The core no longer accepts this window, or its certificate has changed. On the jumphost, create a new pairing code and type it below.",
+        "submit": "Pair again"
+      }
+    },
+    "remove": {
+      "title": "Remove the core “{name}”?",
+      "address": "Address:",
+      "revokes": "The window first revokes its own key on that core. To link it again, you will have to pair again.",
+      "workStays": "Terminals, sessions and agents running on that core are not ended: they go on there.",
+      "active": "This is the core in use. The window then uses another core from the list, or asks you to add one.",
+      "cancel": "Cancel",
+      "ok": "Remove",
+      "busy": "Revoking the window's key on the core…",
+      "forceTitle": "The key could not be revoked",
+      "unreachable": "The core “{name}” could not be reached. {reason}",
+      "forceBefore": "If you remove it anyway, the core still accepts this window's key until someone runs",
+      "forceAfter": "on that computer.",
+      "forceOk": "Remove anyway",
+      "scroll": "What removing does"
+    }
   }
 }

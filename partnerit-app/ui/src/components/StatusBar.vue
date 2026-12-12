@@ -1,10 +1,12 @@
 <script setup lang="ts">
-// The status bar at the bottom of the workspace: a failed login renewal on the start; at the end the synchronisation
+// The status bar at the bottom of the workspace: a failed login renewal on the start; at the end the PartnerIT core in
+// use (its name; it opens the settings at the list of cores), the synchronisation
 // indicator (its state in words and the number of items waiting; it opens its panel) and the list of keyboard
 // shortcuts. Each state is told by an icon and words; colour only repeats it. The standalone work mode has no
 // synchronisation, so the indicator is not there at all.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { activeCore, coreLabel, linkShort, linkTone } from '../cores'
 import { withKeys } from '../keyboard'
 import { toggleSide, ui } from '../panels'
 import { services, syncShown } from '../services'
@@ -30,6 +32,18 @@ const SYNC_ICON: Record<string, IconName> = {
   stopped: 'cloud',
 }
 const SYNC_TONE: Record<string, string> = { up_to_date: 'success', offline: 'warning', halted: 'danger', problem: 'danger' }
+
+// The core in use: its name, and the state of its link only when it is not linked (the usual case says nothing more).
+const core = computed(() => activeCore())
+const coreTone = computed(() => {
+  const tone = linkTone(state.value.core)
+  return tone === 'success' || tone === 'neutral' ? undefined : tone
+})
+
+function openCores(): void {
+  ui.settingsSection = 'cores'
+  ui.settingsOpen = true
+}
 </script>
 
 <template>
@@ -40,6 +54,23 @@ const SYNC_TONE: Record<string, string> = { up_to_date: 'success', offline: 'war
       </p>
     </div>
     <div class="statusbar-end">
+      <button
+        v-if="core"
+        v-tip="t('cores.indicator.tip')"
+        type="button"
+        class="btn status-item core-indicator"
+        :data-tone="coreTone"
+        aria-haspopup="dialog"
+        :data-core="core.id"
+        :data-state="state.core?.state"
+        data-testid="core-indicator"
+        @click="openCores"
+      >
+        <Icon name="server" />
+        <span class="status-label">{{ t('cores.indicator.label') }}:</span>
+        <span class="truncate core-indicator-name" data-testid="core-indicator-name">{{ coreLabel(t, core) }}</span>
+        <span v-if="state.core?.state !== 'linked'" data-testid="core-indicator-state"> · {{ linkShort(t, state.core) }}</span>
+      </button>
       <button
         v-if="syncShown()"
         v-tip="withKeys(t('sync.title'), 'sync')"

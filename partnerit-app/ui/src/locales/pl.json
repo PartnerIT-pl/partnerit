@@ -101,7 +101,22 @@
     "bad_url": "To nie jest adres WWW. Wpisz adres zaczynający się od http:// albo https://.",
     "tools_failed": "Narzędzia aplikacji nie wystartowały ({reason}). Co zrobić, mówi komunikat u góry okna.",
     "login_request_invalid": "Rdzeń PartnerIT przygotował logowanie, które nie prowadzi do ustawionego serwera.",
-    "login_view_failed": "Nie udało się otworzyć okna logowania: {detail}"
+    "login_view_failed": "Nie udało się otworzyć okna logowania: {detail}",
+    "core_name_invalid": "Nazwa może mieć najwyżej 64 znaki i nie może zawierać znaków sterujących.",
+    "core_host_invalid": "To nie jest nazwa hosta ani adres IPv4.",
+    "core_account_invalid": "Nazwa konta składa się z małych liter, cyfr, _ i -, zaczyna się literą albo _ i ma najwyżej 32 znaki.",
+    "core_port_invalid": "Port to liczba od 1 do 65535.",
+    "core_destination_invalid": "Cel ma postać [konto{'@'}]host, bez spacji, i nie może zaczynać się od -.",
+    "core_option_invalid": "Każda opcja to Klucz=Wartość w osobnym wierszu, na przykład Port=2222.",
+    "pairing_code_invalid": "Kod parowania ma 16 liter i cyfr, na przykład ABCD-EFGH-JKMN-PQRS.",
+    "core_not_found": "Tego rdzenia nie ma już na liście.",
+    "core_local_not_removable": "Rdzenia z tego komputera nie można usunąć: okno znajduje go przy każdym uruchomieniu.",
+    "core_not_unpaired": "Nie udało się połączyć z rdzeniem, więc klucz okna nie został tam unieważniony. {reason}",
+    "wrong_pairing_code": "Rdzeń nie przyjął tego kodu. Sprawdź go albo utwórz nowy poleceniem partnerit-core pair: pięć błędnych prób zużywa kod.",
+    "no_pairing_code": "Rdzeń nie ma ważnego kodu parowania. Utwórz go tam poleceniem partnerit-core pair.",
+    "bad_pairing_proof": "Rdzeń nie potwierdził, że zna kod. Sparuj ponownie, z nowym kodem.",
+    "pairing_declined": "Okno podłączone do tamtego rdzenia nie potwierdziło parowania.",
+    "pairing_unavailable": "Rdzeń nie mógł zapisać parowania. Poproś jego administratora o sprawdzenie plików rdzenia."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -1430,6 +1445,162 @@
     }
   },
   "cores": {
-    "setup_none": "Na tym komputerze nie znaleziono rdzenia PartnerIT i żaden rdzeń nie jest zarejestrowany."
+    "setup_none": "Na tym komputerze nie znaleziono rdzenia PartnerIT i żaden rdzeń nie jest zarejestrowany. Okno go potrzebuje: to rdzeń uruchamia Twoje terminale, sesje i agentów.",
+    "setup_settings": "Tryb pracy zmienisz w ustawieniach.",
+    "linking": "Łączenie z rdzeniem PartnerIT „{name}”…",
+    "linkingLocal": "Łączenie z rdzeniem PartnerIT na tym komputerze…",
+    "unknown": "Nieznany rdzeń",
+    "local": {
+      "name": "Rdzeń"
+    },
+    "transport": {
+      "local": "Na tym komputerze",
+      "wss": "Przez sieć (WSS)",
+      "ssh": "Przez SSH"
+    },
+    "state": {
+      "none": "Brak połączenia",
+      "connecting": "Łączenie…",
+      "linked": "Połączony",
+      "failed": "Brak połączenia",
+      "lost": "Połączenie utracone"
+    },
+    "link": {
+      "core_other_mode": "Ten rdzeń działa w innym trybie pracy albo z innym serwerem niż to okno, więc okno go nie używa.",
+      "core_mode_unknown": "Rdzeń nie podał, w jakim trybie pracuje, więc okno go nie używa.",
+      "untrusted_certificate": "Certyfikat rdzenia nie jest tym, któremu ufa to okno. Jeśli certyfikat jumphosta został wymieniony, sparuj okno z rdzeniem ponownie.",
+      "ssh_transport_unavailable": "Łączenie z rdzeniem przez SSH nie jest jeszcze dostępne w tej wersji.",
+      "window_key_not_accepted": "Rdzeń nie akceptuje już klucza tego okna: został tam unieważniony. Sparuj okno z rdzeniem ponownie.",
+      "link_lost": "Połączenie urwało się, zanim okno połączyło się z rdzeniem. Sprawdź, czy jumphost jest osiągalny.",
+      "handshake_timeout": "Rdzeń nie odpowiedział na czas.",
+      "version_mismatch": "Rdzeń ma inną wersję PartnerIT niż to okno. Obie strony muszą mieć tę samą wersję.",
+      "core_link_lost": "Połączenie z rdzeniem zostało utracone.",
+      "core_missing": "Na tym komputerze nie znaleziono programu rdzenia PartnerIT.",
+      "core_not_started": "Nie udało się uruchomić rdzenia PartnerIT na tym komputerze.",
+      "core_not_stopped": "Rdzeń nie zatrzymał się po zmianie trybu pracy.",
+      "malformed_handshake": "Nie udało się zrozumieć odpowiedzi rdzenia.",
+      "bad_signature": "Rdzeń nie mógł sprawdzić klucza okna.",
+      "too_many_attempts": "Za dużo prób połączenia z tego komputera. Odczekaj chwilę i spróbuj ponownie.",
+      "transport_refused": "Rdzeń odrzucił ten rodzaj połączenia.",
+      "other": "Nie udało się połączyć z rdzeniem ({code})."
+    },
+    "indicator": {
+      "label": "Rdzeń",
+      "tip": "Używany rdzeń PartnerIT. Otwiera listę rdzeni"
+    },
+    "list": {
+      "legend": "Rdzenie PartnerIT",
+      "hint": "Okno pracuje z jednym rdzeniem naraz: używany rdzeń uruchamia Twoje terminale, sesje i agentów.",
+      "unread": "Nie udało się odczytać listy rdzeni.",
+      "inUse": "w użyciu",
+      "use": "Użyj",
+      "switching": "Przełączanie…",
+      "remove": "Usuń…",
+      "repair": "Sparuj ponownie…",
+      "add": "Dodaj rdzeń…",
+      "switchHint": "Gdy użyjesz innego rdzenia, praca na obecnym toczy się tam dalej, już bez tego okna.",
+      "switched": "Okno używa teraz rdzenia „{name}”.",
+      "removed": "Usunięto „{name}”, a klucz okna został tam unieważniony.",
+      "removedKept": "Usunięto „{name}” z listy.",
+      "added": "Dodano rdzeń do listy."
+    },
+    "register": {
+      "choose": {
+        "title": "Gdzie działa Twój rdzeń PartnerIT?",
+        "legend": "Gdzie działa rdzeń",
+        "missing": "Wybierz, gdzie działa rdzeń."
+      },
+      "kind": {
+        "local": {
+          "title": "Na tym komputerze",
+          "hint": "Poszukaj ponownie rdzenia zainstalowanego tutaj, na przykład po instalacji pakietu partnerit-core."
+        },
+        "wss": {
+          "title": "Na innym komputerze, przez sieć (WSS)",
+          "hint": "Sparuj okno z rdzeniem, który działa na Twoim koncie na jumphoście. Potrzebny jest kod parowania z tamtego komputera."
+        },
+        "ssh": {
+          "title": "Na innym komputerze, przez SSH",
+          "hint": "Okno loguje się przez ssh i łączy z tamtejszym rdzeniem."
+        }
+      },
+      "local": {
+        "notFound": "Na tym komputerze nie znaleziono rdzenia PartnerIT. Zainstaluj pakiet partnerit-core i poszukaj ponownie."
+      },
+      "name": "Nazwa (opcjonalnie)",
+      "wss": {
+        "title": "Parowanie z rdzeniem przez sieć",
+        "intro": "Okno łączy się z rdzeniem przez bramę PartnerIT na jumphoście i przy parowaniu zapamiętuje jej certyfikat.",
+        "host": "Jumphost",
+        "hostHint": "Nazwa DNS albo adres IPv4, na przykład jump.example.test",
+        "hostMissing": "Podaj nazwę albo adres jumphosta.",
+        "account": "Konto na jumphoście",
+        "accountHint": "Konto, na którym działa rdzeń, na przykład operator",
+        "accountMissing": "Podaj konto, na którym działa rdzeń.",
+        "nameHint": "Widoczna na liście rdzeni. Gdy pole jest puste: konto{'@'}jumphost.",
+        "more": "Opcje połączenia",
+        "port": "Port",
+        "portHint": "7443, chyba że administrator jumphosta podał inny.",
+        "proxy": "Jumphost stoi za proxy, które kończy TLS",
+        "proxyHint": "Tylko gdy administrator tak skonfigurował rdzeń. Połączenie jest wtedy słabiej chronione: proxy widzi je bez szyfrowania."
+      },
+      "code": {
+        "label": "Kod parowania",
+        "hintBefore": "Na jumphoście uruchom",
+        "hintAfter": "na tym koncie i wpisz kod, który się pojawi.",
+        "missing": "Wpisz kod parowania.",
+        "characters": "Kod parowania składa się tylko z liter i cyfr, z myślnikami między grupami."
+      },
+      "ssh": {
+        "title": "Rdzeń osiągany przez SSH",
+        "intro": "Okno uruchamia ssh do jumphosta i łączy się z tamtejszym rdzeniem. Parowanie odbywa się przez Twoje logowanie SSH, więc kod nie jest potrzebny.",
+        "notYet": "Łączenie przez SSH nie jest jeszcze dostępne w tej wersji. Rdzeń zostanie na liście, a okno połączy się z nim, gdy tylko będzie to możliwe.",
+        "destination": "Cel",
+        "destinationHint": "Tak jak dla ssh: [konto{'@'}]host, na przykład operator{'@'}jump.example.test",
+        "destinationMissing": "Podaj cel.",
+        "options": "Opcje ssh (opcjonalnie)",
+        "optionsHint": "Jedna para Klucz=Wartość w wierszu, jak w ssh_config, na przykład Port=2222",
+        "nameHint": "Widoczna na liście rdzeni. Gdy pole jest puste: cel.",
+        "forwarding": "Przekazywanie",
+        "x11": "Przekazuj X11",
+        "x11Hint": "Programy na jumphoście mogą wtedy widzieć, co piszesz i co jest na Twoim ekranie. Włącz tylko dla jumphosta, któremu ufasz.",
+        "agent": "Przekazuj agenta SSH",
+        "agentHint": "Każdy, kto ma roota na jumphoście, może używać Twoich kluczy SSH, dopóki połączenie jest otwarte."
+      },
+      "back": "Wstecz",
+      "cancel": "Anuluj",
+      "submit": {
+        "choose": "Dalej",
+        "local": "Szukaj rdzenia",
+        "wss": "Sparuj i dodaj",
+        "ssh": "Dodaj rdzeń"
+      },
+      "busy": {
+        "detect": "Szukanie rdzenia na tym komputerze…",
+        "pair": "Parowanie… Jeśli do tamtego rdzenia jest podłączone okno, zostanie poproszone o potwierdzenie. Może to potrwać do dwóch minut.",
+        "add": "Dodawanie rdzenia…"
+      },
+      "repair": {
+        "title": "Ponowne parowanie z „{name}”",
+        "intro": "Rdzeń nie przyjmuje już tego okna albo zmienił certyfikat. Utwórz na jumphoście nowy kod parowania i wpisz go poniżej.",
+        "submit": "Sparuj ponownie"
+      }
+    },
+    "remove": {
+      "title": "Usunąć rdzeń „{name}”?",
+      "address": "Adres:",
+      "revokes": "Okno najpierw unieważni swój klucz na tym rdzeniu. Aby znów się z nim połączyć, trzeba będzie sparować okno ponownie.",
+      "workStays": "Terminale, sesje i agenci działający na tym rdzeniu nie zostaną zakończeni: działają tam dalej.",
+      "active": "To jest używany rdzeń. Okno przejdzie wtedy na inny rdzeń z listy albo poprosi o dodanie nowego.",
+      "cancel": "Anuluj",
+      "ok": "Usuń",
+      "busy": "Unieważnianie klucza okna na rdzeniu…",
+      "forceTitle": "Nie udało się unieważnić klucza",
+      "unreachable": "Nie udało się połączyć z rdzeniem „{name}”. {reason}",
+      "forceBefore": "Jeśli mimo to go usuniesz, rdzeń nadal będzie akceptował klucz tego okna, dopóki ktoś nie uruchomi polecenia",
+      "forceAfter": "na tamtym komputerze.",
+      "forceOk": "Usuń mimo to",
+      "scroll": "Co oznacza usunięcie"
+    }
   }
 }

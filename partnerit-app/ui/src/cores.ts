@@ -1,0 +1,117 @@
+// The window's list of PartnerIT cores as the page sees it (src-tauri/src/cores.rs): read once at the start and
+// replaced by every `cores-changed` event. The texts of a core (its label, how it is reached, the state of its link)
+// are made here, so the registration, the settings, the status bar and the screen of a failed link say the same
+// words.
+//
+// The local core has no name of its own: the page names it ("Core" / "Rdzeń"). A registered core is named by the
+// person, or by Rust after its address.
+import { listen } from '@tauri-apps/api/event'
+import { reactive } from 'vue'
+import { coresApi, type ApiError, type CoreLinkState, type CoreRow, type CoresView } from './api'
+import { app } from './state'
+
+type T = (key: string, named?: Record<string, unknown>) => string
+type Te = (key: string) => boolean
+
+export const cores = reactive({ view: null as CoresView | null })
+
+/** Subscribes first, then reads, so a change between the two is not lost. */
+export async function initCores(): Promise<void> {
+  await listen<CoresView>('cores-changed', (e) => {
+    cores.view = e.payload
+  })
+  cores.view = await coresApi.list()
+}
+
+/** The core the window links now. */
+export function activeCore(): CoreRow | null {
+  const id = app.state?.active_core ?? cores.view?.active ?? null
+  return cores.view?.cores.find((c) => c.id === id) ?? null
+}
+
+/** Whether the local core is on the list (found on this computer). */
+export const localListed = (): boolean => Boolean(cores.view?.cores.some((c) => c.transport === 'local'))
+
+/** The core's name on screen. */
+export function coreLabel(t: T, row: CoreRow | null | undefined): string {
+  if (!row) return t('cores.unknown')
+  if (row.transport === 'local') return t('cores.local.name')
+  return row.name || row.id
+}
+
+/** Where the core is, as one literal: `account@host:port` for WSS, the destination for SSH; none for the local core. */
+export function coreAddress(row: CoreRow): string | null {
+  if (row.transport === 'wss') return `${row.account ?? ''}@${row.host ?? ''}${row.port ? `:${row.port}` : ''}`
+  if (row.transport === 'ssh') return row.destination ?? null
+  return null
+}
+
+/** How the core is reached, in words: "On this computer", "Over the web (WSS)", "Over SSH". */
+export const transportText = (t: T, row: CoreRow): string => t(`cores.transport.${row.transport}`)
+
+/** The tone of a link state: the colour that repeats its words and icon. */
+export function linkTone(s: CoreLinkState | undefined): 'success' | 'neutral' | 'warning' | 'danger' {
+  switch (s?.state) {
+    case 'linked':
+      return 'success'
+    case 'connecting':
+      return 'neutral'
+    case 'failed':
+      return s.code === 'core_link_lost' ? 'warning' : 'danger'
+    default:
+      return 'warning'
+  }
+}
+
+/** The link state in two or three words, for the status bar and the list: "Linked", "Linking…", "Link lost". */
+export function linkShort(t: T, s: CoreLinkState | undefined): string {
+  if (!s) return t('cores.state.none')
+  if (s.state === 'failed') return s.code === 'core_link_lost' ? t('cores.state.lost') : t('cores.state.failed')
+  return t(`cores.state.${s.state}`)
+}
+
+/** Why a link failed, as a sentence (`cores.link.<code>`); a code this page does not know still gets words. */
+export function linkReason(t: T, te: Te, code: string): string {
+  return te(`cores.link.${code}`) ? t(`cores.link.${code}`) : t('cores.link.other', { code })
+}
+
+/**
+ * The text of an error of the cores' commands: `errors.<code>` first, then the link's words for a handshake's code
+ * (`untrusted_certificate`, `handshake_timeout`, …); `core_not_unpaired` names why the core could not be reached.
+ */
+export function coreErrorText(t: T, te: Te, e: ApiError): string {
+  const data = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>
+  if (e.code === 'core_not_unpaired') return t('errors.core_not_unpaired', { reason: linkReason(t, te, String(data.reason ?? 'other')) })
+  if (te(`errors.${e.code}`)) return t(`errors.${e.code}`, { detail: '', ...data })
+  if (te(`cores.link.${e.code}`)) return t(`cores.link.${e.code}`)
+  return t('errors.unknown', { detail: e.code })
+}
+
+// ---- the pairing code: 16 characters of Crockford's base32, shown in four groups (`ABCD-EFGH-JKMN-PQRS`)
+
+const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+const CODE_LENGTH = 16
+
+/**
+ * The characters of a typed code as the core reads them (crates/link `PairingCode::parse`): dashes and spaces are
+ * left out, letters are upper case, I and L are 1, O is 0. `null` when a character is not one of the code's.
+ */
+export function codeChars(text: string): string | null {
+  let out = ''
+  for (const ch of text.replace(/[\s-]/g, '').toUpperCase()) {
+    const c = ch === 'I' || ch === 'L' ? '1' : ch === 'O' ? '0' : ch
+    if (!CODE_ALPHABET.includes(c)) return null
+    out += c
+  }
+  return out
+}
+
+/** Whether the text is a whole pairing code. */
+export const codeComplete = (text: string): boolean => codeChars(text)?.length === CODE_LENGTH
+
+/** The typed code in groups of four, as the core shows it; text that is not a code is left as typed. */
+export function codeGroups(text: string): string {
+  const chars = codeChars(text)
+  if (chars === null || chars.length > CODE_LENGTH) return text
+  return (chars.match(/.{1,4}/g) ?? []).join('-')
+}

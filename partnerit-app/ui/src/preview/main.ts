@@ -76,6 +76,18 @@
 //   theme=<slug>          the window runs on an Omarchy desktop whose theme is <slug>, one of omarchy-themes.json
 //                         (tokyo-night, catppuccin-latte, gruvbox, rose-pine, legacy-ansi), and follows it
 //   themeoff=1            with theme=<slug>: following the theme is switched off (the window's own colours)
+//   screen=core-setup     no core was found and none is registered: the registration of a core
+//   setup=choose-missing|local-missing|wss|wss-filled|wss-errors|wss-wrong|pairing|ssh|ssh-warn  with
+//                         screen=core-setup (or dialog=core-add): Continue with nothing chosen, "this computer" with no
+//                         core found, the WSS step empty, filled, sent empty, refused (wrong code), pairing (no answer
+//                         yet), the SSH step, and the SSH step with both forwardings on
+//   cores=one|many|remote|none  the list of cores (fixtures.ts `coresView`; default one: the local core)
+//   link=<code>           the link to the core in use failed with this code (`cores.link.<code>`)
+//   dialog=cores          the settings opened at the list of cores (as the core indicator of the status bar opens them)
+//   dialog=core-add|core-remove|core-remove-force|core-repair  over the list of cores: adding a core, the question
+//                         before removing the WSS core, the second question when it cannot be reached (also with
+//                         unpair=fail), and pairing the core in use again (with cores=remote&link=untrusted_certificate)
+//   unpair=fail           removing a core without force is refused: the core cannot be reached
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
@@ -173,8 +185,23 @@ const workMode: WorkModeState = {
 /** The state of the application in the chosen work mode: the standalone mode has no account. */
 // `account=long|longword`: the account has a long display name (fixtures.ts); without it the account has none.
 const accountName = F.ACCOUNT_NAMES[q.get('account') ?? ''] ?? null
+/** The list of cores, changed by the cores' commands as the window would change it. */
+let coresList = F.coresView(screen === 'core-setup' ? 'none' : q.get('cores'))
+const emitCores = () => void emit('cores-changed', coresList)
+/** A link that failed (`link=<code>`), with an English detail as the window words it (fake hosts and versions). */
+const LINK_DETAILS: Record<string, string> = {
+  core_other_mode: 'the core works with the server https://other.example.test, the window with https://partnerit.example.test',
+  version_mismatch: 'the core is PartnerIT 0.9.0 and the window is PartnerIT 0.10.0; both sides must be the same version',
+  untrusted_certificate: 'the jumphost presented a certificate of another authority than the pinned one',
+  core_link_lost: 'the link to the core ended',
+}
+const linkCode = q.get('link')
+const coreLink = (name: AppState['screen']): AppState['core'] | undefined =>
+  linkCode ? { state: 'failed', code: linkCode, detail: LINK_DETAILS[linkCode] ?? 'the handshake failed' } : name === 'core_setup' ? { state: 'none' } : undefined
 const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppState =>
   F.appState(name, {
+    ...(coreLink(name) ? { core: coreLink(name)! } : {}),
+    active_core: coresList.active,
     work_mode: workMode,
     ...(accountName && name === 'workspace' ? { account: { id: F.ACCOUNT, name: accountName, roles: ['admin', 'operator'] } } : {}),
     ...(standalone ? { account: null } : {}),
@@ -225,7 +252,8 @@ mockIPC(
     const args = (raw ?? {}) as Record<string, unknown>
     // Never a typed value, and nothing of the user's input or of a channel: only that the call was made.
     if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'web_prompt_answer')
-      calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') ? {} : args })
+      // A pairing code is a credential: the call is noted without its arguments.
+      calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd === 'core_register_wss' ? {} : args })
     // The registry of systems and the knowledge base (kb-mock.ts).
     const kbAnswer = kbMock.handle(cmd, args)
     if (kbAnswer) return kbAnswer.value
@@ -246,7 +274,40 @@ mockIPC(
         if (screen === 'login-waiting') return state('login', { login_waiting: true })
         if (screen === 'login-error') return state('login', { login_error: 'refused' })
         if (screen === 'starting') return state('starting')
+        if (screen === 'core-setup') return state('core_setup')
         return state('workspace', { status: q.get('status') })
+      case 'cores_list':
+      case 'cores_detect':
+        return coresList
+      case 'core_register_wss':
+      case 'core_register_ssh': {
+        // Pairing waits for the core (`setup=pairing`: it does not answer in the preview); a refusal names its code.
+        if (q.get('setup') === 'pairing') return new Promise(() => {})
+        if (q.get('setup') === 'wss-wrong') throw { code: 'wrong_pairing_code', data: { detail: 'the pairing code does not match' } }
+        const core = args.core as Record<string, unknown>
+        const row =
+          cmd === 'core_register_wss'
+            ? { ...F.coreWss, id: `wss:${core.account}@${core.host}:${core.port}`, name: (core.name as string) ?? `${core.account}@${core.host}`, host: String(core.host), port: Number(core.port), account: String(core.account) }
+            : { ...F.coreSsh, id: `ssh:${core.destination}`, name: (core.name as string) ?? String(core.destination), destination: String(core.destination) }
+        const activate = Boolean(core.activate) || coresList.active === null
+        coresList = { ...coresList, cores: [...coresList.cores.filter((c) => c.id !== row.id).map((c) => ({ ...c, active: activate ? false : c.active })), { ...row, active: activate }] }
+        coresList.active = coresList.cores.find((c) => c.active)?.id ?? null
+        coresList.setup_needed = false
+        emitCores()
+        return coresList
+      }
+      case 'core_activate':
+        coresList = { ...coresList, active: String(args.id), cores: coresList.cores.map((c) => ({ ...c, active: c.id === args.id })) }
+        emitCores()
+        return coresList
+      case 'core_unregister': {
+        if (q.get('unpair') === 'fail' && !args.force) throw { code: 'core_not_unpaired', data: { reason: 'link_lost', detail: { detail: 'the link ended during the handshake: connection refused' } } }
+        const cores = coresList.cores.filter((c) => c.id !== args.id)
+        if (coresList.active === args.id && cores[0]) cores[0] = { ...cores[0], active: true }
+        coresList = { cores, active: cores.find((c) => c.active)?.id ?? null, setup_needed: cores.length === 0 }
+        emitCores()
+        return { revoked: !args.force }
+      }
       case 'work_mode_set':
         // The application would end all work and restart; the preview answers, so the page keeps its "restarting" state.
         if (pinned) throw { code: 'work_mode_from_environment' }
@@ -693,11 +754,75 @@ async function workspaceScenario(): Promise<void> {
   }
 }
 
+/** Types into a field as a person would, so the page's own input handlers run (fake values only). */
+function type(testid: string, value: string): void {
+  const f = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-testid=${testid}]`)
+  if (!f) return
+  f.value = value
+  f.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+/** The steps of the registration (`setup=…`), on the screen or in the dialog. */
+async function setupScenario(): Promise<void> {
+  const setup = q.get('setup')
+  if (!setup) return
+  await until(() => document.querySelector('[data-testid=core-register]'))
+  const kind = setup === 'local-missing' ? 'local' : setup.startsWith('ssh') ? 'ssh' : setup === 'choose-missing' ? null : 'wss'
+  if (kind) click(`core-kind-radio-${kind}`)
+  await nextTick()
+  click('core-register-submit')
+  if (kind === 'local' || !kind) return
+  await until(() => document.querySelector(`[data-testid=core-register][data-step=${kind}]`))
+  if (setup === 'wss-errors') {
+    click('core-register-submit')
+    return
+  }
+  if (setup === 'ssh-warn') {
+    click('core-forward-x11')
+    click('core-forward-agent')
+    type('core-destination', 'deploy@build-01.example.test')
+  }
+  if (setup === 'wss-filled' || setup === 'wss-wrong' || setup === 'pairing') {
+    type('core-host', 'jump.example.test')
+    type('core-account', 'operator')
+    type('core-name', 'Jumphost of the operations team')
+    // A visibly fake code, typed as the core shows it.
+    type('core-code', 'FAKE-C0DE-0000-0001')
+    if (setup !== 'wss-filled') click('core-register-submit')
+  }
+}
+
+/** The list of cores in the settings and its questions (`dialog=cores`, `core-add`, `core-remove…`, `core-repair`). */
+async function coresScenario(): Promise<void> {
+  if (!dialog || !(dialog === 'cores' || dialog.startsWith('core-'))) return
+  if (dialog === 'core-question') return
+  ui.settingsSection = 'cores'
+  ui.settingsOpen = true
+  await until(() => document.querySelector('[data-testid=cores-setting]'))
+  await new Promise((r) => setTimeout(r, 100))
+  if (dialog === 'core-add') {
+    click('core-add')
+    await until(() => document.querySelector('[data-testid=core-add-dialog]'))
+    await setupScenario()
+  }
+  if (dialog === 'core-repair') click('core-repair')
+  if (dialog === 'core-remove' || dialog === 'core-remove-force') {
+    document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss] [data-testid=core-remove-entry]')?.click()
+    await until(() => document.querySelector('[data-testid=core-remove]'))
+    if (dialog === 'core-remove-force') {
+      click('core-remove-ok')
+      await until(() => document.querySelector('[data-testid=core-remove][data-phase=force]'))
+    }
+  }
+}
+
 async function scenario(): Promise<void> {
   if (screen === 'workspace') await workspaceScenario()
   else if (screen.startsWith('login')) await until(() => document.querySelector('[data-testid=login-screen]'))
   else await until(() => document.querySelector('main'))
   await modeScenario()
+  if (screen === 'core-setup') await setupScenario()
+  await coresScenario()
   if (screen === 'workspace') await kbMock.scenario()
   ;(window as unknown as { __preview: unknown }).__preview = {
     calls,

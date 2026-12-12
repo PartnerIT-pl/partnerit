@@ -11,7 +11,9 @@
 // While the confirmation is open the settings stay open under it but are not painted: one question is on screen, not
 // two dialogs one over the other.
 //
-// The second setting, shown only where the window found an Omarchy desktop, is following its theme: a switch (forms/
+// Then the PartnerIT cores the window links (CoresSetting.vue): the list, the core in use, adding and removing.
+//
+// The last setting, shown only where the window found an Omarchy desktop, is following its theme: a switch (forms/
 // switch: a native checkbox with the `switch` attribute, `role="switch"` where the WebView does not know it) that takes
 // effect at once, with a line under it that says what the window shows now (desktop-theme.ts, `inForce`).
 import { computed, nextTick, ref } from 'vue'
@@ -21,6 +23,7 @@ import { desktopTheme, setDesktopThemeEnabled, themeTitle } from '../desktop-the
 import { WORK_MODES } from '../mode'
 import { app } from '../state'
 import { errorText } from '../text'
+import CoresSetting from './CoresSetting.vue'
 import WorkModeConfirm from './WorkModeConfirm.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -31,6 +34,8 @@ const { t, te } = useI18n()
 const work = computed(() => app.state!.work_mode)
 const selected = ref<WorkMode | null>(work.value.value)
 const asking = ref<WorkMode | null>(null)
+/** A question of the cores' setting (add, remove) is open over the settings. */
+const coresUnder = ref(false)
 const changed = computed(() => selected.value !== null && selected.value !== work.value.value)
 const group = ref<HTMLElement | null>(null)
 
@@ -79,7 +84,7 @@ async function cancelled(): Promise<void> {
 </script>
 
 <template>
-  <ModalDialog labelledby="settings-title" closedby="any" :class="{ 'modal-under': asking }" @cancel="emit('close')" @dismissed="emit('close')">
+  <ModalDialog labelledby="settings-title" closedby="any" :class="{ 'modal-under': asking || coresUnder }" @cancel="emit('close')" @dismissed="emit('close')">
     <div class="modal-body" data-testid="settings-dialog">
       <div class="modal-head">
         <Icon name="sliders" />
@@ -121,6 +126,7 @@ async function cancelled(): Promise<void> {
         </template>
         <p v-if="envError" class="quiet-note" data-testid="work-mode-env-error"><Icon name="info" /><span>{{ envError }}</span></p>
       </form>
+      <CoresSetting @under="coresUnder = $event" />
       <section v-if="desktopTheme.settings.detected" class="setting" data-testid="desktop-theme-setting" :data-enabled="desktopTheme.settings.enabled" :data-in-force="desktopTheme.inForce" aria-labelledby="desktop-theme-legend">
         <h3 id="desktop-theme-legend" class="setting-legend">{{ t('settings.theme.legend') }}</h3>
         <div class="setting-choice">

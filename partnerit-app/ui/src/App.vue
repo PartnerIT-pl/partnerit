@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError } from './api'
 import { resetAudit } from './audit'
@@ -10,6 +10,8 @@ import { ui } from './panels'
 import { app, initAppState } from './state'
 import { errorText } from './text'
 import { resetWorkspace } from './workspace'
+import { activeCore, coreLabel, initCores } from './cores'
+import CoreSetup from './components/CoreSetup.vue'
 import LoginScreen from './components/LoginScreen.vue'
 import ModeChoice from './components/ModeChoice.vue'
 import PasswordDialog from './components/PasswordDialog.vue'
@@ -29,11 +31,20 @@ import { initTools } from './tools'
 const { t, te } = useI18n()
 const failure = ref<string | null>(null)
 
+/** The start-up screen names the core being linked, once there is one: "Linking the PartnerIT core Rdzeń…". */
+const startingText = computed(() => {
+  const core = activeCore()
+  if (app.state?.core?.state !== 'connecting' || !core) return t('login.starting')
+  return core.transport === 'local' ? t('cores.linkingLocal') : t('cores.linking', { name: coreLabel(t, core) })
+})
+
 onMounted(async () => {
   // Following the desktop theme is optional: a failure here must not stop the window.
   void initDesktopTheme().catch(() => {})
   try {
     await initAppState()
+    // The list of cores is shown in the settings and the status bar; a window that cannot read it still works.
+    await initCores().catch(() => {})
     await initServices()
     await initTools()
     await initRegistry()
@@ -76,18 +87,13 @@ watch(
   <main v-else-if="!app.state || app.state.screen === 'starting'" class="center-screen" data-testid="starting">
     <div class="center-column center-column-brief">
       <h1 class="brand-heading"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></h1>
-      <LoadingState :label="t('login.starting')" :text="t('login.starting')" />
+      <LoadingState :label="startingText" :text="startingText" />
     </div>
   </main>
   <!-- The work mode is not chosen yet: nothing else is offered, and no work has started. -->
   <ModeChoice v-else-if="app.state.screen === 'mode_choice'" />
-  <!-- No core was found and none is registered. A placeholder until the registration view exists (package 9.9b). -->
-  <main v-else-if="app.state.screen === 'core_setup'" class="center-screen" data-testid="core-setup">
-    <div class="center-column center-column-brief">
-      <h1 class="brand-heading"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></h1>
-      <p class="message">{{ t('cores.setup_none') }}</p>
-    </div>
-  </main>
+  <!-- No core was found and none is registered: the registration of a core. -->
+  <CoreSetup v-else-if="app.state.screen === 'core_setup'" />
   <LoginScreen v-else-if="app.state.screen === 'login'" />
   <TerminalWorkspace v-else-if="app.state.screen === 'workspace'" />
   <PasswordDialog v-if="app.state?.screen === 'workspace'" />
