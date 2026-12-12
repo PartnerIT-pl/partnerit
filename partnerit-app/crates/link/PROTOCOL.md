@@ -342,7 +342,7 @@ are accepted only from the window's authenticated link. A core in the standalone
 |---|---|---|
 | `auth.status` | - | the status (below) |
 | `auth.begin` | - | `{url}`: the authorization request (PKCE, `state`, a loopback redirect nothing serves); the core registers its device first when it has none (named `<host> (<account>)`, with the host and the account as labels) |
-| `auth.complete` | `{callback}`: the address the login view was redirected to | the status; errors `no_login_in_progress`, `not_this_login` (another address or `state`; the login stays open), `owner_mismatch` (another user than the device's owner; nothing is stored), `authorization_denied`, `issuer_mismatch`, `login_timeout`, `rejected`, `network` |
+| `auth.complete` | `{callback}`: the address the login view was redirected to | the status; errors `no_login_in_progress`, `not_this_login` (another address or `state`; the login stays open), `owner_mismatch` (another user than the device's owner; nothing is stored), `authorization_denied`, `issuer_mismatch`, `login_timeout`, `rejected`, `network`, `certificate` (the server's TLS certificate was not accepted) |
 | `auth.logout` | - | `{server_revoked}`; the core's refresh token is revoked and everything the core runs ends |
 | `auth.refresh_token` | - | `{device_id, rotation, refresh_token}`; only a core that keeps its refresh token in memory (else `refresh_token_in_key_store`) |
 
@@ -380,7 +380,8 @@ server that does not answer gives `relay_failed`.
 
 The window's side of it is `RelayProxy` (`src/relay_proxy.rs`): an HTTP proxy on `127.0.0.1` that the login view gets as
 its `proxy_url`. It accepts `CONNECT` and absolute-form plain-http requests for the server's authority only, opens one
-relay per connection, and answers everything else `403` (`502` when the core cannot open the relay).
+relay per connection, and answers everything else `403` (`502` when the core cannot open the relay) with a small HTML page
+in the window's language that holds no text of the request.
 
 ## 6. Scheduling
 

@@ -380,7 +380,7 @@ fn phase_tls_untrusted() {
     let before = browser_runs();
     let error = m.login(&browser, &CancelToken::new()).err();
     println!("# {case}: the login was refused with: {error:?}");
-    check(error.as_ref().is_some_and(|e| e.code() == "network"), &format!("{case}: the login to a server with an untrusted certificate fails with the error code \"network\""));
+    check(error.as_ref().is_some_and(|e| e.code() == "certificate"), &format!("{case}: the login to a server with an untrusted certificate fails with the error code \"certificate\""));
     check(error.as_ref().is_some_and(|e| e.to_string().contains("certificate")), &format!("{case}: the message names the certificate"));
     check(browser.opened.load(Ordering::SeqCst) == 0 && browser_runs() == before, &format!("{case}: no browser was opened for a server that cannot be trusted"));
     check(p.token().is_none() && m.state() == SessionState::LoggedOut, &format!("{case}: nothing was stored"));
@@ -389,7 +389,7 @@ fn phase_tls_untrusted() {
     let kept = known.token();
     let manager = known.manager(false);
     let renewal = manager.renew_now().err();
-    check(renewal.as_ref().is_some_and(|e| e.code() == "network") && kept.is_some() && known.token() == kept, &format!("{case}: a renewal over an untrusted certificate is a network error and leaves the stored token alone"));
+    check(renewal.as_ref().is_some_and(|e| e.code() == "certificate") && kept.is_some() && known.token() == kept, &format!("{case}: a renewal over an untrusted certificate is a certificate error and leaves the stored token alone"));
 }
 
 fn main() {

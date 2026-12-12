@@ -20,11 +20,24 @@
 //! server's page (`selftest_tools.rs`); no other build injects anything.
 
 use crate::core_link::{CoreLink, PageError};
-use partnerit_link::{ProxyDecision, ProxyLog, RelayProxy};
+use partnerit_link::{ProxyDecision, ProxyLog, ProxyTexts, RelayProxy};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Manager as _, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+/// The texts of the proxy's `403` and `502` pages, in the window's language (the operating system's).
+fn proxy_texts() -> ProxyTexts {
+    let locale = partnerit_i18n::detect();
+    let t = |key: &str| partnerit_i18n::t(locale, key).to_string();
+    ProxyTexts {
+        lang: locale.as_tag().to_string(),
+        forbidden_title: t("login.proxy.forbidden.title"),
+        forbidden_body: t("login.proxy.forbidden.body"),
+        bad_gateway_title: t("login.proxy.bad_gateway.title"),
+        bad_gateway_body: t("login.proxy.bad_gateway.body"),
+    }
+}
 
 /// The login view's window label. No capability names it.
 pub const LABEL: &str = "login";
@@ -153,7 +166,7 @@ impl LoginView {
             ProxyDecision::Refused { method, authority } => eprintln!("[PartnerIT] login view proxy: {method} {authority} refused"),
             ProxyDecision::RelayFailed { authority, code } => eprintln!("[PartnerIT] login view proxy: the core did not open the relay to {authority} ({code})"),
         });
-        let proxy = RelayProxy::start(link.link_end()?, &target.authority, log).await.map_err(|e| PageError { code: "login_view_failed".into(), data: json!({ "detail": e.to_string() }) })?;
+        let proxy = RelayProxy::start(link.link_end()?, &target.authority, log, proxy_texts()).await.map_err(|e| PageError { code: "login_view_failed".into(), data: json!({ "detail": e.to_string() }) })?;
         let proxy_url = Url::parse(&proxy.url()).expect("the proxy's address is a URL");
 
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;

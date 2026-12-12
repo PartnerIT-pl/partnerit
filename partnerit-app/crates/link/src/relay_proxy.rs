@@ -9,7 +9,8 @@
 //! - An absolute-form request (`GET http://host:port/path HTTP/1.1`, plain http): allowed only for that authority with
 //!   the scheme `http`; it is sent on as an origin-form request with `Connection: close`, one request per connection.
 //! - Everything else is answered `403` (another host, another method form, a head larger than [`MAX_HEAD`]); a relay
-//!   the core refuses or cannot open is answered `502`.
+//!   the core refuses or cannot open is answered `502`. Both answers carry a small HTML page ([`ProxyTexts`]: the
+//!   texts are the caller's, in the window's language) with no text of the request, no address and no header.
 //!
 //! Each decision is reported to the caller's log with the method and the authority only: a path or a query of the
 //! login may carry a code.
@@ -29,8 +30,57 @@ use tokio::task::JoinSet;
 /// The largest request head the proxy reads before it refuses the connection.
 pub const MAX_HEAD: usize = 16 * 1024;
 
-const FORBIDDEN: &[u8] = b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-const BAD_GATEWAY: &[u8] = b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+/// The texts of the two error pages. The crate has no catalogue of its own (it stays free of the window's crates): the
+/// caller gives the texts in the window's language. [`Default`] is English.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyTexts {
+    /// The page's language tag (`en`, `pl`).
+    pub lang: String,
+    /// The title and the sentence of the `403` page (another address, or a request that is not allowed).
+    pub forbidden_title: String,
+    pub forbidden_body: String,
+    /// The title and the sentence of the `502` page (the relay to the server could not be opened).
+    pub bad_gateway_title: String,
+    pub bad_gateway_body: String,
+}
+
+impl Default for ProxyTexts {
+    fn default() -> Self {
+        ProxyTexts {
+            lang: "en".into(),
+            forbidden_title: "Address not allowed".into(),
+            forbidden_body: "The login window can reach only the PartnerIT server it was opened for.".into(),
+            bad_gateway_title: "The server cannot be reached".into(),
+            bad_gateway_body: "The connection to the PartnerIT server through the core failed. Close this window and try again.".into(),
+        }
+    }
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// A complete response: the status line, the fixed headers and a small page made of the given texts only.
+fn error_response(status: &str, lang: &str, title: &str, body: &str) -> Vec<u8> {
+    let page = format!(
+        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title></head><body><h1>{}</h1><p>{}</p></body></html>",
+        escape(lang),
+        escape(title),
+        escape(title),
+        escape(body)
+    );
+    format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\n\r\n{page}", page.len()).into_bytes()
+}
+
+impl ProxyTexts {
+    fn forbidden(&self) -> Vec<u8> {
+        error_response("403 Forbidden", &self.lang, &self.forbidden_title, &self.forbidden_body)
+    }
+
+    fn bad_gateway(&self) -> Vec<u8> {
+        error_response("502 Bad Gateway", &self.lang, &self.bad_gateway_title, &self.bad_gateway_body)
+    }
+}
 const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
 /// One decision of the proxy, for the window's log. Holds no path and no query.
@@ -57,10 +107,12 @@ impl RelayProxy {
     /// Starts the proxy on `127.0.0.1` with a port the system picks. `authority` is the server's `host:port` (the host
     /// as in a URL, an IPv6 address in brackets; compared without regard to case). Must be called inside a tokio
     /// runtime.
-    pub async fn start(end: WindowEnd, authority: &str, log: ProxyLog) -> io::Result<RelayProxy> {
+    /// `texts` are the contents of the `403` and `502` pages.
+    pub async fn start(end: WindowEnd, authority: &str, log: ProxyLog, texts: ProxyTexts) -> io::Result<RelayProxy> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
         let allowed: Arc<str> = authority.to_ascii_lowercase().into();
+        let texts = Arc::new(texts);
         let task = tokio::spawn(async move {
             // The connections live in this set: when the listener's task is aborted the set is dropped and every
             // connection task with it.
@@ -69,8 +121,8 @@ impl RelayProxy {
                 tokio::select! {
                     accepted = listener.accept() => match accepted {
                         Ok((client, _)) => {
-                            let (end, allowed, log) = (end.clone(), allowed.clone(), log.clone());
-                            connections.spawn(async move { handle(client, &end, &allowed, &log).await });
+                            let (end, allowed, log, texts) = (end.clone(), allowed.clone(), log.clone(), texts.clone());
+                            connections.spawn(async move { handle(client, &end, &allowed, &log, &texts).await });
                         }
                         Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
                     },
@@ -168,30 +220,30 @@ async fn open_relay(end: &WindowEnd) -> Result<ByteStream, String> {
     }
 }
 
-async fn handle(mut client: TcpStream, end: &WindowEnd, allowed: &str, log: &ProxyLog) {
+async fn handle(mut client: TcpStream, end: &WindowEnd, allowed: &str, log: &ProxyLog, texts: &ProxyTexts) {
     let refuse = |method: &str, authority: &str| ProxyDecision::Refused { method: method.to_string(), authority: authority.to_string() };
     let Some((head, rest)) = read_head(&mut client).await else {
         log(&refuse("", ""));
-        let _ = client.write_all(FORBIDDEN).await;
+        let _ = client.write_all(&texts.forbidden()).await;
         return;
     };
     let Some(head) = parse_head(&head) else {
         log(&refuse("", ""));
-        let _ = client.write_all(FORBIDDEN).await;
+        let _ = client.write_all(&texts.forbidden()).await;
         return;
     };
     if head.method.eq_ignore_ascii_case("CONNECT") {
         let authority = head.target.to_ascii_lowercase();
         if authority != allowed {
             log(&refuse("CONNECT", &authority));
-            let _ = client.write_all(FORBIDDEN).await;
+            let _ = client.write_all(&texts.forbidden()).await;
             return;
         }
         let relay = match open_relay(end).await {
             Ok(r) => r,
             Err(code) => {
                 log(&ProxyDecision::RelayFailed { authority, code });
-                let _ = client.write_all(BAD_GATEWAY).await;
+                let _ = client.write_all(&texts.bad_gateway()).await;
                 return;
             }
         };
@@ -205,20 +257,20 @@ async fn handle(mut client: TcpStream, end: &WindowEnd, allowed: &str, log: &Pro
     }
     let Some((authority, path)) = absolute_http(&head.target) else {
         log(&refuse(&head.method, ""));
-        let _ = client.write_all(FORBIDDEN).await;
+        let _ = client.write_all(&texts.forbidden()).await;
         return;
     };
     let authority = authority.to_ascii_lowercase();
     if authority != allowed {
         log(&refuse(&head.method, &authority));
-        let _ = client.write_all(FORBIDDEN).await;
+        let _ = client.write_all(&texts.forbidden()).await;
         return;
     }
     let relay = match open_relay(end).await {
         Ok(r) => r,
         Err(code) => {
             log(&ProxyDecision::RelayFailed { authority, code });
-            let _ = client.write_all(BAD_GATEWAY).await;
+            let _ = client.write_all(&texts.bad_gateway()).await;
             return;
         }
     };
@@ -295,6 +347,16 @@ mod tests {
         assert_eq!(absolute_http("https://server.test/"), None, "https goes by CONNECT");
         assert_eq!(absolute_http("/login"), None, "origin form is not a proxy request");
         assert_eq!(absolute_http("http://user@server.test/"), None, "no user information");
+    }
+
+    #[test]
+    fn an_error_page_holds_only_the_given_texts_and_escapes_them() {
+        let texts = ProxyTexts { forbidden_title: "A <b>&".into(), ..ProxyTexts::default() };
+        let out = String::from_utf8(texts.forbidden()).unwrap();
+        assert!(out.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{out}");
+        assert!(out.contains("<h1>A &lt;b&gt;&amp;</h1>"), "{out}");
+        let (head, page) = out.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains(&format!("Content-Length: {}", page.len())), "{head}");
     }
 
     #[test]

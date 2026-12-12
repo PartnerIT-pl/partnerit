@@ -174,6 +174,7 @@ fn login_error_code(core: &str) -> &'static str {
         "login_timeout" | "no_login_in_progress" => "timeout",
         "rejected" | "authorization_denied" => "refused",
         "protocol" | "ticket_invalid" | "issuer_mismatch" => "protocol",
+        "certificate" => "certificate",
         "owner_mismatch" => "owner_mismatch",
         "storage" => "storage",
         "login_in_progress" => "in_progress",
@@ -751,6 +752,7 @@ mod tests {
         assert_eq!(login_error_code("rejected"), "refused");
         assert_eq!(login_error_code("issuer_mismatch"), "protocol");
         assert_eq!(login_error_code("owner_mismatch"), "owner_mismatch");
+        assert_eq!(login_error_code("certificate"), "certificate");
         assert_eq!(login_error_code("something_new"), "unavailable");
     }
 

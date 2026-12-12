@@ -116,7 +116,7 @@ async fn connect_to_the_server_authority_is_relayed_through_the_core() {
     serve_relays(requests, addr, opened.clone());
     let authority = format!("Server.TEST:{}", addr.port());
     let (log, decisions) = recording();
-    let proxy = RelayProxy::start(window, &authority, log).await.unwrap();
+    let proxy = RelayProxy::start(window, &authority, log, ProxyTexts::default()).await.unwrap();
     assert_eq!(proxy.url(), format!("http://127.0.0.1:{}", proxy.port()));
 
     // The tunnel: after 200 the bytes are the server's (here plain HTTP inside the tunnel stands for TLS).
@@ -139,13 +139,25 @@ async fn a_plain_http_request_goes_on_in_origin_form_with_connection_close() {
     serve_relays(requests, addr, Arc::new(Mutex::new(0)));
     let authority = format!("127.0.0.1:{}", addr.port());
     let (log, _) = recording();
-    let proxy = RelayProxy::start(window, &authority, log).await.unwrap();
+    let proxy = RelayProxy::start(window, &authority, log, ProxyTexts::default()).await.unwrap();
     let request = format!("POST http://127.0.0.1:{}/api/x?y=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nProxy-Connection: keep-alive\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n", addr.port());
     let out = exchange(proxy.port(), request.as_bytes()).await;
     assert!(out.ends_with("hello"), "{out}");
     let head = heads.lock().unwrap()[0].clone();
     assert!(head.starts_with("POST /api/x?y=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n"), "{head}");
     assert!(!head.to_ascii_lowercase().contains("keep-alive"), "{head}");
+}
+
+/// The answer is a complete small HTML page with the given title and nothing of the request in it: no authority, path
+/// or header.
+fn assert_readable_page(out: &str, title: &str, request: &str) {
+    let (head, page) = out.split_once("\r\n\r\n").expect("a head and a page");
+    assert!(head.contains("Content-Type: text/html; charset=utf-8"), "{head}");
+    assert!(head.contains(&format!("Content-Length: {}", page.len())), "{head}");
+    assert!(page.starts_with("<!doctype html>") && page.contains(&format!("<h1>{title}</h1>")), "{page}");
+    for word in ["server.test", "other.test", "skype", "CONNECT", "GET", "Host", "/login", "xxxx"] {
+        assert!(!page.contains(word), "the page repeats {word:?} of {request:.40}: {page}");
+    }
 }
 
 #[tokio::test]
@@ -155,7 +167,7 @@ async fn every_other_authority_and_form_is_refused_without_a_relay() {
     let opened = Arc::new(Mutex::new(0));
     serve_relays(requests, addr, opened.clone());
     let (log, decisions) = recording();
-    let proxy = RelayProxy::start(window, &format!("server.test:{}", addr.port()), log).await.unwrap();
+    let proxy = RelayProxy::start(window, &format!("server.test:{}", addr.port()), log, ProxyTexts::default()).await.unwrap();
     for request in [
         "CONNECT config.edge.skype.com:443 HTTP/1.1\r\n\r\n".to_string(),
         format!("CONNECT server.test:{} HTTP/1.1\r\n\r\n", addr.port() + 1),
@@ -166,6 +178,7 @@ async fn every_other_authority_and_form_is_refused_without_a_relay() {
     ] {
         let out = exchange(proxy.port(), request.as_bytes()).await;
         assert!(out.starts_with("HTTP/1.1 403 Forbidden"), "{request:.60}: {out}");
+        assert_readable_page(&out, &ProxyTexts::default().forbidden_title, &request);
     }
     assert_eq!(*opened.lock().unwrap(), 0, "no relay was opened");
     assert!(heads.lock().unwrap().is_empty());
@@ -182,9 +195,10 @@ async fn a_relay_the_core_cannot_open_is_a_bad_gateway() {
     let closed = TcpListener::bind(("127.0.0.1", 0)).await.unwrap().local_addr().unwrap();
     serve_relays(requests, closed, Arc::new(Mutex::new(0)));
     let (log, decisions) = recording();
-    let proxy = RelayProxy::start(window, &format!("server.test:{}", closed.port()), log).await.unwrap();
+    let proxy = RelayProxy::start(window, &format!("server.test:{}", closed.port()), log, ProxyTexts::default()).await.unwrap();
     let out = exchange(proxy.port(), format!("CONNECT server.test:{} HTTP/1.1\r\n\r\n", closed.port()).as_bytes()).await;
     assert!(out.starts_with("HTTP/1.1 502 Bad Gateway"), "{out}");
+    assert_readable_page(&out, &ProxyTexts::default().bad_gateway_title, "CONNECT server.test");
     assert_eq!(decisions.lock().unwrap().as_slice(), [ProxyDecision::RelayFailed { authority: format!("server.test:{}", closed.port()), code: "relay_failed".into() }]);
 }
 
@@ -194,7 +208,7 @@ async fn a_stopped_proxy_accepts_nothing() {
     let (addr, _) = server(b"HTTP/1.1 200 OK\r\n\r\n").await;
     serve_relays(requests, addr, Arc::new(Mutex::new(0)));
     let (log, _) = recording();
-    let proxy = RelayProxy::start(window, &format!("server.test:{}", addr.port()), log).await.unwrap();
+    let proxy = RelayProxy::start(window, &format!("server.test:{}", addr.port()), log, ProxyTexts::default()).await.unwrap();
     let port = proxy.port();
     proxy.stop();
     tokio::time::sleep(Duration::from_millis(100)).await;

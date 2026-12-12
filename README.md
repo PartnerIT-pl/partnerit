@@ -385,7 +385,7 @@ the SSH transport.
 **Logging in.** "Log in" opens the login view: a separate window with the server's own page, where you type the
 password and the TOTP code; the core never sees them. The view keeps nothing after it closes (no cookie, no storage)
 and reaches the server only through the core: its network goes to a proxy in the window, which forwards only to the
-server's address over the core's relay. When the server redirects to the core's loopback address, the view hands the
+server's address over the core's relay; when it cannot, the view shows a short page in the window's language instead of a blank one. When the server redirects to the core's loopback address, the view hands the
 address to the core instead of loading it, the core exchanges the code, and the view closes. The window adds its own
 public key to the login (`window_key`), so the server knows the key for later single sign-on. Closing the view or
 "Cancel" cancels the login. "Log out" logs the core out. The local core keeps its refresh token in the workstation's

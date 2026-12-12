@@ -6,9 +6,13 @@ use crate::jwt::VerifyError;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AuthError {
-    /// The server could not be reached (connection, timeout, TLS). Never clears stored tokens.
+    /// The server could not be reached (connection, timeout). Never clears stored tokens.
     #[error("the server could not be reached: {0}")]
     Network(String),
+    /// The server's TLS certificate was not accepted (an unknown issuer, an expired or a wrong-name certificate). Only
+    /// the kind is kept: the texts of the chain may name the host. Never clears stored tokens.
+    #[error("the TLS certificate of the server was not accepted")]
+    Certificate,
     /// The server answered with a status that is not an OAuth error (5xx, 429, ...). Transient.
     #[error("the server answered with HTTP {0}")]
     ServerStatus(u16),
@@ -47,6 +51,7 @@ impl AuthError {
     pub fn code(&self) -> &'static str {
         match self {
             AuthError::Network(_) => "network",
+            AuthError::Certificate => "certificate",
             AuthError::ServerStatus(_) => "server_status",
             AuthError::Rejected { .. } => "rejected",
             AuthError::Protocol(_) => "protocol",

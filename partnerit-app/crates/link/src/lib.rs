@@ -76,7 +76,7 @@ pub use crate::local::link_local;
 #[cfg(unix)]
 pub use crate::start::{attach_or_start, Attached, CoreLock, Places};
 pub use crate::pairing::{CodeFile, PairingCode};
-pub use crate::relay_proxy::{ProxyDecision, ProxyLog, RelayProxy, MAX_HEAD as PROXY_MAX_HEAD};
+pub use crate::relay_proxy::{ProxyDecision, ProxyLog, ProxyTexts, RelayProxy, MAX_HEAD as PROXY_MAX_HEAD};
 pub use crate::msg::{Answer, CallError, CloseReason, EventItem, Lost, Question, QuestionEnded, QuestionEvent, StreamItem, ViewEvent, ViewItem, ViewMessage};
 pub use crate::sched::{is_whole_picture, PIECE, VIEW_WINDOW};
 pub use crate::stream::{ByteReceiver, ByteSender, ByteStream, CoreView, EventReceiver, FrameSender, PushError, WindowView};

@@ -63,7 +63,7 @@ fn network(error: reqwest::Error) -> AuthError {
     let kind = if error.is_timeout() {
         "timeout"
     } else if certificate_refused(&error) {
-        "the TLS certificate of the server was not accepted"
+        return AuthError::Certificate;
     } else if error.is_connect() {
         "connection failed"
     } else {
