@@ -324,6 +324,33 @@ impl File {
     }
 }
 
+impl File {
+    /// Reads the system file at `path` after checking that `owner` owns it and that neither the group nor others can write
+    /// it; a file that fails the check is refused with its name, like one that cannot be read. A file that does not exist
+    /// is empty.
+    #[cfg(unix)]
+    pub fn read_owned_by(path: &Path, owner: u32) -> Result<File, String> {
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+        let mut file = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        // The checks are on the opened file, so the file cannot be swapped between the check and the read.
+        let m = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+        if m.uid() != owner {
+            return Err(format!("{}: the file is owned by user {}, not by user {owner}; refusing to read it", path.display(), m.uid()));
+        }
+        if m.mode() & 0o022 != 0 {
+            return Err(format!("{}: the file is writable by its group or by others (mode {:o}); refusing to read it", path.display(), m.mode() & 0o777));
+        }
+        let mut text = String::new();
+        file.read_to_string(&mut text).map_err(|e| format!("{}: {e}", path.display()))?;
+        File::parse(&text, path, true)
+    }
+}
+
 /// Where the two files are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Files {
@@ -383,6 +410,11 @@ impl Effective {
             Some(p) => File::read(p, false)?,
             None => File::default(),
         };
+        // The system file at its own place must be root's and closed to everyone else, or `lock` could be defeated. A file named
+        // with `--system-config` is the caller's own choice (the tests' hook) and is not checked.
+        #[cfg(unix)]
+        let system = if files.system == Path::new(SYSTEM_FILE) { File::read_owned_by(&files.system, 0)? } else { File::read(&files.system, true)? };
+        #[cfg(not(unix))]
         let system = File::read(&files.system, true)?;
         let environment = match var {
             Some(var) => Some(Layer::from_environment(var)?),
@@ -638,6 +670,27 @@ mod tests {
         // A file that is not there is empty; one that is not text is an error.
         assert_eq!(File::read(Path::new("/nonexistent/core.toml"), false).unwrap(), File::default());
         assert!(File::read(Path::new("/"), false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_system_file_must_belong_to_the_expected_owner_and_be_closed_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("core.toml");
+        std::fs::write(&path, "lock = true\n").unwrap();
+        let me = unsafe { libc::geteuid() };
+        let set = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        set(0o644);
+        assert!(File::read_owned_by(&path, me).unwrap().lock);
+        let wrong_owner = File::read_owned_by(&path, me + 1).unwrap_err();
+        assert!(wrong_owner.starts_with(&path.display().to_string()) && wrong_owner.contains("owned by"), "{wrong_owner}");
+        for mode in [0o664, 0o646, 0o666] {
+            set(mode);
+            let e = File::read_owned_by(&path, me).unwrap_err();
+            assert!(e.starts_with(&path.display().to_string()) && e.contains("writable"), "{e}");
+        }
+        assert_eq!(File::read_owned_by(&dir.path().join("none.toml"), me).unwrap(), File::default());
     }
 
     #[test]
