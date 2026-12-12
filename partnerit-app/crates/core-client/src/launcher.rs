@@ -111,6 +111,10 @@ impl EnvPolicy {
         }
         vars.entry("TERM".into()).or_insert_with(|| "xterm-256color".into());
         vars.entry("PATH".into()).or_insert_with(|| "/usr/local/bin:/usr/bin:/bin".into());
+        // The core takes its search path from the account's login shell unless the `path` setting names one: a test
+        // core keeps the path its test gave it, whatever the workstation's profile says.
+        let path = vars["PATH"].clone();
+        vars.insert("PARTNERIT_CORE_PATH".into(), path);
         for (k, d) in [
             ("XDG_RUNTIME_DIR", "run"),
             ("XDG_STATE_HOME", "state"),

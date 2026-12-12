@@ -57,6 +57,8 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
     --display, --no-display
                        Display sessions for GUI programs (default: on; PARTNERIT_CORE_DISPLAY=0|1).
     --data-dir <dir>   The data directory (PARTNERIT_CORE_DATA; key data).
+    --path <dirs>      The search path (PATH) of the terminals and agents the core starts (PARTNERIT_CORE_PATH; key
+                       path). Default: the PATH the account's login shell sets, as an SSH session gets it.
     --server <url>     The server mode: the core logs in to this PartnerIT server (the window shows the server's
                        login page; the core registers itself as a device named <host> (<account>)), keeps and
                        renews the ticket, and lets work start only with a valid one. Without it the core works in
@@ -541,6 +543,9 @@ fn serve_main() -> i32 {
     for k in own {
         std::env::remove_var(k);
     }
+    // The search path of the terminals and the agent launches: the `path` setting, else the account's login shell (the
+    // starter's fixed path stays when the shell fails). Before the runtime starts threads: it changes this process's PATH.
+    log(&partnerit_core::search_path::apply(config.path()));
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
     rt::set(runtime.handle().clone());
     // The programs of the core's terminals get the account's usual environment, not the variables of whoever started

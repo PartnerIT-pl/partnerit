@@ -24,9 +24,10 @@
 //! | `web_local` | `PARTNERIT_CORE_WEB_LOCAL` | `--web-local` / `--no-web-local` | off |
 //! | `display` | `PARTNERIT_CORE_DISPLAY` | `--display` / `--no-display` | on |
 //! | `data` | `PARTNERIT_CORE_DATA` | `--data-dir` | `~/.local/share/partnerit-core` |
+//! | `path` | `PARTNERIT_CORE_PATH` | `--path` | the `PATH` of the account's login shell ([`partnerit_link::login_path`]) |
 //!
 //! The system file's `[front]` section (`listen`, `group`) is only parsed here; the front listener reads it.
-//! The core itself acts on `ssh`, `wss` ([`Switches`]), `server`, `refresh_token`, `display` and `data`; the other settings are
+//! The core itself acts on `ssh`, `wss` ([`Switches`]), `server`, `refresh_token`, `display`, `data` and `path`; the other settings are
 //! read, checked and shown for the packages that build their features.
 
 use partnerit_link::Transport;
@@ -53,10 +54,11 @@ pub enum Key {
     WebLocal,
     Display,
     Data,
+    Path,
 }
 
 impl Key {
-    pub const ALL: [Key; 10] = [Key::Ssh, Key::Wss, Key::TlsCert, Key::TlsKey, Key::BehindProxy, Key::Server, Key::RefreshToken, Key::WebLocal, Key::Display, Key::Data];
+    pub const ALL: [Key; 11] = [Key::Ssh, Key::Wss, Key::TlsCert, Key::TlsKey, Key::BehindProxy, Key::Server, Key::RefreshToken, Key::WebLocal, Key::Display, Key::Data, Key::Path];
 
     /// The key in the configuration files.
     pub fn name(self) -> &'static str {
@@ -71,6 +73,7 @@ impl Key {
             Key::WebLocal => "web_local",
             Key::Display => "display",
             Key::Data => "data",
+            Key::Path => "path",
         }
     }
 
@@ -86,6 +89,7 @@ impl Key {
             Key::WebLocal => "PARTNERIT_CORE_WEB_LOCAL",
             Key::Display => "PARTNERIT_CORE_DISPLAY",
             Key::Data => "PARTNERIT_CORE_DATA",
+            Key::Path => "PARTNERIT_CORE_PATH",
         }
     }
 
@@ -139,7 +143,8 @@ impl Key {
             (Key::Data, Value::Text(p)) if !Path::new(p).is_absolute() => Err("must be an absolute path".into()),
             (Key::Server, Value::Text(u)) if !(u.starts_with("https://") || u.starts_with("http://")) => Err("must be an http or https address".into()),
             (Key::RefreshToken, Value::Text(t)) if t != "key-store" && t != "window" => Err("must be key-store or window".into()),
-            (Key::TlsCert | Key::TlsKey | Key::Server | Key::Data, Value::Text(t)) if t.is_empty() => Err("must not be empty".into()),
+            (Key::Path, Value::Text(t)) if t.contains('\0') => Err("must not contain a NUL character".into()),
+            (Key::TlsCert | Key::TlsKey | Key::Server | Key::Data | Key::Path, Value::Text(t)) if t.is_empty() => Err("must not be empty".into()),
             _ => Ok(v),
         }
     }
@@ -270,6 +275,7 @@ struct FileText {
     web_local: Option<bool>,
     display: Option<bool>,
     data: Option<String>,
+    path: Option<String>,
     front: Option<Front>,
 }
 
@@ -310,6 +316,7 @@ impl File {
         put(Key::WebLocal, flag(f.web_local))?;
         put(Key::Display, flag(f.display))?;
         put(Key::Data, text(f.data))?;
+        put(Key::Path, text(f.path))?;
         Ok(File { layer, lock: f.lock.unwrap_or(false), front: f.front })
     }
 
@@ -493,6 +500,11 @@ impl Effective {
         self.text(Key::Data).map(Path::new)
     }
 
+    /// The search path of the programs the core starts, when a setting names it (it then wins over the login shell's).
+    pub fn path(&self) -> Option<&str> {
+        self.text(Key::Path)
+    }
+
     pub fn front(&self) -> Option<&Front> {
         self.front.as_ref()
     }
@@ -645,6 +657,26 @@ mod tests {
         assert!(Layer::from_flags(vec!["--refresh-token".into(), "elsewhere".into()]).is_err());
         // `--no-` alone is not a flag.
         assert_eq!(Layer::from_flags(vec!["--no-".into()]).unwrap().1, ["--no-"]);
+    }
+
+    #[test]
+    fn the_path_setting_comes_from_every_source_and_the_lock_binds_it() {
+        let none = Effective::resolve(&Layer::default(), None, &File::default(), &File::default()).unwrap();
+        assert_eq!((none.path(), none.source(Key::Path)), (None, Source::Default));
+        let (user, system) = (file("path = \"/user/bin\"\n", false), file("path = \"/system/bin\"\n", true));
+        assert_eq!(Effective::resolve(&Layer::default(), None, &user, &system).unwrap().path(), Some("/user/bin"));
+        let vars = env(&[("PARTNERIT_CORE_PATH", "/env/bin")]);
+        assert_eq!(Effective::resolve(&Layer::default(), Some(&vars), &user, &system).unwrap().path(), Some("/env/bin"));
+        let f = flags(&["--path", "/flag/bin:/usr/bin"]);
+        let e = Effective::resolve(&f, Some(&vars), &user, &system).unwrap();
+        assert_eq!((e.path(), e.source(Key::Path)), (Some("/flag/bin:/usr/bin"), Source::CommandLine));
+        let locked = file("lock = true\npath = \"/locked/bin\"\n", true);
+        let e = Effective::resolve(&f, Some(&vars), &user, &locked).unwrap();
+        assert_eq!((e.path(), e.locked(Key::Path)), (Some("/locked/bin"), true));
+        assert!(e.show().contains("path = /locked/bin  [system file, locked]"));
+        assert!(Layer::from_flags(vec!["--path".into()]).is_err());
+        assert!(Layer::from_flags(vec!["--path".into(), String::new()]).is_err());
+        assert!(File::parse("path = \"\"\n", Path::new("core.toml"), false).is_err());
     }
 
     #[test]

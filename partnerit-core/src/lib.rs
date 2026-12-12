@@ -37,6 +37,8 @@ pub mod logind;
 #[cfg(unix)]
 pub mod places;
 pub mod requests;
+#[cfg(unix)]
+pub mod search_path;
 #[cfg(feature = "test-driver")]
 pub mod test_driver;
 pub mod work_mode;

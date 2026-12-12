@@ -45,9 +45,6 @@ pub const START_TIME_LIMIT: Duration = Duration::from_secs(30);
 /// How often a starter looks at the lock while it waits.
 const POLL: Duration = Duration::from_millis(25);
 
-/// The search path of a started core: the account's own `~/.local/bin` when it exists, then these.
-const SYSTEM_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
-
 /// Where `systemd-run` may be. Fixed places, not the starter's `PATH`.
 const SYSTEMD_RUN: &[&str] = &["/usr/bin/systemd-run", "/bin/systemd-run", "/usr/sbin/systemd-run", "/usr/local/bin/systemd-run"];
 
@@ -308,8 +305,10 @@ fn system_lang() -> OsString {
 }
 
 /// The whole environment of a started core, made from the account alone: `HOME`, `USER`, `LOGNAME`, `SHELL` from the
-/// account database, a fixed search path (with the account's `~/.local/bin` first when it exists), the system's
-/// locale, and the account's runtime directory and user bus when they exist. Nothing comes from the starter.
+/// account database, a fixed bootstrap search path (with the account's `~/.local/bin` first when it exists; the core
+/// replaces it at its start with the path of the `path` setting or of the account's login shell, see
+/// [`crate::login_path`]), the system's locale, and the account's runtime directory and user bus when they exist.
+/// Nothing comes from the starter.
 pub fn core_environment(account: &Account) -> Vec<(OsString, OsString)> {
     let mut env: Vec<(OsString, OsString)> = vec![
         ("HOME".into(), account.home.clone().into()),
@@ -319,14 +318,7 @@ pub fn core_environment(account: &Account) -> Vec<(OsString, OsString)> {
     if let Some(shell) = &account.shell {
         env.push(("SHELL".into(), shell.clone().into()));
     }
-    let local_bin = account.home.join(".local/bin");
-    let mut path = OsString::new();
-    if local_bin.is_dir() {
-        path.push(&local_bin);
-        path.push(":");
-    }
-    path.push(SYSTEM_PATH);
-    env.push(("PATH".into(), path));
+    env.push(("PATH".into(), crate::login_path::fallback_path(account)));
     env.push(("LANG".into(), system_lang()));
     if let Some(run) = account.runtime_dir() {
         env.push(("XDG_RUNTIME_DIR".into(), run.into()));
@@ -473,7 +465,7 @@ mod tests {
         }
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         assert_eq!(get("HOME"), Some(account.home.clone().into()));
-        assert!(get("PATH").unwrap().to_string_lossy().ends_with(SYSTEM_PATH));
+        assert!(get("PATH").unwrap().to_string_lossy().ends_with("/usr/local/bin:/usr/bin:/bin"));
     }
 
     #[test]

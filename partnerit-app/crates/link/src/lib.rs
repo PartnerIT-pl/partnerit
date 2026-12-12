@@ -46,6 +46,8 @@ mod handshake;
 mod key;
 #[cfg(unix)]
 mod local;
+#[cfg(unix)]
+pub mod login_path;
 mod msg;
 pub mod pairing;
 mod sched;

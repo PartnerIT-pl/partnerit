@@ -133,8 +133,8 @@ hooks off, an MCP server named like one of the application's), the agent still s
 and a "Launch warnings" button, and the audit log keeps one record, "Agent started with warnings".
 
 **Installed and logged in, per core.** The agent CLIs run on the core's computer under its account and log in there
-themselves. The core reports for each CLI whether it is installed (on the core's search path: the account's
-`~/.local/bin` first, then `/usr/local/bin`, `/usr/bin` and `/bin`) and whether it is logged in, without a model call
+themselves. The core reports for each CLI whether it is installed (on the core's search path: the `PATH` of the
+account's login shell, see below) and whether it is logged in, without a model call
 and without reading a credential: Claude Code answers its own `claude auth status`; Copilot CLI counts as logged in
 when `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` is set or its `config.json` names a logged-in account. A
 launch of a CLI that is not logged in is refused with that reason and the command to run on that computer
@@ -509,7 +509,7 @@ starts the core detached, so it outlives whoever started it. `partnerit-core sta
 core's pid and socket; `partnerit-core stop` stops it. The socket is in `/run/user/<uid>/partnerit-core/` when that
 directory exists, else under `~/.local/state/partnerit-core/`, and the data in `~/.local/share/partnerit-core/` (or the directory the `data` setting names); tests
 and development builds give `--state-dir` and `--data-dir` instead. The core's settings (the SSH and WSS switches, the server, the data
-directory and others) come from the command line, `PARTNERIT_CORE_*` variables (read only by a `serve` started by hand), and the
+directory, the search path `path` and others) come from the command line, `PARTNERIT_CORE_*` variables (read only by a `serve` started by hand), and the
 files `~/.config/partnerit-core/core.toml` and `/etc/partnerit-core/core.toml`, whose `lock = true` makes a system setting binding; a
 core started on demand reads the files alone, and `partnerit-core config show` prints each value with its source. WSS is never on by
 default. Every program the core starts ends with the core,
@@ -1018,9 +1018,15 @@ overrides the value in the file. `partnerit-server/.env.example` is for developm
   that started it. `loginctl enable-linger <account>` (run by an administrator) lets it outlive the logout; the window
   is told by `outlives_logout`. `partnerit-core stop` ends the account's core and every program it started.
 
-- A core started on demand does not read your shell's profile, so an agent CLI installed with nvm or into a per-user
-  npm prefix is not found. Use Claude Code's native installer (it puts `claude` into `~/.local/bin`), install the CLI
-  system-wide, or link it into `~/.local/bin` together with the `node` it runs on, and log it in once on that computer under the core's account (`claude auth login`, `copilot login`).
+- The search path of a core (and of its terminals and agent CLIs) is the `PATH` your login shell sets, as an SSH
+  session of the account gets it: at its start the core runs the shell from the account database as a non-interactive
+  login shell (`-l -c`, a clean environment, 5 s limit) and reads `PATH` only; what a profile prints is ignored, and no
+  other variable is taken. An agent CLI installed with nvm or into a per-user npm prefix is found when the login
+  profile (`~/.profile`, `~/.bash_profile`, `~/.zprofile`) puts it on `PATH`; a line that only an interactive shell reads
+  (`~/.bashrc` behind its interactive guard) does not count. When the shell fails or hangs, the core uses
+  `~/.local/bin` (when it exists), `/usr/local/bin`, `/usr/bin` and `/bin` and logs the reason. The `path` setting
+  (`--path`, `PARTNERIT_CORE_PATH`, `path = "..."` in `core.toml`; the system file's `lock = true` binds it) replaces the
+  shell's `PATH`. Log each CLI in once on that computer under the core's account (`claude auth login`, `copilot login`).
 - Run builds, tests and benchmarks through `scripts/run-limited.sh` (memory cap 4 GiB by default, `-m 6G` for a
   release build of the window): a runaway process is killed alone, with exit code 137, instead of taking the whole
   terminal session down.
