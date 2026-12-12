@@ -117,10 +117,20 @@ impl Program {
             Some(settings) => {
                 // A revoked device, a disabled user and the logout end everything the core runs: the services' sessions
                 // and agents, then the terminals. The hooks run on the thread that noticed (never a runtime worker).
-                let s = services.clone();
-                gate.on_end_all(move |reason| s.on_end_all(reason));
-                let m = manager.clone();
-                gate.on_end_all(move |_| rt::block_on(m.end_all()));
+                // Weak: the gate belongs to the services, and a strong reference here would keep them (and their audit
+                // log's lock) alive after the core stops.
+                let s = Arc::downgrade(&services);
+                gate.on_end_all(move |reason| {
+                    if let Some(s) = s.upgrade() {
+                        s.on_end_all(reason);
+                    }
+                });
+                let m = Arc::downgrade(&manager);
+                gate.on_end_all(move |_| {
+                    if let Some(m) = m.upgrade() {
+                        rt::block_on(m.end_all());
+                    }
+                });
                 let (gate, services, ui, data_dir, host, account) = (gate.clone(), services.clone(), ui.clone(), data_dir.clone(), core.host.clone(), core.account.clone());
                 let started = rt::spawn_blocking(move || Login::start(settings, &data_dir, &host, &account, &gate, &services, &ui)).await;
                 Some(started.map_err(io::Error::other)?.map_err(io::Error::other)?)

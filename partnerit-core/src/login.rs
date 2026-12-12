@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 /// The event of every change of the login state; its payload is the [`Status`].
@@ -139,6 +139,7 @@ pub struct Login {
     /// A hand-back question is open on the current link.
     asking: AtomicBool,
     stop: Arc<AtomicBool>,
+    renewal: Mutex<Option<std::thread::JoinHandle<()>>>,
     ui: Arc<LinkUi>,
     me: OnceLock<Weak<Login>>,
 }
@@ -190,20 +191,22 @@ impl Login {
             login_waiting: AtomicBool::new(false),
             asking: AtomicBool::new(false),
             stop: stop.clone(),
+            renewal: Mutex::new(None),
             ui: ui.clone(),
             me: OnceLock::new(),
         });
         let _ = login.me.set(Arc::downgrade(&login));
         let _ = slot.set(Arc::downgrade(&login));
-        std::thread::Builder::new()
+        let renewal = std::thread::Builder::new()
             .name("partnerit-login".into())
             .spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     auth.tick();
-                    std::thread::sleep(tick);
+                    std::thread::park_timeout(tick);
                 }
             })
             .map_err(|e| format!("the renewal thread could not start: {e}"))?;
+        *login.renewal.lock().unwrap_or_else(|p| p.into_inner()) = Some(renewal);
         Ok(login)
     }
 
@@ -227,9 +230,15 @@ impl Login {
         Some((host, url.port_or_known_default()?))
     }
 
-    /// Stops the renewal thread (the core is stopping).
+    /// Stops the renewal thread and waits for it (the core is stopping): no renewal runs after the core stopped. Call
+    /// it from a thread that may block.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        let renewal = self.renewal.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(renewal) = renewal {
+            renewal.thread().unpark();
+            let _ = renewal.join();
+        }
     }
 
     pub fn status(&self) -> Status {

@@ -1029,7 +1029,9 @@ impl Services {
     ) -> Result<Arc<SyncRun>, String> {
         let device_dir = file_name_of(device);
         let queue = self.open_queue(&self.data_dir.join("sync").join(&device_dir).join("queue")).await?;
-        SyncRun::start(SyncParts {
+        // The synchronisation's HTTP client is blocking, and reqwest refuses to make one on a thread inside a runtime's
+        // context (the start runs on a runtime worker or in a block_on): make it with that context left.
+        tokio::task::block_in_place(|| SyncRun::start(SyncParts {
             data_dir: &self.data_dir,
             device_dir,
             device_id: device.to_string(),
@@ -1040,7 +1042,7 @@ impl Services {
             registry: stores.registry,
             inner_sink: store,
             queue,
-        })
+        }))
     }
 
     /// Ends the services (the end of the login, the window closing). Bounded; call it from a thread that is not a
