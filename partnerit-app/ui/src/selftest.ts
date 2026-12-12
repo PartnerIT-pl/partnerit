@@ -433,10 +433,14 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     return `"${expected}"`
   }
 
+  /** The core outlives the end of the login; everything it ran (terminals, sessions, agents) ends with the login. */
   async function nothingLeftInTheCore(): Promise<string> {
-    const [processes, socket] = await leftovers()
-    if (processes !== 0 || socket) throw new Error(`the core left ${processes} processes, socket present: ${socket}`)
-    return 'no core process, no socket'
+    const children = await waitForAsync('the core\'s programs to end', async () => {
+      const left = await invoke<number[]>('selftest_core_children')
+      return left.length === 0 ? left : null
+    }, 15000).catch(async () => invoke<number[]>('selftest_core_children'))
+    if (children.length) throw new Error(`the core still runs ${children.length} programs (${children.join(', ')})`)
+    return 'the core runs no program'
   }
 
   // ---- the SSH case: the tools through the test-only direct call, the password window and the approval panel

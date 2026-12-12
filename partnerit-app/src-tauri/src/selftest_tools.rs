@@ -12,6 +12,8 @@
 //!   password into the password window like a user. It is never in a file of the repository.
 //! * `selftest_web_target` gives the web case the test pages' address (`PARTNERIT_SELFTEST_WEB_URL`).
 //! * `selftest_pids_alive` says which of the given processes still run.
+//! * `selftest_core_children` lists the running child processes of the self-test's core (its terminals, sessions and
+//!   agents): the core outlives a logout, what it ran must not.
 //! * `selftest_core_token` says where the core keeps its refresh token and whether it holds one (no token).
 //! * The login view (`login_view.rs`): [`login_view_builder`] injects a script that fills the server's own login page
 //!   with the test account (`PARTNERIT_SELFTEST_EMAIL`, `PARTNERIT_SELFTEST_PASSWORD`) and submits it;
@@ -109,6 +111,35 @@ pub async fn selftest_core_token(link: State<'_, Arc<CoreLink>>) -> Result<Value
     enabled()?;
     let status = link.call_json("auth.status", Value::Null).await?;
     Ok(status.get("refresh_token").cloned().unwrap_or(Value::Null))
+}
+
+/// The running child processes of the self-test's core (none when no core runs).
+#[tauri::command]
+pub fn selftest_core_children(link: State<'_, Arc<CoreLink>>) -> Result<Vec<u32>, ApiError> {
+    enabled()?;
+    let Some(core) = link.test_core() else { return Ok(Vec::new()) };
+    let Ok(dir) = core.places().lock_dir() else { return Ok(Vec::new()) };
+    let Some(pid) = partnerit_link::start::probe(&dir).ok().and_then(|h| h.pid()) else { return Ok(Vec::new()) };
+    Ok(children_of(pid))
+}
+
+/// The running processes whose parent is `parent` (a zombie does not count).
+fn children_of(parent: u32) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            // After the command name in parentheses: the state, then the parent's pid.
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+                s.rsplit_once(')').is_some_and(|(_, rest)| {
+                    let mut f = rest.split_whitespace();
+                    let state = f.next().unwrap_or("Z");
+                    state != "Z" && state != "X" && f.next().and_then(|p| p.parse::<u32>().ok()) == Some(parent)
+                })
+            })
+        })
+        .collect()
 }
 
 /// Marks a point of the run for the script that drives it (a file `signal-<name>` in the self-test's directory).
@@ -279,6 +310,15 @@ pub fn token_copy_place() -> Option<crate::token_copy::Place> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_process_is_found_by_its_parent() {
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        assert!(children_of(std::process::id()).contains(&child.id()));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!children_of(std::process::id()).contains(&child.id()));
+    }
 
     #[test]
     fn the_totp_code_is_rfc_6238_s() {

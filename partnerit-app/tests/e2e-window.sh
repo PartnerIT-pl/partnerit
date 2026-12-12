@@ -461,11 +461,14 @@ PY
 check_login_case() {
   local file
   file=$(audit_file)
-  python3 - "$file" "$USER_ID" <<'PY' && pass "login: the audit log holds login (interactive) then logout (the user), both for the user, with no other field" || fail "login: the audit log holds login (interactive) then logout (the user), both for the user, with no other field"
+  python3 - "$file" "$USER_ID" <<'PY' && pass "login: the audit log holds login (interactive) then logout (the user), both for the user and naming the core, with no other field" || fail "login: the audit log holds login (interactive) then logout (the user), both for the user and naming the core, with no other field"
 import json, sys
 recs = [json.loads(l) for l in open(sys.argv[1]).read().splitlines() if l.strip().startswith("{")]
 log = [r for r in recs if r["kind"] in ("login", "logout")]
-ok = [(r["kind"], r.get("data")) for r in log] == [("login", {"method": "interactive"}), ("logout", {"reason": "user"})]
+# The core adds its own name to every record (`context.core`); the rest of the data is the login's.
+data = lambda r: {k: v for k, v in (r.get("data") or {}).items() if k != "context"}
+ok = [(r["kind"], data(r)) for r in log] == [("login", {"method": "interactive"}), ("logout", {"reason": "user"})]
+ok = ok and all((r.get("data") or {}).get("context", {}).get("core", {}).get("instance") for r in log)
 ok = ok and all(r.get("user") == sys.argv[2] for r in log)
 if not ok:
     print("  records:", [(r["seq"], r["kind"], r.get("user"), r.get("data")) for r in log])
@@ -1047,7 +1050,7 @@ check_single_instance() {
 if want single-instance; then check_single_instance; fi
 run_case stored en_US.UTF-8                     # 3: start with the stored login, no login view; the new core takes the window's copy
 if want stored; then
-  if python3 -c "import json,sys;r=[json.loads(l) for l in open(sys.argv[1]).read().splitlines() if l.strip().startswith('{') and json.loads(l)['kind']=='login'];sys.exit(0 if r[-1].get('data')=={'method':'stored'} else 1)" "$(audit_file)"; then
+  if python3 -c "import json,sys;r=[json.loads(l) for l in open(sys.argv[1]).read().splitlines() if l.strip().startswith('{') and json.loads(l)['kind']=='login'];sys.exit(0 if r and r[-1].get('data',{}).get('method')=='stored' else 1)" "$(audit_file)"; then
     pass "stored: the start from the stored login wrote a login record with the method stored"
   else fail "stored: the last login record of the audit log is not one with the method stored"; fi
 fi

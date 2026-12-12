@@ -137,7 +137,7 @@ fn main() {
     // The commands of the window, and the self-test build's test-only ones; the list is kept on one line because the
     // release check looks for the cfg line just before every line that names the module.
     #[cfg(feature = "ui-selftest")]
-    let (own, own_names) = typed(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_pids_alive, selftest_tools::selftest_core_token));
+    let (own, own_names) = typed(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_pids_alive, selftest_tools::selftest_core_token, selftest_tools::selftest_core_children));
     #[cfg(not(feature = "ui-selftest"))]
     let (own, own_names) = typed(commands!());
     // The window's own commands stay in the window; every other command goes to the core.
