@@ -27,14 +27,14 @@
 
 use crate::login::{self, Login};
 use partnerit_client::Output;
-use partnerit_link::{ByteSender, CoreView, OpenStream, OpenView, PushError, Request, Requests, StreamItem, ViewEvent, ViewMessage};
+use partnerit_link::{ByteSender, CoreView, FrameSender, OpenStream, OpenView, PushError, Request, Requests, StreamItem, ViewEvent, ViewMessage};
 use partnerit_services::dispatch::Commands;
 use partnerit_services::error::ApiError;
 use partnerit_services::ui::{Frame, FrameSink, SinkClosed};
 use partnerit_services::{display, rdp_view, rt, vnc_view, web_view};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -305,12 +305,48 @@ impl Kind {
     }
 }
 
-/// Frames the services send before the view's channel is open wait here; the sink closes when the window leaves.
-struct QueueSink(mpsc::UnboundedSender<Frame>);
+/// Frames the services send before the view's channel is open wait here; the sink closes when the window leaves. The
+/// view's levels go to the link's frame stream, which chooses the level from what the link carries; levels set before
+/// the channel is open are kept until it is.
+struct QueueSink {
+    frames: mpsc::UnboundedSender<Frame>,
+    link: Arc<Mutex<ViewLink>>,
+}
+
+#[derive(Default)]
+struct ViewLink {
+    sender: Option<FrameSender>,
+    levels: Option<(Vec<f64>, usize)>,
+}
+
+impl ViewLink {
+    fn open(&mut self, sender: FrameSender) {
+        if let Some((sizes, start)) = self.levels.take() {
+            sender.adapt(sizes, start);
+        }
+        self.sender = Some(sender);
+    }
+}
+
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 impl FrameSink for QueueSink {
     fn send(&self, frame: Frame) -> Result<(), SinkClosed> {
-        self.0.send(frame).map_err(|_| SinkClosed)
+        self.frames.send(frame).map_err(|_| SinkClosed)
+    }
+
+    fn adapt(&self, sizes: Vec<f64>, start: usize) {
+        let mut l = locked(&self.link);
+        match &l.sender {
+            Some(s) => s.adapt(sizes, start),
+            None => l.levels = Some((sizes, start)),
+        }
+    }
+
+    fn level(&self) -> Option<usize> {
+        locked(&self.link).sender.as_ref().and_then(FrameSender::level)
     }
 }
 
@@ -336,7 +372,8 @@ async fn view(commands: &Commands, open: OpenView) {
         kind: Option<String>,
     }
     let (tx, mut frames) = mpsc::unbounded_channel();
-    let sink: Arc<dyn FrameSink> = Arc::new(QueueSink(tx));
+    let link: Arc<Mutex<ViewLink>> = Default::default();
+    let sink: Arc<dyn FrameSink> = Arc::new(QueueSink { frames: tx, link: link.clone() });
     let opened = async {
         let p: Params = serde_json::from_str(open.params.get()).map_err(invalid)?;
         let kinds = match p.kind.as_deref() {
@@ -361,6 +398,7 @@ async fn view(commands: &Commands, open: OpenView) {
     };
     let id = opened.view;
     let CoreView { sender, mut events } = open.accept(&serde_json::value::to_raw_value(&opened).expect("serialises"));
+    locked(&link).open(sender.clone());
 
     // The window's side: input events, released messages, leaving.
     let services = commands.services.clone();
@@ -391,6 +429,7 @@ async fn view(commands: &Commands, open: OpenView) {
                         }
                     }
                 },
+                // `n` updates drawn or replaced (the link counts the window of three by update).
                 ViewEvent::Released(n) => {
                     let _ = match kind {
                         Kind::Rdp => rdp_view::rdp_view_ack(&services, id, n).await,

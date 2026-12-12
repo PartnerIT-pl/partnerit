@@ -112,6 +112,22 @@ impl LinkUi {
             }
             g
         };
+        // What the link carries (round trip, frames and bytes of the desktop views a second), for the window to show:
+        // the event `link_quality` every two seconds while the link lasts (`partnerit-link`, `pace.rs`).
+        let measured = end.clone();
+        rt::spawn(async move {
+            let mut tick = tokio::time::interval(partnerit_link::PING_EVERY);
+            tick.tick().await;
+            loop {
+                tokio::select! {
+                    _ = measured.closed() => return,
+                    _ = tick.tick() => {}
+                }
+                if let Ok(q) = serde_json::value::to_raw_value(&measured.quality()) {
+                    measured.emit(partnerit_link::LINK_QUALITY_EVENT, &q);
+                }
+            }
+        });
         let me = self.me.clone();
         rt::spawn(async move {
             end.closed().await;

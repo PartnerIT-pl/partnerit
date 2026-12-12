@@ -100,7 +100,8 @@ impl WssLinks {
             let opened = async {
                 stream.set_nonblocking(true)?;
                 let tcp = tokio::net::TcpStream::from_std(stream)?;
-                let _ = tcp.set_nodelay(true);
+                // No Nagle delay and a small unsent-data limit, so pictures wait in the link, behind keystrokes.
+                partnerit_link::tune_tcp(&tcp);
                 wss::accept(tcp, source.clone(), &tls).await
             };
             let (stream, incoming) = match tokio::time::timeout(CORE_TIME_LIMIT, opened).await {
