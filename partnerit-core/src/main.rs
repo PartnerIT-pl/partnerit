@@ -530,7 +530,8 @@ fn stop_main() -> i32 {
 }
 
 /// The services' test hooks of a core built with the test driver: the guard's wait the run asks for.
-#[cfg(all(unix, feature = "test-driver"))]
+#[cfg(unix)]
+#[cfg(feature = "test-driver")]
 fn test_hooks(args: &ServeArgs) -> partnerit_services::services::TestHooks {
     let mut hooks = partnerit_services::services::TestHooks::default();
     if let Some(s) = args.guard_wait {
@@ -539,7 +540,8 @@ fn test_hooks(args: &ServeArgs) -> partnerit_services::services::TestHooks {
     hooks
 }
 
-#[cfg(all(unix, not(feature = "test-driver")))]
+#[cfg(unix)]
+#[cfg(not(feature = "test-driver"))]
 fn test_hooks(_args: &ServeArgs) -> partnerit_services::services::TestHooks {
     Default::default()
 }

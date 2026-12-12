@@ -246,6 +246,9 @@ impl LoginView {
         let link = link.clone();
         tauri::async_runtime::spawn(async move {
             while let Some(callback) = callbacks.recv().await {
+                // The test build may hold the redirect before it goes to the core (selftest_tools.rs).
+                #[cfg(feature = "ui-selftest")]
+                crate::selftest_tools::hold_before_complete(&link).await;
                 let outcome = link.call_json("auth.complete", json!({ "callback": callback })).await;
                 let Some(me) = me.upgrade() else { return };
                 let outcome = match outcome {

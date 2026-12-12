@@ -8,8 +8,18 @@
 //!   `selftest_ssh_state` reports what is left of the core's SSH layer. They are the core's own test-only commands
 //!   (`test_tool_call`, `test_ssh_state`, `partnerit-core/src/test_driver.rs`), so they answer only from a core built
 //!   with the `test-driver` feature; `tests/e2e-window.sh` puts such a core next to the self-test's window.
-//! * [`core_test_args`]: the options of the core's test build the run asks for (`PARTNERIT_SELFTEST_TUNING`: the
-//!   timers of the core's login, so a revocation is seen within seconds and a login can come too late).
+//! * `selftest_agent_start` starts an agent with a first prompt and a model (the paid cases) and `selftest_agent_state`
+//!   reports the agent programs started and still running (by exact pid), the launch directories left, the MCP socket,
+//!   the tools and the launches. They are the core's test-only `test_agent_start` and `test_agent_state`: the agents run
+//!   in the core, so the window only asks it, and adds what only the test's environment knows (the work directory of the
+//!   agent case, the CLI and the model of a paid run).
+//! * [`core_test_args`]: the options of the core the run asks for. The core is started with an environment made from the
+//!   account alone, so nothing reaches it through variables: `PARTNERIT_SELFTEST_TUNING` (the timers of the core's login,
+//!   so a revocation is seen within seconds and a login can come too late), `PARTNERIT_SELFTEST_GUARD_S` (the wait for an
+//!   agent launch's guard), `PARTNERIT_SELFTEST_CORE_PATH` (the core's search path: the stand-in CLI first, or no CLI at
+//!   all) and `PARTNERIT_SELFTEST_CORE_HOME` (the core's `HOME`) become its options.
+//! * [`hold_before_complete`]: `PARTNERIT_SELFTEST_LOGIN_HOLD=<n>` holds the n-th login redirect the view catches, before
+//!   it is handed to the core, until the script has done its part (the login-refused case revokes the device there).
 //! * `selftest_ssh_target` gives the page the test container's address and its visibly fake password from the test's
 //!   environment (`PARTNERIT_SELFTEST_SSH_TARGET`, `PARTNERIT_SELFTEST_SSH_PORT`, `PARTNERIT_SELFTEST_SSH_PASSWORD`); the page types the
 //!   password into the password window like a user. It is never in a file of the repository.
@@ -112,16 +122,76 @@ pub async fn selftest_ssh_state(link: State<'_, Arc<CoreLink>>) -> Result<Value,
     Ok(link.call_json("test_ssh_state", Value::Null).await?)
 }
 
-/// The options of the core's test build that this run asks for: `--test-login-tuning <timers>` from
-/// `PARTNERIT_SELFTEST_TUNING` (`tick=1,renew=3,…`, `partnerit-core/src/test_driver.rs`: the revocation is seen within
-/// seconds, the login-timeout case adds `timeout=0`).
+/// The test environment's value `name`, when it is set and not empty.
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// The options of the core that this run asks for (`partnerit-core/src/test_driver.rs`): `--test-login-tuning <timers>`
+/// from `PARTNERIT_SELFTEST_TUNING` (`tick=1,renew=3,…`: the revocation is seen within seconds, the login-timeout case
+/// adds `timeout=0`), `--test-guard-wait <seconds>` from `PARTNERIT_SELFTEST_GUARD_S`, `--test-home <dir>` from
+/// `PARTNERIT_SELFTEST_CORE_HOME` and the core's own `--path <dirs>` from `PARTNERIT_SELFTEST_CORE_PATH`.
 pub fn core_test_args() -> Vec<std::ffi::OsString> {
     if enabled().is_err() {
         return Vec::new();
     }
-    match std::env::var("PARTNERIT_SELFTEST_TUNING") {
-        Ok(s) if !s.is_empty() => vec!["--test-login-tuning".into(), s.into()],
-        _ => Vec::new(),
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    for (variable, flag) in [
+        ("PARTNERIT_SELFTEST_TUNING", "--test-login-tuning"),
+        ("PARTNERIT_SELFTEST_GUARD_S", "--test-guard-wait"),
+        ("PARTNERIT_SELFTEST_CORE_HOME", "--test-home"),
+        ("PARTNERIT_SELFTEST_CORE_PATH", "--path"),
+    ] {
+        if let Some(value) = env(variable) {
+            args.extend([flag.into(), value.into()]);
+        }
+    }
+    args
+}
+
+/// Starts an agent like the page's "Start agent", with two test-only options: a first prompt for the CLI and a model
+/// (the paid cases of `tests/e2e-window.sh` use them). The core's `agent_start` cannot be given a prompt or a model.
+#[tauri::command]
+pub async fn selftest_agent_start(link: State<'_, Arc<CoreLink>>, request: Value, prompt: Option<String>, model: Option<String>) -> Result<Value, PageError> {
+    enabled()?;
+    Ok(link.call_json("test_agent_start", json!({ "request": request, "prompt": prompt, "model": model })).await?)
+}
+
+/// The agent launches and their processes (the core's `test_agent_state`), with the test's own settings: the work
+/// directory of the agent case (`PARTNERIT_SELFTEST_AGENT_WORKDIR`), the CLI of a paid run (`PARTNERIT_SELFTEST_AGENT_CLI`)
+/// and its model (`PARTNERIT_SELFTEST_AGENT_MODEL`).
+#[tauri::command]
+pub async fn selftest_agent_state(link: State<'_, Arc<CoreLink>>) -> Result<Value, PageError> {
+    enabled()?;
+    let mut state = link.call_json("test_agent_state", Value::Null).await?;
+    if let Some(object) = state.as_object_mut() {
+        for (key, variable) in [("workdir", "PARTNERIT_SELFTEST_AGENT_WORKDIR"), ("cli", "PARTNERIT_SELFTEST_AGENT_CLI"), ("model", "PARTNERIT_SELFTEST_AGENT_MODEL")] {
+            object.insert(key.into(), env(variable).map(Value::from).unwrap_or(Value::Null));
+        }
+    }
+    Ok(state)
+}
+
+/// Holds the login redirect the view catches for the `PARTNERIT_SELFTEST_LOGIN_HOLD`-th time (counted from 1) before it
+/// goes to the core: the core's device id is written to `login-device` in the self-test's directory, the point is signalled
+/// (`signal-login-hold`), and the redirect waits for a file `login-go` there (at most a minute). The login-refused case
+/// revokes the device on the server in that time: the code of the redirect is issued, the token exchange has not happened.
+pub async fn hold_before_complete(link: &CoreLink) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CAUGHT: AtomicU64 = AtomicU64::new(0);
+    let (Some(at), Some(dir)) = (env("PARTNERIT_SELFTEST_LOGIN_HOLD").and_then(|n| n.parse::<u64>().ok()), env("PARTNERIT_SELFTEST_DIR")) else { return };
+    if enabled().is_err() || CAUGHT.fetch_add(1, Ordering::SeqCst) + 1 != at {
+        return;
+    }
+    let dir = std::path::PathBuf::from(dir);
+    let device = link.call_json("auth.status", Value::Null).await.ok().and_then(|s| s.get("device_id").and_then(Value::as_str).map(str::to_string));
+    let _ = std::fs::write(dir.join("login-device"), device.unwrap_or_default());
+    signal("login-hold");
+    for _ in 0..600 {
+        if dir.join("login-go").exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 }
 

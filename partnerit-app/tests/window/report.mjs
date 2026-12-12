@@ -34,9 +34,6 @@ line(cleanup.core_processes === 0 && cleanup.socket_present === false, 'no core 
 if ('ssh_processes' in cleanup) {
   line(cleanup.ssh_processes === 0 && cleanup.askpass_socket_present === false, 'no ssh process and no password socket left after the run', JSON.stringify(cleanup))
 }
-if (report.steps?.some((s) => s.name.startsWith('a launch is left running'))) {
-  // The agent case leaves one launch running; the window's close must end it (the exact pids it started).
-  line(Array.isArray(cleanup.agent_processes) && cleanup.agent_processes.length === 0, 'the window close ended every agent process', JSON.stringify(cleanup))
-}
+// The agents are children of the core, which the window's close ends; e2e-window.sh checks with pgrep that no stand-in is left.
 line(Number(exitCode) === 0 && report.ok === true, 'the run ended with exit code 0', `exit code ${exitCode}`)
 process.exit(failed ? 1 : 0)

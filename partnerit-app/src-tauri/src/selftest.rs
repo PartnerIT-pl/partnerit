@@ -26,6 +26,9 @@ const LIMIT_SSH: Duration = Duration::from_secs(240);
 /// The free agent case starts four stand-in launches and waits out one guard deadline.
 #[cfg(feature = "ui-selftest")]
 const LIMIT_AGENT: Duration = Duration::from_secs(180);
+/// The login-grace case waits for a ticket of 60 s to run out and for the grace after it (150 s at most).
+#[cfg(feature = "ui-selftest")]
+const LIMIT_GRACE: Duration = Duration::from_secs(200);
 /// A paid agent case waits for a real CLI to connect over SSH and finish (the driver scripts allow 300 s per run).
 #[cfg(feature = "ui-selftest")]
 const LIMIT_AGENT_PAID: Duration = Duration::from_secs(420);
@@ -138,6 +141,7 @@ pub fn setup(app: &tauri::App) {
         Ok("web") => LIMIT_WEB,
         Ok("agent") => LIMIT_AGENT,
         Ok("agent-paid") => LIMIT_AGENT_PAID,
+        Ok("login-grace") => LIMIT_GRACE,
         Ok("incidents" | "incidents-after") => LIMIT_INCIDENTS,
         Ok("sync" | "sync-after") => LIMIT_SYNC,
         _ => LIMIT,

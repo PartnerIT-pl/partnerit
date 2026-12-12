@@ -21,7 +21,7 @@
 # through the environment of that one run (PARTNERIT_SELFTEST_SSH_PASSWORD).
 #
 # The agent case (work package 1.3b) starts agents from the window with "Start agent". Free part: the stand-in Claude
-# Code of tests/window/stand-in, put first on PATH for that one run (no model call): the tools it lists through the
+# Code of tests/window/stand-in, put first on the core's search path for that one run (no model call): the tools it lists through the
 # real partnerit-mcp-bridge, a guarded and a not-guarded launch, closing a tab and logging out end the launches and their
 # processes; the audit log holds the launch records. Paid part, only after the free part passed: one run per CLI of
 # PARTNERIT_E2E_NESTED=1 runs the windows on a private X display (Xvnc, tests/e2e_nested.sh) instead of the desktop: no window, no
@@ -256,9 +256,11 @@ helper ensure-user "$EMAIL" manager,operator >/dev/null || { echo "FAIL: could n
 USER_ID=$(tr -d '\n' <"$WORK/$EMAIL.id")
 
 # The application's side of the test: all of it is read only by a build with the ui-selftest feature.
-# PARTNERIT_SIDECAR_DIR: the verified bd of the source tree (a build with ui-selftest does not search the source tree).
-# The self-test's core is the test build next to the window's executable (built above).
-export PARTNERIT_SIDECAR_DIR="$APP/sidecars/bin"
+# The self-test's core is the test build next to the window's executable (built above). It finds the verified bd of the
+# source tree in `sidecars/bin` next to its own executable, like any core: a core is started with an environment made from
+# the account alone, so PARTNERIT_SIDECAR_DIR would not reach it. `sidecars` of the target directory is a link to the
+# source tree's (agent-missing points it at a bd that fails its checksum for the length of its run).
+ln -sfn "$APP/sidecars" "$TARGET/release/sidecars"
 export PARTNERIT_UI_SELFTEST=1 PARTNERIT_SELFTEST_DIR="$WORK/app"
 # The test account the login view's test script types in: the visibly fake password of the server's tests and the TOTP
 # secret file ensure-user wrote.
@@ -282,11 +284,8 @@ run_case() {
   local out="$WORK/$name.json"
   RUN_CODE=""
   echo "# case $name (LANG=$lang)"
-  rm -f "$PARTNERIT_SELFTEST_DIR"/signal-*
-  # RUN_PATH: a PATH for the window alone (the script itself keeps its own, it needs rm, tail and the rest).
-  local runenv=()
-  [ -n "${RUN_PATH:-}" ] && runenv=(env "PATH=$RUN_PATH")
-  LANG=$lang PARTNERIT_SELFTEST_CASE=$name "${LIM[@]}" "${runenv[@]}" "$BIN" >"$out" 2>"$WORK/$name.err" &
+  rm -f "$PARTNERIT_SELFTEST_DIR"/signal-* "$PARTNERIT_SELFTEST_DIR"/login-device "$PARTNERIT_SELFTEST_DIR"/login-go
+  LANG=$lang PARTNERIT_SELFTEST_CASE=$name "${LIM[@]}" "$BIN" >"$out" 2>"$WORK/$name.err" &
   local pid=$!
   [ -n "$driver" ] && "$driver" "$pid"
   wait "$pid"
@@ -313,6 +312,21 @@ revoke_when_ready() {
     sleep 0.25
   done
   helper revoke-sessions "$USER_ID" >/dev/null || echo "FAIL: revoke: the server did not accept the revocation"
+}
+
+# While the login-refused case runs: wait until the window holds the redirect of the second login (it wrote its device id), revoke
+# that device on the server, and let the window go on.
+revoke_device_when_held() {
+  local pid=$1 device
+  for _ in $(seq 1 480); do
+    [ -e "$PARTNERIT_SELFTEST_DIR/signal-login-hold" ] && break
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.25
+  done
+  device=$(tr -d '\n' <"$PARTNERIT_SELFTEST_DIR/login-device" 2>/dev/null)
+  if [ -n "$device" ] && helper revoke-device "$device" | grep -q '"status":200'; then printf '%s' "$device" >"$WORK/device-revoked"
+  else echo "FAIL: login-refused: the server did not accept the revocation of the device '$device'"; fi
+  : >"$PARTNERIT_SELFTEST_DIR/login-go"
 }
 
 pass() { echo "PASS: $*"; }
@@ -819,7 +833,7 @@ run_agent_free() {
   first=$(audit_lines)
   events_first=$(cat "$PARTNERIT_SELFTEST_DIR/events.jsonl" 2>/dev/null | wc -l)
   local before=$FAILS
-  PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent en_US.UTF-8
+  PARTNERIT_SELFTEST_CORE_PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent en_US.UTF-8
   if python3 "$APP/tests/window/agent_assert.py" free "$(audit_file)" "$first"; then
     pass "agent: the audit log holds the launch records (guarded, not guarded with its reason, stopped)"
   else fail "agent: the audit log holds the launch records (guarded, not guarded with its reason, stopped)"; fi
@@ -864,10 +878,9 @@ sys.exit(0 if ok else 1)
 PY
   then pass "agent: a launch that moved with /cd and ended with /exit is recorded with its directory and how it ended"
   else fail "agent: a launch that moved with /cd and ended with /exit is recorded with its directory and how it ended"; fi
-  # job-4t5: the ends by a signal and by a lost connection to the terminal core. The window sends agent_ended once, writes
-  # one agent_stopped record with the same conversation, and the two agree. (`gone` is not
-  # reachable from a window run: it is only the answer of a core that no longer knows the terminal when the watcher
-  # starts; its mapping has a unit test in src-tauri/src/agents.rs.)
+  # job-4t5: the end by a signal. The core sends agent_ended once, writes one agent_stopped record with the same
+  # conversation, and the two agree. (`connection_lost` and `gone` are not reachable from a window run: the agents run in the
+  # core itself, which has no connection to a terminal core to lose.)
   if python3 - "$(audit_file)" "$first" "$PARTNERIT_SELFTEST_DIR/events.jsonl" "$events_first" <<'PY'
 import json, sys
 path, first, events_path, events_first = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
@@ -879,7 +892,7 @@ def check(cond, what):
     global ok
     print(f"  {'ok' if cond else 'missing'}: {what}")
     ok = ok and cond
-for name, pick in (("killed by SIGKILL", lambda e: e.get("signal") == 9), ("connection_lost", lambda e: e.get("reason") == "connection_lost")):
+for name, pick in (("killed by SIGKILL", lambda e: e.get("signal") == 9),):
     mine = [e for e in ended if pick(e)]
     check(len(mine) == 1, f"{name}: one agent_ended event to the page ({len(mine)})")
     if len(mine) != 1:
@@ -893,8 +906,8 @@ for name, pick in (("killed by SIGKILL", lambda e: e.get("signal") == 9), ("conn
     check(e["exit_code"] is None and ((e["signal"] == 9) if name.startswith("killed") else (e["signal"] is None)), f"{name}: no exit code, signal {e['signal']}, reason {e['reason']}")
 sys.exit(0 if ok else 1)
 PY
-  then pass "agent: a launch killed by a signal and a launch that lost its core are recorded and sent to the page with how they ended"
-  else fail "agent: a launch killed by a signal and a launch that lost its core are recorded and sent to the page with how they ended"; fi
+  then pass "agent: a launch killed by a signal is recorded and sent to the page with how it ended"
+  else fail "agent: a launch killed by a signal is recorded and sent to the page with how it ended"; fi
   if [ -f "$wd/moved/victim/a.txt" ]; then pass "agent: the held rm -r did not run"; else fail "agent: the held rm -r ran"; fi
   if pgrep -f -- "$APP/tests/window/stand-in/claude" >/dev/null; then fail "agent: a stand-in process is left"; else pass "agent: no stand-in process is left"; fi
   [ "$FAILS" = "$before" ]
@@ -906,7 +919,7 @@ run_agent_paid() {
   [ "$cli" = claude ] && model=haiku   # the cheapest option the driver scripts use; Copilot keeps its default
   if needs "$cli-agent"; then
     fresh_state "$st"
-    rm -f "$PARTNERIT_SELFTEST_DIR/ssh-home/known_hosts"     # so the CLI's connect meets the host-key question
+    rm -f "$PARTNERIT_SELFTEST_DIR/data/test-ssh-home/known_hosts"     # so the CLI's connect meets the host-key question
     local wd first
     wd=$(mktemp -d "$WORK/agent-$cli-XXXXXX")
     first=$(audit_lines)
@@ -1004,9 +1017,11 @@ fi
 # login-cancel runs without the test account (an empty PARTNERIT_SELFTEST_EMAIL), so nobody fills in the login view, and
 # Cancel closes it. login-timeout fills it in, but its core allows a login 0 seconds (timeout=0 in PARTNERIT_SELFTEST_TUNING,
 # the test core's --test-login-tuning), so the core refuses the completion as too late.
-# In login-refused the second login of the scripted browser has the device revoked on the server between the login and the token
-# exchange (E2E_BROWSER_REVOKE_SECOND, tests/auth/helper.mjs; the first login makes the device known to the server, which only
-# revokes such a device): the screen says the device is refused, the next login registers a new one.
+# In login-refused the window holds the redirect of the second login's view before it goes to the core
+# (PARTNERIT_SELFTEST_LOGIN_HOLD=2, selftest_tools.rs: the code is issued, the token exchange has not happened) and the script
+# revokes the core's device on the server there (revoke_device_when_held; the first login makes the device known to the
+# server, which only revokes such a device): the core's exchange is refused, the screen says the server refused the login, the
+# next login registers a new device.
 # login-address starts without PARTNERIT_SERVER_URL, so the address is typed in the window and must end up in settings.json.
 if want login-cancel || want login-timeout || want login-refused || want login-address; then
   MAIN_DIR=$PARTNERIT_SELFTEST_DIR
@@ -1025,10 +1040,10 @@ if want login-cancel || want login-timeout || want login-refused || want login-a
   fi
   if want login-refused; then
     export PARTNERIT_SELFTEST_DIR="$WORK/app-login-refused"; mkdir -p "$PARTNERIT_SELFTEST_DIR"
-    rm -f "$WORK/revoke-counter"
-    E2E_BROWSER_REVOKE_SECOND="$WORK/revoke-counter" run_case login-refused en_US.UTF-8
-    if [ "$(cat "$WORK/revoke-counter" 2>/dev/null)" = 3 ]; then pass "login-refused: the scripted browser was used three times (login, the refused login, the new login)"
-    else fail "login-refused: the scripted browser was used $(cat "$WORK/revoke-counter" 2>/dev/null || echo 0) time(s), expected 3"; fi
+    rm -f "$WORK/device-revoked"
+    PARTNERIT_SELFTEST_LOGIN_HOLD=2 run_case login-refused en_US.UTF-8 revoke_device_when_held
+    if [ -e "$WORK/device-revoked" ]; then pass "login-refused: the core's device ($(cat "$WORK/device-revoked")) was revoked on the server while the second login's redirect was held"
+    else fail "login-refused: the device was not revoked (the window did not hold the redirect, or the server refused the revocation)"; fi
   fi
   if want login-address; then
     export PARTNERIT_SELFTEST_DIR="$WORK/app-login-address"; mkdir -p "$PARTNERIT_SELFTEST_DIR"
@@ -1160,10 +1175,10 @@ else
 fi
 fi
 # job-8vg.49 (1), free: three agent cases that need no container and no paid CLI.
-#  agent-missing   PATH without the agent CLIs ("<CLI> is not installed" in the tab, for both) and a copy of the bundled bd that fails
-#                  its checksum (PARTNERIT_SIDECAR_DIR): the tools are offered without bd, the application says so on its stderr.
+#  agent-missing   a core PATH without the agent CLIs ("<CLI> is not installed" in the tab, for both) and a copy of the bundled bd that
+#                  fails its checksum (the `sidecars` link next to the core): the tools are offered without bd, the core says so in its log.
 #  agent-children  closing a tab ends the program's child processes too (the stand-in's bridge and a process it spawns in its
-#                  group); a launch in ~ (HOME is an empty directory of the run) is guarded and writes nothing into it.
+#                  group); a launch in ~ (the core's HOME is an empty directory of the run) is guarded and writes nothing into it.
 #  agent-revoke    (further down, it ends the stored login) the end-all of the login when the server revokes it while a launch runs.
 path_without_agent_clis() {
   local d out=""
@@ -1174,18 +1189,22 @@ path_without_agent_clis() {
 }
 if want agent-missing; then
   wd="$WORK/agent-missing-work"; mkdir -p "$wd"
-  bad_sidecars="$WORK/sidecars-bad-bd"; cp -r "$APP/sidecars/bin" "$bad_sidecars"
+  # The core finds `sidecars/bin` next to its executable: for this run the link points at a copy whose bd fails its checksum.
+  bad_sidecars="$WORK/sidecars-bad-bd"; mkdir -p "$bad_sidecars"; cp -rL "$APP/sidecars/bin" "$bad_sidecars/bin"   # -L: the copy must not be links to the real bd
   find "$bad_sidecars" -name bd -type f -exec sh -c 'printf "not the verified bd\n" >"$1"' _ {} \;
-  RUN_PATH="$(path_without_agent_clis)" PARTNERIT_SIDECAR_DIR="$bad_sidecars" PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent-missing en_US.UTF-8
-  if grep -q 'the bundled bd could not be verified' "$WORK/agent-missing.err"; then pass "agent-missing: the application says on its stderr that the bundled bd could not be verified"
-  else fail "agent-missing: no message about the bd that could not be verified on stderr"; fi
+  ln -sfn "$bad_sidecars" "$TARGET/release/sidecars"
+  PARTNERIT_SELFTEST_CORE_PATH="$(path_without_agent_clis)" PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent-missing en_US.UTF-8
+  ln -sfn "$APP/sidecars" "$TARGET/release/sidecars"
+  # The core's own log: the core's standard error is /dev/null, so its lines go to core.log of its directory.
+  if cat "$PARTNERIT_SELFTEST_DIR"/core/s/core.log 2>/dev/null | grep -q 'the bundled bd could not be verified'; then pass "agent-missing: the core says in its log that the bundled bd could not be verified"
+  else fail "agent-missing: no message about the bd that could not be verified in the core's log"; fi
 fi
 if want agent-children; then
   wd="$WORK/agent-children-work"; mkdir -p "$wd/guarded"
   fake_home="$WORK/agent-home"; mkdir -p "$fake_home"
-  # Only HOME is changed: the WebView and the toolkit keep writing where they always do (the XDG directories of the real home).
-  PATH="$APP/tests/window/stand-in:$PATH" HOME="$fake_home" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}" XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" \
-    XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent-children en_US.UTF-8
+  # Only the core's HOME is changed (its --test-home): the launch in ~ starts there, and the window keeps its own.
+  PARTNERIT_SELFTEST_CORE_PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_CORE_HOME="$fake_home" PARTNERIT_SELFTEST_GUARD_S=4 \
+    PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent-children en_US.UTF-8
   if python3 - "$WORK/agent-children.json" "$(realpath "$fake_home")" <<'PY'
 import json, sys
 text = [l for l in open(sys.argv[1]).read().splitlines() if l.startswith("{")][-1]
@@ -1245,7 +1264,7 @@ run_case revoke en_US.UTF-8 revoke_when_ready   # 4: revocation on the server wh
 run_case seed en_US.UTF-8
 if want agent-revoke; then                      # job-8vg.49: the server revokes the login while a launch runs (the end-all route of the gate)
   wd="$WORK/agent-revoke-work"; mkdir -p "$wd/guarded"
-  PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent-revoke en_US.UTF-8 revoke_when_ready
+  PARTNERIT_SELFTEST_CORE_PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent-revoke en_US.UTF-8 revoke_when_ready
   if pgrep -f -- "$APP/tests/window/stand-in/claude" >/dev/null; then fail "agent-revoke: a stand-in process is left"; else pass "agent-revoke: no stand-in process is left"; fi
   RUN_FORCED=1 run_case seed en_US.UTF-8          # the revocation ended the stored login
 fi
@@ -1264,7 +1283,7 @@ if want expired; then
   run_case expired en_US.UTF-8                    # 5: server stopped, ticket past its term: the server is needed
 fi
 # job-8vg.40: the end of the offline grace. A ticket of 60 s, a window that starts with it and no server, and a grace of 4 s
-# (tuning grace=): when the ticket has run out and the grace is over, every terminal ends and the login screen says why.
+# (tuning grace= of the core's login timers): when the ticket has run out new work is paused, and after the grace the login screen is shown.
 if want login-grace; then
   curl -s "$E2E_BASE_URL/api/health" 2>/dev/null | grep -q '"status":"ok"' || fixture_start_server || { echo "FAIL: the server did not start again"; exit 1; }
   helper ttl 60 >/dev/null || { echo "FAIL: could not set the ticket lifetime"; exit 1; }

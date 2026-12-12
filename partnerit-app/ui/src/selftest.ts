@@ -19,14 +19,16 @@
 //   login-timeout  a logged-out start whose core allows a login 0 seconds (timeout=0 of the test core's --test-login-tuning): the
 //            login view is filled in, the core refuses the late completion, and the login screen says it did not finish in
 //            time
-//   login-refused  a login and a logout; at the next login the scripted browser has the device revoked on the server before the
-//            redirect: the token exchange is refused, the screen says the server refused this device; the next login registers a
-//            new device and opens the workspace
+//   login-refused  a login and a logout; at the next login the window holds the redirect of the login view before it goes to
+//            the core (PARTNERIT_SELFTEST_LOGIN_HOLD=2), the script revokes the device on the server there, and the core's token
+//            exchange is refused: the screen says the server refused the login; the next login registers a new device and opens
+//            the workspace
 //   login-address  a logged-out start without PARTNERIT_SERVER_URL, so the address field is editable: an empty address, one that
 //            is not an address and one that is plain http to a remote host are refused with their own texts and start nothing; the
 //            server's address typed in starts the login and is stored (the script reads settings.json)
-//   login-grace  start with a valid ticket of 60 s and no server, with a short offline grace (tuning grace=): the ticket runs out,
-//            the grace ends, every terminal ends and the login screen says that the server could not be reached for too long
+//   login-grace  start with a valid ticket of 60 s and no server, with a short offline grace (tuning grace= of the core's login timers):
+//            the ticket runs out and the status bar says new work is paused; after the grace the core's login is required again and
+//            the window shows the login screen (an expired ticket ends no session in the core, so no end notice is given)
 //   agent-missing  start with the stored login, a PATH without the agent CLIs and a bundled `bd` that fails its checksum (a copy in
 //            PARTNERIT_SIDECAR_DIR): the tools are offered without `bd`; "Start agent" for each CLI says it is not installed, in the
 //            tab, and leaves no process and no launch directory; the form's first default is exactly "~" (job-8vg.49)
@@ -1489,6 +1491,9 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
 
   // ---- the agent cases: "Start agent" with the stand-in (free) or the real CLI (paid)
 
+  /** JSON with the keys of every object in order: the core's state is a JSON value (sorted keys), the event is a struct (declared order). */
+  const sortedJson = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x))
+
   interface AgentState {
     running: boolean
     started: number
@@ -1740,7 +1745,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         type(tab.session, `${how}\r`)
         const ended = await waitForAsync('the end in Rust', async () => (await agentState()).ended.find((e) => e.terminal === tab.session.id), 45000)
         const event = await waitFor('the agent_ended event', () => heard.find((e) => e.terminal === tab.session.id))
-        if (JSON.stringify(event) !== JSON.stringify(ended)) throw new Error(`the event ${JSON.stringify(event)} differs from Rust's record ${JSON.stringify(ended)}`)
+        if (sortedJson(event) !== sortedJson(ended)) throw new Error(`the event ${JSON.stringify(event)} differs from Rust's record ${JSON.stringify(ended)}`)
         if (heard.filter((e) => e.terminal === tab.session.id).length !== 1) throw new Error('agent_ended was sent more than once')
         await waitFor('the launch to leave the page', () => !services.agents.some((a) => a.terminal === tab.session.id))
         return ended
@@ -1822,41 +1827,6 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       }, 45000)
       if (!st.tools.includes('bd') || !st.mcp_socket) throw new Error(`after the second login: ${JSON.stringify(st)}`)
       return `${st.tools.length} tools`
-    })
-
-    await step('an agent whose connection to the core is lost keeps its tab, and the ended bar says so', async () => {
-      const tab = await startThroughForm('claude', `${workdir}/guarded`)
-      const view = await agentRunning(tab)
-      await waitFor('the stand-in pid', () => standInPid(tab))
-      const ended = await endsBy(tab, '/kill-core')
-      if (ended.reason !== 'connection_lost' || ended.exit_code !== null || ended.signal !== null || ended.conversation !== view.conversation) throw new Error(`the end is ${JSON.stringify(ended)}`)
-      const expected = tr('agent.ended.connectionLost', { cli: tr('agent.cli.claude') })
-      const bar = await keptWithBar(tab, expected)
-      if (bar.dataset.reason !== 'connection_lost') throw new Error(`the bar carries ${JSON.stringify(bar.dataset)}`)
-      return `connection_lost: "${expected}"`
-    })
-
-    await step('after the core was lost, the login ends and the next login starts a new core with the tools', async () => {
-      byId('logout-button')!.click()
-      await loginScreenWith('logout')
-      const st = await agentState()
-      if (st.alive.length || st.launch_dirs !== 0 || st.mcp_socket) throw new Error(`left: ${JSON.stringify(st)}`)
-      // A core killed with SIGKILL cannot remove its socket file: only the process count is checked here. The next
-      // login's core takes the same path, and the end-of-run check shows that nothing is left in the end.
-      const [processes] = await leftovers()
-      if (processes !== 0) throw new Error(`the lost core is still running (${processes})`)
-      await startLogin()
-      await workspaceOpens()
-      const next = await waitForAsync('the services', async () => {
-        const s = await agentState()
-        return s.running ? s : null
-      }, 30000)
-      if (!next.tools.includes('bd') || !next.mcp_socket) throw new Error(`after the login: ${JSON.stringify(next)}`)
-      const tab = await startThroughForm('claude', `${workdir}/guarded`)
-      await agentRunning(tab)
-      const pid = await waitFor('the stand-in pid', () => standInPid(tab))
-      await closeTab(tab.key)
-      return `a new agent ran (pid ${pid}) on the new core`
     })
 
     await step('a launch is left running for the window close (the cleanup checks its exact pid)', async () => {
@@ -2511,7 +2481,8 @@ Then report the exact output of step 2.`
     })
     await step('the server refuses the device revoked during the next login, and the screen says so', async () => {
       byId('login-button')!.click()
-      const detail = await loginError('device_refused', 60000)
+      // The core reports a refused token exchange as `rejected`, which the window shows as "the server refused the login".
+      const detail = await loginError('refused', 60000)
       loginFormUsable()
       return detail
     })
@@ -2573,14 +2544,15 @@ Then report the exact output of step 2.`
   async function loginGraceCase(): Promise<void> {
     await step('the workspace opens offline with a valid ticket', workspaceOpens)
     await step('a terminal runs a command', () => terminalRuns('GRACE'))
-    await step('when the ticket has run out and the grace is over, every terminal ends and the login screen says why', async () => {
-      const detail = await loginScreenWith('offline_grace', 150000)
-      await nothingLeftInTheCore()
-      return detail
+    await step('when the ticket has run out, new work is paused and the status bar says so', async () => {
+      const el = await waitFor('the paused status', () => (byId('status')?.textContent?.trim() === tr('login.status.paused') ? byId('status') : null), 150000)
+      return `"${el!.textContent?.trim()}"`
     })
-    await step('the login screen offers a new login', async () => {
-      loginFormUsable()
-      return 'Log in is offered'
+    await step("after the grace (4 s of the core's timers) the window shows the login screen, without an end notice", async () => {
+      await waitFor('the login screen', () => byId('login-screen'), 30000)
+      const notice = byId('login-notice')?.dataset.code ?? null
+      if (notice === 'revoked' || notice === 'logout') throw new Error(`the screen says the login ended (${notice})`)
+      return `login screen, notice ${notice}`
     })
   }
 

@@ -8,11 +8,11 @@
 # checked.
 #
 # Window: it also fails when the window crate has its own `dev-no-login` or `ui-selftest` feature enabled, and when the
-# test-only commands of the window self-test (src-tauri/src/selftest_tools.rs: the direct tool call through the core's
-# test driver, the test targets of the SSH, RDP and web cases) can be reached without the `ui-selftest` feature: the
+# test-only commands of the window self-test (src-tauri/src/selftest_tools.rs: the direct tool call and the agent start and
+# state through the core's test driver, the hold of the login redirect, the test targets of the SSH, RDP and web cases) can be reached without the `ui-selftest` feature: the
 # module must be declared and referenced only behind `#[cfg(feature = "ui-selftest")]`.
 # Core: it also fails when the core's own `test-driver` feature is enabled in a default-feature build, and when its
-# test-only command (partnerit-core/src/test_driver.rs: `test_tool_call`) can be reached without that feature: the
+# test-only commands and options (partnerit-core/src/test_driver.rs: `test_tool_call`, `test_agent_start`, `--test-home`) can be reached without that feature: the
 # module must be declared and referenced only behind `#[cfg(feature = "test-driver")]`.
 #
 # With PARTNERIT_CHECK_BINARY=build (a default-feature debug build of each checked program is made) or
@@ -108,15 +108,18 @@ check_package() {
   fi
   case "$pkg" in
     partnerit-app)
-      if grep -a -q -e 'selftest_tool_call' -e 'selftest_ssh_state' -e 'PARTNERIT_SELFTEST_SSH_PASSWORD' "$binary"; then
+      if grep -a -q -e 'selftest_tool_call' -e 'selftest_ssh_state' -e 'PARTNERIT_SELFTEST_SSH_PASSWORD' \
+        -e 'selftest_agent_start' -e 'selftest_agent_state' "$binary"; then
         echo "FAIL: the executable $binary contains the test-only direct tool call of the self-test"
         bad=1
       fi
       # The self-test's login and its core (selftest_tools.rs): the test account typed into the login view and its TOTP
-      # code written into the view, the reads of the core's refresh token and child processes, and the test core's
-      # login timers (PARTNERIT_SELFTEST_TUNING).
+      # code written into the view, the reads of the core's refresh token and child processes, the test core's options
+      # (login timers, guard wait, search path, HOME: PARTNERIT_SELFTEST_TUNING, _GUARD_S, _CORE_PATH, _CORE_HOME) and the
+      # hold of the login redirect (PARTNERIT_SELFTEST_LOGIN_HOLD).
       if grep -a -q -e 'PARTNERIT_SELFTEST_PASSWORD' -e 'PARTNERIT_SELFTEST_TOTP_FILE' -e '__partneritTotp' \
-        -e 'selftest_core_token' -e 'selftest_core_children' -e 'PARTNERIT_SELFTEST_TUNING' "$binary"; then
+        -e 'selftest_core_token' -e 'selftest_core_children' -e 'PARTNERIT_SELFTEST_TUNING' -e 'PARTNERIT_SELFTEST_GUARD_S' \
+        -e 'PARTNERIT_SELFTEST_CORE_PATH' -e 'PARTNERIT_SELFTEST_CORE_HOME' -e 'PARTNERIT_SELFTEST_LOGIN_HOLD' "$binary"; then
         echo "FAIL: the executable $binary contains a test-only part of the self-test's login or of its core"
         bad=1
       fi
@@ -137,9 +140,10 @@ check_package() {
       ;;
     partnerit-core)
       # The core's test-only parts (src/test_driver.rs): the direct tool call and its two fixed conversations, the SSH
-      # state, the isolated ssh's home and the option of the login's timers.
+      # state, the isolated ssh's home, the agent start and state, and the options of the login's timers, the guard's wait
+      # and the core's HOME.
       if grep -a -q -e 'test_tool_call' -e 'conv-core-test' -e 'second-core-test' -e 'test_ssh_state' -e 'test-ssh-home' \
-        -e 'test-login-tuning' "$binary"; then
+        -e 'test-login-tuning' -e 'test_agent_start' -e 'test_agent_state' -e 'test-guard-wait' -e 'test-home' "$binary"; then
         echo "FAIL: the executable $binary contains a test-only part of the core (test_driver.rs)"
         bad=1
       fi
