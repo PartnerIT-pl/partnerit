@@ -1,25 +1,43 @@
 # The jumphost of the jumphost tests (`tests/e2e-jumphost.sh`): the machine that reaches the targets and that runs
-# `partnerit-core` for the window. It carries the operator account (a key and a visibly fake password), `sshd`, the
-# programs the core starts for the agents (Chromium, `Xvnc`, a terminal multiplexer) and the directory where the
-# later packages install `partnerit-core`, the helpers and `bd`. Run it only through the script, on the networks
-# `partnerit-jh-*`, and remove it after the test.
+# `partnerit-core` for the window. systemd is its first process, as on a real jumphost, so the front listener runs as
+# the package's service and starts an account's core through the template unit and the package's polkit rule. It
+# carries the operator accounts (a key and visibly fake passwords), `sshd`, the programs the core starts for the agents
+# (Chromium, `Xvnc`, a terminal multiplexer) and the directory where the script installs `partnerit-core`, the helpers
+# and `bd`. Run it only through the script, on the networks `partnerit-jh-*`, and remove it after the test.
 FROM debian:stable-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        systemd systemd-sysv dbus polkitd libpam-systemd \
         openssh-server openssh-client sudo ca-certificates curl procps psmisc iproute2 netcat-openbsd tmux git \
         chromium tigervnc-standalone-server tigervnc-common xterm x11-utils xdotool dbus-x11 fonts-dejavu-core locales \
-    && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
-# The operator account. The password exists only in this test image; the key comes in through AUTHORIZED_KEY.
-# The group "operator" exists in the base image, so the account joins "users" instead of a group of its own.
-RUN useradd -m -N -g users -s /bin/bash operator \
+    && rm -rf /var/lib/apt/lists/* \
+    # Units a container has no use for (devices, the console, time synchronisation).
+    && systemctl mask getty@tty1.service console-getty.service systemd-udevd.service systemd-udev-trigger.service \
+        systemd-timesyncd.service systemd-networkd-wait-online.service >/dev/null 2>&1; true
+# The accounts. The passwords exist only in this test image; the operator's key comes in through AUTHORIZED_KEY.
+# The group "operator" exists in the base image, so the accounts join "users" instead of a group of their own.
+#   operator  the person of the tests: WSS switch on (its user file), in the front's group
+#   second    another person on the same jumphost: WSS switch on, in the front's group
+#   nowss     in the front's group, its core's WSS switch not set (the default: off)
+#   outsider  an account the front does not serve (not in the group)
+RUN groupadd partnerit-wss \
+    && for a in operator second nowss outsider; do useradd -m -N -g users -s /bin/bash "$a"; done \
+    && usermod -aG partnerit-wss operator && usermod -aG partnerit-wss second && usermod -aG partnerit-wss nowss \
     && echo 'operator:fake-operator-password-0003' | chpasswd \
     && echo 'root:fake-root-password-0004' | chpasswd \
-    && mkdir -p /home/operator/.ssh /home/operator/.config /opt/partnerit/bin \
+    && mkdir -p /home/operator/.ssh /opt/partnerit/bin /etc/partnerit-core \
     && chmod 700 /home/operator/.ssh \
-    && chown -R operator:users /home/operator /opt/partnerit
-# /opt/partnerit/bin is where a later package puts `partnerit-core`, the helpers and `bd` (docker cp).
+    && for a in operator second; do mkdir -p /home/$a/.config/partnerit-core && printf 'wss = true\n' >/home/$a/.config/partnerit-core/core.toml; done \
+    && for a in operator second nowss outsider; do chown -R "$a":users /home/$a; done \
+    && chown -R operator:users /opt/partnerit \
+    && printf '[front]\ngroup = "partnerit-wss"\n' >/etc/partnerit-core/core.toml \
+    && chmod 644 /etc/partnerit-core/core.toml \
+    # The units start /usr/bin/partnerit-core; the script copies the program into /opt/partnerit/bin.
+    && ln -s /opt/partnerit/bin/partnerit-core /usr/bin/partnerit-core
+# /opt/partnerit/bin is where the script puts `partnerit-core`, the helpers and `bd` (docker cp).
 ENV PATH=/opt/partnerit/bin:$PATH
 COPY sshd_config /etc/ssh/sshd_config.d/partnerit-test.conf
 COPY entrypoint-core.sh /entrypoint.sh
-RUN chmod 755 /entrypoint.sh
-EXPOSE 22
+RUN chmod 755 /entrypoint.sh && systemctl enable ssh.service >/dev/null 2>&1; true
+EXPOSE 22 7443
+STOPSIGNAL SIGRTMIN+3
 ENTRYPOINT ["/entrypoint.sh"]

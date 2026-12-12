@@ -574,8 +574,11 @@ sees the link). A core whose switch is off closes a handed connection before TLS
 
 Keep the port behind the VPN: the front and the TLS code are reachable before authentication. Status: in progress. The
 front, its limits, the hand-off, the start of an account's core and the core's side of a WSS link work and are tested
-with `cargo test`, and the window's WSS client (pinned authority, pairing with a typed code) exists in the window side
-of `crates/link`; the window's list of cores, where a person registers a WSS core and types the code, is not built yet.
+with `cargo test`; the window's WSS client (pinned authority, pairing with a typed code) exists in the window side of
+`crates/link`. Together they are tested end to end on a systemd jumphost container (`tests/e2e-jumphost.sh`, cases `wss`
+and `wss-accounts`): the package's units and polkit rule, the front starting an account's core, pairing, linking with
+the pinned authority, the refusals, and two accounts behind one front. The window's list of cores, where a person
+registers a WSS core and types the code, is not built yet.
 
 A window's key gets into `authorized_windows` by pairing. Each window installation has one Ed25519 window key, made at
 first use, whose secret half stays in the workstation's key store. `partnerit-core pair` prints a
@@ -675,8 +678,8 @@ cargo test --workspace
 For a development window in the standalone mode (it links a core of its own under the temporary directory): `cargo run -p partnerit-app --features dev-no-login` (it loads the page from
 the Vite dev server, `npm --prefix ui run dev`; add `custom-protocol` to use the built page). A development build keeps
 its files and its login under the temporary directory and leaves nothing in your home. A release build always asks
-for the login; `scripts/check-release-has-no-test-driver.sh` (in `partnerit-app/`) fails when test-only features
-reach a default build.
+for the login; `scripts/check-release-has-no-test-driver.sh` (in `partnerit-app/`) fails when test-only features or
+test programs reach a default build of the window or of the core.
 
 A new checkout has no `sidecars/bin/` (it is ignored by git): run `sidecars/fetch.sh` and `sidecars/build-core.sh`
 first, and `build-core.sh` again after a change in `partnerit-core/` or `partnerit-app/crates/pty/`. `fetch.sh` supports Linux and macOS. On Windows
@@ -705,11 +708,13 @@ answer.
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |
 | `e2e-sync.sh`, `e2e-feed.sh`, `e2e-registry.sh` | synchronisation with a real server: exactly-once delivery, the producers, two stations sharing a registry |
 | `e2e-auth.sh` | the application's login library against the real server: login, offline use, renewal, rotation, revocation, logout; the core's login (`core-login`: `auth.begin`, the login view's steps, `auth.complete`, the owner binding, the relay to the server only, an expiry that ends no session, the refresh token handed back after a restart and a stale copy refused, no `auth.*` over MCP, the logout); the login page and the return page in headless Chromium; login, refresh and refusal over HTTPS (a TLS terminator in a container, a throwaway CA given through `SSL_CERT_FILE`; the application has no other way to add a root) |
+| `e2e-jumphost.sh` | a jumphost: a client container with no route to the targets and a jumphost container (systemd, the front listener installed from the core's package files) that has one. `no-route`; `client` (the headless window client on the jumphost attaches to or starts the account's core, pairs by itself and reads a terminal's output); `wss` (pairing with the code `partnerit-core pair` prints, the front starting the account's core through the template unit and polkit, a link with the pinned authority; refused: an unpaired key, a wrong code five times, an account outside the front's group, an unknown account, a core without the WSS switch, the front stopped); `wss-accounts` (two accounts behind one front, each link reaching its own account's core). The programs are built from the working tree and must start in Debian stable |
 | `e2e-keystore.sh` | the real key store: `KeyringTokenStore` against gnome-keyring in a private D-Bus session with throwaway directories (the owner's keyring is never reached), and the `storage` error without a Secret Service or without a session bus (the application then keeps the token in memory for the run). Linux only; Windows Credential Manager and macOS Keychain are not exercised yet |
 
 Useful variables: `PARTNERIT_E2E_ONLY="<case>"` runs only the named cases; `PARTNERIT_E2E_CLIS=` runs no agent case;
 `PARTNERIT_E2E_FRESH=1` ignores saved agent outputs; `FIXTURE_PG_WAIT=<seconds>` (default 90) is how long the server fixture waits for PostgreSQL to answer a query. `PARTNERIT_E2E_NESTED=1` makes `e2e-window.sh` and `e2e-mode.sh` open their windows on a private Xvnc display (`tests/e2e_nested.sh`) instead of the desktop, so no window appears and no keyboard focus is taken; unset, the windows open on the current desktop. Saved outputs in `partnerit-app/tmp/e2e*/` are reused only when
-the binaries and the case definition are unchanged (`tests/e2e_cache.sh`). The test driver is behind a compile-time
+the binaries and the case definition are unchanged (`tests/e2e_cache.sh`). The test driver and the headless window
+client (`tests/window-client`, the window side of `crates/link` driven by its command line) are behind a compile-time
 feature that release builds do not contain.
 </details>
 

@@ -1,6 +1,6 @@
 # The client of the jumphost tests: the machine of the window, on the front network only. It has the tools that prove
-# what it can and cannot reach (`bash` /dev/tcp, `nc`, `ssh`) and `tc` for the link-quality case. The headless window
-# client is installed into it by a later package (job-4lj.44).
+# what it can and cannot reach (`bash` /dev/tcp, `nc`, `ssh`) and `tc` for the link-quality case. The script copies the
+# headless window client (`partnerit-test-window`) into /opt/partnerit/bin; it runs as the account window.
 FROM debian:stable-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         openssh-client ca-certificates curl procps iproute2 netcat-openbsd iputils-ping \

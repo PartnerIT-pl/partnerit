@@ -1,0 +1,23 @@
+[package]
+name = "partnerit-test-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Headless window client for the end-to-end tests: the window side of partnerit-link driven by a script, without a display"
+
+# Test-only. The program is built only with the `test-driver` feature (`cargo build -p partnerit-test-window
+# --features test-driver`), and partnerit-app/scripts/check-release-has-no-test-driver.sh fails when this crate is in
+# the release graph of the window or of the core.
+[features]
+test-driver = []
+
+[[bin]]
+name = "partnerit-test-window"
+path = "src/main.rs"
+required-features = ["test-driver"]
+
+[dependencies]
+partnerit-link = { path = "../../crates/link", features = ["wss"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "fs"] }
+serde_json = { version = "1", features = ["raw_value"] }

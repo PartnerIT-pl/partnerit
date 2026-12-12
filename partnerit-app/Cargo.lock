@@ -4349,6 +4349,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "partnerit-test-window"
+version = "0.1.0"
+dependencies = [
+ "partnerit-link",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "partnerit-tool-common"
 version = "0.1.0"
 dependencies = [

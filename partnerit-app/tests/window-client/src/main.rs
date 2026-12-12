@@ -1,0 +1,401 @@
+//! `partnerit-test-window`: a PartnerIT window without a display, for the end-to-end tests (`tests/e2e-jumphost.sh`).
+//!
+//! It is the window side of `partnerit-link` driven by its command line: the window key (kept in a file, made at first
+//! use), one link to a core over the local transport (attach-or-start and pairing by itself) or over WSS (pairing with
+//! a typed code, then linking with the pinned authority), and then the steps in the order given: commands, events,
+//! terminals, desktop views, with scripted answers to the core's questions. It prints one JSON object with what
+//! happened and exits 0 when the link opened and every step succeeded, 1 otherwise, 2 on a usage error.
+//!
+//! Test-only: built only with the `test-driver` feature; the release check fails when this crate is in the release
+//! graph of the window or of the core. The window key file holds a secret half in clear text, which is acceptable only
+//! for a test key made in a test container.
+
+use partnerit_link::wss::{self, Target};
+use partnerit_link::{
+    link_local, CallError, CloseReason, EventItem, HandshakeError, Options, PairingCode, QuestionEvent, Questions, Secret, StreamItem, ViewItem, ViewMessage, Welcomed, WindowEnd,
+    WindowHello, WindowKeyPair, WindowKeyStore,
+};
+use serde_json::value::{to_raw_value, RawValue};
+use serde_json::{json, Value};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const USAGE: &str = "\
+partnerit-test-window: a headless PartnerIT window for the end-to-end tests
+
+Usage: partnerit-test-window --key <file> [--id <window id>] <link> [steps]
+
+Links:
+  local [--core <partnerit-core>]
+        The core of this account on this computer: attach to it or start it (`partnerit-core serve`, default: the
+        partnerit-core on PATH), link over its socket, pair by itself when the core does not accept the key yet.
+  wss-pair --host <jumphost> [--port <port>] --account <account> --code <code> --pin <file>
+        Pair over WSS with the typed code through the front at <jumphost> (server name <account>.<jumphost>), and
+        write the authority the window pins (DER) to <file>.
+  wss --host <jumphost> [--port <port>] --account <account> --pin <file>
+        Link over WSS trusting only the authority pinned in <file>.
+
+Steps, in the order given, once the link is open:
+  --run <shell command>        A terminal of the core runs it (sh -c); its output and exit code are reported.
+  --call <command> <json>      A command of the services; its result or its error.
+  --events <n>                 Subscribe to the core's events and wait for <n> of them (at most 10 s).
+  --view <json> --frames <n> [--save <dir>]
+                               Open a desktop view, count <n> binary messages (at most 20 s), save each to <dir>.
+  --hold <seconds>             Keep the link open.
+Answers to the core's questions, for the whole run:
+  --answer <kind>=<choice>[:<variable>]
+                               Answer every question of <kind> with <choice>; the value, when one is needed, is
+                               read from the environment variable <variable> (never from the command line).
+";
+
+/// The window key in a file: the 32 secret bytes in URL-safe base64, mode 0600.
+struct FileStore(PathBuf);
+
+impl WindowKeyStore for FileStore {
+    fn load(&self) -> io::Result<Option<Secret>> {
+        match std::fs::read_to_string(&self.0) {
+            Ok(text) => Ok(Some(Secret::new(text.trim().to_string()))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn save(&self, secret: &Secret) -> io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&self.0)?;
+        f.write_all(secret.expose().as_bytes())
+    }
+}
+
+enum Link {
+    Local { core: PathBuf },
+    WssPair { target: Target, code: String, pin: PathBuf },
+    Wss { target: Target, pin: PathBuf },
+}
+
+enum Step {
+    Run(String),
+    Call(String, String),
+    Events(usize),
+    View { params: String, frames: usize, save: Option<PathBuf> },
+    Hold(u64),
+}
+
+struct Rule {
+    kind: String,
+    choice: String,
+    variable: Option<String>,
+}
+
+struct Script {
+    key: PathBuf,
+    id: String,
+    link: Link,
+    steps: Vec<Step>,
+    rules: Vec<Rule>,
+}
+
+fn parse(args: Vec<String>) -> Result<Script, String> {
+    let mut it = args.into_iter().peekable();
+    let (mut key, mut id) = (None, "partnerit-test-window".to_string());
+    let mut link_name = None;
+    let (mut core, mut host, mut port, mut account, mut code, mut pin) = (None, None, wss::PORT, None, None, None);
+    let (mut steps, mut rules) = (Vec::new(), Vec::new());
+    let value = |it: &mut std::iter::Peekable<std::vec::IntoIter<String>>, flag: &str| it.next().ok_or(format!("{flag} needs a value"));
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--key" => key = Some(PathBuf::from(value(&mut it, &a)?)),
+            "--id" => id = value(&mut it, &a)?,
+            "local" | "wss-pair" | "wss" if link_name.is_none() => link_name = Some(a),
+            "--core" => core = Some(PathBuf::from(value(&mut it, &a)?)),
+            "--host" => host = Some(value(&mut it, &a)?),
+            "--port" => port = value(&mut it, &a)?.parse().map_err(|_| "--port needs a number".to_string())?,
+            "--account" => account = Some(value(&mut it, &a)?),
+            "--code" => code = Some(value(&mut it, &a)?),
+            "--pin" => pin = Some(PathBuf::from(value(&mut it, &a)?)),
+            "--run" => steps.push(Step::Run(value(&mut it, &a)?)),
+            "--call" => {
+                let command = value(&mut it, &a)?;
+                steps.push(Step::Call(command, value(&mut it, &a)?));
+            }
+            "--events" => steps.push(Step::Events(value(&mut it, &a)?.parse().map_err(|_| "--events needs a number".to_string())?)),
+            "--view" => steps.push(Step::View { params: value(&mut it, &a)?, frames: 1, save: None }),
+            "--frames" | "--save" => {
+                let v = value(&mut it, &a)?;
+                let Some(Step::View { frames, save, .. }) = steps.last_mut() else { return Err(format!("{a} follows --view")) };
+                if a == "--frames" {
+                    *frames = v.parse().map_err(|_| "--frames needs a number".to_string())?;
+                } else {
+                    *save = Some(PathBuf::from(v));
+                }
+            }
+            "--hold" => steps.push(Step::Hold(value(&mut it, &a)?.parse().map_err(|_| "--hold needs seconds".to_string())?)),
+            "--answer" => {
+                let v = value(&mut it, &a)?;
+                let (kind, rest) = v.split_once('=').ok_or("--answer needs <kind>=<choice>[:<variable>]")?;
+                let (choice, variable) = match rest.split_once(':') {
+                    Some((c, var)) => (c.to_string(), Some(var.to_string())),
+                    None => (rest.to_string(), None),
+                };
+                rules.push(Rule { kind: kind.into(), choice, variable });
+            }
+            "--help" | "-h" => return Err(String::new()),
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    let key = key.ok_or("--key is required")?;
+    let target = |host: Option<String>, account: Option<String>| -> Result<Target, String> {
+        let mut t = Target::new(&host.ok_or("--host is required")?, &account.ok_or("--account is required")?);
+        t.port = port;
+        Ok(t)
+    };
+    let link = match link_name.as_deref() {
+        Some("local") => Link::Local { core: core.unwrap_or_else(|| PathBuf::from("partnerit-core")) },
+        Some("wss-pair") => Link::WssPair { target: target(host, account)?, code: code.ok_or("--code is required")?, pin: pin.ok_or("--pin is required")? },
+        Some("wss") => Link::Wss { target: target(host, account)?, pin: pin.ok_or("--pin is required")? },
+        _ => return Err("name the link: local, wss-pair or wss".into()),
+    };
+    Ok(Script { key, id, link, steps, rules })
+}
+
+/// A program named without a directory is looked up on PATH, as a window finds its core.
+fn on_path(program: &Path) -> PathBuf {
+    if program.components().count() > 1 {
+        return program.to_path_buf();
+    }
+    std::env::var_os("PATH")
+        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(program)).find(|c| c.is_file()))
+        .unwrap_or_else(|| program.to_path_buf())
+}
+
+fn refusal(e: &HandshakeError) -> Value {
+    json!({"code": e.code(), "message": e.to_string()})
+}
+
+fn call_error(e: &CallError) -> Value {
+    match e {
+        CallError::Api { code, data } => json!({"code": code, "data": data}),
+        CallError::Refused { kind, message } => json!({"code": kind, "message": message}),
+        CallError::Lost => json!({"code": "link_lost"}),
+    }
+}
+
+fn raw(v: &Value) -> Box<RawValue> {
+    to_raw_value(v).expect("a value serialises")
+}
+
+/// The scripted answers: every question is recorded, and one whose kind has a rule is answered at once.
+fn answer_questions(window: WindowEnd, mut questions: Questions, rules: Vec<Rule>, seen: Arc<Mutex<Vec<Value>>>) {
+    tokio::spawn(async move {
+        while let Some(event) = questions.recv().await {
+            let record = match event {
+                QuestionEvent::Asked(q) => match rules.iter().find(|r| r.kind == q.kind) {
+                    Some(rule) => {
+                        let value = rule.variable.as_deref().and_then(|v| std::env::var(v).ok()).map(Secret::new);
+                        let sent = window.answer(&q.id, &rule.choice, value.as_ref()).is_ok();
+                        json!({"id": q.id, "kind": q.kind, "answered": rule.choice, "sent": sent})
+                    }
+                    None => json!({"id": q.id, "kind": q.kind, "answered": null}),
+                },
+                QuestionEvent::Withdrawn { id } => json!({"id": id, "withdrawn": true}),
+            };
+            seen.lock().unwrap_or_else(|p| p.into_inner()).push(record);
+        }
+    });
+}
+
+async fn run_in_terminal(window: &WindowEnd, command: &str) -> Result<Value, Value> {
+    // The program waits for a line, so all its output comes after the attach.
+    let argv = json!(["sh", "-c", format!("read go; {command}")]);
+    let opened = window.call("terminal_open", &raw(&json!({"request": {"argv": argv, "cols": 200, "rows": 50}}))).await.map_err(|e| call_error(&e))?;
+    let opened: Value = serde_json::from_str(opened.get()).unwrap_or(Value::Null);
+    let id = opened["id"].as_str().ok_or_else(|| json!({"code": "no_terminal_id", "opened": opened}))?.to_string();
+    let (_, stream) = window.attach(&raw(&json!({"terminal": id}))).await.map_err(|e| call_error(&e))?;
+    stream.sender.write(b"go\n").await.map_err(|_| json!({"code": "link_lost"}))?;
+    let mut receiver = stream.receiver;
+    let mut out = Vec::new();
+    let ended = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match receiver.recv().await {
+                Some(StreamItem::Data(b)) => out.extend_from_slice(&b),
+                Some(StreamItem::Closed(CloseReason::Closed(reason))) => return Ok(reason.unwrap_or(Value::Null)),
+                Some(StreamItem::Closed(CloseReason::Lost)) | None => return Err(json!({"code": "link_lost"})),
+                Some(_) => {}
+            }
+        }
+    })
+    .await;
+    let output = String::from_utf8_lossy(&out).into_owned();
+    match ended {
+        Ok(Ok(reason)) => Ok(json!({"terminal": id, "output": output, "exit_code": reason["exit_code"]})),
+        Ok(Err(e)) => Err(json!({"error": e, "output": output})),
+        Err(_) => Err(json!({"code": "timeout", "output": output})),
+    }
+}
+
+async fn events(window: &WindowEnd, n: usize) -> Result<Value, Value> {
+    let mut rx = window.subscribe().await.map_err(|e| call_error(&e))?;
+    let mut names = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while names.len() < n {
+            match rx.recv().await {
+                Some(EventItem::Event { name, .. }) => names.push(Value::String(name)),
+                Some(EventItem::Missed { seq }) => names.push(json!({"missed": seq})),
+                Some(EventItem::Closed(_)) | None => return,
+            }
+        }
+    })
+    .await;
+    let got = names.len();
+    rx.close();
+    if got >= n {
+        Ok(json!({"events": names}))
+    } else {
+        Err(json!({"code": "too_few_events", "events": names}))
+    }
+}
+
+async fn view(window: &WindowEnd, params: &str, frames: usize, save: Option<&Path>) -> Result<Value, Value> {
+    let params: Value = serde_json::from_str(params).map_err(|e| json!({"code": "bad_view_params", "message": e.to_string()}))?;
+    let (result, mut v) = window.view(&raw(&params)).await.map_err(|e| call_error(&e))?;
+    if let Some(dir) = save {
+        std::fs::create_dir_all(dir).map_err(|e| json!({"code": "save_failed", "message": e.to_string()}))?;
+    }
+    let (mut binary, mut bytes, mut texts, mut closed) = (0usize, 0usize, Vec::new(), Value::Null);
+    let _ = tokio::time::timeout(Duration::from_secs(20), async {
+        while binary < frames {
+            match v.recv().await {
+                Some(ViewItem::Message(ViewMessage::Binary(b))) => {
+                    binary += 1;
+                    bytes += b.len();
+                    if let Some(dir) = save {
+                        let _ = std::fs::write(dir.join(format!("frame-{binary:04}.bin")), &b);
+                    }
+                    v.ack(1);
+                }
+                Some(ViewItem::Message(ViewMessage::Text(t))) => {
+                    if texts.len() < 16 {
+                        texts.push(serde_json::from_str::<Value>(&t).unwrap_or(Value::String(t)));
+                    }
+                }
+                Some(ViewItem::Closed(r)) => {
+                    closed = json!(format!("{r:?}"));
+                    return;
+                }
+                None => return,
+            }
+        }
+    })
+    .await;
+    v.close();
+    let result: Value = serde_json::from_str(result.get()).unwrap_or(Value::Null);
+    let report = json!({"result": result, "frames": binary, "bytes": bytes, "texts": texts, "closed": closed});
+    if binary >= frames {
+        Ok(report)
+    } else {
+        Err(report)
+    }
+}
+
+async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd, Questions), Value> {
+    let hello = WindowHello { id: &script.id, key, resume: None, desktop: None, x11: None };
+    let describe = |w: &Welcomed, extra: Value| {
+        let mut v = json!({
+            "transport": w.transport.as_str(),
+            "paired": w.paired,
+            "core": {"instance": w.core.instance, "host": w.core.host, "account": w.core.account, "version": w.core.version},
+            "window_session": w.window_session,
+        });
+        if let (Value::Object(m), Value::Object(e)) = (&mut v, extra) {
+            m.extend(e);
+        }
+        v
+    };
+    match &script.link {
+        Link::Local { core } => {
+            let program = on_path(core);
+            let places = partnerit_link::Places::Account;
+            let attached = partnerit_link::attach_or_start(&program, &places, &[], partnerit_link::start::START_TIME_LIMIT)
+                .await
+                .map_err(|e| json!({"code": "core_not_started", "message": e.to_string()}))?;
+            let (w, end, q) = link_local(&attached.socket, &hello, Options::default()).await.map_err(|e| refusal(&e))?;
+            Ok((describe(&w, json!({"started": attached.started, "pid": attached.pid})), end, q))
+        }
+        Link::WssPair { target, code, pin } => {
+            let code = PairingCode::parse(code).ok_or_else(|| json!({"code": "bad_code_format"}))?;
+            let (w, end, q) = wss::pair(target, &code, &hello, Options::default()).await.map_err(|e| refusal(&e))?;
+            let authority = w.authority.clone().ok_or_else(|| json!({"code": "no_authority"}))?;
+            std::fs::write(pin, &authority).map_err(|e| json!({"code": "pin_not_written", "message": e.to_string()}))?;
+            Ok((describe(&w, json!({"server_name": target.server_name(), "pinned_bytes": authority.len()})), end, q))
+        }
+        Link::Wss { target, pin } => {
+            let authority = std::fs::read(pin).map_err(|e| json!({"code": "no_pin", "message": e.to_string()}))?;
+            let (w, end, q) = wss::connect(target, &authority, &hello, Options::default()).await.map_err(|e| refusal(&e))?;
+            Ok((describe(&w, json!({"server_name": target.server_name()})), end, q))
+        }
+    }
+}
+
+async fn run(mut script: Script) -> (bool, Value) {
+    let rules = std::mem::take(&mut script.rules);
+    let key = match WindowKeyPair::load_or_create(&FileStore(script.key.clone())) {
+        Ok(k) => k,
+        Err(e) => return (false, json!({"ok": false, "error": {"code": "window_key", "message": e.to_string()}})),
+    };
+    let (link, window, questions) = match open(&script, &key).await {
+        Ok(x) => x,
+        Err(e) => return (false, json!({"ok": false, "key": key.public().to_text(), "error": e})),
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    answer_questions(window.clone(), questions, rules, seen.clone());
+    let mut ok = true;
+    let mut steps = Vec::new();
+    for step in &script.steps {
+        let (name, r) = match step {
+            Step::Run(command) => ("run", run_in_terminal(&window, command).await),
+            Step::Call(command, args) => {
+                let args: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+                let r = window.call(command, &raw(&args)).await.map(|r| serde_json::from_str::<Value>(r.get()).unwrap_or(Value::Null)).map_err(|e| call_error(&e));
+                ("call", r.map(|result| json!({"command": command, "result": result})))
+            }
+            Step::Events(n) => ("events", events(&window, *n).await),
+            Step::View { params, frames, save } => ("view", view(&window, params, *frames, save.as_deref()).await),
+            Step::Hold(seconds) => {
+                tokio::time::sleep(Duration::from_secs(*seconds)).await;
+                ("hold", if window.is_closed() { Err(json!({"code": "link_lost"})) } else { Ok(json!({"seconds": seconds})) })
+            }
+        };
+        match r {
+            Ok(v) => steps.push(json!({"step": name, "ok": true, "result": v})),
+            Err(e) => {
+                ok = false;
+                steps.push(json!({"step": name, "ok": false, "error": e}));
+                break;
+            }
+        }
+    }
+    window.close();
+    let questions = seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    (ok, json!({"ok": ok, "key": key.public().to_text(), "link": link, "steps": steps, "questions": questions}))
+}
+
+fn main() {
+    let script = match parse(std::env::args().skip(1).collect()) {
+        Ok(s) => s,
+        Err(e) if e.is_empty() => {
+            print!("{USAGE}");
+            return;
+        }
+        Err(e) => {
+            eprintln!("partnerit-test-window: {e}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime");
+    let (ok, report) = rt.block_on(run(script));
+    println!("{report}");
+    std::process::exit(if ok { 0 } else { 1 });
+}

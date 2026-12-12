@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["src-tauri", "crates/*", "helpers/*", "tests/driver", "../partnerit-core"]
+members = ["src-tauri", "crates/*", "helpers/*", "tests/driver", "tests/window-client", "../partnerit-core"]
 
 [workspace.package]
 version = "0.1.0"
