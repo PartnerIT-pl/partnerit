@@ -14,6 +14,13 @@
 //!   socket cannot be given a small unsent-data limit (`TCP_NOTSENT_LOWAT`: SSH's channel, a TLS and WebSocket stack)
 //!   this keeps the bytes queued below the link's tiers to about [`QUEUE_TIME`] of the link, so a keystroke's echo is
 //!   not behind seconds of pictures.
+//! - **Pacing**: a view may always start one message whatever the byte window says, and its pieces would otherwise
+//!   reach the slowest hop's queue at once: a 100 KB picture is 0.4 s of queue at 2 Mbit/s, in front of every
+//!   keystroke's echo. So while the frame bytes in flight are beyond the window, pieces leave no faster than
+//!   [`PACING_GAIN`] times the rate. Within the window nothing is paced: the window bounds the queue there. Pacing
+//!   every piece, or at a lower gain, held the rate estimate near its first, low sample (TCP's slow start) while the
+//!   level rule stepped down (measured at 20 Mbit/s and 80 ms: a VNC scroll at 2.5 Mbit/s against 8.3 unpaced, a
+//!   repaint 277 ms against 145).
 //! - **The level** of a view (spike 9.0c: "choose the quality from the measured delivery rate", with hysteresis): the
 //!   expected time of an update at a level is its bytes (the mean of the last updates at the current level, scaled by
 //!   the source's relative sizes of the levels) divided by the rate, plus the base round trip. Above [`TARGET`] the view
@@ -41,8 +48,17 @@ pub const RATE_SPAN: Duration = Duration::from_secs(4);
 pub const RATE_SAMPLE_MIN: u64 = 16 * 1024;
 /// The least frame byte window (spike 9.0c: 32-64 KiB in flight brought a keystroke's echo to the idle round trip).
 pub const MIN_FRAME_WINDOW: usize = 64 * 1024;
-/// The queueing the frame byte window allows beyond one round trip of the link.
-pub const QUEUE_TIME: Duration = Duration::from_millis(100);
+/// The queueing the frame byte window allows beyond one round trip of the link (100 ms measured a key echo of the round
+/// trip plus 120 ms at 5 Mbit/s and 80 ms; the spike's budget is the round trip plus 30 ms). Its cost, measured at
+/// 20 Mbit/s and 20 ms: an RDP scroll of 14.5 against 18.1 Mbit/s, 18 updates a second against 20.
+pub const QUEUE_TIME: Duration = Duration::from_millis(30);
+/// The multiple of the measured rate pieces go out at beyond the byte window: a faster link shows in the next samples
+/// and the estimate can double per picture, and a picture adds at most half of itself as queue. Measured against 1.25:
+/// a key echo under a scroll of 85 against 71 ms median at 2 Mbit/s and 20 ms, 65 against 45 at 5 Mbit/s and 20 ms,
+/// and an RDP scroll of 14.7 against 11.2 Mbit/s at 20 Mbit/s and 80 ms.
+pub const PACING_GAIN: f64 = 2.0;
+/// How late the pacing may fall behind its schedule and still catch up in a burst.
+pub const PACE_SLACK: Duration = Duration::from_millis(10);
 /// The time one update should take at most (spike 9.0c: "a target of about 250-300 ms").
 pub const TARGET: Duration = Duration::from_millis(250);
 /// Going down: to the best level expected within this share of [`TARGET`].
@@ -95,6 +111,11 @@ impl Meter {
         Meter { rtts: VecDeque::new(), rtt_last: None, samples: VecDeque::new(), rate: None, delivered: 0, delivered_at: None, recent: VecDeque::new() }
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_rate(&mut self, rate: f64) {
+        self.rate = Some(rate);
+    }
+
     pub(crate) fn on_rtt(&mut self, rtt: Duration) {
         self.rtt_last = Some(rtt);
         self.rtts.push_back(rtt);
@@ -144,6 +165,11 @@ impl Meter {
         if let Some(best) = self.samples.iter().map(|s| s.1).reduce(f64::max) {
             self.rate = Some(best);
         }
+    }
+
+    /// How long the frames tier waits after writing `bytes` of a picture: `None` before the first rate is measured.
+    pub(crate) fn pace(&self, bytes: usize) -> Option<Duration> {
+        self.rate.filter(|r| *r > 0.0).map(|r| Duration::from_secs_f64(bytes as f64 / (r * PACING_GAIN)))
     }
 
     /// The frame byte window of the link.
@@ -324,8 +350,8 @@ mod tests {
         m.on_ack(t0 + Duration::from_millis(1080), 600_000, mark, true);
         let rate = m.rate().unwrap();
         assert!((rate - 600_000.0).abs() < 1_000.0, "{rate}");
-        // The window: rate x (80 ms + 100 ms) = 108 KB.
-        assert!((m.frame_window() as f64 - 108_000.0).abs() < 1_000.0, "{}", m.frame_window());
+        // The window: rate x (80 ms + 30 ms) = 66 KB.
+        assert!((m.frame_window() as f64 - 66_000.0).abs() < 1_000.0, "{}", m.frame_window());
         // A keystroke's rectangle gives no sample.
         let mark = m.mark(t0 + Duration::from_secs(2), true);
         m.on_ack(t0 + Duration::from_millis(2081), 1_100, mark, true);

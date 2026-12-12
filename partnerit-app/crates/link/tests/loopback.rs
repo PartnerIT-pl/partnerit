@@ -100,7 +100,13 @@ async fn an_unknown_method_is_refused() {
     let (_core, _requests, mut r, mut w) = common::raw_window(Options::default()).await;
     let msg = br#"{"jsonrpc":"2.0","id":4,"method":"nope","params":{}}"#;
     w.write_all(&frame::encode(0, frame::DATA, msg)).await.unwrap();
-    let f = frame::read_frame(&mut r).await.unwrap().unwrap();
+    // The core's first PING may come before the reply.
+    let f = loop {
+        let f = frame::read_frame(&mut r).await.unwrap().unwrap();
+        if f.kind != frame::PING {
+            break f;
+        }
+    };
     let v: serde_json::Value = serde_json::from_slice(&f.payload).unwrap();
     assert_eq!(v["id"], 4);
     assert_eq!(v["error"]["data"]["kind"], "unknown_method");

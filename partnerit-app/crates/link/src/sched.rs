@@ -120,6 +120,8 @@ struct State {
     /// Bytes of binary messages started and not acknowledged, all channels.
     frame_bytes: usize,
     meter: Meter,
+    /// The frames tier writes nothing before this time (pacing, `pace.rs`).
+    paced_until: Option<Instant>,
     /// No more frames are accepted; the writer ends once the tiers are empty.
     closing: bool,
     /// The transport is gone.
@@ -159,6 +161,7 @@ impl Out {
             turn: 0,
             frame_bytes: 0,
             meter: Meter::new(),
+            paced_until: None,
             closing: false,
             dead: false,
         };
@@ -325,6 +328,13 @@ impl Out {
         if let Some(o) = s.streams.pop_front() {
             return Next::Write(o);
         }
+        // The frames tier is paced (`pace.rs`): nothing of it goes before the time the last piece set.
+        let now = Instant::now();
+        if let Some(t) = s.paced_until.filter(|t| *t > now) {
+            if s.views.values().any(|q| q.current.is_some() || !q.items.is_empty()) {
+                return Next::Wait(t);
+            }
+        }
         let turn = s.turn;
         let order: Vec<u32> = s.views.range(turn.wrapping_add(1)..).map(|(c, _)| *c).chain(s.views.range(..=turn).map(|(c, _)| *c)).collect();
         let window = s.meter.frame_window();
@@ -333,6 +343,16 @@ impl Out {
             let q = views.get_mut(&ch).expect("listed channel");
             if let Some(o) = next_of_view(ch, q, meter, frame_bytes, window) {
                 let finished = q.closing && q.items.is_empty() && q.current.is_none();
+                // Only beyond the byte window (a message that started on the one-message rule): within it the window
+                // bounds the queue, and pacing there held the rate estimate down (measured at 20 Mbit/s and 80 ms).
+                let beyond = s.frame_bytes > window;
+                if let Some(d) = s.meter.pace(o.bytes.len()).filter(|_| beyond) {
+                    // A writer woken a little late (the timer's millisecond) keeps its schedule and catches up, or the
+                    // rounding of every piece's wait would eat the pacing gain (measured: the rate stopped growing at
+                    // about 6 Mbit/s). From now after a longer quiet moment: it gives no credit for a burst.
+                    let from = s.paced_until.filter(|t| *t + crate::pace::PACE_SLACK > now).unwrap_or(now);
+                    s.paced_until = Some(from + d);
+                }
                 s.turn = ch;
                 if finished {
                     if let Some(q) = s.views.remove(&ch) {
@@ -393,6 +413,8 @@ fn replace_unsent(q: &mut ViewQueue) {
 
 enum Next {
     Write(Outgoing),
+    /// Frames wait for the pacing until this time; anything queued in a higher tier goes at once.
+    Wait(Instant),
     Idle,
     End,
 }
@@ -476,6 +498,15 @@ pub(crate) async fn run_writer<W: AsyncWrite + Unpin>(out: &Out, mut w: W) {
                     return;
                 }
             }
+            Next::Wait(until) => {
+                if w.flush().await.is_err() {
+                    return;
+                }
+                tokio::select! {
+                    _ = out.wake.notified() => {}
+                    _ = tokio::time::sleep_until(until.into()) => {}
+                }
+            }
             Next::Idle => {
                 if w.flush().await.is_err() {
                     return;
@@ -516,6 +547,7 @@ impl Out {
 mod tests {
     use super::*;
     use crate::msg::ViewEvent;
+    use std::time::Duration;
 
     #[allow(clippy::too_many_arguments)]
     fn picture(x: u16, y: u16, w: u16, h: u16, dw: u16, dh: u16, last: bool, extra: usize) -> Vec<u8> {
@@ -534,11 +566,17 @@ mod tests {
 
     fn take(out: &Out) -> Vec<frame::Frame> {
         let mut v = Vec::new();
-        while let Next::Write(o) = out.next() {
-            let b = &o.bytes;
-            v.push(frame::Frame { channel: u32::from_le_bytes(b[0..4].try_into().unwrap()), kind: b[4], payload: b[9..].to_vec() });
+        loop {
+            match out.next() {
+                Next::Write(o) => {
+                    let b = &o.bytes;
+                    v.push(frame::Frame { channel: u32::from_le_bytes(b[0..4].try_into().unwrap()), kind: b[4], payload: b[9..].to_vec() });
+                }
+                // The order is what these tests check, not the pacing.
+                Next::Wait(_) => out.lock().paced_until = None,
+                Next::Idle | Next::End => return v,
+            }
         }
-        v
     }
 
     /// The binary messages written whole (DATA frames).
@@ -675,6 +713,36 @@ mod tests {
         // A view the window left frees its bytes.
         out.view_remove(5);
         assert_eq!(out.lock().frame_bytes, 0);
+    }
+
+    #[test]
+    fn pieces_are_paced_by_the_measured_rate_and_control_is_not() {
+        let out = Out::new(false);
+        // 40 KB a second. A message beyond the byte window (64 KiB): one 4 KiB piece is about 51 ms at the pacing gain.
+        out.lock().meter.set_rate(40_000.0);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        out.view_open(5, tx);
+        out.view_push(5, Queued::Binary(rect(true, PIECE * 20)));
+        let Next::Write(first) = out.next() else { panic!() };
+        assert_eq!(first.bytes[4], frame::PART);
+        let Next::Wait(until) = out.next() else { panic!("the next piece waits") };
+        let wait = until.duration_since(Instant::now());
+        assert!(wait > Duration::from_millis(40) && wait <= Duration::from_millis(55), "{wait:?}");
+        out.control(Outgoing::plain(frame::encode(0, frame::DATA, b"{}")));
+        let Next::Write(c) = out.next() else { panic!("control goes at once") };
+        assert_eq!(c.bytes[4..5], [frame::DATA]);
+        out.lock().paced_until = Some(Instant::now());
+        let Next::Write(second) = out.next() else { panic!("the piece goes once the time has come") };
+        assert_eq!(second.bytes[4], frame::PART);
+
+        // Within the byte window nothing is paced.
+        let out = Out::new(false);
+        out.lock().meter.set_rate(40_000.0);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        out.view_open(5, tx);
+        out.view_push(5, Queued::Binary(rect(true, PIECE * 2)));
+        let Next::Write(_) = out.next() else { panic!() };
+        let Next::Write(_) = out.next() else { panic!("the next piece goes at once") };
     }
 
     #[test]

@@ -337,7 +337,7 @@ replaced, so the window of `desktop_view.rs` and the link's window agree.
 The link also bounds the bytes: a binary message starts only while the bytes of binary messages started and not
 acknowledged, all channels together, are below the **byte window**, or when its own channel has none in flight (each
 view may always have one message going). The byte window is the measured delivery rate times the round trip plus
-100 ms, at least 64 KiB (`pace.rs`). The rate is the highest of the last 4 s, each sample at least 16 KiB acknowledged.
+30 ms, at least 64 KiB (`pace.rs`). The rate is the highest of the last 4 s, each sample at least 16 KiB acknowledged.
 
 **Levels.** A view may give the link the relative sizes of its updates at each of its levels, the best first, and the
 level to start at (`FrameSender::adapt`); the link then chooses the level (`FrameSender::level`), which the view reads
@@ -437,6 +437,12 @@ picture. Binary messages longer than 4 KiB go out in 4 KiB parts and the tiers a
 parts: on a slow transport a picture delays a question by one part, not by the picture. A frame channel never holds more
 than the latest whole picture behind the ones in flight, and the byte window keeps the pictures in flight to about one
 round trip of the link (section 5.4).
+
+The frames tier is **paced** beyond the byte window: once a delivery rate is measured, while the frame bytes in flight
+are beyond the window the parts of pictures leave at most at twice that rate (a faster link then shows in the next
+samples), so a picture that may start beyond the byte window does not fill the slowest hop's queue at once in front of
+a keystroke's echo. Within the window parts are not paced. A writer that wakes less than 10 ms late keeps its
+schedule. The tiers above are not paced.
 
 The tiers order only what has not reached the socket. On TCP (WSS) each end limits the bytes the kernel
 holds unsent to 8 KiB (`TCP_NOTSENT_LOWAT`, `tune_tcp`, Linux) and turns off Nagle's delay, so a keystroke's echo waits
