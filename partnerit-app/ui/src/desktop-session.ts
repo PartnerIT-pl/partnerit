@@ -262,7 +262,8 @@ export class DesktopSession {
         this.stats.raw++
       } else if (format === FORMAT_JPEG) {
         const image = await decodeJpeg(new Uint8Array(buf, HEADER))
-        ctx.drawImage(image, x, y)
+        // Drawn at the rectangle's size: on a slow link the web view's pictures are smaller than the desktop.
+        ctx.drawImage(image, x, y, w, ht)
         image.close?.()
         this.stats.jpeg++
       } else {
