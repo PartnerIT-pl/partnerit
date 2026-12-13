@@ -148,7 +148,14 @@ fn main() {
         let e = try_call(&a_window, "auth.delegate", delegation(&tampered, &b_device, &code_challenge)).await.err();
         check(e.as_deref() == Some("invalid_signature"), &format!("a request that differs from what the window signed is refused ({e:?})"));
 
-        // The agent's side cannot reach the delegation.
+        // The agent's side cannot reach the delegation. The MCP tools answer once A's services run after its login.
+        let ready = tokio::time::timeout(Duration::from_secs(30), async {
+            while call(&a_window, "tools_status", json!(null)).await["state"] != "ready" {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await;
+        check(ready.is_ok(), "core A's services start after its login");
         for tool in ["auth.delegate", "auth.challenge", "auth.complete_delegated"] {
             let r = call(&a_window, "test_tool_call", json!({ "tool": tool, "args": {} })).await;
             check(r["is_error"] == true, &format!("an MCP call of {tool} cannot reach the login"));
