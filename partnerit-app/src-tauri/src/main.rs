@@ -124,6 +124,7 @@ macro_rules! commands {
             cores::core_register_rdp,
             cores::core_set_forwarding,
             cores::core_set_connect_at_start,
+            cores::core_set_web_local,
             cores::core_unregister,
             cores::core_activate,
             cores::core_link_retry,

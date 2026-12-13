@@ -282,6 +282,9 @@ impl Controller {
         let env_url = std::env::var(settings::ENV_VAR).ok();
         let server = settings::resolve(env_url.as_deref(), &file);
         let cores = Cores::new(&config_dir);
+        for (id, on) in cores.web_local_choices() {
+            links.shared().set_web_local(&id, on);
+        }
         let this = Arc::new(Controller {
             app,
             links: links.clone(),
@@ -647,6 +650,18 @@ impl Controller {
     /// Keeps whether the registered core `id` is linked at the window's start (`core_set_connect_at_start`).
     pub(crate) fn set_connect_at_start(&self, id: &str, connect: bool) -> Result<cores::View, ApiErrorOut> {
         self.cores.set_connect_at_start(id, connect).map_err(api)?;
+        self.emit_if_changed();
+        Ok(self.cores_view())
+    }
+
+    /// Keeps whether the registered core `id` runs its web sessions' browsers on this computer (`core_set_web_local`)
+    /// and tells the core at once when it is linked; a core not linked yet is told when it is.
+    pub(crate) fn set_web_local(&self, id: &str, on: bool) -> Result<cores::View, ApiErrorOut> {
+        self.cores.set_web_local(id, on).map_err(api)?;
+        self.links.shared().set_web_local(id, on);
+        if let Some(link) = self.links.get(id) {
+            link.web_local_changed();
+        }
         self.emit_if_changed();
         Ok(self.cores_view())
     }

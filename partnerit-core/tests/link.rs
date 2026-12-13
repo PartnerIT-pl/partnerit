@@ -414,6 +414,41 @@ fn end_all_and_stop_ends_the_work_stops_the_core_and_tells_the_window() {
 }
 
 #[test]
+fn the_windows_switch_for_the_local_browser_mode_replaces_the_cores_setting_and_a_change_is_audited() {
+    let core = Core::start(Default::default());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    rt::block_on(async {
+        let (_, window, _q) = link(&socket, &key).await.unwrap();
+        assert!(!core.program().services().web_local(), "off until a window says otherwise");
+        let services = core.program().services().clone();
+        until("the services run", || services.running().is_some()).await;
+        let on = call(&window, "core_web_local_set", json!({"core": "ssh:op@db1", "web_local": true})).await;
+        assert_eq!(on, json!({"web_local": true, "changed": true}));
+        assert!(services.web_local() && services.running().unwrap().web.mgr.web_local(), "the running manager follows");
+        // The same choice on the next link is no change and no record.
+        let same = call(&window, "core_web_local_set", json!({"core": "ssh:op@db1", "web_local": true})).await;
+        assert_eq!(same["changed"], false);
+        let off = call(&window, "core_web_local_set", json!({"core": "ssh:op@db1", "web_local": false})).await;
+        assert_eq!(off["changed"], true);
+        assert!(!services.web_local() && !services.running().unwrap().web.mgr.web_local());
+        let core_data = core.data.clone();
+        until("both changes are recorded", || records(&core_data, "web_local_set").len() == 2).await;
+        let written = records(&core.data, "web_local_set");
+        assert_eq!((written[0]["data"]["core"].as_str(), written[0]["data"]["web_local"].as_bool()), (Some("ssh:op@db1"), Some(true)), "{}", written[0]);
+        assert_eq!(written[1]["data"]["web_local"], false);
+        // Not a flag and unknown fields are refused, and the switch stays.
+        for bad in [json!({"core": "c", "web_local": "yes"}), json!({"core": "c", "web_local": true, "x": 1}), json!({"web_local": true})] {
+            let e = window.call("core_web_local_set", &raw(&bad.to_string())).await.unwrap_err();
+            assert!(matches!(&e, partnerit_link::CallError::Api { code, .. } if code == "invalid_arguments"), "{e:?}");
+        }
+        assert!(!services.web_local());
+    });
+    core.stop();
+}
+
+#[test]
 fn server_stop_of_the_terminals_stops_the_program_and_tells_the_window() {
     let core = Core::start(Default::default());
     let key = WindowKeyPair::generate().unwrap();

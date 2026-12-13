@@ -183,6 +183,10 @@ pub struct Entry {
     /// The window links the core at its start, not only when the person makes it active.
     #[serde(default)]
     pub connect_at_start: bool,
+    /// The person's switch for the local-browser mode of this core (`core_set_web_local`): its web sessions run their
+    /// browser on this computer unless the agent asks for `core`. The window tells the core on every link.
+    #[serde(default)]
+    pub web_local: bool,
 }
 
 impl Entry {
@@ -396,6 +400,7 @@ pub fn wss_entry(target: &Target, name: String, paired: Paired, connect_at_start
         core_account: Some(paired.account),
         device_id: None,
         connect_at_start,
+        web_local: false,
     }
 }
 
@@ -418,6 +423,7 @@ pub fn ssh_entry(r: &SshRequest) -> Result<Entry, PageError> {
         core_account: None,
         device_id: None,
         connect_at_start: r.connect_at_start,
+        web_local: false,
     })
 }
 
@@ -452,6 +458,7 @@ pub fn rdp_entry(r: &RdpRequest) -> Result<Entry, PageError> {
         core_account: None,
         device_id: None,
         connect_at_start: r.connect_at_start,
+        web_local: false,
     })
 }
 
@@ -491,6 +498,8 @@ pub struct Row {
     pub local: Option<LocalCore>,
     /// The window links the core at its start (the local core always).
     pub connect_at_start: bool,
+    /// The person's switch for the local-browser mode of the core (`core_set_web_local`); the local core has none.
+    pub web_local: bool,
     /// The state of the window's link to the core; absent while the window holds none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<LinkState>,
@@ -531,6 +540,7 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
             core: None,
             local: Some(local),
             connect_at_start: true,
+            web_local: false,
             link: None,
             login: None,
             delegation: None,
@@ -554,6 +564,7 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
             core,
             local: None,
             connect_at_start: e.connect_at_start,
+            web_local: e.web_local,
             link: None,
             login: None,
             delegation: None,
@@ -716,6 +727,24 @@ impl Cores {
         Ok(entry)
     }
 
+    /// Sets whether the registered core `id` runs its web sessions' browsers on this computer (`web_local`) and keeps it;
+    /// the entry as it is now. The local core has no entry: `core_not_found`.
+    pub fn set_web_local(&self, id: &str, on: bool) -> Result<Entry, PageError> {
+        let mut st = lock(&self.state);
+        let mut file = st.file.clone();
+        let entry = file.cores.iter_mut().find(|c| c.id == id).ok_or_else(|| PageError::new("core_not_found"))?;
+        entry.web_local = on;
+        let entry = entry.clone();
+        save(&self.dir, &file).map_err(not_saved)?;
+        st.file = file;
+        Ok(entry)
+    }
+
+    /// Every registered core's choice, for the links to tell their cores.
+    pub fn web_local_choices(&self) -> Vec<(String, bool)> {
+        lock(&self.state).file.cores.iter().map(|c| (c.id.clone(), c.web_local)).collect()
+    }
+
     /// Removes an entry; when it was active, the next core is chosen as at the start. The active core's id after it.
     pub fn remove(&self, id: &str) -> Result<Option<String>, PageError> {
         let mut st = lock(&self.state);
@@ -803,6 +832,15 @@ pub fn core_set_connect_at_start(controller: State<'_, Arc<Controller>>, id: Str
     controller.set_connect_at_start(&id, connect_at_start)
 }
 
+/// Changes whether the web sessions of a registered core run their browser on this computer (`webLocal`; off by
+/// default). The window tells the core at once when it is linked and on every later link (`core_web_local_set`,
+/// `PROTOCOL.md` section 5.9); the core's own `web_local` setting applies only until a window has linked it. Answers
+/// the list (`cores_list`); `core_not_found` when the id is not on the list (the local core has no entry).
+#[tauri::command]
+pub fn core_set_web_local(controller: State<'_, Arc<Controller>>, id: String, web_local: bool) -> Result<View, ApiErrorOut> {
+    controller.set_web_local(&id, web_local)
+}
+
 /// Revokes the window's key on a core and removes it from the list (`force`: remove it also when the core cannot be
 /// reached). Answers whether the key was revoked.
 #[tauri::command]
@@ -859,7 +897,7 @@ pub(crate) mod tests {
         let stored: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(stored["cores"][0]["transport"], "wss");
         assert_eq!(stored["cores"][0]["authority"], "AQID");
-        assert_eq!(stored["cores"][1], json!({ "id": "ssh:op@db1", "name": "op@db1", "transport": "ssh", "destination": "op@db1", "options": ["Port=2222"], "forward_x11": false, "x11_trusted": false, "forward_agent": false, "instance": null, "core_host": null, "core_account": null, "device_id": null, "connect_at_start": true }));
+        assert_eq!(stored["cores"][1], json!({ "id": "ssh:op@db1", "name": "op@db1", "transport": "ssh", "destination": "op@db1", "options": ["Port=2222"], "forward_x11": false, "x11_trusted": false, "forward_agent": false, "instance": null, "core_host": null, "core_account": null, "device_id": null, "connect_at_start": true, "web_local": false }));
         assert_eq!(cores.found(LocalCore { installed: true, running: false }).as_deref(), Some(LOCAL));
         assert_eq!(cores.to_open(), ["local", "ssh:op@db1"], "the local core, the active one and those set to connect at start");
         let v = cores.view();
@@ -887,7 +925,7 @@ pub(crate) mod tests {
         assert_eq!(entry.id, "rdp:LAB\\tester@win11.example:3389");
         cores.put(entry).unwrap();
         let stored: Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap()).unwrap();
-        assert_eq!(stored["cores"][0], json!({ "id": "rdp:LAB\\tester@win11.example:3389", "name": "LAB\\tester@win11.example", "transport": "rdp", "host": "win11.example", "port": 3389, "account": "LAB\\tester", "instance": null, "core_host": null, "core_account": null, "device_id": null, "connect_at_start": false }));
+        assert_eq!(stored["cores"][0], json!({ "id": "rdp:LAB\\tester@win11.example:3389", "name": "LAB\\tester@win11.example", "transport": "rdp", "host": "win11.example", "port": 3389, "account": "LAB\\tester", "instance": null, "core_host": null, "core_account": null, "device_id": null, "connect_at_start": false, "web_local": false }));
         assert_eq!(cores.endpoint("rdp:LAB\\tester@win11.example:3389"), Some(Endpoint::Rdp { target: crate::rdp_link::RdpTarget { host: "win11.example".into(), port: 3389, account: "LAB\\tester".into() } }));
         let row = cores.view().cores.into_iter().find(|r| r.transport == "rdp").unwrap();
         assert_eq!((row.host.as_deref(), row.port, row.account.as_deref()), (Some("win11.example"), Some(3389), Some("LAB\\tester")));
@@ -935,6 +973,24 @@ pub(crate) mod tests {
         assert!(load(dir.path()).cores.iter().any(|c| c.id == "ssh:op@db1" && c.connect_at_start), "kept in the file");
         assert!(!cores.set_connect_at_start("ssh:op@db1", false).unwrap().connect_at_start);
         assert_eq!(cores.set_connect_at_start("ssh:nobody", true).unwrap_err().code, "core_not_found");
+    }
+
+    #[test]
+    fn the_local_browser_switch_is_off_by_default_kept_in_the_file_and_shown_in_the_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let cores = Cores::new(dir.path());
+        let ssh = SshRequest { name: None, destination: "op@db1".into(), options: vec![], forward_x11: false, x11_trusted: false, forward_agent: false, activate: false, connect_at_start: false };
+        cores.put(ssh_entry(&ssh).unwrap()).unwrap();
+        let row = |cores: &Cores| cores.view().cores.into_iter().find(|r| r.id == "ssh:op@db1").unwrap();
+        assert!(!row(&cores).web_local);
+        assert_eq!(serde_json::to_value(row(&cores)).unwrap()["web_local"], false);
+        assert!(cores.set_web_local("ssh:op@db1", true).unwrap().web_local);
+        assert!(row(&cores).web_local);
+        assert!(load(dir.path()).cores.iter().any(|c| c.id == "ssh:op@db1" && c.web_local), "kept in the file");
+        assert_eq!(cores.web_local_choices(), vec![("ssh:op@db1".to_string(), true)]);
+        assert!(!cores.set_web_local("ssh:op@db1", false).unwrap().web_local);
+        assert_eq!(cores.set_web_local("ssh:nobody", true).unwrap_err().code, "core_not_found");
+        assert_eq!(cores.set_web_local(LOCAL, true).unwrap_err().code, "core_not_found", "the local core has no switch");
     }
 
     #[test]

@@ -622,10 +622,21 @@ last two. Never the content. The window logs no name or content either (section 
 
 ### 5.9 The local-browser mode
 
-A web session opened with `placement: local` (or on a core whose `web_local` setting is on) runs its browser on the
-window's computer; the core stays the DevTools client and opens every connection of the page
+A web session opened with `placement: local` (or on a core whose local-browser switch is on: the window's choice for
+that core, else its own `web_local` setting) runs its browser on the window's computer; the core stays the DevTools client and opens every connection of the page
 (`partnerit-web-tools/src/local.rs`, `partnerit-web/src/local/`).
 
+- **The switch.** The person turns the mode on or off per core in the window (`core_set_web_local`, kept in the
+  window's list of cores, off by default). The window tells the core its choice with the core's own command
+  `core_web_local_set {core, web_local}` (a `ui.call`; `core` is the window's name for the core, used only in the audit
+  record), right after every link is up and at once when the person changes it while linked. The window's choice
+  decides: the core's `web_local` setting (`PARTNERIT_CORE_WEB_LOCAL`, `--web-local`) applies only to a core no window
+  has linked yet, so that a core started by hand keeps working. The window sends nothing for its own local core, whose
+  setting stays. The core answers `{web_local, changed}`; a change is the audit record `web_local_set` with
+  `{core, web_local}`. It applies to the sessions opened from then on, and an explicit `placement` of `tmux_web_open`
+  still wins. The command is not in the services' command table, so an agent cannot reach it; a request with another
+  shape is refused with `invalid_arguments`. A core in the server mode that has not started its services yet (no login)
+  keeps the value and applies it when they start; it writes no record then.
 - **Start.** The core asks the window's own question `web_browser` with the payload `{session, token}`. The window
   starts the browser (`--remote-debugging-pipe`, a fresh profile, its HTTP proxy on `127.0.0.1` with a credential of
   the session) and answers `opened`, or an error code (`no_browser`, `launch_failed`, `unsupported_platform`). With no

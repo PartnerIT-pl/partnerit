@@ -436,9 +436,19 @@ impl Services {
         })
     }
 
-    /// The core's `web_local` setting (off by default). Takes effect at the next start of the services.
+    /// Whether new web sessions run their browser on the window's computer unless asked otherwise: the core's
+    /// `web_local` setting (off by default) until a window tells its own choice (`core_web_local_set`). A change
+    /// applies to the services that run now and to those that start later; sessions that are open stay where they are.
     pub fn set_web_local(&self, on: bool) {
         self.web_local.store(on, Ordering::SeqCst);
+        if let Some(r) = self.running() {
+            r.web.mgr.set_web_local(on);
+        }
+    }
+
+    /// The current value of the switch (see [`Services::set_web_local`]).
+    pub fn web_local(&self) -> bool {
+        self.web_local.load(Ordering::SeqCst)
     }
 
     /// Connects the core's way to the attached window (the browsers of local web sessions), once.

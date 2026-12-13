@@ -732,6 +732,26 @@ mod tests {
         assert_eq!(p.answer_download(99, true).unwrap_err(), AnswerError::NotFound);
     }
 
+    #[tokio::test]
+    async fn a_host_question_of_a_local_session_carries_its_host_and_port_and_takes_allow_and_refuse() {
+        let (p, _) = prompts();
+        let host = || HostQuestion { session: "ai-web-panel".into(), purpose: "check the backups".into(), host: "cdn.example.test".into(), port: 443, origin: "https://panel.example.test".into() };
+        let a = p.host(host());
+        let v = serde_json::to_value(p.view()).unwrap();
+        let q = &v["questions"][0];
+        assert_eq!(q["kind"], "host");
+        assert_eq!((q["host"].as_str(), q["port"].as_u64(), q["origin"].as_str(), q["session"].as_str()), (Some("cdn.example.test"), Some(443), Some("https://panel.example.test"), Some("ai-web-panel")));
+        assert!(q.get("url").is_none() && q.get("fingerprint").is_none(), "only its own fields");
+        let id = p.view().questions[0].id;
+        assert_eq!(p.answer(id, WebChoice::Text, typed("x"), None).unwrap_err(), AnswerError::WrongKind);
+        p.answer(id, WebChoice::Allow, None, None).unwrap();
+        assert_eq!(a.await, OriginAnswer::Allow);
+        let r = p.host(host());
+        let id = p.view().questions[0].id;
+        p.answer(id, WebChoice::Refuse, None, None).unwrap();
+        assert_eq!(r.await, OriginAnswer::Refuse);
+    }
+
     #[test]
     fn a_question_serialises_only_its_own_fields() {
         let (p, _) = prompts();

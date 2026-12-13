@@ -132,7 +132,9 @@ exist only when your tool list has them. When they do not, tell the user that th
 build of the application; do not use another browser.
 
 1. `tmux_web_open` with `url` and `purpose`: one sentence about what you need the page for, which the user sees in
-   every question about the session. Every session starts with a fresh browser profile, logged out.
+   every question about the session. Every session starts with a fresh browser profile, logged out. The browser runs
+   on the core's computer, unless the session asks for `placement: "local"` or the person turned the local-browser
+   mode on for this core; a local browser needs the person's window to be connected.
 2. Work in a loop: `tmux_web_snapshot` reads the page as text with a reference (`[ref=e12]`) for each element; act on
    an element by its reference (`tmux_web_click`, `tmux_web_type`, `tmux_web_select`, `tmux_web_key`); take a snapshot
    again. References belong to the last snapshot of this conversation and are void once the page changes. Prefer the

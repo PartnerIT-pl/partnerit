@@ -17,6 +17,10 @@
 //!   lists the steps refused while no window was attached (`{operator_window, steps: [{kind, session, conversation,
 //!   at_ms, summary}]}`, oldest first, no secret in them) and `core_refused_steps_clear` empties that list once the
 //!   person has seen it (`{cleared}`).
+//! - `core_web_local_set {core, web_local}`: the window's switch for the local-browser mode of this core, sent on every
+//!   link and when the person changes it (`PROTOCOL.md` section 5.9). It replaces the core's own `web_local` setting,
+//!   which holds only until a window has linked; a change is audited (`web_local_set`, `{core, web_local}`) while the
+//!   services run. Answers `{web_local, changed}`. It is not in the services' command table: an agent cannot reach it.
 //! - `core_end_all_and_stop` does what `core_end_all` does, answers `{ended, stopping: true}` and then stops the core
 //!   (its terminals' programs end with it, and every window is told `core_stopping`). Refused with `not_current_window`
 //!   unless the caller's link is the core's current one. It is not in the services' command table: an agent's call
@@ -69,6 +73,9 @@ pub const REFUSED_STEPS: &str = "core_refused_steps";
 /// The command that empties the list of refused steps.
 pub const REFUSED_STEPS_CLEAR: &str = "core_refused_steps_clear";
 
+/// The command that takes the window's switch for the local-browser mode.
+pub const WEB_LOCAL_SET: &str = "core_web_local_set";
+
 /// The command by which a window revokes its own key.
 pub const WINDOW_UNPAIR: &str = "core_window_unpair";
 
@@ -93,6 +100,10 @@ pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode
             match req {
                 Request::Call(call) if call.command == WINDOW_UNPAIR => match rt::spawn_blocking(move || unpair()).await.map_err(|e| ApiError::with("core_error", json!({ "detail": e.to_string() }))).and_then(|r| r) {
                     Ok(revoked) => call.reply.ok(&serde_json::value::to_raw_value(&json!({ "revoked": revoked })).expect("serialises")),
+                    Err(e) => call.reply.err(e.code, e.data),
+                },
+                Request::Call(call) if call.command == WEB_LOCAL_SET => match web_local_set(&commands, &call.args) {
+                    Ok(result) => call.reply.ok(&serde_json::value::to_raw_value(&result).expect("serialises")),
                     Err(e) => call.reply.err(e.code, e.data),
                 },
                 Request::Call(call) if call.command == crate::work_mode::STATUS => call.reply.ok(&serde_json::value::to_raw_value(&mode.config.status()).expect("serialises")),
@@ -171,6 +182,33 @@ pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode
             }
         });
     }
+}
+
+/// `core_web_local_set`: applies the window's switch and audits a change. `core` is the window's name for this core, only
+/// for the audit record.
+fn web_local_set(commands: &Commands, args: &serde_json::value::RawValue) -> Result<Value, ApiError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Args {
+        core: String,
+        web_local: bool,
+    }
+    let Args { core, web_local } = serde_json::from_str(args.get()).map_err(invalid)?;
+    if core.is_empty() || core.len() > 512 || core.chars().any(char::is_control) {
+        return Err(ApiError::with("invalid_arguments", json!({ "detail": "core: a name of at most 512 characters without control characters" })));
+    }
+    let services = &commands.services;
+    let changed = services.web_local() != web_local;
+    services.set_web_local(web_local);
+    if changed {
+        if let Some(running) = services.running() {
+            let data = json!({ "core": core, "web_local": web_local });
+            if let Err(e) = running.audit().append(&partnerit_audit::Context::default(), partnerit_audit::Event::Unknown { kind: "web_local_set".into(), data }) {
+                eprintln!("[PartnerIT] the web_local_set record could not be written: {e}");
+            }
+        }
+    }
+    Ok(json!({ "web_local": web_local, "changed": changed }))
 }
 
 /// The commands of the core itself (see the module documentation).

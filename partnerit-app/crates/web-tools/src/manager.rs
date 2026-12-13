@@ -307,6 +307,9 @@ pub struct WebManager {
     audit: Arc<Writer>,
     responder: Arc<dyn WebResponder>,
     settings: WebSettings,
+    /// Whether new sessions run their browser on the operator's computer unless asked otherwise: the setting
+    /// [`WebSettings::web_local`] at the start, then whatever the window's switch says ([`WebManager::set_web_local`]).
+    web_local: AtomicBool,
     book: LeaseBook,
     sessions: Mutex<Vec<Arc<Session>>>,
     ended: Mutex<HashMap<String, String>>,
@@ -400,6 +403,7 @@ impl WebManager {
             audit,
             responder,
             book: LeaseBook::new(settings.lease_ttl),
+            web_local: AtomicBool::new(settings.web_local),
             settings,
             sessions: Mutex::new(Vec::new()),
             ended: Mutex::new(HashMap::new()),
@@ -431,6 +435,17 @@ impl WebManager {
     /// Replaces where the incidents of the web routes go (default: the audit log).
     pub fn set_incident_sink(&self, sink: Arc<dyn IncidentSink>) {
         self.incidents.set(sink);
+    }
+
+    /// Changes where new sessions run their browser when `tmux_web_open` names no placement; sessions that are open
+    /// stay where they are.
+    pub fn set_web_local(&self, on: bool) {
+        self.web_local.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether new sessions run their browser on the operator's computer unless asked otherwise.
+    pub fn web_local(&self) -> bool {
+        self.web_local.load(Ordering::SeqCst)
     }
 
     pub fn settings(&self) -> &WebSettings {
@@ -749,7 +764,7 @@ impl WebManager {
 
     async fn open_raw(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>, placement: Option<&str>) -> Result<Value, Fail> {
         let origin = Self::check_url(url)?;
-        let placement = crate::local::placement(placement, self.settings.web_local)
+        let placement = crate::local::placement(placement, self.web_local())
             .map_err(|p| Fail::usage(format!("bad placement '{}': it must be `core` (the browser on the core's computer, the default) or `local` (on the operator's computer)", shown(&p))))?;
         if purpose.trim().is_empty() {
             return Err(Fail::usage("parameter `purpose` is required: say what you need the page for (the user sees it in the questions)"));

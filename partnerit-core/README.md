@@ -144,7 +144,9 @@ The core enforces `ssh` and `wss` itself: a link over a switched-off transport i
 WSS is never on by default; it is on only when `wss` is set. The core acts on `ssh`, `wss`, `server`, `refresh_token`,
 `web_local`, `display` and `data`; `tls_cert`, `tls_key` and `behind_proxy` are used by the WSS transport. `web_local`
 makes new web sessions run their browser on the window's computer unless `tmux_web_open` asks for `placement: "core"`
-(the local-browser mode: the window's browser, every connection through the core; link protocol, section 5.9).
+(the local-browser mode: the window's browser, every connection through the core; link protocol, section 5.9). A window that links
+the core tells it its own switch for this core (`core_web_local_set`), which replaces `web_local` from then on; the setting
+holds for a core no window has linked yet.
 `partnerit-core config show` prints every effective value and where it comes from (`--on-demand` shows what a core started
 on demand has). `--user-config <file>` and `--system-config <file>` name other files, for tests.
 

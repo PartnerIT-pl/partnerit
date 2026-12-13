@@ -81,6 +81,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// The service name of the window key's entry in the workstation's key store.
+/// The core's own command that takes the window's switch for the local-browser mode (`PROTOCOL.md` section 5.9).
+pub const WEB_LOCAL_SET: &str = "core_web_local_set";
 const KEYRING_SERVICE: &str = "partnerit";
 /// How long the window waits for a core that was asked to stop.
 const STOP_TIME_LIMIT: Duration = Duration::from_secs(60);
@@ -373,6 +375,9 @@ pub struct Shared {
     /// The RDP links: their questions and the window's known RDP certificates.
     rdp: Arc<crate::rdp_link::RdpLinks>,
     on_change: Mutex<Option<OnChange>>,
+    /// The person's switch for the local-browser mode, by registered core (`core_set_web_local`). The link tells its
+    /// core on every link (`core_web_local_set`); the local core is told nothing.
+    web_local: Mutex<std::collections::HashMap<String, bool>>,
 }
 
 /// What changed on a link.
@@ -462,7 +467,7 @@ impl Shared {
     #[allow(clippy::too_many_arguments)]
     fn with(emit: Emit, key: WindowKeyPair, places: Places, serve_args: Vec<OsString>, test_core: Option<TestCore>, dialer: Dialer, ssh: Arc<SshLinks>, rdp: Arc<crate::rdp_link::RdpLinks>) -> Arc<Shared> {
         let window_id = format!("w-{}", &key.public().to_text()[..12]);
-        Arc::new(Shared { emit, key, window_id, places, serve_args, test_core, dialer, ssh, rdp, on_change: Mutex::new(None) })
+        Arc::new(Shared { emit, key, window_id, places, serve_args, test_core, dialer, ssh, rdp, on_change: Mutex::new(None), web_local: Mutex::default() })
     }
 
     /// The links of a test: its own key and events, WSS cores reached through `dialer`, no local core.
@@ -472,6 +477,16 @@ impl Shared {
         let ssh = SshLinks::new(emit.clone(), dir.join("ssh"), PathBuf::from("/nonexistent"));
         let rdp = crate::rdp_link::RdpLinks::new(emit.clone(), dir.join(crate::rdp_link::KNOWN_CERTIFICATES));
         Shared::with(emit, key, Places::Dirs { state_dir: dir.join("s"), data_dir: dir.join("d") }, Vec::new(), None, dialer, ssh, rdp)
+    }
+
+    /// Keeps the person's switch for the core `core`; the next link tells the core (see [`CoreLink::tell_web_local`]).
+    pub fn set_web_local(&self, core: &str, on: bool) {
+        lock(&self.web_local).insert(core.to_string(), on);
+    }
+
+    /// The person's switch for the core `core` (off until set); `None` for the local core, which has none.
+    pub fn web_local(&self, core: &str) -> Option<bool> {
+        (core != cores::LOCAL).then(|| lock(&self.web_local).get(core).copied().unwrap_or(false))
     }
 
     /// Sends an event to the page.
@@ -1022,6 +1037,7 @@ impl CoreLink {
             // A new window session: the events of the old one are gone, so the page loads this core's state again.
             self.emit("core-events-missed", json!({ "seq": null }));
         }
+        self.tell_web_local(&end).await;
         // What the core refused while no window was attached, for the page to show.
         match end.call("core_refused_steps", &RawValue::from_string("null".into()).expect("valid")).await {
             Ok(raw) => {
@@ -1070,6 +1086,24 @@ impl CoreLink {
             resumed,
             x11,
         });
+    }
+
+    /// Tells the core the person's switch for the local-browser mode of this core (`core_web_local_set`): on every
+    /// link, and at once when the switch changes while linked (`PROTOCOL.md` section 5.9). A core the window holds no
+    /// choice for (the local core) is told nothing, so its own `web_local` setting stays.
+    async fn tell_web_local(&self, end: &WindowEnd) {
+        let Some(on) = self.shared.web_local(&self.core) else { return };
+        let args = serde_json::value::to_raw_value(&json!({ "core": self.core, "web_local": on })).expect("serialises");
+        if let Err(e) = end.call(WEB_LOCAL_SET, &args).await {
+            eprintln!("[PartnerIT] the core {} could not be told the local-browser switch: {:?}", self.core, PageError::from(e));
+        }
+    }
+
+    /// The switch changed: tells the core when the link is up (a link that is not up tells it when it comes up).
+    pub fn web_local_changed(self: &Arc<Self>) {
+        let Ok(end) = self.link_end() else { return };
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move { me.tell_web_local(&end).await });
     }
 
     /// Notes the number of the last event of the link of `generation` the window saw.
@@ -1450,5 +1484,26 @@ mod tests {
     fn forwarded_errors_keep_the_core_s_code_and_data() {
         assert_eq!(PageError::from(CallError::Api { code: "work_mode_locked".into(), data: json!({"source": "system_file_locked"}) }), PageError { code: "work_mode_locked".into(), data: json!({"source": "system_file_locked"}) });
         assert_eq!(PageError::from(CallError::Lost).code, "core_not_linked");
+    }
+
+    #[test]
+    fn the_local_browser_mode_s_refusals_reach_the_page_unchanged() {
+        for (code, data) in [
+            ("web_window_detached", json!({"session": "ai-web-panel"})),
+            ("web_files_local", json!({"detail": "the session's browser runs on the window's computer; its files stay there"})),
+            ("relay_refused", json!({"reason": "private_address"})),
+        ] {
+            assert_eq!(PageError::from(CallError::Api { code: code.into(), data: data.clone() }), PageError { code: code.into(), data }, "{code}");
+        }
+    }
+
+    #[test]
+    fn the_local_core_is_told_no_local_browser_switch_and_a_registered_one_is_told_off_until_set() {
+        let shared = Shared::for_test(Arc::new(|_, _| {}), WindowKeyPair::generate().unwrap(), cores::tcp_dialer());
+        assert_eq!(shared.web_local(cores::LOCAL), None);
+        assert_eq!(shared.web_local("wss:op@jump.example:7443"), Some(false));
+        shared.set_web_local("wss:op@jump.example:7443", true);
+        assert_eq!(shared.web_local("wss:op@jump.example:7443"), Some(true));
+        assert_eq!(shared.web_local("ssh:op@db1"), Some(false), "per core");
     }
 }
