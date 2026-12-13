@@ -42,12 +42,17 @@
 #                       names (the welcome and `id -un` in its terminal), never another account's core; one account's
 #                       pinned authority does not open the other's core and one account's code does not pair with it.
 #   ssh        (9.7)    from the client, over the system `ssh` to the jumphost (by key: `ssh -T operator@jumphost
-#                       partnerit-core stdio`): the window pairs by itself over its SSH login (`partnerit-core pair` in a
-#                       login of its own), runs a command in a terminal and links again without pairing; a window that
+#                       partnerit-core stdio`): the window pairs by itself in its SSH login (`partnerit-core stdio
+#                       --pair-for <key>` sends the code), runs a command in a terminal and links again without pairing; a window that
 #                       may not pair is refused; the core is the account's, started detached, it outlives the SSH login
 #                       (lingering on) and no `stdio` process is left; two simultaneous first starts make one core; a
 #                       core whose SSH switch is off refuses the link; the window's `ssh` has agent forwarding off; a
 #                       terminal of the core logs in to the SSH target with a key that lives on the jumphost.
+#   ssh-password (9.7)  from the client, over the system `ssh` by the operator's (visibly fake) password, through the
+#                       real askpass helper `partnerit-askpass` and the window client's askpass endpoint: the first
+#                       pairing asks the password once (one SSH login), a link after a break and a first link of a
+#                       paired key ask it once each and do not pair; the password is in no report, no file and no
+#                       journal on the jumphost or the client.
 #   Later cases use `jh_exec`/`client_exec`, `jh_as <account>`, the published SSH port of the jumphost
 #   ($CORE_SSH_PORT) and of its front ($CORE_WSS_PORT).
 #
@@ -242,12 +247,13 @@ bed_up() {
 # workstation); sets CORE_PROGRAM and WINDOW_PROGRAM to the built executables.
 build_programs() {
   echo "# building partnerit-core and partnerit-test-window"
-  (cd "$APP" && "${HEAVY[@]}" cargo build -q -p partnerit-core -p partnerit-test-window --features partnerit-test-window/test-driver \
+  (cd "$APP" && "${HEAVY[@]}" cargo build -q -p partnerit-core -p partnerit-askpass -p partnerit-test-window --features partnerit-test-window/test-driver \
     --message-format=json >"$WORK/cargo-build.json" 2>"$WORK/cargo-build.log") \
     || { echo "FAIL: the build of partnerit-core and partnerit-test-window"; tail -20 "$WORK/cargo-build.log"; return 1; }
   CORE_PROGRAM=$(grep -o '"executable":"[^"]*/partnerit-core"' "$WORK/cargo-build.json" | tail -1 | cut -d'"' -f4)
   WINDOW_PROGRAM=$(grep -o '"executable":"[^"]*/partnerit-test-window"' "$WORK/cargo-build.json" | tail -1 | cut -d'"' -f4)
-  [ -x "$CORE_PROGRAM" ] && [ -x "$WINDOW_PROGRAM" ] || { echo "FAIL: the built programs were not found"; return 1; }
+  ASKPASS_PROGRAM=$(grep -o '"executable":"[^"]*/partnerit-askpass"' "$WORK/cargo-build.json" | tail -1 | cut -d'"' -f4)
+  [ -x "$CORE_PROGRAM" ] && [ -x "$WINDOW_PROGRAM" ] && [ -x "$ASKPASS_PROGRAM" ] || { echo "FAIL: the built programs were not found"; return 1; }
 }
 
 # install_programs: the programs into both containers, and the front listener's files as the package installs them:
@@ -257,9 +263,10 @@ install_programs() {
   docker cp "$CORE_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-core" >/dev/null || return 1
   docker cp "$WINDOW_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-test-window" >/dev/null || return 1
   docker cp "$WINDOW_PROGRAM" "$C_CLIENT:$CLIENT_BIN/partnerit-test-window" >/dev/null || return 1
+  docker cp "$ASKPASS_PROGRAM" "$C_CLIENT:$CLIENT_BIN/partnerit-askpass" >/dev/null || return 1
   jh_exec chown root:root "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" || return 1
   jh_exec chmod 755 "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" || return 1
-  client_exec chmod 755 "$CLIENT_BIN/partnerit-test-window" || return 1
+  client_exec chmod 755 "$CLIENT_BIN/partnerit-test-window" "$CLIENT_BIN/partnerit-askpass" || return 1
   # The containers run Debian stable; a program built against a newer glibc does not start there.
   for p in "jh_exec $CORE_BIN/partnerit-core --version" "client_exec $CLIENT_BIN/partnerit-test-window --help"; do
     # shellcheck disable=SC2086
@@ -523,8 +530,56 @@ case_ssh() {
   stop_core operator
 }
 
+# The operator's password in the jumphost image (tests/jumphost/Dockerfile.core): a visibly fake test value.
+SSH_PASSWORD=fake-operator-password-0003
+# window_ssh_password <key> [options…]: the client links the jumphost's core over the system `ssh` by the operator's
+# password. `ssh` asks through the real askpass helper; the window client answers a password question from its
+# environment (the variable is passed by name, so the value is on no command line).
+window_ssh_password() {
+  local key=$1; shift
+  PARTNERIT_TEST_SSH_PASSWORD="$SSH_PASSWORD" docker exec -u window -w /home/window -e HOME=/home/window -e PARTNERIT_TEST_SSH_PASSWORD "$C_CLIENT" \
+    "$CLIENT_BIN/partnerit-test-window" --key "$key" ssh --destination "operator@$IP_CORE_FRONT" \
+    --option PreferredAuthentications=password --option PubkeyAuthentication=no --option NumberOfPasswordPrompts=1 \
+    --option StrictHostKeyChecking=accept-new --option UserKnownHostsFile=/home/window/known_hosts-pw \
+    --askpass "$CLIENT_BIN/partnerit-askpass" --askpass-answer password:PARTNERIT_TEST_SSH_PASSWORD "$@"
+}
+# asked <json>: the kinds of the questions `ssh` asked through the askpass endpoint, space-separated.
+asked() { python3 -c 'import json,sys; print(" ".join(q["kind"] for q in json.loads(sys.argv[1]).get("askpass", [])))' "$1" 2>/dev/null; }
+# nowhere <container> <dirs…>: no file under the directories and no journal line of the container holds the password.
+nowhere() {
+  local c=$1; shift
+  ! docker exec "$c" grep -rqsF -- "$SSH_PASSWORD" "$@" && ! docker exec "$c" sh -c 'journalctl -q -o cat --no-pager 2>/dev/null' | grep -qF -- "$SSH_PASSWORD"
+}
+
+# ssh-password: the first link of a window by password asks the person once (9.7, job-4lj.97).
+case_ssh_password() {
+  local out again first
+  client_exec sh -c 'rm -f /home/window/p*.key /home/window/known_hosts-pw'
+  stop_core operator
+
+  out=$(window_ssh_password p1.key --run 'echo pw-$((6*7))')
+  check "ssh-password: the link opens by password and its steps succeed" is true "$out" ok || show "$out"
+  check "ssh-password: the window paired in its SSH login" is true "$out" link.paired
+  check "ssh-password: the transport is ssh" is ssh "$out" link.transport
+  check "ssh-password: the terminal ran the command" has pw-42 "$out" steps.0.result.output
+  check "ssh-password: the first pairing asked the password once" eq password "$(asked "$out")" || show "$out"
+
+  again=$(window_ssh_password p1.key --no-pairing --run 'echo again-$((7*6))')
+  check "ssh-password again: links without pairing" bash -c '[ "$1" = true ] && [ "$2" = false ]' _ "$(jget "$again" ok)" "$(jget "$again" link.paired)" || show "$again"
+  check "ssh-password again: asked the password once" eq password "$(asked "$again")"
+
+  first=$(window_ssh_password p1.key --run 'true')
+  check "ssh-password: a first link of a paired key does not pair again" bash -c '[ "$1" = true ] && [ "$2" = false ]' _ "$(jget "$first" ok)" "$(jget "$first" link.paired)" || show "$first"
+  check "ssh-password: a first link of a paired key asked the password once" eq password "$(asked "$first")"
+
+  check "ssh-password: no report carries the password" bash -c '[[ "$1" != *"$2"* ]]' _ "$out$again$first" "$SSH_PASSWORD"
+  check "ssh-password: no file or journal line on the jumphost holds the password (the core's data and audit included)" nowhere "$C_CORE" /home/operator /run/user /tmp /var/log
+  check "ssh-password: no file or journal line on the client holds the password" nowhere "$C_CLIENT" /home/window /tmp
+  stop_core operator
+}
+
 bed_up || { echo "FAIL: the test bed did not come up"; docker ps -a --filter 'name=^partnerit-jh-' --format '#   {{.Names}} {{.Status}}'; exit 1; }
-if want client || want wss || want wss-accounts || want ssh; then
+if want client || want wss || want wss-accounts || want ssh || want ssh-password; then
   { build_programs && install_programs; } || { echo "FAIL: the programs could not be installed"; exit 1; }
 fi
 
@@ -533,6 +588,7 @@ run_case client case_client
 run_case wss case_wss
 run_case wss-accounts case_wss_accounts
 run_case ssh case_ssh
+run_case ssh-password case_ssh_password
 
 echo "# done: $PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]

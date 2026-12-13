@@ -6,8 +6,8 @@
 //! know it by an HMAC-SHA256 keyed with the code over the window's public key, both nonces of the handshake, the core's
 //! instance id and the transport's binding value, so a proof opens no other handshake and the code itself never
 //! travels. On the local transport the window reads the code from the file itself (or issues one, which is what
-//! `partnerit-core pair` does); over SSH and RDP it runs `partnerit-core pair` in its own login; over WSS the person
-//! types it.
+//! `partnerit-core pair` does); over SSH `partnerit-core stdio --pair-for` sends it in the link's own login; over RDP
+//! the window runs `partnerit-core pair` in its own login; over WSS the person types it.
 
 use crate::key::WindowKey;
 use hmac::{Hmac, KeyInit, Mac};

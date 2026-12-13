@@ -71,9 +71,13 @@ stdio` and speaks the handshake over the process's standard streams; `stdio` att
 connects to its socket (after the same checks of the socket's owner as the local transport), states `ssh` and copies bytes
 both ways, so its output carries nothing but frames. The window's `ssh` has `ClearAllForwardings`, `ForwardX11=no`, no
 control master and `ForwardAgent` as the core's entry says (off by default) as its first options, so no option of the
-person's `ssh_config` can add a forwarding to the link. The window pairs over the SSH login: when the core does not accept
-its key (`window_key_not_accepted`), it runs `partnerit-core pair` in a login of its own, reads the code from the first
-line of its output and pairs on a second link; a link after a break never pairs. When `ssh` ends before the welcome, its
+person's `ssh_config` can add a forwarding to the link. The window pairs in the link's own SSH login, so the person
+answers `ssh`'s questions once: its first link runs `partnerit-core stdio --pair-for <window key>`, which, before the
+first byte of the core, writes one handshake-format message to the window, `{"type":"pairing_code","code":"…"}`, with
+the core's valid pairing code (or a new one) when the core does not accept that key, without `code` when it does, and
+with `"unavailable":true` in place of the code when none could be had (the window reports `pairing_unavailable`). The
+window then sends a pairing hello with that code, or a plain one. A link after a break
+runs plain `partnerit-core stdio` and never pairs. When `ssh` ends before the welcome, its
 error output and exit status give the code: `ssh_auth_failed`, `ssh_host_key_failed`, `ssh_unreachable` (the only one a
 window tries again) or `remote_core_missing`. The window kills its `ssh` when the link ends.
 
@@ -206,8 +210,9 @@ it again; elsewhere such a window is simply welcomed and its code is not spent. 
 seconds for the welcome (`PAIRING_TIME_LIMIT`).
 
 Who carries the code: on the local transport the window reads it from the code file (or issues one there, as `pair`
-does) after the socket's owner checked out, and the person types nothing (`link_local`); over SSH and RDP the window
-runs `partnerit-core pair` in its own login; over WSS the person types it.
+does) after the socket's owner checked out, and the person types nothing (`link_local`); over SSH `partnerit-core stdio
+--pair-for` sends it in the link's own login ("Over SSH" above); over RDP the window runs `partnerit-core pair` in its own
+login; over WSS the person types it.
 
 **The window key.** One Ed25519 key pair per window installation, made at first use; its secret half stays in the
 workstation's key store (`WindowKeyPair::load_or_create` over a `WindowKeyStore`), and only the public half leaves the

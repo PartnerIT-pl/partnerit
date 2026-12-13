@@ -8,9 +8,10 @@
 //!   the window's executable) and from there to the page ([`Prompts`]); the answer travels only from the page's dialog
 //!   through [`Prompts::answer`], the endpoint's socket and the helper into `ssh`. The window stores none, and the page's
 //!   events carry the question's text (which is public) and never an answer.
-//! - **Pairing.** The first link of a core that does not know the window's key pairs over the SSH login: the window runs
-//!   `partnerit-core pair` in a login of its own, reads the code and pairs on a second link (`partnerit_link::process`).
-//!   A link after a break never pairs.
+//! - **Pairing.** The first link of a core that does not know the window's key pairs in the same SSH login:
+//!   `partnerit-core stdio --pair-for <window key>` sends the core's pairing code before the link and the window pairs
+//!   in that handshake (`partnerit_link::process`), so the person answers `ssh`'s questions once. A link after a break
+//!   never pairs.
 //!
 //! The page's side (to be built by the designer): the event `ssh-link-prompt` `{id, core, kind, text, fingerprint,
 //! purpose, yes_no}` (`core`: the id of the core on the list of cores whose link asks) shows a question and is answered with the command `ssh_link_prompt_answer {id, choice, value}`, `choice`
@@ -154,8 +155,8 @@ impl SshLinks {
     }
 
     /// The link to the core `core` (its id on the list of cores) on the jumphost over the system `ssh`; `again` is a
-    /// link after a break, which never pairs. The questions of every `ssh` this link runs (the login of the link, of
-    /// `partnerit-core pair`) belong to one askpass launch, named by the core, so a cancel of the person stops the rest.
+    /// link after a break, which never pairs. A link is one `ssh` login (the first one pairs in it); its questions belong
+    /// to one askpass launch, named by the core.
     pub async fn link(&self, core: &str, ssh: &Ssh, hello: &WindowHello<'_>, opts: Options, again: bool) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
         let service = self.service().await?;
         let launch = service.register(core, &format!("ssh {}", ssh.destination));
@@ -251,8 +252,7 @@ mod tests {
              answer=$(\"$SSH_ASKPASS\" \"op@jump's password: \") || exit 5\n\
              [ \"$answer\" = fake-password-0001 ] || exit 6\n\
              case \"$last\" in\n\
-               'partnerit-core stdio') exec '{core}' stdio --state-dir '{state}' --data-dir '{data}' ;;\n\
-               'partnerit-core pair') exec '{core}' pair --state-dir '{state}' ;;\n\
+               'partnerit-core stdio'|'partnerit-core stdio --pair-for '*) exec '{core}' ${{last#partnerit-core }} --state-dir '{state}' --data-dir '{data}' ;;\n\
              esac\n\
              exit 127\n",
             core = core.display(),
@@ -272,8 +272,9 @@ mod tests {
     }
 
     /// The whole of the window's side against a real core: every login asks its question through the askpass endpoint
-    /// (the answer reaches `ssh`, no event carries it); the first link starts the core, pairs over the login and reads
-    /// the welcome; a link after a break is refused for an unpaired key and reaches the same core for a paired one.
+    /// (the answer reaches `ssh`, no event carries it); the first link starts the core, pairs in its own login and reads
+    /// the welcome, so the person is asked once; a link after a break is refused for an unpaired key and reaches the
+    /// same core for a paired one.
     #[tokio::test]
     async fn the_first_link_pairs_over_the_login_and_a_link_after_a_break_does_not() {
         let (Some(helper), Ok(core)) = (helper(), crate::sidecar::locate(None)) else {
@@ -300,10 +301,13 @@ mod tests {
         let hello = WindowHello { id: "w-test", key: &key, resume: None, desktop: None, x11: None };
         let ssh = Ssh { destination: "op@jump.test".into(), options: vec![], forward_agent: false };
 
+        let asked = || lock(&events).iter().filter(|(name, _)| name == "ssh-link-prompt").count();
         let refused = links.link("ssh:op@jump.test", &ssh, &hello, Options::default(), true).await.unwrap_err();
         assert_eq!(refused.code(), "window_key_not_accepted", "a link after a break never pairs: {refused}");
-        let (first, end, _q) = links.link("ssh:op@jump.test", &ssh, &hello, Options::default(), false).await.expect("the first link pairs over the login");
+        assert_eq!(asked(), 1, "one login, one question");
+        let (first, end, _q) = links.link("ssh:op@jump.test", &ssh, &hello, Options::default(), false).await.expect("the first link pairs in its login");
         assert!(first.paired, "the key was paired");
+        assert_eq!(asked(), 2, "the first pairing asks the person once");
         assert_eq!(first.transport, partnerit_link::Transport::Ssh, "stdio states the transport");
         let instance = first.core.instance.clone();
         end.close();
@@ -311,10 +315,15 @@ mod tests {
         assert!(!second.paired);
         assert_eq!(second.core.instance, instance, "the same core");
         end.close();
+        let (third, end, _q) = links.link("ssh:op@jump.test", &ssh, &hello, Options::default(), false).await.expect("a first link of a paired key");
+        assert!(!third.paired, "a first link of a key the core accepts does not pair again");
+        assert!(partnerit_link::CodeFile::in_dir(&state).current().unwrap().is_none(), "no pairing code was issued for a key the core accepts");
+        assert_eq!(third.core.instance, instance);
+        end.close();
+        assert_eq!(asked(), 4, "a question per login");
 
         answering.abort();
         let asked = lock(&events).clone();
-        assert!(asked.iter().filter(|(name, _)| name == "ssh-link-prompt").count() >= 5, "a question per login: {asked:?}");
         assert!(asked.iter().all(|(_, p)| p["kind"] == "password" || p["id"].is_u64()), "{asked:?}");
         assert!(!format!("{asked:?}").contains("fake-password"), "no event carries an answer");
         let stopped = std::process::Command::new(&core).arg("stop").arg("--state-dir").arg(&state).status().unwrap();

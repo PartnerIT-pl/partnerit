@@ -398,7 +398,7 @@ impl io::Write for Bounded<'_> {
 
 /// Writes one handshake message as a DATA frame on channel 0. The frame is built in a buffer that never grows and is
 /// zeroed after writing, since a hello and a welcome carry resume tokens.
-async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, msg: &T) -> Result<(), HandshakeError> {
+pub(crate) async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, msg: &T) -> Result<(), HandshakeError> {
     let mut buf = Zeroizing::new(frame::header_in_place(0, DATA, MAX_HANDSHAKE_MESSAGE));
     serde_json::to_writer(Bounded(&mut buf), msg).map_err(|_| HandshakeError::Malformed("an outgoing handshake message is too long"))?;
     frame::finish_in_place(&mut buf);
@@ -408,7 +408,7 @@ async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, msg: &T) 
 
 /// Reads one handshake message: exactly one frame, read straight from the stream with no buffering layer, so the bytes
 /// after it stay in the stream for the link. Its payload is zeroed when dropped.
-async fn read_message<R: AsyncRead + Unpin>(r: &mut R) -> Result<Zeroizing<Vec<u8>>, HandshakeError> {
+pub(crate) async fn read_message<R: AsyncRead + Unpin>(r: &mut R) -> Result<Zeroizing<Vec<u8>>, HandshakeError> {
     let mut h = [0u8; HEADER_LEN];
     r.read_exact(&mut h).await.map_err(io_error)?;
     let channel = u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
@@ -463,6 +463,59 @@ pub async fn state_transport<W: AsyncWrite + Unpin>(w: &mut W, transport: Transp
         Ok(()) => Ok(()),
         Err(HandshakeError::Io(e)) => Err(e),
         Err(e) => Err(io::Error::other(e.to_string())),
+    }
+}
+
+/// What `partnerit-core stdio --pair-for <key>` tells the window before any byte of the core: the SSH login is the proof
+/// for the first pairing, so the code travels in the same login as the link.
+#[derive(Debug, Clone, Copy)]
+pub enum PairingOffer<'a> {
+    /// The core does not accept the key yet: its pairing code (`{"type":"pairing_code","code":"…"}`).
+    Code(&'a PairingCode),
+    /// The core accepts the key: no code (`{"type":"pairing_code"}`).
+    Accepted,
+    /// The core does not accept the key and no code could be had (`{"type":"pairing_code","unavailable":true}`).
+    Unavailable,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PairingOfferMsg<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: &'a str,
+    #[serde(default, skip_serializing_if = "Option::is_none", borrow)]
+    code: Option<&'a str>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unavailable: bool,
+}
+
+const PAIRING_OFFER: &str = "pairing_code";
+
+/// Writes the pairing offer of an SSH link to the window's side of the stream (`partnerit-core stdio --pair-for`).
+pub async fn offer_pairing_code<W: AsyncWrite + Unpin>(w: &mut W, offer: PairingOffer<'_>) -> io::Result<()> {
+    let msg = match offer {
+        PairingOffer::Code(code) => PairingOfferMsg { kind: PAIRING_OFFER, code: Some(code.as_str()), unavailable: false },
+        PairingOffer::Accepted => PairingOfferMsg { kind: PAIRING_OFFER, code: None, unavailable: false },
+        PairingOffer::Unavailable => PairingOfferMsg { kind: PAIRING_OFFER, code: None, unavailable: true },
+    };
+    match write_message(w, &msg).await {
+        Ok(()) => Ok(()),
+        Err(HandshakeError::Io(e)) => Err(e),
+        Err(e) => Err(io::Error::other(e.to_string())),
+    }
+}
+
+/// Reads the pairing offer that comes before the core's first byte on an SSH link (the window's side): the code, or
+/// `None` when the core accepts the key; `pairing_unavailable` when the core could not give a code.
+pub(crate) async fn read_pairing_offer<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<PairingCode>, HandshakeError> {
+    let payload = read_message(r).await?;
+    let msg: PairingOfferMsg<'_> = serde_json::from_slice(&payload).map_err(|_| HandshakeError::Malformed("the pairing offer of an SSH link is not valid"))?;
+    if msg.kind != PAIRING_OFFER {
+        return Err(HandshakeError::Malformed("an SSH link opened with pairing did not start with the pairing offer"));
+    }
+    match (msg.code, msg.unavailable) {
+        (_, true) => Err(HandshakeError::PairingUnavailable),
+        (None, false) => Ok(None),
+        (Some(text), false) => PairingCode::parse(text).map(Some).ok_or(HandshakeError::Malformed("the pairing offer of an SSH link carries no valid code")),
     }
 }
 

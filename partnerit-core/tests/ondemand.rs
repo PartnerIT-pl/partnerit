@@ -271,15 +271,15 @@ fn start_passes_the_server_mode_to_the_core_it_starts() {
     assert!(d.stop().status.success());
 }
 
-/// The window's `ssh` of these tests is `partnerit-core stdio` and `partnerit-core pair` run directly, as `sshd` runs
-/// them for the window's login: the core's end of the SSH link without a jumphost.
+/// The window's `ssh` of these tests is `partnerit-core stdio` run directly, as `sshd` runs it for the window's login:
+/// the core's end of the SSH link without a jumphost.
 fn ssh_command<'a>(d: &'a Dirs, extra: &'a [&'a str]) -> impl Fn(partnerit_link::process::Remote) -> tokio::process::Command + Send + Sync + 'a {
     use partnerit_link::process::Remote;
     move |remote| {
         let mut c = tokio::process::Command::new(exe());
         match remote {
             Remote::Stdio => c.arg("stdio").arg("--state-dir").arg(d.state()).arg("--data-dir").arg(d.data()).args(extra),
-            Remote::Pair => c.arg("pair").arg("--state-dir").arg(d.state()),
+            Remote::StdioPairing(key) => c.arg("stdio").arg("--pair-for").arg(key.to_text()).arg("--state-dir").arg(d.state()).arg("--data-dir").arg(d.data()).args(extra),
         };
         c
     }
@@ -306,8 +306,9 @@ fn note_core(d: &mut Dirs) {
     d.pid = lock.lines().find_map(|l| l.strip_prefix("pid ")?.parse().ok());
 }
 
-/// `stdio` starts the account's core (here the test's), the window pairs by running `pair` in a login of its own, a
-/// second link attaches to the same core without pairing, and the process of a link that ended is gone.
+/// `stdio` starts the account's core (here the test's), the window pairs in that same login (one `ssh` for the first
+/// link), a second link attaches to the same core without pairing, a first link of a paired key gets no pairing code,
+/// and the process of a link that ended is gone.
 #[test]
 fn stdio_starts_the_core_and_the_window_pairs_over_its_login() {
     use partnerit_link::{process, Options, Transport, WindowHello};
@@ -315,11 +316,17 @@ fn stdio_starts_the_core_and_the_window_pairs_over_its_login() {
     let key = WindowKeyPair::generate().unwrap();
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     {
-        let spawn = ssh_command(&d, &[]);
+        let logins = std::sync::atomic::AtomicUsize::new(0);
+        let login = ssh_command(&d, &[]);
+        let spawn = |remote: partnerit_link::process::Remote| {
+            logins.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            login(remote)
+        };
         rt.block_on(async {
             let hello = WindowHello { id: "window-test", key: &key, resume: None, desktop: None, x11: None };
-            let (first, window, _q) = process::link(&spawn, &hello, Options::default()).await.expect("the first link pairs over the login");
+            let (first, window, _q) = process::link(&spawn, &hello, Options::default()).await.expect("the first link pairs in its login");
             assert!(first.paired, "the first link paired the key");
+            assert_eq!(logins.load(std::sync::atomic::Ordering::SeqCst), 1, "the first pairing is one login");
             assert_eq!(first.transport, Transport::Ssh, "stdio states the transport");
             let status = call(&window, "tools_status", json!(null)).await;
             assert!(status.is_object(), "{status}");
@@ -329,6 +336,11 @@ fn stdio_starts_the_core_and_the_window_pairs_over_its_login() {
             assert!(!second.paired);
             assert_eq!(second.core.instance, instance, "stdio attached to the same core");
             again.close();
+            let (third, first_again, _q) = process::link(&spawn, &hello, Options::default()).await.expect("a first link of a paired key");
+            assert!(!third.paired, "a key the core accepts does not pair again");
+            first_again.close();
+            assert!(partnerit_link::CodeFile::in_dir(&d.state()).current().unwrap().is_none(), "no pairing code was issued for a key the core accepts");
+            assert_eq!(logins.load(std::sync::atomic::Ordering::SeqCst), 3, "one login per link");
         });
     }
     note_core(&mut d);

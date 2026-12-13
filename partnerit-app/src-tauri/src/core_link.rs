@@ -16,8 +16,8 @@
 //!   (`core_other_mode`).
 //! - **A core over SSH** ([`Endpoint::Ssh`]) is linked through the system `ssh` to the jumphost, where `partnerit-core
 //!   stdio` attaches to the account's core or starts it (`ssh_link.rs`). The SSH login is the proof for the first
-//!   pairing: the window runs `partnerit-core pair` in a login of its own and pairs by itself, and a link after a break
-//!   never pairs. The work-mode rule is the WSS one. The questions of `ssh` go to the page as `ssh-link-prompt`.
+//!   pairing: the first link's `partnerit-core stdio --pair-for` sends the core's pairing code in the same login and the
+//!   window pairs by itself, so the person answers `ssh`'s questions once; a link after a break never pairs. The work-mode rule is the WSS one. The questions of `ssh` go to the page as `ssh-link-prompt`.
 //! - **Attach or start.** [`CoreLink::connect`] of the local core attaches to the account's core or starts
 //!   `partnerit-core serve` detached (`partnerit_link::attach_or_start`), and links it over its socket, pairing by
 //!   itself when the core does not know the key yet (`partnerit_link::link_local`). The hello carries the person's

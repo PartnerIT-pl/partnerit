@@ -19,5 +19,7 @@ required-features = ["test-driver"]
 
 [dependencies]
 partnerit-link = { path = "../../crates/link", features = ["wss"] }
+# The window's askpass endpoint, for an SSH link whose login asks a question (`--askpass`).
+partnerit-ssh = { path = "../../crates/ssh" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "fs"] }
 serde_json = { version = "1", features = ["raw_value"] }

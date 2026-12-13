@@ -7,10 +7,12 @@
 //! (password, passphrase, host key) through the `SSH_ASKPASS` program the caller names in the command's environment, so
 //! no credential passes through this crate: it never reads, stores or logs one.
 //!
-//! **Pairing.** The SSH login is the proof for the first pairing: when the core does not accept the window's key yet,
-//! the window runs `partnerit-core pair` in an `ssh` login of its own, reads the code from its output, and pairs on a
-//! second link with it ([`link`]). The person types nothing. A window that must not pair ([`link_paired_only`], the
-//! reconnect after a link broke) never does.
+//! **Pairing.** The SSH login is the proof for the first pairing, and it happens in the link's own login, so the
+//! person answers `ssh`'s questions once: the first link runs `partnerit-core stdio --pair-for <window key>`
+//! ([`Remote::StdioPairing`]), which writes the core's pairing code as one message before the core's first byte when
+//! the core does not accept the key yet (no code when it does); the window then pairs with that code in the same
+//! handshake, or links without pairing ([`link`]). The person types nothing. A window that must not pair
+//! ([`link_paired_only`], the reconnect after a link broke) runs plain `partnerit-core stdio` and never does.
 //!
 //! **The process.** The window kills its own `ssh` when the link ends (an open channel would keep it running); an
 //! `ssh` that ends first ends the link. Why `ssh` ended is read from its error output and exit status when the
@@ -18,7 +20,8 @@
 //! `remote_core_missing`. The error output of `ssh` carries no answer to a question.
 
 use crate::conn::Options;
-use crate::handshake::{connect, pair, HandshakeError, Welcomed, WindowHello, WINDOW_TIME_LIMIT};
+use crate::handshake::{connect, pair, read_pairing_offer, HandshakeError, Welcomed, WindowHello, WINDOW_TIME_LIMIT};
+use crate::key::WindowKey;
 use crate::pairing::{PairingCode, PAIRING_TIME_LIMIT};
 use crate::window::{Questions, WindowEnd};
 use std::ffi::{OsStr, OsString};
@@ -26,34 +29,33 @@ use std::io;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
-use zeroize::Zeroizing;
 
 /// How long a login may take before the handshake starts: `ssh` waits for the person's answers to its questions
 /// through the askpass program, which has its own limit. The handshake's own limit comes on top.
 pub const LOGIN_TIME_LIMIT: Duration = Duration::from_secs(5 * 60);
-/// How long `partnerit-core pair` may take in a login (the login included).
-const PAIR_COMMAND_LIMIT: Duration = Duration::from_secs(LOGIN_TIME_LIMIT.as_secs() + 30);
 /// How much of `ssh`'s error output is kept for the diagnosis.
 const STDERR_KEEP: usize = 4096;
 /// How long the window waits for an `ssh` that failed to exit, to read its status.
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
 /// What the window runs on the jumphost.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Remote {
-    /// `partnerit-core stdio`: the link.
+    /// `partnerit-core stdio`: the link of a window that does not pair.
     Stdio,
-    /// `partnerit-core pair`: a one-time pairing code.
-    Pair,
+    /// `partnerit-core stdio --pair-for <key>`: the link, preceded by the pairing code when the core does not accept
+    /// the window's public key yet.
+    StdioPairing(WindowKey),
 }
 
 impl Remote {
-    fn command(self) -> &'static str {
+    fn command(&self) -> String {
         match self {
-            Remote::Stdio => "partnerit-core stdio",
-            Remote::Pair => "partnerit-core pair",
+            Remote::Stdio => "partnerit-core stdio".into(),
+            // The key's text is base64url (letters, digits, `-`, `_`): nothing the remote shell would read.
+            Remote::StdioPairing(key) => format!("partnerit-core stdio --pair-for {}", key.to_text()),
         }
     }
 }
@@ -196,15 +198,32 @@ fn stream_ended(e: &HandshakeError) -> bool {
     matches!(e, HandshakeError::Io(_) | HandshakeError::Timeout | HandshakeError::Malformed(_))
 }
 
-/// One attempt: starts `ssh`, runs the handshake over its streams (pairing with `code` when given), and on success
-/// keeps the process until the link ends.
-async fn attempt(spawn: Spawn<'_>, hello: &WindowHello<'_>, code: Option<&PairingCode>, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
-    let Running { mut child, stdout, stdin, stderr } = start(spawn, Remote::Stdio).map_err(HandshakeError::Io)?;
-    // The login (the person's answers included) comes before the handshake, and its time counts here.
-    let result = match code {
-        Some(code) => pair(stdout, stdin, hello, code, &[], LOGIN_TIME_LIMIT + PAIRING_TIME_LIMIT, opts).await,
-        None => connect(stdout, stdin, hello, &[], LOGIN_TIME_LIMIT + WINDOW_TIME_LIMIT, opts).await,
+/// The handshake over the streams of a started `ssh`: with `pairing`, the pairing offer is read first and the window
+/// pairs when it carries a code. The login (the person's answers included) comes before the first message, and its
+/// time counts here.
+async fn handshake(mut stdout: BufReader<ChildStdout>, stdin: ChildStdin, hello: &WindowHello<'_>, pairing: bool, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    let code: Option<PairingCode> = if pairing {
+        match tokio::time::timeout(LOGIN_TIME_LIMIT, read_pairing_offer(&mut stdout)).await {
+            Ok(offer) => offer?,
+            Err(_) => return Err(HandshakeError::Timeout),
+        }
+    } else {
+        None
     };
+    match &code {
+        // The login is over once the offer came: only the pairing's own limit is left.
+        Some(code) => pair(stdout, stdin, hello, code, &[], PAIRING_TIME_LIMIT, opts).await,
+        None if pairing => connect(stdout, stdin, hello, &[], WINDOW_TIME_LIMIT, opts).await,
+        None => connect(stdout, stdin, hello, &[], LOGIN_TIME_LIMIT + WINDOW_TIME_LIMIT, opts).await,
+    }
+}
+
+/// One attempt: starts `ssh` (with the pairing offer when `pairing`), runs the handshake over its streams, and on
+/// success keeps the process until the link ends.
+async fn attempt(spawn: Spawn<'_>, hello: &WindowHello<'_>, pairing: bool, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    let remote = if pairing { Remote::StdioPairing(hello.key.public()) } else { Remote::Stdio };
+    let Running { mut child, stdout, stdin, stderr } = start(spawn, remote).map_err(HandshakeError::Io)?;
+    let result = handshake(stdout, stdin, hello, pairing, opts).await;
     match result {
         Ok((welcomed, end, questions)) => {
             let watched = end.clone();
@@ -229,45 +248,16 @@ async fn attempt(spawn: Spawn<'_>, hello: &WindowHello<'_>, code: Option<&Pairin
     }
 }
 
-/// Runs `partnerit-core pair` in a login of its own and reads the code it prints.
-async fn fetch_code(spawn: Spawn<'_>) -> Result<PairingCode, HandshakeError> {
-    let Running { mut child, mut stdout, stdin, stderr } = start(spawn, Remote::Pair).map_err(HandshakeError::Io)?;
-    drop(stdin);
-    let read = async {
-        let mut line = Zeroizing::new(String::new());
-        stdout.read_line(&mut line).await.map(|_| line)
-    };
-    let line = match tokio::time::timeout(PAIR_COMMAND_LIMIT, read).await {
-        Ok(Ok(line)) => line,
-        Ok(Err(e)) => return Err(HandshakeError::Io(e)),
-        Err(_) => {
-            let _ = child.start_kill();
-            return Err(HandshakeError::Timeout);
-        }
-    };
-    let status = exit_status(&mut child).await;
-    tokio::task::yield_now().await;
-    match PairingCode::parse(line.trim()) {
-        Some(code) if status.is_some_and(|s| s.success()) => Ok(code),
-        _ => Err(diagnose(&said(&stderr), status).unwrap_or(HandshakeError::PairingUnavailable)),
-    }
-}
-
-/// The link to the core on the jumphost; when the core does not accept the window's key yet, pairs first over the SSH
-/// login (see the module). [`Welcomed::paired`] says whether it did.
+/// The link to the core on the jumphost in one `ssh` login; when the core does not accept the window's key yet, the
+/// window pairs in that link's handshake (see the module). [`Welcomed::paired`] says whether it did.
 pub async fn link(spawn: Spawn<'_>, hello: &WindowHello<'_>, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
-    match attempt(spawn, hello, None, opts.clone()).await {
-        Err(e) if e.code() == "window_key_not_accepted" => {}
-        other => return other,
-    }
-    let code = fetch_code(spawn).await?;
-    attempt(spawn, hello, Some(&code), opts).await
+    attempt(spawn, hello, true, opts).await
 }
 
 /// The link for a window whose key the core accepted before: it never pairs, so a key revoked in the meantime ends in
 /// `window_key_not_accepted`. The window reconnects this way after a link broke.
 pub async fn link_paired_only(spawn: Spawn<'_>, hello: &WindowHello<'_>, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
-    attempt(spawn, hello, None, opts).await
+    attempt(spawn, hello, false, opts).await
 }
 
 #[cfg(test)]
@@ -287,7 +277,10 @@ mod tests {
         let args = strings(ssh(false).args(Remote::Stdio));
         assert_eq!(args[0], "-T");
         assert_eq!(&args[args.len() - 3..], ["--", "op@jump.example", "partnerit-core stdio"]);
-        assert_eq!(strings(ssh(false).args(Remote::Pair)).last().unwrap(), "partnerit-core pair");
+        let key = crate::key::WindowKeyPair::generate().unwrap().public();
+        let pairing = strings(ssh(false).args(Remote::StdioPairing(key.clone())));
+        assert_eq!(pairing.last().unwrap(), &format!("partnerit-core stdio --pair-for {}", key.to_text()));
+        assert!(key.to_text().chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'), "the key is safe for the remote shell");
         let opts: Vec<&str> = args.windows(2).filter(|w| w[0] == "-o").map(|w| w[1].as_str()).collect();
         assert_eq!(&opts[opts.len() - 2..], ["Port=2222", "ProxyJump=bastion"], "the person's options follow the window's own");
     }
@@ -302,6 +295,22 @@ mod tests {
         for a in [&off, &on] {
             assert!(a.contains(&"ClearAllForwardings=yes".to_string()) && a.contains(&"ForwardX11=no".to_string()) && a.contains(&"ControlPath=none".to_string()));
         }
+    }
+
+    #[tokio::test]
+    async fn the_pairing_offer_carries_the_code_or_nothing_and_comes_first() {
+        use crate::handshake::{offer_pairing_code, state_transport, PairingOffer, Transport};
+        let code = PairingCode::parse("ABCD-EFGH-JKMN-PQRS").unwrap();
+        let (mut a, mut b) = tokio::io::duplex(4096);
+        offer_pairing_code(&mut a, PairingOffer::Code(&code)).await.unwrap();
+        offer_pairing_code(&mut a, PairingOffer::Accepted).await.unwrap();
+        offer_pairing_code(&mut a, PairingOffer::Unavailable).await.unwrap();
+        state_transport(&mut a, Transport::Ssh).await.unwrap();
+        assert_eq!(read_pairing_offer(&mut b).await.unwrap().unwrap().as_str(), code.as_str());
+        assert!(read_pairing_offer(&mut b).await.unwrap().is_none(), "a core that accepts the key offers no code");
+        assert_eq!(read_pairing_offer(&mut b).await.unwrap_err().code(), "pairing_unavailable");
+        let not_an_offer = read_pairing_offer(&mut b).await.unwrap_err();
+        assert!(matches!(not_an_offer, HandshakeError::Malformed(_)), "another message where the offer is due: {not_an_offer}");
     }
 
     #[test]

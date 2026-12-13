@@ -4412,6 +4412,7 @@ name = "partnerit-test-window"
 version = "0.1.0"
 dependencies = [
  "partnerit-link",
+ "partnerit-ssh",
  "serde_json",
  "tokio",
 ]

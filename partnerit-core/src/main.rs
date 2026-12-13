@@ -22,7 +22,7 @@ partnerit-core: pseudo-terminals for the PartnerIT application
 
 Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
        partnerit-core start [--state-dir <dir>] [settings]
-       partnerit-core stdio [--state-dir <dir>] [settings]
+       partnerit-core stdio [--pair-for <window key>] [--state-dir <dir>] [settings]
        partnerit-core stop [--state-dir <dir>]
        partnerit-core pair [--state-dir <dir>]
        partnerit-core windows list [--data-dir <dir>]
@@ -77,7 +77,9 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
                        the transport `ssh`, and copies frames between its standard streams and the core's socket
                        until either ends. The window runs it as `ssh -T <account>@<jumphost> partnerit-core stdio`.
                        The output carries nothing but frames; diagnostics go to the error output. The core refuses
-                       the link when its SSH switch is off.
+                       the link when its SSH switch is off. With --pair-for <window key> (a window's first link) it
+                       first writes the core's pairing code as one frame when the core does not accept that key yet,
+                       so the window pairs in the same SSH login.
   stop                 Stops the running core: it ends every program it started, then exits.
   pair                 Issues a one-time pairing code (16 characters, valid 10 minutes, five attempts) into the
                        pairing_code file next to the core's socket and prints it; it replaces the code issued
@@ -297,6 +299,21 @@ fn dir_flag(args: Vec<String>, flag: &str) -> Result<(Option<PathBuf>, Vec<Strin
         Some(d) if !d.is_absolute() => Err(format!("{flag} must be an absolute path")),
         d => Ok((d, rest)),
     }
+}
+
+/// `flag <value>` taken out of `args`: the value, and the other arguments.
+#[cfg(unix)]
+fn text_flag(args: Vec<String>, flag: &str) -> Result<(Option<String>, Vec<String>), String> {
+    let (mut value, mut rest) = (None, Vec::new());
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == flag {
+            value = Some(it.next().ok_or(format!("{flag} needs a value"))?);
+        } else {
+            rest.push(a);
+        }
+    }
+    Ok((value, rest))
 }
 
 fn args_after(n: usize) -> Result<Vec<String>, String> {
@@ -694,10 +711,20 @@ fn start_main() -> i32 {
 /// reads the configuration files, as `start` does: `sshd` gives it a fresh environment, so the SSH switch is the
 /// core's own, [`partnerit_core::config::Switches`]), and passes frames between its standard streams and the core's
 /// socket. Nothing but frames goes to the output.
+///
+/// `--pair-for <window key>`: the window's first link. When the core does not accept that public key yet, the program
+/// takes the core's pairing code (the valid one, else a new one, as the window's local link does) and writes it to the
+/// window before the core's first byte, so the window pairs in this login: the SSH login is the proof, and the person
+/// answers `ssh`'s questions once (`partnerit_link::stdio`).
 #[cfg(unix)]
 fn stdio_main() -> i32 {
     exit_code((|| {
-        let args = serve_args(args_after(2)?)?;
+        let (pair_for, rest) = text_flag(args_after(2)?, "--pair-for")?;
+        let pair_for = match pair_for {
+            Some(text) => Some(partnerit_link::WindowKey::from_text(&text).ok_or("--pair-for needs a window's public key")?),
+            None => None,
+        };
+        let args = serve_args(rest)?;
         let config = effective(&args, false).map_err(|e| format!("the configuration is not valid: {e}"))?;
         let places = partnerit_core::places::Places::resolve(args.state_dir.clone(), config.data())?;
         let program = std::env::current_exe().map_err(|e| format!("this program's path could not be read: {e}"))?;
@@ -706,7 +733,23 @@ fn stdio_main() -> i32 {
             let attached = partnerit_link::attach_or_start(&program, &places.link, &args.forwarded, partnerit_link::start::START_TIME_LIMIT)
                 .await
                 .map_err(|e| format!("the core could not be started: {e}"))?;
-            partnerit_link::stdio::proxy(&attached.socket, tokio::io::stdin(), tokio::io::stdout()).await.map_err(|e| format!("the link to the core ended: {e}"))
+            let mut output = tokio::io::stdout();
+            if let Some(key) = &pair_for {
+                use partnerit_link::stdio::PairingOffer;
+                let accepted = partnerit_link::WindowKeys::accepts(&partnerit_core::authorized::AuthorizedWindows::in_data_dir(&places.data_dir), key);
+                let code = if accepted {
+                    None
+                } else {
+                    partnerit_link::CodeFile::in_dir(&attached.pairing_dir).current_or_issue().map_err(|e| log(&format!("the pairing code could not be issued: {e}"))).ok()
+                };
+                let offer = match (&code, accepted) {
+                    (Some(code), _) => PairingOffer::Code(code),
+                    (None, true) => PairingOffer::Accepted,
+                    (None, false) => PairingOffer::Unavailable,
+                };
+                partnerit_link::stdio::offer_pairing_code(&mut output, offer).await.map_err(|e| format!("the pairing code could not be written: {e}"))?;
+            }
+            partnerit_link::stdio::proxy(&attached.socket, tokio::io::stdin(), output).await.map_err(|e| format!("the link to the core ended: {e}"))
         })
     })())
 }

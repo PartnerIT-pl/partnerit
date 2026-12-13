@@ -38,11 +38,16 @@ Links:
   wss --host <jumphost> [--port <port>] --account <account> --pin <file>
         Link over WSS trusting only the authority pinned in <file>.
   ssh --destination <[user@]host> [--option <Key=Value>]... [--forward-agent] [--no-pairing]
+      [--askpass <partnerit-askpass> [--askpass-answer <kind>:<variable>]...]
         Link over the system `ssh`: `ssh -T <options> <destination> partnerit-core stdio`, where the core of the
-        account attaches or starts. The first link of a key the core does not accept pairs over the SSH login
-        (`partnerit-core pair` in a login of its own); --no-pairing links as the window does after a break. The
-        test's login is by key: pass IdentityFile, BatchMode and the host-key options with --option; its questions
-        are never answered (no askpass), so a login that needs one fails.
+        account attaches or starts. The first link of a key the core does not accept pairs in the same SSH login
+        (`partnerit-core stdio --pair-for <key>` sends the code); --no-pairing links as the window does after a
+        break. Without --askpass the login is by key: pass IdentityFile, BatchMode and the host-key options with
+        --option; its questions are never answered, so a login that needs one fails. With --askpass `ssh` asks its
+        questions through that helper and an askpass endpoint of this program, as the window's own SSH links do;
+        every question is reported (`askpass`: its kind and public text, never an answer). --askpass-answer
+        answers every question of <kind> (password, passphrase, …) with the value of the environment variable
+        <variable> (never from the command line); a question without an answer is cancelled.
 
 Steps, in the order given, once the link is open:
   --run <shell command>        A terminal of the core runs it (sh -c; on Windows cmd.exe /c); its output and exit
@@ -86,7 +91,45 @@ enum Link {
     Local { core: PathBuf },
     WssPair { target: Target, code: String, pin: PathBuf },
     Wss { target: Target, pin: PathBuf },
-    Ssh { ssh: Ssh, pairing: bool },
+    Ssh { ssh: Ssh, pairing: bool, askpass: Option<Askpass> },
+}
+
+/// The askpass endpoint of an SSH link: the helper `ssh` runs, and the scripted answers (kind, environment variable).
+struct Askpass {
+    helper: PathBuf,
+    answers: Vec<(String, String)>,
+}
+
+/// The questions `ssh` asked through the endpoint, as reported: their kinds and public texts.
+static ASKED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+fn asked() -> Vec<Value> {
+    ASKED.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// Answers `ssh`'s questions from the environment, as the script says.
+struct ScriptedAskpass {
+    answers: Vec<(String, String)>,
+}
+
+impl partnerit_ssh::PromptResponder for ScriptedAskpass {
+    fn ask(&self, req: partnerit_ssh::PromptRequest) -> partnerit_ssh::askpass::PromptFuture {
+        let kind = req.kind.as_str();
+        ASKED.lock().unwrap_or_else(|p| p.into_inner()).push(json!({"kind": kind, "text": req.text}));
+        let answer = self
+            .answers
+            .iter()
+            .find(|(k, _)| k == kind)
+            .and_then(|(_, variable)| std::env::var(variable).ok())
+            .map(|v| partnerit_ssh::PromptAnswer::Text(partnerit_ssh::Secret::new(v)))
+            .unwrap_or(partnerit_ssh::PromptAnswer::Cancel);
+        Box::pin(async move { answer })
+    }
+}
+
+/// The endpoint's private directory: short, for the socket's path.
+fn askpass_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("pit-ap-{}", std::process::id()))
 }
 
 enum Step {
@@ -117,6 +160,7 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
     let mut link_name = None;
     let (mut core, mut host, mut port, mut account, mut code, mut pin) = (None, None, wss::PORT, None, None, None);
     let (mut destination, mut options, mut forward_agent, mut pairing) = (None, Vec::new(), false, true);
+    let (mut askpass_helper, mut askpass_answers) = (None, Vec::new());
     let (mut steps, mut rules) = (Vec::new(), Vec::new());
     let value = |it: &mut std::iter::Peekable<std::vec::IntoIter<String>>, flag: &str| it.next().ok_or(format!("{flag} needs a value"));
     while let Some(a) = it.next() {
@@ -128,6 +172,12 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
             "--option" => options.push(value(&mut it, &a)?),
             "--forward-agent" => forward_agent = true,
             "--no-pairing" => pairing = false,
+            "--askpass" => askpass_helper = Some(PathBuf::from(value(&mut it, &a)?)),
+            "--askpass-answer" => {
+                let v = value(&mut it, &a)?;
+                let (kind, variable) = v.split_once(':').ok_or("--askpass-answer needs <kind>:<variable>")?;
+                askpass_answers.push((kind.to_string(), variable.to_string()));
+            }
             "--core" => core = Some(PathBuf::from(value(&mut it, &a)?)),
             "--host" => host = Some(value(&mut it, &a)?),
             "--port" => port = value(&mut it, &a)?.parse().map_err(|_| "--port needs a number".to_string())?,
@@ -174,7 +224,10 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
         Some("local") => Link::Local { core: core.unwrap_or_else(|| PathBuf::from("partnerit-core")) },
         Some("wss-pair") => Link::WssPair { target: target(host, account)?, code: code.ok_or("--code is required")?, pin: pin.ok_or("--pin is required")? },
         Some("wss") => Link::Wss { target: target(host, account)?, pin: pin.ok_or("--pin is required")? },
-        Some("ssh") => Link::Ssh { ssh: Ssh { destination: destination.ok_or("--destination is required")?, options, forward_agent }, pairing },
+        Some("ssh") => {
+            let askpass = askpass_helper.map(|helper| Askpass { helper, answers: askpass_answers });
+            Link::Ssh { ssh: Ssh { destination: destination.ok_or("--destination is required")?, options, forward_agent }, pairing, askpass }
+        }
         _ => return Err("name the link: local, wss-pair, wss or ssh".into()),
     };
     Ok(Script { key, id, link, steps, rules })
@@ -357,8 +410,27 @@ async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd,
             std::fs::write(pin, &authority).map_err(|e| json!({"code": "pin_not_written", "message": e.to_string()}))?;
             Ok((describe(&w, json!({"server_name": target.server_name(), "pinned_bytes": authority.len()})), end, q))
         }
-        Link::Ssh { ssh, pairing } => {
-            let spawn = |remote: Remote| ssh.command(std::ffi::OsStr::new("ssh"), remote);
+        Link::Ssh { ssh, pairing, askpass } => {
+            let env = match askpass {
+                None => Default::default(),
+                Some(a) => {
+                    let cfg = partnerit_ssh::AskpassConfig { dir: askpass_dir(), helper: a.helper.clone(), ask_timeout: Duration::from_secs(60) };
+                    let responder = Arc::new(ScriptedAskpass { answers: a.answers.clone() });
+                    let service = partnerit_ssh::AskpassService::start(cfg, responder, Arc::new(partnerit_ssh::askpass::NoAskpassObserver))
+                        .map_err(|e| json!({"code": "askpass_unavailable", "message": e.to_string()}))?;
+                    let launch = service.register("ssh-link", &format!("ssh {}", ssh.destination));
+                    let env = launch.env();
+                    // The endpoint and the launch serve until the program exits.
+                    std::mem::forget(launch);
+                    std::mem::forget(service);
+                    env
+                }
+            };
+            let spawn = |remote: Remote| {
+                let mut c = ssh.command(std::ffi::OsStr::new("ssh"), remote);
+                c.envs(&env);
+                c
+            };
             let linked = if *pairing { process::link(&spawn, &hello, Options::default()).await } else { process::link_paired_only(&spawn, &hello, Options::default()).await };
             let (w, end, q) = linked.map_err(|e| refusal(&e))?;
             Ok((describe(&w, json!({"destination": ssh.destination, "forward_agent": ssh.forward_agent})), end, q))
@@ -379,7 +451,7 @@ async fn run(mut script: Script) -> (bool, Value) {
     };
     let (link, window, questions) = match open(&script, &key).await {
         Ok(x) => x,
-        Err(e) => return (false, json!({"ok": false, "key": key.public().to_text(), "error": e})),
+        Err(e) => return (false, json!({"ok": false, "key": key.public().to_text(), "error": e, "askpass": asked()})),
     };
     let seen = Arc::new(Mutex::new(Vec::new()));
     answer_questions(window.clone(), questions, rules, seen.clone());
@@ -411,7 +483,7 @@ async fn run(mut script: Script) -> (bool, Value) {
     }
     window.close();
     let questions = seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    (ok, json!({"ok": ok, "key": key.public().to_text(), "link": link, "steps": steps, "questions": questions}))
+    (ok, json!({"ok": ok, "key": key.public().to_text(), "link": link, "steps": steps, "questions": questions, "askpass": asked()}))
 }
 
 fn main() {
@@ -428,6 +500,7 @@ fn main() {
     };
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime");
     let (ok, report) = rt.block_on(run(script));
+    let _ = std::fs::remove_dir_all(askpass_dir());
     println!("{report}");
     std::process::exit(if ok { 0 } else { 1 });
 }

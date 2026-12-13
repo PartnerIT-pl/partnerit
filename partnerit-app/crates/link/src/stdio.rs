@@ -7,9 +7,16 @@
 //! label, [`crate::state_transport`]) and then passes bytes both ways without reading them. The window key still
 //! authenticates the window: the account's `sshd` login is the transport's proof, not the link's.
 //!
+//! **Pairing in the same login.** The window's first link runs `partnerit-core stdio --pair-for <window key>`: when
+//! the account's core does not accept that key yet, the program takes the core's pairing code (the valid one, or a new
+//! one) and writes it to the window as one message before any byte of the core ([`offer_pairing_code`]); the window
+//! then pairs in this same link. The SSH login is the proof for the first pairing, so the person answers `ssh`'s
+//! questions once. Without `--pair-for` (a link after a break) nothing comes before the core's bytes.
+//!
 //! The streams carry nothing but frames: no banner and no text on the output, so a program may write its diagnostics
 //! to the error stream only.
 
+pub use crate::handshake::{offer_pairing_code, PairingOffer};
 use crate::handshake::{state_transport, Transport};
 use std::io;
 use std::path::Path;
