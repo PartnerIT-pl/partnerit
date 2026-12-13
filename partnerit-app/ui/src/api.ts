@@ -1289,6 +1289,9 @@ export const DISPLAY_PLACE_EVENT = 'display-place'
 // Remote Desktop (no picture), so the display sessions work again. The certificate and the password are asked as the
 // window's RDP questions under the core's id (`rdp-prompts`, RdpPromptDialog.vue). windows-session.ts keeps the state.
 
+/** The dialog of Windows that holds a logon (`LogonNotice` of the RDP client). */
+export type WindowsSessionHeld = 'session_contention' | 'session_busy' | 'disconnect_refused' | 'reconnection'
+
 /** The state of a core's Remote Desktop connection to its Windows session. */
 export type WindowsSessionStateName = 'opening' | 'open' | 'closed'
 
@@ -1310,6 +1313,13 @@ export interface WindowsSessionState {
   detail?: string | null
   /** While open: how long it has been open. */
   open_ms?: number
+  /**
+   * While `opening`: the dialog of Windows that holds the logon because another account is signed in at the computer
+   * (the connection shows no picture, so nobody sees the dialog); `detail` then says in English what Windows asks. The
+   * state stays `opening` until the dialog is over; if it is not, the connection closes with `reason`
+   * `rdp_logon_held`.
+   */
+  held?: WindowsSessionHeld
   /** The Remote Desktop address the session is opened at (every event of a change carries it). */
   host?: string
   port?: number
@@ -1323,7 +1333,7 @@ export const windowsSessionApi = {
    * Opens the core's Windows session; resolves once it is open (an open one is kept as it is). Errors:
    * `windows_session_not_needed`, `windows_session_wss_only`, `windows_session_opening`,
    * `windows_session_rdp_unreachable` (`{host, port, detail}`), and the codes of an RDP logon (`rdp_auth_failed`,
-   * `rdp_cancelled`, ...).
+   * `rdp_cancelled`, `rdp_logon_held`, ...).
    */
   open: (core: string) => invoke<WindowsSessionState>('windows_session_open', { coreId: core }),
   /** Ends the core's connection: `closed` says whether one was open. */

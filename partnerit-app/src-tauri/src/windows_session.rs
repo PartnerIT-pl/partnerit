@@ -32,13 +32,24 @@
 //! The page's commands are `windows_session_open {coreId}`, `windows_session_close {coreId}`,
 //! `windows_session_cancel {coreId}` (ends an opening that waits for the person's answer: the open command then
 //! answers `rdp_cancelled`) and `windows_session_state {coreId}`; each change is the event [`EVENT`] with `{core,
-//! payload: {state, host, port, reason?, detail?}}`, `state` one of `opening`, `open` and `closed`, `host` and `port`
-//! the Remote Desktop address the session is opened at.
+//! payload: {state, host, port, reason?, detail?, held?}}`, `state` one of `opening`, `open` and `closed`, `host` and
+//! `port` the Remote Desktop address the session is opened at.
+//!
+//! - **A logon another account holds** (job-4lj.133). While another account is signed in at the computer, Windows holds
+//!   this account's logon with one of its own dialogs, which this connection never shows (no picture), and announces it
+//!   as a logon notice (`partnerit_rdp::LogonNotice`). The connection then stays `opening`, now with `held` (the dialog:
+//!   [`notice_code`]) and `detail` (the English text of what Windows asks); it becomes `open` only when the dialog is
+//!   over (the notice is gone), and ends `closed` with the reason `rdp_logon_held` (the code and the page's text of an
+//!   RDP link's held logon) when the signed-in account refuses at once, or when the dialog still holds the logon after
+//!   [`HELD_LIMIT`]. It differs from the RDP link's wait (`rdp_link.rs`, `wait_drive`) in what it waits for: this
+//!   connection has no drive, so nothing announces a finished logon. The session is `open` when no dialog was
+//!   announced within [`LOGON_GRACE`] of the connection, or when an announced dialog is over. A dialog announced later
+//!   than [`LOGON_GRACE`] is not seen. Untested against a real second account: the test machine has one account.
 
 use crate::core_link::{CoreLink, Endpoint, PageError};
 use crate::links::Links;
 use crate::rdp_link::{RdpLinks, RdpTarget};
-use partnerit_rdp::Session;
+use partnerit_rdp::{LogonNotice, Session};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -57,6 +68,59 @@ const WATCH_EVERY: Duration = Duration::from_secs(5);
 const EMPTY_READS: u32 = 2;
 /// How long the window keeps the connection while it cannot read the core's display sessions.
 const UNREACHABLE_FOR: Duration = Duration::from_secs(120);
+
+/// How long after the connection the window waits for Windows to announce a dialog that holds the logon.
+const LOGON_GRACE: Duration = Duration::from_secs(5);
+/// How long a dialog may hold the logon before the opening fails (the RDP link's wait for its drive is as long).
+const HELD_LIMIT: Duration = Duration::from_secs(60);
+/// How often the logon's state is read while the opening waits.
+const SETTLE_POLL: Duration = Duration::from_millis(100);
+
+/// The code of the dialog that holds a logon, as the page receives it in `held`.
+pub fn notice_code(n: LogonNotice) -> &'static str {
+    match n {
+        LogonNotice::SessionContention => "session_contention",
+        LogonNotice::SessionBusy => "session_busy",
+        LogonNotice::DisconnectRefused => "disconnect_refused",
+        LogonNotice::Reconnection => "reconnection",
+    }
+}
+
+/// The error of a logon that a dialog of Windows held: the code and the detail of an RDP link's held logon.
+fn logon_held(n: LogonNotice) -> partnerit_link::HandshakeError {
+    partnerit_link::HandshakeError::Refused { code: "rdp_logon_held".into(), message: format!("the Windows session did not finish its logon: {}", n.message()) }
+}
+
+/// Waits for the logon of a connection that is made to be `open`: `Ok` when no dialog was announced within `grace`, or
+/// when the announced dialog is over; `Err` with the dialog when it is final (a refusal by the signed-in account) or
+/// still holds the logon after `limit` (counted from its first announcement). `on_held` hears each dialog once, as it
+/// is announced. An ended connection is `Ok` too: the keeper reports its end.
+async fn settle(notice: impl Fn() -> Option<LogonNotice>, ended: impl Fn() -> bool, mut on_held: impl FnMut(LogonNotice), grace: Duration, limit: Duration, poll: Duration) -> Result<(), LogonNotice> {
+    let start = Instant::now();
+    let mut held: Option<(Instant, LogonNotice)> = None;
+    loop {
+        if ended() {
+            return Ok(());
+        }
+        match (notice(), held) {
+            (Some(n), prev) => {
+                let first = prev.map(|(t, _)| t).unwrap_or_else(Instant::now);
+                if prev.map(|(_, p)| p) != Some(n) {
+                    on_held(n);
+                }
+                held = Some((first, n));
+                if n.is_final() || first.elapsed() >= limit {
+                    return Err(n);
+                }
+            }
+            // The dialog is over: Windows went on with the logon.
+            (None, Some(_)) => return Ok(()),
+            (None, None) if start.elapsed() >= grace => return Ok(()),
+            (None, None) => {}
+        }
+        tokio::time::sleep(poll).await;
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -182,8 +246,9 @@ struct Held {
 }
 
 enum Slot {
-    /// The logon runs (the person may be answering its questions); the notification cancels it.
-    Opening(Arc<Notify>),
+    /// The logon runs (the person may be answering its questions, or a dialog of Windows holds it: `held`); the
+    /// notification cancels it.
+    Opening { cancel: Arc<Notify>, held: Option<LogonNotice> },
     Open(Held),
 }
 
@@ -220,7 +285,7 @@ impl WindowsSessions {
             let slots = lock(&self.slots);
             match slots.get(core) {
                 Some(Slot::Open(h)) if h.session.end_reason().is_none() => return Ok(Self::state_of(&slots, core)),
-                Some(Slot::Opening(_)) => return Err(PageError::new("windows_session_opening")),
+                Some(Slot::Opening { .. }) => return Err(PageError::new("windows_session_opening")),
                 _ => {}
             }
         }
@@ -236,15 +301,31 @@ impl WindowsSessions {
             let mut slots = lock(&self.slots);
             match slots.get(core) {
                 Some(Slot::Open(h)) if h.session.end_reason().is_none() => return Ok(Self::state_of(&slots, core)),
-                Some(Slot::Opening(_)) => return Err(PageError::new("windows_session_opening")),
+                Some(Slot::Opening { .. }) => return Err(PageError::new("windows_session_opening")),
                 _ => {}
             }
-            slots.insert(core.to_string(), Slot::Opening(cancel.clone()));
+            slots.insert(core.to_string(), Slot::Opening { cancel: cancel.clone(), held: None });
         }
         self.publish(core, &target, json!({ "state": "opening" }));
-        // Dropping the logon ends it, and with it the question the person has not answered.
+        // Dropping the logon ends it, and with it the question the person has not answered, or the wait for a dialog.
+        let logon = async {
+            let session = self.rdp.open_session(core, &target).await?;
+            let on_held = |n: LogonNotice| {
+                if let Some(Slot::Opening { held, .. }) = lock(&self.slots).get_mut(core) {
+                    *held = Some(n);
+                }
+                self.publish(core, &target, Self::opening_with(Some(n)));
+            };
+            match settle(|| session.logon_notice(), || session.end_reason().is_some(), on_held, LOGON_GRACE, HELD_LIMIT, SETTLE_POLL).await {
+                Ok(()) => Ok(session),
+                Err(n) => {
+                    session.disconnect().await;
+                    Err(logon_held(n))
+                }
+            }
+        };
         let opened = tokio::select! {
-            r = self.rdp.open_session(core, &target) => r,
+            r = logon => r,
             _ = cancel.notified() => Err(partnerit_link::HandshakeError::Refused { code: "rdp_cancelled".into(), message: "the person cancelled the opening".into() }),
         };
         match opened {
@@ -267,10 +348,18 @@ impl WindowsSessions {
         }
     }
 
+    /// The state `opening`; `held` names the dialog of Windows that holds the logon, with what it asks.
+    fn opening_with(held: Option<LogonNotice>) -> Value {
+        match held {
+            Some(n) => json!({ "state": "opening", "held": notice_code(n), "detail": n.message() }),
+            None => json!({ "state": "opening" }),
+        }
+    }
+
     fn state_of(slots: &BTreeMap<String, Slot>, core: &str) -> Value {
         match slots.get(core) {
             Some(Slot::Open(h)) => json!({ "state": "open", "open_ms": h.since.elapsed().as_millis() as u64 }),
-            Some(Slot::Opening(_)) => json!({ "state": "opening" }),
+            Some(Slot::Opening { held, .. }) => Self::opening_with(*held),
             None => json!({ "state": "closed" }),
         }
     }
@@ -290,7 +379,7 @@ impl WindowsSessions {
     /// running. The open command that started it answers `rdp_cancelled`.
     pub fn cancel(&self, core: &str) -> bool {
         match lock(&self.slots).get(core) {
-            Some(Slot::Opening(cancel)) => {
+            Some(Slot::Opening { cancel, .. }) => {
                 cancel.notify_one();
                 true
             }
@@ -421,6 +510,88 @@ mod tests {
         assert_eq!(rdp_target(&Endpoint::Local).unwrap_err().code, "windows_session_wss_only");
         let rdp = Endpoint::Rdp { target: RdpTarget { host: "h".into(), port: 3389, account: "a".into() } };
         assert_eq!(rdp_target(&rdp).unwrap_err().code, "windows_session_wss_only");
+    }
+
+    /// A logon whose notice the test sets: what `settle` reads of a session.
+    #[derive(Default)]
+    struct FakeLogon {
+        notice: Mutex<Option<LogonNotice>>,
+        heard: Mutex<Vec<LogonNotice>>,
+    }
+
+    impl FakeLogon {
+        fn set(&self, n: Option<LogonNotice>) {
+            *lock(&self.notice) = n;
+        }
+        async fn settle(&self, grace: Duration, limit: Duration) -> Result<(), LogonNotice> {
+            settle(|| *lock(&self.notice), || false, |n| lock(&self.heard).push(n), grace, limit, Duration::from_millis(5)).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_logon_no_dialog_holds_is_open_after_the_grace() {
+        let logon = FakeLogon::default();
+        let t = Instant::now();
+        assert_eq!(logon.settle(Duration::from_millis(60), Duration::from_secs(5)).await, Ok(()));
+        assert!(t.elapsed() >= Duration::from_millis(60), "the notice may still be announced within the grace");
+        assert!(lock(&logon.heard).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_dialog_holds_the_logon_until_it_is_over() {
+        let logon = Arc::new(FakeLogon::default());
+        logon.set(Some(LogonNotice::SessionBusy));
+        let releaser = {
+            let logon = logon.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                logon.set(None);
+            })
+        };
+        let t = Instant::now();
+        // The grace is over long before: the dialog, not the grace, decides.
+        assert_eq!(logon.settle(Duration::from_millis(10), Duration::from_secs(5)).await, Ok(()));
+        assert!(t.elapsed() >= Duration::from_millis(140), "held until the dialog was over: {:?}", t.elapsed());
+        assert_eq!(*lock(&logon.heard), [LogonNotice::SessionBusy], "each dialog is announced once");
+        releaser.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refusal_ends_the_wait_at_once_and_a_dialog_that_stays_ends_it_at_the_limit() {
+        let logon = FakeLogon::default();
+        logon.set(Some(LogonNotice::DisconnectRefused));
+        let t = Instant::now();
+        assert_eq!(logon.settle(Duration::from_secs(5), Duration::from_secs(30)).await, Err(LogonNotice::DisconnectRefused));
+        assert!(t.elapsed() < Duration::from_secs(1));
+        let logon = FakeLogon::default();
+        logon.set(Some(LogonNotice::SessionContention));
+        assert_eq!(logon.settle(Duration::from_millis(10), Duration::from_millis(80)).await, Err(LogonNotice::SessionContention));
+        // A dialog replaced by another is announced again, and the limit counts from the first.
+        let logon = FakeLogon::default();
+        logon.set(Some(LogonNotice::SessionBusy));
+        let swap = async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            logon.set(Some(LogonNotice::SessionContention));
+        };
+        let (r, ()) = tokio::join!(logon.settle(Duration::from_millis(10), Duration::from_millis(100)), swap);
+        assert_eq!(r, Err(LogonNotice::SessionContention));
+        assert_eq!(*lock(&logon.heard), [LogonNotice::SessionBusy, LogonNotice::SessionContention]);
+    }
+
+    #[test]
+    fn a_held_logon_is_named_to_the_page_as_the_rdp_link_names_it() {
+        let e = logon_held(LogonNotice::SessionBusy);
+        assert_eq!(e.code(), "rdp_logon_held");
+        let page = logon_error(&RdpTarget { host: "h".into(), port: 3389, account: "a".into() }, &e);
+        assert_eq!(page.code, "rdp_logon_held");
+        assert!(page.data["detail"].as_str().unwrap().contains("another account is signed in"));
+        let opening = WindowsSessions::opening_with(Some(LogonNotice::SessionContention));
+        assert_eq!((opening["state"].as_str(), opening["held"].as_str()), (Some("opening"), Some("session_contention")));
+        assert!(opening["detail"].as_str().unwrap().contains("Session Contention"));
+        assert_eq!(WindowsSessions::opening_with(None), json!({ "state": "opening" }));
+        let mut slots = BTreeMap::new();
+        slots.insert("c".to_string(), Slot::Opening { cancel: Arc::new(Notify::new()), held: Some(LogonNotice::Reconnection) });
+        assert_eq!(WindowsSessions::state_of(&slots, "c")["held"], "reconnection");
     }
 
     fn sessions_for_test() -> (Arc<WindowsSessions>, tokio::sync::mpsc::UnboundedReceiver<(String, Value)>, std::path::PathBuf) {

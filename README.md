@@ -950,7 +950,11 @@ or to open the session from here, with **Open the session over Remote Desktop**.
 the window holds the session, the computer's own screen shows the lock screen and nobody can work at that computer. The
 certificate and password questions follow, also in a display session's separate window. The line then says the session
 is opening on the computer the window connects to, with **Cancel** (`windows_session_cancel`: the opening ends as a
-cancelled sign-in, which is not reported as an error); once it is open the picture comes back, and a line says the window holds the session, with **Close the
+cancelled sign-in, which is not reported as an error); while another account is signed in at the computer, Windows holds the
+logon with a dialog this connection does not show, and the window keeps the session "opening" with that dialog named
+(`held`), opens it when the dialog is over, and refuses with the text of a held logon when the signed-in account refuses
+or the dialog still holds the logon after 60 seconds (the page's line does not show the held state yet; not tested against a
+real second account); once it is open the picture comes back, and a line says the window holds the session, with **Close the
 connection**. When the connection closes by itself, a line says why (no display session needs it, the core did not
 answer, the core was removed, someone signed in at the computer). A refusal is said in the same place; for a
 Remote Desktop port that does not answer, the line says what to do instead.
