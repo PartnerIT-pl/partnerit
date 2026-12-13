@@ -272,7 +272,10 @@ export async function initServices(): Promise<void> {
       for (const row of view?.cores ?? []) {
         const linked = row.link?.state === 'linked'
         if (linked && !up.has(row.id) && row.id !== shownCore()) void reloadQueues(row.id)
-        if (!linked && !(row.link?.state === 'failed' && row.link.reconnect)) forgetCore(row.id)
+        // A core being linked keeps what it asks: the window's own RDP link asks the certificate and the password
+        // under the core's id while it links (rdp_link.rs), before the link is up.
+        const linking = row.link?.state === 'connecting' || (row.link?.state === 'failed' && Boolean(row.link.reconnect))
+        if (!linked && !linking) forgetCore(row.id)
         if (linked) up.add(row.id)
         else up.delete(row.id)
       }

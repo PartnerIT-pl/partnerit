@@ -724,6 +724,17 @@ const VIEWS = [
   ['login-taken-over', 'screen=login&link=core_link_taken_over'],
   ['local-name-menu', 'menu=account&cores=many'],
   ['local-name-list', 'dialog=cores&cores=many'],
+  // A core on a Windows computer over RDP (job-4lj.117), "end all and stop", linking at every start and a core that
+  // stopped (job-4lj.105).
+  ['core-setup-rdp', 'screen=core-setup&setup=rdp'],
+  ['core-setup-rdp-errors', 'screen=core-setup&setup=rdp-errors'],
+  ['core-setup-rdp-password', 'screen=core-setup&setup=rdp-link&rdplink=password'],
+  ['core-add-rdp-link', 'dialog=core-add&cores=many&setup=rdp-link'],
+  ['cores-list-rdp', 'dialog=cores&cores=rdp'],
+  ['core-stop', 'dialog=core-stop&cores=rdp'],
+  ['core-stop-refused', 'dialog=core-stop&cores=rdp&stop=refused'],
+  ['core-stopped-row', 'dialog=core-stop&cores=rdp&stop=done'],
+  ['core-failed-stopped', 'screen=core-failed&cores=remote&link=core_link_stopped'],
 ]
 const VARIANTS = [
   ['light', { dark: false }, ''],
@@ -743,7 +754,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over'])
+const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1857,6 +1868,64 @@ async function keyChecks(mode, extra) {
     await sleep(400)
     ok((await calls('core_unregister')) === JSON.stringify([{ id: 'wss:operator@jump.example.test:7443', force: false }]), 'Tab and Enter remove the core, without force', await calls('core_unregister'))
     ok((await evaluate(`document.querySelectorAll('[data-testid=core-row]').length`)) === 2, 'and the list loses its row', 'still there')
+  })
+
+  // "End all and stop" and linking at every start (job-4lj.105), the RDP step of the registration (job-4lj.117): the
+  // switch on a registered core's row takes Space and keeps the choice; "End all and stop…" asks first with Cancel
+  // focused, Escape ends nothing; confirmed, the row shows the stopped core and its "Try again" has the keyboard; a
+  // refusal keeps the dialog with the keyboard on Cancel; the RDP step checks its fields on Enter.
+  await group(mode, 'stopping a core, linking at every start and the RDP step', async (ok) => {
+    const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
+    const WSS = 'wss:operator@jump.example.test:7443'
+    await open(`dialog=cores&cores=rdp${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-at-start]')`)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=core-row][data-transport=local] [data-testid=core-at-start]'))`)), 'the local core has no switch', 'it has one')
+    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-at-start]').focus()`)
+    await key('Space')
+    await sleep(300)
+    ok((await calls('core_set_connect_at_start')) === JSON.stringify([{ id: WSS, connectAtStart: true }]), 'Space on the switch links the core at every start', await calls('core_set_connect_at_start'))
+    ok((await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-row-start]').dataset.connectAtStart`)) === 'true' && (await evaluate(`document.querySelector('[data-testid=cores-done]').textContent.length > 0`)), 'the row keeps it and the status says so', 'not kept')
+    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-stop-entry]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-stop]')`)
+    await sleep(200)
+    ok((await active()) === 'core-stop-cancel', 'End all and stop… asks first, with Cancel focused', await active())
+    await key('Escape')
+    await sleep(300)
+    ok(!(await shown('core-stop')) && (await calls('core_end_all_and_stop')) === '[]' && (await active()) === 'core-stop-entry', 'Escape ends nothing and the keyboard is back on the button', `${await calls('core_end_all_and_stop')} ${await active()}`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-stop]')`)
+    await key('Tab')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-row-retry]')`, 3000)
+    await sleep(300)
+    ok((await calls('core_end_all_and_stop')) === JSON.stringify([{ coreId: WSS }]), 'Tab and Enter end all on that core and stop it', await calls('core_end_all_and_stop'))
+    ok((await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-row-link]').textContent`)).length > 0 && (await active()) === 'core-row-retry', 'the row shows the stopped core and its Try again has the keyboard', await active())
+    await key('Enter')
+    await sleep(300)
+    ok((await calls('core_link_retry')) === JSON.stringify([{ id: WSS }]), 'Enter on Try again links that core again', await calls('core_link_retry'))
+
+    await open(`dialog=core-stop&cores=rdp&stop=refused${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-stop-problem]')`)
+    await sleep(300)
+    ok((await shown('core-stop')) && (await active()) === 'core-stop-cancel', 'a refusal keeps the dialog, says why and puts the keyboard on Cancel', await active())
+
+    await open(`screen=core-setup${extra}`)
+    await key('Tab')
+    await key('ArrowUp')
+    ok((await evaluate(`document.querySelector('[data-testid=core-kind-radio-rdp]').checked`)), 'ArrowUp from the first way wraps to the last (RDP)', 'not chosen')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-register][data-step=rdp]')`)
+    await sleep(200)
+    ok((await active()) === 'core-register-title', 'Enter goes to the RDP step, with the keyboard on its heading', await active())
+    await evaluate(`document.querySelector('[data-testid=core-rdp-host]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok((await active()) === 'core-rdp-host' && (await shown('core-rdp-host-error')) && (await calls('core_register_rdp')) === '[]', 'an empty computer: Enter puts the keyboard on it with its error, nothing is sent', await active())
+    await evaluate(`(() => { for (const [id, v] of [['core-rdp-host', 'win11.example.test'], ['core-rdp-account', 'LAB\\\\tester']]) { const f = document.querySelector('[data-testid=' + id + ']'); f.value = v; f.dispatchEvent(new Event('input')) } })()`)
+    await evaluate(`document.querySelector('[data-testid=core-register-submit]').click()`)
+    await sleep(400)
+    ok((await calls('core_register_rdp')) === JSON.stringify([{ core: { host: 'win11.example.test', port: 3389, account: 'LAB\\tester', activate: true, connectAtStart: false } }]), 'sending registers the RDP core once', await calls('core_register_rdp'))
   })
 
   // The forwarding of an SSH core (job-4lj.111): "Forwarding…" opens the dialog with the keyboard on the X11 choice in

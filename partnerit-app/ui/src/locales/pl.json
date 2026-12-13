@@ -149,7 +149,8 @@
     "display_not_shown": "Ta sesja graficzna nie jest wyświetlana ani w karcie, ani w oknie.",
     "invalid_program": "Programy tej sesji graficznej nie mają nazwy, którą okno mogłoby zapamiętać.",
     "window_failed": "Nie udało się otworzyć osobnego okna ({detail}).",
-    "not_a_display_window": "To okno nie wyświetla żadnej sesji graficznej."
+    "not_a_display_window": "To okno nie wyświetla żadnej sesji graficznej.",
+    "not_current_window": "Z tym rdzeniem jest teraz połączone inne okno PartnerIT, więc tylko ono może go zatrzymać."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -1288,6 +1289,7 @@
       "presentedFingerprint": "Przedstawiony teraz",
       "fingerprint": "Odcisk certyfikatu",
       "passwordText": "Agent łączy się z {target}. Konto wskazał agent, hasło wpisujesz Ty.",
+      "linkPasswordText": "Okno łączy się z rdzeniem PartnerIT „{core}” przez RDP i loguje się do {target} na to konto. Hasło wpisujesz Ty.",
       "label": {
         "server": "Serwer",
         "computer": "Komputer",
@@ -1611,7 +1613,8 @@
     "transport": {
       "local": "Lokalnie",
       "wss": "Przez sieć (WSS)",
-      "ssh": "Przez SSH"
+      "ssh": "Przez SSH",
+      "rdp": "Przez RDP"
     },
     "state": {
       "none": "Brak połączenia",
@@ -1620,7 +1623,8 @@
       "failed": "Brak połączenia",
       "lost": "Połączenie utracone",
       "reconnecting": "Ponowne łączenie…",
-      "takenOver": "W innym oknie"
+      "takenOver": "W innym oknie",
+      "stopped": "Zatrzymany"
     },
     "link": {
       "core_other_mode": "Ten rdzeń działa w innym trybie pracy albo z innym serwerem niż to okno, więc okno go nie używa.",
@@ -1645,7 +1649,19 @@
       "ssh_unreachable": "ssh nie może połączyć się z jumphostem.",
       "remote_core_missing": "Na jumphoście nie ma partnerit-core albo nie ma go w ścieżce (PATH) logowań nieinteraktywnych.",
       "ssh_askpass_unavailable": "Okno nie mogło uruchomić mechanizmu, przez który ssh pyta o hasła, więc nie uruchomiło ssh.",
-      "transport_off": "Rdzeń nie przyjmuje połączeń tego rodzaju: jego przełącznik dla tego sposobu łączenia jest wyłączony."
+      "transport_off": "Rdzeń nie przyjmuje połączeń tego rodzaju: jego przełącznik dla tego sposobu łączenia jest wyłączony.",
+      "core_link_stopped": "Rdzeń został zatrzymany, więc okno nie jest już z nim połączone.",
+      "rdp_invalid_target": "Adresu komputera z Windows nie da się użyć do połączenia RDP.",
+      "rdp_unreachable": "Nie udało się połączyć z komputerem z Windows przez RDP.",
+      "rdp_timed_out": "Komputer z Windows nie odpowiedział na czas.",
+      "rdp_certificate_refused": "Certyfikat komputera z Windows nie został zaakceptowany, więc okno się nie zalogowało.",
+      "rdp_certificate_changed": "Komputer z Windows przedstawił inny certyfikat niż ten, któremu ufa to okno.",
+      "rdp_auth_failed": "Windows nie przyjął konta albo hasła.",
+      "rdp_account_restricted": "Windows nie pozwala teraz temu kontu zalogować się przez RDP.",
+      "rdp_cancelled": "Logowanie do Windows zostało anulowane.",
+      "rdp_nla_unavailable": "Komputer z Windows nie oferuje uwierzytelniania na poziomie sieci (NLA), którego wymaga okno.",
+      "rdp_failed": "Połączenie RDP z komputerem z Windows nie powiodło się.",
+      "rdp_worker_unavailable": "Okno nie zdołało uruchomić rdzenia PartnerIT w sesji Windows tego konta."
     },
     "indicator": {
       "label": "Rdzeń",
@@ -1680,8 +1696,11 @@
         "trustedWarning": "Przekazywanie zaufane pozwala programom na jumphoście czytać to, co piszesz, i to, co jest na Twoim ekranie. Włącz je tylko dla jumphosta, któremu ufasz; bezpieczniejsze jest przekazywanie niezaufane."
       },
       "atStart": "Łączony przy każdym uruchomieniu okna",
-      "whenUsed": "Łączony, gdy go używasz",
-      "switchedLocal": "Okno używa teraz rdzenia na tym komputerze."
+      "switchedLocal": "Okno używa teraz rdzenia na tym komputerze.",
+      "atStartSwitch": "Łącz przy każdym uruchomieniu okna",
+      "atStartHint": "Łączenie przy każdym uruchomieniu działa od następnego uruchomienia okna; otwarte teraz połączenia zostają bez zmian.",
+      "atStartSaved": "Z „{name}” okno połączy się przy każdym uruchomieniu, począwszy od następnego.",
+      "whenUsedSaved": "Od następnego uruchomienia okna z „{name}” okno połączy się dopiero wtedy, gdy go użyjesz."
     },
     "register": {
       "choose": {
@@ -1701,6 +1720,10 @@
         "ssh": {
           "title": "Na innym komputerze, przez SSH",
           "hint": "Okno loguje się przez ssh i łączy z tamtejszym rdzeniem."
+        },
+        "rdp": {
+          "title": "Na komputerze z Windows, przez RDP",
+          "hint": "Okno loguje się do Twojego konta Windows przez RDP i łączy się z rdzeniem w tej sesji."
         }
       },
       "local": {
@@ -1749,13 +1772,15 @@
         "choose": "Dalej",
         "local": "Szukaj rdzenia",
         "wss": "Sparuj i dodaj",
-        "ssh": "Dodaj rdzeń"
+        "ssh": "Dodaj rdzeń",
+        "rdp": "Dodaj rdzeń"
       },
       "busy": {
         "detect": "Szukanie rdzenia na tym komputerze…",
         "pair": "Parowanie… Jeśli do tamtego rdzenia jest podłączone okno, zostanie poproszone o potwierdzenie. Może to potrwać do dwóch minut.",
         "add": "Dodawanie rdzenia…",
-        "link": "Łączenie z rdzeniem przez SSH… Jeśli ssh poprosi o hasło, kod albo potwierdzenie klucza jumphosta, otworzy się okno z pytaniem."
+        "link": "Łączenie z rdzeniem przez SSH… Jeśli ssh poprosi o hasło, kod albo potwierdzenie klucza jumphosta, otworzy się okno z pytaniem.",
+        "rdpLink": "Łączenie z rdzeniem przez RDP… Otworzy się okno z pytaniem o hasło do konta, a za pierwszym razem także o certyfikat komputera."
       },
       "repair": {
         "title": "Ponowne parowanie z „{name}”",
@@ -1763,7 +1788,21 @@
         "submit": "Sparuj ponownie"
       },
       "atStart": "Łącz z tym rdzeniem przy każdym uruchomieniu",
-      "atStartHint": "Okno połączy się z nim od razu i przy każdym uruchomieniu, więc jego sesje i pytania dotrą do Ciebie także wtedy, gdy używasz innego rdzenia. W przeciwnym razie połączy się z nim, gdy pierwszy raz go użyjesz."
+      "atStartHint": "Okno połączy się z nim od razu i przy każdym uruchomieniu, więc jego sesje i pytania dotrą do Ciebie także wtedy, gdy używasz innego rdzenia. W przeciwnym razie połączy się z nim, gdy pierwszy raz go użyjesz.",
+      "rdp": {
+        "title": "Dodaj rdzeń na komputerze z Windows",
+        "intro": "Okno loguje się do konta przez RDP i łączy się z rdzeniem PartnerIT w jego sesji, a gdy rdzeń nie działa, uruchamia go. Pyta o hasło do konta, a za pierwszym razem także o certyfikat komputera; kod parowania nie jest potrzebny.",
+        "host": "Komputer z Windows",
+        "hostHint": "Nazwa DNS albo adres IPv4, na przykład win11.example.test",
+        "hostMissing": "Wpisz nazwę albo adres komputera.",
+        "account": "Konto Windows",
+        "accountHint": "Konto, na którym działa rdzeń: użytkownik albo DOMENA\\użytkownik",
+        "accountMissing": "Wpisz konto Windows.",
+        "accountInvalid": "Konto Windows ma postać użytkownik albo DOMENA\\użytkownik, bez znaków takich jak / : * ? \" < > |.",
+        "nameHint": "Widoczna na liście rdzeni. Jeśli zostawisz puste: konto{'@'}komputer.",
+        "portHint": "3389, chyba że administrator komputera podał Ci inny.",
+        "takeover": "Połączenie przejmuje sesję Windows tego konta. Jeśli ktoś jest zalogowany na to konto przy tym komputerze, jego ekran zostanie zablokowany, a sesja będzie działać dalej w połączeniu."
+      }
     },
     "remove": {
       "title": "Usunąć rdzeń „{name}”?",
@@ -1825,10 +1864,16 @@
         "ssh_unreachable": "Sprawdź sieć, nazwę jumphosta i jego port SSH, a potem spróbuj ponownie.",
         "remote_core_missing": "Zainstaluj partnerit-core na jumphoście albo dodaj jego katalog do PATH logowań nieinteraktywnych: ssh uruchamia polecenie bez powłoki logowania, więc ustawienia zapisane tylko w ~/.profile nie działają.",
         "ssh_askpass_unavailable": "Uruchom PartnerIT ponownie. Jeśli to się powtórzy, zainstaluj program jeszcze raz: może brakować pomocnika okna do pytań ssh (partnerit-askpass).",
-        "transport_off": "Na jumphoście włącz przełącznik w pliku core.toml rdzenia (ssh = true dla SSH, wss = true dla połączeń przez sieć) i uruchom rdzeń ponownie albo połącz się z nim w inny sposób."
+        "transport_off": "Na jumphoście włącz przełącznik w pliku core.toml rdzenia (ssh = true dla SSH, wss = true dla połączeń przez sieć) i uruchom rdzeń ponownie albo połącz się z nim w inny sposób.",
+        "core_link_stopped": "Okno nie łączy się samo z zatrzymanym rdzeniem. Spróbuj ponownie, aby połączyć się z nim od nowa.",
+        "rdp_auth_failed": "Sprawdź konto, a także domenę, jeśli ją ma, i spróbuj ponownie: hasło zostanie zapytane od nowa.",
+        "rdp_unreachable": "Sprawdź, czy komputer jest włączony, czy ma włączony Pulpit zdalny i czy jego port jest osiągalny, a potem spróbuj ponownie.",
+        "rdp_certificate_changed": "Jeśli certyfikat komputera wymieniono z powodu, który znasz, spróbuj ponownie i zaufaj nowemu. W przeciwnym razie najpierw zapytaj administratora tego komputera.",
+        "rdp_worker_unavailable": "Zainstaluj partnerit-core na komputerze z Windows dla tego konta, a potem spróbuj ponownie."
       },
       "takenTitle": "Ten rdzeń jest używany w innym oknie",
-      "takeBack": "Używaj rdzenia tutaj"
+      "takeBack": "Używaj rdzenia tutaj",
+      "stoppedTitle": "Rdzeń PartnerIT został zatrzymany"
     },
     "login": {
       "signedIn": "Zalogowano jako {name}",
@@ -1883,6 +1928,7 @@
         "ssh": "przez SSH",
         "wss": "przez sieć (WSS)",
         "tls": "przez sieć (TLS)",
+        "rdp": "przez RDP",
         "local": "na komputerze, na którym działa rdzeń",
         "other": "przez {transport}"
       }
@@ -1912,6 +1958,37 @@
       "relink": "Połącz ponownie teraz",
       "relinking": "Ponowne łączenie…",
       "relinked": "Okno łączy się ponownie z „{name}” z nowym przekazywaniem."
+    },
+    "stop": {
+      "entry": "Zakończ wszystko i zatrzymaj…",
+      "title": "Zakończyć wszystko na rdzeniu „{name}” i go zatrzymać?",
+      "titleLocal": "Zakończyć wszystko na rdzeniu na tym komputerze i go zatrzymać?",
+      "ends": "Zakończy się wszystko, co działa na tym rdzeniu:",
+      "what": {
+        "agents": "agenci i ich programy",
+        "terminals": "terminale i sesje SSH",
+        "desktops": "sesje RDP, VNC i sesje przeglądarki",
+        "display": "sesje graficzne",
+        "holds": "polecenia czekające na Twoją zgodę: zostaną odrzucone"
+      },
+      "then": "Potem rdzeń się zatrzyma. Okno pokaże go jako zatrzymany i połączy się z nim ponownie dopiero po wybraniu „Spróbuj ponownie”.",
+      "lost": "Niezapisana praca w tych programach przepadnie.",
+      "ok": "Zakończ wszystko i zatrzymaj",
+      "busy": "Kończenie wszystkiego na rdzeniu…",
+      "scroll": "Co robi zakończenie wszystkiego i zatrzymanie",
+      "done": "Rdzeń „{name}” został zatrzymany. Zakończono: {ended}.",
+      "doneLocal": "Rdzeń na tym komputerze został zatrzymany. Zakończono: {ended}.",
+      "doneNothing": "Na rdzeniu „{name}” nic nie działało; rdzeń został zatrzymany.",
+      "doneNothingLocal": "Na rdzeniu na tym komputerze nic nie działało; rdzeń został zatrzymany.",
+      "count": {
+        "agents": "agenci: {n}",
+        "ssh": "sesje SSH: {n}",
+        "rdp": "sesje RDP: {n}",
+        "vnc": "sesje VNC: {n}",
+        "web": "sesje przeglądarki: {n}",
+        "display": "sesje graficzne: {n}",
+        "holds": "odrzucone polecenia: {n}"
+      }
     }
   },
   "coreLink": {

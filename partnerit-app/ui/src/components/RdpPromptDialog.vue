@@ -13,6 +13,9 @@
 //     agent named it and the user types only the password, as in the original `rdp.sh connect`.
 // Closing the dialog (Escape) cancels the connection attempt.
 //
+// The window's own RDP link to a core on a Windows computer asks the same questions (rdp_link.rs), under the core's id
+// and with the core's id as their session: such a question names the core it links instead of a session.
+//
 // The typed password is read from the field when it is sent, the field is cleared at once, and the value goes to Rust
 // only (`rdp_prompt_answer`): no v-model, no store, no event, no log. Autocomplete is off, so that no WebView offers to
 // keep it.
@@ -23,7 +26,7 @@ import { services } from '../services'
 import { linkAsking } from '../ssh-link'
 import { errorText } from '../text'
 import Icon, { type IconName } from './ui/Icon.vue'
-import { coreTag, itemKey } from '../cores'
+import { coreLabel, coreRow, coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
@@ -40,6 +43,15 @@ const currentKey = computed(() => (current.value ? itemKey(current.value.core, c
 const busy = computed(() => currentKey.value !== null && sending.value === currentKey.value)
 
 const ICON: Record<RdpQuestion['kind'], IconName> = { certificate_unknown: 'fingerprint', certificate_changed: 'alert', password: 'lock' }
+/** The core a question of the window's RDP link links (its session is the core's id); null for a session's question. */
+const linkCore = computed(() => Boolean(current.value?.core && current.value.session === current.value.core))
+/** The name of the core a link question links: its name on the list, or its address while the core is being
+ *  registered and not on the page's list yet (`rdp:` taken off its id). */
+const linkName = computed(() => {
+  const id = current.value?.core ?? ''
+  const row = coreRow(id)
+  return row ? coreLabel(t, row) : id.replace(/^rdp:/, '')
+})
 const account = (q: RdpQuestion) => (q.domain ? `${q.domain}\\${q.account ?? ''}` : (q.account ?? ''))
 
 watch(
@@ -86,7 +98,13 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
         <Icon name="alert" /><span>{{ t('rdp.prompt.changed', { target: current.target }) }}</span>
       </p>
       <p v-else id="rdp-prompt-text" class="field-hint">
-        {{ current.kind === 'password' ? t('rdp.prompt.passwordText', { target: current.target }) : t('rdp.prompt.unknownText', { target: current.target }) }}
+        {{
+          current.kind === 'password'
+            ? linkCore
+              ? t('rdp.prompt.linkPasswordText', { target: current.target, core: linkName })
+              : t('rdp.prompt.passwordText', { target: current.target })
+            : t('rdp.prompt.unknownText', { target: current.target })
+        }}
       </p>
       <!-- What the question is about scrolls when the window is small; the field and the buttons stay in view. -->
       <ScrollArea :label="t('prompt.details')">
@@ -111,7 +129,11 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
           <p class="message" data-tone="warning"><Icon name="alert" /><span>{{ t('rdp.prompt.unknownHelp') }}</span></p>
         </template>
         <dl class="facts">
-          <template v-if="coreTag(t, current.core)">
+          <template v-if="linkCore">
+            <dt>{{ t('cores.tag.label') }}</dt>
+            <dd data-testid="question-core" :data-core="current.core">{{ linkName }}</dd>
+          </template>
+          <template v-else-if="coreTag(t, current.core)">
             <dt>{{ t('cores.tag.label') }}</dt>
             <dd data-testid="question-core" :data-core="current.core">{{ coreTag(t, current.core) }}</dd>
           </template>
@@ -125,8 +147,10 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
             <dt>{{ t('rdp.prompt.label.account') }}</dt>
             <dd data-testid="rdp-prompt-account"><strong>{{ account(current) }}</strong></dd>
           </template>
-          <dt>{{ t('prompt.label.session') }}</dt>
-          <dd data-testid="rdp-prompt-session">{{ current.session }}</dd>
+          <template v-if="!linkCore">
+            <dt>{{ t('prompt.label.session') }}</dt>
+            <dd data-testid="rdp-prompt-session">{{ current.session }}</dd>
+          </template>
           <dt>{{ t('prompt.label.purpose') }}</dt>
           <dd data-testid="rdp-prompt-purpose">{{ current.purpose }}</dd>
           <template v-if="current.kind === 'password'">

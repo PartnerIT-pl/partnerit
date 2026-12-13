@@ -133,6 +133,14 @@
 //   pick=cancel           the system's file dialogs are cancelled (they choose at once otherwise)
 //   quality=1|slow        the link's measurements (`link_quality`): a good link, or a slow one whose pictures are at a
 //                         coarse level (`coarse`), shown at the foot of a desktop view
+//   cores=rdp             the local core in use, the WSS core and a linked core on a Windows computer over RDP
+//   setup=rdp|rdp-errors|rdp-link  with screen=core-setup (or dialog=core-add): the RDP step empty, sent empty, or
+//                         filled and sent: the window links the core and its RDP link asks for the certificate
+//                         (rdplink=password: for the password) over the form
+//   dialog=core-stop      with cores=many or rdp: the question before "End all and stop" of the WSS core;
+//                         stop=refused: the core refuses it (another window is linked to it); stop=done: it is
+//                         confirmed, so the row shows the stopped core
+//   link=core_link_stopped  with screen=core-failed: the core stopped
 //   takenby=window|transport|none  with link=core_link_taken_over: the core named only the other window, only how it
 //                         is linked, or neither (`?`); by default both
 import { emit } from './emit'
@@ -297,6 +305,7 @@ const LINK_DETAILS: Record<string, string> = {
   untrusted_certificate: 'the jumphost presented a certificate of another authority than the pinned one',
   core_link_lost: 'the link to the core ended',
   core_link_taken_over: 'another window (w-5f2c9a1e, over wss) took this core over',
+  core_link_stopped: 'the core stopped',
   ssh_auth_failed: 'the jumphost did not accept the login: deploy@build-01.example.test: Permission denied (publickey,password).',
   ssh_host_key_failed: "the jumphost's host key was not accepted: Host key verification failed.",
   ssh_unreachable: 'ssh could not reach the jumphost: ssh: connect to host build-01.example.test port 2222: Connection refused',
@@ -417,6 +426,27 @@ mockIPC(
       case 'cores_list':
       case 'cores_detect':
         return coresList
+      case 'core_register_rdp': {
+        // The window links the new core and its RDP link asks (`setup=rdp-link`): it does not answer in the preview.
+        if (q.get('setup') === 'rdp-link') return new Promise(() => {})
+        const core = args.core as Record<string, unknown>
+        const port = Number(core.port ?? 3389)
+        const row = {
+          ...F.coreRdp,
+          id: `rdp:${core.account}@${core.host}:${port}`,
+          name: (core.name as string) ?? `${core.account}@${core.host}`,
+          host: String(core.host),
+          port,
+          account: String(core.account),
+          connect_at_start: Boolean(core.connectAtStart),
+        }
+        const activate = Boolean(core.activate) || coresList.active === null
+        coresList = { ...coresList, cores: [...coresList.cores.filter((c) => c.id !== row.id).map((c) => ({ ...c, active: activate ? false : c.active })), { ...row, active: activate }] }
+        coresList.active = coresList.cores.find((c) => c.active)?.id ?? null
+        coresList.setup_needed = false
+        emitCores()
+        return coresList
+      }
       case 'core_register_wss':
       case 'core_register_ssh': {
         // Pairing waits for the core (`setup=pairing`: it does not answer in the preview); a refusal names its code.
@@ -567,7 +597,8 @@ mockIPC(
         // Only which question and which choice: never the value.
         calls.push({ cmd, args: { id: args.id, choice: args.choice } })
         rdpPrompts = rdpPrompts.filter((x) => x.id !== args.id)
-        void emit('rdp-prompts', { questions: rdpPrompts }, askCore ?? undefined)
+        // To the core that asked: a question of the window's RDP link is under the linked core's id.
+        void emit('rdp-prompts', { questions: rdpPrompts }, (args.coreId as string | undefined) ?? askCore ?? undefined)
         return null
       case 'vnc_prompts_pending':
         return { questions: asksHere(args) ? vncPrompts : [] }
@@ -1116,15 +1147,27 @@ async function setupScenario(): Promise<void> {
   const setup = q.get('setup')
   if (!setup) return
   await until(() => document.querySelector('[data-testid=core-register]'))
-  const kind = setup === 'local-missing' ? 'local' : setup.startsWith('ssh') ? 'ssh' : setup === 'choose-missing' ? null : 'wss'
+  const kind = setup === 'local-missing' ? 'local' : setup.startsWith('ssh') ? 'ssh' : setup.startsWith('rdp') ? 'rdp' : setup === 'choose-missing' ? null : 'wss'
   if (kind) click(`core-kind-radio-${kind}`)
   await nextTick()
   click('core-register-submit')
   if (kind === 'local' || !kind) return
   await until(() => document.querySelector(`[data-testid=core-register][data-step=${kind}]`))
-  if (setup === 'wss-errors') {
+  if (setup === 'wss-errors' || setup === 'rdp-errors') {
     click('core-register-submit')
     return
+  }
+  if (setup === 'rdp-link') {
+    type('core-rdp-host', 'win11.example.test')
+    type('core-rdp-account', 'tester')
+    type('core-rdp-name', 'Windows test computer')
+    click('core-register-submit')
+    await until(() => document.querySelector('[data-testid=core-register-busy]'))
+    // The window's RDP link asks under the new core's id, as rdp_link.rs does.
+    const ask = F.rdpLinkQuestions[q.get('rdplink') === 'password' ? 'password' : 'unknown']
+    rdpPrompts = [ask]
+    void emit('rdp-prompts', { questions: rdpPrompts }, F.coreRdp.id)
+    await until(() => document.querySelector('[data-testid=rdp-prompt]'))
   }
   if (setup === 'ssh-warn') {
     document.querySelector<HTMLInputElement>('[data-testid=core-x11-choice][data-value=trusted]')?.click()
@@ -1182,6 +1225,14 @@ async function coresScenario(): Promise<void> {
       await nextTick()
       click('core-forwarding-save')
       await until(() => document.querySelector('[data-testid=core-row-relink]'))
+    }
+  }
+  if (dialog === 'core-stop') {
+    document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss] [data-testid=core-stop-entry]')?.click()
+    await until(() => document.querySelector('[data-testid=core-stop]'))
+    if (q.get('stop') === 'refused' || q.get('stop') === 'done') {
+      click('core-stop-ok')
+      await until(() => document.querySelector(q.get('stop') === 'done' ? '[data-testid=core-row-retry]' : '[data-testid=core-stop-problem]'))
     }
   }
   if (dialog === 'core-remove' || dialog === 'core-remove-force') {

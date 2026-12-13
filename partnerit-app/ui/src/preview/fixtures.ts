@@ -595,6 +595,32 @@ export const coreSsh: CoreRow = {
   connect_at_start: false,
 }
 
+/** A core on a Windows computer over RDP (`rdp:{account}@{host}:{port}`), linked; fake host and account. */
+export const coreRdp: CoreRow = {
+  id: 'rdp:tester@win11.example.test:3389',
+  transport: 'rdp',
+  name: 'Windows test computer',
+  active: false,
+  host: 'win11.example.test',
+  port: 3389,
+  account: 'tester',
+  core: { instance: 'core-demo-0004', host: 'WIN11', account: 'tester' },
+  connect_at_start: false,
+  link: LINKED('core-demo-0004', 'WIN11', 'tester'),
+}
+
+/** The questions of the window's RDP link while it links the RDP core (rdp_link.rs): its session is the core's id. */
+export const rdpLinkQuestions: Record<string, RdpQuestion> = {
+  unknown: {
+    id: 9001, kind: 'certificate_unknown', session: coreRdp.id, purpose: 'PartnerIT link tester@win11.example.test:3389', target: 'win11.example.test:3389',
+    fingerprint: 'SHA256:FAKE44linkcert44FAKE44linkcert44FAKE44linkcert44FAKE44linkcert44', known_fingerprint: null, server_name: 'WIN11', account: null, domain: null,
+  },
+  password: {
+    id: 9002, kind: 'password', session: coreRdp.id, purpose: 'PartnerIT link tester@win11.example.test:3389', target: 'win11.example.test:3389',
+    fingerprint: 'SHA256:FAKE44linkcert44FAKE44linkcert44FAKE44linkcert44FAKE44linkcert44', known_fingerprint: null, server_name: 'WIN11', account: 'tester', domain: null,
+  },
+}
+
 /** The questions of ssh while the window links the SSH core (`ssh-link-prompt`); fake host, key and fingerprints. */
 const LINK_PURPOSE = `ssh ${coreSsh.destination}`
 export const linkQuestions: Record<string, SshLinkQuestion> = {
@@ -646,7 +672,8 @@ export function agentClis(kind: string | null): AgentCliState[] {
 }
 
 /** `cores=one` (default): the local core only; `many`: three cores, the local and the WSS core linked; `remote`: no
- *  local core, the WSS core in use; `none`: no core at all. */
+ *  local core, the WSS core in use; `rdp`: the local core in use, the WSS core and a linked RDP core; `none`: no core
+ *  at all. */
 export function coresView(kind: string | null): CoresView {
   const rows =
     kind === 'many'
@@ -655,6 +682,8 @@ export function coresView(kind: string | null): CoresView {
         ? [{ ...coreWss, active: true }, coreSsh]
         : kind === 'ssh'
           ? [{ ...coreLocal, active: false }, coreWss, { ...coreSsh, active: true, forward_agent: true, link: LINKED('core-demo-0003', 'build-01', 'deploy') }]
+          : kind === 'rdp'
+            ? [coreLocal, { ...coreWss, connect_at_start: false }, coreRdp]
           : kind === 'none'
             ? []
             : [coreLocal]

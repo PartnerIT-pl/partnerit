@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The registration of a PartnerIT core, in two steps: where the core runs (this computer, a jumphost over the web
-// (WSS), a jumphost over SSH), then what that way needs. It is the screen shown when the window has no core at all
+// (WSS), a jumphost over SSH, a Windows computer over RDP), then what that way needs. It is the screen shown when the window has no core at all
 // (CoreSetup.vue) and the dialog "Add a core" of the settings and of the screen of a failed link (CoreAddDialog.vue).
 //
 // Forms (forms/forms): every field has a visible label above it and its hint tied to it; a field is checked when the
@@ -13,6 +13,12 @@
 // as the core shows it (`ABCD-EFGH-JKMN-PQRS`); paste works; the hint is above the field. The code is read from the
 // field when the form is sent and the field is emptied at once: it is not bound to any state of the page, not kept
 // after the pairing, and never logged. A code that fails is typed again.
+//
+// A Windows computer over RDP: the computer, the Windows account (`user` or `DOMAIN\user`) and the port under
+// "Connection options". The window signs in to the account's session and links the core there; it asks for the
+// computer's certificate and the account's password in its RDP question dialog (RdpPromptDialog.vue), which opens over
+// this form. Linking takes over the account's Windows session, so the step says that before it is sent: someone
+// signed in to that account at the computer itself loses the screen to the link.
 //
 // "On this computer" asks the window to look for the local core again (`cores_detect`); when it is found the window
 // links it and this screen goes by itself.
@@ -27,9 +33,9 @@ import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 
-type Kind = 'local' | 'wss' | 'ssh'
-type Step = 'choose' | 'wss' | 'ssh'
-type FieldName = 'name' | 'host' | 'port' | 'account' | 'code' | 'sshName' | 'destination' | 'options'
+type Kind = 'local' | 'wss' | 'ssh' | 'rdp'
+type Step = 'choose' | 'wss' | 'ssh' | 'rdp'
+type FieldName = 'name' | 'host' | 'port' | 'account' | 'code' | 'sshName' | 'destination' | 'options' | 'rdpHost' | 'rdpPort' | 'rdpAccount' | 'rdpName'
 
 const props = withDefaults(
   defineProps<{
@@ -52,14 +58,16 @@ const KINDS: { kind: Kind; icon: IconName }[] = [
   { kind: 'local', icon: 'monitor' },
   { kind: 'wss', icon: 'globe' },
   { kind: 'ssh', icon: 'terminal' },
+  { kind: 'rdp', icon: 'appWindow' },
 ]
 const kinds = computed(() => KINDS.filter((k) => k.kind !== 'local' || !localListed()))
 
 const step = ref<Step>(props.start)
 const kind = ref<Kind | null>(props.start === 'choose' ? null : props.start)
 const missing = ref(false)
-/** `link`: an SSH core added and linked at once, while ssh may ask (SshLinkPromptDialog.vue opens over this form). */
-const busy = ref<null | 'detect' | 'pair' | 'add' | 'link'>(null)
+/** `link`: an SSH core added and linked at once, while ssh may ask (SshLinkPromptDialog.vue opens over this form);
+ *  `rdpLink`: an RDP core added and linked at once, while the RDP connection asks (RdpPromptDialog.vue). */
+const busy = ref<null | 'detect' | 'pair' | 'add' | 'link' | 'rdpLink'>(null)
 const notFound = ref(false)
 const problem = ref<string | null>(null)
 
@@ -72,6 +80,7 @@ const wss = reactive({
   connectAtStart: props.preset?.connectAtStart ?? false,
 })
 const ssh = reactive({ name: '', destination: '', options: '', x11: 'off' as X11Choice, agent: false, connectAtStart: false })
+const rdp = reactive({ name: '', host: '', port: '3389', account: '', connectAtStart: false })
 const errors = reactive<Partial<Record<FieldName, string>>>({})
 /** The fields the person has typed in: a field is checked on leaving only after that. */
 const edited = new Set<FieldName>()
@@ -95,6 +104,13 @@ const HOST_LABEL = /^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$/
 const validHost = (h: string) => h.length > 0 && h.length <= 253 && h.split('.').every((l) => HOST_LABEL.test(l))
 const validAccount = (a: string) => /^[a-z_][a-z0-9_-]{0,31}$/.test(a)
 const validPort = (p: string) => /^\d{1,5}$/.test(p) && Number(p) >= 1 && Number(p) <= 65535
+/** A Windows account as the window takes it (cores.rs `valid_windows_account`): `user` or `DOMAIN\user`. */
+const validWindowsAccount = (a: string) => {
+  const cut = a.indexOf('\\')
+  const [domain, user] = cut >= 0 ? [a.slice(0, cut), a.slice(cut + 1)] : ['', a]
+  const ok = (part: string) => !/[\p{Cc}"/\\[\]:;|=,+*?<>]/u.test(part)
+  return user.length > 0 && [...a].length <= 104 && ok(domain) && ok(user) && user.trim() === user
+}
 const validName = (n: string) => [...n].length <= 64 && !/\p{Cc}/u.test(n)
 const validDestination = (d: string) => d.length > 0 && d.length <= 255 && !d.startsWith('-') && !/[\s\p{Cc}]/u.test(d)
 const optionLines = () => ssh.options.split('\n').map((o) => o.trim()).filter(Boolean)
@@ -131,6 +147,20 @@ function check(field: FieldName, submitting: boolean): string | null {
     }
     case 'options':
       return optionLines().every(validOption) ? null : t('errors.core_option_invalid')
+    case 'rdpName':
+      return validName(rdp.name.trim()) ? null : t('errors.core_name_invalid')
+    case 'rdpHost': {
+      const h = rdp.host.trim().replace(/\.$/, '')
+      if (!h) return submitting ? t('cores.register.rdp.hostMissing') : null
+      return validHost(h) ? null : t('errors.core_host_invalid')
+    }
+    case 'rdpPort':
+      return validPort(rdp.port.trim()) ? null : t('errors.core_port_invalid')
+    case 'rdpAccount': {
+      const a = rdp.account.trim()
+      if (!a) return submitting ? t('cores.register.rdp.accountMissing') : null
+      return validWindowsAccount(a) ? null : t('cores.register.rdp.accountInvalid')
+    }
   }
 }
 
@@ -175,7 +205,7 @@ async function checkAll(fields: FieldName[]): Promise<boolean> {
 }
 
 async function focusField(f: FieldName): Promise<void> {
-  if (f === 'port' && more.value) more.value.open = true
+  if ((f === 'port' || f === 'rdpPort') && more.value) more.value.open = true
   await nextTick()
   document.getElementById(`core-${f}`)?.focus()
 }
@@ -234,11 +264,16 @@ const FIELD_OF: Record<string, FieldName> = {
   core_option_invalid: 'options',
 }
 
-async function refused(e: ApiError, sshForm: boolean): Promise<void> {
-  let field = FIELD_OF[e.code]
-  if (sshForm && field === 'name') field = 'sshName'
+/** The fields of the RDP step, by the field of the WSS step an error names. */
+const RDP_FIELD: Partial<Record<FieldName, FieldName>> = { name: 'rdpName', host: 'rdpHost', port: 'rdpPort', account: 'rdpAccount' }
+
+async function refused(e: ApiError, form: 'wss' | 'ssh' | 'rdp'): Promise<void> {
+  let field: FieldName | undefined = FIELD_OF[e.code]
+  if (form === 'ssh' && field === 'name') field = 'sshName'
+  if (form === 'rdp') field = field ? RDP_FIELD[field] : undefined
   if (field) {
-    errors[field] = coreErrorText(t, te, e)
+    // A Windows account is not checked as a Unix one: its own words.
+    errors[field] = field === 'rdpAccount' ? t('cores.register.rdp.accountInvalid') : coreErrorText(t, te, e)
     await focusField(field)
   } else {
     await showProblem(coreErrorText(t, te, e))
@@ -270,7 +305,7 @@ async function pair(): Promise<void> {
     emit('done', view)
   } catch (e) {
     code = null
-    await refused(asApiError(e), false)
+    await refused(asApiError(e), 'wss')
   } finally {
     busy.value = null
   }
@@ -294,10 +329,32 @@ async function addSsh(): Promise<void> {
     })
     emit('done', view)
   } catch (e) {
-    await refused(asApiError(e), true)
+    await refused(asApiError(e), 'ssh')
   } finally {
     busy.value = null
     clearSshLinkNotice()
+  }
+}
+
+async function addRdp(): Promise<void> {
+  problem.value = null
+  if (busy.value || !(await checkAll(['rdpHost', 'rdpAccount', 'rdpPort', 'rdpName']))) return
+  // The window links the new core at once when it becomes the active one (app_state.rs `register_rdp`).
+  busy.value = props.activate || !cores.view?.active ? 'rdpLink' : 'add'
+  try {
+    const view = await coresApi.registerRdp({
+      name: rdp.name.trim() || undefined,
+      host: rdp.host.trim(),
+      port: Number(rdp.port.trim()),
+      account: rdp.account.trim(),
+      activate: props.activate,
+      connectAtStart: rdp.connectAtStart,
+    })
+    emit('done', view)
+  } catch (e) {
+    await refused(asApiError(e), 'rdp')
+  } finally {
+    busy.value = null
   }
 }
 
@@ -319,6 +376,7 @@ watch(
 function submit(): void {
   if (step.value === 'choose') void choose()
   else if (step.value === 'wss') void pair()
+  else if (step.value === 'rdp') void addRdp()
   else void addSsh()
 }
 
@@ -490,6 +548,102 @@ const title = computed(() =>
             </label>
             <p id="core-proxy-hint" class="field-hint">{{ t('cores.register.wss.proxyHint') }}</p>
           </div>
+        </div>
+      </details>
+    </template>
+
+    <!-- 2c. A core on a Windows computer over RDP: the computer, the Windows account, the port; what linking does to the
+         account's session is said before the form is sent. -->
+    <template v-else-if="step === 'rdp'">
+      <div class="field-pair">
+        <FormField id="core-rdpHost" :label="t('cores.register.rdp.host')" :hint="t('cores.register.rdp.hostHint')" :error="errors.rdpHost" error-testid="core-rdp-host-error">
+          <template #default="{ describedby, invalid }">
+            <input
+              id="core-rdpHost"
+              v-model="rdp.host"
+              class="input"
+              type="text"
+              name="core-rdp-host"
+              autocomplete="off"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              :autofocus="inDialog"
+              :aria-describedby="describedby"
+              :aria-invalid="invalid"
+              data-testid="core-rdp-host"
+              @input="onInput('rdpHost')"
+              @blur="onBlur('rdpHost')"
+            />
+          </template>
+        </FormField>
+        <FormField id="core-rdpAccount" :label="t('cores.register.rdp.account')" :hint="t('cores.register.rdp.accountHint')" :error="errors.rdpAccount" error-testid="core-rdp-account-error">
+          <template #default="{ describedby, invalid }">
+            <input
+              id="core-rdpAccount"
+              v-model="rdp.account"
+              class="input"
+              type="text"
+              name="core-rdp-account"
+              autocomplete="off"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              :aria-describedby="describedby"
+              :aria-invalid="invalid"
+              data-testid="core-rdp-account"
+              @input="onInput('rdpAccount')"
+              @blur="onBlur('rdpAccount')"
+            />
+          </template>
+        </FormField>
+      </div>
+      <p class="message" data-tone="warning" data-testid="core-rdp-takeover"><Icon name="alert" /><span>{{ t('cores.register.rdp.takeover') }}</span></p>
+      <FormField id="core-rdpName" :label="t('cores.register.name')" :hint="t('cores.register.rdp.nameHint')" :error="errors.rdpName" error-testid="core-rdp-name-error">
+        <template #default="{ describedby, invalid }">
+          <input
+            id="core-rdpName"
+            v-model="rdp.name"
+            class="input"
+            type="text"
+            name="core-rdp-name"
+            autocomplete="off"
+            :aria-describedby="describedby"
+            :aria-invalid="invalid"
+            data-testid="core-rdp-name"
+            @input="onInput('rdpName')"
+            @blur="onBlur('rdpName')"
+          />
+        </template>
+      </FormField>
+      <div class="setting-choice">
+        <label class="choice">
+          <input v-model="rdp.connectAtStart" type="checkbox" aria-describedby="core-rdp-at-start-hint" data-testid="core-connect-at-start" />
+          <span>{{ t('cores.register.atStart') }}</span>
+        </label>
+        <p id="core-rdp-at-start-hint" class="field-hint">{{ t('cores.register.atStartHint') }}</p>
+      </div>
+      <details ref="more" class="core-more" :open="rdp.port !== '3389' || undefined">
+        <summary>{{ t('cores.register.wss.more') }}</summary>
+        <div class="core-more-body">
+          <FormField id="core-rdpPort" :label="t('cores.register.wss.port')" :hint="t('cores.register.rdp.portHint')" :error="errors.rdpPort" error-testid="core-rdp-port-error">
+            <template #default="{ describedby, invalid }">
+              <input
+                id="core-rdpPort"
+                v-model="rdp.port"
+                class="input input-short"
+                type="text"
+                inputmode="numeric"
+                name="core-rdp-port"
+                autocomplete="off"
+                :aria-describedby="describedby"
+                :aria-invalid="invalid"
+                data-testid="core-rdp-port"
+                @input="onInput('rdpPort')"
+                @blur="onBlur('rdpPort')"
+              />
+            </template>
+          </FormField>
         </div>
       </details>
     </template>

@@ -4,16 +4,22 @@
 // state of its link in words and an icon (colour only repeats them). Its actions are plain buttons whose description
 // is the row's name: "Use" for another core, "Remove…" for a registered one (the local core is found again at every
 // start and cannot be removed), "Pair again…" for a WSS core whose certificate or key is no longer accepted,
-// "Forwarding…" for an SSH core (CoreForwardingDialog.vue). "Add a core…" opens the registration. Removing asks first
-// (CoreRemoveConfirm.vue).
+// "Forwarding…" for an SSH core (CoreForwardingDialog.vue), "End all and stop…" for a core the window is linked to
+// (CoreStopConfirm.vue: everything running on the core ends, then the core stops), "Try again" for a core that stopped
+// (`core_link_retry`). "Add a core…" opens the registration. Removing and stopping ask first.
+//
+// Whether the window links a registered core at every start is a switch on its row (forms/switch: a native checkbox
+// with the `switch` attribute, `role="switch"` where the WebView does not know it), applied at once and kept
+// (`core_set_connect_at_start`); it takes effect at the window's next start, which the hint under the list says. The
+// local core is linked at every start by the window itself: its row says so, without a switch.
 //
 // An SSH core's row says what its link forwards to the jumphost (X11, untrusted or trusted, and the SSH agent; a
 // warning for what gives the jumphost something of this computer) and, while the link is up and forwards X11, whether
 // a display came. A changed forwarding applies at the core's next link: when the window holds a link to it now, the row
 // says so and offers "Link again now" until the core is linked again.
 //
-// Every row says the state of the window's link to its core (the window holds links to several cores at once), whether
-// the window links it at every start or only when it is used, and the core's login when the window knows it (signed in
+// Every row says the state of the window's link to its core (the window holds links to several cores at once) and the
+// core's login when the window knows it (signed in
 // as whom, through which core after a single sign-on, not signed in, in need of a new login). The row of the core in
 // use also says its single sign-on while it runs or when it failed, and lists its agent CLIs: installed or not, logged
 // in or not, and what to do on the core's computer when a launch would be refused.
@@ -22,7 +28,7 @@
 // change of the work mode.
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { asApiError, coresApi, type CoreRow, type SetForwardingResult } from '../api'
+import { asApiError, coresApi, type CoreRow, type EndAllAndStopResult, type SetForwardingResult } from '../api'
 import { agentClis, cliAdvice, cliStateText, cliTone, readAgentClis } from '../agent-clis'
 import { coreAddress, coreErrorText, coreLabel, coreLogin, namedText, cores, delegationShown, delegationText, delegationTone, linkReasonOf, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
 import type { CoreLinkState } from '../api'
@@ -31,12 +37,13 @@ import { app } from '../state'
 import CoreAddDialog from './CoreAddDialog.vue'
 import CoreForwardingDialog from './CoreForwardingDialog.vue'
 import CoreRemoveConfirm from './CoreRemoveConfirm.vue'
+import CoreStopConfirm from './CoreStopConfirm.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 
 const emit = defineEmits<{ under: [open: boolean] }>()
 const { t, te } = useI18n()
 
-const TRANSPORT_ICON: Record<CoreRow['transport'], IconName> = { local: 'monitor', wss: 'globe', ssh: 'terminal' }
+const TRANSPORT_ICON: Record<CoreRow['transport'], IconName> = { local: 'monitor', wss: 'globe', ssh: 'terminal', rdp: 'appWindow' }
 const LINK_ICON: Record<string, IconName> = { success: 'check', neutral: 'refresh', warning: 'alert', danger: 'alert' }
 const LOGIN_ICON: Record<string, IconName> = { signed_in: 'user', signed_out: 'user', needs_login: 'alert' }
 const CLI_ICON: Record<string, IconName> = { success: 'check', warning: 'alert', neutral: 'question' }
@@ -61,6 +68,10 @@ const problem = ref<string | null>(null)
 /** What the last action did, in words (a live status inside the dialog: an announcement would wait for it to close). */
 const done = ref('')
 const removing = ref<CoreRow | null>(null)
+const stopping = ref<CoreRow | null>(null)
+/** The core whose "link at every start" is being kept, by id; the core whose stopped link is being linked again. */
+const savingStart = ref<string | null>(null)
+const retrying = ref<string | null>(null)
 const forwarding = ref<CoreRow | null>(null)
 /** The cores whose forwarding changed while the window held a link to them, by id, with the link they had then: that
  *  link keeps the old settings. Each one is forgotten when its core is linked again. */
@@ -114,6 +125,10 @@ const failedOf = (row: CoreRow) => {
   const s = rowLink(row)
   return s.state === 'failed' ? s : null
 }
+/** The window is linked to the row's core now, so it may end everything there and stop it. */
+const stoppable = (row: CoreRow) => rowLink(row).state === 'linked'
+/** The row's core stopped: the window does not link it again by itself. */
+const stopped = (row: CoreRow) => failedOf(row)?.code === 'core_link_stopped'
 const repairable = (row: CoreRow) => row.transport === 'wss' && REPAIR.includes(failedOf(row)?.code ?? '')
 /** The single sign-on of the core in use, on its row: while it runs, when it failed, or when the login line does not
  *  already say through which core it signed in. */
@@ -185,6 +200,73 @@ async function linkAgain(row: CoreRow): Promise<void> {
   }
 }
 
+/** Keeps whether the window links the core at every start; the switch goes back when the window refuses. */
+async function setAtStart(row: CoreRow, e: Event): Promise<void> {
+  const box = e.target as HTMLInputElement
+  const want = box.checked
+  if (savingStart.value) {
+    box.checked = !want
+    return
+  }
+  problem.value = null
+  done.value = ''
+  savingStart.value = row.id
+  try {
+    cores.view = await coresApi.setConnectAtStart(row.id, want)
+    done.value = t(want ? 'cores.list.atStartSaved' : 'cores.list.whenUsedSaved', { name: coreLabel(t, row) })
+  } catch (err) {
+    box.checked = !want
+    problem.value = coreErrorText(t, te, asApiError(err))
+  } finally {
+    savingStart.value = null
+  }
+}
+
+/** Links a core that stopped again (`core_link_retry`): where linking starts the core, it is started. */
+async function retryStopped(row: CoreRow): Promise<void> {
+  if (retrying.value) return
+  problem.value = null
+  done.value = ''
+  retrying.value = row.id
+  try {
+    await coresApi.retryLink(row.id)
+  } catch (e) {
+    problem.value = coreErrorText(t, te, asApiError(e))
+  } finally {
+    retrying.value = null
+  }
+}
+
+function openStop(row: CoreRow): void {
+  stopping.value = row
+  emit('under', true)
+}
+
+/** What "end all and stop" ended, in words: "agents: 1, SSH sessions: 2"; the kinds with none are left out. */
+function endedText(result: EndAllAndStopResult): string {
+  const KINDS = ['agents', 'ssh', 'rdp', 'vnc', 'web', 'display', 'holds'] as const
+  return KINDS.filter((k) => result.ended[k] > 0)
+    .map((k) => t(`cores.stop.count.${k}`, { n: result.ended[k] }))
+    .join(', ')
+}
+
+async function stoppedCore(result: EndAllAndStopResult): Promise<void> {
+  const row = stopping.value!
+  stopping.value = null
+  const list = endedText(result)
+  done.value = list ? namedText(t, 'cores.stop.done', row, 'name', { ended: list }) : namedText(t, 'cores.stop.doneNothing', row, 'name')
+  // The row says the core stopped once the window hears it; its "Try again" then takes the keyboard.
+  await closed(null)
+  await nextTick()
+  document.querySelector<HTMLElement>(`#${rowId(row)} [data-testid=core-row-retry]`)?.focus()
+}
+
+async function cancelStop(): Promise<void> {
+  const id = stopping.value ? rowId(stopping.value) : ''
+  stopping.value = null
+  await closed(document.querySelector<HTMLElement>(`#${id} [data-testid=core-stop-entry]`))
+}
+
 function openRemove(row: CoreRow): void {
   removing.value = row
   emit('under', true)
@@ -248,9 +330,23 @@ async function cancelAdd(): Promise<void> {
             <span>{{ transportText(t, row) }}</span>
             <template v-if="coreAddress(row)"><span aria-hidden="true"> · </span><span class="core-literal" data-testid="core-row-address">{{ coreAddress(row) }}</span></template>
           </p>
-          <p class="core-row-meta" data-testid="core-row-start" :data-connect-at-start="row.connect_at_start">
-            {{ row.connect_at_start ? t('cores.list.atStart') : t('cores.list.whenUsed') }}
+          <!-- The local core is linked at every start by the window itself; a registered core has a switch. -->
+          <p v-if="row.transport === 'local'" class="core-row-meta" data-testid="core-row-start" :data-connect-at-start="row.connect_at_start">
+            {{ t('cores.list.atStart') }}
           </p>
+          <label v-else class="choice core-row-start" data-testid="core-row-start" :data-connect-at-start="row.connect_at_start">
+            <input
+              type="checkbox"
+              switch
+              role="switch"
+              :checked="row.connect_at_start"
+              :aria-describedby="`${rowId(row)}-name cores-at-start-hint`"
+              :aria-disabled="savingStart === row.id || undefined"
+              data-testid="core-at-start"
+              @change="setAtStart(row, $event)"
+            />
+            <span>{{ t('cores.list.atStartSwitch') }}</span>
+          </label>
           <p class="core-row-link" :data-tone="rowLink(row).state === 'none' ? 'neutral' : linkTone(rowLink(row))" data-testid="core-row-link" :data-state="rowLink(row).state">
             <Icon :name="rowLink(row).state === 'none' ? 'dot' : LINK_ICON[linkTone(rowLink(row))]" />
             <span>
@@ -329,6 +425,17 @@ async function cancelAdd(): Promise<void> {
             <Icon name="play" />{{ activating === row.id ? t('cores.list.switching') : t('cores.list.use') }}
           </button>
           <button
+            v-if="stopped(row)"
+            type="button"
+            class="btn btn-sm"
+            :aria-describedby="`${rowId(row)}-name`"
+            :aria-disabled="retrying !== null"
+            data-testid="core-row-retry"
+            @click="retryStopped(row)"
+          >
+            <Icon name="refresh" />{{ retrying === row.id ? t('cores.failed.retrying') : t('cores.failed.retry') }}
+          </button>
+          <button
             v-if="row.transport === 'ssh'"
             type="button"
             class="btn btn-sm"
@@ -338,6 +445,17 @@ async function cancelAdd(): Promise<void> {
             @click="openForwarding(row)"
           >
             <Icon name="sliders" />{{ t('cores.forwarding.entry') }}
+          </button>
+          <button
+            v-if="stoppable(row)"
+            type="button"
+            class="btn btn-sm"
+            aria-haspopup="dialog"
+            :aria-describedby="`${rowId(row)}-name`"
+            data-testid="core-stop-entry"
+            @click="openStop(row)"
+          >
+            <Icon name="power" />{{ t('cores.stop.entry') }}
           </button>
           <button
             v-if="row.transport !== 'local'"
@@ -356,6 +474,7 @@ async function cancelAdd(): Promise<void> {
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="cores-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
     <p class="setting-state" role="status" data-testid="cores-done">{{ done }}</p>
     <p v-if="rows.length > 1" class="field-hint">{{ t('cores.list.switchHint') }}</p>
+    <p v-if="rows.some((r) => r.transport !== 'local')" id="cores-at-start-hint" class="field-hint" data-testid="cores-at-start-hint">{{ t('cores.list.atStartHint') }}</p>
     <div class="actions">
       <button ref="addButton" type="button" class="btn" aria-haspopup="dialog" data-testid="core-add" @click="openAdd()">
         <Icon name="plus" />{{ t('cores.list.add') }}
@@ -363,6 +482,7 @@ async function cancelAdd(): Promise<void> {
     </div>
   </section>
   <CoreForwardingDialog v-if="forwarding" :key="forwarding.id" :core="forwarding" @cancel="cancelForwarding" @saved="forwardingSaved" />
+  <CoreStopConfirm v-if="stopping" :key="stopping.id" :core="stopping" @cancel="cancelStop" @stopped="stoppedCore" />
   <CoreRemoveConfirm v-if="removing" :key="removing.id" :core="removing" @cancel="cancelRemove" @removed="removedCore" />
   <CoreAddDialog v-if="adding" :preset="adding.preset" @close="cancelAdd" @done="addDone" />
 </template>

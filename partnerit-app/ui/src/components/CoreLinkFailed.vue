@@ -1,10 +1,12 @@
 <script setup lang="ts">
 // The screen shown while the window cannot link its PartnerIT core (`app_state.core` `failed`): the core could not be
-// started or linked, or a link that was up has ended (`core_link_lost`). It names the core and says why in words
+// started or linked, or a link that was up has ended (`core_link_lost`), or the core stopped (`core_link_stopped`: a
+// person's "end all and stop", a stop signal, a change of its work mode). It names the core and says why in words
 // (`cores.link.<code>`); the window's English detail is under "Technical details", folded. After a takeover the
 // reason names the other window and how it is linked (`taken_over`), so the detail, which says only that in
 // English, is left out. The actions:
-//   - "Try again" links the same core again (`core_link_retry`: the settings file is not rewritten); after another
+//   - "Try again" links the core in use again (`core_link_retry`: the settings file is not rewritten; a
+//     stopped core is started again where linking starts it, and linked when it runs); after another
 //     window took the core over (`core_link_taken_over`) the same command takes it back, and the button says so: the
 //     other window then loses the core, as this one did;
 //   - "Pair again…" for a WSS core whose certificate is not the pinned one or whose key it no longer accepts: the
@@ -16,7 +18,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreLinkState } from '../api'
-import { activeCore, coreAddress, coreErrorText, coreLabel, linkReasonOf, transportText } from '../cores'
+import { activeCore, coreAddress, coreErrorText, coreLabel, LINK_ENDED, linkReasonOf, transportText } from '../cores'
 import { ui } from '../panels'
 import { app } from '../state'
 import CoreAddDialog from './CoreAddDialog.vue'
@@ -28,9 +30,15 @@ const { t, te } = useI18n()
 const REPAIR = ['untrusted_certificate', 'window_key_not_accepted']
 
 const failed = computed(() => app.state!.core as Extract<CoreLinkState, { state: 'failed' }>)
-const lost = computed(() => failed.value.code === 'core_link_lost')
 const takenOver = computed(() => failed.value.code === 'core_link_taken_over')
-const title = computed(() => t(takenOver.value ? 'cores.failed.takenTitle' : lost.value ? 'cores.failed.lostTitle' : 'cores.failed.title'))
+/** A link that was up and ended (lost, taken over, the core stopped): a warning, not a fault to repair. */
+const ended = computed(() => LINK_ENDED.includes(failed.value.code))
+const TITLES: Record<string, string> = {
+  core_link_lost: 'cores.failed.lostTitle',
+  core_link_taken_over: 'cores.failed.takenTitle',
+  core_link_stopped: 'cores.failed.stoppedTitle',
+}
+const title = computed(() => t(TITLES[failed.value.code] ?? 'cores.failed.title'))
 const core = computed(() => activeCore())
 const address = computed(() => (core.value ? coreAddress(core.value) : null))
 const repairable = computed(() => core.value?.transport === 'wss' && REPAIR.includes(failed.value.code))
@@ -78,7 +86,7 @@ function openCores(): void {
           {{ transportText(t, core) }}<template v-if="address"><span aria-hidden="true"> · </span><span class="core-literal">{{ address }}</span></template>
         </dd>
       </dl>
-      <div class="message" :data-tone="lost || takenOver ? 'warning' : 'danger'" data-testid="core-failed-reason">
+      <div class="message" :data-tone="ended ? 'warning' : 'danger'" data-testid="core-failed-reason">
         <Icon name="alert" />
         <div class="stack">
           <p data-testid="core-failed-why">{{ linkReasonOf(t, te, failed) }}</p>

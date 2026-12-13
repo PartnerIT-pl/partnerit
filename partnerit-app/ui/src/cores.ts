@@ -114,15 +114,21 @@ export function coreLinkDown(core: string | null | undefined): boolean {
   return row?.link?.state === 'failed' && Boolean(row.link.reconnect)
 }
 
-/** Where the core is, as one literal:`account@host:port` for WSS, the destination for SSH; none for the local core. */
+/** Where the core is, as one literal: `account@host:port` for WSS and RDP, the destination for SSH; none for the local core. */
 export function coreAddress(row: CoreRow): string | null {
-  if (row.transport === 'wss') return `${row.account ?? ''}@${row.host ?? ''}${row.port ? `:${row.port}` : ''}`
+  if (row.transport === 'wss' || row.transport === 'rdp') return `${row.account ?? ''}@${row.host ?? ''}${row.port ? `:${row.port}` : ''}`
   if (row.transport === 'ssh') return row.destination ?? null
   return null
 }
 
-/** How the core is reached, in words: "On this computer", "Over the web (WSS)", "Over SSH". */
+/** How the core is reached, in words: "Locally", "Over the web (WSS)", "Over SSH", "Over RDP". */
 export const transportText = (t: T, row: CoreRow): string => t(`cores.transport.${row.transport}`)
+
+/**
+ * The failures that end a link which was up, without a retry by the window: it was lost, another window took the core
+ * over, or the core stopped. They need the person's attention (a warning), not a repair (danger).
+ */
+export const LINK_ENDED = ['core_link_lost', 'core_link_taken_over', 'core_link_stopped']
 
 /** The tone of a link state: the colour that repeats its words and icon. */
 export function linkTone(s: CoreLinkState | undefined): 'success' | 'neutral' | 'warning' | 'danger' {
@@ -132,7 +138,7 @@ export function linkTone(s: CoreLinkState | undefined): 'success' | 'neutral' | 
     case 'connecting':
       return 'neutral'
     case 'failed':
-      return s.code === 'core_link_lost' || s.code === 'core_link_taken_over' ? 'warning' : 'danger'
+      return LINK_ENDED.includes(s.code) ? 'warning' : 'danger'
     default:
       return 'warning'
   }
@@ -140,12 +146,14 @@ export function linkTone(s: CoreLinkState | undefined): 'success' | 'neutral' | 
 
 /**
  * The link state in two or three words, for the status bar and the list: "Linked", "Linking…", "Link lost", "Linking
- * again…" (a broken link the window links again by itself), "In another window" (another window took the core over).
+ * again…" (a broken link the window links again by itself), "In another window" (another window took the core over),
+ * "Stopped" (the core stopped).
  */
 export function linkShort(t: T, s: CoreLinkState | undefined): string {
   if (!s) return t('cores.state.none')
   if (s.state === 'failed' && s.reconnect) return t('cores.state.reconnecting')
   if (s.state === 'failed' && s.code === 'core_link_taken_over') return t('cores.state.takenOver')
+  if (s.state === 'failed' && s.code === 'core_link_stopped') return t('cores.state.stopped')
   if (s.state === 'failed') return s.code === 'core_link_lost' ? t('cores.state.lost') : t('cores.state.failed')
   return t(`cores.state.${s.state}`)
 }
@@ -155,7 +163,7 @@ export function linkReason(t: T, te: Te, code: string): string {
   return te(`cores.link.${code}`) ? t(`cores.link.${code}`) : t('cores.link.other', { code })
 }
 
-const TAKEN_VIA = ['ssh', 'wss', 'tls', 'local']
+const TAKEN_VIA = ['ssh', 'wss', 'tls', 'rdp', 'local']
 
 /**
  * Why a link failed, from its whole state: after a takeover it names the other window and how it is linked, as the

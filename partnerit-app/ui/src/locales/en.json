@@ -149,7 +149,8 @@
     "display_not_shown": "This display session is not shown in a tab or a window.",
     "invalid_program": "The programs of this display session have no name the window can remember.",
     "window_failed": "The separate window could not be opened ({detail}).",
-    "not_a_display_window": "This window shows no display session."
+    "not_a_display_window": "This window shows no display session.",
+    "not_current_window": "Another PartnerIT window is linked to this core now, so only that window can stop it."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -1288,6 +1289,7 @@
       "presentedFingerprint": "Presented now",
       "fingerprint": "Fingerprint of the certificate",
       "passwordText": "An agent is connecting to {target}. The agent named the account; you type the password.",
+      "linkPasswordText": "The window is linking the PartnerIT core “{core}” over RDP and signs in to {target} with this account. You type its password.",
       "label": {
         "server": "Server",
         "computer": "Computer",
@@ -1611,7 +1613,8 @@
     "transport": {
       "local": "Locally",
       "wss": "Over the web (WSS)",
-      "ssh": "Over SSH"
+      "ssh": "Over SSH",
+      "rdp": "Over RDP"
     },
     "state": {
       "none": "Not linked",
@@ -1620,7 +1623,8 @@
       "failed": "Not linked",
       "lost": "Link lost",
       "reconnecting": "Linking again…",
-      "takenOver": "In another window"
+      "takenOver": "In another window",
+      "stopped": "Stopped"
     },
     "link": {
       "core_other_mode": "This core works in another work mode or with another server than this window, so the window does not use it.",
@@ -1645,7 +1649,19 @@
       "ssh_unreachable": "ssh could not reach the jumphost.",
       "remote_core_missing": "partnerit-core is not installed on the jumphost, or it is not on the path of its non-interactive logins.",
       "ssh_askpass_unavailable": "The window could not start the way ssh asks you for passwords, so it did not run ssh.",
-      "transport_off": "The core does not accept links of this kind: its switch for this way of linking is off."
+      "transport_off": "The core does not accept links of this kind: its switch for this way of linking is off.",
+      "core_link_stopped": "The core stopped, so the window is no longer linked to it.",
+      "rdp_invalid_target": "The Windows computer's address cannot be used for RDP.",
+      "rdp_unreachable": "The Windows computer could not be reached over RDP.",
+      "rdp_timed_out": "The Windows computer did not answer in time.",
+      "rdp_certificate_refused": "The Windows computer's certificate was not accepted, so the window did not sign in.",
+      "rdp_certificate_changed": "The Windows computer presented another certificate than the one this window trusts.",
+      "rdp_auth_failed": "Windows did not accept the account or its password.",
+      "rdp_account_restricted": "Windows does not let this account sign in over RDP now.",
+      "rdp_cancelled": "The sign-in to Windows was cancelled.",
+      "rdp_nla_unavailable": "The Windows computer does not offer Network Level Authentication, which the window requires.",
+      "rdp_failed": "The RDP connection to the Windows computer failed.",
+      "rdp_worker_unavailable": "The window could not start the PartnerIT core in the account's Windows session."
     },
     "indicator": {
       "label": "Core",
@@ -1680,8 +1696,11 @@
         "trustedWarning": "Trusted forwarding lets programs on the jumphost read what you type and what is on your screen. Turn it on only for a jumphost you trust; untrusted forwarding is the safer choice."
       },
       "atStart": "Linked at every start of the window",
-      "whenUsed": "Linked when you use it",
-      "switchedLocal": "The window now uses the core on this computer."
+      "switchedLocal": "The window now uses the core on this computer.",
+      "atStartSwitch": "Link at every start of the window",
+      "atStartHint": "Linking at every start applies from the next start of the window; the links open now stay as they are.",
+      "atStartSaved": "“{name}” will be linked at every start of the window, from the next start.",
+      "whenUsedSaved": "From the next start of the window, “{name}” will be linked when you use it."
     },
     "register": {
       "choose": {
@@ -1701,6 +1720,10 @@
         "ssh": {
           "title": "On another computer, over SSH",
           "hint": "The window logs in with ssh and links the core there."
+        },
+        "rdp": {
+          "title": "On a Windows computer, over RDP",
+          "hint": "The window signs in to your Windows account over RDP and links the core in that session."
         }
       },
       "local": {
@@ -1749,13 +1772,15 @@
         "choose": "Continue",
         "local": "Look for the core",
         "wss": "Pair and add",
-        "ssh": "Add the core"
+        "ssh": "Add the core",
+        "rdp": "Add the core"
       },
       "busy": {
         "detect": "Looking for the core on this computer…",
         "pair": "Pairing… If a window is attached to that core, it is asked to confirm. This can take up to two minutes.",
         "add": "Adding the core…",
-        "link": "Linking the core over SSH… If ssh asks for a password, a code or to confirm the jumphost's key, a dialog opens for it."
+        "link": "Linking the core over SSH… If ssh asks for a password, a code or to confirm the jumphost's key, a dialog opens for it.",
+        "rdpLink": "Linking the core over RDP… A dialog asks for the account's password, and the first time for the computer's certificate."
       },
       "repair": {
         "title": "Pair again with “{name}”",
@@ -1763,7 +1788,21 @@
         "submit": "Pair again"
       },
       "atStart": "Link this core at every start",
-      "atStartHint": "The window then links it now and at every start, so its sessions and questions reach you while you use another core. Otherwise it is linked when you first use it."
+      "atStartHint": "The window then links it now and at every start, so its sessions and questions reach you while you use another core. Otherwise it is linked when you first use it.",
+      "rdp": {
+        "title": "Add a core on a Windows computer",
+        "intro": "The window signs in to the account over RDP and links the PartnerIT core in its session, starting the core when it does not run. It asks for the account's password, and the first time for the computer's certificate; no pairing code is needed.",
+        "host": "Windows computer",
+        "hostHint": "A DNS name or an IPv4 address, for example win11.example.test",
+        "hostMissing": "Enter the computer's name or address.",
+        "account": "Windows account",
+        "accountHint": "The account the core runs under: user, or DOMAIN\\user",
+        "accountMissing": "Enter the Windows account.",
+        "accountInvalid": "A Windows account is user or DOMAIN\\user, without characters such as / : * ? \" < > |.",
+        "nameHint": "Shown on the list of cores. Left empty: account{'@'}computer.",
+        "portHint": "3389, unless the computer's administrator gave you another one.",
+        "takeover": "Linking takes over this account's Windows session. If someone is signed in to the account at that computer, its screen locks and the session continues under the link."
+      }
     },
     "remove": {
       "title": "Remove the core “{name}”?",
@@ -1825,10 +1864,16 @@
         "ssh_unreachable": "Check the network, the jumphost's name and its SSH port, then try again.",
         "remote_core_missing": "Install partnerit-core on the jumphost, or add its directory to the PATH of non-interactive logins: ssh runs the command without a login shell, so settings made only in ~/.profile do not apply.",
         "ssh_askpass_unavailable": "Restart PartnerIT. If it happens again, install it anew: the window's helper for ssh's questions (partnerit-askpass) may be missing.",
-        "transport_off": "On the jumphost, turn the switch on in the core's core.toml (ssh = true for SSH, wss = true for the web) and restart the core, or reach the core another way."
+        "transport_off": "On the jumphost, turn the switch on in the core's core.toml (ssh = true for SSH, wss = true for the web) and restart the core, or reach the core another way.",
+        "core_link_stopped": "The window does not link a stopped core by itself. Try again to link it anew.",
+        "rdp_auth_failed": "Check the account, and its domain if it has one, then try again: the password is asked anew.",
+        "rdp_unreachable": "Check that the computer is on, that Remote Desktop is enabled there and that its port can be reached, then try again.",
+        "rdp_certificate_changed": "If the computer's certificate was replaced for a reason you know, try again and trust the new one. Otherwise ask the computer's administrator first.",
+        "rdp_worker_unavailable": "Install partnerit-core on the Windows computer for this account, then try again."
       },
       "takenTitle": "This core is in use in another window",
-      "takeBack": "Use the core here"
+      "takeBack": "Use the core here",
+      "stoppedTitle": "The PartnerIT core stopped"
     },
     "login": {
       "signedIn": "Signed in as {name}",
@@ -1883,6 +1928,7 @@
         "ssh": "linked over SSH",
         "wss": "linked over the web (WSS)",
         "tls": "linked over the web (TLS)",
+        "rdp": "linked over RDP",
         "local": "on the core's own computer",
         "other": "linked over {transport}"
       }
@@ -1912,6 +1958,37 @@
       "relink": "Link again now",
       "relinking": "Linking again…",
       "relinked": "“{name}” is being linked again with the new forwarding."
+    },
+    "stop": {
+      "entry": "End all and stop…",
+      "title": "End everything on “{name}” and stop the core?",
+      "titleLocal": "End everything on the core on this computer and stop it?",
+      "ends": "Everything that runs on this core ends:",
+      "what": {
+        "agents": "the agents and their programs",
+        "terminals": "the terminals and SSH sessions",
+        "desktops": "the RDP, VNC and web sessions",
+        "display": "the display sessions",
+        "holds": "the commands waiting for your approval, which are refused"
+      },
+      "then": "Then the core stops. The window shows it as stopped and links it again only when you choose Try again.",
+      "lost": "Work that has not been saved in those programs is lost.",
+      "ok": "End all and stop",
+      "busy": "Ending everything on the core…",
+      "scroll": "What ending all and stopping does",
+      "done": "“{name}” was stopped. Ended: {ended}.",
+      "doneLocal": "The core on this computer was stopped. Ended: {ended}.",
+      "doneNothing": "“{name}” had nothing running and was stopped.",
+      "doneNothingLocal": "The core on this computer had nothing running and was stopped.",
+      "count": {
+        "agents": "agents: {n}",
+        "ssh": "SSH sessions: {n}",
+        "rdp": "RDP sessions: {n}",
+        "vnc": "VNC sessions: {n}",
+        "web": "web sessions: {n}",
+        "display": "display sessions: {n}",
+        "holds": "commands refused: {n}"
+      }
     }
   },
   "coreLink": {

@@ -174,10 +174,13 @@ export interface RefusedStep {
   summary: string
 }
 
-/** One core on the window's list (src-tauri/src/cores.rs). The local core has the id `local` and no name. */
+/**
+ * One core on the window's list (src-tauri/src/cores.rs). The local core has the id `local` and no name. An RDP core
+ * (`rdp:{account}@{host}:{port}`) has `host`, `port` and `account`, as a WSS core has.
+ */
 export interface CoreRow {
   id: string
-  transport: 'local' | 'wss' | 'ssh'
+  transport: 'local' | 'wss' | 'ssh' | 'rdp'
   name: string | null
   active: boolean
   host?: string
@@ -245,6 +248,18 @@ export interface SshCoreRequest {
   connectAtStart?: boolean
 }
 
+/** A core on a Windows computer, linked over a channel of an RDP connection to the account's session (`core_register_rdp`). */
+export interface RdpCoreRequest {
+  name?: string
+  host: string
+  /** Default 3389. */
+  port?: number
+  /** The Windows account, `user` or `DOMAIN\user`. */
+  account: string
+  activate?: boolean
+  connectAtStart?: boolean
+}
+
 /** What `core_set_forwarding` answers: the new settings apply at the core's next link, not to the link that is up. */
 export interface SetForwardingResult {
   applies: 'next_link'
@@ -260,6 +275,12 @@ export interface CoreX11Notice {
   trust: 'untrusted' | 'trusted'
 }
 
+/** What "end all and stop" ended, by kind, before the core stopped (`core_end_all_and_stop`). */
+export interface EndAllAndStopResult {
+  ended: { agents: number; ssh: number; rdp: number; vnc: number; web: number; display: number; holds: number }
+  stopping: true
+}
+
 /** The window's list of cores (src-tauri/src/cores.rs). */
 export const coresApi = {
   list: () => invoke<CoresView>('cores_list'),
@@ -267,6 +288,13 @@ export const coresApi = {
   /** Pairs with the typed one-time code; errors: the handshake's codes (`wrong_pairing_code`, `untrusted_certificate`, …). */
   registerWss: (core: WssCoreRequest, code: string) => invoke<CoresView>('core_register_wss', { core, code }),
   registerSsh: (core: SshCoreRequest) => invoke<CoresView>('core_register_ssh', { core }),
+  /**
+   * Registers a core on a Windows computer reached over RDP. When it becomes the active core the window links it at
+   * once: the computer's certificate and the account's password are asked as RDP questions (`rdp-prompts` under the
+   * core's id, RdpPromptDialog.vue). Errors: `core_host_invalid`, `core_account_invalid`, `core_port_invalid`,
+   * `core_name_invalid`.
+   */
+  registerRdp: (core: RdpCoreRequest) => invoke<CoresView>('core_register_rdp', { core }),
   /**
    * Changes the forwarding of a registered SSH core; each setting only when given (`forwardX11` and `x11Trusted`: off,
    * untrusted `-X`, trusted `-Y`; trust is kept only while X11 forwarding is on). Applies at the next link (`applies`);
@@ -285,7 +313,7 @@ export const coresApi = {
    * unless this window is the one it is linked to. Afterwards the core's link is `failed` with the code
    * `core_link_stopped` and does not reconnect; `retryLink(id)` links the core again when it runs.
    */
-  endAllAndStop: (core?: string) => invoke<{ ended: Record<string, number>; stopping: true }>('core_end_all_and_stop', on(core)),
+  endAllAndStop: (core?: string) => invoke<EndAllAndStopResult>('core_end_all_and_stop', on(core)),
   /** Revokes the window's key on the core, then removes it; `core_not_unpaired` when the core cannot be reached and `force` is not set. */
   unregister: (id: string, force = false) => invoke<{ revoked: boolean }>('core_unregister', { id, force }),
   activate: (id: string) => invoke<CoresView>('core_activate', { id }),

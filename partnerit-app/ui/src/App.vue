@@ -132,7 +132,9 @@ watch(
   <SshLinkPromptDialog v-if="app.state" />
   <!-- A question of the linked core (a pairing to confirm) can come on any screen. -->
   <CoreQuestionDialog v-if="app.state" />
-  <RdpPromptDialog v-if="app.state?.screen === 'workspace'" />
+  <!-- An RDP question: of a session in the workspace, or of the window's RDP link to a core on any screen (the
+       registration of an RDP core, the start, the login screen while the link is made again). -->
+  <RdpPromptDialog v-if="app.state" />
   <VncPromptDialog v-if="app.state?.screen === 'workspace'" />
   <WebPromptDialog v-if="app.state?.screen === 'workspace'" />
   <!-- The settings open from the workspace (the account menu) and from the login screen. -->

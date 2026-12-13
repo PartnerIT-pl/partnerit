@@ -729,6 +729,27 @@
   color: var(--text-muted);
 }
 
+/* "Link at every start" of a registered core: a switch at the size of the row's other lines. The native switch is
+   wider than a checkbox; where the WebView has none it is a checkbox with `role="switch"`. */
+.core-row-start {
+  align-self: flex-start;
+  min-block-size: var(--target-size);
+  font-size: var(--text-sm);
+}
+
+.core-row-start > input[type='checkbox'][switch] {
+  inline-size: 1.8em;
+}
+
+/* What "end all and stop" ends: a plain list in the question's text. */
+.core-stop-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: var(--space-4);
+}
+
 /* A changed forwarding waits for the next link: the sentence, and "Link again now" under it. */
 .core-row-relink {
   display: flex;
@@ -815,6 +836,23 @@
 
 /* A small window or large text: the actions go under the row's words. */
 @media (max-width: 48rem) {
+  .core-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .core-row-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}
+
+/* The list in a narrow place (the settings dialog): the actions go under the row's words, so names and addresses keep
+   the row's width. Container queries are an enhancement; without them the window's width decides, as above. */
+.core-list {
+  container-type: inline-size;
+}
+
+@container (max-width: 44rem) {
   .core-row {
     grid-template-columns: auto minmax(0, 1fr);
   }
