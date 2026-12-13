@@ -13,7 +13,9 @@
 //! The server is started with `-displayfd 3` and reports its display number through a pipe as soon as it accepts
 //! clients (46 to 68 ms in the spike); only then do programs get `DISPLAY=:<n>` and `XAUTHORITY=<dir>/xauth`. It runs in
 //! a session of its own, so a signal meant for the core's terminal does not reach it; the core stops it with SIGTERM
-//! (and SIGKILL after a grace time) and removes the directory.
+//! (and SIGKILL after a grace time) and removes the directory. It is tied to the core's life as well: on Linux the
+//! server asks for SIGKILL when the thread that started it ends (`PR_SET_PDEATHSIG`), and that thread lives as long as
+//! the display does, so a core that is killed or panics does not leave its server running until the next start's sweep.
 //!
 //! The X sockets (`/tmp/.X11-unix/X<n>` and its abstract twin) cannot be moved into the private directory: Xvnc has no
 //! option for it. Other accounts of a shared computer see them by name; only the cookie keeps them out.
@@ -202,9 +204,13 @@ fn start_in(program: &Path, request: &StartRequest<'_>) -> Result<Box<dyn Runnin
         .stderr(Stdio::from(err))
         .current_dir(dir);
     // SAFETY: only async-signal-safe calls between fork and exec: the pipe's write end becomes descriptor 3 without
-    // close-on-exec, and the server gets a session of its own.
+    // close-on-exec, the server gets a session of its own and, on Linux, asks to be killed with its parent thread.
     unsafe {
         cmd.pre_exec(move || {
+            #[cfg(target_os = "linux")]
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
             if write_fd == 3 {
                 if libc::fcntl(3, libc::F_SETFD, 0) == -1 {
                     return Err(std::io::Error::last_os_error());
@@ -216,7 +222,24 @@ fn start_in(program: &Path, request: &StartRequest<'_>) -> Result<Box<dyn Runnin
             Ok(())
         });
     }
-    let mut child = cmd.spawn().map_err(|e| StartError::Failed(format!("{}: {e}", program.display())))?;
+    // The parent-death signal follows the THREAD that forked the server, not the process: a thread of a pool that ends
+    // after it has been idle would kill the server. So a thread of its own forks it and waits until the display ends
+    // (its sender is dropped by `stop` or with the display); the thread ends at the latest with the process.
+    let (spawned_tx, spawned_rx) = std::sync::mpsc::channel();
+    let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("xvnc-parent".into())
+        .spawn(move || {
+            let spawned = cmd.spawn();
+            let started = spawned.is_ok();
+            let _ = spawned_tx.send(spawned);
+            if started {
+                let _ = hold_rx.recv();
+            }
+        })
+        .map_err(io("the thread that starts the server"))?;
+    let spawned = spawned_rx.recv().map_err(|_| StartError::Failed("the thread that starts the server ended".into()))?;
+    let mut child = spawned.map_err(|e| StartError::Failed(format!("{}: {e}", program.display())))?;
     drop(write);
     let number = match read_number(&read, START_LIMIT).and_then(|n| wait_for(&socket, SOCKET_WAIT).map(|_| n)) {
         Ok(n) => n,
@@ -229,7 +252,7 @@ fn start_in(program: &Path, request: &StartRequest<'_>) -> Result<Box<dyn Runnin
     if let Some(id) = ServerId::of(child.id()) {
         let _ = fs::write(dir.join(PID), id.to_text());
     }
-    Ok(Box::new(Display { number, dir: dir.to_path_buf(), socket, cookie, child: Mutex::new(Some(child)) }))
+    Ok(Box::new(Display { number, dir: dir.to_path_buf(), socket, cookie, child: Mutex::new(Some(child)), _parent: Mutex::new(Some(hold_tx)) }))
 }
 
 /// The display number the server writes to its `-displayfd` (digits and a newline).
@@ -365,6 +388,8 @@ struct Display {
     cookie: PathBuf,
     /// Taken by the stop.
     child: Mutex<Option<Child>>,
+    /// Keeps the thread that forked the server alive (see `start_in`); dropped by the stop or with the display.
+    _parent: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl RunningDisplay for Display {

@@ -158,3 +158,8 @@ assets = [
 
 [package.metadata.generate-rpm.requires]
 glibc = "*"
+
+# Display sessions for programs with a graphical interface run TigerVNC's Xvnc (the deb recommends the same); without
+# it they are refused with the reason.
+[package.metadata.generate-rpm.recommends]
+tigervnc-server = "*"

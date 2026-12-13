@@ -99,3 +99,52 @@ unsafe fn libc_waitpid(pid: u32) {
     let mut status = 0;
     waitpid(pid as i32, &mut status, 1);
 }
+
+const CHILD_ENV: &str = "PARTNERIT_XVNC_DEATH_CHILD";
+
+/// Whether process `pid` runs (a zombie waiting for its reaper does not).
+fn runs(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|t| t.rsplit(')').next().is_some_and(|rest| !rest.trim_start().starts_with('Z')))
+}
+
+/// The "core" of the test below: this test binary run again. It starts a display, reports the server's pid and waits
+/// to be killed. It does nothing in an ordinary run.
+#[test]
+fn the_core_that_dies_with_its_display_running_helper() {
+    if std::env::var_os(CHILD_ENV).is_none() {
+        return;
+    }
+    let Some(source) = xvnc() else { return };
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("display-death");
+    let display = source.start(&StartRequest { dir: &dir, name: "PartnerIT test", width: 320, height: 240, person: false }).unwrap();
+    let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+    println!("XVNC-PID {}", pid.split_whitespace().next().unwrap());
+    std::thread::sleep(Duration::from_secs(120));
+    drop(display);
+}
+
+#[test]
+fn a_server_does_not_outlive_the_core_that_was_killed() {
+    if xvnc().is_none() {
+        return;
+    }
+    use std::io::{BufRead, BufReader};
+    let mut core = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "the_core_that_dies_with_its_display_running_helper", "--nocapture", "--test-threads=1"])
+        .env(CHILD_ENV, "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let out = BufReader::new(core.stdout.take().unwrap());
+    let pid: u32 = out.lines().map_while(Result::ok).find_map(|l| l.split_once("XVNC-PID ").and_then(|(_, p)| p.trim().parse().ok())).expect("the helper reports the server's pid");
+    assert!(runs(pid), "the server runs while its core does");
+    core.kill().unwrap();
+    core.wait().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while runs(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!runs(pid), "the server of a killed core ends with it");
+}

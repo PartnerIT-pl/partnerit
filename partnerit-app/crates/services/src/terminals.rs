@@ -171,7 +171,7 @@ fn windows_shell(path: Option<&std::ffi::OsStr>, system_root: Option<&std::ffi::
 pub fn terminal_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
     const COPIED: &[&str] = &[
         "HOME", "USER", "LOGNAME", "PATH", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LANGUAGE", "DISPLAY",
-        "WAYLAND_DISPLAY",
+        "WAYLAND_DISPLAY", "XAUTHORITY",
     ];
     let mut env = BTreeMap::new();
     for k in COPIED {
@@ -504,9 +504,11 @@ mod tests {
             "TMUX" => Some("/tmp/tmux-1000/default,1,0".into()),
             "TMUX_PANE" => Some("%1".into()),
             "LANG" => Some("pl_PL.UTF-8".into()),
+            "XAUTHORITY" => Some("/run/user/1000/xauth_fake".into()),
             "PATH" => Some(String::new()),
             _ => None,
         });
+        assert_eq!(env.get("XAUTHORITY").map(String::as_str), Some("/run/user/1000/xauth_fake"), "an inherited desktop needs its cookie file");
         assert_eq!(env.get("HOME").map(String::as_str), Some("/home/x"));
         assert_eq!(env.get("LANG").map(String::as_str), Some("pl_PL.UTF-8"));
         assert_eq!(env.get("TERM").map(String::as_str), Some("xterm-256color"));

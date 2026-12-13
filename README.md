@@ -768,11 +768,12 @@ first program that needs it (about 50 ms), on a Unix socket in the core's privat
 with its own cookie and the display number it picks itself; the program gets `DISPLAY` and `XAUTHORITY` of it, with no
 window manager. The core's own VNC client reads it, and the window opens it as a desktop view (`view.open` with
 `kind: "display"`, the list in the event `display_sessions`). A conversation's display session ends when the agent
-launch ends; all of them end with "end all", the end of the login and the core's stop, and the next start removes what a
-killed core left. Display sessions are on by default; the core's `display` setting (`--no-display`,
+launch ends; all of them end with "end all", the end of the login and the core's stop. On Linux an `Xvnc` is tied to the
+core's life (it is asked to end with the thread that started it, `PR_SET_PDEATHSIG`), so a core that is killed or panics
+does not leave it running; the next start still removes the directories such a core left. Display sessions are on by default; the core's `display` setting (`--no-display`,
 `PARTNERIT_CORE_DISPLAY=0` or `display = false` in a `core.toml`) switches them off.
-Without `Xvnc` (Debian and Ubuntu: `tigervnc-standalone-server`, Fedora and RHEL: `tigervnc-server`, Arch: `tigervnc`)
-programs start without a desktop, and an agent launch says why in its warnings. The X socket of a display
+Without `Xvnc` (Debian and Ubuntu: `tigervnc-standalone-server`, Fedora and RHEL: `tigervnc-server`, Arch: `tigervnc`; the
+`.deb` and `.rpm` of `partnerit-core` recommend it) programs start without a desktop, and an agent launch says why in its warnings. The X socket of a display
 (`/tmp/.X11-unix/X<n>`) is visible to other accounts of a shared computer; only the cookie keeps them out.
 
 *On Windows* the display session is the account's own interactive desktop, captured inside the core: Desktop
