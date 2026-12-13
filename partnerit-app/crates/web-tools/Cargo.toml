@@ -6,6 +6,11 @@ license.workspace = true
 publish.workspace = true
 description = "The tmux_web_* MCP tools: web sessions for agents with leases, the approval gate, the audit, secret control and the user's questions"
 
+# Test-only: `web_relay_asked` audit records, one per host a local session's browser asks the relay for (src/manager.rs). Turned on
+# only by the core's own `test-driver` feature (scripts/check-release-has-no-test-driver.sh refuses it in a release graph).
+[features]
+test-driver = []
+
 # Every dependency below but `psl` was already in the workspace's lock file.
 
 [dependencies]

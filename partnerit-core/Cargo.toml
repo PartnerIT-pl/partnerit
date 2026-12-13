@@ -20,8 +20,8 @@ path = "src/main.rs"
 [features]
 # Test-only: the `test_tool_call` command (src/test_driver.rs), a direct tool call without an agent. It turns on
 # `partnerit-mcp/test-driver`; partnerit-app/scripts/check-release-has-no-test-driver.sh fails when a default-feature
-# build has it. It also links `partnerit-ssh` for the type of the self-test's SSH isolation hook (src/test_driver.rs).
-test-driver = ["partnerit-mcp/test-driver", "dep:partnerit-ssh", "dep:partnerit-systems"]
+# build has it. It turns on `partnerit-services/test-driver` (the web tools' `web_relay_asked` records). It also links `partnerit-ssh` for the type of the self-test's SSH isolation hook (src/test_driver.rs).
+test-driver = ["partnerit-mcp/test-driver", "partnerit-services/test-driver", "dep:partnerit-ssh", "dep:partnerit-systems"]
 
 [[test]]
 name = "ssh_audit"

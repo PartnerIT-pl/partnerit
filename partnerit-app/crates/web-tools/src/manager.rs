@@ -2363,6 +2363,10 @@ impl WebManager {
     pub async fn relay_decide(&self, session: &str, token: &str, host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, RelayRefusal> {
         let s = self.local_session(session, token).ok_or(RelayRefusal { reason: "no_session" })?;
         let host = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
+        // Test-driver builds only: every host the browser asks for, recorded before the rule decides (the rule's quiet
+        // refusals and its allowances leave no record of their own). The e2e case `web-local` asserts on these records.
+        #[cfg(feature = "test-driver")]
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_relay_asked", json!({"host": host, "port": port}));
         if host.is_empty() || port == 0 {
             return Err(RelayRefusal { reason: "invalid_target" });
         }

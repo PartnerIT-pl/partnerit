@@ -172,9 +172,9 @@ check_package() {
     partnerit-core)
       # The core's test-only parts (src/test_driver.rs): the direct tool call and its two fixed conversations, the SSH
       # state, the isolated ssh's home, the agent start and state, and the options of the login's timers, the guard's wait
-      # and the core's HOME.
+      # and the core's HOME, and the web tools' `web_relay_asked` records (crates/web-tools/src/manager.rs).
       if grep -a -q -e 'test_tool_call' -e 'conv-core-test' -e 'second-core-test' -e 'test_ssh_state' -e 'test-ssh-home' \
-        -e 'test-login-tuning' -e 'test_agent_start' -e 'test_agent_state' -e 'test_observe_host' -e 'test-guard-wait' -e 'test-home' "$binary"; then
+        -e 'test-login-tuning' -e 'test_agent_start' -e 'test_agent_state' -e 'test_observe_host' -e 'test-guard-wait' -e 'test-home' -e 'web_relay_asked' "$binary"; then
         echo "FAIL: the executable $binary contains a test-only part of the core (test_driver.rs)"
         bad=1
       fi

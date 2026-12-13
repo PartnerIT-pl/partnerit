@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 description = "The application's services without a window: MCP host, gate, audit, leases, secrets, SSH/RDP/VNC/web, knowledge base, Beads, registry, synchronisation and agent launches, reaching a person only through a UiPort"
 
+# Test-only: passed on to the web tools (their `web_relay_asked` records); turned on only by the core's `test-driver` feature.
+[features]
+test-driver = ["partnerit-web-tools/test-driver"]
+
 [dependencies]
 partnerit-agents = { path = "../agents" }
 partnerit-approvals = { path = "../approvals" }

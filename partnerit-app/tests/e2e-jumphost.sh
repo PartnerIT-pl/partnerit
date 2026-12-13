@@ -1143,8 +1143,22 @@ web_window() {
     --option IdentityFile=/home/window/jh-key --option IdentitiesOnly=yes --option BatchMode=yes \
     --option StrictHostKeyChecking=accept-new --option UserKnownHostsFile=/home/window/known_hosts "$@"
 }
+# How long the browser of web-local sits idle after the page has loaded, in seconds; the hosts it asks the relay for in that
+# time are asserted on.
+WEB_LOCAL_IDLE=30
+# The hosts web-local accepts besides the approved test pages' host, with the reason (Chromium 156 of the test image, Debian
+# trixie; measured, see job-4lj.126). Chromium 159 asks for neither. Both are refused quietly by the relay rule's
+# BACKGROUND_HOSTS (crates/web-tools/src/relay_rule.rs); a host is added here only after it is shown that no switch or
+# preference of that Chromium stops it.
+#  - accounts.google.com: `ListAccounts` of the sign-in's cookie manager at start, repeated while it fails. The feature that
+#    skips it without a Google cookie (SkipListAccountsWithoutGaiaCookies) exists from Chromium 159; `signin.allowed`,
+#    `--allow-browser-signin=false` and the BrowserSignin policy do not stop it in 156.
+#  - update.googleapis.com: the component updater's check, started by the registration of the on-device model manifest
+#    component. `--disable-component-update`, `--disable-background-networking`, the ComponentUpdatesEnabled policy and its
+#    preference do not stop it in 156 (its binary has no "update checks are disabled" gate; 159 has it).
+WEB_LOCAL_TOLERATED_156="accounts.google.com update.googleapis.com"
 case_web_local() {
-  local out w on_client on_core foreign packets mac
+  local out w on_client on_core foreign packets mac asked strangers
   use_core td || return 1
   echo "# web-local: the client image with Chromium"
   printf 'FROM partnerit-jh-client:test\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium fonts-dejavu-core && rm -rf /var/lib/apt/lists/*\n' \
@@ -1162,7 +1176,7 @@ case_web_local() {
   stop_core operator
   web_window wl1.key --web-local /home/window/web-local "${CLIENT_PERSON[@]}" \
     --call test_tool_call "{\"tool\":\"tmux_web_open\",\"args\":{\"url\":\"http://$IP_WEB:8701/table\",\"purpose\":\"read the test pages\",\"placement\":\"local\"}}" \
-    --call test_tool_call '{"tool":"tmux_web_snapshot"}' --hold 6 >"$WORK/web-local.json" 2>&1 &
+    --call test_tool_call '{"tool":"tmux_web_snapshot"}' --hold "$((WEB_LOCAL_IDLE + 4))" >"$WORK/web-local.json" 2>&1 &
   w=$!
   on_client=0
   for _ in $(seq 60); do
@@ -1180,6 +1194,22 @@ case_web_local() {
   check "web-local: the snapshot has the page's heading" has "Virtual machines" "$out" steps.1.result.result.text \
     || { show "$(jget "$out" steps.1.result.result.text | grep -E '^- ' | head -5)"; show "$(operator_audit | grep -E 'web_relay|web_host' | tail -3)"; }
   check "web-local: the audit records the local session" bash -c '[[ "$1" == *\"placement\":\"local\"* ]]' _ "$(operator_audit | grep web_opened)"
+  # Every host the browser asked the relay for, as the core's test-driver build records it before the rule decides
+  # (`web_relay_asked`): the approved pages' host, and nothing else but the tolerated Chromium 156 hosts.
+  asked=$(operator_audit | python3 -c 'import json,sys
+seen = set()
+for l in sys.stdin:
+    try:
+        r = json.loads(l)
+    except ValueError:
+        continue
+    if r.get("kind") != "web_relay_asked":
+        continue
+    d = r.get("data") or r
+    seen.add("%s:%s" % (d.get("host"), d.get("port")))
+print(" ".join(sorted(seen)))')
+  strangers=$(for h in $asked; do case "$h" in "$IP_WEB:8701") ;; *) case " $WEB_LOCAL_TOLERATED_156 " in *" ${h%:*} "*) ;; *) echo "$h" ;; esac ;; esac; done)
+  check "web-local: the browser asked the relay for the approved page and only the hosts Chromium 156 cannot be stopped from asking, after ${WEB_LOCAL_IDLE} s idle (asked: $asked)" bash -c '[[ " $1 " == *" $2:8701 "* ]] && [ -z "$3" ]' _ "$asked" "$IP_WEB" "$strangers" || show "strangers: $strangers"
   # The window is gone: the session waits, and a call through another window, which hosts no browser, is refused at once.
   out=$(web_window wl2.key --call test_tool_call '{"tool":"tmux_web_snapshot"}')
   check "web-local: with its window gone, a call is refused with web_window_detached" bash -c '[[ "$1" == *web_window_detached* ]]' _ "$out" || show "$out"
