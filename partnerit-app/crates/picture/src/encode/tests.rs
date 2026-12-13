@@ -152,6 +152,45 @@ fn a_scroll_is_a_copy_and_the_new_lines() {
     assert!(back.bytes * 4 < key.bytes, "{} of {}", back.bytes, key.bytes);
 }
 
+/// A text window at x = 40 over a wallpaper whose rows all differ (a vertical gradient), with a frame and a scrollbar
+/// whose thumb is at `thumb`; the text starts at line `first` (spike 9.10d: the themed desktop and Windows 11).
+fn window_off_the_tiles(first: u64, thumb: usize) -> Screen {
+    let (w, h) = (1280, 800);
+    let mut s = Screen::new(w, h);
+    for y in 0..h {
+        s.fill(0, y, w, 1, [(y % 256) as u8, (y / 256 * 60) as u8, 120]);
+    }
+    s.fill(40, 40, 1100, 720, [60, 60, 70]);
+    s.fill(42, 70, 1080, 688, BG);
+    for l in 0..42 {
+        s.text(46, 72 + l * 16, 130, first + l as u64);
+    }
+    s.fill(1124, 70, 14, 688, [50, 50, 55]);
+    s.fill(1126, 70 + thumb, 10, 60, [150, 150, 150]);
+    s
+}
+
+#[test]
+fn a_scroll_in_a_window_off_the_tile_columns_is_a_copy() {
+    // The edge tile columns hold the wallpaper and the frame, which do not move (job-4lj.122).
+    let s = window_off_the_tiles(1, 0);
+    let (mut enc, mut dec) = (Encoder::new(1280, 800), Decoder::new());
+    let key = update(&mut enc, &mut dec, &s);
+    for (lines, thumb) in [(3u64, 6usize), (21, 40)] {
+        let s = window_off_the_tiles(1 + lines, thumb);
+        let step = update(&mut enc, &mut dec, &s);
+        assert_eq!(step.messages[0][0], FORMAT_COPY, "{lines} lines: {:?}", formats(&step));
+        let h = Header::parse(&step.messages[0]).unwrap();
+        let src_y = u16::from_le_bytes([step.messages[0][HEADER + 2], step.messages[0][HEADER + 3]]);
+        assert_eq!(i32::from(src_y) - i32::from(h.y), 16 * lines as i32, "moved up {lines} lines");
+        assert!((40..=47).contains(&h.x) && (1086..=1138).contains(&(h.x + h.width)), "the text's columns, not the wallpaper: {h:?}");
+        // Only the new lines are sent: their share of the window's 42 lines, and a little.
+        assert!(step.bytes * 42 < key.bytes * (lines as usize + 2), "{lines} lines: {} bytes of a {}-byte picture", step.bytes, key.bytes);
+        // Back to the first lines for the next step.
+        update(&mut enc, &mut dec, &window_off_the_tiles(1, 0));
+    }
+}
+
 #[test]
 fn a_closed_menu_is_references_to_the_cache() {
     let mut s = Screen::new(640, 480);

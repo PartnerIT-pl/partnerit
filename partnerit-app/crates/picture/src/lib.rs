@@ -4,8 +4,9 @@
 //! window already has:
 //! 1. **damage**: the source's rectangles (RDP, VNC: the redrawn rectangles; web: the whole viewport) are compared
 //!    with the previous picture in [`TILE`]-pixel tiles, so a coarse redraw becomes the tiles that really changed;
-//! 2. **COPY**: one vertical move of the changed columns (a scroll) is found from row hashes and sent as a copy the
-//!    window makes inside its own picture;
+//! 2. **COPY**: one vertical move of the changed columns (a scroll) is found from row hashes over the pixel columns
+//!    that changed (so a window off the tile columns, over a wallpaper or inside a frame, is found too) and sent as a
+//!    copy the window makes inside its own picture;
 //! 3. **REF**: a [`BLOCK`] x [`BLOCK`] block whose content the window holds in its block cache ([`SLOTS`] slots, 32 MB of
 //!    RGBA) is sent as a reference to the slot. The core mirrors the cache exactly: it chooses the slots and tells the
 //!    window what to keep ([`FORMAT_STORE`]), and it keeps only the blocks' hashes;

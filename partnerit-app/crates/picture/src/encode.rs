@@ -13,6 +13,8 @@ const SCROLL_MIN_VOTES: u32 = 24;
 const SCROLL_MAX_REPEATS: usize = 4;
 /// The least rows a copied band has (spike 9.10b).
 const COPY_MIN_ROWS: usize = 32;
+/// The least columns a copied band has: a narrower copy saves less than its message.
+const COPY_MIN_COLUMNS: usize = TILE;
 /// A block found in the cache is kept again, in a new slot, when this many blocks were kept after it: so a block in
 /// use (a caret's two states, a menu's background) does not fall out of the ring of slots. The spike's cache was a
 /// least-recently-used list; a ring with this refresh keeps the slots the window has to manage to a plain array.
@@ -321,12 +323,93 @@ impl Encoder {
         })
     }
 
-    /// One vertical move of the changed columns: the shift most changed rows agree on, and the longest band of rows
-    /// that the shift explains exactly (spike 9.10b, `scroll_shift` and `copy_band`).
+    /// One vertical move of the changed columns: the shift most changed rows agree on, and the largest band that the
+    /// shift explains exactly (spike 9.10b, `scroll_shift` and `copy_band`).
+    ///
+    /// The spike hashed whole rows over the tile-aligned changed columns. A scrolled window that does not start on a
+    /// tile column then brings static pixels into every row (a gradient wallpaper, a window frame), and no row equals
+    /// its shifted source (spike 9.10d, job-4lj.122). So the rows are hashed only over the pixel columns that really
+    /// changed and, when that does not give a move, over their middle half (it leaves out a scrollbar or a ruler at the
+    /// sides); the band's rows are found over each of those column ranges and then widened, column by column, as far
+    /// as every row of the band still equals its source. The larger band is copied.
     fn find_scroll(&self, dirty: &[bool], tw: usize) -> Option<(isize, Rect)> {
+        let th = self.height.div_ceil(TILE);
         let cols: Vec<usize> = (0..tw).filter(|tx| dirty.iter().skip(*tx).step_by(tw).any(|d| *d)).collect();
-        let x0 = cols.first()? * TILE;
-        let x1 = ((cols.last()? + 1) * TILE).min(self.width);
+        let (c0, c1) = (*cols.first()?, *cols.last()?);
+        let x0 = c0 * TILE;
+        let x1 = ((c1 + 1) * TILE).min(self.width);
+        let xa = (0..th).filter(|ty| dirty[ty * tw + c0]).filter_map(|ty| self.changed_columns(c0, ty)).map(|c| c.0).min()?;
+        let xb = (0..th).filter(|ty| dirty[ty * tw + c1]).filter_map(|ty| self.changed_columns(c1, ty)).map(|c| c.1).max()?;
+        let w = xb.saturating_sub(xa);
+        let mut ranges = vec![(xa, xb)];
+        if w >= 4 * TILE {
+            ranges.push((xa + w / 4, xb - w / 4));
+        }
+        let dy = ranges.iter().find_map(|&(a, b)| self.vote(a, b))?;
+        // The band is chosen by what it saves: the changed tiles it leaves equal to the source (its area alone would
+        // prefer a taller band that misses a few columns, and a missed column keeps a whole column of tiles changed).
+        // The bands are tried from the whole span of the changed tiles (the spike's band) to the middle half, and a
+        // later one wins only when it saves clearly more: on the recorded X11 scroll the middle half's band saved 2 %
+        // more tiles than the whole span's, but left them as a strip of narrow rectangles that cost more bytes.
+        ranges.insert(0, (x0, x1));
+        let changed = dirty.iter().filter(|d| **d).count();
+        let mut best: Option<(usize, Rect)> = None;
+        for &(a, b) in &ranges {
+            // No later band can save an eighth more: the work is not done.
+            if best.is_some_and(|(m, _)| m * 9 >= changed * 8) {
+                break;
+            }
+            let Some(r) = self.band(dy, a, b, x0, x1).filter(|r| r.width >= COPY_MIN_COLUMNS) else { continue };
+            let n = self.cleaned(dirty, tw, dy, r);
+            if best.is_none_or(|(m, _)| n * 8 > m * 9) {
+                best = Some((n, r));
+            }
+        }
+        best.filter(|(n, _)| *n > 0).map(|(_, r)| (dy, r))
+    }
+
+    /// The changed tiles that a copy of `band` from `dy` rows away would leave equal to the source.
+    fn cleaned(&self, dirty: &[bool], tw: usize, dy: isize, band: Rect) -> usize {
+        let (bx0, bx1) = (band.x, band.x + band.width);
+        let mut n = 0;
+        for ty in band.y / TILE..(band.y + band.height).div_ceil(TILE) {
+            for tx in bx0 / TILE..bx1.div_ceil(TILE) {
+                if !dirty[ty * tw + tx] {
+                    continue;
+                }
+                let (x0, x1) = (tx * TILE, ((tx + 1) * TILE).min(self.width));
+                let (m0, m1) = (x0.max(bx0), x1.min(bx1));
+                let equal = (ty * TILE..((ty + 1) * TILE).min(self.height)).all(|y| {
+                    let same = |a: usize, b: usize, from: usize| a >= b || self.cur[self.row(y, a, b)] == self.prev[self.row(from, a, b)];
+                    let from = if (band.y..band.y + band.height).contains(&y) { (y as isize - dy) as usize } else { y };
+                    same(x0, m0, y) && same(m0, m1, from) && same(m1, x1, y)
+                });
+                n += usize::from(equal);
+            }
+        }
+        n
+    }
+
+    /// The first changed column and the one after the last changed column of a tile.
+    fn changed_columns(&self, tx: usize, ty: usize) -> Option<(usize, usize)> {
+        let (x0, x1) = (tx * TILE, ((tx + 1) * TILE).min(self.width));
+        let mut out: Option<(usize, usize)> = None;
+        for y in ty * TILE..((ty + 1) * TILE).min(self.height) {
+            let r = self.row(y, x0, x1);
+            let (c, p) = (&self.cur[r.clone()], &self.prev[r]);
+            let differs = |i: &usize| c[i * 4..i * 4 + 4] != p[i * 4..i * 4 + 4];
+            let Some(first) = (0..x1 - x0).find(differs) else { continue };
+            let last = (0..x1 - x0).rev().find(differs).unwrap_or(first);
+            out = Some(match out {
+                Some((a, b)) => (a.min(x0 + first), b.max(x0 + last + 1)),
+                None => (x0 + first, x0 + last + 1),
+            });
+        }
+        out
+    }
+
+    /// The vertical move most changed rows of columns `x0..x1` agree on, from row hashes.
+    fn vote(&self, x0: usize, x1: usize) -> Option<isize> {
         let hash_rows = |buf: &[u8]| (0..self.height).map(|y| row_hash(&buf[self.row(y, x0, x1)])).collect::<Vec<u64>>();
         let (ph, ch) = (hash_rows(&self.prev), hash_rows(&self.cur));
         let mut at: HashMap<u64, Vec<usize>> = HashMap::new();
@@ -351,14 +434,17 @@ impl Encoder {
             }
         }
         let (best, v) = votes.iter().enumerate().filter(|(i, _)| *i as isize != h).max_by_key(|(_, v)| **v)?;
-        if *v < SCROLL_MIN_VOTES {
-            return None;
-        }
-        let dy = best as isize - h;
+        (*v >= SCROLL_MIN_VOTES).then_some(best as isize - h)
+    }
+
+    /// The longest run of rows whose columns `a..b` equal their source `dy` rows away, widened within `x0..x1` as far
+    /// as every row of the run equals its source; `None` when it has fewer than [`COPY_MIN_ROWS`] rows.
+    fn band(&self, dy: isize, a: usize, b: usize, x0: usize, x1: usize) -> Option<Rect> {
+        let h = self.height as isize;
         let (mut run, mut found): (Option<(usize, usize)>, Option<(usize, usize)>) = (None, None);
         for y in dy.max(0) as usize..(h + dy.min(0)) as usize {
             let src = (y as isize - dy) as usize;
-            if self.cur[self.row(y, x0, x1)] == self.prev[self.row(src, x0, x1)] {
+            if self.cur[self.row(y, a, b)] == self.prev[self.row(src, a, b)] {
                 let r = match run {
                     Some((s, _)) => (s, y + 1),
                     None => (y, y + 1),
@@ -375,7 +461,18 @@ impl Encoder {
         if y1 - y0 < COPY_MIN_ROWS {
             return None;
         }
-        Some((dy, Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }))
+        let column_moves = |x: usize| (y0..y1).all(|y| {
+            let (at, from) = ((y * self.width + x) * 4, (((y as isize - dy) as usize) * self.width + x) * 4);
+            self.cur[at..at + 4] == self.prev[from..from + 4]
+        });
+        let (mut left, mut right) = (a, b);
+        while left > x0 && column_moves(left - 1) {
+            left -= 1;
+        }
+        while right < x1 && column_moves(right) {
+            right += 1;
+        }
+        Some(Rect { x: left, y: y0, width: right - left, height: y1 - y0 })
     }
 
     /// The window's copy, made on the picture it holds.
