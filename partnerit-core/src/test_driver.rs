@@ -5,7 +5,8 @@
 //! - `ui.call {command: "test_tool_call", args: {tool, args, second?}}` runs one tool call through the services' MCP
 //!   host, as if an agent of the fixed test conversation [`CONVERSATION`] made it (or of [`SECOND_CONVERSATION`] with
 //!   `second: true`; the sessions case of the window self-test needs two conversations): the same checks, the same
-//!   audit records; no agent is started. It answers `{text, is_error}`.
+//!   audit records; no agent is started. It answers `{text, is_error}`. With `after_ms` and `label` the call is made
+//!   later in the background and `{collect: label}` reads its result (a call while no window is linked).
 //! - `ui.call {command: "test_ssh_state"}` reports what is left of the SSH layer: whether the services run, their SSH
 //!   sessions, the `ssh` processes the core started (found by the password socket in their environment) and whether the
 //!   socket file exists.
@@ -55,19 +56,47 @@ pub fn is_test_conversation(c: &ConversationId) -> bool {
     c.as_str() == CONVERSATION || c.as_str() == SECOND_CONVERSATION
 }
 
+/// The results of the deferred tool calls, by their labels (see [`call`]).
+static DEFERRED: std::sync::Mutex<std::collections::BTreeMap<String, Value>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// `test_tool_call`. With `after_ms` and `label` the call is made that much later, in the background, and the answer
+/// is `{deferred: label}` at once: a test can have a tool called while no window is linked (the RDP connection that
+/// carries the link has ended) and read the result after it links again with `{collect: label}`, which answers the
+/// kept `{text, is_error}` (null while the call has not ended) and forgets it.
 pub async fn call(commands: &Commands, raw: &RawValue) -> Result<Box<RawValue>, ApiError> {
     #[derive(Deserialize)]
     struct A {
+        #[serde(default)]
         tool: String,
         #[serde(default)]
         args: Option<Map<String, Value>>,
         #[serde(default)]
         second: bool,
+        #[serde(default)]
+        after_ms: Option<u64>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        collect: Option<String>,
     }
     let a: A = serde_json::from_str(raw.get()).map_err(|e| ApiError::with("invalid_arguments", json!({ "detail": e.to_string() })))?;
+    let lock = || DEFERRED.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(label) = a.collect {
+        let kept = lock().remove(&label).unwrap_or(Value::Null);
+        return Ok(serde_json::value::to_raw_value(&kept).expect("serialises"));
+    }
     let running = commands.services.running().ok_or_else(|| ApiError::new("services_stopped"))?;
     let id = if a.second { SECOND_CONVERSATION } else { CONVERSATION };
     let conversation = ConversationId::native(id).map_err(|_| ApiError::new("unknown"))?;
+    if let (Some(after), Some(label)) = (a.after_ms, a.label.clone()) {
+        let (tool, args) = (a.tool, a.args);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(after)).await;
+            let (text, is_error) = running.host.call_tool_direct(&conversation, CliKind::Claude, &tool, args).await;
+            DEFERRED.lock().unwrap_or_else(|p| p.into_inner()).insert(label, json!({ "text": text, "is_error": is_error }));
+        });
+        return Ok(serde_json::value::to_raw_value(&json!({ "deferred": a.label })).expect("serialises"));
+    }
     let (text, is_error) = running.host.call_tool_direct(&conversation, CliKind::Claude, &a.tool, a.args).await;
     Ok(serde_json::value::to_raw_value(&json!({ "text": text, "is_error": is_error })).expect("serialises"))
 }
