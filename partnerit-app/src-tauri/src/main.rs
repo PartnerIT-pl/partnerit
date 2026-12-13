@@ -202,7 +202,7 @@ fn main() {
                 let app = app.handle().clone();
                 Arc::new(move |event, payload| page::emit(&app, event, payload))
             };
-            let shared = core_link::Shared::new(emit, iso, test_core(iso, selftest_dir.as_deref(), &user), app.path().resource_dir().ok(), &config_dir)
+            let shared = core_link::Shared::new(emit, iso, test_core(iso, selftest_dir.as_deref(), &user), &config_dir)
                 .map_err(|e| format!("the window key could not be read or made: {e}"))?;
             app.manage(shared.ssh().clone());
             let links = links::Links::new(shared);

@@ -1,5 +1,5 @@
 # Maintainer: PartnerIT <https://github.com/PartnerIT-pl/partnerit>
-# PartnerIT terminal core, from the GitHub release (AUR package partnerit-core-bin).
+# PartnerIT core, from the GitHub release (AUR package partnerit-core-bin).
 #
 # This file is a template: scripts/aur.sh prepare <version> sets pkgver and the checksums (from the files of the release),
 # and writes .SRCINFO. Publishing to the AUR is the owner's step (README, "Installing on Arch Linux"). The binary packages of
@@ -8,11 +8,13 @@ pkgname=partnerit-core-bin
 _name=partnerit-core
 pkgver=0.0.0
 pkgrel=1
-pkgdesc='PartnerIT terminal core: pseudo-terminals, screen models and attach streams over one Unix socket (release binary)'
+pkgdesc='PartnerIT core: pseudo-terminals, services and the link to the PartnerIT window (release binary)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/PartnerIT-pl/partnerit'
 license=('AGPL-3.0-only')
 depends=('glibc')
+optdepends=('tigervnc: display sessions for programs with a graphical interface (Xvnc)' 'polkit: lets the front listener start the core of an account')
+backup=('etc/partnerit-core/core.toml')
 provides=("$_name=$pkgver")
 conflicts=("$_name")
 options=('!strip' '!debug')
@@ -32,12 +34,8 @@ prepare() {
 }
 
 package() {
-  install -Dm755 root/usr/bin/partnerit-core "$pkgdir/usr/bin/partnerit-core"
-  # The front listener's units, the polkit rule and the user's definition, as in the .deb: installed, not enabled.
-  # pacman's own hooks create the user (systemd-sysusers) and reload the unit files; nothing is enabled or started.
-  install -Dm644 root/usr/lib/systemd/system/partnerit-core-front.service "$pkgdir/usr/lib/systemd/system/partnerit-core-front.service"
-  install -Dm644 root/usr/lib/systemd/system/partnerit-core@.service "$pkgdir/usr/lib/systemd/system/partnerit-core@.service"
-  install -Dm644 root/usr/share/polkit-1/rules.d/50-partnerit-core-front.rules "$pkgdir/usr/share/polkit-1/rules.d/50-partnerit-core-front.rules"
-  install -Dm644 root/usr/lib/sysusers.d/partnerit-core-front.conf "$pkgdir/usr/lib/sysusers.d/partnerit-core-front.conf"
+  # The files of the .deb as they are (see packaging/arch/partnerit-core/PKGBUILD).
+  cp -r --no-preserve=ownership root/usr "$pkgdir/usr"
+  [ ! -d root/etc ] || cp -r --no-preserve=ownership root/etc "$pkgdir/etc"
   install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

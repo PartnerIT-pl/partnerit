@@ -362,8 +362,6 @@ pub struct Shared {
     places: Places,
     serve_args: Vec<OsString>,
     test_core: Option<TestCore>,
-    /// The resource directory, where an installed bundle may keep `partnerit-core`.
-    resource_dir: Option<PathBuf>,
     /// How a WSS link reaches the jumphost's front (TCP; a test hands the connection to its own core).
     dialer: Dialer,
     /// The SSH links: the window's endpoint for `ssh`'s questions.
@@ -446,21 +444,21 @@ fn window_key(iso: Isolation) -> std::io::Result<WindowKeyPair> {
 
 impl Shared {
     /// `config_dir`: the window's configuration directory, where it keeps the RDP certificates it accepted.
-    pub fn new(emit: Emit, iso: Isolation, test_core: Option<TestCore>, resource_dir: Option<PathBuf>, config_dir: &std::path::Path) -> std::io::Result<Arc<Shared>> {
+    pub fn new(emit: Emit, iso: Isolation, test_core: Option<TestCore>, config_dir: &std::path::Path) -> std::io::Result<Arc<Shared>> {
         let key = window_key(iso)?;
         let (places, serve_args) = match &test_core {
             Some(t) => (t.places(), t.serve_args()),
             None => (Places::Account, Vec::new()),
         };
-        let ssh = SshLinks::new(emit.clone(), ssh_askpass_dir(), SshLinks::helper_next_to_exe());
+        let ssh = SshLinks::new(emit.clone(), ssh_askpass_dir(), SshLinks::helper());
         let rdp = crate::rdp_link::RdpLinks::new(emit.clone(), config_dir.join(crate::rdp_link::KNOWN_CERTIFICATES));
-        Ok(Shared::with(emit, key, places, serve_args, test_core, resource_dir, cores::tcp_dialer(), ssh, rdp))
+        Ok(Shared::with(emit, key, places, serve_args, test_core, cores::tcp_dialer(), ssh, rdp))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn with(emit: Emit, key: WindowKeyPair, places: Places, serve_args: Vec<OsString>, test_core: Option<TestCore>, resource_dir: Option<PathBuf>, dialer: Dialer, ssh: Arc<SshLinks>, rdp: Arc<crate::rdp_link::RdpLinks>) -> Arc<Shared> {
+    fn with(emit: Emit, key: WindowKeyPair, places: Places, serve_args: Vec<OsString>, test_core: Option<TestCore>, dialer: Dialer, ssh: Arc<SshLinks>, rdp: Arc<crate::rdp_link::RdpLinks>) -> Arc<Shared> {
         let window_id = format!("w-{}", &key.public().to_text()[..12]);
-        Arc::new(Shared { emit, key, window_id, places, serve_args, test_core, resource_dir, dialer, ssh, rdp, on_change: Mutex::new(None) })
+        Arc::new(Shared { emit, key, window_id, places, serve_args, test_core, dialer, ssh, rdp, on_change: Mutex::new(None) })
     }
 
     /// The links of a test: its own key and events, WSS cores reached through `dialer`, no local core.
@@ -469,7 +467,7 @@ impl Shared {
         let dir = std::env::temp_dir().join(format!("pit-test-{}", std::process::id()));
         let ssh = SshLinks::new(emit.clone(), dir.join("ssh"), PathBuf::from("/nonexistent"));
         let rdp = crate::rdp_link::RdpLinks::new(emit.clone(), dir.join(crate::rdp_link::KNOWN_CERTIFICATES));
-        Shared::with(emit, key, Places::Dirs { state_dir: dir.join("s"), data_dir: dir.join("d") }, Vec::new(), None, None, dialer, ssh, rdp)
+        Shared::with(emit, key, Places::Dirs { state_dir: dir.join("s"), data_dir: dir.join("d") }, Vec::new(), None, dialer, ssh, rdp)
     }
 
     /// Sends an event to the page.
@@ -480,7 +478,7 @@ impl Shared {
     /// Looks for the local core: its program (installed with the window, or the development build's) and a core that
     /// already runs in this window's places (its lock).
     pub fn detect_local(&self) -> LocalCore {
-        let installed = crate::sidecar::locate(self.resource_dir.as_deref()).is_ok();
+        let installed = crate::sidecar::locate().is_ok();
         let running = self.places.lock_dir().ok().is_some_and(|dir| matches!(probe(&dir), Ok(Holder::Ready { .. } | Holder::Starting { .. })));
         LocalCore { installed, running }
     }
@@ -884,7 +882,7 @@ impl CoreLink {
     async fn open_local(self: &Arc<Self>, wanted: &Wanted, again: bool) -> Result<Opened, (String, String)> {
         let failed = |code: &str, detail: String| (code.to_string(), detail);
         let shared = &self.shared;
-        let program = crate::sidecar::locate(shared.resource_dir.as_deref()).map_err(|e| failed("core_missing", e.code.to_string()))?;
+        let program = crate::sidecar::locate().map_err(|e| failed("core_missing", e.code.to_string()))?;
         // Twice at most: a core in the other mode is changed and stops, and the second start is in the wanted mode.
         for attempt in 0..2 {
             let attached = partnerit_link::attach_or_start(&program, &shared.places, &shared.serve_args, START_TIME_LIMIT).await.map_err(|e| failed("core_not_started", e.to_string()))?;

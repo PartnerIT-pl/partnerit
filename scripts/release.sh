@@ -4,12 +4,14 @@
 # Usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|linux-arm64|windows|macos[,...]] [--publish] [--dry-run]
 #   <version>   vMAJOR.MINOR.PATCH, optionally with a pre-release part (v0.1.0, v0.2.0-rc.1)
 #   --only      components to build (default: app,core,server)
-#                 app     the window (partnerit-app) as installers, with its sidecars: the terminal core, the pinned bd
-#                         and the askpass, MCP bridge and hook bridge helpers
+#                 app     the window (partnerit-app) as installers. They carry no core: the window needs the partnerit-core
+#                         package of the same version (the linux packages depend on it), so build app together with core
 #                         linux: .deb .rpm .AppImage and, repackaged from the .deb, .pkg.tar.zst for Arch Linux (scripts/arch.sh; x86_64 here,
 #                         aarch64 by the workflow)   macos: .dmg   windows: .msi and an NSIS installer
-#                 core    the terminal core (partnerit-core) alone: linux .deb, .rpm and Arch .pkg.tar.zst (they install /usr/bin/partnerit-core;
-#                         the window carries its own private copy, so the two do not conflict), macos a .tar.gz, windows a .zip
+#                 core    the partnerit-core package: the one program, the helpers it starts (askpass, MCP bridge, hook bridge), the
+#                         pinned bd, the default system configuration (WSS off) and the jumphost notes; it enables no service
+#                         linux: .deb, .rpm and Arch .pkg.tar.zst (/usr/bin/partnerit-core, /usr/lib/partnerit-core/...)
+#                         macos: a .tar.gz laid out as a tree to extract below / (usr/local, etc)   windows: a .zip with the program
 #                 server  the container image ghcr.io/partnerit-pl/partnerit-server:<version> (Linux; --os does not apply)
 #   --os        operating systems to build for (default: linux,linux-arm64,windows,macos). linux is Linux x86_64 and
 #               linux-arm64 is Linux aarch64 (Raspberry Pi 4/5 with a 64-bit system). The host's system is built here
@@ -222,9 +224,8 @@ bundle_targets() { # <os>
 
 # The window's installers for the host's system.
 build_app() { # <os>
-  local os triple="$host_triple" ext="" bundle="$PA/target/release/bundle" overlay
+  local os triple="$host_triple" bundle="$PA/target/release/bundle" overlay
   os="$(os_family "$1")"
-  [ "$os" != windows ] || ext=".exe"
   echo "== window ($1, $triple)"
   if [ "$dry" = 0 ]; then
     tauri_cli || { echo "  the Tauri CLI is missing: install it with 'cargo install tauri-cli --version ^2 --locked' or set PARTNERIT_TAURI_CLI" >&2; return 1; }
@@ -233,26 +234,23 @@ build_app() { # <os>
   fi
   step "$PA/scripts/check-release-has-no-test-driver.sh" || return 1
   [ -d "$PA/ui/node_modules" ] || { step "${LIMITED[@]}" npm ci --prefix "$PA/ui" || return 1; }
+  # The window's build script wants the core in sidecars/bin (the development layout: tauri-build copies it next to the
+  # executable of every cargo build). The overlay below leaves it out of the package.
   build_core_binary "$triple" || return 1
-  step "${LIMITED[@]}" "$PA/sidecars/fetch.sh" || return 1
-  # The helpers sit next to the window's executable as sidecars too (the window looks for them only there).
-  step_in "$PA" env -u CARGO_TARGET_DIR "${LIMITED[@]}" cargo build --release --locked -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge || return 1
-  local h
-  for h in partnerit-askpass partnerit-mcp-bridge partnerit-hook-bridge; do
-    step cp "$PA/target/release/$h$ext" "$PA/sidecars/bin/$h-$triple$ext" || return 1
-  done
   overlay="${WORK:-<tmp>}/tauri-release.json"
   # The desktop entry of the .deb and .rpm (the Arch packages repackage the .deb): name, categories and the window class the
   # compositors match (packaging/desktop/partnerit.desktop.template; Tauri's own default has no categories).
-  local linux_cfg=""
+  # The packages need the core package of the same version (build_core_packages names its versions the same way).
+  local linux_cfg="" pkgver
+  pkgver="${version#v}"; pkgver="${pkgver/-/\~}"
   if [ "$os" = linux ]; then
     linux_cfg=",
     \"linux\": {
-      \"deb\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\" },
-      \"rpm\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\" }
+      \"deb\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"depends\": [\"partnerit-core (= $pkgver)\"] },
+      \"rpm\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"depends\": [\"partnerit-core = $pkgver\"] }
     }"
   fi
-  echo "  + write $overlay (bundling on, sidecars, bd and the core as resources, version ${version#v})"
+  echo "  + write $overlay (bundling on, no sidecars and no resources: the window carries no core, version ${version#v})"
   if [ "$dry" = 0 ]; then
     cat >"$overlay" <<EOF
 {
@@ -260,15 +258,7 @@ build_app() { # <os>
   "bundle": {
     "active": true,
     "targets": [$(bundle_targets "$os")],
-    "externalBin": [
-      "../sidecars/bin/partnerit-askpass",
-      "../sidecars/bin/partnerit-mcp-bridge",
-      "../sidecars/bin/partnerit-hook-bridge"
-    ],
-    "resources": {
-      "../sidecars/bin/$triple/bd$ext": "sidecars/bin/$triple/bd$ext",
-      "../sidecars/bin/partnerit-core-$triple$ext": "core/partnerit-core$ext"
-    }$linux_cfg
+    "externalBin": []$linux_cfg
   }
 }
 EOF
@@ -285,32 +275,62 @@ EOF
   echo "  $n installer file(s) copied to ${OUT#"$ROOT"/}/"
 }
 
-# The terminal core alone: .deb and .rpm on Linux, an archive on the other systems.
+# The partnerit-core package: .deb and .rpm on Linux, an archive on the other systems. Besides the program it carries the
+# helpers the core starts beside itself (askpass, MCP bridge, hook bridge: Unix-only, so not on Windows) and the pinned bd
+# (fetch.sh has no Windows version yet), the default system configuration and the jumphost notes.
 build_core() { # <os>
   local os triple="$host_triple"
   os="$(os_family "$1")"
   echo "== core ($1, $triple)"
   build_core_binary "$triple" || return 1
+  if [ "$os" != windows ]; then
+    step_in "$PA" env -u CARGO_TARGET_DIR "${LIMITED[@]}" cargo build --release --locked -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge || return 1
+    step "${LIMITED[@]}" "$PA/sidecars/fetch.sh" || return 1
+  fi
   if [ "$os" = linux ]; then build_core_packages; else build_core_archive "$triple"; fi
 }
 
+CORE_HELPERS="partnerit-askpass partnerit-mcp-bridge partnerit-hook-bridge"
+
+# Copies the helpers (stripped) and the pinned bd of the host's target into <dir>/release, where the package metadata of
+# partnerit-core/Cargo.toml names them: release/<helper> and release/bd-stage/bin/<triple>/bd (laid out below the private directory by the glob).
+stage_core_extras() { # <dir>
+  local dir="$1/release" h
+  echo "  + stage the helpers and bd in $dir"
+  [ "$dry" = 0 ] || return 0
+  mkdir -p "$dir/bd-stage/bin/$host_triple" || return 1
+  for h in $CORE_HELPERS; do
+    cp "$PA/target/release/$h" "$dir/" || return 1
+    strip -s "$dir/$h" 2>/dev/null || true
+  done
+  cp "$PA/sidecars/bin/$host_triple/bd" "$dir/bd-stage/bin/$host_triple/bd" || return 1
+}
+
 build_core_archive() { # <triple>
-  local triple="$1" stage ext=""
+  local triple="$1" stage ext="" root name h
   case "$triple" in *-windows-*) ext=".exe" ;; esac
+  name="partnerit-core-$version-$triple"
   if [ -n "$ext" ]; then
-    echo "  + archive partnerit-core-$version-$triple.zip (partnerit-core.exe, LICENSE)"
+    echo "  + archive $name.zip (partnerit-core.exe, LICENSE)"
   else
-    echo "  + archive partnerit-core-$version-$triple.tar.gz (partnerit-core, LICENSE)"
+    echo "  + archive $name.tar.gz (usr/local/bin: partnerit-core and its helpers; usr/local/lib/partnerit-core: bd; etc/partnerit-core/core.toml; LICENSE)"
   fi
   [ "$dry" = 0 ] || return 0
-  stage="$WORK/core-$triple/partnerit-core-$version-$triple"
-  mkdir -p "$stage" && cp "$PA/sidecars/bin/partnerit-core-$triple$ext" "$stage/partnerit-core$ext" && cp "$ROOT/LICENSE" "$stage/" || return 1
+  stage="$WORK/core-$triple/$name"
   if [ -n "$ext" ]; then
+    mkdir -p "$stage" && cp "$PA/sidecars/bin/partnerit-core-$triple$ext" "$stage/partnerit-core$ext" && cp "$ROOT/LICENSE" "$stage/" || return 1
     # Windows (Git Bash): a .zip, made by PowerShell, which every Windows has; GNU tar there cannot write one.
-    rm -f "$OUT/partnerit-core-$version-$triple.zip"
-    powershell.exe -NoProfile -NonInteractive -Command "Compress-Archive -Path '$(cygpath -w "$stage")' -DestinationPath '$(cygpath -w "$OUT/partnerit-core-$version-$triple.zip")'" || return 1
+    rm -f "$OUT/$name.zip"
+    powershell.exe -NoProfile -NonInteractive -Command "Compress-Archive -Path '$(cygpath -w "$stage")' -DestinationPath '$(cygpath -w "$OUT/$name.zip")'" || return 1
   else
-    tar -C "$WORK/core-$triple" -czf "$OUT/partnerit-core-$version-$triple.tar.gz" "partnerit-core-$version-$triple" || return 1
+    # The tree to extract below / (sudo tar -xzf <file> -C / --strip-components=1): the places the core and the window look in.
+    root="$stage/usr/local"
+    mkdir -p "$root/bin" "$root/lib/partnerit-core/sidecars/bin/$triple" "$stage/etc/partnerit-core" || return 1
+    cp "$PA/sidecars/bin/partnerit-core-$triple" "$root/bin/partnerit-core" || return 1
+    for h in $CORE_HELPERS; do cp "$PA/target/release/$h" "$root/bin/" || return 1; done
+    cp "$PA/sidecars/bin/$triple/bd" "$root/lib/partnerit-core/sidecars/bin/$triple/bd" || return 1
+    cp "$ROOT/partnerit-core/packaging/core.toml" "$stage/etc/partnerit-core/core.toml" && cp "$ROOT/LICENSE" "$stage/" || return 1
+    tar -C "$WORK/core-$triple" -czf "$OUT/$name.tar.gz" "$name" || return 1
   fi
 }
 
@@ -329,6 +349,7 @@ build_core_packages() {
   fi
   # cargo-deb takes the binary from partnerit-core/target/release (build-core.sh put it there; the program is a member of
   # the application's workspace, so the target directory is named explicitly) and strips a copy.
+  stage_core_extras "$core/target" || return 1
   step_in "$core" env CARGO_TARGET_DIR="$core/target" cargo deb --no-build --deb-version "$pkgver" -o "$OUT/" || return 1
   # cargo-generate-rpm packs the file as it is: give it a stripped copy in a directory of its own.
   echo "  + strip a copy of partnerit-core into $rpmroot/release/"
@@ -336,6 +357,7 @@ build_core_packages() {
     mkdir -p "$rpmroot/release" && cp "$core/target/release/partnerit-core" "$rpmroot/release/" || return 1
     strip -s "$rpmroot/release/partnerit-core" 2>/dev/null || echo "  (strip is not available: the .rpm carries the unstripped binary)"
   fi
+  stage_core_extras "$rpmroot" || return 1
   step_in "$core" env -u CARGO_TARGET_DIR cargo generate-rpm --target-dir "$rpmroot" --auto-req disabled -s "version = \"$pkgver\"" -o "$OUT/" || return 1
 }
 

@@ -386,8 +386,12 @@ with `lock = true` in `/etc/partnerit-core/core.toml` pins the core's; the setti
 to its local core at the first link; `PARTNERIT_SERVER_URL` overrides it. Without an address the window starts no core
 and shows the login screen.
 
-**Cores.** At every start the window looks for a core on this computer (the `partnerit-core` installed with it, or
-one that already runs) and puts it on its list of cores. Remote cores are registered in the window: over WSS with the
+**Cores.** At every start the window looks for a core on this computer (a core that already runs, or the installed
+`partnerit-core` program: the window carries no core, so it needs the `partnerit-core` package of its own version; it
+looks next to its own executable, then at the package's fixed place (`/usr/bin/partnerit-core` on Linux,
+`/usr/local/bin/partnerit-core` on macOS, `%ProgramFiles%\PartnerIT\Core\partnerit-core.exe` on Windows), then on
+`PATH`, and when it finds none it says to install the `partnerit-core` package of the window's version) and puts it on
+its list of cores. Remote cores are registered in the window: over WSS with the
 jumphost, the core's account and the one-time code that `partnerit-core pair` prints there (the window pins the core's
 certificate authority from that pairing; after `untrusted_certificate` register the same core again to pair anew), or
 over SSH with the destination and `ssh_config` options (the window runs the system `ssh -T <destination>
@@ -567,8 +571,13 @@ partnerit-app  (Tauri 2: Rust + Vue 3)
 │   incidents, systems; it runs no service itself and reaches everything over the link
 ├── Rust libraries: identity and leases · terminal protocol · command patterns and classification ·
 │   gate · audit · SSH / RDP (IronRDP) / VNC / web · MCP server · knowledge base · Beads · secrets · synchronisation
+└── the window carries no core: the local core is the installed `partnerit-core` package (same version)
+
+partnerit-core package  (/usr/bin/partnerit-core and the programs it starts beside itself, installed as one package)
 ├── helper programs: mcp-bridge · askpass · hook-bridge
-└── sidecar processes: `partnerit-core` · `bd` (Beads, pinned by version and checksum)
+├── `bd` (Beads, pinned by version and checksum, in /usr/lib/partnerit-core/sidecars/bin/<target>/)
+├── the system configuration /etc/partnerit-core/core.toml (SSH on, WSS off) and the jumphost notes
+└── the front listener's units, installed disabled: the package enables and starts no service
 
 partnerit-core  (Rust, one program: `partnerit-core serve`, one per account, started on demand)
 ├── pseudo-terminals · screen models (in the same process, over an in-process stream)
@@ -1159,10 +1168,11 @@ sudo pacman -Syu partnerit            # the window; or partnerit-core for the Pa
 yay -S partnerit-bin                  # or any other AUR helper
 ```
 
-`partnerit` installs `/usr/bin/partnerit-app`, its helpers, the desktop entry (`Name=PartnerIT`, window class
-`partnerit-app`, the class a Hyprland rule matches) and the icons; `partnerit-core` installs `/usr/bin/partnerit-core`.
-They do not depend on or conflict with each other. The `-bin` AUR packages provide and conflict with the repository
-packages of the same name, so use one source.
+`partnerit` installs `/usr/bin/partnerit-app`, the desktop entry (`Name=PartnerIT`, window class `partnerit-app`, the
+class a Hyprland rule matches) and the icons, and depends on `partnerit-core` of the same version, which installs
+`/usr/bin/partnerit-core`, the helpers beside it and `bd` and enables no service (`tigervnc` for display sessions and
+`polkit` for the front listener are optional dependencies). The `-bin` AUR packages provide and conflict with the
+repository packages of the same name, so use one source.
 
 How it is hosted: the packages repackage the release's `.deb` files (nothing is compiled), `scripts/arch.sh` does it in an
 `archlinux` container (`packaging/arch/*/PKGBUILD`), signs each package and builds the database with `repo-add --sign`.
@@ -1209,13 +1219,19 @@ scripts/release.sh v0.1.0 --publish                     # everything, then publi
 Linux also gets Arch Linux packages (`partnerit-<version>-1-x86_64.pkg.tar.zst`, `partnerit-core-...`, and the aarch64 ones, each with a
 `.sig`), repackaged from the `.deb` files by `scripts/arch.sh` (see [Installing on Arch Linux](#installing-on-arch-linux)); the `.deb` and
 `.rpm` of the window carry the desktop entry `packaging/desktop/partnerit.desktop.template` (the release overlay passes it to Tauri).
-Files go to `dist/release/<version>/`. The window's installers include its helpers and the pinned `bd`: Linux gives
-`.deb`, `.rpm` and `.AppImage`, macOS a `.dmg`. The PartnerIT core is also published alone: on Linux as `partnerit-core_<version>_amd64.deb` and
-`partnerit-core-<version>-1.x86_64.rpm` (and `_arm64.deb` and `-1.aarch64.rpm` for the Raspberry Pi) (built with `cargo-deb` and `cargo-generate-rpm`, `cargo install cargo-deb
-cargo-generate-rpm --locked`; the metadata is in `partnerit-core/Cargo.toml`), on macOS as an archive. The window's
-packages carry their own private copy of the core in the window's resource directory (`/usr/lib/partnerit/core/` in the
-`.deb` and `.rpm`, `Contents/Resources/core/` in the `.dmg`), so they do not conflict with the standalone core package
-and neither depends on the other. The standalone package installs `/usr/bin/partnerit-core` for use outside the window.
+Files go to `dist/release/<version>/`. The window's installers carry only the window: Linux gives `.deb`, `.rpm` and
+`.AppImage`, macOS a `.dmg`. The PartnerIT core is its own package, which the window needs (the `.deb` and `.rpm` of the
+window depend on `partnerit-core` of the same version; the `.AppImage` and the `.dmg` need it installed): on Linux
+`partnerit-core_<version>_amd64.deb` and `partnerit-core-<version>-1.x86_64.rpm` (and `_arm64.deb` and `-1.aarch64.rpm`
+for the Raspberry Pi), built with `cargo-deb` and `cargo-generate-rpm` (`cargo install cargo-deb cargo-generate-rpm
+--locked`; the metadata is in `partnerit-core/Cargo.toml`). It installs `/usr/bin/partnerit-core`, the helpers
+`partnerit-askpass`, `partnerit-mcp-bridge` and `partnerit-hook-bridge` beside it, the pinned `bd` in
+`/usr/lib/partnerit-core/sidecars/bin/<target>/`, `/etc/partnerit-core/core.toml` (SSH on, WSS off; kept when you edit
+it) and the jumphost notes (`/usr/share/doc/partnerit-core/jumphost.md`: lingering for operator accounts, the front
+listener), and the front listener's units, which stay disabled: installing the package enables and starts no service.
+On macOS the core is an archive laid out as a tree (`usr/local/bin`, `usr/local/lib/partnerit-core`, `etc`): extract it
+below `/` (`sudo tar -xzf partnerit-core-<version>-<target>.tar.gz -C / --strip-components=1`). Build the window and the
+core together (`--only app,core`); a window built alone depends on a package that is not in the release.
 **Raspberry Pi (Linux aarch64)**: `--os linux-arm64` builds the window (`.deb`, `.rpm`, `.AppImage`) and the core (`.deb`,
 `.rpm`) for 64-bit Raspberry Pi OS or Ubuntu on a Pi 4 or 5. The build runs natively in the workflow on GitHub's arm64
 runner `ubuntu-22.04-arm` (an AppImage cannot be cross-compiled), with the `bd` for aarch64 from `sidecars/manifest.json`.
@@ -1228,7 +1244,7 @@ This machine's system is built locally; the others are built by the GitHub Actio
 which the script starts and waits for (the commit must be on `origin/main`). The Tauri CLI (`cargo install tauri-cli
 --version '^2' --locked`) is needed for the window. The window is **in progress for Windows**: the script reports it as
 blocked there (launching an agent is not implemented on Windows and the `bd` sidecar is not packaged for Windows), and the Windows
-job of the workflow builds the PartnerIT core alone, as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip`.
+job of the workflow builds the PartnerIT core alone, as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip` (the program only: the helpers and `bd` follow with the Windows window).
 macOS installers are not signed. `--publish` refuses to run when the working tree is dirty, the commit is not on
 `origin/main` or the version is not greater than the last tag.
 **Signed packages and repositories**: with `--publish` the script signs the `.rpm` files it built with the project's GPG key

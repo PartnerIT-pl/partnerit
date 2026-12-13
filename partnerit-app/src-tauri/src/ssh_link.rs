@@ -143,9 +143,9 @@ impl SshLinks {
         Arc::new(SshLinks { program: program.into(), ..this })
     }
 
-    /// The window's own askpass helper: next to the window's executable, where the bundle puts it.
-    pub fn helper_next_to_exe() -> PathBuf {
-        std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(HELPER_NAME))).unwrap_or_else(|| PathBuf::from("/nonexistent").join(HELPER_NAME))
+    /// The `partnerit-askpass` program: the core package installs it beside the core (`crate::sidecar::helper`).
+    pub fn helper() -> PathBuf {
+        crate::sidecar::helper(HELPER_NAME)
     }
 
     pub fn prompts(&self) -> &Arc<Prompts> {

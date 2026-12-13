@@ -1,0 +1,24 @@
+# The system configuration of partnerit-core: /etc/partnerit-core/core.toml.
+#
+# Precedence, strongest first: the command line, the PARTNERIT_CORE_* variables, ~/.config/partnerit-core/core.toml of
+# the account, this file, the default. `lock = true` below makes every setting this file sets binding: no other source
+# changes it. Run `partnerit-core config` to see what each setting is and where it comes from.
+# The package does not overwrite this file when it is upgraded.
+
+# lock = true
+
+# Links from `partnerit-core stdio`, which the window's SSH transport runs on the jumphost. On by default.
+ssh = true
+
+# Links the front listener hands over (the WSS transport). Off by default: it works only when this switch is on in the
+# account's core AND the administrator has enabled partnerit-core-front.service (see the jumphost notes in
+# /usr/share/doc/partnerit-core/jumphost.md). Keep the port behind a VPN.
+wss = false
+
+# The front listener (partnerit-core-front.service), installed disabled. Name the group of accounts it serves before you
+# enable it; it listens on [::]:7443 unless `listen` says otherwise.
+# [front]
+# group = "partnerit-operators"
+# listen = "[::]:7443"
+
+# Other settings: server, display, web_local, data, path, tls_cert, tls_key, behind_proxy (see partnerit-core/README.md).

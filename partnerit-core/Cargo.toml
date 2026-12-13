@@ -89,16 +89,19 @@ ed25519-dalek = "3"
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
 
-# Standalone packages of the core, built by scripts/release.sh (`cargo deb`, `cargo generate-rpm`; the script passes the
-# version of the release). The window's packages need this core package and carry no core of their own. Both packages
-# need only glibc (no `$auto`).
+# Packages of the core, built by scripts/release.sh (`cargo deb`, `cargo generate-rpm`; the script passes the version of
+# the release and puts the helpers and `bd` into `target/release` first). A package carries the one program, the three
+# helpers it starts beside itself (askpass, MCP bridge, hook bridge), the pinned `bd` in the private directory the
+# core looks in (`bundle_resource_dir` in src/lib.rs), the default system configuration (WSS off) and the jumphost notes.
+# It enables no service. The window's packages need this package at the same version and carry no core of their own.
+# Both packages need only glibc (no `$auto`).
 [package.metadata.deb]
 name = "partnerit-core"
 maintainer = "PartnerIT"
 copyright = "PartnerIT"
 section = "admin"
 priority = "optional"
-extended-description = "The PartnerIT core: it owns pseudo-terminals, runs the services (SSH, RDP, VNC and web sessions, agents, the approval gate, the audit log) and serves the link to a PartnerIT window on a private Unix socket. The PartnerIT window needs this package; install it alone to run the core on its own, for example on a jump host."
+extended-description = "The PartnerIT core: it owns pseudo-terminals, runs the services (SSH, RDP, VNC and web sessions, agents, the approval gate, the audit log) and serves the link to a PartnerIT window. The PartnerIT window needs this package; install it alone on a jump host, where windows start the core over SSH (partnerit-core stdio). No service is enabled."
 depends = "libc6"
 # Display sessions for programs with a graphical interface run TigerVNC's Xvnc; without it they are refused with the
 # reason. The front listener starts an account's core through polkit.
@@ -108,6 +111,12 @@ recommends = "tigervnc-standalone-server, polkitd"
 maintainer-scripts = "packaging/debian/"
 assets = [
     ["target/release/partnerit-core", "usr/bin/", "755"],
+    ["target/release/partnerit-askpass", "usr/bin/", "755"],
+    ["target/release/partnerit-mcp-bridge", "usr/bin/", "755"],
+    ["target/release/partnerit-hook-bridge", "usr/bin/", "755"],
+    ["target/release/bd-stage/**/bd", "usr/lib/partnerit-core/sidecars/bin/", "755"],
+    ["packaging/core.toml", "etc/partnerit-core/core.toml", "644"],
+    ["packaging/jumphost.md", "usr/share/doc/partnerit-core/jumphost.md", "644"],
     ["../LICENSE", "usr/share/doc/partnerit-core/LICENSE", "644"],
     ["packaging/partnerit-core-front.service", "usr/lib/systemd/system/", "644"],
     ["packaging/partnerit-core@.service", "usr/lib/systemd/system/", "644"],
@@ -126,6 +135,12 @@ auto-req = "no"
 post_install_script = "systemd-sysusers partnerit-core-front.conf || :; [ -d /run/systemd/system ] && systemctl daemon-reload || :"
 assets = [
     { source = "target/release/partnerit-core", dest = "/usr/bin/partnerit-core", mode = "755" },
+    { source = "target/release/partnerit-askpass", dest = "/usr/bin/partnerit-askpass", mode = "755" },
+    { source = "target/release/partnerit-mcp-bridge", dest = "/usr/bin/partnerit-mcp-bridge", mode = "755" },
+    { source = "target/release/partnerit-hook-bridge", dest = "/usr/bin/partnerit-hook-bridge", mode = "755" },
+    { source = "target/release/bd-stage/**/bd", dest = "/usr/lib/partnerit-core/sidecars/", mode = "755" },
+    { source = "packaging/core.toml", dest = "/etc/partnerit-core/core.toml", mode = "644", config = true },
+    { source = "packaging/jumphost.md", dest = "/usr/share/doc/partnerit-core/jumphost.md", mode = "644", doc = true },
     { source = "../LICENSE", dest = "/usr/share/doc/partnerit-core/LICENSE", mode = "644", doc = true },
     { source = "packaging/partnerit-core-front.service", dest = "/usr/lib/systemd/system/partnerit-core-front.service", mode = "644" },
     { source = "packaging/partnerit-core@.service", dest = "/usr/lib/systemd/system/partnerit-core@.service", mode = "644" },

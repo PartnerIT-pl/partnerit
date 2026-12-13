@@ -64,8 +64,8 @@
     }
   },
   "errors": {
-    "sidecar_missing": "The bundled PartnerIT core was not found.",
-    "sidecar_unsupported": "The bundled PartnerIT core is not available for this platform ({platform}).",
+    "sidecar_missing": "The PartnerIT core program was not found. Install the partnerit-core package.",
+    "sidecar_unsupported": "The PartnerIT core is not available for this platform ({platform}).",
     "core_start_failed": "The PartnerIT core could not be started: {detail}",
     "core_starting": "The PartnerIT core is still starting.",
     "core_stopped": "The PartnerIT core has been stopped.",
@@ -1815,7 +1815,7 @@
       "advice": {
         "core_other_mode": "Use a core of your work mode and server, or change the window's work mode in the settings.",
         "version_mismatch": "Update PartnerIT on this computer or on the jumphost, so that both have the same version.",
-        "core_missing": "Install the partnerit-core package, or use a core on another computer.",
+        "core_missing": "Install the partnerit-core package of the same version as this window (the .deb, .rpm, Arch package or archive of the release), or use a core on another computer.",
         "link_lost": "Check the network and that the jumphost runs, then try again.",
         "handshake_timeout": "Check the network and that the jumphost runs, then try again.",
         "core_link_lost": "Try again: the window links the core anew.",

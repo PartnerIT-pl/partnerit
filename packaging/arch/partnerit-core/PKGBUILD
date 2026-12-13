@@ -1,18 +1,22 @@
-# PartnerIT terminal core (Arch Linux and Arch Linux ARM).
+# PartnerIT core (Arch Linux and Arch Linux ARM).
 #
 # Repackages the core's release .deb (cargo-deb, scripts/release.sh) into a .pkg.tar.zst: nothing is compiled here.
 # scripts/arch.sh runs makepkg on this file in an archlinux container; it sets PARTNERIT_PKGVER and puts the .deb and the
-# LICENSE next to this file. It installs /usr/bin/partnerit-core and the front listener's units, polkit rule and
-# sysusers file (not enabled). The window's package needs this package and carries no core of its own.
+# LICENSE next to this file. It installs exactly what the .deb holds: /usr/bin/partnerit-core and its helpers, the pinned
+# bd below /usr/lib/partnerit-core, the system configuration /etc/partnerit-core/core.toml (kept on upgrade), the jumphost
+# notes, and the front listener's units, polkit rule and sysusers file (not enabled). The window's package needs this
+# package and carries no core of its own.
 # The AUR variant that downloads the release is packaging/aur/partnerit-core-bin.
 pkgname=partnerit-core
 pkgver=${PARTNERIT_PKGVER:?scripts/arch.sh sets PARTNERIT_PKGVER}
 pkgrel=1
-pkgdesc='PartnerIT terminal core: pseudo-terminals, screen models and attach streams over one Unix socket'
+pkgdesc='PartnerIT core: pseudo-terminals, services and the link to the PartnerIT window'
 arch=('x86_64' 'aarch64')
 url='https://github.com/PartnerIT-pl/partnerit'
 license=('AGPL-3.0-only')
 depends=('glibc')
+optdepends=('tigervnc: display sessions for programs with a graphical interface (Xvnc)' 'polkit: lets the front listener start the core of an account')
+backup=('etc/partnerit-core/core.toml')
 options=('!strip' '!debug')
 source=('LICENSE')
 source_x86_64=("partnerit-core_${pkgver}_amd64.deb")
@@ -31,12 +35,10 @@ prepare() {
 }
 
 package() {
-  install -Dm755 root/usr/bin/partnerit-core "$pkgdir/usr/bin/partnerit-core"
-  # The front listener's units, the polkit rule and the user's definition, as in the .deb: installed, not enabled.
-  # pacman's own hooks create the user (systemd-sysusers) and reload the unit files; nothing is enabled or started.
-  install -Dm644 root/usr/lib/systemd/system/partnerit-core-front.service "$pkgdir/usr/lib/systemd/system/partnerit-core-front.service"
-  install -Dm644 root/usr/lib/systemd/system/partnerit-core@.service "$pkgdir/usr/lib/systemd/system/partnerit-core@.service"
-  install -Dm644 root/usr/share/polkit-1/rules.d/50-partnerit-core-front.rules "$pkgdir/usr/share/polkit-1/rules.d/50-partnerit-core-front.rules"
-  install -Dm644 root/usr/lib/sysusers.d/partnerit-core-front.conf "$pkgdir/usr/lib/sysusers.d/partnerit-core-front.conf"
+  # The files of the .deb as they are; the extracted files belong to the builder, so fakeroot makes them root's.
+  # pacman's own hooks create the front listener's user (systemd-sysusers) and reload the unit files; nothing is enabled
+  # or started.
+  cp -r --no-preserve=ownership root/usr "$pkgdir/usr"
+  [ ! -d root/etc ] || cp -r --no-preserve=ownership root/etc "$pkgdir/etc"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

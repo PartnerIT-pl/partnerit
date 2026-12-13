@@ -65,8 +65,8 @@
   },
   "errors": {
     "login_required": "Wymagane logowanie.",
-    "sidecar_missing": "Nie znaleziono dołączonego rdzenia PartnerIT.",
-    "sidecar_unsupported": "Dołączony rdzeń PartnerIT nie jest dostępny na tej platformie ({platform}).",
+    "sidecar_missing": "Nie znaleziono programu rdzenia PartnerIT. Zainstaluj pakiet partnerit-core.",
+    "sidecar_unsupported": "Rdzeń PartnerIT nie jest dostępny na tej platformie ({platform}).",
     "core_start_failed": "Nie udało się uruchomić rdzenia PartnerIT: {detail}",
     "core_starting": "Rdzeń PartnerIT jeszcze się uruchamia.",
     "core_stopped": "Rdzeń PartnerIT został zatrzymany.",
@@ -1815,7 +1815,7 @@
       "advice": {
         "core_other_mode": "Użyj rdzenia, który pracuje w Twoim trybie i z Twoim serwerem, albo zmień tryb pracy okna w ustawieniach.",
         "version_mismatch": "Zaktualizuj PartnerIT na tym komputerze albo na jumphoście, tak aby obie strony miały tę samą wersję.",
-        "core_missing": "Zainstaluj pakiet partnerit-core albo użyj rdzenia na innym komputerze.",
+        "core_missing": "Zainstaluj pakiet partnerit-core w tej samej wersji co to okno (plik .deb, .rpm, pakiet Arch albo archiwum z wydania) albo użyj rdzenia na innym komputerze.",
         "link_lost": "Sprawdź sieć i to, czy jumphost działa, a potem spróbuj ponownie.",
         "handshake_timeout": "Sprawdź sieć i to, czy jumphost działa, a potem spróbuj ponownie.",
         "core_link_lost": "Spróbuj ponownie: okno połączy się z rdzeniem od nowa.",

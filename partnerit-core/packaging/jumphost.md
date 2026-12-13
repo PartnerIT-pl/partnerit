@@ -1,0 +1,44 @@
+# Jumphost notes for administrators
+
+This package installs the PartnerIT core on a machine that operators reach with the PartnerIT window. The package
+enables and starts nothing: no service runs after the installation.
+
+## What is installed
+
+- `/usr/bin/partnerit-core`: the one program (the core, `stdio`, the front listener, `pair`, `config`), and the helpers
+  it starts beside it: `partnerit-askpass`, `partnerit-mcp-bridge` and `partnerit-hook-bridge`.
+- `/usr/lib/partnerit-core/sidecars/bin/<target>/bd`: the pinned `bd` of the knowledge base and the task lists.
+- `/etc/partnerit-core/core.toml`: the system configuration. SSH links are on and WSS links are off.
+- `partnerit-core-front.service`, `partnerit-core@.service`, a polkit rule and a `sysusers.d` file for the front
+  listener (see below). They are installed disabled.
+
+## Starting a core
+
+No core runs until a link needs it. The window runs `ssh <account>@<jumphost> partnerit-core stdio`; `stdio` attaches
+to the account's core or starts it detached. The account needs no service and no `sudo`.
+
+## A core that outlives the login
+
+A core started over SSH survives the end of the SSH login when logind has `KillUserProcesses=no` (the default of most
+distributions), or when lingering is on for the account. With `KillUserProcesses=yes` and no lingering, the core ends at
+logout. Enable lingering for every operator account:
+
+    loginctl enable-linger <account>
+
+The core reads both settings and tells the window, which then shows that the core will not outlive the logout.
+
+## The front listener (WSS)
+
+WSS is off. To accept links from windows over WSS, the administrator does all three:
+
+1. names the group of accounts the listener serves in `/etc/partnerit-core/core.toml` (`[front]`, `group = "<group>"`);
+2. sets `wss = true` in the configuration of the cores that accept WSS links;
+3. runs `systemctl enable --now partnerit-core-front.service`.
+
+The listener is reachable before authentication: keep its port (`[::]:7443` by default) behind the VPN, or leave it
+disabled and use SSH.
+
+## Display sessions
+
+Programs with a graphical interface run in a virtual display (TigerVNC's `Xvnc`). Without `Xvnc` they are refused with
+the reason; install `tigervnc-standalone-server` (Debian, Ubuntu) or `tigervnc-server` (Fedora, RHEL) to allow them.

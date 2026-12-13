@@ -508,15 +508,15 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, links: Links
     }
 }
 
-/// The resource directory of an installed bundle, from the core's own executable: the release overlay of
-/// `scripts/release.sh` puts the core at `<resource dir>/core/partnerit-core` and the bundled `bd` at
-/// `<resource dir>/sidecars/bin/<target triple>/bd`, so a core in a directory named `core` finds its `bd` through the
-/// directory above. The window cannot hand it over: a core is started with an environment made from the account alone,
-/// and the same core also runs without a window (a jumphost, `partnerit-core@.service`), where this layout is the only
-/// thing it can go by. A core anywhere else has no resource directory (its own `sidecars/bin` is still searched).
+/// The private directory of an installed core package, from the core's own executable: the package installs the core as
+/// `<prefix>/bin/partnerit-core` and the bundled `bd` at `<prefix>/lib/partnerit-core/sidecars/bin/<target triple>/bd`,
+/// so a core in a directory named `bin` finds its `bd` through that directory. The window cannot hand it over: a core
+/// is started with an environment made from the account alone, and the same core also runs without a window (a
+/// jumphost, `partnerit-core@.service`), where this layout is the only thing it can go by. A core anywhere else has no
+/// such directory (its own `sidecars/bin` is still searched).
 pub fn bundle_resource_dir(exe: &std::path::Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
-    if dir.file_name()? == "core" { dir.parent().map(PathBuf::from) } else { None }
+    if dir.file_name()? == "bin" { dir.parent().map(|prefix| prefix.join("lib").join("partnerit-core")) } else { None }
 }
 
 /// A core built with the test driver: the conversations of its tool calls are shown in the sessions panel as the
@@ -540,9 +540,10 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn a_core_in_the_bundle_s_core_directory_has_the_bundle_s_resource_directory() {
-        assert_eq!(bundle_resource_dir(Path::new("/usr/lib/partnerit/core/partnerit-core")), Some("/usr/lib/partnerit".into()));
-        assert_eq!(bundle_resource_dir(Path::new("/usr/bin/partnerit-core")), None);
+    fn an_installed_core_has_the_private_directory_of_its_package() {
+        assert_eq!(bundle_resource_dir(Path::new("/usr/bin/partnerit-core")), Some("/usr/lib/partnerit-core".into()));
+        assert_eq!(bundle_resource_dir(Path::new("/usr/local/bin/partnerit-core")), Some("/usr/local/lib/partnerit-core".into()));
+        assert_eq!(bundle_resource_dir(Path::new("/usr/lib/partnerit/core/partnerit-core")), None);
         assert_eq!(bundle_resource_dir(Path::new("/opt/core-tools/partnerit-core")), None);
         assert_eq!(bundle_resource_dir(Path::new("partnerit-core")), None);
     }
