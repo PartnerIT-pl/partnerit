@@ -18,6 +18,11 @@
 //! `destination_exists`, `too_many_uploads`, `file_not_found`, `session_failed` (kind `no_session`),
 //! `transfer_interrupted`, `transfer_size_mismatch`, `transfer_local_error`, `core_not_linked`.
 //!
+//! A web session whose browser runs on this computer (the opt-in local-browser mode, `partnerit_web::local`) keeps its
+//! files here: `files_put` copies the file into the browser's staging directory and gives its staged name as `id`
+//! (the answer `web_files_answer` takes it), and `files_get` copies the kept download from the browser's download
+//! directory. Nothing goes over the link; the core refuses both for such a session (`web_files_local`).
+//!
 //! An interrupted transfer leaves no partial file on either end. The window never sends the content of a file to
 //! the page, to a log or to an event: only names, sizes and counts.
 
@@ -163,10 +168,19 @@ pub async fn files_put(
     core_id: Option<String>,
 ) -> Result<Put, PageError> {
     let link = links.route(core_id.as_deref())?;
-    let end = link.link_end()?;
     let path = PathBuf::from(path);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let size = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
+    if let Some(b) = link.web_host().browser(&session) {
+        return follow(&link, &transfers, &transfer, "put", name.clone(), size, move |_| {
+            Box::pin(async move {
+                let id = tokio::task::spawn_blocking(move || b.stage(&path)).await.map_err(|_| local_error())?.map_err(|_| local_error())?;
+                Ok(Put { id, name, size })
+            })
+        })
+        .await;
+    }
+    let end = link.link_end()?;
     follow(&link, &transfers, &transfer, "put", name, size, move |mut progress| {
         Box::pin(async move { put_file(&end, &session, &path, &mut progress).await.map(|p| Put { id: p.id, name: p.name, size: p.size }) })
     })
@@ -185,13 +199,30 @@ pub async fn files_get(
     core_id: Option<String>,
 ) -> Result<Got, PageError> {
     let link = links.route(core_id.as_deref())?;
-    let end = link.link_end()?;
     let dest = PathBuf::from(dest);
     let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(b) = link.web_host().browser(&session) {
+        return follow(&link, &transfers, &transfer, "get", name.clone(), 0, move |_| {
+            Box::pin(async move {
+                let src = b.download(&id).ok_or_else(|| FileError { code: "file_not_found".into(), data: json!({ "id": id }) })?;
+                if !overwrite.unwrap_or(false) && dest.exists() {
+                    return Err(FileError { code: "destination_exists".into(), data: Value::Null });
+                }
+                let size = tokio::fs::copy(&src, &dest).await.map_err(|_| local_error())?;
+                Ok(Got { name, size })
+            })
+        })
+        .await;
+    }
+    let end = link.link_end()?;
     follow(&link, &transfers, &transfer, "get", name, 0, move |mut progress| {
         Box::pin(async move { get_file(&end, &session, &id, &dest, overwrite.unwrap_or(false), &mut progress).await.map(|g| Got { name: g.name, size: g.size }) })
     })
     .await
+}
+
+fn local_error() -> FileError {
+    FileError { code: "transfer_local_error".into(), data: Value::Null }
 }
 
 #[tauri::command]

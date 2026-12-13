@@ -34,6 +34,9 @@ partnerit-link = { path = "../crates/link", features = ["wss"] }
 partnerit-ssh = { path = "../crates/ssh" }
 # The RDP connection of a link to a core on a Windows computer: the logon and the link channel (src/rdp_link.rs).
 partnerit-rdp = { path = "../crates/rdp" }
+# `window`: the browsers of a core's local web sessions run on this computer, every connection through the core
+# (src/core_link.rs, src/files.rs).
+partnerit-web = { path = "../crates/web", features = ["window"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # The picture of a held web action arrives as base64 (the version the core uses).

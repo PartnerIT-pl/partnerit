@@ -577,12 +577,29 @@ pub struct CoreLink {
     state_changed: tokio::sync::Notify,
     /// Ends the pause of a reconnect ("Try again" while the window is linking again).
     retry_now: tokio::sync::Notify,
+    /// The browsers of this core's local web sessions, which run on this computer (`partnerit_web::local`): the core
+    /// asks with the window's own question `web_browser`, never shown to the page.
+    web: Arc<partnerit_web::local::host::WindowHost>,
+}
+
+impl Drop for CoreLink {
+    fn drop(&mut self) {
+        self.web.close_all();
+    }
 }
 
 impl CoreLink {
     /// The link to the core `core` of the list, reached at `endpoint`; nothing is linked before [`CoreLink::connect`].
     pub fn new(core: &str, endpoint: Endpoint, shared: Arc<Shared>) -> Arc<CoreLink> {
-        Arc::new(CoreLink { core: core.to_string(), endpoint: Mutex::new(endpoint), shared, inner: Mutex::default(), state_changed: tokio::sync::Notify::new(), retry_now: tokio::sync::Notify::new() })
+        // Profiles, downloads and staged files of the local web sessions: a private directory of this window process.
+        let root = std::env::temp_dir().join(format!("partnerit-web-local-{}", std::process::id())).join(core.replace(['/', '\\'], "_"));
+        let web = partnerit_web::local::host::WindowHost::new(partnerit_web::local::LocalOptions::new(root));
+        Arc::new(CoreLink { core: core.to_string(), endpoint: Mutex::new(endpoint), shared, inner: Mutex::default(), state_changed: tokio::sync::Notify::new(), retry_now: tokio::sync::Notify::new(), web })
+    }
+
+    /// The browsers of this core's local web sessions.
+    pub fn web_host(&self) -> &Arc<partnerit_web::local::host::WindowHost> {
+        &self.web
     }
 
     /// The core's id on the list of cores.
@@ -949,6 +966,8 @@ impl CoreLink {
             inner.generation += 1;
             inner.end = Some(end.clone());
             inner.mode = mode.clone();
+            // The local web sessions' browsers keep running across a break: their DevTools streams open again.
+            self.web.link_up(end.clone());
             let resumed = inner.resume.as_ref().is_some_and(|r| r.session == welcomed.window_session);
             let relinked = inner.instance.is_some();
             if relinked && inner.instance.as_deref() != Some(core.instance.as_str()) {
@@ -1143,6 +1162,11 @@ impl CoreLink {
         }
         match event {
             QuestionEvent::Asked(q) => {
+                if let Some(end) = inner.end.clone() {
+                    if self.web.on_question(&end, &q) {
+                        return;
+                    }
+                }
                 let item = serde_json::from_str::<Value>(q.payload.get()).ok().and_then(|p| p.get("id").cloned());
                 let shown = for_page(&q.kind).then(|| shown_question(&q));
                 let token_asked = (q.kind == REFRESH_TOKEN_QUESTION).then(|| Change::RefreshTokenAsked { id: q.id.clone(), payload: serde_json::from_str(q.payload.get()).unwrap_or(Value::Null) });

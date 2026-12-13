@@ -990,6 +990,7 @@ pub(crate) mod tests {
                     switches: Switches { ssh: false, wss: true },
                     wss_tls: Default::default(),
                     display: false,
+                    web_local: false,
                 };
                 let program = rt::block_on(Program::start(settings)).expect("the core starts");
                 TestCore { program: Some(program), dir }
