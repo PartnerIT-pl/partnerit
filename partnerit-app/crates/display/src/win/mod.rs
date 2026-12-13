@@ -23,9 +23,17 @@
 //! - **Programs** need nothing to appear on the desktop: every program of the core's session does, so
 //!   `child_env` is empty.
 //! - **Size.** The desktop has the size of the RDP connection (or of the console); [`RunningDisplay::resize`] refuses.
+//! - **The session** is the one the core runs in: the RDP session of an RDP link, or the console session of a core
+//!   linked over WSS (the account logged on at the computer; Windows Home has only this one). The same capture serves
+//!   both: Desktop Duplication on the console's display adapter or on the RDP session's. At the console, Win+L first
+//!   shows the lock screen's picture on the account's own desktop, then the password prompt on the secure desktop;
+//!   both count as locked (the lock flag), and so does a console session another RDP connection took over
+//!   (disconnected). Capture resumes by itself when the session is shown again: unlocked at the computer, or opened
+//!   by an RDP connection (on Pro the window can open one beside a WSS link:
+//!   `partnerit-app/src-tauri/src/windows_session.rs`).
 //!
 //! A core that does not run in an interactive session (session 0, or a window station other than `WinSta0`) refuses
-//! display sessions with the reason ([`RfbSource::check`]).
+//! display sessions with the reason ([`RfbSource::check`]): log on at the computer, or on Pro link over RDP.
 
 mod capture;
 mod ffi;
@@ -83,15 +91,18 @@ fn window_station() -> String {
     unsafe { from_wide(buf.as_ptr()) }
 }
 
+/// What the person can do when the core runs where no desktop can be shown.
+const LOG_ON_HINT: &str = "log on at the computer as this account and start the core again, or (Windows Pro) link the core over RDP, which opens the account's session";
+
 /// The session id when this process runs in an interactive session; otherwise why not.
 fn interactive() -> Result<u32, String> {
     let sid = session_id();
     if sid == 0 {
-        return Err("display sessions need the core to run in an interactive session of the account; this core runs in session 0, which has no desktop".into());
+        return Err(format!("display sessions need the core in an interactive session of the account; this core runs in session 0, which has no desktop: {LOG_ON_HINT}"));
     }
     let station = window_station();
     if !station.eq_ignore_ascii_case("WinSta0") {
-        return Err(format!("display sessions need the core to run on the interactive window station; this core runs on the window station '{station}'"));
+        return Err(format!("display sessions need the core on the account's interactive window station; this core runs on the window station '{station}': {LOG_ON_HINT}"));
     }
     Ok(sid)
 }

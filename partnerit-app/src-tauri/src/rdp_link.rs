@@ -490,28 +490,10 @@ struct Connection {
 
 impl Connection {
     async fn open(links: &RdpLinks, core: &str, target: &RdpTarget) -> Result<Connection, HandshakeError> {
-        let t = target.target()?;
+        target.target()?;
         let dir = private_dir().map_err(|e| refused("rdp_failed", format!("the connection's directory could not be made: {e}")))?;
-        let options = ConnectOptions {
-            security: Security::NlaRequired,
-            desktop: DESKTOP,
-            remotefx: false,
-            graphics_pipeline: true,
-            clipboard: false,
-            drive: Some(DriveOptions::new(&dir)),
-            client_name: "PartnerIT".into(),
-            prompt_timeout: ASK_TIME_LIMIT,
-            liveness: None,
-            link_channel: true,
-            suppress_graphics: true,
-            ..ConnectOptions::default()
-        };
-        let credentials = AskPassword { prompts: links.prompts.clone(), core: core.to_string(), target: target.clone() };
-        let trust = {
-            let (prompts, core, purpose) = (links.prompts.clone(), core.to_string(), target.purpose());
-            FileTrust::new(KnownHostsFile::new(&links.known_certificates), move |q| Box::pin(prompts.certificate(&core, &purpose, &q)))
-        };
-        match partnerit_rdp::connect(&t, &options, &credentials, &trust).await {
+        let options = ConnectOptions { drive: Some(DriveOptions::new(&dir)), link_channel: true, ..logon_options() };
+        match links.logon(core, target, &options).await {
             Ok(session) => Ok(Connection { session: Arc::new(session), share: share::Share::new(&dir), dir, connected: Instant::now() }),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -622,6 +604,26 @@ impl Connection {
     }
 }
 
+/// The options of every logon of the window to an account's Windows session: NLA, the desktop display sessions are
+/// captured at, and no picture (the graphics pipeline with Suppress Output: the session needs a connected client, not
+/// one that draws). A link adds its drive and the link channel.
+fn logon_options() -> ConnectOptions {
+    ConnectOptions {
+        security: Security::NlaRequired,
+        desktop: DESKTOP,
+        remotefx: false,
+        graphics_pipeline: true,
+        clipboard: false,
+        drive: None,
+        client_name: "PartnerIT".into(),
+        prompt_timeout: ASK_TIME_LIMIT,
+        liveness: None,
+        link_channel: false,
+        suppress_graphics: true,
+        ..ConnectOptions::default()
+    }
+}
+
 /// The window's RDP links: their questions and the known-certificates file.
 pub struct RdpLinks {
     prompts: Arc<RdpPrompts>,
@@ -644,6 +646,25 @@ impl RdpLinks {
 
     pub fn prompts(&self) -> &Arc<RdpPrompts> {
         &self.prompts
+    }
+
+    /// Logs on to the Windows session of `target` with `options`: the certificate and the password are asked in the
+    /// page under the core `core`, and the password goes only into the RDP client.
+    async fn logon(&self, core: &str, target: &RdpTarget, options: &ConnectOptions) -> Result<Session, ConnectError> {
+        let t = Target::new(&target.host, target.port)?;
+        let credentials = AskPassword { prompts: self.prompts.clone(), core: core.to_string(), target: target.clone() };
+        let trust = {
+            let (prompts, core, purpose) = (self.prompts.clone(), core.to_string(), target.purpose());
+            FileTrust::new(KnownHostsFile::new(&self.known_certificates), move |q| Box::pin(prompts.certificate(&core, &purpose, &q)))
+        };
+        partnerit_rdp::connect(&t, options, &credentials, &trust).await
+    }
+
+    /// Opens the account's Windows session of `target` for the core `core` that is linked another way (WSS): an RDP
+    /// connection without a picture, a drive or the link channel, which only keeps the session connected and unlocked
+    /// (`windows_session.rs`). The errors are those of a link's logon; an unreachable port is `rdp_unreachable`.
+    pub async fn open_session(&self, core: &str, target: &RdpTarget) -> Result<Session, HandshakeError> {
+        self.logon(core, target, &logon_options()).await.map_err(|e| connect_error(&e))
     }
 
     /// The link to the core `core` (its id on the list of cores) in the Windows session of `target`: one RDP connection
@@ -695,7 +716,7 @@ pub fn window_command(prompts: &RdpPrompts, command: &str, args: &mut Value, cor
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     type Sink = Arc<Mutex<Vec<(String, Value)>>>;
@@ -852,18 +873,18 @@ mod tests {
 
     // ---- the check on the win11 VM
 
-    fn win11_raw(v: &Value) -> Box<serde_json::value::RawValue> {
+    pub(crate) fn win11_raw(v: &Value) -> Box<serde_json::value::RawValue> {
         serde_json::value::to_raw_value(v).unwrap()
     }
 
-    async fn win11_call(end: &WindowEnd, command: &str, args: Value) -> Result<Value, String> {
+    pub(crate) async fn win11_call(end: &WindowEnd, command: &str, args: Value) -> Result<Value, String> {
         match end.call(command, &win11_raw(&args)).await {
             Ok(r) => Ok(serde_json::from_str(r.get()).unwrap_or(Value::Null)),
             Err(e) => Err(format!("{e:?}")),
         }
     }
 
-    async fn win11_tool(end: &WindowEnd, tool: &str, args: Value) -> Value {
+    pub(crate) async fn win11_tool(end: &WindowEnd, tool: &str, args: Value) -> Value {
         let r = win11_call(end, "test_tool_call", json!({ "tool": tool, "args": args })).await.unwrap_or_else(|e| panic!("{tool}: {e}"));
         println!("[win11] {tool}: is_error={} text={}", r["is_error"], r["text"].as_str().unwrap_or_default().replace('\n', " | "));
         r
@@ -871,7 +892,7 @@ mod tests {
 
     /// The window's RDP links of a win11 check, in a private directory of their own: the certificate is accepted and the
     /// password question gets the win11 test password (the owner's test value for that VM).
-    fn win11_links() -> (Arc<RdpLinks>, PathBuf) {
+    pub(crate) fn win11_links() -> (Arc<RdpLinks>, PathBuf) {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
         let dir = private_dir().unwrap();
         let links = RdpLinks::new(Arc::new(move |e, p| drop(tx.send((e.to_string(), p)))), dir.join(KNOWN_CERTIFICATES));
@@ -1005,14 +1026,14 @@ mod tests {
 
     /// A Windows Forms window at a fixed place whose whole area is one button; a click puts `clicked:` and the text the
     /// clipboard held on the clipboard, so the check sees the click and the clipboard both ways without reading pixels.
-    const WIN11_FORM: &str = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.Text = 'PartnerIT display check'; \
+    pub(crate) const WIN11_FORM: &str = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.Text = 'PartnerIT display check'; \
         $f.StartPosition = 'Manual'; $f.Left = 100; $f.Top = 100; $f.Width = 400; $f.Height = 300; $f.TopMost = $true; \
         $b = New-Object System.Windows.Forms.Button; $b.Text = 'Press'; $b.Dock = 'Fill'; \
         $b.Add_Click({ Set-Clipboard -Value ('clicked:' + (Get-Clipboard -Raw)) }); $f.Controls.Add($b); [void]$f.ShowDialog()";
     /// A point inside the form's button, in desktop pixels.
-    const WIN11_BUTTON: (u16, u16) = (300, 250);
+    pub(crate) const WIN11_BUTTON: (u16, u16) = (300, 250);
 
-    fn win11_json(r: &Value) -> Value {
+    pub(crate) fn win11_json(r: &Value) -> Value {
         serde_json::from_str(r["text"].as_str().unwrap_or_default()).unwrap_or(Value::Null)
     }
 
@@ -1033,7 +1054,7 @@ mod tests {
 
     /// The person's text on the display's clipboard, a screenshot, a click on the form's button, and the clipboard
     /// that the click changed.
-    async fn win11_click_through(end: &WindowEnd, name: &str, text: &str) {
+    pub(crate) async fn win11_click_through(end: &WindowEnd, name: &str, text: &str) {
         let set = win11_call(end, "display_clipboard_set", json!({ "name": name, "text": text })).await;
         assert!(set.is_ok(), "the window's clipboard text reaches the display: {set:?}");
         let shot = win11_tool(end, "tmux_display_screenshot", json!({})).await;

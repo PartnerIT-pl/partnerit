@@ -30,6 +30,7 @@ mod terminals;
 mod sso;
 mod token_copy;
 mod views;
+mod windows_session;
 
 use std::sync::Arc;
 use tauri::{Manager as _, RunEvent};
@@ -126,6 +127,9 @@ macro_rules! commands {
             cores::core_unregister,
             cores::core_activate,
             cores::core_link_retry,
+            windows_session::windows_session_open,
+            windows_session::windows_session_close,
+            windows_session::windows_session_state,
             selftest::selftest_config,
             selftest::selftest_report,
             selftest::selftest_progress,
@@ -203,9 +207,11 @@ fn main() {
                 let app = app.handle().clone();
                 Arc::new(move |event, payload| page::emit(&app, event, payload))
             };
-            let shared = core_link::Shared::new(emit, iso, test_core(iso, selftest_dir.as_deref(), &user), &config_dir)
+            let shared = core_link::Shared::new(emit.clone(), iso, test_core(iso, selftest_dir.as_deref(), &user), &config_dir)
                 .map_err(|e| format!("the window key could not be read or made: {e}"))?;
             app.manage(shared.ssh().clone());
+            // The RDP connections that open the Windows sessions of WSS-linked cores use the RDP links' questions.
+            app.manage(windows_session::WindowsSessions::new(shared.rdp().clone(), emit));
             let links = links::Links::new(shared);
             app.manage(links.clone());
             let controller = app_state::Controller::new(app.handle().clone(), links, config_dir, work, iso == mode::Isolation::User);
