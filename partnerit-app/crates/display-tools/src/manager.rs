@@ -159,6 +159,16 @@ impl DisplayManager {
         self.incidents.set(sink);
     }
 
+    /// The person's text for the clipboard of the display session `name` (the window's clipboard command): secret
+    /// detection like every text that reaches a session. A secret refuses it (`Err` with the rule); an incident with the
+    /// rule but without the text goes to the incident sink (as it does for the other desktop families) and the audit
+    /// record `clipboard_blocked` is written. Otherwise `clipboard_set` is recorded; the caller sends the text. The
+    /// records hold the length only.
+    pub fn check_user_clipboard(&self, name: &str, text: &str) -> Result<(), String> {
+        let ctx = DesktopCtx::new(transport(), 0, name, self.settings.user_id.clone(), "display");
+        partnerit_desktop_tools::clipboard::check_to_session(&self.audit, &self.incidents, &ctx, text, ANY_SHELL)
+    }
+
     pub fn settings(&self) -> &DisplaySettings {
         &self.settings
     }

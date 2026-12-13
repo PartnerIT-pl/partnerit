@@ -8,7 +8,9 @@
 //!
 //! An interrupted transfer leaves no partial file: [`receive_file`] writes to `<destination>.part` and renames it onto
 //! the destination only when every byte has arrived; whatever else ends it (the link, the other end leaving, more bytes
-//! than stated, a disk error) removes the `.part` file.
+//! than stated, a disk error) removes the `.part` file. A process that died in the middle of a transfer (a crash of the
+//! window) cannot remove it: the next transfer to the same destination removes that stale `.part` file before it starts
+//! (a `.part` file that no transfer of this process is writing is stale).
 
 use crate::msg::{CallError, CloseReason, StreamItem};
 use crate::stream::{ByteReceiver, ByteSender, ByteStream};
@@ -100,10 +102,26 @@ pub fn part_path(dest: &Path) -> PathBuf {
     dest.with_file_name(name)
 }
 
-/// Removes the `.part` file unless the transfer finished.
+/// The `.part` files the transfers of this process are writing now.
+static ACTIVE_PARTS: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Removes the `.part` file unless the transfer finished, and ends the claim on its name.
 struct Part {
     path: PathBuf,
     keep: bool,
+}
+
+impl Part {
+    /// Claims the `.part` file's name for this transfer and removes a stale file of that name (what a crashed process
+    /// left). `None` when another transfer of this process is writing it.
+    fn claim(path: PathBuf) -> Option<Part> {
+        if !ACTIVE_PARTS.lock().unwrap_or_else(|p| p.into_inner()).insert(path.clone()) {
+            return None;
+        }
+        let part = Part { path, keep: false };
+        let _ = std::fs::remove_file(&part.path);
+        Some(part)
+    }
 }
 
 impl Drop for Part {
@@ -111,6 +129,7 @@ impl Drop for Part {
         if !self.keep {
             let _ = std::fs::remove_file(&self.path);
         }
+        ACTIVE_PARTS.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.path);
     }
 }
 
@@ -120,12 +139,12 @@ impl Drop for Part {
 /// `progress` is told the bytes received so far after each piece.
 pub async fn receive_file(receiver: &mut ByteReceiver, dest: &Path, size: u64, progress: &mut (dyn FnMut(u64) + Send)) -> Result<(), TransferError> {
     let part_path = part_path(dest);
+    let mut part = Part::claim(part_path.clone()).ok_or(TransferError::Local(ErrorKind::AlreadyExists))?;
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
     let mut file = options.open(&part_path).await.map_err(|e| TransferError::Local(e.kind()))?;
-    let mut part = Part { path: part_path, keep: false };
     let mut got: u64 = 0;
     while got < size {
         match receiver.recv().await {

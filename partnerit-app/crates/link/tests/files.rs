@@ -91,6 +91,32 @@ async fn a_file_comes_from_the_core_in_pieces() {
 }
 
 #[tokio::test]
+async fn a_part_file_a_crashed_window_left_is_replaced_by_the_next_transfer() {
+    let (_core, mut requests, window, _q) = pair().await;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("download.bin");
+    let dest = dir.path().join("saved.bin");
+    let data = sample(300_000);
+    std::fs::write(&source, &data).unwrap();
+    // What a window that crashed in the middle of an earlier transfer to `dest` left behind.
+    std::fs::write(part_path(&dest), b"half a file of the crashed transfer").unwrap();
+    let size = data.len() as u64;
+
+    let server = tokio::spawn(async move {
+        let Request::Get(open) = next_request(&mut requests).await else { panic!("a get") };
+        let s = open.accept(&raw(&format!(r#"{{"name":"download.bin","size":{size}}}"#)));
+        send_file(&s.sender, &source, size, &mut |_| {}).await.unwrap();
+        s.sender.close(Some(&json!({"ok": true})));
+    });
+    let (_result, stream) = window.files_get(&raw(r#"{"session":"s1","id":"d1"}"#)).await.unwrap();
+    let ByteStream { sender: _sender, mut receiver } = stream;
+    timeout(Duration::from_secs(10), receive_file(&mut receiver, &dest, size, &mut |_| {})).await.unwrap().unwrap();
+    server.await.unwrap();
+    assert!(std::fs::read(&dest).unwrap() == data);
+    assert!(!part_path(&dest).exists(), "the stale part file is gone");
+}
+
+#[tokio::test]
 async fn a_transfer_the_sender_abandons_leaves_no_file() {
     let (_core, mut requests, window, _q) = pair().await;
     let dir = tempfile::tempdir().unwrap();
