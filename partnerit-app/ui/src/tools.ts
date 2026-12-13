@@ -43,7 +43,7 @@ export async function initTools(): Promise<void> {
   )
 }
 
-async function readTools(): Promise<void> {
+export async function readTools(): Promise<void> {
   try {
     set(await api.toolsStatus())
   } catch {

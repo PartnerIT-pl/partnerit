@@ -49,6 +49,7 @@ pub const COMMANDS: &[&str] = &[
     "tools_retry",
     "agent_start",
     "agents_list",
+    "agents_ended",
     "agent_clis",
     "sessions_list",
     "session_pause",
@@ -283,6 +284,7 @@ impl Commands {
                 done(agents::agent_start(s, m, &self.gate, a.request).await)
             }
             "agents_list" => ok(agents::agents_list(s)),
+            "agents_ended" => ok(agents::agents_ended(s)),
             "agent_clis" => ok(agents::agent_clis().await),
             "sessions_list" => ok(sessions::sessions_list(s)),
             "session_pause" => done(sessions::session_pause(s, args::<Name>(raw)?.name)),

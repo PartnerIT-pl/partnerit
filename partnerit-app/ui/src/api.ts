@@ -955,6 +955,8 @@ export const api = {
   approvalDecide: (id: string, decision: 'approve' | 'cancel', core?: string) => invoke<void>('approval_decide', { id, decision, ...on(core) }),
   agentStart: (request: AgentStartRequest) => invoke<AgentView>('agent_start', { request }),
   agentsList: (core?: string | null) => invoke<AgentView[]>('agents_list', on(core)),
+  /** The latest agents whose program ended by itself, oldest first: what `agent_ended` said, read after a gap. */
+  agentsEnded: (core?: string | null) => invoke<AgentEnded[]>('agents_ended', on(core)),
   sessionsList: (core?: string | null) => invoke<SessionRow[]>('sessions_list', on(core)),
   sessionPause: (name: string, core?: string | null) => invoke<void>('session_pause', { name, ...on(core) }),
   sessionResume: (name: string, core?: string | null) => invoke<void>('session_resume', { name, ...on(core) }),

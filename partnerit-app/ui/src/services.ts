@@ -13,6 +13,7 @@
 // core's agent or session after the active core changed.
 import { reactive, watch } from 'vue'
 import { cores, itemKey } from './cores'
+import { readTools } from './tools'
 import { app, isStandalone } from './state'
 import { api, listenCore, listenShown, shownCore, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
@@ -118,6 +119,21 @@ export function forgetEnded(terminal: string, core?: string | null): void {
   if (i >= 0) services.ended.splice(i, 1)
 }
 
+/** The agents whose end the page has taken in (`itemKey(core, conversation)`), so a reading after a gap adds each once. */
+const heardEnded = new Set<string>()
+
+/**
+ * An agent's program ended by itself, told by `agent_ended` or found by a reading after a gap: the tab of its
+ * terminal shows it (TerminalWorkspace.vue). An end already taken in is not taken again.
+ */
+function noteEnded(ended: AgentEnded, core: string | null): void {
+  const key = itemKey(core ?? undefined, ended.conversation)
+  if (heardEnded.has(key)) return
+  heardEnded.add(key)
+  forgetEnded(ended.terminal, core)
+  services.ended.push({ ...ended, core: core ?? undefined, directory: agentOf(ended.terminal, core)?.current_directory ?? null })
+}
+
 /** What each core asks, by core id: the questions and the held commands (see the head of this file). */
 const asked = {
   prompts: new Map<string, PromptsView>(),
@@ -192,11 +208,7 @@ export async function initServices(): Promise<void> {
   await listenCore<HoldView[]>('approvals', (views, core) => setHolds(core, views))
   await listenShown<AgentView[]>('agents', (views) => setAgents(shownCore(), views))
   // Sent before the `agents` event that no longer lists the launch, so its last directory can still be read here.
-  await listenShown<AgentEnded>('agent_ended', (ended) => {
-    const core = shownCore()
-    forgetEnded(ended.terminal, core)
-    services.ended.push({ ...ended, core: core ?? undefined, directory: agentOf(ended.terminal, core)?.current_directory ?? null })
-  })
+  await listenShown<AgentEnded>('agent_ended', (ended) => noteEnded(ended, shownCore()))
   await listenShown<SessionRow[]>('sessions', (rows) => setSessions(shownCore(), rows))
   await listenShown<SyncView>('sync', (view) => {
     services.sync = view
@@ -260,11 +272,16 @@ async function readServices(): Promise<void> {
   if (core) await readQueues(core)
   const agents = await api.agentsList(core)
   const sessions = await api.sessionsList(core)
+  // `agent_ended` is sent once and not replayed: an agent that ended while the link was down is found here.
+  const ended = (await api.agentsEnded(core)) ?? []
   // Another core became active meanwhile: its own reading brings its lists.
   if (core !== shownCore()) return
   setAgents(core, agents)
   setSessions(core, sessions)
+  for (const e of ended) noteEnded(e, core)
   await readInbox()
+  // `tools-status` is a state, not a change: the one that came during a gap is read again.
+  await readTools()
 }
 
 /**

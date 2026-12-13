@@ -61,7 +61,8 @@ pub const AGENTS_EVENT: &str = "agents";
 /// user closed the tab or when the login ended.
 pub const AGENT_ENDED_EVENT: &str = "agent_ended";
 
-/// How many of the latest [`AgentEnded`] the self-test can read back.
+/// How many of the latest [`AgentEnded`] are kept: the self-test and the page (after a gap in the link, see
+/// [`agents_ended`]) can read them back.
 const ENDED_KEPT: usize = 16;
 
 /// How long a launch has to report its session-start hook and its MCP initialisation before it is shown as not
@@ -402,6 +403,13 @@ pub struct AgentEnded {
     pub signal: Option<i32>,
 }
 
+/// Remembers the end of a launch: the latest [`ENDED_KEPT`], oldest first, each launch once (it ends once).
+fn keep_ended(kept: &mut Vec<AgentEnded>, ended: AgentEnded) {
+    kept.push(ended);
+    let over = kept.len().saturating_sub(ENDED_KEPT);
+    kept.drain(..over);
+}
+
 // ---- the launches
 
 /// Options only the self-test build sets (`selftest_agent_start`): a first prompt for the CLI and a model.
@@ -454,7 +462,7 @@ pub struct Agents {
     host_watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Tells the self-test's own conversations apart (only the self-test build sets it).
     test_conversation: Option<TestConversation>,
-    /// The latest [`AgentEnded`] of this login, for the self-test ([`ENDED_KEPT`] at most).
+    /// The latest [`AgentEnded`] of this login, for the self-test and `agents_ended` ([`ENDED_KEPT`] at most).
     ended: Mutex<Vec<AgentEnded>>,
     /// The display sessions (`display.rs`): a launch gets its conversation's desktop, and a conversation's display
     /// session ends with its launch. Set once by the services.
@@ -619,7 +627,8 @@ impl Agents {
         ui::emit(&*self.ui, AGENTS_EVENT, self.views());
     }
 
-    /// The latest launches of this login whose program ended by itself, oldest first (read by the self-test).
+    /// The latest launches of this login whose program ended by itself, oldest first (read by the self-test and by
+    /// the page after a gap in the link: `agent_ended` is sent once and not replayed).
     pub fn ended_by_itself(&self) -> Vec<AgentEnded> {
         lock(&self.ended).clone()
     }
@@ -838,10 +847,7 @@ impl Agents {
         };
         self.end(l, &end).await;
         {
-            let mut kept = lock(&self.ended);
-            kept.push(ended.clone());
-            let over = kept.len().saturating_sub(ENDED_KEPT);
-            kept.drain(..over);
+            keep_ended(&mut lock(&self.ended), ended.clone());
         }
         ui::emit(&*self.ui, AGENT_ENDED_EVENT, ended);
         self.emit();
@@ -954,6 +960,12 @@ pub async fn agent_clis() -> Vec<AgentCli> {
 /// The agent launches of this login (the page reads them once, then follows `agents`).
 pub fn agents_list(services: &Arc<crate::services::Services>) -> Vec<AgentView> {
     services.running().map(|r| r.agents.views()).unwrap_or_default()
+}
+
+/// The latest launches whose program ended by itself, oldest first. The page reads them after a gap in its link to
+/// the core (`core-events-missed`), because `agent_ended` is sent once and not replayed; it skips the ones it has.
+pub fn agents_ended(services: &Arc<crate::services::Services>) -> Vec<AgentEnded> {
+    services.running().map(|r| r.agents.ended_by_itself()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1092,6 +1104,34 @@ mod tests {
         let mcp_only = GuardState { session_start: false, mcp_initialized: true };
         assert_eq!(guard_shown(mcp_only, false, Some(Duration::from_secs(29)), wait), Guard::Checking);
         assert_eq!(guard_shown(mcp_only, false, Some(wait), wait), Guard::NotGuarded);
+    }
+
+    /// job-4lj.101: an agent that ends while the page's link is down is still there when the page reads the ended
+    /// list after the gap, once, in the order it ended; only the latest `ENDED_KEPT` are kept.
+    #[test]
+    fn an_end_during_a_gap_is_read_back_once_in_order() {
+        let ended = |n: usize| AgentEnded {
+            terminal: format!("t{n}"),
+            conversation: format!("c{n}"),
+            cli: "claude",
+            reason: "exited".into(),
+            exit_code: Some(0),
+            signal: None,
+        };
+        let mut kept = Vec::new();
+        keep_ended(&mut kept, ended(1));
+        keep_ended(&mut kept, ended(2));
+        let read: Vec<_> = kept.iter().map(|e| e.conversation.as_str()).collect();
+        assert_eq!(read, ["c1", "c2"]);
+        let v = serde_json::to_value(&kept).unwrap();
+        assert_eq!(v[1]["terminal"], "t2");
+        assert_eq!(v[1]["exit_code"], 0);
+        for n in 3..=ENDED_KEPT + 3 {
+            keep_ended(&mut kept, ended(n));
+        }
+        assert_eq!(kept.len(), ENDED_KEPT);
+        assert_eq!(kept.first().unwrap().conversation, "c4");
+        assert_eq!(kept.last().unwrap().conversation, format!("c{}", ENDED_KEPT + 3));
     }
 
     /// The page's contract: both directories in the view, and the payload of `agent_ended`.
