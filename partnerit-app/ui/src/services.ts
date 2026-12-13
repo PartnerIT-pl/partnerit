@@ -8,10 +8,12 @@
 // Several cores (src-tauri/src/links.rs): the questions and the held commands are kept per core, since every linked core
 // may ask, and shown together, each with its `core`, so the answer goes to the core that asked. The other lists
 // (sessions, agents, synchronisation, incidents) are the active core's: they are read again when another core becomes
-// active. The agents and the sessions of every linked core are also kept apart (`agentsOf`, `sessionsOf`), so a tab of
-// a core that is not the active one can show its own state. Every row of those lists carries its `core`, and every lookup that matches a tab to an agent or a session
-// names the tab's core: terminal ids and session names are each core's own, so a tab of one core never matches another
-// core's agent or session after the active core changed.
+// active. The agents and the sessions of every linked core are also kept apart (`agentsOf`, `sessionsOf`), and the
+// ends of every linked core's agents are noted, so a tab of a core that is not the active one shows its own state: its
+// agent's guard, warnings and end, whether the person controls its desktop, the session a watching tab shows. Every row
+// of those lists carries its `core`, and every lookup that matches a tab to an agent or a session names the tab's core:
+// terminal ids and session names are each core's own, so a tab of one core never matches another core's agent or
+// session, whichever core is active.
 import { reactive, watch } from 'vue'
 import { cores, itemKey } from './cores'
 import { readTools } from './tools'
@@ -115,6 +117,26 @@ function setAgents(core: string | null, views: AgentView[]): void {
 /** Whether a row of the active core's lists belongs to `core` (a tab's core; none: the active core). */
 const ofCore = (row: { core?: string }, core: string | null | undefined): boolean => (row.core ?? null) === (core === undefined ? shownCore() : core)
 
+/** The agent launches of `core` (none: the active core): the active core's list, or the core's own list. */
+export function agentsFor(core?: string | null): AgentView[] {
+  const id = core === undefined ? shownCore() : core
+  return id === shownCore() ? services.agents.filter((a) => ofCore(a, id)) : agentsOf(id)
+}
+
+/** The session rows of `core` (none: the active core), tunnels included: the active core's list, or the core's own. */
+function sessionRowsOf(core?: string | null): SessionRow[] {
+  const id = core === undefined ? shownCore() : core
+  if (id === shownCore()) return services.sessions.filter((s) => ofCore(s, id))
+  return id ? (coreLists.sessions.get(id) ?? []) : []
+}
+
+/** The session rows of every core the page keeps lists of: the active core's and every other linked core's. */
+export function everyCoreSessions(): SessionRow[] {
+  const active = shownCore()
+  const others = [...coreLists.sessions.entries()].filter(([core]) => core !== active).flatMap(([, rows]) => rows)
+  return [...services.sessions, ...others]
+}
+
 /** The remote sessions, without the SSH tunnels of VNC sessions (a tunnel is part of its session, not one of its own). */
 const HIDDEN_KINDS: readonly string[] = ['tunnel']
 export const remoteSessions = (): SessionRow[] => services.sessions.filter((s) => !HIDDEN_KINDS.includes(s.kind))
@@ -150,7 +172,7 @@ export function displayPlaceOf(name: string, core: string | null): DisplayShown 
  * name (`ai-<host>`), and each kind has its own commands.
  */
 export function sessionOf(name: string, kind: SessionRow['kind'] | 'display' = 'ssh', core?: string | null): SessionRow | undefined {
-  return services.sessions.find((s) => s.name === name && s.kind === kind && ofCore(s, core))
+  return sessionRowsOf(core).find((s) => s.name === name && s.kind === kind)
 }
 
 /** The user has control of the RDP, VNC or web session: the agents are paused and the desktop view takes the user's input. */
@@ -158,7 +180,7 @@ export const userHasControl = (row: SessionRow | undefined): boolean => Boolean(
 
 /** The launch shown in the tab of `terminal` on `core` (none: the active core), if it is an agent's. */
 export function agentOf(terminal: string | null, core?: string | null): AgentView | undefined {
-  return terminal ? services.agents.find((a) => a.terminal === terminal && ofCore(a, core)) : undefined
+  return terminal ? agentsFor(core).find((a) => a.terminal === terminal) : undefined
 }
 
 /** How the agent of the tab of `terminal` on `core` ended by itself, while that tab is still open. */
@@ -270,8 +292,9 @@ export async function initServices(): Promise<void> {
     setCoreAgents(core, views)
     if (core === shownCore()) setAgents(core, views)
   })
-  // Sent before the `agents` event that no longer lists the launch, so its last directory can still be read here.
-  await listenShown<AgentEnded>('agent_ended', (ended) => noteEnded(ended, shownCore()))
+  // Sent before the `agents` event that no longer lists the launch, so its last directory can still be read here. Every
+  // linked core's: a tab of a core that is not the active one shows its agent's end too.
+  await listenCore<AgentEnded>('agent_ended', (ended, core) => noteEnded(ended, core))
   await listenCore<SessionRow[]>('sessions', (rows, core) => {
     setCoreSessions(core, rows)
     if (core === shownCore()) setSessions(core, rows)
@@ -335,6 +358,8 @@ async function readQueues(core: string): Promise<void> {
 export async function reloadQueues(core: string): Promise<void> {
   try {
     await readQueues(core)
+    // `agent_ended` is sent once and not replayed: an agent of this core that ended meanwhile is found here.
+    for (const e of (await api.agentsEnded(core)) ?? []) noteEnded(e, core)
   } catch {
     // Not logged in, or the services are not up: the events bring the lists.
   }

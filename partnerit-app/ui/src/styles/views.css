@@ -976,6 +976,23 @@
   color: var(--success);
 }
 
+/* The single sign-on's line has a tone of its own, independent of the link's. */
+.core-menu-item .core-menu-sso[data-tone='success'] .icon {
+  color: var(--success);
+}
+
+.core-menu-item .core-menu-sso[data-tone='neutral'] .icon {
+  color: var(--text-muted);
+}
+
+.core-menu-item .core-menu-sso[data-tone='warning'] {
+  color: var(--text);
+}
+
+.core-menu-item .core-menu-sso[data-tone='warning'] .icon {
+  color: var(--warning);
+}
+
 .menu-rule {
   margin: var(--space-1) 0;
   border: 0;

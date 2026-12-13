@@ -663,6 +663,9 @@ const VIEWS = [
   ['mc-tab-away-agent', 'tab=6&cores=many&coretabs=1&active=wss'],
   ['mc-tab-link-down', 'tab=last&cores=many&coretabs=1&linkdown=wss'],
   ['mc-menu', 'tab=1&cores=many&linkdown=wss'],
+  ['mc-menu-sso', 'tab=1&cores=many&ssoother=failed'],
+  ['mc-tabs-own', 'tab=last&cores=many&coretabs=1&askcore=wss'],
+  ['mc-cores-list-sso-other', 'dialog=cores&cores=many&ssoother=signing'],
   ['mc-question', 'tab=1&cores=many&dialog=password&askcore=wss'],
   ['mc-hold', 'tab=1&cores=many&panel=approvals&holds=1&askcore=wss'],
   ['mc-sessions', 'tab=1&cores=many&panel=sessions'],
@@ -769,9 +772,9 @@ const VARIANTS = [
   ['pl-narrow', { width: 800, height: 600 }, '&lang=pl'],
 ]
 // The very wide window is shown for the views whose layout depends on the width.
-const WIDE = new Set(['mc-tabs', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
+const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable'])
+const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -829,7 +832,7 @@ if (!args.includes('--no-shots')) {
         await sleep(400)
       }
       // The menu of cores opened from the status bar, with the keyboard, as Enter on its button opens it.
-      if (view === 'mc-menu') {
+      if (view === 'mc-menu' || view === 'mc-menu-sso') {
         // A click without a pointer (detail 0) is how Enter on the button arrives: the keyboard goes into the menu.
         await evaluate(`(() => { const b = document.querySelector('[data-testid=core-indicator]'); b?.focus(); b?.click() })()`)
         await sleep(300)
@@ -1615,6 +1618,17 @@ async function keyChecks(mode, extra) {
     ok((await n('windows_session_close')) === 1 && (await active()) === 'display-to-window', 'Close the connection closes it and hands the keyboard to the bar', `${await n('windows_session_close')} calls, ${await active()}`)
     ok(!(await shown('windows-session-outcome')), 'closing it oneself is not reported as an outcome', 'reported')
 
+    // An opening that does not get on can be stopped from the line.
+    await open(`cores=windows&display=disconnected&winsession=opening${extra}`)
+    await waitFor(`document.querySelector('[data-testid=windows-session-cancel]')`)
+    const opening = await evaluate(`document.querySelector('[data-testid=windows-session-note]').textContent`)
+    ok(opening.includes('win11.example.test'), 'the opening line names the computer the window connects to', opening)
+    await evaluate(`document.querySelector('[data-testid=windows-session-cancel]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=windows-session-open]')`, 3000)
+    ok((await n('windows_session_cancel')) === 1 && (await active()) === 'windows-session-note', 'Cancel stops the opening, and the keyboard stays on the line that says what happened', `${await n('windows_session_cancel')} calls, ${await active()}`)
+    ok(!(await shown('windows-session-outcome')), 'a cancelled opening is not reported as an error', await evaluate(`document.querySelector('[data-testid=windows-session-outcome]')?.textContent`))
+
     await open(`cores=windows&display=window-disconnected&winsession=password${extra}`)
     await waitFor(`document.querySelector('[data-testid=rdp-prompt-field]') === document.activeElement`)
     ok(true, 'in a separate window the password question is asked there, with its field focused')
@@ -1936,6 +1950,32 @@ async function keyChecks(mode, extra) {
     await sleep(400)
     ok((await calls('core_unregister')) === JSON.stringify([{ id: 'wss:operator@jump.example.test:7443', force: false }]), 'Tab and Enter remove the core, without force', await calls('core_unregister'))
     ok((await evaluate(`document.querySelectorAll('[data-testid=core-row]').length`)) === 2, 'and the list loses its row', 'still there')
+
+    // Each core's single sign-on on its own row and in the menu of cores, not only the active core's (job-4lj.109).
+    await open(`dialog=cores&cores=many&ssoother=signing${extra}`)
+    await waitFor(`document.querySelector('[data-testid=cores-setting]')`)
+    const ssoRows = () => evaluate(`JSON.stringify([...document.querySelectorAll('[data-testid=core-row]')].map((r) => r.dataset.transport + ':' + (r.querySelector('[data-testid=core-row-sso]')?.dataset.state ?? '-')))`)
+    ok((await ssoRows()) === JSON.stringify(['local:-', 'wss:signing_in', 'ssh:-']), 'the list says the single sign-on on the row of the core that is not in use', await ssoRows())
+    await open(`tab=1&cores=many&ssoother=failed${extra}`)
+    await evaluate(`document.querySelector('[data-testid=core-indicator]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    const ssoMenu = () => evaluate(`JSON.stringify([...document.querySelectorAll('[data-testid=core-menu-item]')].map((r) => (r.querySelector('[data-testid=core-menu-sso]')?.dataset.state ?? '-')))`)
+    ok((await ssoMenu()) === JSON.stringify(['-', 'failed', '-']), 'the menu of cores says the failed single sign-on of the core that is not in use', await ssoMenu())
+    await key('ArrowDown')
+    const named = await evaluate(`document.activeElement?.textContent.replace(/\\s+/g, ' ').trim()`)
+    ok(named.includes('Single sign-on failed'), 'and the item says it in words, with the link state', named)
+    await key('Escape')
+
+    // A tab of a core that is not in use shows that core's own agent and session (job-4lj.109): the WSS core's Claude
+    // Code launch is not guarded and the person controls its RDP desktop, while the active core's are guarded and free.
+    await open(`tab=1&cores=many&coretabs=1&askcore=wss${extra}`)
+    await sleep(500)
+    const marks = () => evaluate(`JSON.stringify([...document.querySelectorAll('.tab[data-core]')].filter((x) => x.querySelector('[data-testid^=tab-unguarded], [data-testid^=tab-control]')).map((x) => (x.dataset.core.startsWith('wss') ? 'wss' : x.dataset.core) + ':' + x.querySelector('[data-testid^=tab-unguarded], [data-testid^=tab-control]').dataset.testid.split('-')[1]))`)
+    await waitFor(`document.querySelectorAll('.tab[data-core^=wss] [data-testid^=tab-unguarded], .tab[data-core^=wss] [data-testid^=tab-control]').length === 2`, 3000)
+    ok((await marks()).includes('"wss:unguarded"') && (await marks()).includes('"wss:control"'), 'the tabs of the core that is not in use carry its own marks', await marks())
+    const claudeTabs = () => evaluate(`JSON.stringify([...document.querySelectorAll('.tab[data-core]')].filter((x) => x.querySelector('[data-testid=tab-title]').textContent.includes('Claude')).map((x) => (x.dataset.core.startsWith('wss') ? 'wss' : x.dataset.core) + ':' + (x.querySelector('[data-testid^=tab-unguarded]') ? 'unguarded' : 'guarded')))`)
+    ok((await claudeTabs()) === JSON.stringify(['local:guarded', 'wss:unguarded']), 'the active core\'s Claude Code tab with the same terminal id keeps its own guard', await claudeTabs())
   })
 
   // "End all and stop" and linking at every start (job-4lj.105), the RDP step of the registration (job-4lj.117): the

@@ -87,7 +87,7 @@
 //                         session over Remote Desktop)
 //   winsession=confirm|opening|password|certificate|waiting|held|closed-<reason>|error-unreachable|error-auth|error-not_needed
 //                         with cores=windows and a disconnected display: the question before opening the Windows session,
-//                         the opening, its RDP password or certificate question, open with the picture not back yet,
+//                         the opening (until Cancel is pressed), its RDP password or certificate question, open with the picture not back yet,
 //                         open with the picture back, closed by itself (`no_display_sessions`, `core_unreachable`,
 //                         `core_removed`, `connection_ended`), or refused (Remote Desktop unreachable, the password not
 //                         accepted, no display session waiting)
@@ -110,7 +110,9 @@
 //                         core found, the WSS step empty, filled, sent empty, refused (wrong code), pairing (no answer
 //                         yet), the SSH step, and the SSH step with both forwardings on
 //   cores=one|many|remote|none  the list of cores (fixtures.ts `coresView`; default one: the local core)
-//   askcore=wss           the questions and holds of dialog=… and holds=… are the WSS core's, not the active core's
+//   askcore=wss           the questions and holds of dialog=… and holds=… are the WSS core's, not the active core's; the
+//                         WSS core has lists of its own (an unguarded Claude Code launch, the RDP desktop ai-win-app01
+//                         under the person's control), which its tabs of coretabs=1 show
 //   coretabs=1            with cores=many: three more tabs on the other core (a terminal, a Claude Code agent and the RDP
 //                         desktop ai-win-app01),
 //                         which keep their core whichever core is active
@@ -207,6 +209,10 @@ const winParam = q.get('winsession') ?? ''
 let winState: 'opening' | 'open' | 'closed' = 'closed'
 /** Answers the RDP question of the opening: the person's choice. */
 let winAnswer: ((choice: string) => void) | null = null
+/** Ends the opening of winsession=opening, which waits for Cancel. */
+let winCancel: (() => void) | null = null
+/** The computer and port the window names in every state of the connection (the WSS target's host, port 3389). */
+const WIN_TARGET = { host: 'win11.example.test', port: 3389 }
 const WIN_ERRORS: Record<string, { code: string; data: Record<string, unknown> }> = {
   unreachable: {
     code: 'windows_session_rdp_unreachable',
@@ -221,8 +227,7 @@ const WIN_ERRORS: Record<string, { code: string; data: Record<string, unknown> }
 }
 function winPublish(core: string, s: { state: 'opening' | 'open' | 'closed'; reason?: string; detail?: string | null }): void {
   winState = s.state
-  // As the core's event: the address the session is opened at comes with every change.
-  void emit('windows-session', { ...s, host: 'win11.example.test', port: 3389 }, core)
+  void emit('windows-session', { ...s, ...WIN_TARGET }, core)
 }
 function setDisplayState(state: 'active' | 'disconnected', core: string): void {
   displays = displays.map((v) => (v.name === F.DISPLAY_AGENT ? { ...v, state } : v))
@@ -662,7 +667,7 @@ mockIPC(
         void emit('web-prompts', { questions: webPrompts }, askCore ?? undefined)
         return null
       case 'windows_session_state':
-        return { state: winState }
+        return { state: winState, ...WIN_TARGET }
       case 'windows_session_open': {
         // As windows_session.rs: `opening`, the RDP questions under the core's id, then `open` (or `closed` with the
         // error's code as the reason) and, once the session is unlocked, the display sessions active again.
@@ -671,10 +676,9 @@ mockIPC(
         if (err && err.code !== 'windows_session_rdp_unreachable') throw err
         winPublish(core, { state: 'opening' })
         if (winParam === 'opening') {
-          // Stays opening until `windows_session_cancel`.
-          await new Promise<string>((r) => (winAnswer = r))
-          winPublish(core, { state: 'closed', reason: 'rdp_cancelled', detail: 'the person cancelled the opening' })
-          throw { code: 'rdp_cancelled', data: { detail: 'the person cancelled the opening' } }
+          await new Promise<void>((r) => (winCancel = r))
+          winPublish(core, { state: 'closed', reason: 'rdp_cancelled', detail: 'the opening was cancelled' })
+          throw { code: 'rdp_cancelled', data: { detail: 'the opening was cancelled' } }
         }
         if (winParam === 'password' || winParam === 'certificate') {
           rdpPrompts = [F.windowsSessionQuestions[winParam === 'password' ? 'password' : 'unknown']]
@@ -695,16 +699,16 @@ mockIPC(
         return { state: 'open', open_ms: 0 }
       }
       case 'windows_session_cancel': {
-        // Ends the opening that waits (an unanswered question or a slow logon): its open call answers `rdp_cancelled`.
-        calls.push({ cmd, args: {} })
         const was = winState === 'opening'
-        if (was) {
-          // The unanswered question goes with the opening.
-          rdpPrompts = []
-          void emit('rdp-prompts', { questions: rdpPrompts }, String(args.coreId ?? shownCore() ?? 'local'))
-          winAnswer?.('cancel')
-        }
+        // An RDP question of the opening goes with it.
+        if (winAnswer) winAnswer('cancel')
         winAnswer = null
+        if (rdpPrompts.length) {
+          rdpPrompts = []
+          void emit('rdp-prompts', { questions: [] }, String(args.coreId ?? shownCore() ?? 'local'))
+        }
+        winCancel?.()
+        winCancel = null
         return { cancelled: was }
       }
       case 'windows_session_close': {
@@ -901,11 +905,21 @@ mockIPC(
         void emit('approvals', holds, askCore ?? undefined)
         return null
       // A core that is not the active one (a command's `coreId`) has its own lists: none in the preview, except under
-      // `askcore=wss`, where the WSS core has the first launch and the first session.
+      // `askcore=wss`, where the WSS core has a launch of Claude Code of its own, not guarded, and two sessions: the first
+      // SSH session and the RDP desktop ai-win-app01, which the person controls there (its tab with coretabs=1).
       case 'agents_list':
-        return ownLists(args) ? agents : askCore === args.coreId ? agents.slice(0, 1) : []
+        return ownLists(args) ? agents : askCore === args.coreId ? agents.slice(0, 1).map((a) => ({ ...a, guard: 'not_guarded' as const })) : []
       case 'sessions_list':
-        return ownLists(args) ? sessions : askCore === args.coreId ? sessions.slice(0, 1) : []
+        return ownLists(args)
+          ? sessions
+          : askCore === args.coreId
+            ? [
+                sessions[0],
+                ...sessions
+                  .filter((s) => s.kind === 'rdp' && s.name === 'ai-win-app01')
+                  .map((s) => ({ ...s, state: 'PAUSED', paused: { by: F.ACCOUNT, since_ms: Date.now() - 45_000 } })),
+              ].filter(Boolean)
+            : []
       case 'session_pause':
       case 'session_resume':
         sessions = sessions.map((s) => (s.name === args.name ? { ...s, paused: cmd === 'session_pause' ? { by: F.ACCOUNT, since_ms: Date.now() } : null } : s))

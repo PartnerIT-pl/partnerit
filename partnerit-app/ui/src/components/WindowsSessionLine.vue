@@ -6,20 +6,22 @@
 //
 //   - disconnected: what happened and the two ways back (sign in at the computer, or open it from here), with the
 //     action "Open the session over Remote Desktop", which asks first (WindowsSessionConfirm.vue). While it opens the
-//     line says so (the certificate and the password are the RDP questions, RdpPromptDialog.vue); once it is open and
-//     the picture is not back yet, the line says it comes back in a moment.
+//     line names the computer and offers "Cancel" (the certificate and the password are the RDP questions,
+//     RdpPromptDialog.vue, with a Cancel of their own); once it is open and the picture is not back yet, the line says
+//     it comes back in a moment.
 //   - open: one quiet line that the window holds the session and the computer shows the lock screen meanwhile, with
 //     "Close the connection".
 //   - the outcome: an error of the opening (for an unreachable Remote Desktop port, what to do instead), or why the
 //     connection closed by itself; it stays until the person puts it away or tries again.
 //
 // The text of each line is a polite live region of its own; the buttons are outside it, so a change is announced
-// without the buttons' names. After the question is confirmed the keyboard goes to the line that says what happens
-// (the button it came from is gone by then).
+// without the buttons' names. After the question is confirmed, and after Cancel, the keyboard goes to the line that
+// says what happens (the button it came from is gone by then). The computer is the one the window names for the
+// connection; before it has said one, the core's row names it.
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { coreErrorText, coreRow } from '../cores'
-import { closeWindowsSession, dismissWindowsSessionOutcome, openWindowsSession, windowsSession } from '../windows-session'
+import { cancelWindowsSession, closeWindowsSession, dismissWindowsSessionOutcome, openWindowsSession, windowsSession } from '../windows-session'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import WindowsSessionConfirm from './WindowsSessionConfirm.vue'
@@ -32,7 +34,7 @@ const { t, te } = useI18n()
 const view = windowsSession(props.core)
 const asking = ref(false)
 const note = ref<HTMLElement | null>(null)
-const computer = computed(() => coreRow(props.core)?.host ?? props.core)
+const computer = computed(() => view.host ?? coreRow(props.core)?.host ?? props.core)
 
 /** Logon errors whose advice for the RDP link holds for this connection too. */
 const ADVISED = new Set(['rdp_auth_failed', 'rdp_certificate_changed'])
@@ -65,6 +67,10 @@ function close(e: Event): void {
   handOff(e)
   void closeWindowsSession(props.core)
 }
+function cancel(): void {
+  note.value?.focus()
+  void cancelWindowsSession(props.core)
+}
 function dismiss(e: Event): void {
   dismissWindowsSessionOutcome(props.core)
   handOff(e)
@@ -87,6 +93,9 @@ async function confirm(): Promise<void> {
     <span class="display-line-end">
       <button v-if="view.state === 'closed'" type="button" class="btn btn-sm" data-testid="windows-session-open" @click="asking = true">
         <Icon name="monitor" />{{ t('windowsSession.open') }}
+      </button>
+      <button v-else-if="view.state === 'opening'" type="button" class="btn btn-sm" data-testid="windows-session-cancel" @click="cancel">
+        {{ t('windowsSession.cancel') }}
       </button>
       <button v-else-if="view.state === 'open'" type="button" class="btn btn-sm" data-testid="windows-session-close" @click="close">
         <Icon name="x" />{{ t('windowsSession.close') }}

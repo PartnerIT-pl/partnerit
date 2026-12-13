@@ -1,8 +1,9 @@
 // The Windows session of a WSS core, opened over Remote Desktop by the window (src-tauri/src/windows_session.rs; the
 // commands and the event are in api.ts). This module keeps, per core, what the display views show about it
-// (WindowsSessionLine.vue): whether the connection is opening or open, and the last outcome worth saying — an error of
-// the opening, or why the connection closed by itself. The main window and the separate window of a display session
-// each keep their own copy, fed by the same event.
+// (WindowsSessionLine.vue): whether the connection is opening or open, the computer it goes to, and the last outcome
+// worth saying — an error of the opening, or why the connection closed by itself. An opening can be stopped
+// (`cancelWindowsSession`): it then ends as a cancelled sign-in, which is not an error. The main window and the
+// separate window of a display session each keep their own copy, fed by the same event.
 //
 // Offered only for a core linked over WSS (its row on the list of cores says the transport): the window refuses the
 // others (`windows_session_wss_only`), and an RDP link holds its session itself.
@@ -19,6 +20,9 @@ export type WindowsSessionOutcome = { kind: 'error'; error: ApiError } | { kind:
 export interface WindowsSessionView {
   state: WindowsSessionStateName
   outcome: WindowsSessionOutcome | null
+  /** The computer the connection goes to and its Remote Desktop port, as the window last said them. */
+  host: string | null
+  port: number | null
 }
 
 const views = reactive<Record<string, WindowsSessionView>>({})
@@ -26,12 +30,9 @@ let listening: Promise<unknown> | null = null
 
 function viewOf(core: string): WindowsSessionView {
   // Read back through the reactive record, so the caller gets its proxy, not the plain object assigned.
-  if (!views[core]) views[core] = { state: 'closed', outcome: null }
+  if (!views[core]) views[core] = { state: 'closed', outcome: null, host: null, port: null }
   return views[core]
 }
-
-/** The default port of Remote Desktop, which the window uses (windows_session.rs `RDP_PORT`). */
-const RDP_PORT = 3389
 
 /** The outcome a closed state says, or undefined when it says nothing new (a read of the state, a cancelled sign-in,
  *  the person's own Close). */
@@ -39,13 +40,16 @@ function outcomeOf(core: string, s: WindowsSessionState): WindowsSessionOutcome 
   if (s.state !== 'closed' || !s.reason) return undefined
   if (s.reason === 'closed_by_person' || s.reason === 'rdp_cancelled') return null
   if (CLOSE_REASONS.has(s.reason)) return { kind: 'closed', reason: s.reason, detail: s.detail ?? null }
-  // An error of the opening reaches every window through the event; the event names no host, the core's row does.
-  return { kind: 'error', error: { code: s.reason, data: { detail: s.detail ?? '', host: coreRow(core)?.host ?? '', port: RDP_PORT } } }
+  // An error of the opening reaches every window through the event, which names the computer and its port.
+  const v = viewOf(core)
+  return { kind: 'error', error: { code: s.reason, data: { detail: s.detail ?? '', host: s.host ?? v.host ?? '', port: s.port ?? v.port ?? '' } } }
 }
 
 function apply(core: string, s: WindowsSessionState): void {
   const v = viewOf(core)
   v.state = s.state
+  if (s.host) v.host = s.host
+  if (s.port) v.port = s.port
   if (s.state !== 'closed') v.outcome = null
   const outcome = outcomeOf(core, s)
   if (outcome !== undefined) v.outcome = outcome
@@ -72,6 +76,8 @@ export function windowsSession(core: string): WindowsSessionView {
       (s) => {
         // An event that came first is newer than this answer.
         if (v.state === 'closed') v.state = s.state
+        v.host ??= s.host ?? null
+        v.port ??= s.port ?? null
       },
       () => read.delete(core),
     )
@@ -91,6 +97,18 @@ export async function openWindowsSession(core: string): Promise<void> {
     if (v.state === 'opening') v.state = 'closed'
     if (error.code === 'windows_session_opening') v.state = 'opening'
     v.outcome = error.code === 'rdp_cancelled' ? null : { kind: 'error', error }
+  }
+}
+
+/**
+ * Stops the opening of `core`'s connection: the pending opening then ends as a cancelled sign-in (no outcome). An error
+ * of the cancel itself is kept as the outcome.
+ */
+export async function cancelWindowsSession(core: string): Promise<void> {
+  try {
+    await windowsSessionApi.cancel(core)
+  } catch (e) {
+    viewOf(core).outcome = { kind: 'error', error: asApiError(e) }
   }
 }
 

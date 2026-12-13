@@ -12,14 +12,14 @@
 // remembered choice of place and the separate window's title.
 import { listen } from '@tauri-apps/api/event'
 import { api, DISPLAY_PLACE_EVENT, type DisplayPlace, type DisplayShown, type DisplayView } from './api'
-import { services } from './services'
+import { agentsFor, services } from './services'
 import { closeTab, displayTab, openDesktopTab, workspace } from './workspace'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 
 /** The agent whose conversation owns a display session, if it is one of this window's launches. */
 const agentOfDisplay = (view: DisplayView | undefined) =>
-  view?.owner === 'conversation' && view.conversation ? services.agents.find((a) => a.conversation === view.conversation && (a.core ?? null) === (view.core ?? null)) : undefined
+  view?.owner === 'conversation' && view.conversation ? agentsFor(view.core ?? null).find((a) => a.conversation === view.conversation) : undefined
 
 /** The programs started in a display session, by their file names, each once, in the order they were started. */
 export function programNames(view: DisplayView | undefined): string[] {

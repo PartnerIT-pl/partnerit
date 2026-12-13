@@ -6,7 +6,8 @@
 //
 // The core in use is a menu button (ui-components/menu): its name (or "local" for this computer's core, so the label
 // "Core" is not repeated) and the state of its link when it is not linked. Its menu lists every core of the window,
-// one of them checked (menuitemradio): choosing another makes it the active core while the links to the others stay
+// one of them checked (menuitemradio), each with the state of its link and, while the link is up, its single sign-on
+// (server mode, once one was tried): choosing another makes it the active core while the links to the others stay
 // up, so the Systems, knowledge, sessions and agents lists follow it and every tab keeps its own core. The last item
 // opens the settings at the list of cores. The menu is a `popover="auto"` placed over its button with anchor
 // positioning; without popover support this script opens, places and closes it (Escape, a click outside, Tab).
@@ -15,7 +16,7 @@
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow } from '../api'
-import { activeCore, coreErrorText, coreLabel, coreShortName, cores, linkShort, linkTone, namedText } from '../cores'
+import { activeCore, coreErrorText, coreLabel, coreShortName, cores, delegationOf, delegationTone, linkShort, linkTone, namedText } from '../cores'
 import { has } from '../features'
 import { withKeys } from '../keyboard'
 import { announce, notify } from '../notify'
@@ -57,6 +58,9 @@ const rowLink = (row: CoreRow) => (row.active ? state.value.core : row.link)
 /** A core the window holds no link to is idle, not a problem: neutral, unlike a link that failed. */
 const rowTone = (row: CoreRow) => (!rowLink(row) || rowLink(row)?.state === 'none' ? 'neutral' : linkTone(rowLink(row)))
 const LINK_ICON: Record<string, IconName> = { success: 'check', neutral: 'refresh', warning: 'alert', danger: 'alert' }
+/** A row's single sign-on, while the window's link to its core is up (a sign-on over a link that ended says nothing). */
+const rowSso = (row: CoreRow) => (rowLink(row)?.state === 'linked' ? delegationOf(row.id) : null)
+const SSO_ICON: Record<string, IconName> = { signing_in: 'refresh', signed_in: 'check', failed: 'alert' }
 
 // ---- the menu
 
@@ -233,6 +237,9 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
                   <span class="core-menu-name">{{ coreShortName(t, row) }}</span>
                   <span class="core-menu-state" data-testid="core-menu-state">
                     <Icon :name="rowTone(row) === 'neutral' && rowLink(row)?.state !== 'connecting' ? 'dot' : LINK_ICON[rowTone(row)]" />{{ linkShort(t, rowLink(row)) }}
+                  </span>
+                  <span v-if="rowSso(row)" class="core-menu-state core-menu-sso" :data-tone="delegationTone(rowSso(row)!)" data-testid="core-menu-sso" :data-state="rowSso(row)!.state">
+                    <Icon :name="SSO_ICON[rowSso(row)!.state]" />{{ t(`cores.sso.short.${rowSso(row)!.state}`) }}
                   </span>
                 </span>
               </button>

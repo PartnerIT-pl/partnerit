@@ -1910,6 +1910,11 @@
       "signedIn": "Zalogowano przez inny rdzeń",
       "signedInThrough": "Zalogowano przez „{core}”",
       "failed": "Nie udało się zalogować przez inny rdzeń.",
+      "short": {
+        "signing_in": "Logowanie…",
+        "signed_in": "Zalogowano",
+        "failed": "Nie udało się zalogować"
+      },
       "code": {
         "sso_no_signed_in_core": "Żaden inny połączony rdzeń nie jest zalogowany na tym serwerze i tym kontem. Zaloguj się, aby kontynuować.",
         "unknown_window_key": "Serwer nie zna klucza tego okna, więc żaden inny rdzeń nie może go zalogować. Zaloguj się, aby kontynuować.",
@@ -2142,6 +2147,7 @@
     "openWaiting": "Sesja Windows jest otwarta. Obraz wróci za chwilę.",
     "held": "PartnerIT utrzymuje sesję Windows na {computer} przez Pulpit zdalny. W tym czasie na ekranie komputera widać ekran blokady.",
     "close": "Zamknij połączenie",
+    "cancel": "Anuluj",
     "dismiss": "Ukryj",
     "closed": {
       "no_display_sessions": "Połączenie Pulpitu zdalnego zostało zamknięte, bo żadna sesja graficzna już go nie potrzebuje.",

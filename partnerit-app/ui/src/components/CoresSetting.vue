@@ -20,9 +20,9 @@
 //
 // Every row says the state of the window's link to its core (the window holds links to several cores at once) and the
 // core's login when the window knows it (signed in
-// as whom, through which core after a single sign-on, not signed in, in need of a new login). The row of the core in
-// use also says its single sign-on while it runs or when it failed, and lists its agent CLIs: installed or not, logged
-// in or not, and what to do on the core's computer when a launch would be refused.
+// as whom, through which core after a single sign-on, not signed in, in need of a new login), and its own single sign-on
+// while it runs or when it failed (server mode, once one was tried). The row of the core in use also lists its agent
+// CLIs: installed or not, logged in or not, and what to do on the core's computer when a launch would be refused.
 //
 // While a question of this setting is open the settings stay open under it but are not painted (`under`), as for the
 // change of the work mode.
@@ -30,7 +30,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow, type EndAllAndStopResult, type SetForwardingResult } from '../api'
 import { agentClis, cliAdvice, cliStateText, cliTone, readAgentClis } from '../agent-clis'
-import { coreAddress, coreErrorText, coreLabel, coreLogin, namedText, cores, delegationShown, delegationText, delegationTone, linkReasonOf, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
+import { coreAddress, coreErrorText, coreLabel, coreLogin, namedText, cores, delegationOf, delegationText, delegationTone, linkReasonOf, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
 import type { CoreLinkState } from '../api'
 import { ui } from '../panels'
 import { app } from '../state'
@@ -130,10 +130,10 @@ const stoppable = (row: CoreRow) => rowLink(row).state === 'linked'
 /** The row's core stopped: the window does not link it again by itself. */
 const stopped = (row: CoreRow) => failedOf(row)?.code === 'core_link_stopped'
 const repairable = (row: CoreRow) => row.transport === 'wss' && REPAIR.includes(failedOf(row)?.code ?? '')
-/** The single sign-on of the core in use, on its row: while it runs, when it failed, or when the login line does not
- *  already say through which core it signed in. */
+/** The single sign-on of the row's core: while it runs, when it failed, or when the login line does not already say
+ *  through which core it signed in. */
 const ssoOf = (row: CoreRow) => {
-  const d = row.active ? delegationShown() : null
+  const d = delegationOf(row.id)
   if (!d) return null
   return d.state === 'signed_in' && coreLogin(row)?.through ? null : d
 }

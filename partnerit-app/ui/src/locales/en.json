@@ -1910,6 +1910,11 @@
       "signedIn": "Signed in through another core",
       "signedInThrough": "Signed in through “{core}”",
       "failed": "Single sign-on through another core did not work.",
+      "short": {
+        "signing_in": "Signing in…",
+        "signed_in": "Signed in",
+        "failed": "Single sign-on failed"
+      },
       "code": {
         "sso_no_signed_in_core": "No other linked core is signed in with this server and account. Log in to continue.",
         "unknown_window_key": "The server does not know this window's key, so no other core can sign in for it. Log in to continue.",
@@ -2142,6 +2147,7 @@
     "openWaiting": "The Windows session is open. The picture comes back in a moment.",
     "held": "PartnerIT holds the Windows session on {computer} over Remote Desktop. While it does, the computer's own screen shows the lock screen.",
     "close": "Close the connection",
+    "cancel": "Cancel",
     "dismiss": "Dismiss",
     "closed": {
       "no_display_sessions": "The Remote Desktop connection closed because no display session needs it any more.",
