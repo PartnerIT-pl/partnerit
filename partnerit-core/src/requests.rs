@@ -73,8 +73,9 @@ pub struct Mode {
 }
 
 /// Serves the requests of one link until it ends. `login` is `None` in the standalone mode; `window` names the window
-/// of the link (its key and transport) in the records of the core's own commands; `unpair` revokes that window's key.
-pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode>, mut requests: Requests, window: Value, unpair: Unpair) {
+/// of the link (its key and transport) in the records of the core's own commands; `unpair` revokes that window's key;
+/// `generation` is the link's generation, which the commands that start a program for the person are told of.
+pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode>, mut requests: Requests, window: Value, unpair: Unpair, generation: u64) {
     while let Some(req) = requests.recv().await {
         let (commands, login, window, mode, unpair) = (commands.clone(), login.clone(), window.clone(), mode.clone(), unpair.clone());
         rt::spawn(async move {
@@ -123,7 +124,7 @@ pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode
                     Ok(result) => call.reply.ok(&result),
                     Err(e) => call.reply.err(e.code, e.data),
                 },
-                Request::Call(call) => match commands.call(&call.command, &call.args).await {
+                Request::Call(call) => match commands.call_from(Some(generation), &call.command, &call.args).await {
                     Ok(result) => call.reply.ok(&result),
                     Err(e) => call.reply.err(e.code, e.data),
                 },

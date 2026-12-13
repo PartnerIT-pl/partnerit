@@ -274,13 +274,16 @@ fn start_passes_the_server_mode_to_the_core_it_starts() {
 /// The window's `ssh` of these tests is `partnerit-core stdio` run directly, as `sshd` runs it for the window's login:
 /// the core's end of the SSH link without a jumphost.
 fn ssh_command<'a>(d: &'a Dirs, extra: &'a [&'a str]) -> impl Fn(partnerit_link::process::Remote) -> tokio::process::Command + Send + Sync + 'a {
-    use partnerit_link::process::Remote;
     move |remote| {
         let mut c = tokio::process::Command::new(exe());
-        match remote {
-            Remote::Stdio => c.arg("stdio").arg("--state-dir").arg(d.state()).arg("--data-dir").arg(d.data()).args(extra),
-            Remote::StdioPairing(key) => c.arg("stdio").arg("--pair-for").arg(key.to_text()).arg("--state-dir").arg(d.state()).arg("--data-dir").arg(d.data()).args(extra),
-        };
+        c.arg("stdio");
+        if remote.x11 {
+            c.arg("--x11");
+        }
+        if let Some(key) = &remote.pair_for {
+            c.arg("--pair-for").arg(key.to_text());
+        }
+        c.arg("--state-dir").arg(d.state()).arg("--data-dir").arg(d.data()).args(extra);
         c
     }
 }
@@ -323,8 +326,8 @@ fn stdio_starts_the_core_and_the_window_pairs_over_its_login() {
             login(remote)
         };
         rt.block_on(async {
-            let hello = WindowHello { id: "window-test", key: &key, resume: None, desktop: None, x11: None };
-            let (first, window, _q) = process::link(&spawn, &hello, Options::default()).await.expect("the first link pairs in its login");
+            let hello = WindowHello { id: "window-test", key: &key, resume: None, desktop: None };
+            let (first, window, _q) = process::link(&spawn, &hello, false, Options::default()).await.expect("the first link pairs in its login");
             assert!(first.paired, "the first link paired the key");
             assert_eq!(logins.load(std::sync::atomic::Ordering::SeqCst), 1, "the first pairing is one login");
             assert_eq!(first.transport, Transport::Ssh, "stdio states the transport");
@@ -332,11 +335,11 @@ fn stdio_starts_the_core_and_the_window_pairs_over_its_login() {
             assert!(status.is_object(), "{status}");
             let instance = first.core.instance.clone();
             window.close();
-            let (second, again, _q) = process::link_paired_only(&spawn, &hello, Options::default()).await.expect("the paired key links without pairing");
+            let (second, again, _q) = process::link_paired_only(&spawn, &hello, false, Options::default()).await.expect("the paired key links without pairing");
             assert!(!second.paired);
             assert_eq!(second.core.instance, instance, "stdio attached to the same core");
             again.close();
-            let (third, first_again, _q) = process::link(&spawn, &hello, Options::default()).await.expect("a first link of a paired key");
+            let (third, first_again, _q) = process::link(&spawn, &hello, false, Options::default()).await.expect("a first link of a paired key");
             assert!(!third.paired, "a key the core accepts does not pair again");
             first_again.close();
             assert!(partnerit_link::CodeFile::in_dir(&d.state()).current().unwrap().is_none(), "no pairing code was issued for a key the core accepts");
@@ -364,8 +367,8 @@ fn stdio_is_refused_when_the_ssh_switch_is_off_and_an_unpaired_window_does_not_p
     {
         let spawn = ssh_command(&off, &["--no-ssh"]);
         rt.block_on(async {
-            let hello = WindowHello { id: "window-test", key: &key, resume: None, desktop: None, x11: None };
-            let e = process::link_paired_only(&spawn, &hello, Options::default()).await.unwrap_err();
+            let hello = WindowHello { id: "window-test", key: &key, resume: None, desktop: None };
+            let e = process::link_paired_only(&spawn, &hello, false, Options::default()).await.unwrap_err();
             assert_eq!(e.code(), "transport_off", "{e}");
         });
     }
@@ -376,11 +379,55 @@ fn stdio_is_refused_when_the_ssh_switch_is_off_and_an_unpaired_window_does_not_p
     {
         let spawn = ssh_command(&unpaired, &[]);
         rt.block_on(async {
-            let hello = WindowHello { id: "window-test", key: &key, resume: None, desktop: None, x11: None };
-            let e = process::link_paired_only(&spawn, &hello, Options::default()).await.unwrap_err();
+            let hello = WindowHello { id: "window-test", key: &key, resume: None, desktop: None };
+            let e = process::link_paired_only(&spawn, &hello, false, Options::default()).await.unwrap_err();
             assert_eq!(e.code(), "window_key_not_accepted", "{e}");
         });
     }
     note_core(&mut unpaired);
     assert!(unpaired.stop().status.success());
+}
+
+/// `stdio --x11` hands the login's `DISPLAY` and the cookie file's path to the core, and only then: without the flag
+/// the login's environment is ignored, and with it a login that has no `DISPLAY` (forwarding brought none) passes none.
+/// The core that `stdio` started takes nothing of the login's environment (the display belongs to the link, not to the
+/// core).
+#[test]
+fn stdio_passes_the_logins_display_only_with_x11_and_the_core_keeps_none_of_it() {
+    use partnerit_link::{process, Options, WindowHello};
+    let mut d = Dirs::new();
+    let key = WindowKeyPair::generate().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    {
+        let login = ssh_command(&d, &[]);
+        let with_display = |remote: partnerit_link::process::Remote| {
+            let mut c = login(remote);
+            c.env("DISPLAY", "localhost:10.0").env("XAUTHORITY", "/home/op/.Xauthority");
+            c
+        };
+        let without_display = |remote: partnerit_link::process::Remote| {
+            let mut c = login(remote);
+            c.env_remove("DISPLAY").env_remove("XAUTHORITY");
+            c
+        };
+        rt.block_on(async {
+            let hello = WindowHello { id: "window-test", key: &key, resume: None, desktop: None };
+            let (first, window, _q) = process::link(&with_display, &hello, true, Options::default()).await.expect("the first link pairs");
+            assert!(first.x11, "the login's display reached the core");
+            let place = call(&window, "tools_status", json!(null)).await;
+            assert!(place.is_object(), "{place}");
+            window.close();
+            let (second, window, _q) = process::link_paired_only(&with_display, &hello, false, Options::default()).await.expect("a link without X11");
+            assert!(!second.x11, "without --x11 the login's environment is ignored");
+            window.close();
+            let (third, window, _q) = process::link_paired_only(&without_display, &hello, true, Options::default()).await.expect("a link whose forwarding brought no display");
+            assert!(!third.x11, "forwarding asked for and no DISPLAY in the login");
+            window.close();
+        });
+    }
+    note_core(&mut d);
+    let core_pid = serving(&d.state())[0];
+    let env = std::fs::read(format!("/proc/{core_pid}/environ")).unwrap_or_default();
+    assert!(!env.windows(8).any(|w| w == b"DISPLAY="), "the core started by stdio has no DISPLAY of the login");
+    assert!(d.stop().status.success());
 }

@@ -1,8 +1,9 @@
 //! The window's side of the SSH transport (plan, "Remote cores and the jumphost", "Transports", SSH).
 //!
 //! - **The command.** The window runs the system `ssh` to the jumphost (`partnerit_link::process`): `ssh -T [options]
-//!   <account>@<jumphost> partnerit-core stdio`, with the options of the core's entry. Agent forwarding is the entry's
-//!   setting and off unless it says so; the window passes no X11 forwarding and no other forwarding.
+//!   <account>@<jumphost> partnerit-core stdio`, with the options of the core's entry. Agent forwarding and X11
+//!   forwarding (off, untrusted or trusted) are the entry's settings and off unless it says so; the window passes no
+//!   other forwarding.
 //! - **Credentials.** `ssh`'s questions (the jumphost's password, a key's passphrase, a one-time code, the host key) go
 //!   to the window's own askpass endpoint (`partnerit_ssh::AskpassService` with the `partnerit-askpass` helper next to
 //!   the window's executable) and from there to the page ([`Prompts`]); the answer travels only from the page's dialog
@@ -66,6 +67,13 @@ impl Prompts {
     }
 
     /// The person's answer to question `id`. A typed `value` goes only into the answer.
+    ///
+    /// The host key question (`host_key_unknown`) and its retry (`host_key_retry`, "Please type 'yes', 'no' or the
+    /// fingerprint:", which `ssh` asks again after an answer it does not know) take the same choices, and the askpass
+    /// helper turns `yes` and `no` into exactly those words. Checked on 2026-12-13 against OpenSSH 10.6p2 and a test
+    /// sshd, with an askpass program that answered the first question with an invalid word: at the retry `yes` (in any
+    /// case) and the host's fingerprint are accepted and the login goes on; `no` and an empty answer end it with `Host
+    /// key verification failed`. So a `yes` or `no` answer is valid at the retry as it is at the first question.
     pub fn answer(&self, id: u64, choice: &str, value: Option<Secret>) -> Result<(), PageError> {
         let answer = match (choice, value) {
             ("text", Some(value)) => PromptAnswer::Text(value),
@@ -166,10 +174,11 @@ impl SshLinks {
             c.envs(&env);
             c
         };
+        let x11 = ssh.x11.forwards();
         if again {
-            process::link_paired_only(&spawn, hello, opts).await
+            process::link_paired_only(&spawn, hello, x11, opts).await
         } else {
-            process::link(&spawn, hello, opts).await
+            process::link(&spawn, hello, x11, opts).await
         }
     }
 }
@@ -299,8 +308,8 @@ mod tests {
             }
         });
         let key = partnerit_link::WindowKeyPair::generate().unwrap();
-        let hello = WindowHello { id: "w-test", key: &key, resume: None, desktop: None, x11: None };
-        let ssh = Ssh { destination: "op@jump.test".into(), options: vec![], forward_agent: false };
+        let hello = WindowHello { id: "w-test", key: &key, resume: None, desktop: None };
+        let ssh = Ssh { destination: "op@jump.test".into(), options: vec![], forward_agent: false, x11: process::X11Mode::Off };
 
         let asked = || lock(&events).iter().filter(|(name, _)| name == "ssh-link-prompt").count();
         let refused = links.link("ssh:op@jump.test", &ssh, &hello, Options::default(), true).await.unwrap_err();

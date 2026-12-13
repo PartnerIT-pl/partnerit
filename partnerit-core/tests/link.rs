@@ -241,6 +241,66 @@ fn the_desktop_values_of_a_link_are_given_only_while_it_is_the_current_one() {
     core.stop();
 }
 
+/// Reads `stream` until its text holds `needle`; the text so far.
+#[cfg(unix)]
+async fn read_until(stream: &mut partnerit_link::ByteStream, mut text: String, needle: &str) -> String {
+    timeout(Duration::from_secs(10), async {
+        while !text.contains(needle) {
+            match stream.receiver.recv().await {
+                Some(StreamItem::Data(b)) => text.push_str(&String::from_utf8_lossy(&b)),
+                Some(_) => {}
+                None => break,
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{needle} did not come: {text:?}"));
+    text
+}
+
+// The terminals run `sh` scripts; tests/windows.rs covers the terminals on Windows.
+#[cfg(unix)]
+#[test]
+fn the_x11_display_of_an_ssh_link_goes_to_the_persons_terminals_of_the_current_link_only() {
+    let core = Core::start(Default::default());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    let place = || core.program().services().link().place();
+    let forwarded = vec![("DISPLAY".to_string(), "localhost:10.0".to_string()), ("XAUTHORITY".to_string(), "/home/op/.Xauthority".to_string())];
+    let script = "echo D=[$DISPLAY] A=[$XAUTHORITY] END; read x";
+    rt::block_on(async {
+        let open = |window: WindowEnd| async move {
+            let opened = call(&window, "terminal_open", json!({"request": {"argv": ["sh", "-c", script], "cols": 80, "rows": 24}})).await;
+            let id = opened["id"].as_str().unwrap().to_string();
+            let (text, mut stream) = paint_of(&window, &id, 0).await;
+            (read_until(&mut stream, text, "END").await, opened)
+        };
+
+        // A link that forwards X11: the welcome says a display arrived, and the person's terminal of this link has it.
+        let (welcomed, first, _q1) = link_ssh_x11(&socket, &key, &forwarded).await.unwrap();
+        assert!(welcomed.x11, "the welcome says the core holds the link's display");
+        until("the link's display is given", || place() == LinkPlace::Remote { x11: forwarded.clone() }).await;
+        let (text, opened) = open(first.clone()).await;
+        assert!(text.contains("D=[localhost:10.0] A=[/home/op/.Xauthority] END"), "the terminal of the current link has the display: {text:?}");
+        assert!(opened.get("display_unavailable").is_none_or(|v| v.is_null()), "{opened}");
+
+        // A newer link that forwards nothing replaces the values: its terminal has none of the older link's display.
+        let (welcomed, second, _q2) = link_ssh_x11(&socket, &key, &[]).await.unwrap();
+        assert!(!welcomed.x11, "forwarding asked for and no display arrived");
+        until("the newer link's place replaces the display", || place() == LinkPlace::Remote { x11: Vec::new() }).await;
+        let (text, _) = open(second.clone()).await;
+        assert!(!text.contains("localhost:10.0") && !text.contains(".Xauthority"), "a terminal of the link without a display: {text:?}");
+
+        // A link that forwards, then ends: the display is withdrawn, the place stays a remote one.
+        let (_, third, _q3) = link_ssh_x11(&socket, &key, &forwarded).await.unwrap();
+        until("the third link's display is given", || place() == LinkPlace::Remote { x11: forwarded.clone() }).await;
+        third.close();
+        until("the display of an ended link is withdrawn", || place() == LinkPlace::Remote { x11: Vec::new() } && core.program().link_generation().is_none()).await;
+    });
+    core.stop();
+}
+
 #[test]
 fn only_a_listed_window_key_gets_a_link() {
     let core = Core::start(Default::default());

@@ -9,10 +9,17 @@
 //!
 //! **Pairing.** The SSH login is the proof for the first pairing, and it happens in the link's own login, so the
 //! person answers `ssh`'s questions once: the first link runs `partnerit-core stdio --pair-for <window key>`
-//! ([`Remote::StdioPairing`]), which writes the core's pairing code as one message before the core's first byte when
+//! ([`Remote::pair_for`]), which writes the core's pairing code as one message before the core's first byte when
 //! the core does not accept the key yet (no code when it does); the window then pairs with that code in the same
 //! handshake, or links without pairing ([`link`]). The person types nothing. A window that must not pair
 //! ([`link_paired_only`], the reconnect after a link broke) runs plain `partnerit-core stdio` and never does.
+//!
+//! **X11 forwarding** ([`X11Mode`]) is the core's entry's setting and off by default. Untrusted (`-X` with
+//! `ForwardX11Trusted=no` and `ForwardX11Timeout=0`) or trusted (`-Y`) forwarding makes `ssh` ask `sshd` for a display,
+//! and `partnerit-core stdio --x11` hands the `DISPLAY` that arrived (and the cookie file's path when the login has
+//! one) to the core as part of its statement of the transport; the welcome says whether it had one
+//! ([`Welcomed::x11`]). The command passes the options itself because the defaults differ between systems (Debian's
+//! `ssh_config` makes `-X` trusted, and the 20-minute timeout of an untrusted cookie breaks a long-lived link).
 //!
 //! **The process.** The window kills its own `ssh` when the link ends (an open channel would keep it running); an
 //! `ssh` that ends first ends the link. Why `ssh` ended is read from its error output and exit status when the
@@ -40,23 +47,48 @@ const STDERR_KEEP: usize = 4096;
 /// How long the window waits for an `ssh` that failed to exit, to read its status.
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
-/// What the window runs on the jumphost.
+/// What the window runs on the jumphost: `partnerit-core stdio`, with the flags below.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Remote {
-    /// `partnerit-core stdio`: the link of a window that does not pair.
-    Stdio,
-    /// `partnerit-core stdio --pair-for <key>`: the link, preceded by the pairing code when the core does not accept
-    /// the window's public key yet.
-    StdioPairing(WindowKey),
+pub struct Remote {
+    /// `--pair-for <key>`: the link is preceded by the pairing code when the core does not accept the window's public
+    /// key yet. `None` for the link of a window that does not pair.
+    pub pair_for: Option<WindowKey>,
+    /// `--x11`: the window forwards X11, so `stdio` passes the login's `DISPLAY` and cookie file path to the core.
+    pub x11: bool,
 }
 
 impl Remote {
     fn command(&self) -> String {
-        match self {
-            Remote::Stdio => "partnerit-core stdio".into(),
-            // The key's text is base64url (letters, digits, `-`, `_`): nothing the remote shell would read.
-            Remote::StdioPairing(key) => format!("partnerit-core stdio --pair-for {}", key.to_text()),
+        let mut c = String::from("partnerit-core stdio");
+        if self.x11 {
+            c.push_str(" --x11");
         }
+        if let Some(key) = &self.pair_for {
+            // The key's text is base64url (letters, digits, `-`, `_`): nothing the remote shell would read.
+            c.push_str(" --pair-for ");
+            c.push_str(&key.to_text());
+        }
+        c
+    }
+}
+
+/// What the window's `ssh` forwards of the person's X11 (the core entry's setting; [`X11Mode::Off`] by default).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum X11Mode {
+    /// No X11 forwarding.
+    #[default]
+    Off,
+    /// `-X` with `ForwardX11Trusted=no` and `ForwardX11Timeout=0`: remote programs get a restricted cookie and cannot
+    /// read the person's keyboard or screen. Needs the SECURITY extension in the person's X server; without it `ssh`
+    /// sets up no display (the welcome then has `x11` false).
+    Untrusted,
+    /// `-Y`: remote programs are trusted and can read the person's keyboard and screen.
+    Trusted,
+}
+
+impl X11Mode {
+    pub fn forwards(self) -> bool {
+        self != X11Mode::Off
     }
 }
 
@@ -69,6 +101,8 @@ pub struct Ssh {
     pub options: Vec<String>,
     /// Agent forwarding (`-A`): off unless the core's entry says so.
     pub forward_agent: bool,
+    /// X11 forwarding: off unless the core's entry says so.
+    pub x11: X11Mode,
 }
 
 impl Ssh {
@@ -77,9 +111,14 @@ impl Ssh {
     /// or a local command for this link.
     pub fn args(&self, remote: Remote) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec!["-T".into()];
+        let x11: &[&str] = match self.x11 {
+            X11Mode::Off => &["ForwardX11=no"],
+            // The explicit trust options: `-X` alone is trusted where `ForwardX11Trusted` defaults to yes.
+            X11Mode::Untrusted => &["ForwardX11=yes", "ForwardX11Trusted=no", "ForwardX11Timeout=0"],
+            X11Mode::Trusted => &["ForwardX11=yes", "ForwardX11Trusted=yes"],
+        };
         let fixed = [
             "ClearAllForwardings=yes",
-            "ForwardX11=no",
             if self.forward_agent { "ForwardAgent=yes" } else { "ForwardAgent=no" },
             "ControlMaster=no",
             "ControlPath=none",
@@ -89,7 +128,7 @@ impl Ssh {
             "ServerAliveInterval=15",
             "ServerAliveCountMax=4",
         ];
-        for o in fixed.iter().copied().chain(self.options.iter().map(String::as_str)) {
+        for o in fixed.iter().copied().chain(x11.iter().copied()).chain(self.options.iter().map(String::as_str)) {
             args.push("-o".into());
             args.push(o.into());
         }
@@ -220,8 +259,8 @@ async fn handshake(mut stdout: BufReader<ChildStdout>, stdin: ChildStdin, hello:
 
 /// One attempt: starts `ssh` (with the pairing offer when `pairing`), runs the handshake over its streams, and on
 /// success keeps the process until the link ends.
-async fn attempt(spawn: Spawn<'_>, hello: &WindowHello<'_>, pairing: bool, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
-    let remote = if pairing { Remote::StdioPairing(hello.key.public()) } else { Remote::Stdio };
+async fn attempt(spawn: Spawn<'_>, hello: &WindowHello<'_>, pairing: bool, x11: bool, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    let remote = Remote { pair_for: pairing.then(|| hello.key.public()), x11 };
     let Running { mut child, stdout, stdin, stderr } = start(spawn, remote).map_err(HandshakeError::Io)?;
     let result = handshake(stdout, stdin, hello, pairing, opts).await;
     match result {
@@ -250,14 +289,15 @@ async fn attempt(spawn: Spawn<'_>, hello: &WindowHello<'_>, pairing: bool, opts:
 
 /// The link to the core on the jumphost in one `ssh` login; when the core does not accept the window's key yet, the
 /// window pairs in that link's handshake (see the module). [`Welcomed::paired`] says whether it did.
-pub async fn link(spawn: Spawn<'_>, hello: &WindowHello<'_>, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
-    attempt(spawn, hello, true, opts).await
+/// `x11`: the window forwards X11 (`Remote::x11`).
+pub async fn link(spawn: Spawn<'_>, hello: &WindowHello<'_>, x11: bool, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    attempt(spawn, hello, true, x11, opts).await
 }
 
 /// The link for a window whose key the core accepted before: it never pairs, so a key revoked in the meantime ends in
 /// `window_key_not_accepted`. The window reconnects this way after a link broke.
-pub async fn link_paired_only(spawn: Spawn<'_>, hello: &WindowHello<'_>, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
-    attempt(spawn, hello, false, opts).await
+pub async fn link_paired_only(spawn: Spawn<'_>, hello: &WindowHello<'_>, x11: bool, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    attempt(spawn, hello, false, x11, opts).await
 }
 
 #[cfg(test)]
@@ -265,7 +305,11 @@ mod tests {
     use super::*;
 
     fn ssh(forward_agent: bool) -> Ssh {
-        Ssh { destination: "op@jump.example".into(), options: vec!["Port=2222".into(), "ProxyJump=bastion".into()], forward_agent }
+        Ssh { destination: "op@jump.example".into(), options: vec!["Port=2222".into(), "ProxyJump=bastion".into()], forward_agent, x11: X11Mode::Off }
+    }
+
+    fn stdio(pair_for: Option<WindowKey>, x11: bool) -> Remote {
+        Remote { pair_for, x11 }
     }
 
     fn strings(a: Vec<OsString>) -> Vec<String> {
@@ -274,11 +318,11 @@ mod tests {
 
     #[test]
     fn the_command_is_ssh_t_with_the_options_then_the_destination_and_the_remote_command() {
-        let args = strings(ssh(false).args(Remote::Stdio));
+        let args = strings(ssh(false).args(stdio(None, false)));
         assert_eq!(args[0], "-T");
         assert_eq!(&args[args.len() - 3..], ["--", "op@jump.example", "partnerit-core stdio"]);
         let key = crate::key::WindowKeyPair::generate().unwrap().public();
-        let pairing = strings(ssh(false).args(Remote::StdioPairing(key.clone())));
+        let pairing = strings(ssh(false).args(stdio(Some(key.clone()), false)));
         assert_eq!(pairing.last().unwrap(), &format!("partnerit-core stdio --pair-for {}", key.to_text()));
         assert!(key.to_text().chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'), "the key is safe for the remote shell");
         let opts: Vec<&str> = args.windows(2).filter(|w| w[0] == "-o").map(|w| w[1].as_str()).collect();
@@ -287,14 +331,45 @@ mod tests {
 
     #[test]
     fn agent_forwarding_is_off_unless_the_core_says_so_and_always_stated() {
-        let off = strings(ssh(false).args(Remote::Stdio));
-        let on = strings(ssh(true).args(Remote::Stdio));
+        let off = strings(ssh(false).args(stdio(None, false)));
+        let on = strings(ssh(true).args(stdio(None, false)));
         assert!(off.contains(&"ForwardAgent=no".to_string()) && !off.contains(&"ForwardAgent=yes".to_string()));
         assert!(on.contains(&"ForwardAgent=yes".to_string()) && !on.contains(&"ForwardAgent=no".to_string()));
         assert!(!off.iter().any(|a| a == "-A" || a == "-X" || a == "-Y"));
         for a in [&off, &on] {
             assert!(a.contains(&"ClearAllForwardings=yes".to_string()) && a.contains(&"ForwardX11=no".to_string()) && a.contains(&"ControlPath=none".to_string()));
         }
+    }
+
+    #[test]
+    fn x11_forwarding_is_off_by_default_and_names_its_trust_when_on() {
+        let opts = |mode: X11Mode| {
+            let mut s = ssh(false);
+            s.x11 = mode;
+            strings(s.args(stdio(None, mode.forwards())))
+        };
+        let off = opts(X11Mode::Off);
+        assert!(off.contains(&"ForwardX11=no".to_string()) && !off.iter().any(|a| a.starts_with("ForwardX11Trusted")));
+        assert_eq!(off.last().unwrap(), "partnerit-core stdio", "no --x11 when nothing is forwarded");
+        let untrusted = opts(X11Mode::Untrusted);
+        for want in ["ForwardX11=yes", "ForwardX11Trusted=no", "ForwardX11Timeout=0"] {
+            assert!(untrusted.contains(&want.to_string()), "{want}");
+        }
+        assert!(!untrusted.contains(&"ForwardX11=no".to_string()) && !untrusted.contains(&"ForwardX11Trusted=yes".to_string()));
+        assert_eq!(untrusted.last().unwrap(), "partnerit-core stdio --x11");
+        let trusted = opts(X11Mode::Trusted);
+        assert!(trusted.contains(&"ForwardX11=yes".to_string()) && trusted.contains(&"ForwardX11Trusted=yes".to_string()));
+        assert!(!trusted.iter().any(|a| a == "ForwardX11Trusted=no" || a == "ForwardX11Timeout=0"));
+        // The window's own options come before the person's, so the person's ssh_config cannot turn forwarding on or
+        // change its trust (`ssh` keeps the first value it gets).
+        let first = |v: &[String], key: &str| v.iter().position(|a| a.starts_with(key));
+        let mut person = ssh(false);
+        person.options.push("ForwardX11Trusted=yes".into());
+        let args = strings(person.args(stdio(None, false)));
+        assert!(first(&args, "ForwardX11=").unwrap() < first(&args, "ForwardX11Trusted=").unwrap());
+        let key = crate::key::WindowKeyPair::generate().unwrap().public();
+        let both = strings(ssh(false).args(stdio(Some(key.clone()), true)));
+        assert_eq!(both.last().unwrap(), &format!("partnerit-core stdio --x11 --pair-for {}", key.to_text()));
     }
 
     #[tokio::test]

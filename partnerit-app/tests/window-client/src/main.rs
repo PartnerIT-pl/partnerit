@@ -10,7 +10,7 @@
 //! graph of the window or of the core. The window key file holds a secret half in clear text, which is acceptable only
 //! for a test key made in a test container.
 
-use partnerit_link::process::{self, Remote, Ssh};
+use partnerit_link::process::{self, Remote, Ssh, X11Mode};
 use partnerit_link::wss::{self, Target};
 use partnerit_link::{
     link_local, CallError, CloseReason, EventItem, HandshakeError, Options, PairingCode, QuestionEvent, Questions, Secret, StreamItem, ViewItem, ViewMessage, Welcomed, WindowEnd,
@@ -38,12 +38,14 @@ Links:
         write the authority the window pins (DER) to <file>.
   wss --host <jumphost> [--port <port>] --account <account> --pin <file>
         Link over WSS trusting only the authority pinned in <file>.
-  ssh --destination <[user@]host> [--option <Key=Value>]... [--forward-agent] [--no-pairing]
+  ssh --destination <[user@]host> [--option <Key=Value>]... [--forward-agent] [--x11 off|untrusted|trusted] [--no-pairing]
       [--askpass <partnerit-askpass> [--askpass-answer <kind>:<variable>]...]
         Link over the system `ssh`: `ssh -T <options> <destination> partnerit-core stdio`, where the core of the
         account attaches or starts. The first link of a key the core does not accept pairs in the same SSH login
         (`partnerit-core stdio --pair-for <key>` sends the code); --no-pairing links as the window does after a
-        break. Without --askpass the login is by key: pass IdentityFile, BatchMode and the host-key options with
+        break. --x11 asks `ssh` to forward the X11 display of this program's environment (DISPLAY, XAUTHORITY) as
+        the window's setting of the core does: untrusted (`-X` with the explicit trust options) or trusted (`-Y`); the
+        report says whether a display arrived at the core (`link.x11`). Without --askpass the login is by key: pass IdentityFile, BatchMode and the host-key options with
         --option; its questions are never answered, so a login that needs one fails. With --askpass `ssh` asks its
         questions through that helper and an askpass endpoint of this program, as the window's own SSH links do;
         every question is reported (`askpass`: its kind and public text, never an answer). --askpass-answer
@@ -184,6 +186,7 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
     let mut link_name = None;
     let (mut core, mut host, mut port, mut account, mut code, mut pin) = (None, None, wss::PORT, None, None, None);
     let (mut destination, mut options, mut forward_agent, mut pairing) = (None, Vec::new(), false, true);
+    let mut x11 = X11Mode::Off;
     let (mut askpass_helper, mut askpass_answers) = (None, Vec::new());
     let (mut steps, mut rules) = (Vec::new(), Vec::new());
     let (mut target_destination, mut target_options) = (None, Vec::new());
@@ -196,6 +199,14 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
             "--destination" => destination = Some(value(&mut it, &a)?),
             "--option" => options.push(value(&mut it, &a)?),
             "--forward-agent" => forward_agent = true,
+            "--x11" => {
+                x11 = match value(&mut it, &a)?.as_str() {
+                    "off" => X11Mode::Off,
+                    "untrusted" => X11Mode::Untrusted,
+                    "trusted" => X11Mode::Trusted,
+                    other => return Err(format!("--x11 takes off, untrusted or trusted, not {other:?}")),
+                }
+            }
             "--no-pairing" => pairing = false,
             "--askpass" => askpass_helper = Some(PathBuf::from(value(&mut it, &a)?)),
             "--askpass-answer" => {
@@ -267,11 +278,11 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
         Some("wss") => Link::Wss { target: target(host, account)?, pin: pin.ok_or("--pin is required")? },
         Some("ssh") => {
             let askpass = askpass_helper.map(|helper| Askpass { helper, answers: askpass_answers });
-            Link::Ssh { ssh: Ssh { destination: destination.ok_or("--destination is required")?, options, forward_agent }, pairing, askpass }
+            Link::Ssh { ssh: Ssh { destination: destination.ok_or("--destination is required")?, options, forward_agent, x11 }, pairing, askpass }
         }
         _ => return Err("name the link: local, wss-pair, wss or ssh".into()),
     };
-    let target = target_destination.map(|destination| Ssh { destination, options: target_options, forward_agent: false });
+    let target = target_destination.map(|destination| Ssh { destination, options: target_options, forward_agent: false, x11: X11Mode::Off });
     if steps.iter().any(|s| matches!(s, Step::SsoDelegate)) && target.is_none() {
         return Err("--sso-delegate needs --target-ssh".into());
     }
@@ -452,7 +463,7 @@ async fn view(window: &WindowEnd, params: &str, frames: usize, save: Option<&Pat
 }
 
 async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd, Questions), Value> {
-    let hello = WindowHello { id: &script.id, key, resume: None, desktop: None, x11: None };
+    let hello = WindowHello { id: &script.id, key, resume: None, desktop: None };
     let describe = |w: &Welcomed, extra: Value| {
         let mut v = json!({
             "transport": w.transport.as_str(),
@@ -460,6 +471,7 @@ async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd,
             "core": {"instance": w.core.instance, "host": w.core.host, "account": w.core.account, "version": w.core.version},
             "window_session": w.window_session,
             "outlives_logout": w.outlives_logout,
+            "x11": w.x11,
         });
         if let (Value::Object(m), Value::Object(e)) = (&mut v, extra) {
             m.extend(e);
@@ -505,7 +517,8 @@ async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd,
                 c.envs(&env);
                 c
             };
-            let linked = if *pairing { process::link(&spawn, &hello, Options::default()).await } else { process::link_paired_only(&spawn, &hello, Options::default()).await };
+            let x11 = ssh.x11.forwards();
+            let linked = if *pairing { process::link(&spawn, &hello, x11, Options::default()).await } else { process::link_paired_only(&spawn, &hello, x11, Options::default()).await };
             let (w, end, q) = linked.map_err(|e| refusal(&e))?;
             Ok((describe(&w, json!({"destination": ssh.destination, "forward_agent": ssh.forward_agent})), end, q))
         }

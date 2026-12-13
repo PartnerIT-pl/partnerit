@@ -9,8 +9,13 @@
 //! - **a local link**: the person's own desktop, from the values the window sent in its hello (`DISPLAY` or
 //!   `WAYLAND_DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS`; nothing else is taken); a hello without them leaves
 //!   the core's own environment, which is the person's desktop the window started the core in;
-//! - **any other link** (SSH, WSS, RDP): a display session. One per conversation (its agent launch's), one for the
-//!   person (their terminals). It starts with the first program that needs it, before that program (a program's
+//! - **an SSH link that forwards X11** ([`LinkPlace::Remote`] with `x11`): the person's terminals opened from that link
+//!   get the forwarded `DISPLAY` (and the cookie file's path when the login had one), so a program shows its window on
+//!   the person's own X server. Only the person's terminals, only from the current link ([`CurrentLink::place_for`]):
+//!   a conversation's launch never gets them, and neither does a terminal opened from a link that is no longer the
+//!   current one (display numbers are reused, so a stale display could reach the next link's screen);
+//! - **any other link** (SSH without forwarding, WSS, RDP): a display session. One per conversation (its agent
+//!   launch's), one for the person (their terminals). It starts with the first program that needs it, before that program (a program's
 //!   environment cannot change once it runs; the start takes about 50 ms), and the program gets `DISPLAY` and
 //!   `XAUTHORITY` of it. When display sessions are switched off (the core's `display` setting) or cannot
 //!   start (Xvnc is not installed), the program starts without graphical variables and the agent launch carries the
@@ -79,24 +84,65 @@ pub enum LinkPlace {
     None,
     /// A window on this computer, with the desktop values of its hello (empty when it sent none).
     Local { desktop: Vec<(String, String)> },
-    /// A window on another computer (SSH, WSS, RDP).
-    Remote,
+    /// A window on another computer (SSH, WSS, RDP). `x11` holds the forwarded display (`DISPLAY`, and `XAUTHORITY`
+    /// when set) of an SSH link whose window forwards X11; empty otherwise and once the link has ended.
+    Remote { x11: Vec<(String, String)> },
+}
+
+#[derive(Debug, Default)]
+struct Current {
+    place: LinkPlace,
+    /// The generation of the link the place belongs to; `None` while no link is attached.
+    generation: Option<u64>,
 }
 
 /// The place of the current link, kept by the services for the life of the process and set by the core's program
-/// each time a window links.
+/// each time a window links. The values of a link (a local window's desktop, a remote window's X11 display) belong to
+/// the link's generation: they are given only while it is the current one, and [`CurrentLink::detach`] takes them back.
 #[derive(Debug, Default)]
-pub struct CurrentLink(Mutex<LinkPlace>);
+pub struct CurrentLink(Mutex<Current>);
 
 impl CurrentLink {
-    /// A window linked: `local` for the local transport, `desktop` the hello's desktop values as the window sent them.
-    pub fn attach(&self, local: bool, desktop: Option<&RawValue>) {
-        let place = if local { LinkPlace::Local { desktop: desktop_values(desktop) } } else { LinkPlace::Remote };
-        *lock(&self.0) = place;
+    /// A window on this computer linked as `generation`, with the hello's desktop values as the window sent them.
+    pub fn attach_local(&self, generation: u64, desktop: Option<&RawValue>) {
+        *lock(&self.0) = Current { place: LinkPlace::Local { desktop: desktop_values(desktop) }, generation: Some(generation) };
     }
 
+    /// A window on another computer linked as `generation`; `x11` the display its SSH link forwards (empty when none).
+    pub fn attach_remote(&self, generation: u64, x11: Vec<(String, String)>) {
+        *lock(&self.0) = Current { place: LinkPlace::Remote { x11 }, generation: Some(generation) };
+    }
+
+    /// The link of `generation` ended: when it is still the current one, its values are withdrawn. The place stays
+    /// what it was (a local or a remote window), so a program started while no window is attached gets what that
+    /// place gives without a link: the core's own environment, or a display session. A link that is not the current
+    /// one changes nothing.
+    pub fn detach(&self, generation: u64) {
+        let mut cur = lock(&self.0);
+        if cur.generation != Some(generation) {
+            return;
+        }
+        cur.generation = None;
+        cur.place = match std::mem::take(&mut cur.place) {
+            LinkPlace::Local { .. } => LinkPlace::Local { desktop: Vec::new() },
+            LinkPlace::Remote { .. } => LinkPlace::Remote { x11: Vec::new() },
+            LinkPlace::None => LinkPlace::None,
+        };
+    }
+
+    /// The place as the current link left it.
     pub fn place(&self) -> LinkPlace {
-        lock(&self.0).clone()
+        lock(&self.0).place.clone()
+    }
+
+    /// The place for a program started on behalf of the link `from`: the forwarded X11 display is kept only when `from`
+    /// is the generation of the current link, so a request of a link that a newer one has replaced gets none of it.
+    pub fn place_for(&self, from: Option<u64>) -> LinkPlace {
+        let cur = lock(&self.0);
+        match &cur.place {
+            LinkPlace::Remote { .. } if from.is_none() || from != cur.generation => LinkPlace::Remote { x11: Vec::new() },
+            place => place.clone(),
+        }
     }
 }
 
@@ -153,6 +199,9 @@ pub enum GraphicalEnv {
     Inherited,
     /// The person's desktop, from a local link's hello.
     Desktop(Vec<(String, String)>),
+    /// The display an SSH link forwards from the person's own X server (`DISPLAY`, and `XAUTHORITY` when set): for the
+    /// person's terminals opened from that link only.
+    Forwarded(Vec<(String, String)>),
     /// A display session.
     Display { name: String, vars: Vec<(String, String)> },
     /// No desktop: the link is not local and no display session is there.
@@ -164,7 +213,7 @@ impl GraphicalEnv {
     pub fn apply(&self, env: &mut BTreeMap<String, String>) {
         let vars = match self {
             GraphicalEnv::Inherited => return,
-            GraphicalEnv::Desktop(v) => v.as_slice(),
+            GraphicalEnv::Desktop(v) | GraphicalEnv::Forwarded(v) => v.as_slice(),
             GraphicalEnv::Display { vars, .. } => vars.as_slice(),
             GraphicalEnv::Unavailable(_) => &[],
         };
@@ -342,13 +391,15 @@ impl DisplayLayer {
         })
     }
 
-    /// The graphical variables of a program started for `owner` (see the module documentation).
-    pub async fn graphical_env(&self, owner: &Owner) -> GraphicalEnv {
-        match self.link.place() {
+    /// The graphical variables of a program started for `owner` (see the module documentation). `from` is the generation
+    /// of the link whose request starts the program (a terminal the person opens); a launch for an agent has none.
+    pub async fn graphical_env(&self, owner: &Owner, from: Option<u64>) -> GraphicalEnv {
+        match self.link.place_for(from) {
             LinkPlace::None => GraphicalEnv::Inherited,
             LinkPlace::Local { desktop } if desktop.is_empty() => GraphicalEnv::Inherited,
             LinkPlace::Local { desktop } => GraphicalEnv::Desktop(desktop),
-            LinkPlace::Remote => match self.open(owner).await {
+            LinkPlace::Remote { x11 } if *owner == Owner::Person && !x11.is_empty() => GraphicalEnv::Forwarded(x11),
+            LinkPlace::Remote { .. } => match self.open(owner).await {
                 Ok(s) => GraphicalEnv::Display { name: s.name.clone(), vars: s.child_env() },
                 Err(e) => {
                     eprintln!("[PartnerIT] no display session for {}: {e}", owner.name());
@@ -753,10 +804,42 @@ mod tests {
     fn the_link_decides_which_desktop_a_program_gets() {
         let link = CurrentLink::default();
         assert_eq!(link.place(), LinkPlace::None);
-        link.attach(true, Some(&raw(json!({ "WAYLAND_DISPLAY": "wayland-1" }))));
+        link.attach_local(1, Some(&raw(json!({ "WAYLAND_DISPLAY": "wayland-1" }))));
         assert_eq!(link.place(), LinkPlace::Local { desktop: vec![("WAYLAND_DISPLAY".into(), "wayland-1".into())] });
-        link.attach(false, Some(&raw(json!({ "DISPLAY": ":0" }))));
-        assert_eq!(link.place(), LinkPlace::Remote, "a remote window's desktop values are not used");
+        link.attach_remote(2, Vec::new());
+        assert_eq!(link.place(), LinkPlace::Remote { x11: Vec::new() }, "a remote window's desktop values are not used");
+    }
+
+    fn forwarded() -> Vec<(String, String)> {
+        vec![("DISPLAY".into(), "localhost:10.0".into())]
+    }
+
+    #[test]
+    fn detach_withdraws_the_values_of_the_link_that_is_still_the_current_one_and_of_no_other() {
+        let link = CurrentLink::default();
+        link.attach_local(1, Some(&raw(json!({ "DISPLAY": ":0" }))));
+        link.detach(7);
+        assert_eq!(link.place(), LinkPlace::Local { desktop: vec![("DISPLAY".into(), ":0".into())] }, "another generation changes nothing");
+        link.detach(1);
+        assert_eq!(link.place(), LinkPlace::Local { desktop: Vec::new() });
+        link.attach_remote(2, forwarded());
+        link.attach_remote(3, Vec::new());
+        link.detach(2);
+        assert_eq!(link.place_for(Some(3)), LinkPlace::Remote { x11: Vec::new() });
+        link.attach_remote(4, forwarded());
+        assert_eq!(link.place_for(Some(4)), LinkPlace::Remote { x11: forwarded() });
+        link.detach(4);
+        assert_eq!(link.place(), LinkPlace::Remote { x11: Vec::new() }, "a remote place stays remote: agents keep their display sessions");
+    }
+
+    #[test]
+    fn x11_values_are_given_only_to_a_request_of_the_current_link() {
+        let link = CurrentLink::default();
+        link.attach_remote(5, forwarded());
+        assert_eq!(link.place_for(Some(5)), LinkPlace::Remote { x11: forwarded() });
+        assert_eq!(link.place_for(Some(4)), LinkPlace::Remote { x11: Vec::new() }, "a terminal of an older link");
+        assert_eq!(link.place_for(Some(6)), LinkPlace::Remote { x11: Vec::new() }, "a link that is not attached");
+        assert_eq!(link.place_for(None), LinkPlace::Remote { x11: Vec::new() }, "a request that is not a link's");
     }
 
     #[test]
@@ -798,28 +881,67 @@ mod tests {
         let layer = DisplayLayer::new(Arc::new(crate::ui::NoUi), link.clone(), Some(Arc::new(Refusing)), root.path().join("display"));
         let conversation = Owner::Conversation(ConversationId::native("0123456789abcdef").unwrap());
         crate::rt::block_on(async {
-            assert_eq!(layer.graphical_env(&conversation).await, GraphicalEnv::Inherited, "no link yet");
-            link.attach(true, Some(&raw(json!({ "DISPLAY": ":0", "XAUTHORITY": "/run/user/1000/xauth" }))));
-            let g = layer.graphical_env(&conversation).await;
+            assert_eq!(layer.graphical_env(&conversation, None).await, GraphicalEnv::Inherited, "no link yet");
+            link.attach_local(1, Some(&raw(json!({ "DISPLAY": ":0", "XAUTHORITY": "/run/user/1000/xauth" }))));
+            let g = layer.graphical_env(&conversation, None).await;
             assert_eq!(g, GraphicalEnv::Desktop(vec![("DISPLAY".into(), ":0".into()), ("XAUTHORITY".into(), "/run/user/1000/xauth".into())]));
             // The agent's environment then names the person's desktop.
             let mut env = crate::agents::agent_env(|k| (k == "DISPLAY").then(|| ":42".to_string()), &BTreeMap::new());
             g.apply(&mut env);
             assert_eq!(env.get("DISPLAY").map(String::as_str), Some(":0"));
             assert!(layer.list().is_empty());
-            link.attach(true, None);
-            assert_eq!(layer.graphical_env(&Owner::Person).await, GraphicalEnv::Inherited, "a hello without values keeps the core's own");
+            link.attach_local(2, None);
+            assert_eq!(layer.graphical_env(&Owner::Person, None).await, GraphicalEnv::Inherited, "a hello without values keeps the core's own");
         });
+    }
+
+    #[test]
+    fn forwarded_x11_goes_to_the_persons_terminal_of_the_current_link_and_to_nothing_else() {
+        let root = tempfile::tempdir().unwrap();
+        let link = Arc::new(CurrentLink::default());
+        // A source that fails loudly: a program that gets the forwarded display starts no display session, and an agent
+        // launch, which gets none of it, tries one (and is refused here, which shows it did not get the forwarded one).
+        let layer = DisplayLayer::new(Arc::new(crate::ui::NoUi), link.clone(), Some(Arc::new(Refusing)), root.path().join("display"));
+        let conversation = Owner::Conversation(ConversationId::native("0123456789abcdef").unwrap());
+        crate::rt::block_on(async {
+            link.attach_remote(3, forwarded());
+            assert_eq!(layer.graphical_env(&Owner::Person, Some(3)).await, GraphicalEnv::Forwarded(forwarded()), "the person's terminal of the current link");
+            for (owner, from, what) in [
+                (&conversation, Some(3), "an agent launch, even on the current link"),
+                (&conversation, None, "an agent launch"),
+                (&Owner::Person, Some(2), "a terminal of an older link"),
+                (&Owner::Person, None, "a terminal not opened from a link"),
+            ] {
+                match layer.graphical_env(owner, from).await {
+                    GraphicalEnv::Unavailable(e) => assert_eq!(e.code, "display_source_missing", "{what}"),
+                    other => panic!("{what} got {other:?}"),
+                }
+            }
+            // The link ended: its display is withdrawn, also for a terminal that names its generation.
+            link.detach(3);
+            let after = layer.graphical_env(&Owner::Person, Some(3)).await;
+            assert!(matches!(after, GraphicalEnv::Unavailable(_)), "{after:?}");
+        });
+    }
+
+    #[test]
+    fn the_forwarded_display_replaces_the_graphical_variables() {
+        let mut env: BTreeMap<String, String> =
+            [("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-0"), ("XAUTHORITY", "/home/a/.Xauthority"), ("PATH", "/bin")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        GraphicalEnv::Forwarded(forwarded()).apply(&mut env);
+        assert_eq!(env.get("DISPLAY").map(String::as_str), Some("localhost:10.0"));
+        assert!(!env.contains_key("WAYLAND_DISPLAY") && !env.contains_key("XAUTHORITY"), "the core's own cookie file is not the forwarded display's");
+        assert_eq!(env.get("PATH").map(String::as_str), Some("/bin"));
     }
 
     #[test]
     fn switched_off_or_missing_display_sessions_are_a_clear_refusal() {
         let root = tempfile::tempdir().unwrap();
         let link = Arc::new(CurrentLink::default());
-        link.attach(false, None);
+        link.attach_remote(1, Vec::new());
         crate::rt::block_on(async {
             let off = DisplayLayer::new(Arc::new(crate::ui::NoUi), link.clone(), None, root.path().join("a"));
-            let GraphicalEnv::Unavailable(e) = off.graphical_env(&Owner::Person).await else { panic!("not unavailable") };
+            let GraphicalEnv::Unavailable(e) = off.graphical_env(&Owner::Person, None).await else { panic!("not unavailable") };
             assert_eq!(e.code, "display_sessions_off");
             let missing = DisplayLayer::new(Arc::new(crate::ui::NoUi), link.clone(), Some(Arc::new(Refusing)), root.path().join("b"));
             let e = missing.open(&Owner::Person).await.err().unwrap();
@@ -898,13 +1020,13 @@ mod tests {
             let Some(source) = ready() else { return };
             let root = tempfile::tempdir().unwrap();
             let link = Arc::new(CurrentLink::default());
-            link.attach(false, None);
+            link.attach_remote(1, Vec::new());
             let layer = DisplayLayer::new(Arc::new(crate::ui::NoUi), link, Some(Arc::new(source)), root.path().join("display"));
             let c = ConversationId::native("conversation-display-test").unwrap();
             let owner = Owner::Conversation(c.clone());
             crate::rt::block_on(async {
                 let t = Instant::now();
-                let GraphicalEnv::Display { name, vars } = layer.graphical_env(&owner).await else { panic!("no display session") };
+                let GraphicalEnv::Display { name, vars } = layer.graphical_env(&owner, None).await else { panic!("no display session") };
                 println!("display session {name} ready in {:?}: {vars:?}", t.elapsed());
                 assert_eq!(name, "display-conversa");
                 let session = layer.session(&name).unwrap();
@@ -922,7 +1044,7 @@ mod tests {
                 assert_eq!(layer.list().len(), 1);
 
                 // The same conversation gets the same display session.
-                let GraphicalEnv::Display { vars: again, .. } = layer.graphical_env(&owner).await else { panic!() };
+                let GraphicalEnv::Display { vars: again, .. } = layer.graphical_env(&owner, None).await else { panic!() };
                 assert_eq!(again, vars);
 
                 // The conversation ends: its display session ends, the program loses its display, the directory goes.
@@ -948,7 +1070,7 @@ mod tests {
             let Some(source) = ready() else { return };
             let root = tempfile::tempdir().unwrap();
             let link = Arc::new(CurrentLink::default());
-            link.attach(false, Some(&raw(json!({ "DISPLAY": ":0" }))));
+            link.attach_remote(1, Vec::new());
             let layer = DisplayLayer::new(Arc::new(crate::ui::NoUi), link, Some(Arc::new(source)), root.path().join("display"));
             let manager = Arc::new(crate::pty_host::Manager::new(Vec::new(), PathBuf::from("/")));
             let gate = crate::gate::Gate::new(true);
@@ -961,7 +1083,7 @@ mod tests {
                     cols: 80,
                     rows: 24,
                 };
-                let opened = crate::terminals::open_for_person(&manager, &gate, request, Some(&layer)).await.unwrap();
+                let opened = crate::terminals::open_for_person(&manager, &gate, request, Some(&layer), None).await.unwrap();
                 assert!(opened.display_unavailable.is_none());
                 let session = layer.session(PERSON).expect("the person's display session started with the terminal");
                 assert!(wait_red(&session).await, "the terminal's program is not in the person's display session");
@@ -985,7 +1107,7 @@ mod tests {
             }
             let root = tempfile::tempdir().unwrap();
             let link = Arc::new(CurrentLink::default());
-            link.attach(false, None);
+            link.attach_remote(1, Vec::new());
             let layer = DisplayLayer::new(Arc::new(crate::ui::NoUi), link, Some(Arc::new(source)), root.path().join("display"));
             crate::rt::block_on(async {
                 let session = layer.open(&Owner::Person).await.unwrap();
@@ -1055,7 +1177,7 @@ r.mainloop()
             let audit = Arc::new(Writer::open(&audit_path, WriterConfig { device_id: "device-test-display-tools".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
             let (approvals, panel) = Approvals::new(audit.clone(), ApprovalsConfig::new(Arc::new(partnerit_secrets::AuditRedactor), Some("user-test".into())));
             let link = Arc::new(CurrentLink::default());
-            link.attach(false, None);
+            link.attach_remote(1, Vec::new());
             let layer = DisplayLayer::new(Arc::new(crate::ui::NoUi), link, Some(Arc::new(source)), dir.path().join("display"));
             let manager = Arc::new(crate::pty_host::Manager::new(Vec::new(), PathBuf::from("/")));
             let gate = crate::gate::Gate::new(true);

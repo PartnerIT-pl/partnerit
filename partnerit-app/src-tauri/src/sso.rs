@@ -166,7 +166,7 @@ mod tests {
             // Started outside the runtime: a core starts with `block_on`. It registers its device only when asked.
             let c = TestCore::start_with(Some(&fake.url), Some(login()));
             let key = WindowKeyPair::generate().unwrap();
-            let hello = WindowHello { id: "w-test", key: &key, resume: None, desktop: None, x11: None };
+            let hello = WindowHello { id: "w-test", key: &key, resume: None, desktop: None };
             rt::block_on(async {
                 let (a_end, b_end) = (linked(&a, &hello).await, linked(&b, &hello).await);
                 // Nothing to delegate from yet.

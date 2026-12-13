@@ -164,6 +164,11 @@ pub enum LinkState {
         key_changes: usize,
         /// Whether this link resumed the window session of the link before it.
         resumed: bool,
+        /// X11 forwarding of an SSH link whose entry forwards it: `forwarded` (the jumphost's core has a display for
+        /// the person's terminals of this link) or `no_display` (forwarding was asked for and brought none: for the
+        /// untrusted setting the person's X server lacks the SECURITY extension). Absent when the entry forwards no X11.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        x11: Option<X11State>,
     },
     /// The core could not be started or linked (`code`, `detail`), or the link ended (`core_link_lost`), or another
     /// window took the core over (`core_link_taken_over`). With `reconnect` the window links the core again by itself
@@ -177,6 +182,14 @@ pub enum LinkState {
         #[serde(skip_serializing_if = "Option::is_none")]
         taken_over: Option<TakenOver>,
     },
+}
+
+/// What came of the X11 forwarding an SSH link asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum X11State {
+    Forwarded,
+    NoDisplay,
 }
 
 /// The other window that took the core over, as the core's `closing` message names it.
@@ -261,8 +274,9 @@ pub enum Endpoint {
     Local,
     /// A remote core over WSS, with the authority (DER) the window pinned when it paired.
     Wss { target: Target, authority: Vec<u8> },
-    /// A remote core over SSH: `ssh [options] <destination> partnerit-core stdio`.
-    Ssh { destination: String, options: Vec<String>, forward_agent: bool },
+    /// A remote core over SSH: `ssh [options] <destination> partnerit-core stdio`, with the entry's agent and X11
+    /// forwarding.
+    Ssh { destination: String, options: Vec<String>, forward_agent: bool, x11: partnerit_link::process::X11Mode },
 }
 
 /// What the window found of a local core at its start: its program, and a core of these places that already runs.
@@ -467,7 +481,7 @@ impl Shared {
     }
 
     fn remote_hello_resuming<'a>(&'a self, resume: Option<&'a Resume>) -> WindowHello<'a> {
-        WindowHello { id: &self.window_id, key: &self.key, resume, desktop: None, x11: None }
+        WindowHello { id: &self.window_id, key: &self.key, resume, desktop: None }
     }
 
     /// How a WSS link reaches the jumphost.
@@ -531,7 +545,9 @@ impl Shared {
 pub struct CoreLink {
     /// The core's id on the list of cores.
     core: String,
-    endpoint: Endpoint,
+    /// Where the next link goes. A change of the entry's forwarding settings replaces it ([`CoreLink::set_endpoint`]);
+    /// the link that is up keeps what it was made with.
+    endpoint: Mutex<Endpoint>,
     shared: Arc<Shared>,
     inner: Mutex<Inner>,
     /// Woken at every change of the link's state (the page's commands that wait for the link, [`CoreLink::call`]).
@@ -543,7 +559,7 @@ pub struct CoreLink {
 impl CoreLink {
     /// The link to the core `core` of the list, reached at `endpoint`; nothing is linked before [`CoreLink::connect`].
     pub fn new(core: &str, endpoint: Endpoint, shared: Arc<Shared>) -> Arc<CoreLink> {
-        Arc::new(CoreLink { core: core.to_string(), endpoint, shared, inner: Mutex::default(), state_changed: tokio::sync::Notify::new(), retry_now: tokio::sync::Notify::new() })
+        Arc::new(CoreLink { core: core.to_string(), endpoint: Mutex::new(endpoint), shared, inner: Mutex::default(), state_changed: tokio::sync::Notify::new(), retry_now: tokio::sync::Notify::new() })
     }
 
     /// The core's id on the list of cores.
@@ -551,8 +567,14 @@ impl CoreLink {
         &self.core
     }
 
-    pub fn endpoint(&self) -> &Endpoint {
-        &self.endpoint
+    pub fn endpoint(&self) -> Endpoint {
+        lock(&self.endpoint).clone()
+    }
+
+    /// Where the next link of this core goes: for a change of the entry's settings that does not end the link that is
+    /// up (`core_set_forwarding`). The reconnect after a break uses it too.
+    pub fn set_endpoint(&self, endpoint: Endpoint) {
+        *lock(&self.endpoint) = endpoint;
     }
 
     pub fn shared(&self) -> &Arc<Shared> {
@@ -775,10 +797,10 @@ impl CoreLink {
     /// Opens a link to the core. `again`: the window links a core it was linked to before, after the link broke:
     /// it does not pair, and it does not change the core's work mode.
     async fn open(self: &Arc<Self>, wanted: &Wanted, again: bool) -> Result<Opened, (String, String)> {
-        match self.endpoint.clone() {
+        match self.endpoint() {
             Endpoint::Local => self.open_local(wanted, again).await,
             Endpoint::Wss { target, authority } => self.open_wss(wanted, &target, &authority).await,
-            Endpoint::Ssh { destination, options, forward_agent } => self.open_ssh(wanted, &partnerit_link::process::Ssh { destination, options, forward_agent }, again).await,
+            Endpoint::Ssh { destination, options, forward_agent, x11 } => self.open_ssh(wanted, &partnerit_link::process::Ssh { destination, options, forward_agent, x11 }, again).await,
         }
     }
 
@@ -838,7 +860,7 @@ impl CoreLink {
             let attached = partnerit_link::attach_or_start(&program, &shared.places, &shared.serve_args, START_TIME_LIMIT).await.map_err(|e| failed("core_not_started", e.to_string()))?;
             let desktop = desktop();
             let resume = lock(&self.inner).resume.clone();
-            let hello = WindowHello { id: &shared.window_id, key: &shared.key, resume: resume.as_ref(), desktop: desktop.as_deref(), x11: None };
+            let hello = WindowHello { id: &shared.window_id, key: &shared.key, resume: resume.as_ref(), desktop: desktop.as_deref() };
             let linked = if again {
                 // A key revoked while the link was down stays revoked: linking again never pairs.
                 partnerit_link::link_local_paired_only(&attached.socket, &hello, Options::default()).await
@@ -965,6 +987,20 @@ impl CoreLink {
             let Some(me) = me.upgrade() else { return };
             me.on_link_end(generation, &watched);
         });
+        // The link was asked to forward X11 (the entry's setting): did a display arrive?
+        let x11 = match self.endpoint() {
+            Endpoint::Ssh { x11, .. } if x11.forwards() => Some(if welcomed.x11 { X11State::Forwarded } else { X11State::NoDisplay }),
+            _ => None,
+        };
+        if x11 == Some(X11State::NoDisplay) {
+            // `trust`: `untrusted` needs the SECURITY extension in the person's X server, `trusted` does not. The page
+            // shows its own text (`cores.x11.noDisplay`).
+            let trust = match self.endpoint() {
+                Endpoint::Ssh { x11: partnerit_link::process::X11Mode::Trusted, .. } => "trusted",
+                _ => "untrusted",
+            };
+            self.emit("core-x11-notice", json!({ "kind": "no_display", "trust": trust }));
+        }
         self.set_state(LinkState::Linked {
             instance: core.instance,
             host: core.host,
@@ -973,6 +1009,7 @@ impl CoreLink {
             paired: welcomed.paired,
             key_changes: welcomed.key_changes.len(),
             resumed,
+            x11,
         });
     }
 

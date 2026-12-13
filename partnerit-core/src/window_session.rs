@@ -5,8 +5,10 @@
 //!   id and that token with the same key; any other link opens a new session, which replaces it. Every welcome carries
 //!   a fresh token, so a token resumes once. The token is kept in memory only: a core that starts again has no session.
 //! - **Generations.** Every link gets the next generation. The values that belong to a link (the desktop values of a
-//!   local link's hello) are given only while that link is the current one: a newer link replaces them, and when the
-//!   current link ends they are taken back. A link whose handshake finished after a newer one attached is closed at
+//!   local link's hello, the X11 display an SSH link forwards) are given only while that link is the current one: a
+//!   newer link replaces them, and when the current link ends they are taken back
+//!   ([`partnerit_services::display::CurrentLink::detach`]). A request of a link is served with its generation, so a
+//!   terminal opened from a link that a newer one has replaced gets no forwarded display. A link whose handshake finished after a newer one attached is closed at
 //!   once, so the order of the welcomes decides nothing.
 //! - **One window per core.** A link that attaches while another is attached replaces it. When it resumed that link's
 //!   own session (the same window came back before the core saw the old link end), the old link is closed. Otherwise the
@@ -80,6 +82,8 @@ pub struct LinkInfo<'a> {
     pub transport: Transport,
     /// The hello's desktop values (used on a local link only).
     pub desktop: Option<&'a serde_json::value::RawValue>,
+    /// The X11 display the SSH link forwards, as `partnerit-core stdio` stated it (empty on any other link).
+    pub x11: &'a [(String, String)],
 }
 
 /// The window session and the attached link of one core.
@@ -157,7 +161,11 @@ impl WindowSessions {
         st.live.insert(begun.generation, Live { end: end.clone(), key: link.key.clone(), window: window.clone(), session: begun.session.clone(), local, reason: None });
         st.current = Some(begun.generation);
         // Under the lock, so the place of the current link and the link the questions go to change together.
-        self.services.link().attach(local, link.desktop);
+        if local {
+            self.services.link().attach_local(begun.generation, link.desktop);
+        } else {
+            self.services.link().attach_remote(begun.generation, link.x11.to_vec());
+        }
         // The UI port takes the new link first: the old link's end then no longer counts as the window's detaching.
         self.ui.attach(end.clone(), begun.events.clone());
         let taken = previous.map(|(g, old, old_window, old_session)| {
@@ -202,11 +210,9 @@ impl WindowSessions {
         let Some(live) = st.live.remove(&generation) else { return };
         if st.current == Some(generation) {
             st.current = None;
-            if live.local {
-                // A local link's desktop values belong to that link: programs started while no window is attached get
-                // the core's own environment (an empty desktop is read as that by the services).
-                self.services.link().attach(true, None);
-            }
+            // The link's values (a local window's desktop, the display an SSH link forwards) belong to that link:
+            // programs started while no window is attached get the core's own environment, or a display session.
+            self.services.link().detach(generation);
         }
         drop(st);
         self.record(CLOSED, json!({ "window": live.window, "session": live.session, "generation": generation, "reason": live.reason.unwrap_or("ended") }));

@@ -17,7 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 const LIMIT: Duration = Duration::from_secs(30);
 
 fn hello(key: &WindowKeyPair) -> WindowHello<'_> {
-    WindowHello { id: "window-test", key, resume: None, desktop: None, x11: None }
+    WindowHello { id: "window-test", key, resume: None, desktop: None }
 }
 
 fn target() -> Target {

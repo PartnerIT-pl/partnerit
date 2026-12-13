@@ -76,7 +76,7 @@ impl Links {
         let replaced = {
             let mut by = lock(&self.by_core);
             match by.get(core) {
-                Some(link) if *link.endpoint() == endpoint => return link.clone(),
+                Some(link) if link.endpoint() == endpoint => return link.clone(),
                 _ => by.insert(core.to_string(), CoreLink::new(core, endpoint, self.shared.clone())),
             }
         };

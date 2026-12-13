@@ -305,12 +305,14 @@ pub struct Opened {
 /// Opens a terminal of the person with the core's own environment for graphical programs (no link has given another
 /// one).
 pub async fn terminal_open(manager: &Manager, gate: &Gate, request: OpenRequest) -> Result<Opened, ApiError> {
-    open_for_person(manager, gate, request, None).await
+    open_for_person(manager, gate, request, None, None).await
 }
 
 /// Opens a terminal of the person. With `displays`, its programs get the desktop of the current link
-/// (`display.rs`): the person's own on a local link, the person's display session on any other.
-pub async fn open_for_person(manager: &Manager, gate: &Gate, request: OpenRequest, displays: Option<&crate::display::DisplayLayer>) -> Result<Opened, ApiError> {
+/// (`display.rs`): the person's own on a local link, the display the link forwards from the person's X server when it
+/// forwards one, the person's display session otherwise. `from_link` is the generation of the link whose request opens
+/// the terminal: only the current link's forwarded display is given (`None` when the request is not a link's).
+pub async fn open_for_person(manager: &Manager, gate: &Gate, request: OpenRequest, displays: Option<&crate::display::DisplayLayer>, from_link: Option<u64>) -> Result<Opened, ApiError> {
     gate.may_start_work()?;
     let (cols, rows) = clamp_size(request.cols, request.rows);
     let argv = match request.argv.filter(|a| !a.is_empty()) {
@@ -320,7 +322,7 @@ pub async fn open_for_person(manager: &Manager, gate: &Gate, request: OpenReques
     let home = std::env::var("HOME").ok().or_else(|| std::env::var("USERPROFILE").ok());
     let mut env = terminal_env(|k| std::env::var(k).ok());
     let graphics = match displays {
-        Some(d) => d.graphical_env(&crate::display::Owner::Person).await,
+        Some(d) => d.graphical_env(&crate::display::Owner::Person, from_link).await,
         None => crate::display::GraphicalEnv::Inherited,
     };
     graphics.apply(&mut env);

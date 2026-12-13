@@ -48,6 +48,12 @@
 #                       (lingering on) and no `stdio` process is left; two simultaneous first starts make one core; a
 #                       core whose SSH switch is off refuses the link; the window's `ssh` has agent forwarding off; a
 #                       terminal of the core logs in to the SSH target with a key that lives on the jumphost.
+#   x11        (9.7b)   X11 forwarding over the SSH link, for the person's terminals: a test X server (Xvfb with `-auth` and
+#                       `-noreset`) on the client; an X program started in the person's terminal of the jumphost is
+#                       listed on it, with untrusted forwarding (`ForwardX11=yes`, `ForwardX11Trusted=no`,
+#                       `ForwardX11Timeout=0`) and with trusted (`-Y`); with forwarding off the terminal has no
+#                       forwarded display; on a server without the SECURITY extension untrusted forwarding brings no
+#                       display (the welcome's `x11` is false) and trusted works; the account's core keeps no DISPLAY.
 #   ssh-password (9.7)  from the client, over the system `ssh` by the operator's (visibly fake) password, through the
 #                       real askpass helper `partnerit-askpass` and the window client's askpass endpoint: the first
 #                       pairing asks the password once (one SSH login), a link after a break and a first link of a
@@ -582,6 +588,99 @@ case_ssh() {
   jh_as operator sh -c "printf 'wss = true\n' > ~/.config/partnerit-core/core.toml"
   out=$(window_ssh s1.key --no-pairing --run 'echo on-$((6*7))')
   check "ssh: with the switch back on the paired window links again" has on-42 "$out" steps.0.result.output || show "$out"
+  stop_core operator
+}
+
+# The test X server of the x11 case on the client: Xvfb on :90 with an auth file (`-auth`) and `-noreset` (without it the
+# server resets when its last client leaves and drops the untrusted cookie `ssh` generated), and one on :91 without the
+# SECURITY extension (as Xvnc is built), where untrusted forwarding cannot be set up.
+X11_AUTH=/home/window/xauth-test
+x11_server() { # x11_server <display number> [extra Xvfb options…]
+  local n=$1; shift
+  client_exec sh -c "rm -f /tmp/.X11-unix/X$n /tmp/.X$n-lock"
+  docker exec -u window -d "$C_CLIENT" Xvfb ":$n" -auth "$X11_AUTH" -noreset -nolisten tcp -screen 0 800x600x24 "$@"
+  local _
+  for _ in $(seq 40); do client_exec test -S "/tmp/.X11-unix/X$n" && return 0; sleep 0.25; done
+  return 1
+}
+# x11_tree <display number>: the windows of a test X server, as `xwininfo` lists them (empty when it does not answer).
+x11_tree() { docker exec -u window -e "DISPLAY=:$1" -e "XAUTHORITY=$X11_AUTH" "$C_CLIENT" xwininfo -root -tree 2>/dev/null; }
+# window_x11 <display number> <key> <x11 mode> [options…]: the window client linking over the system `ssh` with the
+# person's X server named in its environment, as a window on a workstation has it.
+window_x11() {
+  local n=$1 key=$2 mode=$3; shift 3
+  docker exec -u window -w /home/window -e HOME=/home/window -e "DISPLAY=:$n" -e "XAUTHORITY=$X11_AUTH" "$C_CLIENT" "$CLIENT_BIN/partnerit-test-window" \
+    --key "$key" ssh --destination "operator@$IP_CORE_FRONT" \
+    --option IdentityFile=/home/window/jh-key --option IdentitiesOnly=yes --option BatchMode=yes \
+    --option StrictHostKeyChecking=accept-new --option UserKnownHostsFile=/home/window/known_hosts --x11 "$mode" "$@"
+}
+# x11_program <display number> <key> <mode> <title> [options…]: an X program (`xterm`, titled <title>) run in the person's
+# terminal of the link; the window client's report on standard output, and whether the test X server listed the program
+# while it ran in the file $WORK/x11-listed (`yes` or `no`).
+x11_program() {
+  local n=$1 key=$2 mode=$3 title=$4; shift 4
+  local pid i
+  echo no >"$WORK/x11-listed"
+  window_x11 "$n" "$key" "$mode" "$@" --run "echo D=[\$DISPLAY]; xterm -fa 'DejaVu Sans Mono' -T $title -e sleep 9; echo ran" >"$WORK/x11-report.json" 2>&1 &
+  pid=$!
+  for i in $(seq 50); do
+    if x11_tree "$n" | grep -q "$title"; then echo yes >"$WORK/x11-listed"; break; fi
+    sleep 0.5
+  done
+  wait "$pid"
+  cat "$WORK/x11-report.json"
+}
+
+# x11 (9.7b): X11 forwarding over the SSH link for the person's terminals. A program started in the person's terminal of
+# the jumphost opens its window on the client's test X server (untrusted and trusted forwarding); with forwarding off the
+# terminal has none of it; untrusted forwarding to an X server without the SECURITY extension brings no display and the
+# window is told (the welcome's `x11`), trusted forwarding to the same server works.
+case_x11() {
+  local out args
+  client_ssh_ready || return 1
+  stop_core operator
+  client_exec sh -c 'rm -f /home/window/x1*.key /home/window/known_hosts'
+  client_exec su -s /bin/sh window -c "rm -f $X11_AUTH && touch $X11_AUTH && xauth -f $X11_AUTH add :90 . \$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n') && xauth -f $X11_AUTH add :91 . \$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+    || { fail "x11: the test X servers' cookies could not be made"; return 1; }
+  x11_server 90 || { fail "x11: the test X server :90 did not start"; return 1; }
+  x11_server 91 -extension SECURITY || { fail "x11: the test X server :91 did not start"; return 1; }
+  check "x11: the test X server :90 has the SECURITY extension and :91 has not" bash -c '
+    docker exec -u window -e DISPLAY=:90 -e XAUTHORITY="$1" "$2" xdpyinfo 2>/dev/null | grep -q SECURITY &&
+    ! docker exec -u window -e DISPLAY=:91 -e XAUTHORITY="$1" "$2" xdpyinfo 2>/dev/null | grep -q SECURITY' _ "$X11_AUTH" "$C_CLIENT"
+
+  # Untrusted: the first link also pairs. The program of the person's terminal is listed on the client's X server.
+  out=$(x11_program 90 x1.key untrusted untrusted-probe)
+  check "x11 untrusted: the link opens and the terminal ran the program" is true "$out" ok || show "$out"
+  check "x11 untrusted: the core says a display arrived (welcome x11)" is true "$out" link.x11 || show "$out"
+  check "x11 untrusted: the person's terminal has the forwarded DISPLAY" bash -c '[[ "$1" == *"D=[localhost:"* ]]' _ "$(jget "$out" steps.0.result.output)" || show "$out"
+  check "x11 untrusted: an X program of the person's terminal is listed on the client's test X server" eq yes "$(cat "$WORK/x11-listed")"
+
+  # The command the window ran: the explicit trust options (and no -Y).
+  args=$(window_x11 90 x1.key untrusted --no-pairing --run true --hold 5 >/dev/null 2>&1 & for _ in $(seq 20); do client_exec pgrep -af 'ssh -T' && break; sleep 0.5; done; wait)
+  check "x11 untrusted: ssh runs with ForwardX11=yes, ForwardX11Trusted=no and ForwardX11Timeout=0" bash -c '[[ "$1" == *"ForwardX11=yes"* && "$1" == *"ForwardX11Trusted=no"* && "$1" == *"ForwardX11Timeout=0"* && "$1" == *"partnerit-core stdio --x11"* && "$1" != *"ForwardX11Trusted=yes"* ]]' _ "$args" || show "$args"
+
+  # Trusted (-Y).
+  out=$(x11_program 90 x1.key trusted trusted-probe --no-pairing)
+  check "x11 trusted: a display arrived" is true "$out" link.x11 || show "$out"
+  check "x11 trusted: an X program of the person's terminal is listed on the client's test X server" eq yes "$(cat "$WORK/x11-listed")"
+
+  # Off: nothing is forwarded; the terminal does not get the display of the link (the core has none for it).
+  out=$(x11_program 90 x1.key off off-probe --no-pairing)
+  check "x11 off: the core holds no display for the link" is false "$out" link.x11 || show "$out"
+  check "x11 off: the terminal has no forwarded DISPLAY" bash -c '[[ "$1" == *"D=["* && "$1" != *"D=[localhost:"* ]]' _ "$(jget "$out" steps.0.result.output)" || show "$out"
+  check "x11 off: nothing was listed on the client's test X server" eq no "$(cat "$WORK/x11-listed")"
+
+  # An X server without the SECURITY extension: untrusted forwarding brings no display (the window is told), trusted works.
+  out=$(x11_program 91 x1.key untrusted nosec-probe --no-pairing)
+  check "x11 no SECURITY extension: untrusted forwarding brought no display and the welcome says so" is false "$out" link.x11 || show "$out"
+  check "x11 no SECURITY extension: nothing was listed" eq no "$(cat "$WORK/x11-listed")"
+  out=$(x11_program 91 x1.key trusted nosec-trusted-probe --no-pairing)
+  check "x11 no SECURITY extension: trusted forwarding brings a display" is true "$out" link.x11 || show "$out"
+  check "x11 no SECURITY extension: ... and the program is listed" eq yes "$(cat "$WORK/x11-listed")"
+
+  # The core that the logins started has no DISPLAY of any login: the display belongs to the link.
+  check "x11: the account's core holds no DISPLAY of a login" bash -c '! docker exec "$1" sh -c "tr \"\\0\" \"\\n\" < /proc/\$(pgrep -u operator -f \"partnerit-core serve\" | head -1)/environ | grep -q \"^DISPLAY=\""' _ "$C_CORE"
+  client_exec pkill Xvfb >/dev/null 2>&1
   stop_core operator
 }
 
@@ -1155,7 +1254,7 @@ sso_checks() {
 }
 
 bed_up || { echo "FAIL: the test bed did not come up"; docker ps -a --filter 'name=^partnerit-jh-' --format '#   {{.Names}} {{.Status}}'; exit 1; }
-if want client || want wss || want wss-accounts || want ssh || want ssh-password || want sso || want no-window || want core-killed || want negative || want display || want web; then
+if want client || want wss || want wss-accounts || want ssh || want x11 || want ssh-password || want sso || want no-window || want core-killed || want negative || want display || want web; then
   { build_programs && install_programs; } || { echo "FAIL: the programs could not be installed"; exit 1; }
 fi
 if want no-window || want core-killed || want display || want web; then
@@ -1167,6 +1266,7 @@ run_case client case_client
 run_case wss case_wss
 run_case wss-accounts case_wss_accounts
 run_case ssh case_ssh
+run_case x11 case_x11
 run_case ssh-password case_ssh_password
 run_case sso case_sso
 run_case no-window case_no_window

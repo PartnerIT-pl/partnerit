@@ -77,7 +77,7 @@ pub use crate::conn::{EventSeq, Log, Options, EVENTS_BACKLOG, LINK_QUALITY_EVENT
 pub use crate::core::{Asked, Call, CoreEnd, OpenStream, OpenView, Reply, Request, Requests};
 pub use crate::flow::WINDOW as CREDIT_WINDOW;
 pub use crate::handshake::{
-    connect, connect_stream, pair, pair_stream, state_transport, window_handshake, window_pairing_handshake, Acceptor, AttemptLimits, Attempts, CoreConfig,
+    connect, connect_stream, pair, pair_stream, state_ssh_with_x11, state_transport, x11_from_env, window_handshake, window_pairing_handshake, Acceptor, AttemptLimits, Attempts, CoreConfig,
     CoreInfo, HandshakeError, Hello, Incoming, KeyChange, Resume, Stated, Transport, Verified, Welcome, Welcomed, WindowHello, WindowKeys, CORE_TIME_LIMIT,
     MAX_HANDSHAKE_MESSAGE, MAX_KEY_CHANGES, VERSION, WINDOW_TIME_LIMIT,
 };

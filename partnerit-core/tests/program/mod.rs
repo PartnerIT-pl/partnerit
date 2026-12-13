@@ -113,6 +113,15 @@ pub async fn link_as(socket: &Path, key: &WindowKeyPair, transport: Transport, d
     link_resuming(socket, key, transport, desktop, None).await
 }
 
+/// An SSH link whose window forwards X11: the statement `partnerit-core stdio --x11` writes carries `x11` (the login's
+/// `DISPLAY` and cookie file path; none when forwarding brought no display).
+pub async fn link_ssh_x11(socket: &Path, key: &WindowKeyPair, x11: &[(String, String)]) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    let (r, mut w) = open_raw(socket).await;
+    partnerit_link::state_ssh_with_x11(&mut w, x11).await.unwrap();
+    let hello = WindowHello { id: "window-test", key, resume: None, desktop: None };
+    connect(r, w, &hello, &[], WINDOW_TIME_LIMIT, Options::default()).await
+}
+
 /// A raw connection to the core's link, split: its socket, on Windows its named pipe.
 pub async fn open_raw(socket: &Path) -> (Box<dyn tokio::io::AsyncRead + Unpin + Send>, Box<dyn tokio::io::AsyncWrite + Unpin + Send>) {
     #[cfg(unix)]
@@ -127,7 +136,7 @@ pub async fn open_raw(socket: &Path) -> (Box<dyn tokio::io::AsyncRead + Unpin + 
 pub async fn link_resuming(socket: &Path, key: &WindowKeyPair, transport: Transport, desktop: Option<&RawValue>, resume: Option<&Resume>) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
     let (r, mut w) = open_raw(socket).await;
     state_transport(&mut w, transport).await.unwrap();
-    let hello = WindowHello { id: "window-test", key, resume, desktop, x11: None };
+    let hello = WindowHello { id: "window-test", key, resume, desktop };
     connect(r, w, &hello, &[], WINDOW_TIME_LIMIT, Options::default()).await
 }
 

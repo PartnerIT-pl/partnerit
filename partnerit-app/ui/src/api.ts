@@ -115,6 +115,12 @@ export type CoreLinkState =
       key_changes: number
       /** Whether this link resumed the window session of the link before it (the events went on where they stopped). */
       resumed?: boolean
+      /**
+       * X11 forwarding of an SSH link whose core forwards it: `forwarded` (the person's terminals on the jumphost have a
+       * display) or `no_display` (forwarding was asked for and no display arrived; the notice `core-x11-notice`
+       * says why, `cores.x11.noDisplayUntrusted` and `cores.x11.noDisplayTrusted`). Absent when the core forwards no X11.
+       */
+      x11?: 'forwarded' | 'no_display'
     }
   | {
       state: 'failed'
@@ -179,6 +185,8 @@ export interface CoreRow {
   destination?: string
   options?: string[]
   forward_x11?: boolean
+  /** With `forward_x11`: trusted forwarding (`ssh -Y`; warn with `cores.x11.trustedWarning`) instead of the untrusted default. */
+  x11_trusted?: boolean
   forward_agent?: boolean
   /** The core as it named itself when the window paired. */
   core?: { instance: string; host: string | null; account: string | null }
@@ -229,9 +237,26 @@ export interface SshCoreRequest {
   /** `ssh_config` options, each `Key=Value`. */
   options?: string[]
   forwardX11?: boolean
+  /** With `forwardX11`: trusted forwarding (`ssh -Y`) instead of the untrusted default; ignored without it. */
+  x11Trusted?: boolean
   forwardAgent?: boolean
   activate?: boolean
   connectAtStart?: boolean
+}
+
+/** What `core_set_forwarding` answers: the new settings apply at the core's next link, not to the link that is up. */
+export interface SetForwardingResult {
+  applies: 'next_link'
+  /** The window holds a link to the core now: it keeps the old settings until the core is linked again (`retryLink`). */
+  linked: boolean
+  view: CoresView
+}
+
+/** The notice `core-x11-notice` (payload of the core event): forwarding was asked for and no display arrived. */
+export interface CoreX11Notice {
+  kind: 'no_display'
+  /** `untrusted` needs the SECURITY extension in the person's X server; `trusted` does not. */
+  trust: 'untrusted' | 'trusted'
 }
 
 /** The window's list of cores (src-tauri/src/cores.rs). */
@@ -241,6 +266,13 @@ export const coresApi = {
   /** Pairs with the typed one-time code; errors: the handshake's codes (`wrong_pairing_code`, `untrusted_certificate`, …). */
   registerWss: (core: WssCoreRequest, code: string) => invoke<CoresView>('core_register_wss', { core, code }),
   registerSsh: (core: SshCoreRequest) => invoke<CoresView>('core_register_ssh', { core }),
+  /**
+   * Changes the forwarding of a registered SSH core; each setting only when given (`forwardX11` and `x11Trusted`: off,
+   * untrusted `-X`, trusted `-Y`; trust is kept only while X11 forwarding is on). Applies at the next link (`applies`);
+   * `retryLink(id)` links the core again at once. Errors: `core_not_found`, `core_not_ssh`.
+   */
+  setForwarding: (id: string, change: { forwardAgent?: boolean; forwardX11?: boolean; x11Trusted?: boolean }) =>
+    invoke<SetForwardingResult>('core_set_forwarding', { id, ...change }),
   /** Revokes the window's key on the core, then removes it; `core_not_unpaired` when the core cannot be reached and `force` is not set. */
   unregister: (id: string, force = false) => invoke<{ revoked: boolean }>('core_unregister', { id, force }),
   activate: (id: string) => invoke<CoresView>('core_activate', { id }),

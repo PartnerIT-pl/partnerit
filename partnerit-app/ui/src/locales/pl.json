@@ -1605,6 +1605,11 @@
         "both": "Przekazuje agenta SSH i X11 na jumphosta."
       },
       "forwardsFixed": "Aby to zmienić, usuń rdzeń i dodaj go ponownie.",
+      "x11": {
+        "noDisplayUntrusted": "Przekazywanie X11 nie dało temu rdzeniowi ekranu. Przekazywanie niezaufane wymaga rozszerzenia SECURITY w Twoim serwerze X, a Twój go nie oferuje. Użyj dla tego rdzenia przekazywania zaufanego albo otwórz program w sesji ekranowej.",
+        "noDisplayTrusted": "Przekazywanie X11 nie dało temu rdzeniowi ekranu. Sprawdź, czy na Twoim komputerze działa serwer X i czy sshd jumphosta zezwala na przekazywanie X11. Zamiast tego możesz otworzyć program w sesji ekranowej.",
+        "trustedWarning": "Przekazywanie zaufane pozwala programom na jumphoście czytać to, co piszesz, i to, co jest na Twoim ekranie. Włącz je tylko dla jumphosta, któremu ufasz; bezpieczniejsze jest przekazywanie niezaufane."
+      },
       "atStart": "Łączony przy każdym uruchomieniu okna",
       "whenUsed": "Łączony, gdy go używasz"
     },

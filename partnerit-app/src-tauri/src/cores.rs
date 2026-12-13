@@ -26,14 +26,15 @@
 //!   window holds no link to it) and, in the server mode, its login (`login`: `signed_in` with the account's name and
 //!   the core a delegation came `through`, `signed_out`, or `needs_login` when no linked core could sign it in).
 //!
-//! Commands of the page: `cores_list`, `cores_detect`, `core_register_wss`, `core_register_ssh`, `core_unregister`,
-//! `core_activate`, `core_link_retry`; the event `cores-changed` carries the same view as `cores_list` whenever it
+//! Commands of the page: `cores_list`, `cores_detect`, `core_register_wss`, `core_register_ssh`, `core_set_forwarding`,
+//! `core_unregister`, `core_activate`, `core_link_retry`; the event `cores-changed` carries the same view as `cores_list` whenever it
 //! changes.
 
 use crate::app_state::{ApiErrorOut, Controller};
 use crate::core_link::{Endpoint, LinkState, LocalCore, PageError};
 use base64::Engine as _;
 use partnerit_link::pairing::PAIRING_TIME_LIMIT;
+use partnerit_link::process::X11Mode;
 use partnerit_link::wss::{self, Target};
 use partnerit_link::{HandshakeError, Options, PairingCode, Questions, Welcomed, WindowEnd, WindowHello, WINDOW_TIME_LIMIT};
 use serde::{Deserialize, Serialize};
@@ -138,8 +139,13 @@ pub enum Address {
         /// `ssh_config` options, each `Key=Value`.
         #[serde(default)]
         options: Vec<String>,
+        /// X11 forwarding for the person's terminals on this core: off unless the entry says so.
         #[serde(default)]
         forward_x11: bool,
+        /// With `forward_x11`: trusted forwarding (`-Y`, remote programs can read the person's keyboard and screen)
+        /// instead of the untrusted default. Meaningless, and always false, while `forward_x11` is off.
+        #[serde(default)]
+        x11_trusted: bool,
         #[serde(default)]
         forward_agent: bool,
     },
@@ -175,7 +181,16 @@ impl Entry {
                 let authority = base64::engine::general_purpose::STANDARD.decode(authority).ok()?;
                 Some(Endpoint::Wss { target: Target { host: host.clone(), port: *port, account: account.clone(), behind_proxy: *behind_proxy }, authority })
             }
-            Address::Ssh { destination, options, forward_agent, .. } => Some(Endpoint::Ssh { destination: destination.clone(), options: options.clone(), forward_agent: *forward_agent }),
+            Address::Ssh { destination, options, forward_x11, x11_trusted, forward_agent } => Some(Endpoint::Ssh {
+                destination: destination.clone(),
+                options: options.clone(),
+                forward_agent: *forward_agent,
+                x11: match (*forward_x11, *x11_trusted) {
+                    (false, _) => X11Mode::Off,
+                    (true, false) => X11Mode::Untrusted,
+                    (true, true) => X11Mode::Trusted,
+                },
+            }),
         }
     }
 }
@@ -281,12 +296,35 @@ pub struct SshRequest {
     pub options: Vec<String>,
     #[serde(default)]
     pub forward_x11: bool,
+    /// With `forward_x11`: trusted forwarding (`-Y`) instead of the untrusted default; ignored without it.
+    #[serde(default)]
+    pub x11_trusted: bool,
     #[serde(default)]
     pub forward_agent: bool,
     #[serde(default)]
     pub activate: bool,
     #[serde(default)]
     pub connect_at_start: bool,
+}
+
+/// What the page changes of a registered SSH core's forwarding (`core_set_forwarding`); what it leaves out stays.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ForwardingChange {
+    pub forward_agent: Option<bool>,
+    pub forward_x11: Option<bool>,
+    pub x11_trusted: Option<bool>,
+}
+
+/// The answer of `core_set_forwarding`.
+#[derive(Debug, Serialize)]
+pub struct ForwardingResult {
+    /// When the new settings take effect: always `next_link`. The link that is up was made with the old ones; the
+    /// person's "Try again" (`core_link_retry`) links the core again at once with the new ones.
+    pub applies: &'static str,
+    /// Whether the window holds a link to the core now (the page then offers to link again).
+    pub linked: bool,
+    /// The list, with the new settings.
+    pub view: View,
 }
 
 /// The target and the name of a WSS core, checked.
@@ -345,7 +383,7 @@ pub fn ssh_entry(r: &SshRequest) -> Result<Entry, PageError> {
     Ok(Entry {
         id: format!("ssh:{destination}"),
         name: clean_name(r.name.as_deref(), destination.to_string())?,
-        address: Address::Ssh { destination: destination.to_string(), options, forward_x11: r.forward_x11, forward_agent: r.forward_agent },
+        address: Address::Ssh { destination: destination.to_string(), options, forward_x11: r.forward_x11, x11_trusted: r.forward_x11 && r.x11_trusted, forward_agent: r.forward_agent },
         instance: None,
         core_host: None,
         core_account: None,
@@ -377,6 +415,9 @@ pub struct Row {
     pub options: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forward_x11: Option<bool>,
+    /// With `forward_x11`: trusted forwarding (`-Y`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x11_trusted: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forward_agent: Option<bool>,
     /// The core as it named itself when the window paired.
@@ -418,6 +459,7 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
             destination: None,
             options: None,
             forward_x11: None,
+            x11_trusted: None,
             forward_agent: None,
             core: None,
             local: Some(local),
@@ -439,6 +481,7 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
             destination: None,
             options: None,
             forward_x11: None,
+            x11_trusted: None,
             forward_agent: None,
             core,
             local: None,
@@ -452,11 +495,12 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
                 row.port = Some(*port);
                 row.account = Some(account.clone());
             }
-            Address::Ssh { destination, options, forward_x11, forward_agent } => {
+            Address::Ssh { destination, options, forward_x11, x11_trusted, forward_agent } => {
                 row.transport = "ssh";
                 row.destination = Some(destination.clone());
                 row.options = Some(options.clone());
                 row.forward_x11 = Some(*forward_x11);
+                row.x11_trusted = Some(*x11_trusted);
                 row.forward_agent = Some(*forward_agent);
             }
         }
@@ -560,6 +604,30 @@ impl Cores {
         Ok(())
     }
 
+    /// Changes the forwarding settings of the registered SSH core `id` and keeps them; the entry as it is now. Only the
+    /// settings named in `change` change. Trusted forwarding is kept only while forwarding is on. The link that is up
+    /// keeps what it was made with: the new settings are the next link's.
+    pub fn set_forwarding(&self, id: &str, change: &ForwardingChange) -> Result<Entry, PageError> {
+        let mut st = lock(&self.state);
+        let mut file = st.file.clone();
+        let entry = file.cores.iter_mut().find(|c| c.id == id).ok_or_else(|| PageError::new("core_not_found"))?;
+        let Address::Ssh { forward_x11, x11_trusted, forward_agent, .. } = &mut entry.address else { return Err(PageError::new("core_not_ssh")) };
+        if let Some(a) = change.forward_agent {
+            *forward_agent = a;
+        }
+        if let Some(x) = change.forward_x11 {
+            *forward_x11 = x;
+        }
+        if let Some(t) = change.x11_trusted {
+            *x11_trusted = t;
+        }
+        *x11_trusted = *x11_trusted && *forward_x11;
+        let entry = entry.clone();
+        save(&self.dir, &file).map_err(not_saved)?;
+        st.file = file;
+        Ok(entry)
+    }
+
     /// Removes an entry; when it was active, the next core is chosen as at the start. The active core's id after it.
     pub fn remove(&self, id: &str) -> Result<Option<String>, PageError> {
         let mut st = lock(&self.state);
@@ -623,6 +691,15 @@ pub async fn core_register_ssh(controller: State<'_, Arc<Controller>>, core: Ssh
     controller.inner().clone().register_ssh(core).await
 }
 
+/// Changes the forwarding of a registered SSH core: `forwardAgent`, `forwardX11` and `x11Trusted`, each only when
+/// given. The new settings apply to the next link of the core (`applies: "next_link"`); a link that is up keeps the old
+/// ones until the core is linked again (`core_link_retry`). Answers `{applies, linked, view}`; `core_not_found` and
+/// `core_not_ssh` otherwise.
+#[tauri::command]
+pub fn core_set_forwarding(controller: State<'_, Arc<Controller>>, id: String, forward_agent: Option<bool>, forward_x11: Option<bool>, x11_trusted: Option<bool>) -> Result<ForwardingResult, ApiErrorOut> {
+    controller.set_forwarding(&id, &ForwardingChange { forward_agent, forward_x11, x11_trusted })
+}
+
 /// Revokes the window's key on a core and removes it from the list (`force`: remove it also when the core cannot be
 /// reached). Answers whether the key was revoked.
 #[tauri::command]
@@ -673,13 +750,13 @@ pub(crate) mod tests {
         assert!(cores.view().setup_needed);
         let t = Target::new("jump.example", "op");
         cores.put(wss_entry(&t, "Jump".into(), paired(), false)).unwrap();
-        let ssh = ssh_entry(&SshRequest { name: None, destination: "op@db1".into(), options: vec!["Port=2222".into()], forward_x11: false, forward_agent: false, activate: false, connect_at_start: true }).unwrap();
+        let ssh = ssh_entry(&SshRequest { name: None, destination: "op@db1".into(), options: vec!["Port=2222".into()], forward_x11: false, x11_trusted: false, forward_agent: false, activate: false, connect_at_start: true }).unwrap();
         cores.put(ssh).unwrap();
         let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
         let stored: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(stored["cores"][0]["transport"], "wss");
         assert_eq!(stored["cores"][0]["authority"], "AQID");
-        assert_eq!(stored["cores"][1], json!({ "id": "ssh:op@db1", "name": "op@db1", "transport": "ssh", "destination": "op@db1", "options": ["Port=2222"], "forward_x11": false, "forward_agent": false, "instance": null, "core_host": null, "core_account": null, "device_id": null, "connect_at_start": true }));
+        assert_eq!(stored["cores"][1], json!({ "id": "ssh:op@db1", "name": "op@db1", "transport": "ssh", "destination": "op@db1", "options": ["Port=2222"], "forward_x11": false, "x11_trusted": false, "forward_agent": false, "instance": null, "core_host": null, "core_account": null, "device_id": null, "connect_at_start": true }));
         assert_eq!(cores.found(LocalCore { installed: true, running: false }).as_deref(), Some(LOCAL));
         assert_eq!(cores.to_open(), ["local", "ssh:op@db1"], "the local core, the active one and those set to connect at start");
         let v = cores.view();
@@ -699,6 +776,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_forwarding_of_an_ssh_core_is_changed_kept_and_read_by_the_next_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let cores = Cores::new(dir.path());
+        cores.put(wss_entry(&Target::new("jump.example", "op"), "Jump".into(), paired(), false)).unwrap();
+        let ssh = |x11: bool, trusted: bool| SshRequest { name: None, destination: "op@db1".into(), options: vec![], forward_x11: x11, x11_trusted: trusted, forward_agent: false, activate: false, connect_at_start: false };
+        cores.put(ssh_entry(&ssh(false, true)).unwrap()).unwrap();
+        let mode = |c: &Cores| match c.endpoint("ssh:op@db1") {
+            Some(Endpoint::Ssh { x11, forward_agent, .. }) => (x11, forward_agent),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(mode(&cores), (X11Mode::Off, false), "forwarding is off by default, and trust without forwarding means nothing");
+        let change = |a: Option<bool>, x: Option<bool>, t: Option<bool>| ForwardingChange { forward_agent: a, forward_x11: x, x11_trusted: t };
+        cores.set_forwarding("ssh:op@db1", &change(None, Some(true), None)).unwrap();
+        assert_eq!(mode(&cores), (X11Mode::Untrusted, false), "untrusted is what turning X11 on means");
+        cores.set_forwarding("ssh:op@db1", &change(Some(true), None, Some(true))).unwrap();
+        assert_eq!(mode(&cores), (X11Mode::Trusted, true));
+        let entry = cores.set_forwarding("ssh:op@db1", &change(None, Some(false), None)).unwrap();
+        assert_eq!(mode(&cores), (X11Mode::Off, true), "agent forwarding is the entry's own choice and stays");
+        assert!(matches!(entry.address, Address::Ssh { x11_trusted: false, .. }), "trust does not outlive forwarding");
+        let stored = load(dir.path());
+        assert!(matches!(&stored.cores[1].address, Address::Ssh { forward_x11: false, forward_agent: true, .. }), "kept in the file");
+        assert_eq!(cores.set_forwarding("ssh:nobody", &ForwardingChange::default()).unwrap_err().code, "core_not_found");
+        assert_eq!(cores.set_forwarding("wss:op@jump.example:7443", &ForwardingChange::default()).unwrap_err().code, "core_not_ssh");
+        let row = cores.view().cores.into_iter().find(|r| r.id == "ssh:op@db1").unwrap();
+        assert_eq!((row.forward_x11, row.x11_trusted, row.forward_agent), (Some(false), Some(false), Some(true)));
+    }
+
+    #[test]
     fn what_the_person_types_is_checked() {
         let req = |host: &str, account: &str| WssRequest { name: None, host: host.into(), port: None, account: account.into(), behind_proxy: false, activate: false, connect_at_start: false };
         let (t, name) = wss_target(&req(" Jump.Example. ", "op")).unwrap();
@@ -707,7 +812,7 @@ pub(crate) mod tests {
         assert_eq!(wss_target(&req("-jump", "op")).unwrap_err().code, "core_host_invalid");
         assert_eq!(wss_target(&req("jump", "Op")).unwrap_err().code, "core_account_invalid");
         assert_eq!(wss_target(&req("jump", "op.x")).unwrap_err().code, "core_account_invalid");
-        let ssh = |d: &str, o: &[&str]| SshRequest { name: None, destination: d.into(), options: o.iter().map(|s| s.to_string()).collect(), forward_x11: false, forward_agent: false, activate: false, connect_at_start: false };
+        let ssh = |d: &str, o: &[&str]| SshRequest { name: None, destination: d.into(), options: o.iter().map(|s| s.to_string()).collect(), forward_x11: false, x11_trusted: false, forward_agent: false, activate: false, connect_at_start: false };
         assert_eq!(ssh_entry(&ssh("-oProxyCommand=x", &[])).unwrap_err().code, "core_destination_invalid");
         assert_eq!(ssh_entry(&ssh("op@db 1", &[])).unwrap_err().code, "core_destination_invalid");
         assert_eq!(ssh_entry(&ssh("op@db1", &["-o Port=1"])).unwrap_err().code, "core_option_invalid");
@@ -802,7 +907,7 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             let cores = Cores::new(dir.path());
             let key = WindowKeyPair::generate().unwrap();
-            let hello = WindowHello { id: "w-test", key: &key, resume: None, desktop: None, x11: None };
+            let hello = WindowHello { id: "w-test", key: &key, resume: None, desktop: None };
             let request = WssRequest { name: Some("Jump".into()), host: "jump.test".into(), port: None, account: "operator".into(), behind_proxy: false, activate: true, connect_at_start: false };
             let (target, name) = wss_target(&request).unwrap();
             let wanted = crate::core_link::Wanted { server: None, key_store: false };
@@ -844,7 +949,7 @@ pub(crate) mod tests {
         fn a_remote_core_of_the_other_work_mode_is_reported_and_not_used() {
             let core = TestCore::start(Some("https://server.example"));
             let key = WindowKeyPair::generate().unwrap();
-            let hello = WindowHello { id: "w-test", key: &key, resume: None, desktop: None, x11: None };
+            let hello = WindowHello { id: "w-test", key: &key, resume: None, desktop: None };
             let target = Target::new("jump.test", "operator");
             rt::block_on(async {
                 let paired = pair_wss(&core.dialer(), &target, &core.code(), &hello).await.expect("paired");

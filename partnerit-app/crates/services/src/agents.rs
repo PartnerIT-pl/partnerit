@@ -532,7 +532,8 @@ impl Agents {
     /// The desktop of a program started for `conversation` (`display.rs`).
     async fn graphical_env(&self, conversation: &ConversationId) -> crate::display::GraphicalEnv {
         match self.displays.get() {
-            Some(d) => d.graphical_env(&crate::display::Owner::Conversation(conversation.clone())).await,
+            // An agent launch never gets the display a link forwards from the person's X server.
+            Some(d) => d.graphical_env(&crate::display::Owner::Conversation(conversation.clone()), None).await,
             None => crate::display::GraphicalEnv::Inherited,
         }
     }

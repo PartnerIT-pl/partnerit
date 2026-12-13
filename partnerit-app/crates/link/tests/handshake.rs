@@ -59,7 +59,7 @@ async fn a_window_with_an_accepted_key_is_welcomed_and_its_link_works() {
     state_transport(&mut w, Transport::Ssh).await.unwrap();
     let resume = Resume { session: "ws-0".into(), token: Secret::new("visibly-fake-old-token") };
     let desktop = serde_json::value::to_raw_value(&json!({"DISPLAY": ":0"})).unwrap();
-    let hello = WindowHello { id: "window-1", key: &key, resume: Some(&resume), desktop: Some(&desktop), x11: None };
+    let hello = WindowHello { id: "window-1", key: &key, resume: Some(&resume), desktop: Some(&desktop) };
     let window_side = connect(r, w, &hello, &[], WINDOW_TIME_LIMIT, Options::default());
     let core_side = async {
         let verified = core_side.await.unwrap().unwrap();
@@ -390,7 +390,7 @@ async fn the_secret_key_and_the_tokens_never_appear_in_debug_output_or_logs() {
     state_transport(&mut w, Transport::Local).await.unwrap();
     let resume = Resume { session: "ws-0".into(), token: Secret::new("visibly-fake-old-token") };
     let desktop = serde_json::value::to_raw_value(&json!({"XAUTHORITY": "/home/operator/.Xauthority"})).unwrap();
-    let hello = WindowHello { id: "window-1", key: &key, resume: Some(&resume), desktop: Some(&desktop), x11: None };
+    let hello = WindowHello { id: "window-1", key: &key, resume: Some(&resume), desktop: Some(&desktop) };
     let mut shown = vec![format!("{key:?} {key:#?}"), format!("{hello:?} {hello:#?}"), format!("{acceptor:?}")];
     let window = connect(r, w, &hello, &[], WINDOW_TIME_LIMIT, Options::default());
     let core = async {
@@ -425,4 +425,51 @@ fn base64_url(b: &[u8]) -> String {
         }
     }
     out
+}
+
+/// The X11 values the core of an SSH link takes from the accepting side's statement, as a core reads them, and whether
+/// the window's welcome says a display arrived.
+async fn x11_of(statement: Value) -> (Vec<(String, String)>, bool) {
+    let key = WindowKeyPair::generate().unwrap();
+    let acceptor = acceptor_for(&key.public(), config(), Attempts::default());
+    let (core_side, b) = accepting(&acceptor, incoming("ssh"));
+    let (r, mut w) = tokio::io::split(b);
+    send(&mut w, statement).await;
+    let hello = WindowHello { id: "window-1", key: &key, resume: None, desktop: None };
+    let window_side = connect(r, w, &hello, &[], WINDOW_TIME_LIMIT, Options::default());
+    let core_side = async {
+        let verified = core_side.await.unwrap().unwrap();
+        let values = verified.hello().x11.clone();
+        let _kept = verified.welcome(welcome(), Options::default()).await.unwrap();
+        values
+    };
+    let (window_side, values) = tokio::join!(window_side, core_side);
+    (values, window_side.unwrap().0.x11)
+}
+
+#[tokio::test]
+async fn the_x11_display_of_an_ssh_link_comes_from_the_statement_and_the_welcome_says_it_arrived() {
+    let display = || vec![("DISPLAY".to_string(), "localhost:10.0".to_string())];
+    let (values, told) = x11_of(json!({"type": "transport", "transport": "ssh", "x11": {"DISPLAY": "localhost:10.0"}})).await;
+    assert_eq!((values, told), (display(), true), "the display of the login, and the window is told it arrived");
+
+    let (values, _) = x11_of(json!({"type": "transport", "transport": "ssh", "x11": {"DISPLAY": "localhost:10.0", "XAUTHORITY": "/home/op/.Xauthority", "LD_PRELOAD": "/tmp/evil.so", "PATH": "/tmp"}})).await;
+    assert_eq!(values, [("DISPLAY".to_string(), "localhost:10.0".to_string()), ("XAUTHORITY".to_string(), "/home/op/.Xauthority".to_string())], "only the two names, nothing else");
+
+    // Forwarding asked for and nothing arrived, a cookie path without a display, an unusable value, no statement of
+    // values at all: no values, and the window is told that none arrived.
+    for statement in [
+        json!({"type": "transport", "transport": "ssh", "x11": {}}),
+        json!({"type": "transport", "transport": "ssh", "x11": {"XAUTHORITY": "/home/op/.Xauthority"}}),
+        json!({"type": "transport", "transport": "ssh", "x11": {"DISPLAY": ""}}),
+        json!({"type": "transport", "transport": "ssh", "x11": {"DISPLAY": "localhost:10.0\n"}}),
+        json!({"type": "transport", "transport": "ssh"}),
+    ] {
+        let (values, told) = x11_of(statement.clone()).await;
+        assert_eq!((values.is_empty(), told), (true, false), "{statement}");
+    }
+
+    // Only an SSH statement carries a display: the window states `local` itself, and its values are not taken.
+    let (values, told) = x11_of(json!({"type": "transport", "transport": "local", "x11": {"DISPLAY": "localhost:10.0"}})).await;
+    assert_eq!((values.is_empty(), told), (true, false), "a local statement's display is ignored");
 }

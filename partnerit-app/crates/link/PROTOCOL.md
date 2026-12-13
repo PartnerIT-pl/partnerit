@@ -43,15 +43,15 @@ has been proved and accepted. A frame of any other shape where a handshake messa
 `terminal.attach`) ends the handshake with a refusal.
 
 ```
-accepting side -> core   {"type":"transport","transport":"ssh"}
+accepting side -> core   {"type":"transport","transport":"ssh","x11":{"DISPLAY":"localhost:10.0"}}
 window -> core           {"type":"hello","version":"0.1.0","window":{"id":"w-…","key":"<public key>"},
-                          "resume":{"session":"ws-…","token":"<resume token>"},"desktop":{…},"x11":{…},
+                          "resume":{"session":"ws-…","token":"<resume token>"},"desktop":{…},
                           "compression":["zstd"]}
 core -> window           {"type":"challenge","nonce":"<32 random bytes>","instance":"<core instance id>"}
 window -> core           {"type":"proof","signature":"<64 bytes>"}
 core -> window           {"type":"welcome","core":{"instance":"…","host":"…","account":"…","version":"0.1.0"},
                           "transport":"ssh","window_session":"ws-…","resume_token":"<fresh token>","generation":7,
-                          "outlives_logout":true,"transports":["local","ssh"],"key_changes":[…],"compression":"zstd"}
+                          "outlives_logout":true,"transports":["local","ssh"],"key_changes":[…],"compression":"zstd","x11":true}
 either step, core -> window  {"type":"refused","code":"…","message":"…","versions":{"core":"…","window":"…"}}
 ```
 
@@ -66,12 +66,26 @@ and knows the transport (`Stated::ByCore`); `wss` stated on a stream is refused 
 audit field and a switch, not a protection: any process of the account can connect to the core's socket and state
 any other label.
 
+**The X11 display of an SSH link.** The statement of `ssh` may carry `x11`, an object with the `DISPLAY` that `sshd`
+set up for the login and the path of its cookie file `XAUTHORITY` (only when the login's environment has one: `sshd`
+sets none, and the cookie then goes to the default `~/.Xauthority`). `partnerit-core stdio` writes `x11` only when the
+window's command carries `--x11` (the window forwards X11) and reads the values from its own environment; without
+`--x11` the environment is ignored. The core takes only the names `DISPLAY` and `XAUTHORITY`, each a non-empty string of
+at most 4096 bytes without control characters, and only a statement of `ssh`; `XAUTHORITY` without a `DISPLAY` and
+anything else is dropped. The values come from the accepting side, never from the window's hello, which has no such
+field. The cookie itself is never passed on, only its path. The welcome says `x11: true` when the core holds a display
+for this link (the field is absent otherwise); a window that asked for forwarding and gets none tells the person.
+
 **Over SSH** (`process` and `stdio` in this crate). The window runs `ssh -T [options] <account>@<jumphost> partnerit-core
 stdio` and speaks the handshake over the process's standard streams; `stdio` attaches to the account's core or starts it,
 connects to its socket (after the same checks of the socket's owner as the local transport), states `ssh` and copies bytes
-both ways, so its output carries nothing but frames. The window's `ssh` has `ClearAllForwardings`, `ForwardX11=no`, no
-control master and `ForwardAgent` as the core's entry says (off by default) as its first options, so no option of the
-person's `ssh_config` can add a forwarding to the link. The window pairs in the link's own SSH login, so the person
+both ways, so its output carries nothing but frames. The window's `ssh` has `ClearAllForwardings`, no
+control master, `ForwardAgent` as the core's entry says (off by default) and X11 forwarding as the entry says (off by
+default: `ForwardX11=no`) as its first options, so no option of the person's `ssh_config` can add a forwarding to the
+link. An entry that forwards X11 says untrusted (`ForwardX11=yes`, `ForwardX11Trusted=no`, `ForwardX11Timeout=0`: the
+trust is stated because Debian's `ssh_config` makes a bare `-X` trusted, and the 20-minute timeout of an untrusted cookie
+would break a long-lived link) or trusted (`ForwardX11=yes`, `ForwardX11Trusted=yes`, as `-Y`), and the remote command
+becomes `partnerit-core stdio --x11 …`. The window pairs in the link's own SSH login, so the person
 answers `ssh`'s questions once: its first link runs `partnerit-core stdio --pair-for <window key>`, which, before the
 first byte of the core, writes one handshake-format message to the window, `{"type":"pairing_code","code":"…"}`, with
 the core's valid pairing code (or a new one) when the core does not accept that key, without `code` when it does, and
@@ -84,7 +98,7 @@ window tries again) or `remote_core_missing`. The window kills its `ssh` when th
 **The hello.** `version` is the PartnerIT version of the window. `window.id` names the window installation and
 `window.key` is the public half of its Ed25519 window key. `resume` asks to resume a window session with the token the
 last welcome gave. `desktop` (the person's `DISPLAY` or `WAYLAND_DISPLAY`, `XAUTHORITY` and session bus, for a local
-core) and `x11` (the X11 forwarding settings of an SSH link) are passed to the core's program as they are.
+core) is passed to the core's program as it is.
 
 `desktop` is an object of environment variables. The core takes only the keys `DISPLAY`, `WAYLAND_DISPLAY`,
 `XAUTHORITY` and `DBUS_SESSION_BUS_ADDRESS`, each a non-empty string of at most 4096 bytes without a NUL, and ignores
@@ -140,9 +154,12 @@ core it links. The core's program writes one audit record per link: `core_link_o
 `core_link_resumed`, and `core_link_closed` when the link ends, with the reason (`ended`, `taken_over`, `replaced`,
 `superseded`, `window_key_revoked`); each names the window (`{key, id, transport}`), the session and the generation.
 
-**Generations.** Every link gets the next generation. Values that belong to a link, the hello's `desktop` (and its
-`x11`, once the core uses them), are given to programs only while that link is the current one: a newer link replaces
-them, and when the current link ends the core gives none of them any more. A link whose handshake finished after a
+**Generations.** Every link gets the next generation. Values that belong to a link, the hello's `desktop` and the
+statement's `x11`, are given to programs only while that link is the current one: a newer link replaces them, and when
+the current link ends the core gives none of them any more (`CurrentLink::detach`). The forwarded X11 display goes to
+the terminals the person opens from that link and to nothing else: a request of a link carries the link's generation, and
+a terminal opened from a link that is not the current one gets no display (display numbers are reused, so a stale
+`DISPLAY` could reach the next link's screen). An agent launch never gets it. A link whose handshake finished after a
 newer link attached is closed at once (`superseded`).
 
 **One window per core.** A link that attaches while another is attached becomes the current one. When it resumed the

@@ -443,7 +443,7 @@ impl Links {
         // The link becomes the current one: the desktop of the programs the core starts from now on is the person's
         // own on a local link, display sessions on any other (`partnerit_services::display`); a window attached before
         // is told it was taken over.
-        sessions.attach(&begun, end.clone(), window_session::LinkInfo { key: &key, window_id: &window_id, transport, desktop: hello.desktop.as_deref() });
+        sessions.attach(&begun, end.clone(), window_session::LinkInfo { key: &key, window_id: &window_id, transport, desktop: hello.desktop.as_deref(), x11: &hello.x11 });
         if let Err(e) = keys.changes.seen(&key, &shown) {
             eprintln!("[PartnerIT] the window key changes could not be updated: {e}");
         }
@@ -460,7 +460,7 @@ impl Links {
         if let Some(login) = &login {
             login.on_attach();
         }
-        requests::serve(commands, login, mode, requests, link_window, unpair).await;
+        requests::serve(commands, login, mode, requests, link_window, unpair, begun.generation).await;
     }
 }
 

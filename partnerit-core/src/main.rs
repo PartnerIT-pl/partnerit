@@ -22,7 +22,7 @@ partnerit-core: pseudo-terminals for the PartnerIT application
 
 Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
        partnerit-core start [--state-dir <dir>] [settings]
-       partnerit-core stdio [--pair-for <window key>] [--state-dir <dir>] [settings]
+       partnerit-core stdio [--x11] [--pair-for <window key>] [--state-dir <dir>] [settings]
        partnerit-core stop [--state-dir <dir>]
        partnerit-core pair [--state-dir <dir>]
        partnerit-core windows list [--data-dir <dir>]
@@ -79,7 +79,10 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
                        The output carries nothing but frames; diagnostics go to the error output. The core refuses
                        the link when its SSH switch is off. With --pair-for <window key> (a window's first link) it
                        first writes the core's pairing code as one frame when the core does not accept that key yet,
-                       so the window pairs in the same SSH login.
+                       so the window pairs in the same SSH login. With --x11 (the window forwards X11 with `ssh -X` or
+                       `-Y`) the statement of the transport also carries this login's DISPLAY and the path of its
+                       cookie file (XAUTHORITY, only when set), which the core gives to the terminals the person opens
+                       from this link and to nothing else; without it the login's environment is ignored.
   stop                 Stops the running core: it ends every program it started, then exits.
   pair                 Issues a one-time pairing code (16 characters, valid 10 minutes, five attempts) into the
                        pairing_code file next to the core's socket and prints it; it replaces the code issued
@@ -299,6 +302,13 @@ fn dir_flag(args: Vec<String>, flag: &str) -> Result<(Option<PathBuf>, Vec<Strin
         Some(d) if !d.is_absolute() => Err(format!("{flag} must be an absolute path")),
         d => Ok((d, rest)),
     }
+}
+
+/// A flag without a value taken out of `args`: whether it was there, and the other arguments.
+#[cfg(unix)]
+fn switch_flag(args: Vec<String>, flag: &str) -> (bool, Vec<String>) {
+    let found = args.iter().any(|a| a == flag);
+    (found, args.into_iter().filter(|a| a != flag).collect())
 }
 
 /// `flag <value>` taken out of `args`: the value, and the other arguments.
@@ -719,7 +729,8 @@ fn start_main() -> i32 {
 #[cfg(unix)]
 fn stdio_main() -> i32 {
     exit_code((|| {
-        let (pair_for, rest) = text_flag(args_after(2)?, "--pair-for")?;
+        let (forwards_x11, rest) = switch_flag(args_after(2)?, "--x11");
+        let (pair_for, rest) = text_flag(rest, "--pair-for")?;
         let pair_for = match pair_for {
             Some(text) => Some(partnerit_link::WindowKey::from_text(&text).ok_or("--pair-for needs a window's public key")?),
             None => None,
@@ -749,7 +760,11 @@ fn stdio_main() -> i32 {
                 };
                 partnerit_link::stdio::offer_pairing_code(&mut output, offer).await.map_err(|e| format!("the pairing code could not be written: {e}"))?;
             }
-            partnerit_link::stdio::proxy(&attached.socket, tokio::io::stdin(), output).await.map_err(|e| format!("the link to the core ended: {e}"))
+            // The window's own setting decides: without `--x11` whatever the login's environment has is ignored. With it,
+            // only `DISPLAY` and the cookie file's path are passed (never the cookie), and the core gives them to
+            // terminals of this link only.
+            let x11 = forwards_x11.then(|| partnerit_link::x11_from_env(|k| std::env::var(k).ok()));
+            partnerit_link::stdio::proxy(&attached.socket, tokio::io::stdin(), output, x11.as_deref()).await.map_err(|e| format!("the link to the core ended: {e}"))
         })
     })())
 }

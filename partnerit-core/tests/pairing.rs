@@ -20,7 +20,7 @@ fn state_dir(core: &Core) -> PathBuf {
 }
 
 fn hello(key: &WindowKeyPair) -> WindowHello<'_> {
-    WindowHello { id: "window-test", key, resume: None, desktop: None, x11: None }
+    WindowHello { id: "window-test", key, resume: None, desktop: None }
 }
 
 /// A pairing attempt on the local socket with `code`.

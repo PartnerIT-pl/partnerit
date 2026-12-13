@@ -1605,6 +1605,11 @@
         "both": "Forwards the SSH agent and X11 to the jumphost."
       },
       "forwardsFixed": "To change this, remove the core and add it again.",
+      "x11": {
+        "noDisplayUntrusted": "X11 forwarding brought no display to this core. Untrusted forwarding needs the SECURITY extension in your X server, and yours does not offer it. Use trusted forwarding for this core, or open the program in a display session.",
+        "noDisplayTrusted": "X11 forwarding brought no display to this core. Check that your computer runs an X server and that the jumphost's sshd allows X11 forwarding. You can open the program in a display session instead.",
+        "trustedWarning": "Trusted forwarding lets programs on the jumphost read what you type and what is on your screen. Turn it on only for a jumphost you trust; untrusted forwarding is the safer choice."
+      },
       "atStart": "Linked at every start of the window",
       "whenUsed": "Linked when you use it"
     },

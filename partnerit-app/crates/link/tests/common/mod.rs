@@ -30,7 +30,7 @@ pub fn welcome() -> Welcome {
 }
 
 pub fn hello<'a>(key: &'a WindowKeyPair) -> WindowHello<'a> {
-    WindowHello { id: "window-test", key, resume: None, desktop: None, x11: None }
+    WindowHello { id: "window-test", key, resume: None, desktop: None }
 }
 
 /// Both ends of one link over the given halves, opened by a local window.

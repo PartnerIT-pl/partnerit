@@ -607,6 +607,19 @@ impl Controller {
         Ok(self.cores_view())
     }
 
+    /// Changes the forwarding of a registered SSH core and keeps it (`core_set_forwarding`). The link that is up goes on
+    /// with what it was made with; the next link of the core, also the window's reconnect after a break, uses the new
+    /// settings.
+    pub(crate) fn set_forwarding(&self, id: &str, change: &cores::ForwardingChange) -> Result<cores::ForwardingResult, ApiErrorOut> {
+        let entry = self.cores.set_forwarding(id, change).map_err(api)?;
+        let link = self.links.get(id);
+        if let (Some(link), Some(endpoint)) = (&link, entry.endpoint()) {
+            link.set_endpoint(endpoint);
+        }
+        self.emit_if_changed();
+        Ok(cores::ForwardingResult { applies: "next_link", linked: link.is_some_and(|l| l.is_linked()), view: self.cores_view() })
+    }
+
     /// Revokes the window's key on a registered core (`core_window_unpair`) over the window's link to it, or over a
     /// link made for this when the window holds none; then ends the link and removes the core from the list with the
     /// window's copy of its refresh token. A core that cannot be reached is removed only with `force`; its key then
@@ -624,7 +637,7 @@ impl Controller {
                 Ok((_, end, _questions)) => cores::unpair(&end).await,
                 Err(e) => Err(cores::handshake_error(&e)),
             },
-            (None, Some(Endpoint::Ssh { destination, options, forward_agent })) => match shared.link_ssh(id, &partnerit_link::process::Ssh { destination, options, forward_agent }, None, true).await {
+            (None, Some(Endpoint::Ssh { destination, options, forward_agent, x11 })) => match shared.link_ssh(id, &partnerit_link::process::Ssh { destination, options, forward_agent, x11 }, None, true).await {
                 Ok((_, end, _questions)) => cores::unpair(&end).await,
                 Err(e) => Err(cores::handshake_error(&e)),
             },

@@ -14,7 +14,7 @@ use crate::window::{Questions, WindowEnd};
 use partnerit_credentials::Secret;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -190,6 +190,9 @@ struct StatementMsg {
     #[serde(rename = "type")]
     kind: String,
     transport: Transport,
+    /// The X11 forwarding values `partnerit-core stdio` found (`DISPLAY`, `XAUTHORITY`); only an SSH statement has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    x11: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -207,8 +210,6 @@ struct HelloIn {
     resume: Option<ResumeIn>,
     #[serde(default)]
     desktop: Option<Box<RawValue>>,
-    #[serde(default)]
-    x11: Option<Box<RawValue>>,
     #[serde(default)]
     pair: Option<PairIn>,
 }
@@ -246,8 +247,6 @@ struct HelloOut<'a> {
     resume: Option<ResumeOut<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     desktop: Option<&'a RawValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    x11: Option<&'a RawValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pair: Option<PairOut>,
     #[serde(skip_serializing_if = "<[&str]>::is_empty")]
@@ -342,6 +341,8 @@ struct WelcomeOut<'a> {
     key_changes: &'a [KeyChange],
     #[serde(skip_serializing_if = "Option::is_none")]
     compression: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    x11: bool,
 }
 
 #[derive(Deserialize)]
@@ -357,6 +358,8 @@ struct WelcomeIn {
     key_changes: Vec<KeyChange>,
     #[serde(default)]
     compression: Option<String>,
+    #[serde(default)]
+    x11: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -458,7 +461,18 @@ fn label_ok(s: &str) -> bool {
 /// stdio` writes `ssh` and the PowerShell worker `rdp`. `wss` cannot be stated: only a core that accepted a TLS
 /// connection itself knows it ([`Stated::ByCore`]), and a core refuses it on the stream.
 pub async fn state_transport<W: AsyncWrite + Unpin>(w: &mut W, transport: Transport) -> io::Result<()> {
-    let msg = StatementMsg { kind: "transport".into(), transport };
+    state(w, transport, None).await
+}
+
+/// The statement of an SSH link whose window forwards X11 (`partnerit-core stdio --x11`): `ssh` and the X11 values of
+/// the login's environment ([`x11_from_env`]). The core gives them to the person's terminals only while this link is
+/// the current one. An empty list is stated as no values (forwarding was asked for and nothing arrived).
+pub async fn state_ssh_with_x11<W: AsyncWrite + Unpin>(w: &mut W, x11: &[(String, String)]) -> io::Result<()> {
+    state(w, Transport::Ssh, Some(x11.iter().cloned().collect())).await
+}
+
+async fn state<W: AsyncWrite + Unpin>(w: &mut W, transport: Transport, x11: Option<BTreeMap<String, String>>) -> io::Result<()> {
+    let msg = StatementMsg { kind: "transport".into(), transport, x11 };
     match write_message(w, &msg).await {
         Ok(()) => Ok(()),
         Err(HandshakeError::Io(e)) => Err(e),
@@ -517,6 +531,32 @@ pub(crate) async fn read_pairing_offer<R: AsyncRead + Unpin>(r: &mut R) -> Resul
         (None, false) => Ok(None),
         (Some(text), false) => PairingCode::parse(text).map(Some).ok_or(HandshakeError::Malformed("the pairing offer of an SSH link carries no valid code")),
     }
+}
+
+/// The variables of X11 forwarding the core takes from the statement of an SSH link.
+const X11_NAMES: &[&str] = &["DISPLAY", "XAUTHORITY"];
+/// The longest X11 value taken.
+const X11_VALUE_MAX: usize = 4096;
+
+fn x11_value_ok(v: &str) -> bool {
+    !v.is_empty() && v.len() <= X11_VALUE_MAX && !v.chars().any(char::is_control)
+}
+
+/// The X11 forwarding values of a login's environment, read through `get`: `DISPLAY` and the cookie file's path
+/// `XAUTHORITY` (only when set: `sshd` sets none and the cookie goes to the default `~/.Xauthority`). Empty when there
+/// is no `DISPLAY` (forwarding was not set up). Only the path of the cookie file is passed on, never the cookie.
+pub fn x11_from_env(get: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    x11_values(Some(X11_NAMES.iter().filter_map(|k| get(k).map(|v| ((*k).to_string(), v))).collect()))
+}
+
+/// The values the core takes from a statement: both names are checked, `XAUTHORITY` alone is useless, and anything
+/// else is ignored.
+fn x11_values(raw: Option<BTreeMap<String, String>>) -> Vec<(String, String)> {
+    let Some(map) = raw else { return Vec::new() };
+    if !map.get("DISPLAY").is_some_and(|d| x11_value_ok(d)) {
+        return Vec::new();
+    }
+    map.into_iter().filter(|(k, v)| X11_NAMES.contains(&k.as_str()) && x11_value_ok(v)).collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -686,8 +726,10 @@ pub struct Hello {
     /// The person's desktop for a local core (`DISPLAY` or `WAYLAND_DISPLAY`, `XAUTHORITY`, the session bus), as the
     /// window sent it.
     pub desktop: Option<Box<RawValue>>,
-    /// The X11 forwarding settings of an SSH link, as the window sent them.
-    pub x11: Option<Box<RawValue>>,
+    /// The X11 values of an SSH link that forwards X11 (`DISPLAY`, and `XAUTHORITY` when the login had it), as
+    /// `partnerit-core stdio` stated them; empty on any other link and when nothing was forwarded. Taken from the
+    /// accepting side's statement, never from the window's own hello.
+    pub x11: Vec<(String, String)>,
     /// The window offered zstd (`PROTOCOL.md`, section 2).
     pub zstd: bool,
 }
@@ -700,7 +742,7 @@ impl fmt::Debug for Hello {
             .field("key", &self.key)
             .field("resume", &self.resume)
             .field("desktop", &self.desktop.as_ref().map(|d| d.get().len()))
-            .field("x11", &self.x11.as_ref().map(|d| d.get().len()))
+            .field("x11", &self.x11.len())
             .field("zstd", &self.zstd)
             .finish()
     }
@@ -798,6 +840,7 @@ impl Acceptor {
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
     {
+        let mut x11 = Vec::new();
         let transport = match incoming.stated {
             Stated::ByCore(t) => t,
             Stated::OnStream => {
@@ -808,6 +851,9 @@ impl Acceptor {
                 }
                 if s.transport == Transport::Wss {
                     return Err(HandshakeError::TransportRefused);
+                }
+                if s.transport == Transport::Ssh {
+                    x11 = x11_values(s.x11);
                 }
                 s.transport
             }
@@ -856,7 +902,7 @@ impl Acceptor {
             return Err(HandshakeError::BadSignature);
         }
         let zstd = h.compression.iter().any(|c| c == "zstd");
-        let hello = Hello { window_id: h.window.id, key, resume, desktop: h.desktop, x11: h.x11, zstd };
+        let hello = Hello { window_id: h.window.id, key, resume, desktop: h.desktop, x11, zstd };
         // A window that asked to pair with a key the core already accepts is simply welcomed; its code is not spent.
         // Except where the pairing delivers an authority to pin (WSS): there the code is proved even for a known key,
         // since the window may have lost its pinned authority, and only a code proof lets it pin one.
@@ -982,6 +1028,7 @@ where
             transports: &self.config.transports,
             key_changes: &welcome.key_changes,
             compression: zstd.then_some("zstd"),
+            x11: !self.hello.x11.is_empty(),
         };
         write_message(&mut self.write, &msg).await?;
         let (end, requests) = CoreEnd::from_parts(self.read, self.write, opts, zstd, welcome.events.clone());
@@ -1005,7 +1052,6 @@ pub struct WindowHello<'a> {
     pub key: &'a WindowKeyPair,
     pub resume: Option<&'a Resume>,
     pub desktop: Option<&'a RawValue>,
-    pub x11: Option<&'a RawValue>,
 }
 
 impl fmt::Debug for WindowHello<'_> {
@@ -1015,7 +1061,6 @@ impl fmt::Debug for WindowHello<'_> {
             .field("key", &self.key)
             .field("resume", &self.resume)
             .field("desktop", &self.desktop.map(|d| d.get().len()))
-            .field("x11", &self.x11.map(|d| d.get().len()))
             .finish()
     }
 }
@@ -1039,6 +1084,9 @@ pub struct Welcomed {
     pub key_changes: Vec<KeyChange>,
     /// Both ends offered zstd: the link compresses (`PROTOCOL.md`, section 3).
     pub zstd: bool,
+    /// The core holds a forwarded `DISPLAY` of this link (`stdio` found one): the person's terminals opened from this
+    /// link get it. False when no forwarding was asked for, and when it was asked for and brought no display.
+    pub x11: bool,
 }
 
 /// Runs the window's side of the handshake on a stream and leaves the stream at the link's first frame. `binding` is
@@ -1087,7 +1135,6 @@ where
         window: WindowOut { id: hello.id, key: key.to_text() },
         resume: hello.resume.map(|r| ResumeOut { session: &r.session, token: &r.token }),
         desktop: hello.desktop,
-        x11: hello.x11,
         pair: window_nonce.map(|n| PairOut { nonce: key::encode(&n) }),
         compression: if zstd { &["zstd"] } else { &[] },
     };
@@ -1155,6 +1202,7 @@ where
         authority,
         key_changes: w.key_changes,
         zstd: zstd && w.compression.as_deref() == Some("zstd"),
+        x11: w.x11,
     })
 }
 

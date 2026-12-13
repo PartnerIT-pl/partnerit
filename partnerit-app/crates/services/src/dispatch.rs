@@ -226,6 +226,13 @@ struct Target {
 impl Commands {
     /// Runs `command` with `args` (see the module documentation).
     pub async fn call(&self, command: &str, raw: &RawValue) -> Answer {
+        self.call_from(None, command, raw).await
+    }
+
+    /// Runs `command` for the window's link of generation `link` (`None`: not a link's call, as an agent's tool call
+    /// is). Only `terminal_open` looks at it: the person's terminal gets the display its own link forwards from the
+    /// person's X server only when `link` is the current link ([`crate::display::CurrentLink::place_for`]).
+    pub async fn call_from(&self, link: Option<u64>, command: &str, raw: &RawValue) -> Answer {
         let s = &self.services;
         let m = &self.manager;
         match command {
@@ -238,7 +245,7 @@ impl Commands {
                 }
                 let a: A = args(raw)?;
                 let displays = s.running().map(|r| r.display.clone());
-                done(terminals::open_for_person(m, &self.gate, a.request, displays.as_deref()).await)
+                done(terminals::open_for_person(m, &self.gate, a.request, displays.as_deref(), link).await)
             }
             "terminal_subscribe" | "terminal_ack" => stream("terminal.attach"),
             "terminal_input" => {

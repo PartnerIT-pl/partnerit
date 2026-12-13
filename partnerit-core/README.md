@@ -8,7 +8,8 @@ their MCP tools, the approval gate, the audit log, the knowledge base, synchroni
 ```
 partnerit-core start     # attaches to the account's running core, or starts it detached; prints its pid and socket
 partnerit-core stop      # the core ends every program it started, then exits
-partnerit-core stdio     # the core's end of an SSH link: attaches or starts, then copies frames to and from the socket
+partnerit-core stdio [--x11]  # the core's end of an SSH link: attaches or starts, then copies frames to and from the socket;
+                         # --x11 also hands the login's forwarded DISPLAY to the core (for the person's terminals of this link)
 partnerit-core serve     # the account's core in the foreground (what `start` runs detached)
 partnerit-core serve --server <url> [--refresh-token key-store|window]   # the same in the server mode (also for `start`)
 ```
@@ -139,8 +140,9 @@ its proof of the code. With the switch off the core closes a handed connection b
 
 Status: in progress. `serve`, `start`, `stop`, `pair` and `windows` work on Linux in the standalone mode and in the
 server mode; `stdio` carries a link over SSH (the window runs `ssh -T <account>@<jumphost> partnerit-core stdio`) and a
-window pairs on the local socket, over WSS and over its SSH login. Still to come: single sign-on by delegation, pairing
-over RDP, X11 forwarding, and the window as a client
+window pairs on the local socket, over WSS and over its SSH login; with `stdio --x11` the login's forwarded X11 display
+goes to the person's terminals of that link only. Still to come: single sign-on by delegation, pairing
+over RDP, and the window as a client
 of the core (the window still runs the services in its own process). macOS is expected to work and is not verified; it
 has no `PR_SET_PDEATHSIG`, so there only the hangup ends a killed core's programs. On Windows `serve`, `start`, `stop`,
 `pair`, `windows` and `config show` work (tested on a Windows 11 virtual machine): the lock and the runtime files under

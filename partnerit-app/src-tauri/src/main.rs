@@ -118,6 +118,7 @@ macro_rules! commands {
             cores::cores_detect,
             cores::core_register_wss,
             cores::core_register_ssh,
+            cores::core_set_forwarding,
             cores::core_unregister,
             cores::core_activate,
             cores::core_link_retry,
