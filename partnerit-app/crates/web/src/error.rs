@@ -14,6 +14,9 @@ pub enum WebError {
     UnsupportedPlatform,
     /// The browser has ended (its pipe closed, it exited or [`crate::WebSession::close`] ran).
     BrowserEnded,
+    /// The browser runs on the operator's computer (the opt-in local-browser mode) and that computer's window is not
+    /// linked now: the call was refused at once. The session stays; a link that comes back continues it.
+    WindowDetached,
     /// The browser did not answer a protocol call in time (the method's name).
     ProtocolTimeout(String),
     /// The browser answered a call with an error (method, the protocol's message).
@@ -78,6 +81,7 @@ impl WebError {
             WebError::LaunchFailed(_) => "launch_failed",
             WebError::UnsupportedPlatform => "unsupported_platform",
             WebError::BrowserEnded => "browser_ended",
+            WebError::WindowDetached => "web_window_detached",
             WebError::ProtocolTimeout(_) => "protocol_timeout",
             WebError::Protocol(..) => "protocol_error",
             WebError::TargetGone(_) => "target_gone",
@@ -107,6 +111,7 @@ impl fmt::Display for WebError {
             WebError::LaunchFailed(d) => write!(f, "the browser could not be started: {d}"),
             WebError::UnsupportedPlatform => write!(f, "starting the browser on a pipe is not supported on this platform yet"),
             WebError::BrowserEnded => write!(f, "the browser has ended"),
+            WebError::WindowDetached => write!(f, "the operator's window is not connected; this session's browser runs on that window's computer"),
             WebError::ProtocolTimeout(m) => write!(f, "the browser did not answer {m} in time"),
             WebError::Protocol(m, e) => write!(f, "{m}: {e}"),
             WebError::TargetGone(t) => write!(f, "the tab or frame {t} is gone"),

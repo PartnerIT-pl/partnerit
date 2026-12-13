@@ -46,6 +46,9 @@ mod session;
 pub mod snapshot;
 pub mod tls;
 mod view;
+pub mod window_channel;
+#[cfg(feature = "window")]
+pub mod local;
 
 pub use browser::{find_browser, sweep, Browser, BrowserExe, BrowserKind, LaunchOptions, SweepReport};
 pub use dom::{FrameKind, ShadowKind};
@@ -55,4 +58,5 @@ pub use input::{KeyPress, MouseButton, UserInput};
 pub use origin::{origin_and_path, origin_of};
 pub use session::{SessionOptions, WebSession};
 pub use view::{png_size, Frame, FrameStream, Screencast};
+pub use window_channel::WindowChannel;
 

@@ -38,8 +38,9 @@ pub enum SessionEvent {
     FileChooser(FileChooserRequest),
     /// A download started into the session's download directory. [`crate::WebSession::cancel_download`] stops it.
     DownloadStarted { id: String, tab: Option<TabId>, url: String, suggested_name: String },
-    /// A download ended: `path` is the saved file when it completed.
-    DownloadFinished { id: String, completed: bool, path: Option<PathBuf> },
+    /// A download ended: `path` is the saved file when it completed, `size` the bytes received. For a browser on the
+    /// operator's computer `path` is `None`: the file is `<id>` in the window's download directory of the session.
+    DownloadFinished { id: String, completed: bool, path: Option<PathBuf>, size: u64 },
     /// A certificate the browser does not trust. The browser's warning page is never shown: the request waits for
     /// [`crate::WebSession::answer_certificate`]. A decision is remembered for the origin and the fingerprint.
     Certificate(CertificateQuestion),

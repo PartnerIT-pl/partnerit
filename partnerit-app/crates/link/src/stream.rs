@@ -37,6 +37,54 @@ impl ByteStream {
     pub fn channel(&self) -> u32 {
         self.sender.channel
     }
+
+    /// The stream's bytes as an in-memory duplex, for code that reads and writes `AsyncRead`/`AsyncWrite` (the
+    /// local-browser mode's proxy carries an origin's bytes on a relay this way). A task copies both ways inside the
+    /// current runtime; dropping the returned end closes the stream, and the stream's end closes it. Nothing is
+    /// dropped: a slow side slows the other through CREDIT.
+    pub fn into_io(self) -> tokio::io::DuplexStream {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let ByteStream { sender, mut receiver } = self;
+        let (mut r, mut w) = tokio::io::split(ours);
+        let up = sender.clone();
+        tokio::spawn(async move {
+            let upward = async {
+                let mut buffer = vec![0u8; 16 * 1024];
+                loop {
+                    match r.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if up.write(&buffer[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            };
+            let downward = async {
+                while let Some(item) = receiver.recv().await {
+                    match item {
+                        StreamItem::Data(b) => {
+                            if w.write_all(&b).await.is_err() {
+                                break;
+                            }
+                        }
+                        StreamItem::Closed(_) => break,
+                        _ => {}
+                    }
+                }
+                let _ = w.shutdown().await;
+            };
+            // The link has no half-close: either side ending ends both.
+            tokio::select! {
+                _ = upward => {}
+                _ = downward => {}
+            }
+            sender.close(None);
+        });
+        theirs
+    }
 }
 
 /// The sending half of a byte stream, metered by the receiver's CREDIT (at most [`WINDOW`] bytes outstanding).

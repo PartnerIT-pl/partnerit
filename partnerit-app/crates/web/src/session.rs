@@ -167,8 +167,20 @@ impl WebSession {
     /// answered, or the page waits.
     pub async fn launch(opts: SessionOptions) -> Result<(WebSession, mpsc::Receiver<SessionEvent>)> {
         let (browser, cdp_events) = Browser::launch(&opts.launch).await?;
-        std::fs::create_dir_all(&opts.download_dir).map_err(|e| WebError::Io(format!("cannot make {}: {e}", opts.download_dir.display())))?;
-        let download_dir = std::fs::canonicalize(&opts.download_dir).unwrap_or(opts.download_dir.clone());
+        WebSession::start(browser, cdp_events, opts).await
+    }
+
+    /// Sets up the session on a browser that already runs: one this process started ([`Browser::launch`]), or one
+    /// on the operator's computer that the window relays ([`Browser::in_window`]). For the latter the download
+    /// directory is the window's: the window's gate puts the session's own directory into `Browser.setDownloadBehavior`
+    /// whatever this side names, so `opts.download_dir` is not made here.
+    pub async fn start(browser: Browser, cdp_events: mpsc::Receiver<Event>, opts: SessionOptions) -> Result<(WebSession, mpsc::Receiver<SessionEvent>)> {
+        let download_dir = if browser.in_window_host() {
+            opts.download_dir.clone()
+        } else {
+            std::fs::create_dir_all(&opts.download_dir).map_err(|e| WebError::Io(format!("cannot make {}: {e}", opts.download_dir.display())))?;
+            std::fs::canonicalize(&opts.download_dir).unwrap_or(opts.download_dir.clone())
+        };
         let (tx, rx) = mpsc::channel(EVENT_QUEUE);
         let conn = browser.conn.clone();
         let inner = Arc::new(Inner {
@@ -556,6 +568,24 @@ impl WebSession {
         self.inner.st().origins.get(origin).copied()
     }
 
+    /// The hosts of the origins allowed in the session (the relay rule of the local-browser mode), lower case, an
+    /// IPv6 literal without brackets.
+    pub fn allowed_hosts(&self) -> Vec<String> {
+        let st = self.inner.st();
+        let mut v: Vec<String> = st.origins.iter().filter(|(_, ok)| **ok).filter_map(|(o, _)| host_port(o)).map(|(h, _)| h.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// Sends the window that runs this session's browser a request of the core's own (`{"partnerit": …}`), which the
+    /// window acts on and never passes to the browser. Nothing for a browser this process runs.
+    pub fn window_request(&self, request: Value) {
+        if let Some(c) = self.inner.browser.window_channel() {
+            let _ = c.request(&json!({ "partnerit": request }));
+        }
+    }
+
     /// Answers the script dialog open on a tab (`prompt_text` for a `prompt`).
     pub fn answer_dialog(&self, tab: &str, accept: bool, prompt_text: Option<&str>) -> Result<()> {
         let (_, session) = self.inner.st().tabs.get_mut(tab).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))?.dialog.take().ok_or(WebError::NoDialog)?;
@@ -578,13 +608,19 @@ impl WebSession {
         Ok(())
     }
 
-    /// Answers a file chooser: the files to give the page; none cancels.
+    /// Answers a file chooser: the files to give the page; none cancels. For a browser on the operator's computer the
+    /// files are paths relative to the window's staging directory of the session (the window's gate resolves them
+    /// there and refuses any other path).
     pub async fn answer_file_chooser(&self, id: u64, files: &[PathBuf]) -> Result<()> {
         let (s, backend) = self.inner.st().choosers.remove(&id).ok_or(WebError::NoSuchQuestion(id))?;
         if files.is_empty() {
             return Ok(());
         }
-        let files: Vec<String> = files.iter().map(|f| std::fs::canonicalize(f).unwrap_or(f.clone()).display().to_string()).collect();
+        let in_window = self.inner.browser.in_window_host();
+        let files: Vec<String> = files
+            .iter()
+            .map(|f| if in_window { f.display().to_string() } else { std::fs::canonicalize(f).unwrap_or(f.clone()).display().to_string() })
+            .collect();
         self.inner.conn.call("DOM.setFileInputFiles", json!({"files": files, "backendNodeId": backend}), Some(&s)).await?;
         Ok(())
     }
@@ -845,8 +881,10 @@ fn handle(ws: &WebSession, ev: Event) {
             }
             let guid = str_of(p, "guid").to_owned();
             let suggested = inner.st().downloads.remove(&guid).unwrap_or_default();
-            let path = (state == "completed").then(|| finish_download(&inner.download_dir, &guid, &suggested)).flatten();
-            inner.emit(SessionEvent::DownloadFinished { id: guid, completed: state == "completed", path });
+            let in_window = inner.browser.in_window_host();
+            let path = (state == "completed" && !in_window).then(|| finish_download(&inner.download_dir, &guid, &suggested)).flatten();
+            let size = p.get("receivedBytes").and_then(Value::as_f64).unwrap_or(0.0) as u64;
+            inner.emit(SessionEvent::DownloadFinished { id: guid, completed: state == "completed", path, size });
         }
         "Security.certificateError" => {
             let event = p.get("eventId").and_then(Value::as_i64).unwrap_or_default();

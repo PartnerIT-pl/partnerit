@@ -7,6 +7,7 @@
 //! died, when the application starts.
 
 use crate::cdp::{Connection, Event};
+use crate::window_channel::{WindowChannel, WindowRecords};
 use crate::error::{Result, WebError};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -173,16 +174,64 @@ pub const OWNER_FILE: &str = "partnerit-owner";
 pub struct Browser {
     pub(crate) conn: Arc<Connection>,
     exe: BrowserExe,
-    pid: u32,
     version: String,
-    profile: PathBuf,
-    exited: watch::Receiver<bool>,
+    host: Host,
     closed: AtomicBool,
+}
+
+/// Where the browser runs.
+enum Host {
+    /// A child of this process, on its pipe, with its profile under the profile root.
+    Child { pid: u32, profile: PathBuf, exited: watch::Receiver<bool> },
+    /// On the operator's computer, started by the window (the opt-in local-browser mode): its process and profile are
+    /// the window's.
+    Window { channel: Arc<WindowChannel> },
 }
 
 impl std::fmt::Debug for Browser {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Browser").field("exe", &self.exe).field("pid", &self.pid).field("profile", &self.profile).finish()
+        let mut d = f.debug_struct("Browser");
+        d.field("exe", &self.exe);
+        match &self.host {
+            Host::Child { pid, profile, .. } => d.field("pid", pid).field("profile", profile),
+            Host::Window { .. } => d.field("host", &"window"),
+        };
+        d.finish()
+    }
+}
+
+/// A browser started on a pipe, before a protocol connection is made on it.
+pub(crate) struct Started {
+    pub exe: BrowserExe,
+    pub profile: PathBuf,
+    pub pid: u32,
+    pub to_browser: std::fs::File,
+    pub from_browser: std::fs::File,
+    pub exited: watch::Receiver<bool>,
+}
+
+/// Starts a browser with a fresh profile under `opts.profile_root`: the switches of every start, then `extra`
+/// (without `--headless=new` when `headless` is false), `preferences` written into the profile first.
+pub(crate) fn start(opts: &LaunchOptions, extra: &[String], headless: bool, preferences: &str) -> Result<Started> {
+    let exe = find_browser(opts.executable.as_deref())?;
+    make_private_dir(&opts.profile_root)?;
+    let profile = opts.profile_root.join(format!("{PROFILE_PREFIX}{}-{}", std::process::id(), PROFILE_SEQ.fetch_add(1, Ordering::Relaxed)));
+    make_profile(&profile, preferences)?;
+    // A browser the person sees (the local-browser mode) keeps the screen's own scale and window size: those two
+    // switches exist for the headless picture.
+    let mut args: Vec<String> = SWITCHES.iter().filter(|s| headless || !(**s == "--headless=new" || s.starts_with("--window-size="))).map(|s| s.to_string()).collect();
+    args.extend(extra.iter().cloned());
+    args.push(format!("--user-data-dir={}", profile.display()));
+    if headless {
+        args.push(format!("--force-device-scale-factor={}", opts.device_scale));
+    }
+    args.push("about:blank".into());
+    match spawn(&exe.path, &args) {
+        Ok(s) => Ok(Started { exe, profile, pid: s.pid, to_browser: s.to_browser, from_browser: s.from_browser, exited: s.exited }),
+        Err(e) => {
+            let _ = remove_profile(&profile);
+            Err(e)
+        }
     }
 }
 
@@ -191,27 +240,20 @@ static PROFILE_SEQ: AtomicU64 = AtomicU64::new(0);
 impl Browser {
     /// Starts the browser with a fresh profile and waits for its first answer.
     pub async fn launch(opts: &LaunchOptions) -> Result<(Browser, mpsc::Receiver<Event>)> {
-        let exe = find_browser(opts.executable.as_deref())?;
-        make_private_dir(&opts.profile_root)?;
-        let profile = opts.profile_root.join(format!(
-            "{PROFILE_PREFIX}{}-{}",
-            std::process::id(),
-            PROFILE_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        make_profile(&profile)?;
-        let mut args: Vec<String> = SWITCHES.iter().map(|s| s.to_string()).collect();
-        args.push(format!("--user-data-dir={}", profile.display()));
-        args.push(format!("--force-device-scale-factor={}", opts.device_scale));
-        args.push("about:blank".into());
-        let spawned = match spawn(&exe.path, &args) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = remove_profile(&profile);
-                return Err(e);
-            }
-        };
-        let (conn, events) = Connection::new(spawned.to_browser, spawned.from_browser, opts.call_timeout);
-        let mut b = Browser { conn, exe, pid: spawned.pid, version: String::new(), profile, exited: spawned.exited, closed: AtomicBool::new(false) };
+        let st = start(opts, &[], true, PREFERENCES)?;
+        let (conn, events) = Connection::new(st.to_browser, st.from_browser, opts.call_timeout);
+        let host = Host::Child { pid: st.pid, profile: st.profile, exited: st.exited };
+        Browser::first_answer(Browser { conn, exe: st.exe, version: String::new(), host, closed: AtomicBool::new(false) }, events).await
+    }
+
+    /// The browser of a session that runs on the operator's computer: the window started it and relays its protocol
+    /// over `channel` (attached when this is called). `exe` is what the window reported of it.
+    pub async fn in_window(channel: Arc<WindowChannel>, records: WindowRecords, exe: BrowserExe, call_timeout: Duration) -> Result<(Browser, mpsc::Receiver<Event>)> {
+        let (conn, events) = Connection::over_window(channel.clone(), records, call_timeout);
+        Browser::first_answer(Browser { conn, exe, version: String::new(), host: Host::Window { channel }, closed: AtomicBool::new(false) }, events).await
+    }
+
+    async fn first_answer(mut b: Browser, events: mpsc::Receiver<Event>) -> Result<(Browser, mpsc::Receiver<Event>)> {
         match b.conn.call_timeout("Browser.getVersion", json!({}), None, Duration::from_secs(20)).await {
             Ok(v) => b.version = v["product"].as_str().unwrap_or_default().to_owned(),
             Err(e) => {
@@ -222,6 +264,19 @@ impl Browser {
         Ok((b, events))
     }
 
+    /// Whether the browser runs on the operator's computer (the opt-in local-browser mode).
+    pub fn in_window_host(&self) -> bool {
+        matches!(self.host, Host::Window { .. })
+    }
+
+    /// The window's channel of a browser on the operator's computer.
+    pub fn window_channel(&self) -> Option<&Arc<WindowChannel>> {
+        match &self.host {
+            Host::Window { channel } => Some(channel),
+            Host::Child { .. } => None,
+        }
+    }
+
     pub fn executable(&self) -> &BrowserExe {
         &self.exe
     }
@@ -229,22 +284,34 @@ impl Browser {
     pub fn version(&self) -> &str {
         &self.version
     }
+    /// The process id of a browser this process started; 0 for one the window runs.
     pub fn pid(&self) -> u32 {
-        self.pid
+        match &self.host {
+            Host::Child { pid, .. } => *pid,
+            Host::Window { .. } => 0,
+        }
     }
+    /// The profile of a browser this process started; empty for one the window runs.
     pub fn profile_dir(&self) -> &Path {
-        &self.profile
+        match &self.host {
+            Host::Child { profile, .. } => profile,
+            Host::Window { .. } => Path::new(""),
+        }
     }
     pub fn connection(&self) -> &Arc<Connection> {
         &self.conn
     }
     /// Whether the browser's main process has exited.
     pub fn has_exited(&self) -> bool {
-        *self.exited.borrow()
+        match &self.host {
+            Host::Child { exited, .. } => *exited.borrow(),
+            Host::Window { channel } => channel.is_ended(),
+        }
     }
 
     async fn wait_exit(&self, d: Duration) -> bool {
-        let mut rx = self.exited.clone();
+        let Host::Child { exited, .. } = &self.host else { return true };
+        let mut rx = exited.clone();
         let r = tokio::time::timeout(d, rx.wait_for(|e| *e)).await;
         matches!(r, Ok(Ok(_)))
     }
@@ -258,15 +325,23 @@ impl Browser {
         if !self.conn.is_ended() {
             let _ = self.conn.call_timeout("Browser.close", json!({}), None, Duration::from_secs(2)).await;
         }
+        let (pid, profile) = match &self.host {
+            Host::Child { pid, profile, .. } => (*pid, profile.clone()),
+            // The window ends its browser and removes its profile when the browser closes or the channel ends.
+            Host::Window { channel } => {
+                channel.end();
+                self.conn.close_pipe();
+                return Ok(());
+            }
+        };
         if !self.wait_exit(Duration::from_secs(3)).await {
             self.conn.close_pipe();
-            kill_group(self.pid);
+            kill_group(pid);
             self.wait_exit(Duration::from_secs(3)).await;
         }
         self.conn.close_pipe();
         // Helpers of the group that outlive the main process (none were seen in the spike) go too.
-        kill_group(self.pid);
-        let profile = self.profile.clone();
+        kill_group(pid);
         tokio::task::spawn_blocking(move || remove_profile(&profile)).await.map_err(|e| WebError::Io(e.to_string()))?
     }
 }
@@ -278,8 +353,14 @@ impl Drop for Browser {
         }
         // Not closed by the owner: the pipe's end ends the browser; the profile is removed off this thread.
         self.conn.close_pipe();
-        kill_group(self.pid);
-        let profile = self.profile.clone();
+        let (pid, profile) = match &self.host {
+            Host::Child { pid, profile, .. } => (*pid, profile.clone()),
+            Host::Window { channel } => {
+                channel.end();
+                return;
+            }
+        };
+        kill_group(pid);
         let _ = std::thread::Builder::new().name("partnerit-web-cleanup".into()).spawn(move || {
             let _ = remove_profile(&profile);
         });
@@ -296,11 +377,11 @@ fn make_private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn make_profile(profile: &Path) -> Result<()> {
+fn make_profile(profile: &Path, preferences: &str) -> Result<()> {
     let io = |e: std::io::Error| WebError::Io(format!("cannot make the profile {}: {e}", profile.display()));
     make_private_dir(&profile.join("Default"))?;
     std::fs::write(profile.join(OWNER_FILE), owner_stamp(std::process::id()).unwrap_or_default()).map_err(io)?;
-    std::fs::write(profile.join("Default/Preferences"), PREFERENCES).map_err(io)?;
+    std::fs::write(profile.join("Default/Preferences"), preferences).map_err(io)?;
     Ok(())
 }
 
@@ -418,7 +499,7 @@ fn process_exists(_pid: u32) -> bool {
 }
 
 #[cfg(unix)]
-fn kill_group(pid: u32) {
+pub(crate) fn kill_group(pid: u32) {
     if let Ok(pid) = i32::try_from(pid) {
         if pid > 1 {
             // The browser leads its own process group (set in `spawn`).
@@ -430,7 +511,7 @@ fn kill_group(pid: u32) {
 }
 
 #[cfg(not(unix))]
-fn kill_group(_pid: u32) {}
+pub(crate) fn kill_group(_pid: u32) {}
 
 struct Spawned {
     pid: u32,

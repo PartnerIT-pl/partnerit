@@ -10,9 +10,13 @@
 //!   browser's writes wait too: a slow consumer slows the browser instead of growing memory. The consumer must
 //!   therefore never wait for an answer while it holds an event (an answer cannot be read while the reader waits);
 //!   the page session's event task follows that rule (it only changes state and starts tasks).
+//! - A browser on the operator's computer (the opt-in local-browser mode) is reached through the window instead of a
+//!   pipe ([`Connection::over_window`], [`crate::window_channel`]): the same records, and one more state, detached, in
+//!   which calls fail at once with [`WebError::WindowDetached`] and the connection does not end.
 
 use crate::error::{Result, WebError};
 use crate::framing::{encode, Framer};
+use crate::window_channel::{ChannelWriter, Inbound, WindowChannel, WindowRecords};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::File;
@@ -38,7 +42,7 @@ type Reply = std::result::Result<Value, (String, i64)>;
 
 /// One protocol connection to one browser.
 pub struct Connection {
-    writer: Mutex<Option<File>>,
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
     next: AtomicU64,
     pending: Mutex<HashMap<u64, (String, oneshot::Sender<Reply>)>>,
     ended: watch::Sender<bool>,
@@ -53,10 +57,19 @@ impl Connection {
     /// A connection on the two ends of the pipe: `to_browser` (the browser's descriptor 3) and `from_browser` (its
     /// descriptor 4). Starts the reading thread; the events come out of the returned queue.
     pub fn new(to_browser: File, from_browser: File, default_timeout: Duration) -> (Arc<Connection>, mpsc::Receiver<Event>) {
+        Connection::start(Box::new(to_browser), Source::Pipe(from_browser), default_timeout)
+    }
+
+    /// A connection to a browser that runs on the operator's computer, through the window's channel.
+    pub fn over_window(channel: Arc<WindowChannel>, records: WindowRecords, default_timeout: Duration) -> (Arc<Connection>, mpsc::Receiver<Event>) {
+        Connection::start(Box::new(ChannelWriter(channel)), Source::Window(records), default_timeout)
+    }
+
+    fn start(writer: Box<dyn Write + Send>, source: Source, default_timeout: Duration) -> (Arc<Connection>, mpsc::Receiver<Event>) {
         let (tx, rx) = mpsc::channel(EVENT_QUEUE);
         let (ended, _) = watch::channel(false);
         let c = Arc::new(Connection {
-            writer: Mutex::new(Some(to_browser)),
+            writer: Mutex::new(Some(writer)),
             next: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             ended,
@@ -65,7 +78,7 @@ impl Connection {
         let weak = Arc::downgrade(&c);
         std::thread::Builder::new()
             .name("partnerit-web-pipe".into())
-            .spawn(move || read_loop(from_browser, weak, tx))
+            .spawn(move || read_loop(source, weak, tx))
             .expect("the pipe's reading thread starts");
         (c, rx)
     }
@@ -94,7 +107,7 @@ impl Connection {
         let bytes = encode(&m);
         let mut w = lock(&self.writer);
         let Some(f) = w.as_mut() else { return Err(WebError::BrowserEnded) };
-        f.write_all(&bytes).map_err(|_| WebError::BrowserEnded)
+        f.write_all(&bytes).map_err(|e| if e.kind() == std::io::ErrorKind::NotConnected { WebError::WindowDetached } else { WebError::BrowserEnded })
     }
 
     /// A call and its result, with the connection's default timeout.
@@ -117,6 +130,10 @@ impl Connection {
         }
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Ok(v))) => Ok(v),
+            Ok(Ok(Err((msg, code)))) if code == DETACHED_CODE => {
+                let _ = msg;
+                Err(WebError::WindowDetached)
+            }
             Ok(Ok(Err((msg, _code)))) => Err(protocol_error(method, &msg, session)),
             Ok(Err(_)) => Err(WebError::BrowserEnded),
             Err(_) => {
@@ -138,6 +155,14 @@ impl Connection {
         }
     }
 
+    /// The window's stream ended: every waiting call fails with [`WebError::WindowDetached`] (its answer, if the
+    /// window still sends one later, is dropped).
+    fn detached(&self) {
+        for (_, (_, tx)) in lock(&self.pending).drain() {
+            let _ = tx.send(Err((String::new(), DETACHED_CODE)));
+        }
+    }
+
     fn end(&self) {
         self.ended.send_replace(true);
         // Dropping the senders wakes every waiting call with `BrowserEnded`.
@@ -153,21 +178,55 @@ fn protocol_error(method: &str, message: &str, session: Option<&str>) -> WebErro
     WebError::Protocol(method.to_owned(), message.to_owned())
 }
 
-fn read_loop(mut from_browser: File, conn: std::sync::Weak<Connection>, events: mpsc::Sender<Event>) {
+/// A code no protocol error has: a waiting call failed because the window's stream ended.
+const DETACHED_CODE: i64 = i64::MIN;
+
+/// Where the records come from.
+enum Source {
+    /// The browser's descriptor 4.
+    Pipe(File),
+    /// The window's channel: whole records, and the moments its stream ends.
+    Window(WindowRecords),
+}
+
+impl Source {
+    /// The next records; `None` at the end. A detach of the window's stream is reported through `detached`.
+    fn next(&mut self, framer: &mut Framer, chunk: &mut [u8], detached: &dyn Fn()) -> Option<Vec<Vec<u8>>> {
+        match self {
+            Source::Pipe(f) => {
+                let n = match f.read(chunk) {
+                    Ok(0) | Err(_) => return None,
+                    Ok(n) => n,
+                };
+                match framer.push(&chunk[..n]) {
+                    Ok(r) => Some(r),
+                    Err(e) => {
+                        tracing::warn!(bytes = e.0, "the browser sent a message above the limit; closing the connection");
+                        None
+                    }
+                }
+            }
+            Source::Window(r) => match r.0.blocking_recv()? {
+                Inbound::Record(rec) => Some(vec![rec]),
+                Inbound::Detached => {
+                    detached();
+                    Some(Vec::new())
+                }
+            },
+        }
+    }
+}
+
+fn read_loop(mut source: Source, conn: std::sync::Weak<Connection>, events: mpsc::Sender<Event>) {
     let mut framer = Framer::default();
     let mut chunk = vec![0u8; 1 << 16];
     loop {
-        let n = match from_browser.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        let records = match framer.push(&chunk[..n]) {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(bytes = e.0, "the browser sent a message above the limit; closing the connection");
-                break;
+        let detached = || {
+            if let Some(c) = conn.upgrade() {
+                c.detached();
             }
         };
+        let Some(records) = source.next(&mut framer, &mut chunk, &detached) else { break };
         for raw in records {
             let Ok(mut v) = serde_json::from_slice::<Value>(&raw) else {
                 tracing::warn!("the browser sent a record that is not JSON");

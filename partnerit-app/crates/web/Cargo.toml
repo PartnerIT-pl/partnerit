@@ -20,6 +20,16 @@ sha2 = "=0.10.9"
 # never installed as the process default.
 rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tracing = "=0.1.44"
+# The window's side of the local-browser mode (`src/local`): the link to the core, the proxy's request and response
+# heads (the version already in the lock file, through tungstenite), and the proxy's random credential.
+partnerit-link = { path = "../link", optional = true }
+httparse = { version = "=1.10.1", optional = true }
+getrandom = { version = "0.3", optional = true }
+
+[features]
+# The window's side of the opt-in local-browser mode: the browser on the operator's computer, its proxy, the DevTools
+# gate and the link's streams. The window and the test window turn it on; the core does not need it.
+window = ["dep:partnerit-link", "dep:httparse", "dep:getrandom", "tokio/net", "tokio/io-util"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"

@@ -696,7 +696,7 @@ async fn dialogs_auth_file_chooser_and_download_are_answered() {
     assert_eq!(name, "fake-report.txt");
     let path = h
         .wait_event(m, "download finished", |e| match e {
-            SessionEvent::DownloadFinished { id: i, completed: true, path: Some(p) } if *i == id => Some(p.clone()),
+            SessionEvent::DownloadFinished { id: i, completed: true, path: Some(p), .. } if *i == id => Some(p.clone()),
             _ => None,
         })
         .await;
