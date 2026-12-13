@@ -238,7 +238,9 @@ pub(crate) mod tests {
         });
 
         // One link breaks: A's link loses its connection (the window's socket is shut down). B's link goes on
-        // untouched, and A's is linked again by itself (the first pause before another try is 1 s).
+        // untouched, and A's is linked again by itself (the first pause before another try is 1 s), resuming its
+        // window session on the same core.
+        let b_before = b_link.state();
         for socket in lock(&a_sockets).drain(..) {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }
@@ -247,6 +249,14 @@ pub(crate) mod tests {
             assert!(b_link.is_linked(), "B's link is not touched: {:?}", b_link.state());
             links.route(Some(&b_id)).unwrap().call_json("core_end_all", Value::Null).await.expect("B still answers");
             until("A's link being linked again", || a_link.is_linked()).await;
+            match a_link.state() {
+                LinkState::Linked { instance, resumed, .. } => {
+                    assert_eq!(instance, a_instance, "the same core");
+                    assert!(resumed, "A's window session was resumed");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(b_link.state(), b_before, "B's link is the same link");
             links.route(Some(&a_id)).unwrap().call_json("core_end_all", Value::Null).await.expect("A answers again");
         });
 

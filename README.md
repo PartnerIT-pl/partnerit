@@ -100,7 +100,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server, its own data) or "server", chosen at the first start, changeable in the settings | works on Linux |
-| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH (the system `ssh`, pairing by itself over the login); removing a core revokes the window's key on it | in progress: the list, pairing, linking over WSS and over SSH, several cores linked at once with every command, terminal, view, question and event routed by its core, the work-mode rule and the revocation work and are tested; the registration, the list in the settings and the dialog for `ssh`'s questions while a core links over SSH are built; the page still shows one core's workspace at a time (the active core) and has no core labels on tabs yet, "end all and stop" is not built, and the forwardings or the "connect at start" of a registered core cannot be changed yet (remove the core and add it again) |
+| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH (the system `ssh`, pairing by itself over the login); removing a core revokes the window's key on it | in progress: the list, pairing, linking over WSS and over SSH, several cores linked at once with every command, terminal, view, question and event routed by its core, the work-mode rule and the revocation work and are tested; the registration, the list in the settings and the dialog for `ssh`'s questions while a core links over SSH are built; the page still shows one core's workspace at a time (the active core) and has no core labels on tabs yet, "end all and stop" is not built, the registration form does not offer linking a core at every start, and the forwardings of a registered core cannot be changed yet (remove the core and add it again) |
 | Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in on the server's own page in the window's login view, whose only route to the server is the core's relay; one login signs in every further core by delegation (single sign-on), each delegation signed with the window's key | in progress: works on Linux with the local core; single sign-on is tested between two local cores and against the test server, not over a real SSH or WSS link; the page does not show its state yet; Windows and macOS are not tested |
 | Agents in terminals | the agent's CLI started by the application, with the application's tools | works on Linux |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
@@ -383,9 +383,10 @@ said under the line that tells the link is being made. When a link over SSH fail
 the host key refused, the jumphost unreachable, `partnerit-core` missing on the jumphost, the core's SSH switch off) and
 what to do.
 The list is kept in `cores.json` next to `settings.json`,
-without any password, token or code. The window links several cores at once: the local core, the active core and every
-core registered with "connect at start"; a core you make active is linked then, and the cores linked before stay
-linked, each linked again by itself after a break. The active core (the one you chose, else the local core, else the
+without any password, token or code. The window links several cores at once: the local core and the active core at
+the start; a core you make active is linked then, and the cores linked before stay linked, each linked again by itself
+after a break. A core can be kept on the list as linked at every start (`connect_at_start` in `cores.json`), which the
+registration form does not offer yet. The active core (the one you chose, else the local core, else the
 first registered one) is the one whose workspace the window shows; the questions of every linked core (passwords, host
 keys, approvals) are shown whichever core is active, and each answer goes to the core that asked. A remote core is used
 only when it works in the window's work mode and with its server; otherwise its link state says why. Removing a core first revokes the window's key on that core over the
