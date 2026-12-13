@@ -15,6 +15,10 @@
 # test-only commands and options (partnerit-core/src/test_driver.rs: `test_tool_call`, `test_agent_start`, `--test-home`) can be reached without that feature: the
 # module must be declared and referenced only behind `#[cfg(feature = "test-driver")]`.
 #
+# Both: the headless window client with its scripted answers (tests/window-client) stays a test program of its own crate:
+# its binary is built only with its `test-driver` feature, no file that builds or packages a release names it or the
+# stand-in agent of the jumphost tests, and no executable of a released program contains its text.
+#
 # With PARTNERIT_CHECK_BINARY=build (a default-feature debug build of each checked program is made) or
 # PARTNERIT_CHECK_BINARY=<path of a built executable> (only when one package is named), the executable is also searched
 # for text that only the test-only parts contain (their command names and environment variables).
@@ -46,6 +50,28 @@ fail_unless_behind_cfg() {
       fi
     done < <(grep -n "$module" "$file")
   done
+}
+
+# test_programs_stay_out: the window client's binary needs its feature, and no file that builds or packages a release
+# names it or the stand-in agent.
+test_programs_stay_out() {
+  local manifest="$here/tests/window-client/Cargo.toml" file
+  if ! sed -n '/^\[\[bin\]\]/,/^\[/p' "$manifest" | grep -q 'required-features = \["test-driver"\]'; then
+    echo "FAIL: the binary of the headless window client no longer needs its test-driver feature ($manifest)"
+    bad=1
+  fi
+  for file in "$root/scripts/release.sh" "$root/scripts/aur.sh" "$root/scripts/repos.sh" "$here/src-tauri/tauri.conf.json" \
+    "$here/src-tauri/Cargo.toml" "$root/partnerit-core/Cargo.toml"; do
+    [ -f "$file" ] || continue
+    if grep -q -e 'partnerit-test-window' -e 'stand-in-claude' "$file"; then
+      echo "FAIL: $file names a test program (partnerit-test-window, stand-in-claude)"
+      bad=1
+    fi
+  done
+  if grep -rq -e 'partnerit-test-window' -e 'stand-in-claude' "$root/packaging" "$root/partnerit-core/packaging" 2>/dev/null; then
+    echo "FAIL: a package file names a test program (partnerit-test-window, stand-in-claude)"
+    bad=1
+  fi
 }
 
 # built_binary <package> <binary name>: a default-feature debug build of the package; prints the executable's path.
@@ -106,6 +132,11 @@ check_package() {
     echo "FAIL: no executable to search: $binary" >&2
     exit 2
   fi
+  # The window client and its scripted answers: its program name, its askpass-answer option and the variables its tests use.
+  if grep -a -q -e 'partnerit-test-window' -e 'askpass-answer' -e 'PARTNERIT_TEST_SSH_PASSWORD' -e 'PARTNERIT_TEST_TARGET_PASSWORD' "$binary"; then
+    echo "FAIL: the executable $binary contains text of the headless window client (partnerit-test-window)"
+    bad=1
+  fi
   case "$pkg" in
     partnerit-app)
       if grep -a -q -e 'selftest_tool_call' -e 'selftest_ssh_state' -e 'PARTNERIT_SELFTEST_SSH_PASSWORD' \
@@ -162,8 +193,9 @@ if [ -n "$binary" ] && [ "$binary" != build ] && [ ${#packages[@]} -gt 1 ]; then
   exit 2
 fi
 bad=0
+test_programs_stay_out
 for pkg in "${packages[@]}"; do
   check_package "$pkg" "$binary"
 done
-[ "$bad" = 0 ] && echo "PASS: the release graphs of ${packages[*]} have no test program (partnerit-test-driver, partnerit-test-window), no test-driver feature, no dev-no-login and no ui-selftest; the self-test's test-only parts are behind ui-selftest and the core's test tool call behind test-driver"
+[ "$bad" = 0 ] && echo "PASS: the release graphs of ${packages[*]} have no test program (partnerit-test-driver, partnerit-test-window), no test-driver feature, no dev-no-login and no ui-selftest; the window client stays behind its feature and out of the packaging; the self-test's test-only parts are behind ui-selftest and the core's test tool call behind test-driver"
 exit "$bad"

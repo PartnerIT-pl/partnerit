@@ -29,9 +29,10 @@ partnerit-test-window: a headless PartnerIT window for the end-to-end tests
 Usage: partnerit-test-window --key <file> [--id <window id>] <link> [steps]
 
 Links:
-  local [--core <partnerit-core>]
+  local [--core <partnerit-core>] [--no-pairing]
         The core of this account on this computer: attach to it or start it (`partnerit-core serve`, default: the
-        partnerit-core on PATH), link over its socket, pair by itself when the core does not accept the key yet.
+        partnerit-core on PATH), link over its socket, pair by itself when the core does not accept the key yet
+        (--no-pairing: never pair, as a window links after a break).
   wss-pair --host <jumphost> [--port <port>] --account <account> --code <code> --pin <file>
         Pair over WSS with the typed code through the front at <jumphost> (server name <account>.<jumphost>), and
         write the authority the window pins (DER) to <file>.
@@ -54,6 +55,10 @@ Steps, in the order given, once the link is open:
                                code are reported.
   --call <command> <json>      A command of the services; its result or its error.
   --events <n>                 Subscribe to the core's events and wait for <n> of them (at most 10 s).
+  --attach <terminal> [--history <rows>] [--wait <seconds>]
+                               Attach to a terminal of the core that already runs (the address `terminal_open` or an
+                               agent's start answered), with <rows> of history in the first paint when given, and
+                               report what the stream carried in <seconds> (default 3) as `output`.
   --view <json> --frames <n> [--save <dir>]
                                Open a desktop view, count <n> binary messages (at most 20 s), save each to <dir>.
   --hold <seconds>             Keep the link open.
@@ -88,7 +93,7 @@ impl WindowKeyStore for FileStore {
 }
 
 enum Link {
-    Local { core: PathBuf },
+    Local { core: PathBuf, pairing: bool },
     WssPair { target: Target, code: String, pin: PathBuf },
     Wss { target: Target, pin: PathBuf },
     Ssh { ssh: Ssh, pairing: bool, askpass: Option<Askpass> },
@@ -136,6 +141,7 @@ enum Step {
     Run(String),
     Call(String, String),
     Events(usize),
+    Attach { terminal: String, history: Option<u32>, wait: u64 },
     View { params: String, frames: usize, save: Option<PathBuf> },
     Hold(u64),
 }
@@ -191,6 +197,17 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
             }
             "--events" => steps.push(Step::Events(value(&mut it, &a)?.parse().map_err(|_| "--events needs a number".to_string())?)),
             "--view" => steps.push(Step::View { params: value(&mut it, &a)?, frames: 1, save: None }),
+            "--attach" => steps.push(Step::Attach { terminal: value(&mut it, &a)?, history: None, wait: 3 }),
+            "--history" | "--wait" => {
+                let v = value(&mut it, &a)?;
+                let Some(Step::Attach { history, wait, .. }) = steps.last_mut() else { return Err(format!("{a} follows --attach")) };
+                let n: u64 = v.parse().map_err(|_| format!("{a} needs a number"))?;
+                if a == "--history" {
+                    *history = Some(n as u32);
+                } else {
+                    *wait = n;
+                }
+            }
             "--frames" | "--save" => {
                 let v = value(&mut it, &a)?;
                 let Some(Step::View { frames, save, .. }) = steps.last_mut() else { return Err(format!("{a} follows --view")) };
@@ -221,7 +238,7 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
         Ok(t)
     };
     let link = match link_name.as_deref() {
-        Some("local") => Link::Local { core: core.unwrap_or_else(|| PathBuf::from("partnerit-core")) },
+        Some("local") => Link::Local { core: core.unwrap_or_else(|| PathBuf::from("partnerit-core")), pairing },
         Some("wss-pair") => Link::WssPair { target: target(host, account)?, code: code.ok_or("--code is required")?, pin: pin.ok_or("--pin is required")? },
         Some("wss") => Link::Wss { target: target(host, account)?, pin: pin.ok_or("--pin is required")? },
         Some("ssh") => {
@@ -314,6 +331,34 @@ async fn run_in_terminal(window: &WindowEnd, command: &str) -> Result<Value, Val
     }
 }
 
+/// Attaches to a terminal that already runs and reports what its stream carries for `wait` seconds: the paint first
+/// (with `history` rows of history when asked), then what the program prints.
+async fn attach(window: &WindowEnd, terminal: &str, history: Option<u32>, wait: u64) -> Result<Value, Value> {
+    let mut params = json!({"terminal": terminal});
+    if let Some(rows) = history {
+        params["history"] = json!(rows);
+    }
+    let (_, stream) = window.attach(&raw(&params)).await.map_err(|e| call_error(&e))?;
+    let mut receiver = stream.receiver;
+    let mut out = Vec::new();
+    let mut closed = Value::Null;
+    let _ = tokio::time::timeout(Duration::from_secs(wait), async {
+        loop {
+            match receiver.recv().await {
+                Some(StreamItem::Data(b)) => out.extend_from_slice(&b),
+                Some(StreamItem::Closed(CloseReason::Closed(reason))) => {
+                    closed = reason.unwrap_or(Value::Null);
+                    return;
+                }
+                Some(StreamItem::Closed(CloseReason::Lost)) | None => return,
+                Some(_) => {}
+            }
+        }
+    })
+    .await;
+    Ok(json!({"terminal": terminal, "output": String::from_utf8_lossy(&out), "closed": closed}))
+}
+
 async fn events(window: &WindowEnd, n: usize) -> Result<Value, Value> {
     let mut rx = window.subscribe().await.map_err(|e| call_error(&e))?;
     let mut names = Vec::new();
@@ -394,13 +439,14 @@ async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd,
         v
     };
     match &script.link {
-        Link::Local { core } => {
+        Link::Local { core, pairing } => {
             let program = on_path(core);
             let places = partnerit_link::Places::Account;
             let attached = partnerit_link::attach_or_start(&program, &places, &[], partnerit_link::start::START_TIME_LIMIT)
                 .await
                 .map_err(|e| json!({"code": "core_not_started", "message": e.to_string()}))?;
-            let (w, end, q) = link_local(&attached.socket, &attached.pairing_dir, &hello, Options::default()).await.map_err(|e| refusal(&e))?;
+            let linked = if *pairing { link_local(&attached.socket, &attached.pairing_dir, &hello, Options::default()).await } else { partnerit_link::link_local_paired_only(&attached.socket, &hello, Options::default()).await };
+            let (w, end, q) = linked.map_err(|e| refusal(&e))?;
             Ok((describe(&w, json!({"started": attached.started, "pid": attached.pid})), end, q))
         }
         Link::WssPair { target, code, pin } => {
@@ -466,6 +512,7 @@ async fn run(mut script: Script) -> (bool, Value) {
                 ("call", r.map(|result| json!({"command": command, "result": result})))
             }
             Step::Events(n) => ("events", events(&window, *n).await),
+            Step::Attach { terminal, history, wait } => ("attach", attach(&window, terminal, *history, *wait).await),
             Step::View { params, frames, save } => ("view", view(&window, params, *frames, save.as_deref()).await),
             Step::Hold(seconds) => {
                 tokio::time::sleep(Duration::from_secs(*seconds)).await;

@@ -53,6 +53,26 @@
 #                       pairing asks the password once (one SSH login), a link after a break and a first link of a
 #                       paired key ask it once each and do not pair; the password is in no report, no file and no
 #                       journal on the jumphost or the client.
+#   Cases that cross features (9.14b). They use a core built with its `test-driver` feature (`use_core td`) where they drive
+#   tools through the window link (`test_tool_call`, `test_agent_start`), and a stand-in agent
+#   (tests/jumphost/stand-in-claude.py: a launch of the core with its real hook and MCP bridges, no model call) that
+#   makes tool calls from a spool directory, so it works while no window is attached:
+#   no-window    the window's link breaks; the agent works on; a held `rm -rf`, a password question (`su`, a new connect)
+#                and `tmux_web_ask_user` are refused at once with `no_operator_window` and nothing ran; the held approval is
+#                cancelled; the next window lists the refused steps (`core_refused_steps`) and attaches to the agent's
+#                terminal with its history (`terminal.attach {history}`); "end all" ends the SSH session, the web session and
+#                the launch while the services stay; the audit holds the records and not the target's password.
+#   core-killed  SIGKILL of the core: none of the programs it started (terminals, the agent, its bridge, `ssh`) is alive.
+#   negative     an unpaired key is refused on the local transport, over the system `ssh` and through `partnerit-core stdio`
+#                run from a shell on the jumphost (a shim `ssh`); `PARTNERIT_CORE_SSH=0` on a core started directly refuses
+#                `stdio` (`transport_off`); a hello of another version is refused with both versions (`version_mismatch`).
+#   display      over the SSH link: a display session, a GTK program in it (tests/jumphost/gtk-button.py), the window's view
+#                streams frames to the client, a click through `tmux_display_click` lands in the program.
+#   web          over the SSH link: a web session on the test page in the jumphost's browser, its snapshot, and the client's
+#                only connection is the link. The browser on the operator's computer (local-browser mode) cannot be driven
+#                by the headless window client: not covered.
+#   agent        a real `claude -p` on the jumphost: SKIPPED (no Claude Code login can be put in the container).
+#   Not covered: `sso` (single sign-on over a real link needs the login helper with its test account and a browser).
 #   Later cases use `jh_exec`/`client_exec`, `jh_as <account>`, the published SSH port of the jumphost
 #   ($CORE_SSH_PORT) and of its front ($CORE_WSS_PORT).
 #
@@ -243,17 +263,41 @@ bed_up() {
 }
 
 # ---- the programs
-# build_programs: the core and the headless window client from the working tree (a heavy build, one at a time on this
-# workstation); sets CORE_PROGRAM and WINDOW_PROGRAM to the built executables.
+# build_programs: the core, the helpers of its agent launches and the headless window client from the working tree (a
+# heavy build, one at a time on this workstation); sets CORE_PROGRAM (the core as a release has it: no test-driver
+# feature), WINDOW_PROGRAM, ASKPASS_PROGRAM and the two bridges to copies of the built executables.
 build_programs() {
   echo "# building partnerit-core and partnerit-test-window"
-  (cd "$APP" && "${HEAVY[@]}" cargo build -q -p partnerit-core -p partnerit-askpass -p partnerit-test-window --features partnerit-test-window/test-driver \
+  (cd "$APP" && "${HEAVY[@]}" cargo build -q -p partnerit-core -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge \
+    -p partnerit-test-window --features partnerit-test-window/test-driver \
     --message-format=json >"$WORK/cargo-build.json" 2>"$WORK/cargo-build.log") \
     || { echo "FAIL: the build of partnerit-core and partnerit-test-window"; tail -20 "$WORK/cargo-build.log"; return 1; }
-  CORE_PROGRAM=$(grep -o '"executable":"[^"]*/partnerit-core"' "$WORK/cargo-build.json" | tail -1 | cut -d'"' -f4)
-  WINDOW_PROGRAM=$(grep -o '"executable":"[^"]*/partnerit-test-window"' "$WORK/cargo-build.json" | tail -1 | cut -d'"' -f4)
-  ASKPASS_PROGRAM=$(grep -o '"executable":"[^"]*/partnerit-askpass"' "$WORK/cargo-build.json" | tail -1 | cut -d'"' -f4)
+  built() { grep -o "\"executable\":\"[^\"]*/$1\"" "$WORK/cargo-build.json" | tail -1 | cut -d'"' -f4; }
+  # The copies matter: a second build (build_td_core) replaces target/debug/partnerit-core.
+  mkdir -p "$WORK/programs"
+  local name
+  for name in partnerit-core partnerit-test-window partnerit-askpass partnerit-mcp-bridge partnerit-hook-bridge; do
+    cp "$(built "$name")" "$WORK/programs/$name" 2>/dev/null || { echo "FAIL: the built program $name was not found"; return 1; }
+  done
+  CORE_PROGRAM=$WORK/programs/partnerit-core
+  WINDOW_PROGRAM=$WORK/programs/partnerit-test-window
+  ASKPASS_PROGRAM=$WORK/programs/partnerit-askpass
+  MCP_BRIDGE_PROGRAM=$WORK/programs/partnerit-mcp-bridge
+  HOOK_BRIDGE_PROGRAM=$WORK/programs/partnerit-hook-bridge
   [ -x "$CORE_PROGRAM" ] && [ -x "$WINDOW_PROGRAM" ] && [ -x "$ASKPASS_PROGRAM" ] || { echo "FAIL: the built programs were not found"; return 1; }
+}
+
+# build_td_core: the core with its test-driver feature (partnerit-core/src/test_driver.rs: `test_tool_call`,
+# `test_agent_start`, the states and the isolated `ssh`), for the cases that drive the tools through a window link or
+# start agent launches. A separate build from the release-like core of the other cases; sets TD_CORE_PROGRAM.
+build_td_core() {
+  echo "# building partnerit-core with its test-driver feature"
+  (cd "$APP" && "${HEAVY[@]}" cargo build -q -p partnerit-core --features partnerit-core/test-driver \
+    --message-format=json >"$WORK/cargo-build-td.json" 2>"$WORK/cargo-build-td.log") \
+    || { echo "FAIL: the build of partnerit-core with the test-driver feature"; tail -20 "$WORK/cargo-build-td.log"; return 1; }
+  cp "$(grep -o '"executable":"[^"]*/partnerit-core"' "$WORK/cargo-build-td.json" | tail -1 | cut -d'"' -f4)" "$WORK/programs/partnerit-core-td" 2>/dev/null \
+    || { echo "FAIL: the built partnerit-core with the test-driver feature was not found"; return 1; }
+  TD_CORE_PROGRAM=$WORK/programs/partnerit-core-td
 }
 
 # install_programs: the programs into both containers, and the front listener's files as the package installs them:
@@ -264,8 +308,12 @@ install_programs() {
   docker cp "$WINDOW_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-test-window" >/dev/null || return 1
   docker cp "$WINDOW_PROGRAM" "$C_CLIENT:$CLIENT_BIN/partnerit-test-window" >/dev/null || return 1
   docker cp "$ASKPASS_PROGRAM" "$C_CLIENT:$CLIENT_BIN/partnerit-askpass" >/dev/null || return 1
-  jh_exec chown root:root "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" || return 1
-  jh_exec chmod 755 "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" || return 1
+  # The helpers of the core's agent launches are found in the program's own directory.
+  docker cp "$MCP_BRIDGE_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-mcp-bridge" >/dev/null || return 1
+  docker cp "$HOOK_BRIDGE_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-hook-bridge" >/dev/null || return 1
+  docker cp "$ASKPASS_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-askpass" >/dev/null || return 1
+  jh_exec chown root:root "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" "$CORE_BIN/partnerit-mcp-bridge" "$CORE_BIN/partnerit-hook-bridge" "$CORE_BIN/partnerit-askpass" || return 1
+  jh_exec chmod 755 "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" "$CORE_BIN/partnerit-mcp-bridge" "$CORE_BIN/partnerit-hook-bridge" "$CORE_BIN/partnerit-askpass" || return 1
   client_exec chmod 755 "$CLIENT_BIN/partnerit-test-window" "$CLIENT_BIN/partnerit-askpass" || return 1
   # The containers run Debian stable; a program built against a newer glibc does not start there.
   for p in "jh_exec $CORE_BIN/partnerit-core --version" "client_exec $CLIENT_BIN/partnerit-test-window --help"; do
@@ -578,9 +626,371 @@ case_ssh_password() {
   stop_core operator
 }
 
+# ---- cases that cross features (9.14b)
+
+# use_core release|td: the build the jumphost's `partnerit-core` is. The accounts' cores are stopped first (a program that
+# runs cannot be replaced), and a core started later is the new one.
+use_core() {
+  local file
+  case $1 in td) file=$TD_CORE_PROGRAM ;; *) file=$CORE_PROGRAM ;; esac
+  stop_core operator; stop_core second
+  jh_exec systemctl stop partnerit-core@operator.service partnerit-core@second.service >/dev/null 2>&1
+  docker cp "$file" "$C_CORE:$CORE_BIN/partnerit-core" >/dev/null || return 1
+  jh_exec chown root:root "$CORE_BIN/partnerit-core" && jh_exec chmod 755 "$CORE_BIN/partnerit-core"
+}
+
+# The fake password of the SSH target's account (tests/sshd): the window client answers the core's password question
+# from the environment by name, so the value is on no command line of the client.
+TARGET_PASSWORD=fake-ssh-password-0001
+# jhwin <args…>: the headless window client, as operator on the jumphost itself (the local transport), with the target's
+# password in the environment under PARTNERIT_TEST_TARGET_PASSWORD.
+jhwin() {
+  PARTNERIT_TEST_TARGET_PASSWORD="$TARGET_PASSWORD" docker exec -u operator -w /home/operator -e HOME=/home/operator -e USER=operator -e LOGNAME=operator \
+    -e PARTNERIT_TEST_TARGET_PASSWORD "$C_CORE" "$CORE_BIN/partnerit-test-window" "$@"
+}
+# The scripted answers of a window that plays the person: accepts a new host key, types the target's password, allows the
+# test pages' origin, dismisses notices.
+CLIENT_PERSON=(--answer web_origin=allow)
+PERSON=(--answer host_key=yes --answer ssh_password=text:PARTNERIT_TEST_TARGET_PASSWORD --answer ssh_notice=dismiss --answer web_origin=allow)
+
+# stand_in_up: the stand-in agent (tests/jumphost/stand-in-claude.py) first on the account's search path, and its spool
+# directory empty.
+stand_in_up() {
+  docker cp "$APP/tests/jumphost/stand-in-claude.py" "$C_CORE:/usr/local/bin/claude" >/dev/null || return 1
+  jh_exec chmod 755 /usr/local/bin/claude || return 1
+  jh_as operator rm -rf /home/operator/standin
+}
+# agent_call <name> <tool> <arguments json>: the stand-in agent calls the tool through its MCP bridge, with or without a
+# window attached; prints its reply `{"is_error": …, "text": …}` (the text is the tool's JSON text, parsed as `result`).
+agent_call() {
+  local name=$1 tool=$2 args=${3:-\{\}} i reply=""
+  printf '{"tool":"%s","arguments":%s}' "$tool" "$args" |
+    docker exec -i -u operator "$C_CORE" sh -c "mkdir -p ~/standin && cat > ~/standin/$name.tmp && mv ~/standin/$name.tmp ~/standin/$name.req" || return 1
+  for i in $(seq 240); do
+    reply=$(docker exec -u operator "$C_CORE" sh -c "cat ~/standin/$name.res 2>/dev/null")
+    [ -n "$reply" ] && break
+    sleep 0.5
+  done
+  python3 - "$reply" <<'PY'
+import json, sys
+try:
+    r = json.loads(sys.argv[1])
+except ValueError:
+    print(json.dumps({"is_error": True, "text": "no reply of the stand-in agent", "result": None}))
+    sys.exit(0)
+try:
+    r["result"] = json.loads(r["text"])
+except ValueError:
+    r["result"] = None
+print(json.dumps(r))
+PY
+}
+# stand_in_say <name> <n>: the stand-in prints n lines in its terminal, more than a screen, so what scrolled off is history.
+stand_in_say() { agent_call "$1" "__say" "{\"lines\": $2}" >/dev/null; }
+# operator_audit: every audit record of the operator's core on the jumphost, one JSON object per line.
+operator_audit() { jh_as operator sh -c 'cat ~/.local/share/partnerit-core/*/audit/*.jsonl ~/.local/share/partnerit-core/audit/*.jsonl 2>/dev/null'; }
+# audit_count <kind>: the number of records of the kind.
+audit_count() { operator_audit | python3 -c 'import json,sys
+n=0
+for l in sys.stdin:
+    try:
+        n += json.loads(l).get("kind") == sys.argv[1]
+    except ValueError:
+        pass
+print(n)' "$1"; }
+# alive <pid…>: how many of the processes still exist (a zombie counts as gone).
+alive() {
+  local n=0 p st
+  for p in "$@"; do
+    st=$(jh_exec sh -c "ps -o stat= -p $p 2>/dev/null"); st=${st// /}
+    [ -n "$st" ] && [[ "$st" != Z* ]] && n=$((n+1))
+  done
+  echo "$n"
+}
+# descendants <pid>: the process ids below a process on the jumphost, one per line.
+descendants() { jh_exec sh -c 'walk() { for c in $(pgrep -P "$1"); do echo "$c"; walk "$c"; done; }; walk '"$1"; }
+# core_pid <account>: the pid of the account's running core, or nothing.
+core_pid() { jh_exec sh -c "pgrep -u $1 -f 'partnerit-core serve' | head -1"; }
+# wait_core_window <attached|none>: the stand-in's `tmux_ssh_sessions` says what the core knows of its window.
+operator_window_is() {
+  local want=$1 i r
+  for i in $(seq 30); do
+    r=$(agent_call "w-$RANDOM" tmux_ssh_sessions '{}')
+    [ "$(jget "$r" result.operator_window)" = "$want" ] && return 0
+    sleep 0.5
+  done
+  return 1
+}
+# agent_state <key file>: the state of the agent launches, read through a window that links without pairing.
+agent_state() { jhwin --key "/home/operator/$1" local --no-pairing --call test_agent_state null; }
+
+# no-window: the window goes away; the agent works on; steps that need the person are refused at once.
+case_no_window() {
+  local w1 pid out r held approval before audit_before
+  use_core td || return 1
+  stand_in_up || return 1
+  jh_as operator sh -c 'rm -f ~/nw*.key; rm -rf ~/.local/share/partnerit-core/leftover-check' >/dev/null 2>&1
+  # A window that plays the person starts the stand-in agent and stays while the agent connects to the target.
+  jhwin --key /home/operator/nw1.key local "${PERSON[@]}" \
+    --call test_agent_start '{"request":{"cli":"claude","directory":"","cols":120,"rows":30}}' --hold 120 >"$WORK/nw1.json" 2>&1 &
+  w1=$!
+  r=$(agent_call c1 tmux_ssh_connect "{\"target\":\"tester@$IP_SSHD\"}")
+  check "with a window: the agent's SSH connect succeeds (the window typed the password)" is false "$r" is_error || show "$r"
+  check "with a window: the core says a window is attached" is attached "$r" result.operator_window || show "$r"
+  r=$(agent_call c2 tmux_ssh_run '{"command":"mkdir -p /tmp/pit && touch /tmp/pit/a /tmp/pit/b"}')
+  check "with a window: a harmless command runs" is false "$r" is_error || show "$r"
+  r=$(agent_call c3 tmux_ssh_run '{"command":"rm -rf /tmp/pit"}')
+  check "with a window: rm -rf is held for the person's approval" is held_for_approval "$r" result.error || show "$r"
+  approval=$(jget "$r" result.approval)
+  r=$(agent_call c5 tmux_web_open "{\"url\":\"http://$IP_WEB:8701/\",\"purpose\":\"read the test pages\"}")
+  check "with a window: a web session on the test page opens (the window allowed its origin)" is false "$r" is_error || show "$r"
+  stand_in_say c4 60
+  # The window goes away without a word: its process is killed, its link breaks.
+  jh_exec pkill -f 'partnerit-test-window --key /home/operator/nw1.key'
+  wait "$w1" 2>/dev/null
+  check "the window's link broke and the core saw no window" operator_window_is none
+  r=$(agent_call d0 approval_wait "{\"approval\":\"$approval\"}")
+  check "the approval that was held is cancelled when the window detaches" is cancelled "$r" result.state || show "$r"
+
+  # Nothing waits for the person now: each step is refused at once, and what it would have done did not happen.
+  before=$(date +%s)
+  r=$(agent_call d1 tmux_ssh_run '{"command":"rm -rf /tmp/pit"}')
+  check "no window: a held rm -rf is refused at once (no_operator_window)" is no_operator_window "$r" result.error || show "$r"
+  check "no window: the refusal says nothing ran and gives the measured impact" bash -c '[[ "$1" == *"NOTHING ran"* && -n "$2" ]]' _ "$(jget "$r" result.message)" "$(jget "$r" result.impact)" || show "$r"
+  r=$(agent_call d2 tmux_ssh_run '{"command":"ls /tmp/pit"}')
+  check "no window: the files the refused rm -rf would have removed are still there" bash -c '[ "$1" = false ] && [ "$2" = 0 ]' _ "$(jget "$r" is_error)" "$(jget "$r" result.exit_code)" || show "$r"
+  r=$(agent_call d3 tmux_ssh_su '{"account":"root"}')
+  check "no window: a password question (su) is refused at once (no_operator_window)" is no_operator_window "$r" result.error || show "$r"
+  r=$(agent_call d4 tmux_ssh_connect "{\"target\":\"tester@$IP_SSHD\",\"twin\":true}")
+  check "no window: a second connect, which would ask a password, is refused at once (no_operator_window)" is no_operator_window "$r" result.error || show "$r"
+  r=$(agent_call d5 tmux_web_ask_user '{"message":"Log in, please"}')
+  check "no window: tmux_web_ask_user is refused at once with no_operator_window" bash -c '[[ "$1" == *no_operator_window* ]]' _ "$(jget "$r" text)" || show "$r"
+  check "no window: the three refusals did not wait for a person" bash -c '[ $(( $(date +%s) - $1 )) -lt 60 ]' _ "$before"
+  r=$(agent_call d6 tmux_ssh_run '{"command":"uptime"}')
+  check "no window: the agent still works (uptime of the target)" has "load average" "$r" text || show "$r"
+  stand_in_say d7 20
+
+  # The next window sees the refused steps and the history of the agent's terminal.
+  out=$(agent_state nw1.key)
+  local terminal; terminal=$(jget "$out" steps.0.result.result.agents.0.terminal)
+  check "the next window links without pairing and reads the agent's launch" bash -c '[ -n "$1" ]' _ "$terminal" || show "$out"
+  out=$(jhwin --key /home/operator/nw1.key local --no-pairing --call core_refused_steps null --attach "$terminal" --history 500 --wait 2)
+  check "reattached: the core says the window is attached again" is attached "$out" steps.0.result.result.operator_window || show "$out"
+  r=$(python3 - "$out" <<'PY'
+import json, sys
+steps = json.loads(sys.argv[1])["steps"][0]["result"]["result"]["steps"]
+print(" ".join(s["kind"] for s in steps))
+PY
+)
+  check "reattached: the refused steps are listed (the held approval, su, the new connect, the page question)" bash -c '[[ "$1" == *approval*su_password*ssh_password* && "$1" == *web_ask_user* ]]' _ "$r" || show "$out"
+  check "reattached: the list names the refused rm -rf and holds no secret" bash -c '[[ "$1" == *"rm -rf /tmp/pit"* && "$1" != *"$2"* ]]' _ "$(jget "$out" steps.0.result.result.steps | tr -d '\n')" "$TARGET_PASSWORD" || show "$out"
+  check "reattached: the terminal's history has what scrolled off (the first call)" has "PARTNERIT-CALL: tmux_ssh_connect" "$out" steps.1.result.output || show "$out"
+  check "reattached: the terminal shows the latest line too" has "PARTNERIT-SAY: 19" "$out" steps.1.result.output || show "$out"
+  check "the audit holds the refused steps (operator_step_refused)" bash -c '[ "$1" -ge 4 ]' _ "$(audit_count operator_step_refused)"
+  check "the target's password is in no audit record" bash -c '! docker exec -u operator "$1" sh -c "grep -rqsF -- \"$2\" ~/.local/share/partnerit-core"' _ "$C_CORE" "$TARGET_PASSWORD"
+
+  # End all: every session and launch ends, the services stay.
+  out=$(jhwin --key /home/operator/nw1.key local --no-pairing --call core_end_all null --call tools_status null --call test_agent_state null --call test_ssh_state null)
+  check "end all: the call succeeded" is true "$out" ok || show "$out"
+  check "end all: it ended the SSH session and the agent launch" bash -c '[ "$1" -ge 1 ] && [ "$2" -ge 1 ]' _ "$(jget "$out" steps.0.result.result.ssh)" "$(jget "$out" steps.0.result.result.agents)" || show "$out"
+  check "end all: the services stay (tools_status ready)" is ready "$out" steps.1.result.result.state || show "$out"
+  check "end all: no agent launch is left" is "[]" "$out" steps.2.result.result.alive || show "$out"
+  check "end all: no SSH session is left" is 0 "$out" steps.3.result.result.sessions || show "$out"
+  check "end all: no stand-in process is left" bash -c '! docker exec "$1" pgrep -u operator -f "/usr/local/bin/claude" >/dev/null' _ "$C_CORE"
+  check "the audit holds core_ended_all" bash -c '[ "$1" -ge 1 ]' _ "$(audit_count core_ended_all)"
+  stop_core operator
+}
+
+# core-killed: a SIGKILL of the core leaves nothing of what it started.
+case_core_killed() {
+  local w1 r pid before gone name list n
+  use_core td || return 1
+  stand_in_up || return 1
+  jh_as operator rm -f /home/operator/ck.key
+  # A window plays the person: the stand-in agent connects to the target (an `ssh` process of the core), a terminal of
+  # the core runs a long `sleep`, and a second program runs on the target through the core's SSH session.
+  jhwin --key /home/operator/ck.key local "${PERSON[@]}" \
+    --call test_agent_start '{"request":{"cli":"claude","directory":"","cols":120,"rows":30}}' \
+    --call terminal_open '{"request":{"argv":["sleep","3600"],"cols":80,"rows":24}}' --hold 90 >"$WORK/ck.json" 2>&1 &
+  w1=$!
+  r=$(agent_call k1 tmux_ssh_connect "{\"target\":\"tester@$IP_SSHD\"}")
+  check "the agent's SSH session is up" is false "$r" is_error || show "$r"
+  r=$(agent_call k2 tmux_ssh_run '{"command":"uptime"}')
+  check "a command runs on the target" has "load average" "$r" text || show "$r"
+  pid=$(core_pid operator)
+  check "the account's core runs" bash -c '[ -n "$1" ]' _ "$pid"
+  list=$(descendants "$pid" | tr '\n' ' ')
+  n=$(wc -w <<<"$list")
+  check "the core has started programs (terminals, the stand-in, its bridge, ssh): $n" bash -c '[ "$1" -ge 4 ]' _ "$n"
+  check "among them are a sleep, an ssh and the stand-in agent" bash -c '[[ "$1" == *sleep* && "$1" == *ssh* && "$1" == *claude* ]]' _ \
+    "$(for p in $list; do docker exec "$C_CORE" sh -c "tr '\\0' ' ' </proc/$p/cmdline 2>/dev/null; echo"; done)"
+  # The kill: no chance to clean up.
+  jh_exec kill -9 "$pid"
+  for _ in $(seq 20); do [ "$(alive $pid)" = 0 ] && break; sleep 0.5; done
+  check "the core is dead" eq 0 "$(alive "$pid")"
+  # shellcheck disable=SC2086
+  for _ in $(seq 20); do [ "$(alive $list)" = 0 ] && break; sleep 0.5; done
+  # shellcheck disable=SC2086
+  gone=$(alive $list)
+  check "nothing the core started survives (within ten seconds, $n programs)" eq 0 "$gone" || {
+    for p in $list; do docker exec "$C_CORE" sh -c "ps -o pid=,stat=,user=,cmd= -p $p 2>/dev/null"; done | sed 's/^/#   left: /' | cut -c1-200
+  }
+  check "no ssh process of the operator is left" bash -c '! docker exec "$1" pgrep -u operator -x ssh >/dev/null' _ "$C_CORE"
+  jh_exec pkill -f 'partnerit-test-window --key /home/operator/ck.key'
+  wait "$w1" 2>/dev/null
+  # The next start of the core on the same data directory works and finds nothing left to clean.
+  out=$(jhwin --key /home/operator/ck.key local --no-pairing --call test_agent_state null)
+  check "a new core starts on the same directory and has no agent running" is "[]" "$out" steps.0.result.result.alive || show "$out"
+  stop_core operator
+}
+
+# shim_ssh: a stand-in `ssh` in a directory on the jumphost that runs the remote command at once, locally: the window
+# client's `ssh` link then runs `partnerit-core stdio` as a process in an agent's shell on the jumphost would.
+shim_ssh() {
+  docker exec -i -u operator "$C_CORE" sh -c 'mkdir -p ~/shim && cat > ~/shim/ssh && chmod 755 ~/shim/ssh' <<'SH'
+#!/bin/sh
+# Takes what `ssh -T -o … -- <destination> <command>` takes and runs the command here, with this account's own streams.
+while [ $# -gt 0 ]; do
+  case $1 in
+    -o) shift 2 ;;
+    --) shift; shift; break ;;
+    *) shift ;;
+  esac
+done
+exec sh -c "$*"
+SH
+}
+# window_shim <key> [options…]: the window client on the jumphost links through the shim, as an agent's shell would.
+window_shim() {
+  local key=$1; shift
+  docker exec -u operator -w /home/operator -e HOME=/home/operator -e USER=operator -e LOGNAME=operator \
+    -e "PATH=/home/operator/shim:$CORE_BIN:/usr/local/bin:/usr/bin:/bin" "$C_CORE" "$CORE_BIN/partnerit-test-window" \
+    --key "/home/operator/$key" ssh --destination operator@localhost --option BatchMode=yes "$@"
+}
+
+# client_ssh_ready: the operator's key on the client, as a person's key is on a workstation, and lingering on for operator.
+client_ssh_ready() {
+  docker cp "$WORK/operator-key" "$C_CLIENT:/home/window/jh-key" >/dev/null || return 1
+  client_exec chown window:window /home/window/jh-key && client_exec chmod 600 /home/window/jh-key
+  jh_exec loginctl enable-linger operator >/dev/null 2>&1
+  return 0
+}
+
+# negative: links that must be refused.
+case_negative() {
+  local out ver
+  use_core release || return 1
+  shim_ssh || return 1
+  jh_as operator sh -c 'rm -f ~/ng*.key; mkdir -p ~/.config/partnerit-core && printf "wss = true\n" > ~/.config/partnerit-core/core.toml'
+  stop_core operator
+  # An unpaired key on the local transport (the core starts, no pairing is offered).
+  out=$(jhwin --key /home/operator/ng1.key local --no-pairing)
+  check "local: an unpaired window key is refused (window_key_not_accepted)" is window_key_not_accepted "$out" error.code || show "$out"
+  check "local: the refusal names no pairing code" bash -c '[[ "$1" != *"pairing_code"* ]]' _ "$out"
+  # The same key pairs by itself where the transport is local and the account's own: not a way around the refusal above.
+  out=$(jhwin --key /home/operator/ng1.key local)
+  check "local: the same key then pairs by itself (the account's own socket)" is true "$out" link.paired || show "$out"
+
+  # An unpaired key over SSH: by the system ssh from the client, and through `partnerit-core stdio` run from a shell on the jumphost.
+  client_exec sh -c 'rm -f /home/window/ng*.key /home/window/known_hosts'
+  client_ssh_ready || return 1
+  out=$(window_ssh ng2.key --no-pairing)
+  check "ssh from the client: an unpaired key is refused (window_key_not_accepted)" is window_key_not_accepted "$out" error.code || show "$out"
+  out=$(window_shim ng3.key --no-pairing)
+  check "stdio from a shell on the jumphost: an unpaired key is refused (window_key_not_accepted)" is window_key_not_accepted "$out" error.code || show "$out"
+  out=$(window_shim ng1.key --no-pairing --run 'echo shim-$((6*7))')
+  check "stdio from a shell on the jumphost: a paired key links (the shim is a faithful stdio)" has shim-42 "$out" steps.0.result.output || show "$out"
+
+  # A window of another version of the protocol is refused with both versions.
+  # (Not under /tmp: systemd mounts a tmpfs there that hides what `docker cp` writes.)
+  ver=$(docker cp "$APP/tests/jumphost/raw-hello.py" "$C_CORE:$CORE_BIN/raw-hello.py" >/dev/null && jh_as operator python3 "$CORE_BIN/raw-hello.py" 0.0.0)
+  check "another version: the core refuses the hello with version_mismatch" is version_mismatch "$ver" message.code || show "$ver"
+  check "another version: the refusal names both versions" bash -c '[ "$1" = 0.0.0 ] && [ -n "$2" ] && [ "$2" != 0.0.0 ]' _ "$(jget "$ver" message.versions.window)" "$(jget "$ver" message.versions.core)" || show "$ver"
+  check "another version: the refusal is the first message after the transport statement" bash -c '[[ "$1" == *refused ]]' _ "$(python3 -c 'import json,sys; print(" ".join(json.loads(sys.argv[1])["seen"]))' "$ver")" || show "$ver"
+
+  # PARTNERIT_CORE_SSH=0 on a core started directly: stdio is refused with the reason.
+  stop_core operator
+  jh_as operator sh -c 'PARTNERIT_CORE_SSH=0 setsid nohup partnerit-core serve >/tmp/serve-no-ssh.log 2>&1 </dev/null &'
+  for _ in $(seq 40); do [ -n "$(core_pid operator)" ] && break; sleep 0.5; done
+  sleep 1
+  out=$(window_shim ng1.key --no-pairing)
+  check "PARTNERIT_CORE_SSH=0: the core refuses stdio (transport_off)" is transport_off "$out" error.code || show "$out"
+  check "PARTNERIT_CORE_SSH=0: the local transport still works" has local "$(jhwin --key /home/operator/ng1.key local --no-pairing --run 'echo local-$((6*7))')" steps.0.result.output
+  stop_core operator
+  check "PARTNERIT_CORE_SSH=0: the directly started core is gone" eq "" "$(core_pid operator)"
+}
+
+
+# tool_text <json report> <step>: the text a test_tool_call step returned.
+tool_text() { jget "$1" "steps.$2.result.result.text"; }
+
+# display: a GTK program in the core's display session over the SSH link: the window's view of it streams frames, and a
+# click through the core's tool reaches the program.
+case_display() {
+  local out session frames
+  use_core td || return 1
+  client_ssh_ready || return 1
+  client_exec sh -c 'rm -rf /home/window/dp*.key /home/window/known_hosts /home/window/display-frames'
+  docker cp "$APP/tests/jumphost/gtk-button.py" "$C_CORE:/usr/local/bin/gtk-button.py" >/dev/null || return 1
+  jh_exec chmod 755 /usr/local/bin/gtk-button.py
+  jh_as operator rm -f /home/operator/gtk-clicked
+  stop_core operator
+  out=$(window_ssh dp1.key --call test_tool_call '{"tool":"tmux_display_open"}')
+  check "display: the session opens over the SSH link (an Xvnc of the core)" is false "$out" steps.0.result.result.is_error || show "$out"
+  session=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("session",""))' "$(tool_text "$out" 0)" 2>/dev/null)
+  check "display: the session has a name and a desktop size" bash -c '[ -n "$1" ] && [[ "$2" == *desktop* ]]' _ "$session" "$(tool_text "$out" 0)" || show "$out"
+  out=$(window_ssh dp1.key --no-pairing \
+    --call test_tool_call '{"tool":"tmux_display_run","args":{"command":"python3 /usr/local/bin/gtk-button.py /home/operator/gtk-clicked"}}' \
+    --hold 4 --view "{\"session\":\"$session\",\"kind\":\"display\"}" --frames 2 --save /home/window/display-frames \
+    --call test_tool_call '{"tool":"tmux_display_click","args":{"x":100,"y":100,"label":"Press me"}}' --hold 2 \
+    --call test_tool_call '{"tool":"tmux_display_screenshot"}')
+  check "display: the GTK program was started in the session" is false "$out" steps.0.result.result.is_error || show "$out"
+  check "display: the window's view of the session streams frames over the link" bash -c '[ "$1" -ge 2 ]' _ "$(jget "$out" steps.2.result.frames)" || show "$out"
+  frames=$(client_exec sh -c 'ls /home/window/display-frames | wc -l; du -sk /home/window/display-frames | cut -f1' | tr '\n' ' ')
+  check "display: the frames reached the client (files, kilobytes: $frames)" bash -c 'set -- $1; [ "$1" -ge 2 ] && [ "$2" -ge 1 ]' _ "$frames"
+  check "display: the click through the display session landed in the GTK program" jh_as operator test -s /home/operator/gtk-clicked
+  check "display: a screenshot of the session was taken" is false "$out" steps.5.result.result.is_error || show "$out"
+  stop_core operator
+}
+
+# web (the browser on the jumphost): a page of the managed network opens over the link and its snapshot comes back; the
+# client sees no connection but the link. The other placement, the browser on the operator's computer
+# (PARTNERIT_CORE_WEB_LOCAL), cannot be driven here: the headless window client has no browser of its own.
+case_web() {
+  local out peers w
+  use_core td || return 1
+  client_ssh_ready || return 1
+  client_exec sh -c 'rm -f /home/window/wb*.key /home/window/known_hosts'
+  stop_core operator
+  window_ssh wb1.key "${CLIENT_PERSON[@]}" \
+    --call test_tool_call "{\"tool\":\"tmux_web_open\",\"args\":{\"url\":\"http://$IP_WEB:8701/table\",\"purpose\":\"read the test pages\"}}" \
+    --call test_tool_call '{"tool":"tmux_web_snapshot"}' --hold 12 >"$WORK/web.json" 2>&1 &
+  w=$!
+  sleep 10
+  peers=$(client_exec ss -Htn state established | awk '{print $4}' | sort -u | tr '\n' ' ')
+  wait "$w"
+  out=$(cat "$WORK/web.json")
+  check "web: the page opens through the core on the jumphost" is false "$out" steps.0.result.result.is_error || show "$out"
+  check "web: the snapshot has the page's heading" has "Virtual machines" "$out" steps.1.result.result.text || show "$out"
+  check "web: the client's only connection is the SSH link to the jumphost ($peers)" bash -c '[ -n "$1" ]; for p in $1; do [ "$p" = "$2:22" ] || exit 1; done' _ "$peers" "$IP_CORE_FRONT"
+  check "web: the audit holds the page's web_open record" bash -c '[ "$1" -ge 1 ]' _ "$(audit_count web_opened)"
+  stop_core operator
+}
+
+# agent: a real `claude -p` on the jumphost reads `uptime` of a target through the core. It cannot run here: the
+# container has no Claude Code and no credential for it, and no credential may be copied in (the project rule: the
+# owner's secrets stay out of test data). The case is skipped, with this reason. The stand-in agent of the no-window
+# and core-killed cases (tests/jumphost/stand-in-claude.py) is not that agent: it makes no model call.
+case_agent() {
+  echo "# SKIPPED: the agent case needs Claude Code logged in inside the jumphost container; none can be put there"
+}
+
 bed_up || { echo "FAIL: the test bed did not come up"; docker ps -a --filter 'name=^partnerit-jh-' --format '#   {{.Names}} {{.Status}}'; exit 1; }
-if want client || want wss || want wss-accounts || want ssh || want ssh-password; then
+if want client || want wss || want wss-accounts || want ssh || want ssh-password || want no-window || want core-killed || want negative || want display || want web; then
   { build_programs && install_programs; } || { echo "FAIL: the programs could not be installed"; exit 1; }
+fi
+if want no-window || want core-killed || want display || want web; then
+  build_td_core || { echo "FAIL: the core with the test-driver feature could not be built"; exit 1; }
 fi
 
 run_case no-route case_no_route
@@ -589,6 +999,12 @@ run_case wss case_wss
 run_case wss-accounts case_wss_accounts
 run_case ssh case_ssh
 run_case ssh-password case_ssh_password
+run_case no-window case_no_window
+run_case core-killed case_core_killed
+run_case negative case_negative
+run_case display case_display
+run_case web case_web
+if want agent; then case_agent; else echo "# case agent skipped (PARTNERIT_E2E_ONLY)"; fi
 
 echo "# done: $PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]
