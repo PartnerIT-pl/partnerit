@@ -12,7 +12,9 @@
 //!    window what to keep ([`FORMAT_STORE`]), and it keeps only the blocks' hashes;
 //! 4. **PALETTE**: a rectangle of at most 256 colours (user interfaces: flat colours and antialiased text) goes as a
 //!    palette and one index byte a pixel through zlib (deflate), lossless;
-//! 5. **JPEG** only for a rectangle of more colours (photos, video, gradients) at the view's quality.
+//! 5. **JPEG** only for a rectangle of more colours (photos, video, gradients) at the view's quality. A region that
+//!    changed in most of the last updates and was sent as JPEG lately (a video) goes as one JPEG, without palette
+//!    attempts and without the cache, until it is still; its last picture then stays as the JPEG sent.
 //!
 //! The spike measured, against JPEG at quality 65 on recorded X11 scenes: 2.6 against 7.3 KB per keystroke, 1.5
 //! against 21 KB per menu, 11 against 119 KB per window switch, 7 against 170 KB per 3-line scroll step.

@@ -191,6 +191,68 @@ fn a_scroll_in_a_window_off_the_tile_columns_is_a_copy() {
     }
 }
 
+/// A frame of a "video" at x = 200, y = 104, 320 x 192: its left part many colours, its right part a flat colour of
+/// the frame with a few stripes (the dark, flat parts of a real video go as palettes on their own).
+fn video_frame(s: &mut Screen, k: u64) {
+    s.noise(200, 104, 160, 192, 1000 + 2 * k);
+    let c = [(10 + k * 7 % 40) as u8, 12, 20];
+    s.fill(360, 104, 160, 192, c);
+    for i in 0..6 {
+        s.fill(360 + ((k as usize * 13 + i * 29) % 150), 104 + i * 30, 6, 20, [40, 44, 60]);
+    }
+}
+
+#[test]
+fn a_region_that_keeps_changing_goes_as_jpeg_alone_until_it_calms_down() {
+    let mut s = Screen::new(640, 400);
+    s.document(0, 24, 1);
+    let mut enc = Encoder::new(640, 400);
+    encode_lossy(&mut enc, &s);
+    let mut steady = Vec::new();
+    for k in 0..12 {
+        video_frame(&mut s, k);
+        let e = encode_lossy(&mut enc, &s);
+        if k >= 6 {
+            steady.push(e);
+        }
+    }
+    for e in &steady {
+        assert_eq!(formats(e), vec![FORMAT_JPEG], "a playing video is one JPEG, no palette and no cache");
+        let h = Header::parse(&e.messages[0]).unwrap();
+        assert_eq!((h.x, h.y, h.width, h.height), (192, 96, 336, 208), "the video's tiles");
+    }
+    // The video stops; a few updates later a keystroke beside it is lossless again and the text around it is cached.
+    for _ in 0..6 {
+        encode_lossy(&mut enc, &s);
+    }
+    s.glyph(16 + 8 * 2, 16 * 20, 4242);
+    let typed = encode_lossy(&mut enc, &s);
+    assert!(formats(&typed).contains(&FORMAT_PALETTE) && !formats(&typed).contains(&FORMAT_JPEG), "{:?}", formats(&typed));
+}
+
+#[test]
+fn text_that_changes_in_every_update_stays_lossless() {
+    // A scroll and a terminal change the same tiles in every update, but they never went as JPEG: no video.
+    let mut s = Screen::new(800, 600);
+    let (mut enc, mut dec) = (Encoder::new(800, 600), Decoder::new());
+    for k in 1..16 {
+        s.document(0, 37, k);
+        let e = update(&mut enc, &mut dec, &s);
+        assert!(!formats(&e).contains(&FORMAT_JPEG), "step {k}: {:?}", formats(&e));
+    }
+}
+
+/// An update that may hold JPEG messages, which the test decoder does not decode: only the flags are checked.
+fn encode_lossy(enc: &mut Encoder, s: &Screen) -> Encoded {
+    enc.paint_frame(&s.px);
+    let e = enc.encode(65);
+    for (i, m) in e.messages.iter().enumerate() {
+        let h = Header::parse(m).unwrap();
+        assert_eq!(h.last(), i + 1 == e.messages.len(), "only the last message is flagged last");
+    }
+    e
+}
+
 #[test]
 fn a_closed_menu_is_references_to_the_cache() {
     let mut s = Screen::new(640, 480);

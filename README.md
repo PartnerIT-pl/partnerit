@@ -958,7 +958,8 @@ unacknowledged, the pictures in flight stay within about one round trip of the l
 replaces those still waiting, and the page's mouse and keyboard go back on the same stream. The core keeps each view's
 previous picture (`crates/picture`; the web view decodes the browser's lossless screencast for it) and sends what
 changed: a copy inside the page's picture for a scroll, blocks the page keeps in a cache it mirrors, a palette through
-zlib for a rectangle of few colours, and JPEG only for one of many; numbered messages let the page notice a loss and
+zlib for a rectangle of few colours, and JPEG only for one of many or for a region that keeps changing (a video, sent
+as JPEG alone until it is still); numbered messages let the page notice a loss and
 ask for a key picture. The link measures its round trip and throughput and chooses each view's level, the JPEG quality
 from 65 up to 85 on a fast link and down to 45 on a slow one, predicting a level's size from the share of JPEG in the
 view's recent updates; the measurement reaches the window as the event `link_quality`, with the lowest level any view

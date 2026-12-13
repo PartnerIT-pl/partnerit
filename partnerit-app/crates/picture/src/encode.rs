@@ -19,6 +19,13 @@ const COPY_MIN_COLUMNS: usize = TILE;
 /// use (a caret's two states, a menu's background) does not fall out of the ring of slots. The spike's cache was a
 /// least-recently-used list; a ring with this refresh keeps the slots the window has to manage to a plain array.
 const REFRESH_AFTER: u64 = (SLOTS / 2) as u64;
+/// A tile that changed in at least this many of the last 8 updates is moving.
+const MOTION_UPDATES: u32 = 5;
+/// A tile was sent as JPEG lately when it was within the last this many updates.
+const LOSSY_UPDATES: u8 = 8;
+/// A region of moving tiles is a video when at least one in this many of its tiles was sent as JPEG lately: the
+/// dark and flat parts of a video have few colours and go as palettes until the region is taken as a whole.
+const MOTION_LOSSY_SHARE: usize = 4;
 
 /// What one update became.
 #[derive(Debug, Default)]
@@ -94,13 +101,29 @@ pub struct Encoder {
     key: bool,
     seq: u16,
     cache: Cache,
+    /// Per tile: whether it changed in each of the last 8 updates, the latest in the lowest bit.
+    history: Vec<u8>,
+    /// Per tile: the updates left until a JPEG that covered it no longer counts as recent.
+    lossy: Vec<u8>,
 }
 
 impl Encoder {
     /// An encoder for a desktop of this size; its first update is a key.
     pub fn new(width: u16, height: u16) -> Encoder {
         let (w, h) = (usize::from(width), usize::from(height));
-        Encoder { width: w, height: h, cur: vec![0; w * h * 4], prev: vec![0; w * h * 4], damage: Vec::new(), key: true, seq: 0, cache: Cache::new() }
+        let tiles = w.div_ceil(TILE) * h.div_ceil(TILE);
+        Encoder {
+            width: w,
+            height: h,
+            cur: vec![0; w * h * 4],
+            prev: vec![0; w * h * 4],
+            damage: Vec::new(),
+            key: true,
+            seq: 0,
+            cache: Cache::new(),
+            history: vec![0; tiles],
+            lossy: vec![0; tiles],
+        }
     }
 
     pub fn size(&self) -> (u16, u16) {
@@ -191,6 +214,45 @@ impl Encoder {
             }
         }
 
+        // A region that keeps changing and was sent as JPEG lately (a video) goes as JPEG only, without palette
+        // attempts and without the cache, until it calms down (spike 9.10d, job-4lj.123: its flat tiles went as
+        // palettes and every block as a cache entry, 43 % of its bytes for nothing). Text that changes in every
+        // update (a scroll's new lines, a terminal) is not taken for a video unless it went as JPEG anyway. When the
+        // region is still, its last picture stays as the JPEG sent, as for any rectangle of many colours: it is not
+        // sent again losslessly.
+        let mut moving = vec![false; tw * th];
+        if key {
+            self.history.iter_mut().for_each(|h| *h = 0);
+            self.lossy.iter_mut().for_each(|l| *l = 0);
+        } else {
+            for (i, d) in dirty.iter().enumerate() {
+                self.history[i] = (self.history[i] << 1) | u8::from(*d);
+                self.lossy[i] = self.lossy[i].saturating_sub(1);
+                moving[i] = self.history[i].count_ones() >= MOTION_UPDATES;
+            }
+        }
+        let mut video: Vec<Rect> = Vec::new();
+        let mut in_video = vec![false; tw * th];
+        if moving.iter().any(|m| *m) {
+            // A video is a rectangle on the screen, but its still parts (a dark background) do not move: the region is
+            // the bounding box of a group of moving tiles that fills at least half of it.
+            for (r, marked) in groups_of(&moving, tw, th, self.width, self.height) {
+                let tiles: Vec<usize> = tiles_of(r, tw).collect();
+                if marked * 2 < tiles.len() {
+                    continue;
+                }
+                let lossy = tiles.iter().filter(|i| self.lossy[**i] > 0).count();
+                if lossy * MOTION_LOSSY_SHARE < tiles.len() || !tiles.iter().any(|i| dirty[*i]) {
+                    continue;
+                }
+                for i in tiles {
+                    dirty[i] = false;
+                    in_video[i] = true;
+                }
+                video.push(r);
+            }
+        }
+
         // The cache: a changed block the window holds is a reference; the others are kept after this update.
         let (bw, bh) = (self.width / BLOCK, self.height / BLOCK);
         let per = BLOCK / TILE;
@@ -200,7 +262,9 @@ impl Encoder {
         for by in 0..bh {
             for bx in 0..bw {
                 let tiles = || (0..per).flat_map(move |j| (0..per).map(move |i| (by * per + j) * tw + bx * per + i));
-                if !tiles().any(|i| dirty[i]) {
+                // A block that touches a video is neither referenced nor kept: the window holds a JPEG's
+                // approximation there, and it would change again in the next update.
+                if !tiles().any(|i| dirty[i]) || tiles().any(|i| in_video[i]) {
                     continue;
                 }
                 let hash = self.block_hash(bx, by);
@@ -242,10 +306,17 @@ impl Encoder {
             }
             bodies.push((header(FORMAT_REF, 0, 0, 0, 0), p));
         }
+        let mut areas: Vec<(Rect, u8, Vec<u8>)> = video.into_iter().map(|r| self.many_colours(r, quality)).collect();
         for r in rects_of(&dirty, tw, th, self.width, self.height) {
-            for (r, format, body) in self.encode_area(r, quality) {
-                bodies.push((header(format, r.x, r.y, r.width, r.height), body));
+            areas.extend(self.encode_area(r, quality));
+        }
+        for (r, format, body) in areas {
+            if format == FORMAT_JPEG {
+                for i in tiles_of(r, tw) {
+                    self.lossy[i] = LOSSY_UPDATES;
+                }
             }
+            bodies.push((header(format, r.x, r.y, r.width, r.height), body));
         }
         if !keep.is_empty() {
             let mut runs: Vec<[u16; 4]> = Vec::new();
@@ -584,6 +655,42 @@ fn row_hash(b: &[u8]) -> u64 {
         h = (h ^ (u64::from(*v) << (i * 8))).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
     }
     h
+}
+
+/// The indices of the tiles a rectangle touches.
+fn tiles_of(r: Rect, tw: usize) -> impl Iterator<Item = usize> {
+    (r.y / TILE..(r.y + r.height).div_ceil(TILE)).flat_map(move |ty| (r.x / TILE..(r.x + r.width).div_ceil(TILE)).map(move |tx| ty * tw + tx))
+}
+
+/// The groups of marked tiles that touch, also diagonally: each group's bounding rectangle and its marked tiles.
+fn groups_of(mask: &[bool], tw: usize, th: usize, width: usize, height: usize) -> Vec<(Rect, usize)> {
+    let mut seen = vec![false; mask.len()];
+    let mut out = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..mask.len() {
+        if !mask[start] || seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        stack.push(start);
+        let (mut x0, mut y0, mut x1, mut y1, mut n) = (tw, th, 0, 0, 0);
+        while let Some(i) = stack.pop() {
+            let (tx, ty) = (i % tw, i / tw);
+            (x0, y0, x1, y1, n) = (x0.min(tx), y0.min(ty), x1.max(tx + 1), y1.max(ty + 1), n + 1);
+            for ny in ty.saturating_sub(1)..(ty + 2).min(th) {
+                for nx in tx.saturating_sub(1)..(tx + 2).min(tw) {
+                    let j = ny * tw + nx;
+                    if mask[j] && !seen[j] {
+                        seen[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+        let (px, py) = (x0 * TILE, y0 * TILE);
+        out.push((Rect { x: px, y: py, width: ((x1 - x0) * TILE).min(width - px), height: ((y1 - y0) * TILE).min(height - py) }, n));
+    }
+    out
 }
 
 /// The changed tiles as rectangles: runs of a tile row, joined downwards while the run below has the same span (the
