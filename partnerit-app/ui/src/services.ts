@@ -8,7 +8,8 @@
 // Several cores (src-tauri/src/links.rs): the questions and the held commands are kept per core, since every linked core
 // may ask, and shown together, each with its `core`, so the answer goes to the core that asked. The other lists
 // (sessions, agents, synchronisation, incidents) are the active core's: they are read again when another core becomes
-// active. Every row of those lists carries its `core`, and every lookup that matches a tab to an agent or a session
+// active. The agents and the sessions of every linked core are also kept apart (`agentsOf`, `sessionsOf`), so a tab of
+// a core that is not the active one can show its own state. Every row of those lists carries its `core`, and every lookup that matches a tab to an agent or a session
 // names the tab's core: terminal ids and session names are each core's own, so a tab of one core never matches another
 // core's agent or session after the active core changed.
 import { reactive, watch } from 'vue'
@@ -69,6 +70,29 @@ export const services = reactive({
   /** The counts above were read once after the login: later increases are new incidents (a notification). */
   inboxRead: false,
 })
+
+/** The agent launches and the remote sessions of each linked core, by core id (the active core's included). */
+const coreLists = reactive({ agents: new Map<string, AgentView[]>(), sessions: new Map<string, SessionRow[]>() })
+
+/** The agent launches of `core` (none: the active core), each with its `core`; empty while the page has not read them. */
+export function agentsOf(core?: string | null): AgentView[] {
+  const id = core === undefined ? shownCore() : core
+  return id ? (coreLists.agents.get(id) ?? []) : []
+}
+
+/** The remote sessions of `core` (none: the active core), each with its `core`, without the SSH tunnels of VNC sessions. */
+export function sessionsOf(core?: string | null): SessionRow[] {
+  const id = core === undefined ? shownCore() : core
+  return (id ? (coreLists.sessions.get(id) ?? []) : []).filter((s) => !HIDDEN_KINDS.includes(s.kind))
+}
+
+function setCoreAgents(core: string, views: AgentView[]): void {
+  coreLists.agents.set(core, views.map((view) => ({ ...view, core })))
+}
+
+function setCoreSessions(core: string, rows: SessionRow[]): void {
+  coreLists.sessions.set(core, rows.map((row) => ({ ...row, core })))
+}
 
 function setSessions(core: string | null, rows: SessionRow[]): void {
   services.sessionsReceived = performance.now()
@@ -216,6 +240,8 @@ function setHolds(core: string, views: HoldView[]): void {
 /** A core whose link is not up asks nothing: its questions and held commands leave the page. */
 function forgetCore(core: string): void {
   if (!asked.prompts.has(core) && !asked.rdp.has(core) && !asked.vnc.has(core) && !asked.web.has(core) && !asked.holds.has(core)) return
+  coreLists.agents.delete(core)
+  coreLists.sessions.delete(core)
   setPrompts(core, { questions: [], notices: [] })
   setRdp(core, [])
   setVnc(core, [])
@@ -240,10 +266,16 @@ export async function initServices(): Promise<void> {
   await listenCore<VncPromptsView>('vnc-prompts', (view, core) => setVnc(core, view.questions))
   await listenCore<WebPromptsView>('web-prompts', (view, core) => setWeb(core, view.questions))
   await listenCore<HoldView[]>('approvals', (views, core) => setHolds(core, views))
-  await listenShown<AgentView[]>('agents', (views) => setAgents(shownCore(), views))
+  await listenCore<AgentView[]>('agents', (views, core) => {
+    setCoreAgents(core, views)
+    if (core === shownCore()) setAgents(core, views)
+  })
   // Sent before the `agents` event that no longer lists the launch, so its last directory can still be read here.
   await listenShown<AgentEnded>('agent_ended', (ended) => noteEnded(ended, shownCore()))
-  await listenShown<SessionRow[]>('sessions', (rows) => setSessions(shownCore(), rows))
+  await listenCore<SessionRow[]>('sessions', (rows, core) => {
+    setCoreSessions(core, rows)
+    if (core === shownCore()) setSessions(core, rows)
+  })
   await listenShown<DisplayView[]>('display_sessions', (views) => setDisplays(shownCore(), views))
   await listenShown<SyncView>('sync', (view) => {
     services.sync = view
@@ -292,6 +324,8 @@ async function readQueues(core: string): Promise<void> {
   setVnc(core, (await api.vncPromptsPending(core)).questions)
   setWeb(core, (await api.webPromptsPending(core)).questions)
   setHolds(core, await api.approvalsPending(core))
+  setCoreAgents(core, await api.agentsList(core))
+  setCoreSessions(core, await api.sessionsList(core))
 }
 
 /**

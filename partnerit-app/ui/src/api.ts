@@ -82,13 +82,11 @@ export interface AppState {
   core: CoreLinkState
   /** The id of the active core on the list of cores (`cores_list`); null while there is none. */
   active_core: string | null
-  /** The single sign-on of the active core by delegation from another core of the list (server mode); null or absent
-   * while the window has not tried it on this core. */
-  delegation?: Delegation | null
 }
 
 /**
- * The single sign-on of the active core (src-tauri/src/app_state.rs `Delegation`): `signing_in` through the core
+ * The single sign-on of a core by delegation from another core of the list (src-tauri/src/app_state.rs `Delegation`,
+ * the `delegation` of its row of `cores_list`): `signing_in` through the core
  * `through` (null before the first core is asked), `signed_in` through it, or `failed` with the code of why
  * (`sso_no_signed_in_core`, or the refusal of the last core tried).
  */
@@ -205,6 +203,11 @@ export interface CoreRow {
    * signed this one in (single sign-on); null after an interactive login.
    */
   login?: CoreLogin
+  /**
+   * The window's single sign-on of this core by delegation from another core of the list (server mode); absent while
+   * the window has not tried it on this core. The one place it is read from, for the active core as for any other.
+   */
+  delegation?: Delegation
 }
 
 /**

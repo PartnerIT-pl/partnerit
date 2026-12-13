@@ -38,15 +38,38 @@ export async function initCores(): Promise<void> {
   await listenCore<{ id: string }>('core-question-withdrawn', (w, core) => {
     cores.questions = cores.questions.filter((q) => !(q.id === w.id && q.core === core))
   })
-  // A link that ends takes its questions with it.
+  // A link that ends takes its questions with it; a link that comes up brings its own again (a question the core
+  // asked while the link was being taken up may have reached the page before the link was shown as up and been dropped
+  // above, and one withdrawn during a gap must not stay).
+  const up = new Set<string>()
   watch(
     () => cores.view,
-    () => {
+    (view) => {
       cores.questions = cores.questions.filter((q) => linkUp(q.core))
+      for (const row of view?.cores ?? []) {
+        const linked = row.link?.state === 'linked'
+        if (linked && !up.has(row.id)) void reloadCoreQuestions(row.id)
+        if (linked) up.add(row.id)
+        else up.delete(row.id)
+      }
     },
   )
   cores.view = await coresApi.list()
   for (const q of await coresApi.questionsOpen()) addQuestion(q.payload, q.core)
+}
+
+/**
+ * Reads the open questions of `core` again and makes the page's list of them exactly that: the page missed events of
+ * the core (a gap in its link), so a question asked meanwhile is added and one withdrawn meanwhile is dropped.
+ */
+export async function reloadCoreQuestions(core: string): Promise<void> {
+  try {
+    const open = (await coresApi.questionsOpen()).filter((q) => q.core === core)
+    if (!linkUp(core)) return
+    cores.questions = [...cores.questions.filter((q) => q.core !== core), ...open.map((q) => ({ ...q.payload, core }))]
+  } catch {
+    // The link is down again: the next link reads them anew.
+  }
 }
 
 /** The core the window links now. */
@@ -233,14 +256,17 @@ export function loginText(t: T, login: CoreLogin): string {
 export const loginTone = (login: CoreLogin): 'success' | 'neutral' | 'warning' =>
   login.state === 'signed_in' ? 'success' : login.state === 'needs_login' ? 'warning' : 'neutral'
 
-// ---- the single sign-on of the active core (`app.state.delegation`, server mode)
+// ---- the single sign-on of a core (`delegation` of its row of the list, server mode)
 
-/** The single sign-on of the active core while it is worth saying: signing in, or failed; null otherwise. */
-export function delegationShown(): Delegation | null {
-  const d = app.state?.delegation
-  if (!d || isStandalone()) return null
-  return d
+/** The single sign-on of `core` (none: the active core) as its row says; null while none was tried. */
+export function delegationOf(core?: string | null): Delegation | null {
+  const row = core ? cores.view?.cores.find((c) => c.id === core) : activeCore()
+  if (!row?.delegation || isStandalone()) return null
+  return row.delegation
 }
+
+/** The single sign-on of the active core. */
+export const delegationShown = (): Delegation | null => delegationOf()
 
 /** The core a single sign-on goes through, by its short name; null before the first core is asked. */
 function delegationThrough(t: T, d: Delegation): string | null {

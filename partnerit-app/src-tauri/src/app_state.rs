@@ -28,7 +28,7 @@
 //! Single sign-on (`sso.rs`): when a linked core of the server mode is not signed in, or refused the window's copy of
 //! its refresh token, the window signs it in by delegation from another linked core that is signed in with the same
 //! server and user, each in turn over the window's own links (the local core first), and tries again whenever another
-//! core becomes signed in. The active core's attempt is `delegation` in the page's state, every core's is the `login`
+//! core becomes signed in. Every core's attempt is the `delegation` of its row of the list of cores, and its result the `login`
 //! of its row. Only when no core could sign it in does the person sign in interactively on the login screen.
 
 use crate::core_link::{Change, CoreLink, CoreMode, Endpoint, LinkMark, LinkState, PageError, Wanted};
@@ -142,9 +142,6 @@ pub struct AppState {
     pub core: LinkState,
     /// The id of the active core on the list of cores (`cores_list`); `None` while there is none.
     pub active_core: Option<String>,
-    /// The single sign-on of the active core by delegation from another core of the list (`sso.rs`); `None` while the
-    /// window has not tried it on this core.
-    pub delegation: Option<Delegation>,
 }
 
 /// The single sign-on of a core, as the page shows it.
@@ -487,7 +484,9 @@ impl Controller {
         let sso = lock(&self.sso);
         for row in &mut view.cores {
             row.link = self.links.get(&row.id).map(|l| l.state());
-            row.login = if server_mode { row_login(auth.get(&row.id), sso.get(&row.id).and_then(|s| s.shown.as_ref())) } else { None };
+            let delegation = if server_mode { sso.get(&row.id).and_then(|s| s.shown.clone()) } else { None };
+            row.login = if server_mode { row_login(auth.get(&row.id), delegation.as_ref()) } else { None };
+            row.delegation = delegation;
         }
         view
     }
@@ -799,7 +798,6 @@ impl Controller {
             server: self.server_state(&inner, pinned.as_ref()),
             persistent_store: !server_mode || Self::auth_field(&auth, "refresh_token").and_then(|t| t.get("place")).and_then(Value::as_str) != Some("window"),
             core,
-            delegation: active.as_ref().and_then(|a| lock(&self.sso).get(a).and_then(|s| s.shown.clone())).filter(|_| server_mode),
             active_core: active,
         }
     }

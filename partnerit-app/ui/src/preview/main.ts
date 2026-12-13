@@ -115,8 +115,9 @@
 //                         desktop ai-win-app01),
 //                         which keep their core whichever core is active
 //   active=wss            with cores=many: the WSS core is the active one (its own lists; the local core's tabs stay)
-//   sso=signing|signing-through|signed|failed  the single sign-on of the active core (`delegation`); failed takes
-//                         ssocode=<code> (default sso_no_signed_in_core)
+//   sso=signing|signing-through|signed|failed  the single sign-on of the active core (`delegation` of its row of the list
+//                         of cores); failed takes ssocode=<code> (default sso_no_signed_in_core)
+//   ssoother=signing|signed|failed  the same for the first core that is not the active one (with cores=many)
 //   linkdown=wss          with cores=many: the link to the WSS core broke and is being linked again
 //   link=<code>           the link to the core in use failed with this code (`cores.link.<code>`)
 //   dialog=cores          the settings opened at the list of cores (as the core indicator of the status bar opens them)
@@ -157,7 +158,7 @@ import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { outcomeOf } from '../audit'
-import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
+import type { AgentEnded, AgentView, AppState, AuditFilter, CoreRow, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
 import { services } from '../services'
 import { setShownCore, shownCore } from '../api'
 import { itemKey } from '../cores'
@@ -307,20 +308,28 @@ if (q.get('linkdown') === 'wss')
   )
 /** The core whose questions and holds the preview shows (`askcore=wss`), else the active core. */
 const askCore = q.get('askcore') === 'wss' ? F.coreWss.id : null
+/** Whether a command about the lists of agents and sessions goes to the active core (no `coreId`, or its own). */
+const ownLists = (args: Record<string, unknown>) => ((args.coreId as string | undefined) ?? coresList.active) === coresList.active
 /** Whether a command about the questions goes to the core that asks (its `coreId`, else the active core). */
 const asksHere = (args: Record<string, unknown>) => ((args.coreId as string | undefined) ?? coresList.active) === (askCore ?? coresList.active)
 /** The single sign-on of the active core (`sso=`). */
 const ssoParam = q.get('sso')
-const delegation: AppState['delegation'] =
-  ssoParam === 'signing'
+const delegationOfParam = (param: string | null): CoreRow['delegation'] =>
+  param === 'signing'
     ? { state: 'signing_in', through: null, code: null }
-    : ssoParam === 'signing-through'
+    : param === 'signing-through'
       ? { state: 'signing_in', through: 'local', code: null }
-      : ssoParam === 'signed'
+      : param === 'signed'
         ? { state: 'signed_in', through: 'local', code: null }
-        : ssoParam === 'failed'
+        : param === 'failed'
           ? { state: 'failed', through: 'local', code: q.get('ssocode') ?? 'sso_no_signed_in_core' }
-          : null
+          : undefined
+{
+  const own = delegationOfParam(ssoParam)
+  const other = delegationOfParam(q.get('ssoother'))
+  const first = coresList.cores.find((c) => !c.active)
+  coresList.cores = coresList.cores.map((c) => (c.active && own ? { ...c, delegation: own } : c === first && other ? { ...c, delegation: other } : c))
+}
 if (q.get('login') === 'through') {
   const others = coresList.cores.filter((c) => !c.active)
   coresList.cores = coresList.cores.map((c) =>
@@ -373,7 +382,6 @@ const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppStat
     ...(coreLink(name) ? { core: coreLink(name)! } : {}),
     ...(x11Link(name) ? { core: x11Link(name)! } : {}),
     active_core: coresList.active,
-    delegation,
     work_mode: workMode,
     ...(accountName && name === 'workspace' ? { account: { id: F.ACCOUNT, name: accountName, roles: ['admin', 'operator'] } } : {}),
     ...(standalone ? { account: null } : {}),
@@ -873,10 +881,12 @@ mockIPC(
         holds = holds.filter((h) => h.id !== args.id)
         void emit('approvals', holds, askCore ?? undefined)
         return null
+      // A core that is not the active one (a command's `coreId`) has its own lists: none in the preview, except under
+      // `askcore=wss`, where the WSS core has the first launch and the first session.
       case 'agents_list':
-        return agents
+        return ownLists(args) ? agents : askCore === args.coreId ? agents.slice(0, 1) : []
       case 'sessions_list':
-        return sessions
+        return ownLists(args) ? sessions : askCore === args.coreId ? sessions.slice(0, 1) : []
       case 'session_pause':
       case 'session_resume':
         sessions = sessions.map((s) => (s.name === args.name ? { ...s, paused: cmd === 'session_pause' ? { by: F.ACCOUNT, since_ms: Date.now() } : null } : s))

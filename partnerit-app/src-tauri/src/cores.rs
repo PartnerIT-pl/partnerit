@@ -26,14 +26,17 @@
 //!   With no core at all the page shows the registration (`Screen::CoreSetup`).
 //! - **Each row** of the list says the state of its core's link (`link`, the form of `LinkState`; absent while the
 //!   window holds no link to it) and, in the server mode, its login (`login`: `signed_in` with the account's name and
-//!   the core a delegation came `through`, `signed_out`, or `needs_login` when no linked core could sign it in).
+//!   the core a delegation came `through`, `signed_out`, or `needs_login` when no linked core could sign it in) and
+//!   the state of its single sign-on by delegation (`delegation`: `signing_in`, `signed_in` or `failed`, with the core
+//!   it goes `through` and the `code` of a failure; absent while none was tried). This is the one place the page reads
+//!   it from, for the active core as for any other.
 //!
 //! Commands of the page: `cores_list`, `cores_detect`, `core_register_wss`, `core_register_ssh`, `core_register_rdp`,
 //! `core_set_forwarding`, `core_set_connect_at_start`,
 //! `core_unregister`, `core_activate`, `core_link_retry`; the event `cores-changed` carries the same view as `cores_list` whenever it
 //! changes.
 
-use crate::app_state::{ApiErrorOut, Controller};
+use crate::app_state::{ApiErrorOut, Controller, Delegation};
 use crate::core_link::{Endpoint, LinkState, LocalCore, PageError};
 use base64::Engine as _;
 use partnerit_link::pairing::PAIRING_TIME_LIMIT;
@@ -494,6 +497,10 @@ pub struct Row {
     /// The core's login in the server mode, as the window knows it (see the module).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login: Option<Value>,
+    /// The window's single sign-on of the core by delegation from another core of the list (`sso.rs`), server mode
+    /// only; absent while the window has not tried it on this core.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<Delegation>,
 }
 
 /// The view of `cores_list` and the event `cores-changed`.
@@ -526,6 +533,7 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
             connect_at_start: true,
             link: None,
             login: None,
+            delegation: None,
         });
     }
     for e in &file.cores {
@@ -548,6 +556,7 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
             connect_at_start: e.connect_at_start,
             link: None,
             login: None,
+            delegation: None,
         };
         match &e.address {
             Address::Wss { host, port, account, .. } => {
