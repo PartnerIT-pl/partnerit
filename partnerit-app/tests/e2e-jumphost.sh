@@ -82,7 +82,14 @@
 #                interface for the whole case holds no packet that is not of the SSH link to the jumphost; the audit
 #                records the session as local; with the window gone, a call is refused at once with
 #                `web_window_detached`. Not covered: the person's headed browser and its files (the window's own code).
-#   agent        a real `claude -p` on the jumphost: SKIPPED (no Claude Code login can be put in the container).
+#   agent        a real `claude -p` (paid, one short Haiku run) uses the tools of the jumphost's core: a window that plays
+#                the person starts an agent launch on the core, whose CLI end on the jumphost is
+#                tests/jumphost/relayed-claude.py; Claude Code runs on this workstation, where it is signed in, with the
+#                core's arguments, and the core's MCP and hook commands run unchanged on the jumphost over `ssh`
+#                (tests/jumphost/workstation-claude.py; no credential goes into a container). The agent connects to the
+#                SSH target and runs `uptime` there; the jumphost core's audit holds both tool calls under the launch's
+#                conversation, finished `ok`, and the launch as guarded; the token file was consumed on the jumphost.
+#                Skipped when `claude` is not on this computer's PATH. The run is logged in tmp/e2e-jumphost/paid-runs.log.
 #   sso          single sign-on over the real SSH link: the window's own core (in the client container) is signed in
 #                interactively against a test server built from the working tree; the window client opens a second
 #                link, over the system `ssh`, to the account's core on the jumphost and signs it in by delegation
@@ -1166,12 +1173,106 @@ case_web_local() {
   stop_core operator
 }
 
-# agent: a real `claude -p` on the jumphost reads `uptime` of a target through the core. It cannot run here: the
-# container has no Claude Code and no credential for it, and no credential may be copied in (the project rule: the
-# owner's secrets stay out of test data). The case is skipped, with this reason. The stand-in agent of the no-window
-# and core-killed cases (tests/jumphost/stand-in-claude.py) is not that agent: it makes no model call.
+# agent: a real `claude -p` uses the tools of the jumphost's core. Claude Code is signed in only on this workstation and no
+# credential may go into a container, so its CLI process runs here (tests/jumphost/workstation-claude.py says how and
+# why that differs from the product), with the launch the core prepared: the core starts its launch as usual, the CLI
+# it starts on the jumphost is tests/jumphost/relayed-claude.py (which records the core's arguments and keeps the launch
+# alive), and the core's MCP and hook commands run unchanged on the jumphost over `ssh` with the bed's key. The test
+# asserts on the jumphost core's audit, not on the agent's answer.
+PAID_LOG="$APP/tmp/e2e-jumphost/paid-runs.log"
+# jh_ssh: the ssh command, from this workstation, to the operator's account on the jumphost, one word per line (the
+# bed's own key; no user configuration, no agent forwarding, the jumphost's host key not kept).
+jh_ssh() {
+  printf '%s\n' ssh -F /dev/null -T -p "$CORE_SSH_PORT" -i "$WORK/operator-key" -o IdentitiesOnly=yes -o BatchMode=yes \
+    -o ForwardAgent=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR operator@127.0.0.1
+}
+# audit_records <kind> [conversation]: the operator core's audit records of the kind (of that conversation), one JSON
+# object per line.
+audit_records() { operator_audit | python3 -c 'import json,sys
+for l in sys.stdin:
+    try:
+        r = json.loads(l)
+    except ValueError:
+        continue
+    if r.get("kind") == sys.argv[1] and (len(sys.argv) < 3 or r.get("conversation") == sys.argv[2]):
+        print(json.dumps(r))' "$@"; }
+# launch_arg <option>: the value the core gave its CLI for the option.
+launch_arg() { python3 -c 'import json,sys; a=json.load(open(sys.argv[1]))["argv"]; print(a[a.index(sys.argv[2])+1])' "$WORK/agent/argv.json" "$1"; }
 case_agent() {
-  echo "# SKIPPED: the agent case needs Claude Code logged in inside the jumphost container; none can be put there"
+  local w1 launch launch_dir conv prompt res started finished file ssh_cmd
+  if ! command -v claude >/dev/null 2>&1; then
+    echo "# SKIPPED: the agent case needs Claude Code (claude) signed in on this computer; it is not on the PATH"
+    return 0
+  fi
+  use_core td || return 1
+  docker cp "$APP/tests/jumphost/relayed-claude.py" "$C_CORE:/usr/local/bin/claude" >/dev/null || return 1
+  jh_exec chmod 755 /usr/local/bin/claude || return 1
+  jh_as operator sh -c 'rm -rf ~/relay ~/ag*.key' >/dev/null 2>&1
+  rm -rf "$WORK/agent" && mkdir -p "$WORK/agent/files" "$WORK/agent/cwd"
+  stop_core operator
+  prompt="Use only the PartnerIT MCP tools. First call tmux_ssh_connect with target tester@$IP_SSHD. Then call tmux_ssh_run in that session with the command uptime. Answer with the output line of uptime and nothing else."
+  # A window that plays the person (it accepts the target's host key and types its password) starts the launch on the
+  # core and stays attached while the agent works.
+  jhwin --key /home/operator/ag1.key local "${PERSON[@]}" \
+    --call test_agent_start "$(python3 -c 'import json,sys; print(json.dumps({"request":{"cli":"claude","directory":"","cols":120,"rows":30},"prompt":sys.argv[1]}))' "$prompt")" \
+    --hold 240 >"$WORK/ag1.json" 2>&1 &
+  w1=$!
+  for _ in $(seq 60); do jh_as operator test -s /home/operator/relay/argv.json && break; sleep 0.5; done
+  launch=$(jh_as operator cat /home/operator/relay/argv.json 2>/dev/null)
+  check "agent: the core started its launch, and the launch's CLI on the jumphost got the core's arguments" \
+    bash -c '[[ "$1" == *--mcp-config* && "$1" == *--settings* && "$1" == *tmux_ssh_connect* ]]' _ "$launch" \
+    || { show "$launch"; kill "$w1" 2>/dev/null; wait "$w1" 2>/dev/null; show "$(cat "$WORK/ag1.json")"; return 1; }
+  printf '%s' "$launch" >"$WORK/agent/argv.json"
+  launch_dir=$(dirname "$(launch_arg --mcp-config)")
+  # The three launch files the arguments name; the token and the hook key stay in the launch directory.
+  for file in mcp.json settings.json instructions.md; do
+    jh_as operator cat "$launch_dir/$file" >"$WORK/agent/files/$file" \
+      || { fail "agent: the launch file $file could not be read"; kill "$w1" 2>/dev/null; return 1; }
+  done
+  mkdir -p "$(dirname "$PAID_LOG")" && echo "$(date -Is) claude agent (e2e-jumphost)" >>"$PAID_LOG"
+  mapfile -t ssh_cmd < <(jh_ssh)
+  echo "# agent: a paid claude -p run (haiku) on this workstation, its MCP server and hooks on the jumphost"
+  "${LIM[@]}" python3 "$APP/tests/jumphost/workstation-claude.py" --launch "$WORK/agent/argv.json" --files "$WORK/agent/files" \
+    --workdir "$WORK/agent/cwd" --out "$WORK/agent/result.json" --model haiku --max-turns 8 --max-budget-usd 0.50 --timeout 300 \
+    -- "${ssh_cmd[@]}" >/dev/null 2>"$WORK/agent/runner.err"
+  res=$(cat "$WORK/agent/result.json" 2>/dev/null)
+  check "agent: claude -p finished without an error" is false "$res" is_error \
+    || { show "$res"; show "$(cat "$WORK/agent/runner.err" "$WORK/agent/result.json.stderr" 2>/dev/null)"; }
+  echo "# agent: turns $(jget "$res" num_turns), cost USD $(jget "$res" total_cost_usd)"
+  # The bridge on the jumphost read the one-time token and removed its file; the launch (its hook key) still lives.
+  check "agent: the launch's token was consumed on the jumphost (the MCP bridge ran there)" \
+    bash -c 'docker exec -u operator "$1" sh -c "! test -e \"$2/mcp.token\" && test -e \"$2/hook.key\""' _ "$C_CORE" "$launch_dir"
+  check "agent: no launch credential was copied to the workstation" bash -c '! ls "$1" | grep -qE "token|key"' _ "$WORK/agent/files"
+  # The launch ends as a CLI would end, then the window goes.
+  jh_as operator touch /home/operator/relay/stop
+  sleep 2
+  kill "$w1" 2>/dev/null; wait "$w1" 2>/dev/null
+
+  conv=$(audit_records agent_launched | python3 -c 'import json,sys
+for l in sys.stdin:
+    r = json.loads(l)
+    if r["data"].get("cli") == "claude":
+        print(r.get("conversation", "")); break')
+  check "agent: the audit records the launch (agent_launched, cli claude) with its conversation" bash -c '[ -n "$1" ]' _ "$conv" \
+    || show "$(operator_audit | tail -5)"
+  check "agent: the launch ran guarded (its session-start hook and MCP initialisation reached the core)" \
+    bash -c '[[ "$1" == *"\"guarded\": true"* || "$1" == *"\"guarded\":true"* ]]' _ "$(audit_records agent_launched "$conv")"
+  started=$(audit_records tool_call_started "$conv")
+  finished=$(audit_records tool_call_finished "$conv")
+  echo "# agent: the jumphost core's audit records of the launch's tool calls:"
+  printf '%s\n%s\n' "$started" "$finished" | grep -v '^$' | sed 's/^/#   /'
+  check "agent: the core recorded the agent's tmux_ssh_connect (tool_call_started, the launch's conversation)" \
+    python3 -c 'import json,sys; sys.exit(0 if any(json.loads(l)["data"]["tool"] == "tmux_ssh_connect" for l in sys.argv[1].splitlines()) else 1)' "$started"
+  check "agent: the core recorded the agent's tmux_ssh_run of uptime (tool_call_started, the launch's conversation)" \
+    python3 -c 'import json,sys
+ok = any(r["data"]["tool"] == "tmux_ssh_run" and "uptime" in r["data"].get("arguments_summary", "") for r in map(json.loads, sys.argv[1].splitlines()))
+sys.exit(0 if ok else 1)' "$started"
+  check "agent: both calls finished ok (tool_call_finished, status ok)" python3 -c 'import json,sys
+done = {r["data"]["tool"] for r in map(json.loads, sys.argv[1].splitlines()) if r["data"]["outcome"].get("status") == "ok"}
+sys.exit(0 if {"tmux_ssh_connect", "tmux_ssh_run"} <= done else 1)' "$finished"
+  check "agent: the agent's answer has the target's uptime (load average)" has "load average" "$res" result || show "$res"
+  check "agent: the target's password is in no audit record" bash -c '! docker exec -u operator "$1" sh -c "grep -rqsF -- \"$2\" ~/.local/share/partnerit-core"' _ "$C_CORE" "$TARGET_PASSWORD"
+  stop_core operator
 }
 
 # ---- sso (9.14b): single sign-on over a real SSH link
@@ -1337,10 +1438,10 @@ sso_checks() {
 }
 
 bed_up || { echo "FAIL: the test bed did not come up"; docker ps -a --filter 'name=^partnerit-jh-' --format '#   {{.Names}} {{.Status}}'; exit 1; }
-if want client || want wss || want wss-accounts || want ssh || want x11 || want ssh-password || want sso || want no-window || want core-killed || want negative || want display || want web || want web-local; then
+if want client || want wss || want wss-accounts || want ssh || want x11 || want ssh-password || want sso || want no-window || want core-killed || want negative || want display || want web || want web-local || want agent; then
   { build_programs && install_programs; } || { echo "FAIL: the programs could not be installed"; exit 1; }
 fi
-if want no-window || want core-killed || want display || want web || want web-local; then
+if want no-window || want core-killed || want display || want web || want web-local || want agent; then
   build_td_core || { echo "FAIL: the core with the test-driver feature could not be built"; exit 1; }
 fi
 
@@ -1358,7 +1459,7 @@ run_case negative case_negative
 run_case display case_display
 run_case web case_web
 run_case web-local case_web_local
-if want agent; then case_agent; else echo "# case agent skipped (PARTNERIT_E2E_ONLY)"; fi
+run_case agent case_agent
 
 echo "# done: $PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]
