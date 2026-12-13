@@ -15,7 +15,7 @@
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow } from '../api'
-import { activeCore, coreErrorText, coreLabel, coreShortName, cores, linkShort, linkTone } from '../cores'
+import { activeCore, coreErrorText, coreLabel, coreShortName, cores, linkShort, linkTone, namedText } from '../cores'
 import { has } from '../features'
 import { withKeys } from '../keyboard'
 import { announce, notify } from '../notify'
@@ -156,9 +156,9 @@ async function choose(row: CoreRow): Promise<void> {
   if (row.active) return
   try {
     await coresApi.activate(row.id)
-    announce(t('cores.list.switched', { name: coreShortName(t, row) }))
+    announce(namedText(t, 'cores.list.switched', row, 'name'))
   } catch (e) {
-    notify({ key: 'core-switch', tone: 'danger', icon: 'alert', title: t('cores.menu.failed', { name: coreShortName(t, row) }), text: coreErrorText(t, te, asApiError(e)), testid: 'toast-core-switch' })
+    notify({ key: 'core-switch', tone: 'danger', icon: 'alert', title: namedText(t, 'cores.menu.failed', row, 'name'), text: coreErrorText(t, te, asApiError(e)), testid: 'toast-core-switch' })
   }
 }
 
@@ -199,7 +199,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
         >
           <Icon name="server" />
           <span class="status-label">{{ t('cores.indicator.label') }}:</span>
-          <span class="truncate core-indicator-name" data-testid="core-indicator-name">{{ core.transport === 'local' ? t('cores.indicator.local') : coreLabel(t, core) }}</span>
+          <span class="truncate core-indicator-name" data-testid="core-indicator-name">{{ coreLabel(t, core) }}</span>
           <span v-if="state.core?.state !== 'linked'" data-testid="core-indicator-state"> · {{ linkShort(t, state.core) }}</span>
           <Icon name="chevronDown" class="core-indicator-chevron" />
         </button>

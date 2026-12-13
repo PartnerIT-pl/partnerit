@@ -21,6 +21,7 @@ import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type ApiError, type CoresView } from '../api'
 import { codeChars, codeComplete, codeGroups, coreErrorText, cores, localListed } from '../cores'
 import { clearSshLinkNotice, sshLink } from '../ssh-link'
+import CoreForwardingFields, { type X11Choice } from './CoreForwardingFields.vue'
 import SshLinkNotice from './SshLinkNotice.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -70,7 +71,7 @@ const wss = reactive({
   behindProxy: props.preset?.behindProxy ?? false,
   connectAtStart: props.preset?.connectAtStart ?? false,
 })
-const ssh = reactive({ name: '', destination: '', options: '', x11: false, agent: false, connectAtStart: false })
+const ssh = reactive({ name: '', destination: '', options: '', x11: 'off' as X11Choice, agent: false, connectAtStart: false })
 const errors = reactive<Partial<Record<FieldName, string>>>({})
 /** The fields the person has typed in: a field is checked on leaving only after that. */
 const edited = new Set<FieldName>()
@@ -285,7 +286,8 @@ async function addSsh(): Promise<void> {
       name: ssh.name.trim() || undefined,
       destination: ssh.destination.trim(),
       options: optionLines(),
-      forwardX11: ssh.x11,
+      forwardX11: ssh.x11 !== 'off',
+      x11Trusted: ssh.x11 === 'trusted',
       forwardAgent: ssh.agent,
       activate: props.activate,
       connectAtStart: ssh.connectAtStart,
@@ -559,27 +561,7 @@ const title = computed(() =>
         </label>
         <p id="core-ssh-at-start-hint" class="field-hint">{{ t('cores.register.atStartHint') }}</p>
       </div>
-      <fieldset class="setting-set">
-        <legend>{{ t('cores.register.ssh.forwarding') }}</legend>
-        <div class="setting-choice">
-          <label class="choice">
-            <input v-model="ssh.x11" type="checkbox" aria-describedby="core-x11-hint" data-testid="core-forward-x11" />
-            <span>{{ t('cores.register.ssh.x11') }}</span>
-          </label>
-          <p id="core-x11-hint" class="field-hint" :data-tone="ssh.x11 ? 'warning' : undefined">
-            <Icon v-if="ssh.x11" name="alert" />{{ t('cores.register.ssh.x11Hint') }}
-          </p>
-        </div>
-        <div class="setting-choice">
-          <label class="choice">
-            <input v-model="ssh.agent" type="checkbox" aria-describedby="core-agent-hint" data-testid="core-forward-agent" />
-            <span>{{ t('cores.register.ssh.agent') }}</span>
-          </label>
-          <p id="core-agent-hint" class="field-hint" :data-tone="ssh.agent ? 'warning' : undefined">
-            <Icon v-if="ssh.agent" name="alert" />{{ t('cores.register.ssh.agentHint') }}
-          </p>
-        </div>
-      </fieldset>
+      <CoreForwardingFields v-model:x11="ssh.x11" v-model:agent="ssh.agent" id-base="core-register" />
     </template>
 
     <p v-if="problem" ref="problemEl" class="message" data-tone="danger" role="alert" tabindex="-1" data-testid="core-register-problem">

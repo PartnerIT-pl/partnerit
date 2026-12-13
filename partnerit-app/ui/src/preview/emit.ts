@@ -26,6 +26,7 @@ const CORE_EVENTS = new Set([
   'file-transfer',
   'web-download',
   'display_sessions',
+  'core-x11-notice',
 ])
 
 export function emit(event: string, payload?: unknown, core?: string): Promise<void> {

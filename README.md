@@ -102,14 +102,14 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server, its own data) or "server", chosen at the first start, changeable in the settings | works on Linux |
-| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH (the system `ssh`, pairing by itself over the login); removing a core revokes the window's key on it | in progress: the list, pairing, linking over WSS and over SSH, several cores linked at once with every command, terminal, view, question and event routed by its core, the work-mode rule and the revocation work and are tested; the registration (with linking a core at every start), the list in the settings with each core's link, start and login, the menu of cores in the status bar, the core's name on tabs, questions, holds and the lists of the core in use, and the dialog for `ssh`'s questions while a core links over SSH are built and checked in the page's preview, not yet in a window test with two linked cores; "end all and stop" is not built, and whether a registered core links at every start or its forwardings cannot be changed yet (remove the core and add it again) |
+| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH (the system `ssh`, pairing by itself over the login); removing a core revokes the window's key on it | in progress: the list, pairing, linking over WSS and over SSH, several cores linked at once with every command, terminal, view, question and event routed by its core, the work-mode rule and the revocation work and are tested; the registration (with linking a core at every start), the list in the settings with each core's link, start and login, the menu of cores in the status bar, the core's name on tabs, questions, holds and the lists of the core in use, and the dialog for `ssh`'s questions while a core links over SSH are built and checked in the page's preview, not yet in a window test with two linked cores; the forwarding of an SSH core (X11 off, untrusted or trusted, and the SSH agent) is chosen in the registration and changed from the core's row ("Forwarding…", applied at the next link, with "Link again now"); the local core is named "This computer" everywhere; "end all and stop" is not built, and whether a registered core links at every start cannot be changed yet |
 | Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in on the server's own page in the window's login view, whose only route to the server is the core's relay; one login signs in every further core by delegation (single sign-on), each delegation signed with the window's key | in progress: works on Linux with the local core; single sign-on is tested between two local cores and against the test server, and over a real SSH link to a jumphost core (the jumphost core's audit records its login with the method `delegated`), not over a WSS link; its state (signing in through which core, signed in, or why it failed) is shown on the login screen and on the core's row of the list of cores; Windows and macOS are not tested |
 | Agents in terminals | the agent's CLI started by the application, with the application's tools | works on Linux |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
 | `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and a Windows 11 virtual machine (local account); not against Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC compiled into the application, directly or through an SSH tunnel | in progress: tested against TigerVNC, never against a macOS or Windows VNC server |
 | `tmux_web_*` | a browser in the window for a system's web panels, driven by the agents with the same guards | in progress: tested against local test pages only |
-| Files and clipboard over the link | a file of your computer goes to a web session of the core for its file chooser, a kept web download comes to your computer, and the clipboard text of RDP, VNC and display sessions goes both ways; text going to a session passes secret detection, and a file or a clipboard text is recorded by its name and size or its length, never its content | in progress: the link's `files.put` and `files.get` (in pieces with the link's credit, 256 MiB at most, an interrupted transfer leaves no partial file), the core's side, the window's commands (`files_put`, `files_get`, `files_cancel` and the event `file-transfer`) and the clipboard commands are built and tested without a browser; the window's dialogs for the file chooser, the download question and saving a kept download show the progress and the refusal texts, and take full paths typed or dropped on the window (not the system's file dialog); the clipboard has no buttons in the desktop views yet, and the transfer was not run through a real web session and a link between two computers |
+| Files and clipboard over the link | a file of your computer goes to a web session of the core for its file chooser, a kept web download comes to your computer, and the clipboard text of RDP, VNC and display sessions goes both ways; text going to a session passes secret detection, and a file or a clipboard text is recorded by its name and size or its length, never its content | in progress: the link's `files.put` and `files.get` (in pieces with the link's credit, 256 MiB at most, an interrupted transfer leaves no partial file), the core's side, the window's commands (`files_put`, `files_get`, `files_cancel` and the event `file-transfer`) and the clipboard commands are built and tested without a browser; the window's dialogs for the file chooser, the download question and saving a kept download show the progress and the refusal texts, and choose files through the system's file dialogs or by dropping them on the window; the clipboard has no buttons in the desktop views yet, and the transfer was not run through a real web session and a link between two computers |
 | Display sessions | programs with a graphical interface that an agent or the person starts on a core the window reaches over SSH, WSS or RDP appear in a desktop the core owns (TigerVNC `Xvnc` on Linux), read by the core's own VNC client | in progress: the core's side works on Linux (tested with Xvnc on this workstation); the window lists them in the sessions panel and shows one in a tab or a separate window (checked in the page's preview, not yet against a real core); the Windows source is not built |
 | `tmux_display_*` | an agent starts a program with a window in its conversation's display session, sees it in screenshots with a grid and operates it, with the same lease, guards, approval gate and audit as the RDP and VNC tools | in progress: works on Linux against `Xvnc` in the core's tests; not yet run by an agent CLI, and the window does not list the programs' terminals yet |
 | Sessions panel | who holds which session, the last command, background jobs, pausing the agents to take the keyboard | works for SSH, RDP, VNC and web sessions |
@@ -235,15 +235,15 @@ that is removed when the session ends. Every site new to a session, a certificat
 HTTP login are questions in the window, and their answers never reach the agent. The agents read the page as text and
 click, type, select and answer dialogs; a click on Delete and the like waits for the approval panel with a picture of
 the element; secrets on a page are redacted and recorded. "Show page" opens the page in a tab where you can take
-control (Ctrl+Shift+D). A page's file chooser and a download are questions. For the file chooser you name files of your
-computer by their full path, or drop them from your file manager onto the window; Upload sends them over the link to the
+control (Ctrl+Shift+D). A page's file chooser and a download are questions. For the file chooser, "Choose files…" opens the
+system's file dialog (or drop files from your file manager onto the window); Upload sends them over the link to the
 core one by one with their progress (up to 256 MiB each, in pieces, one audit record per file, never its content), and a
 refused file says why (too large, with the limit; not a file; not found). A download you keep waits on the core and is
-listed in the page's tab under "Downloads kept on the core"; "Save to this computer" asks for the full path of the new
-file (the folder used last is filled in), shows the progress with Stop, and offers Replace when a file is already there.
-In progress: the dialogs choose files by typed path and by dropping them, not through the system's file dialog (the
-window has no dialog plugin yet), and the transfers were not run through a real web session and a link between two
-computers. Tested on Linux against local test pages only.
+listed in the page's tab under "Downloads kept on the core"; "Save to this computer" opens the system's save dialog
+(in the folder used last, with the file's name), which asks before it replaces a file; the row shows the progress with
+Stop, and offers Replace when a file appeared there meanwhile. In progress: the system's dialogs were checked in the
+page's preview only, not yet opened in a running window, and the transfers were not run through a real web session and
+a link between two computers. Tested on Linux against local test pages only.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-browser-dark.png">
@@ -340,7 +340,7 @@ The Linux collectors are verified in Debian and Rocky Linux containers; the Free
 and the Windows ones over RDP were run on Windows 11 with an account without an administrator's rights, so the one that
 needs those rights (`windows.features`) was not run on a real host yet. The Systems view shows each system's generated
 `ARCHITECTURE.md` (with the agents' facts), its facts as data, its notes and the collection settings. The Facts tab
-lists, per host, what agents recorded (source, channel and session, date, basis), with any fact that disagrees with a
+lists, per host, what agents recorded (what it is about, source, channel and session, date, basis), with any fact that disagrees with a
 collected value first and marked as a conflict, its tab counting the conflicts; "Show the collected fact" moves to the
 collector's value, which wins. The collected facts follow as a table of item, value, collector with its exact command,
 and the date. A value with detected secrets shows their markers and says how many. The agents' facts travel to the
@@ -392,8 +392,8 @@ over SSH with the destination and `ssh_config` options (the window runs the syst
 partnerit-core stdio`; `partnerit-core` must be on the path of the account's non-interactive logins on the jumphost, and
 the first link pairs by itself in that same SSH login, so you type no code and answer `ssh`'s password or passphrase
 question once; agent forwarding and X11 forwarding are per-core settings, both off
-unless you turn them on; the command `core_set_forwarding` changes them for a registered core and they apply at the next
-link of that core, see "X11 forwarding" below). `ssh`'s questions (the jumphost's host key with its fingerprint, the password, a key's
+unless you turn them on in the registration; "Forwarding…" on the core's row in the settings changes them for a
+registered core and they apply at the next link of that core, see "X11 forwarding" below). `ssh`'s questions (the jumphost's host key with its fingerprint, the password, a key's
 passphrase, a one-time code, a confirmation) open as a dialog on whatever screen is shown, also over the workspace while
 a broken link is linked again; Escape cancels, and the answer goes only to `ssh`. A security key waiting for a touch is
 said under the line that tells the link is being made. When a link over SSH fails, the window says why (the login or
@@ -692,8 +692,8 @@ session is resumed, the page keeps its workspace meanwhile, terminals keep their
 with their history (up to 10000 rows), desktop views are opened again, and the page is told when it missed events and
 which steps the core refused meanwhile. A wrong or used token opens a new session. Linking again never pairs, so a key
 revoked meanwhile stays revoked. A second window with a paired key takes the core over: the core tells the first window
-before it ends that link, and the first window shows that another window has the core, naming that window and how it is
-linked when the core says so, and does not link again by itself until the person uses the core there again. The values
+before it ends that link, and the first window shows that another window has the core (also when it was on the login
+screen), naming that window and how it is linked when the core says so, and does not link again by itself until the person uses the core there again. The values
 that belong to a link (the desktop values of a local window) are given to programs only while that link is the current
 one. Every link is an audit record: `core_link_opened`, `core_link_resumed`, `core_link_taken_over` and
 `core_link_closed`. While a broken link is linked again, a band over the workspace counts down to the next try and
@@ -729,8 +729,12 @@ to the core, which gives it only to the terminals the person opens from that lin
 one; agent launches and the tools' `ssh` never get it, and a terminal opened from a link that a newer one has replaced
 gets none (display numbers are reused, so a stale `DISPLAY` could reach the next link's screen). The jumphost needs
 `xauth` and `X11Forwarding yes` in its `sshd`. Changing a registered core's forwarding (`core_set_forwarding`) applies at
-its next link, also the window's reconnect after a break; "Try again" links it at once. Status: the logic and the commands
-work; their place in the interface is still to come. Tested with a test X server (Xvfb with `-auth` and `-noreset`) in
+its next link, also the window's reconnect after a break. In the interface the choice (off, untrusted, trusted, with the
+warning for trusted) is part of the SSH registration and of the dialog "Forwarding…" on the core's row in the settings;
+after a change the row says it applies at the next link and offers "Link again now". The row says whether the link that
+is up forwards X11 or brought no display, and a link that brought none shows a warning band in the workspace with why
+and a way to the settings. Status: the logic and the commands work and are tested; the interface was checked in the
+page's preview, not yet in a window run against a jumphost. Tested with a test X server (Xvfb with `-auth` and `-noreset`) in
 `tests/e2e-jumphost.sh`, case `x11`. A Windows workstation needs its own X server (VcXsrv or X410); not verified.
 
 Where a display session is shown: the sessions panel lists the core's display sessions after its other sessions (whose
@@ -743,15 +747,17 @@ programs at their own size under one bar that names them and the core, with no d
 brings it back. The choice is remembered per program (by the program's file name, `display-places.json` in the window's
 settings directory). The core's `display_resize {name, width, height}` sets a display's size (RandR through `xrandr` on
 Linux, from `x11-xserver-utils`), so a window can have the size of its program. Status: in progress. The tab, the window
-and the rows were checked in the page's preview with a simulated core, not yet with a real `Xvnc` in the running window;
+and the rows were checked in the page's preview with a simulated core, not yet with a real `Xvnc` in the running window.
+A tab and a row are named by the programs started in the session ("gedit, firefox"; the row also says whose programs
+they are), and by their owner while no program is named;
 nothing yet measures the program's windows to size the display by itself, and a disconnected Windows
 session cannot be reconnected from the window.
-The page tells the window when it closes a display tab (`display_tab_closed {name, coreId}`), so `display_places`
-forgets it. A separate window is titled "`<program>` – `<core name>` – PartnerIT" (the local core has no name:
+The page tells the window when the person closes a display tab (`display_tab_closed {name, coreId}`), so
+`display_places` forgets it. A separate window is titled "`<program>` – `<core name>` – PartnerIT" (the local core has no name:
 "`<program>` – PartnerIT"). The core's list of display sessions names each program it started (`programs: [{terminal,
-program}]`, the executable's file name). The window offers the system dialogs for choosing files (`tauri-plugin-dialog`,
-`pickFiles()` and `pickSavePath()` in `ui/src/dialogs.ts`, allowed for the main window only); the interface does not use
-them yet.
+program}]`, the executable's file name); the first program's name is the key of the remembered choice. The window offers
+the system dialogs for choosing files (`tauri-plugin-dialog`, `pickFiles()` and `pickSavePath()` in `ui/src/dialogs.ts`,
+allowed for the main window only); the web session's file chooser and saving a kept download use them.
 
 An agent sees and operates its conversation's display session only through the `tmux_display_*` tools:
 `tmux_display_open`, `tmux_display_run`, `tmux_display_screenshot`, `tmux_display_click`, `tmux_display_type`,

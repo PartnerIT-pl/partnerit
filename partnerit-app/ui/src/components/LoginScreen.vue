@@ -21,7 +21,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, coresApi } from '../api'
 import { ui } from '../panels'
-import { activeCore, coreErrorText, coreLabel, cores, delegationShown, delegationText } from '../cores'
+import { activeCore, coreErrorText, coreLabel, cores, delegationShown, delegationText, namedText } from '../cores'
 import { useNextTry } from '../link'
 import { announce } from '../notify'
 import SshLinkNotice from './SshLinkNotice.vue'
@@ -87,7 +87,8 @@ const sso = computed(() => {
 // A notice this page does not know yet is left out rather than shown as its key.
 const noticeText = computed(() => {
   const code = state.value.notice
-  return code && te(`login.notice.${code}`) ? t(`login.notice.${code}`, { core: coreName.value }) : null
+  if (!code || !te(`login.notice.${code}`)) return null
+  return code === 'core_needs_login' ? namedText(t, 'login.notice.core_needs_login', core.value) : t(`login.notice.${code}`)
 })
 // A code this page does not know yet still gets words, not its key.
 const errorTextLogin = computed(() => {
@@ -169,7 +170,7 @@ function showView() {
       </header>
       <p class="muted">{{ t('login.intro') }}</p>
       <p v-if="showCore" class="login-core" data-testid="login-core" :data-core="core!.id">
-        <Icon name="server" /><span>{{ t('login.throughCore', { core: coreName }) }}</span>
+        <Icon name="server" /><span>{{ namedText(t, 'login.throughCore', core) }}</span>
       </p>
       <section v-if="retry" class="message login-link" data-tone="warning" aria-labelledby="login-link-title" data-testid="login-link-down" :data-attempt="retry.attempt" :data-busy="linking">
         <Icon name="refresh" />

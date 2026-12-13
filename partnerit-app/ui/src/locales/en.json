@@ -17,7 +17,8 @@
       "offline_grace": "The server could not be reached for too long, so the session ended. Log in again when the server is available.",
       "expired_no_refresh": "Your login has expired. Log in again.",
       "server_needed": "Your login has expired and the server cannot be reached. The server is needed to continue.",
-      "core_needs_login": "The PartnerIT core “{core}” needs a new login: its login has ended, and no other core could sign it in. Log in again."
+      "core_needs_login": "The PartnerIT core “{core}” needs a new login: its login has ended, and no other core could sign it in. Log in again.",
+      "core_needs_loginLocal": "The PartnerIT core on this computer needs a new login: its login has ended, and no other core could sign it in. Log in again."
     },
     "error": {
       "unreachable": "The PartnerIT core cannot reach the server. Check the address, and that the core's computer can connect to the server.",
@@ -44,7 +45,8 @@
     "throughCore": "You log in through the PartnerIT core “{core}”.",
     "waitingHint": "The server's sign-in page is open in a separate window. If you cannot see it, bring it to the front with the button below.",
     "showView": "Show the login window",
-    "linkDown": "Log in once the link is back: the login runs through the core."
+    "linkDown": "Log in once the link is back: the login runs through the core.",
+    "throughCoreLocal": "You log in through the PartnerIT core on this computer."
   },
   "terminal": {
     "new": "New terminal",
@@ -159,7 +161,9 @@
     "through": "PartnerIT core “{core}”, signed in through “{through}”",
     "onCore": "PartnerIT core “{core}”",
     "role": "Role: {roles}",
-    "roles": "Roles: {roles}"
+    "roles": "Roles: {roles}",
+    "onCoreLocal": "PartnerIT core on this computer",
+    "throughLocal": "PartnerIT core on this computer, signed in through “{through}”"
   },
   "role": {
     "admin": "administrator",
@@ -1252,6 +1256,20 @@
         "web": "In a web panel",
         "local": "In a local shell",
         "other": "Another way"
+      },
+      "subject": {
+        "os": "Operating system",
+        "version": "Version",
+        "service": "Service",
+        "port": "Port",
+        "role": "Role",
+        "dependency": "Dependency",
+        "network": "Network",
+        "storage": "Storage",
+        "hardware": "Hardware",
+        "software": "Software",
+        "config": "Configuration",
+        "other": "Other"
       }
     }
   },
@@ -1504,22 +1522,24 @@
         "scheme": "Method"
       },
       "file": {
-        "text": "{origin} opened its file chooser. Name a file of this computer: it is sent over the link to the session's browser on the core."
+        "text": "{origin} opened its file chooser. Choose a file of this computer: it is sent over the link to the session's browser on the core.",
+        "choose": "Choose a file…",
+        "drop": "You can also drop the file from your file manager onto this window."
       },
       "files": {
-        "text": "{origin} opened its file chooser. Name one or more files of this computer: they are sent over the link to the session's browser on the core.",
+        "text": "{origin} opened its file chooser. Choose one or more files of this computer: they are sent over the link to the session's browser on the core.",
         "chosen": "Files to upload",
         "sent": "Sent",
         "sending": "Sending {name}",
         "remove": "Remove {name}",
-        "path": "File on this computer (full path)",
-        "addAnother": "Another file (full path)",
-        "add": "Add",
         "drop": "You can also drop files from your file manager onto this window.",
         "stop": "Stop sending",
         "refuse": "Send nothing",
         "upload": "Upload",
-        "uploadMany": "Upload {n} files"
+        "uploadMany": "Upload {n} files",
+        "choose": "Choose files…",
+        "chooseMore": "Add more files…",
+        "dialogTitle": "Files for {origin}"
       },
       "download": {
         "text": "{origin} started a download in the session's browser.",
@@ -1586,10 +1606,10 @@
     "linkingLocal": "Linking the PartnerIT core on this computer…",
     "unknown": "Unknown core",
     "local": {
-      "name": "Core"
+      "name": "This computer"
     },
     "transport": {
-      "local": "On this computer",
+      "local": "Locally",
       "wss": "Over the web (WSS)",
       "ssh": "Over SSH"
     },
@@ -1629,7 +1649,6 @@
     },
     "indicator": {
       "label": "Core",
-      "local": "local",
       "tip": "The PartnerIT core in use. Choose another core"
     },
     "list": {
@@ -1649,17 +1668,20 @@
       "added": "The core was added to the list.",
       "forwards": {
         "agent": "Forwards the SSH agent to the jumphost.",
-        "x11": "Forwards X11 to the jumphost.",
-        "both": "Forwards the SSH agent and X11 to the jumphost."
+        "x11": "Forwards X11 to the jumphost, untrusted.",
+        "both": "Forwards the SSH agent and X11, untrusted, to the jumphost.",
+        "none": "Forwards nothing to the jumphost.",
+        "x11Trusted": "Forwards X11 to the jumphost, trusted.",
+        "bothTrusted": "Forwards the SSH agent and X11, trusted, to the jumphost."
       },
-      "forwardsFixed": "To change this, remove the core and add it again.",
       "x11": {
         "noDisplayUntrusted": "X11 forwarding brought no display to this core. Untrusted forwarding needs the SECURITY extension in your X server, and yours does not offer it. Use trusted forwarding for this core, or open the program in a display session.",
         "noDisplayTrusted": "X11 forwarding brought no display to this core. Check that your computer runs an X server and that the jumphost's sshd allows X11 forwarding. You can open the program in a display session instead.",
         "trustedWarning": "Trusted forwarding lets programs on the jumphost read what you type and what is on your screen. Turn it on only for a jumphost you trust; untrusted forwarding is the safer choice."
       },
       "atStart": "Linked at every start of the window",
-      "whenUsed": "Linked when you use it"
+      "whenUsed": "Linked when you use it",
+      "switchedLocal": "The window now uses the core on this computer."
     },
     "register": {
       "choose": {
@@ -1718,8 +1740,6 @@
         "optionsHint": "One Key=Value per line, as in ssh_config, for example Port=2222",
         "nameHint": "Shown on the list of cores. Left empty: the destination.",
         "forwarding": "Forwarding",
-        "x11": "Forward X11",
-        "x11Hint": "Programs on the jumphost can then see what you type and what is on your screen. Turn it on only for a jumphost you trust.",
         "agent": "Forward the SSH agent",
         "agentHint": "Anyone with root on the jumphost can use your SSH keys while the link is open."
       },
@@ -1768,7 +1788,8 @@
         "only": "Confirm only if you, or someone you trust, started this pairing just now.",
         "timeout": "Without an answer, the core declines the pairing after two minutes.",
         "confirm": "Confirm the pairing",
-        "decline": "Decline"
+        "decline": "Decline",
+        "textLocal": "Another PartnerIT window has typed the pairing code of the core on this computer and asks to be let in. If you confirm, it can link this core and work with it as you do."
       },
       "window": "Window",
       "through": "Comes",
@@ -1815,10 +1836,11 @@
       "through": "Signed in through the core “{core}”",
       "signedInPlain": "Signed in",
       "signedOut": "Not signed in",
-      "needsLogin": "Needs a new login"
+      "needsLogin": "Needs a new login",
+      "signedInThroughLocal": "Signed in as {name} through the core on this computer",
+      "throughLocal": "Signed in through the core on this computer"
     },
     "tag": {
-      "local": "This computer",
       "label": "Core",
       "line": "Core: {core}"
     },
@@ -1829,7 +1851,8 @@
     "menu": {
       "group": "Core in use",
       "manage": "Manage cores…",
-      "failed": "Could not switch to “{name}”"
+      "failed": "Could not switch to “{name}”",
+      "failedLocal": "Could not switch to the core on this computer"
     },
     "sso": {
       "signingIn": "Signing in through another core…",
@@ -1863,6 +1886,32 @@
         "local": "on the core's own computer",
         "other": "linked over {transport}"
       }
+    },
+    "x11": {
+      "legend": "X11 forwarding",
+      "off": "Off",
+      "untrusted": "Untrusted (ssh -X)",
+      "trusted": "Trusted (ssh -Y)",
+      "hint": "Graphical programs you start from your terminals on the jumphost show their windows on this screen. Untrusted forwarding keeps them away from your other windows; it needs the SECURITY extension in your X server.",
+      "trustedWarning": "Trusted forwarding gives programs on the jumphost your whole X server: they can see what you type in every window and what is on your screen. Choose it only for a jumphost you trust, when untrusted forwarding brings no display.",
+      "forwarded": "X11 is forwarded on this link: graphical programs from your terminals show here.",
+      "noDisplayTitle": "X11 forwarding brought no display.",
+      "noDisplayTitleNamed": "X11 forwarding of the core {core} brought no display.",
+      "noDisplayUntrusted": "Untrusted forwarding needs the SECURITY extension in your X server, and this one has none (Xvnc, for one, has none). Choose trusted forwarding for a jumphost you trust, or start graphical programs in a display session.",
+      "noDisplayTrusted": "The jumphost set up no display: its sshd needs X11Forwarding yes and the xauth program, and this computer needs a running X server.",
+      "settings": "Forwarding settings…"
+    },
+    "forwarding": {
+      "entry": "Forwarding…",
+      "title": "Forwarding of “{name}”",
+      "text": "What the SSH link to this core forwards from this computer to the jumphost. A change applies the next time the window links the core.",
+      "save": "Save",
+      "saved": "The forwarding of “{name}” was changed. It applies the next time the window links it.",
+      "savedLinked": "The forwarding of “{name}” was changed. The link that is up keeps the old one until the core is linked again.",
+      "nextLink": "The new forwarding applies at the next link.",
+      "relink": "Link again now",
+      "relinking": "Linking again…",
+      "relinked": "“{name}” is being linked again with the new forwarding."
     }
   },
   "coreLink": {
@@ -1949,8 +1998,6 @@
     "progressUnknown": "{sent} so far",
     "cancel": "Stop",
     "tryAgain": "Try again",
-    "pathHint": "Type the full path, starting with /.",
-    "pathHintWindows": "Type the full path, starting with the drive, such as C:\\.",
     "downloads": {
       "title": "Downloads kept on the core ({n})",
       "save": "Save to this computer…",
@@ -1964,11 +2011,7 @@
       "hide": "Hide {name} from this list"
     },
     "save": {
-      "title": "Save to this computer",
-      "text": "The file is copied over the link from the session's browser on the core to the place you name.",
-      "label": "Save as (full path)",
-      "invalid": "This is not a full path.",
-      "ok": "Save"
+      "title": "Save {name} to this computer"
     }
   },
   "display": {
@@ -1977,7 +2020,8 @@
       "person": "Your programs",
       "agent": "Programs of {agent}",
       "agentTab": "Programs of {agent}, tab {tab}",
-      "other": "Programs of an agent"
+      "other": "Programs of an agent",
+      "programsMore": "{names} and {n} more"
     },
     "onCore": "Core: {core}",
     "state": {

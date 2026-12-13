@@ -528,7 +528,7 @@ const giveBack = () => giveBackControl(props.tab)
     </div>
 
     <!-- The downloads the session keeps on the core: each one can be saved to this computer. -->
-    <WebDownloads v-if="!ended && !away" :session="tab.name" :core="core" :tab-key="tab.key" />
+    <WebDownloads v-if="!ended && !away" :session="tab.name" :core="core" />
 
     <div ref="stage" class="desktop-stage web-stage" data-testid="desktop-stage">
       <div

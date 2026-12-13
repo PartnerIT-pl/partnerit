@@ -10,9 +10,11 @@
 // - `core-events-missed`, sent when the page missed events of a core (the link was down, or a new window session
 //   began): the lists the events keep are read again (the active core's all, another core's questions), and `missed`
 //   counts up so the workspace can say so once;
+// - `core-x11-notice`, sent when a core's SSH link asked for X11 forwarding and no display arrived: kept with its core
+//   until the person has seen it (CoreLinkBand.vue), and replaced by the next one of the same core;
 // - when a broken link is being linked again (`failed` with `reconnect`), when that state arrived, for the countdown.
 import { computed, onBeforeUnmount, reactive, ref, watch, type ComputedRef } from 'vue'
-import { coresApi, listenCore, listenShown, shownCore, type CoreLinkState, type LinkQuality, type Reconnect, type RefusedStep } from './api'
+import { coresApi, listenCore, listenShown, shownCore, type CoreLinkState, type CoreX11Notice, type LinkQuality, type Reconnect, type RefusedStep } from './api'
 import { kb, reloadKb } from './kb'
 import { reloadQueues, reloadServices } from './services'
 import { app } from './state'
@@ -20,6 +22,8 @@ import { app } from './state'
 export const link = reactive({
   quality: null as LinkQuality | null,
   refused: [] as RefusedStep[],
+  /** The X11 notices not seen yet, one per core. */
+  x11: [] as (CoreX11Notice & { core: string })[],
   /** Grows by one every time the page missed events and read its lists again. */
   missed: 0,
   /** When the current `reconnect` state arrived (ms since the epoch); 0 while none. */
@@ -73,6 +77,10 @@ export async function initLink(): Promise<void> {
     const steps = Array.isArray(payload?.steps) ? payload.steps : []
     link.refused = [...link.refused.filter((s) => s.core !== core), ...steps.map((s) => ({ ...s, core }))]
   })
+  await listenCore<CoreX11Notice>('core-x11-notice', (payload, core) => {
+    if (payload?.kind !== 'no_display') return
+    link.x11 = [...link.x11.filter((n) => n.core !== core), { kind: payload.kind, trust: payload.trust === 'trusted' ? 'trusted' : 'untrusted', core }]
+  })
   await listenCore<{ seq: number | null }>('core-events-missed', (_payload, core) => {
     link.missed++
     if (core !== shownCore()) {
@@ -106,4 +114,9 @@ export async function dismissRefused(): Promise<void> {
       // The link is down or the core refused: they come again at the next link, which is better than losing them.
     }
   }
+}
+
+/** The person has seen the X11 notice of `core`. */
+export function dismissX11(core: string): void {
+  link.x11 = link.x11.filter((n) => n.core !== core)
 }

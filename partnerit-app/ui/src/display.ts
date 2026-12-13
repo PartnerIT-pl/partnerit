@@ -6,10 +6,10 @@
 // its tab (or the open one is selected), a session moved to a window loses its tab, and a separate window the person
 // closed changes nothing here (the session goes on). The separate window's page (DisplayWindow.vue) ignores the event.
 //
-// A display session is named by whose programs it shows: the person's own, or an agent's (its CLI, and the tab of its
-// launch while that is open). The core does not say which program runs in it, so the name of the owner stands for the
-// program where the window needs one: the choice of place is remembered under it, and the separate window is titled
-// with it.
+// A display session is named by the programs started in it, as the core lists them (the executables' file names:
+// "gedit, firefox"). Its owner (the person, or an agent: its CLI and the tab of its launch while that is open) is said
+// beside that, and stands for the programs while the core names none. The first program's name is the key of the
+// remembered choice of place and the separate window's title.
 import { listen } from '@tauri-apps/api/event'
 import { api, DISPLAY_PLACE_EVENT, type DisplayPlace, type DisplayShown, type DisplayView } from './api'
 import { services } from './services'
@@ -21,21 +21,39 @@ type T = (key: string, named?: Record<string, unknown>) => string
 const agentOfDisplay = (view: DisplayView | undefined) =>
   view?.owner === 'conversation' && view.conversation ? services.agents.find((a) => a.conversation === view.conversation && (a.core ?? null) === (view.core ?? null)) : undefined
 
+/** The programs started in a display session, by their file names, each once, in the order they were started. */
+export function programNames(view: DisplayView | undefined): string[] {
+  return [...new Set((view?.programs ?? []).map((p) => p.program).filter(Boolean))]
+}
+
+/** Whose programs a display session shows: "Your programs", "Programs of Claude Code, tab 2", "Programs of an agent". */
+export function displayOwner(t: T, view: DisplayView | undefined): string {
+  if (view?.owner === 'person') return t('display.label.person')
+  const agent = agentOfDisplay(view)
+  if (!agent) return t('display.label.other')
+  const tab = agent.terminal ? workspace.tabs.find((x) => x.session.id === agent.terminal && x.session.core === (view?.core ?? null)) : undefined
+  return tab ? t('display.label.agentTab', { agent: t(`agent.cli.${agent.cli}`), tab: tab.number }) : t('display.label.agent', { agent: t(`agent.cli.${agent.cli}`) })
+}
+
 /**
- * The stable name of a display session's programs: "Your programs", or "Programs of Claude Code". The choice of a
- * tab or a window is remembered under it, and a separate window is titled with it.
+ * The stable name of a display session's programs: the first program's file name, else whose programs they are
+ * ("Your programs", "Programs of Claude Code"). The choice of a tab or a window is remembered under it, and a separate
+ * window is titled with it.
  */
 export function displayProgram(t: T, view: DisplayView | undefined): string {
+  const first = programNames(view)[0]
+  if (first) return first
   if (view?.owner === 'person') return t('display.label.person')
   const agent = agentOfDisplay(view)
   return agent ? t('display.label.agent', { agent: t(`agent.cli.${agent.cli}`) }) : t('display.label.other')
 }
 
-/** The name of a display session on screen: its programs, and the tab of the agent's launch while that is open. */
+/** The name of a display session on screen (its tab, its row, its bar): the programs started in it, else its owner. */
 export function displayLabel(t: T, view: DisplayView | undefined): string {
-  const agent = agentOfDisplay(view)
-  const tab = agent?.terminal ? workspace.tabs.find((x) => x.session.id === agent.terminal && x.session.core === (view?.core ?? null)) : undefined
-  return agent && tab ? t('display.label.agentTab', { agent: t(`agent.cli.${agent.cli}`), tab: tab.number }) : displayProgram(t, view)
+  const names = programNames(view)
+  if (!names.length) return displayOwner(t, view)
+  if (names.length <= 2) return names.join(', ')
+  return t('display.label.programsMore', { names: names.slice(0, 2).join(', '), n: names.length - 2 })
 }
 
 function onPlace(p: DisplayShown): void {
@@ -45,7 +63,7 @@ function onPlace(p: DisplayShown): void {
     return
   }
   const tab = displayTab(p.name, p.core)
-  if (p.place === 'window' && tab) void closeTab(tab.key)
+  if (p.place === 'window' && tab) void closeTab(tab.key, { moved: true })
 }
 
 /** Follows where display sessions are shown (see the head of this file); subscribes first, then reads. */

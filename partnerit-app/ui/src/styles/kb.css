@@ -613,6 +613,13 @@
   align-items: center;
 }
 
+/* What the fact is about ("Service", "Port"): plain words before the key, quieter than the value under them. */
+.kb-fact-subject {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+
 /* A key breaks after its dots and underscores (KbFacts.vue puts the break points there); inside a word only when one
    word is wider than its column. */
 .kb-fact-key,

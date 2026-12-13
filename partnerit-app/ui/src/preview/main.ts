@@ -78,7 +78,7 @@
 //   dialog=web-file|web-files|web-download  the page's file chooser (one file, several) and a download the page started
 //   files=chosen|sending|failed  with dialog=web-file(s): files named, the first being sent, or one refused as too large
 //   desktop=web-downloads the page with four kept downloads: not saved, being saved, saved, refused (already there);
-//                         save=1 opens the save dialog of the first
+//                         save=1 saves the first through the system's save dialog (answered at once)
 //   display=tab|disconnected|ended  the display session of the Claude Code conversation in a tab: running, refused while
 //                         its Windows session is disconnected, or just ended (panel=sessions lists both display sessions)
 //   display=window|window-disconnected|window-ended  the page of a separate window of that display session
@@ -126,6 +126,11 @@
 //   setup=ssh-link        with screen=core-setup (or dialog=core-add): the SSH step sent; the window links the core and
 //                         does not answer in the preview
 //   cores=ssh             the SSH core is in use and forwards the SSH agent (the settings' row warns)
+//   x11=forwarded|nodisplay|nodisplay-trusted  with cores=ssh: the SSH core forwards X11 (untrusted; trusted with
+//                         -trusted) and its link says whether a display came; nodisplay… also sends `core-x11-notice`
+//   dialog=core-forwarding  with cores=ssh: the forwarding dialog of the SSH core; relink=1 saves a change in it, so the
+//                         row offers to link again
+//   pick=cancel           the system's file dialogs are cancelled (they choose at once otherwise)
 //   quality=1|slow        the link's measurements (`link_quality`): a good link, or a slow one whose pictures are at a
 //                         coarse level (`coarse`), shown at the foot of a desktop view
 //   takenby=window|transport|none  with link=core_link_taken_over: the core named only the other window, only how it
@@ -245,6 +250,15 @@ let coresList = F.coresView(screen === 'core-setup' ? 'none' : q.get('cores'))
 if (q.get('active') === 'wss' && coresList.cores.some((c) => c.id === F.coreWss.id)) {
   coresList = { ...coresList, active: F.coreWss.id, cores: coresList.cores.map((c) => ({ ...c, active: c.id === F.coreWss.id })) }
 }
+/** x11=…: the SSH core forwards X11, and its link says whether a display came (see the head of this file). */
+const x11Param = q.get('x11')
+const x11State = x11Param === 'forwarded' ? ('forwarded' as const) : ('no_display' as const)
+if (x11Param)
+  coresList.cores = coresList.cores.map((c) =>
+    c.transport === 'ssh'
+      ? { ...c, forward_x11: true, x11_trusted: x11Param.endsWith('trusted'), link: c.link?.state === 'linked' ? { ...c.link, x11: x11State } : c.link }
+      : c,
+  )
 if (q.get('linkdown') === 'wss')
   coresList.cores = coresList.cores.map((c) =>
     c.id === F.coreWss.id ? { ...c, link: { state: 'failed', code: 'core_link_lost', detail: 'the link to the core ended', reconnect: { attempt: 2, retry_in_s: 6 } } } : c,
@@ -306,9 +320,15 @@ const coreLink = (name: AppState['screen']): AppState['core'] | undefined =>
       : name === 'core_setup'
         ? { state: 'none' }
         : undefined
+/** The active SSH core's link as the application's state says it, with X11 (`x11=`). */
+const x11Link = (name: AppState['screen']): AppState['core'] | undefined => {
+  const row = coresList.cores.find((c) => c.active)
+  return x11Param && row?.link?.state === 'linked' && !coreLink(name) ? row.link : undefined
+}
 const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppState =>
   F.appState(name, {
     ...(coreLink(name) ? { core: coreLink(name)! } : {}),
+    ...(x11Link(name) ? { core: x11Link(name)! } : {}),
     active_core: coresList.active,
     delegation,
     work_mode: workMode,
@@ -427,6 +447,34 @@ mockIPC(
         emitCores()
         return { revoked: !args.force }
       }
+      case 'core_set_forwarding': {
+        // The change is kept on the row; the window holds a link to the core when its row says so.
+        const row = coresList.cores.find((c) => c.id === args.id)
+        if (!row) throw { code: 'core_not_found', data: {} }
+        if (row.transport !== 'ssh') throw { code: 'core_not_ssh', data: {} }
+        const x11 = args.forwardX11 === undefined ? Boolean(row.forward_x11) : Boolean(args.forwardX11)
+        const changed = {
+          ...row,
+          forward_agent: args.forwardAgent === undefined ? row.forward_agent : Boolean(args.forwardAgent),
+          forward_x11: x11,
+          x11_trusted: x11 ? (args.x11Trusted === undefined ? Boolean(row.x11_trusted) : Boolean(args.x11Trusted)) : false,
+        }
+        coresList = { ...coresList, cores: coresList.cores.map((c) => (c.id === row.id ? changed : c)) }
+        emitCores()
+        return { applies: 'next_link', linked: (row.active && coreLink('workspace') === undefined) || row.link?.state === 'linked', view: coresList }
+      }
+      // The system's dialogs (tauri-plugin-dialog, dialogs.ts): the preview answers as if the person chose at once.
+      case 'plugin:dialog|open':
+        if (q.get('pick') === 'cancel') return null
+        if (!(args.options as { multiple?: boolean } | undefined)?.multiple) return F.chosenPaths[0]
+        return q.get('files') === 'failed' ? [F.chosenPaths[0], F.chosenPaths[2]] : F.chosenPaths.slice(0, 2)
+      case 'plugin:dialog|save': {
+        if (q.get('pick') === 'cancel') return null
+        const suggested = String((args.options as { defaultPath?: string } | undefined)?.defaultPath ?? 'download')
+        return suggested.startsWith('/') ? suggested : `/home/demo/Downloads/${suggested}`
+      }
+      case 'display_tab_closed':
+        return null
       case 'work_mode_set':
         // The application would end all work and restart; the preview answers, so the page keeps its "restarting" state.
         if (pinned) throw { code: 'work_mode_from_environment' }
@@ -528,7 +576,7 @@ mockIPC(
       case 'display_window_fit':
         return null
       case 'display_window_info':
-        return { core: shownCore() ?? 'local', name: F.DISPLAY_AGENT, program: q.get('lang') === 'pl' ? 'Programy: Claude Code' : 'Programs of Claude Code', place: 'window', window: 'display-1' }
+        return { core: shownCore() ?? 'local', name: F.DISPLAY_AGENT, program: 'gedit', place: 'window', window: 'display-1' }
       case 'display_open':
       case 'display_move': {
         const place = (args.place ?? args.to ?? 'tab') as string
@@ -818,6 +866,7 @@ async function endAgent(kind: string): Promise<void> {
 
 async function workspaceScenario(): Promise<void> {
   await until(() => workspace.tabs.length > 0)
+  if (x11Param?.startsWith('nodisplay')) void emit('core-x11-notice', { kind: 'no_display', trust: x11Param.endsWith('trusted') ? 'trusted' : 'untrusted' }, F.coreSsh.id)
   openAgentTab('claude', '~/projects/demo-site')
   openAgentTab('copilot', '~/projects/demo-infra')
   openSessionTab('ssh-2')
@@ -912,7 +961,7 @@ async function workspaceScenario(): Promise<void> {
     }
   }
   // The downloads the web session keeps, in every state of a row: not saved, being saved, saved, refused because the
-  // file is already there; save=1 opens the save dialog of the first one.
+  // file is already there; save=1 saves the first one through the system's save dialog.
   if (desktopParam === 'web-downloads') {
     await until(() => document.querySelectorAll('[data-testid=web-download]').length === F.webDownloads.length)
     const core = workspace.desktops[0].desktop.core
@@ -932,20 +981,14 @@ async function workspaceScenario(): Promise<void> {
       const save = document.querySelector<HTMLButtonElement>('[data-testid=web-download][data-id=dl-1] [data-testid=web-download-save]')
       save?.focus()
       save?.click()
-      await until(() => document.querySelector('[data-testid=web-save-dialog]'))
+      await until(() => document.querySelector('[data-testid=web-download][data-id=dl-1][data-state=done]'))
     }
   }
   // The page's file chooser with files named (files=chosen), being sent (files=sending), or one refused (files=failed).
   if ((dialog === 'web-file' || dialog === 'web-files') && q.get('files')) {
-    await until(() => document.querySelector('[data-testid=web-file-path]'))
-    const field = document.querySelector<HTMLInputElement>('[data-testid=web-file-path]')!
-    const named = q.get('files') === 'failed' ? [F.chosenPaths[0], F.chosenPaths[2]] : [F.chosenPaths[0], F.chosenPaths[1]]
-    for (const path of dialog === 'web-file' ? named.slice(0, 1) : named) {
-      field.value = path
-      field.dispatchEvent(new Event('input'))
-      document.querySelector<HTMLButtonElement>('[data-testid=web-file-add]')?.click()
-      await nextTick()
-    }
+    await until(() => document.querySelector('[data-testid=web-file-choose]'))
+    click('web-file-choose')
+    await until(() => document.querySelector('[data-testid=web-file-chosen]'))
     if (q.get('files') !== 'chosen') {
       document.querySelector<HTMLButtonElement>('[data-testid=web-prompt-files-upload]')?.click()
       await until(() => document.querySelector(q.get('files') === 'failed' ? '[data-testid=web-file-failed]' : '[data-testid=web-file-progress]'))
@@ -953,7 +996,7 @@ async function workspaceScenario(): Promise<void> {
   }
   // A display session in a tab: opened by the window's place event, as `display_open` does; ended=just ended.
   if (displayParam && !displayWindow) {
-    await emit(DISPLAY_PLACE_EVENT, { core: shownCore() ?? 'local', name: F.DISPLAY_AGENT, program: 'Programs of Claude Code', place: 'tab', window: null })
+    await emit(DISPLAY_PLACE_EVENT, { core: shownCore() ?? 'local', name: F.DISPLAY_AGENT, program: 'gedit', place: 'tab', window: null })
     await until(() => workspace.desktops.some((d) => d.kind === 'display'))
     const tab = workspace.desktops.find((d) => d.kind === 'display')!
     if (displayState !== 'disconnected') await until(() => (tab.desktop.stats.rects ?? 0) >= 6)
@@ -1066,7 +1109,7 @@ async function setupScenario(): Promise<void> {
     return
   }
   if (setup === 'ssh-warn') {
-    click('core-forward-x11')
+    document.querySelector<HTMLInputElement>('[data-testid=core-x11-choice][data-value=trusted]')?.click()
     click('core-forward-agent')
     type('core-destination', 'deploy@build-01.example.test')
   }
@@ -1113,6 +1156,16 @@ async function coresScenario(): Promise<void> {
     await setupScenario()
   }
   if (dialog === 'core-repair') click('core-repair')
+  if (dialog === 'core-forwarding') {
+    document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=ssh] [data-testid=core-forwarding-entry]')?.click()
+    await until(() => document.querySelector('[data-testid=core-forwarding]'))
+    if (q.get('relink') === '1') {
+      document.querySelector<HTMLInputElement>('[data-testid=core-x11-choice][data-value=untrusted]')?.click()
+      await nextTick()
+      click('core-forwarding-save')
+      await until(() => document.querySelector('[data-testid=core-row-relink]'))
+    }
+  }
   if (dialog === 'core-remove' || dialog === 'core-remove-force') {
     document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss] [data-testid=core-remove-entry]')?.click()
     await until(() => document.querySelector('[data-testid=core-remove]'))

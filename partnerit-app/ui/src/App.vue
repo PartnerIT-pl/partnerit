@@ -47,6 +47,13 @@ const startingText = computed(() => {
   return core.transport === 'local' ? t('cores.linkingLocal') : t('cores.linking', { name: coreLabel(t, core) })
 })
 
+/** The link to the active core failed and the screen of a failed link stands for the screen the person is on. */
+const linkFailed = computed(() => {
+  const s = app.state
+  if (s?.core?.state !== 'failed') return false
+  return s.screen === 'starting' || (s.screen === 'login' && !s.core.reconnect)
+})
+
 onMounted(async () => {
   // Following the desktop theme is optional: a failure here must not stop the window.
   void initDesktopTheme().catch(() => {})
@@ -102,8 +109,10 @@ watch(
       <p class="message" data-tone="danger" data-testid="app-error"><Icon name="alert" /><span>{{ failure }}</span></p>
     </div>
   </main>
-  <!-- The core could not be linked, or its link was lost: why, and what can be done. -->
-  <CoreLinkFailed v-else-if="app.state?.screen === 'starting' && app.state.core?.state === 'failed'" />
+  <!-- The core could not be linked, or its link was lost: why, and what can be done. On the login screen too when the
+       link ended for good (another window took the core over, or no retry is coming): the login goes through the core,
+       so the form could not work. A broken link that is being linked again keeps the login screen, which says so. -->
+  <CoreLinkFailed v-else-if="linkFailed" />
   <main v-else-if="!app.state || app.state.screen === 'starting'" class="center-screen" data-testid="starting">
     <div class="center-column center-column-brief">
       <h1 class="brand-heading"><BrandLockup /><span class="visually-hidden">{{ t('app.title') }}</span></h1>

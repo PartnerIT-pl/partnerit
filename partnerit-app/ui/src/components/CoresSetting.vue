@@ -3,8 +3,14 @@
 // row per core. A row says the core's name, how it is reached and where, marks the core in use, and for that core the
 // state of its link in words and an icon (colour only repeats them). Its actions are plain buttons whose description
 // is the row's name: "Use" for another core, "Remove…" for a registered one (the local core is found again at every
-// start and cannot be removed), "Pair again…" for a WSS core whose certificate or key is no longer accepted. "Add a
-// core…" opens the registration. Removing asks first (CoreRemoveConfirm.vue).
+// start and cannot be removed), "Pair again…" for a WSS core whose certificate or key is no longer accepted,
+// "Forwarding…" for an SSH core (CoreForwardingDialog.vue). "Add a core…" opens the registration. Removing asks first
+// (CoreRemoveConfirm.vue).
+//
+// An SSH core's row says what its link forwards to the jumphost (X11, untrusted or trusted, and the SSH agent; a
+// warning for what gives the jumphost something of this computer) and, while the link is up and forwards X11, whether
+// a display came. A changed forwarding applies at the core's next link: when the window holds a link to it now, the row
+// says so and offers "Link again now" until the core is linked again.
 //
 // Every row says the state of the window's link to its core (the window holds links to several cores at once), whether
 // the window links it at every start or only when it is used, and the core's login when the window knows it (signed in
@@ -16,13 +22,14 @@
 // change of the work mode.
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { asApiError, coresApi, type CoreRow } from '../api'
+import { asApiError, coresApi, type CoreRow, type SetForwardingResult } from '../api'
 import { agentClis, cliAdvice, cliStateText, cliTone, readAgentClis } from '../agent-clis'
-import { coreAddress, coreErrorText, coreLabel, coreLogin, cores, delegationShown, delegationText, delegationTone, linkReasonOf, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
+import { coreAddress, coreErrorText, coreLabel, coreLogin, namedText, cores, delegationShown, delegationText, delegationTone, linkReasonOf, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
 import type { CoreLinkState } from '../api'
 import { ui } from '../panels'
 import { app } from '../state'
 import CoreAddDialog from './CoreAddDialog.vue'
+import CoreForwardingDialog from './CoreForwardingDialog.vue'
 import CoreRemoveConfirm from './CoreRemoveConfirm.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 
@@ -37,15 +44,28 @@ const CLI_ICON: Record<string, IconName> = { success: 'check', warning: 'alert',
 const REPAIR = ['untrusted_certificate', 'window_key_not_accepted']
 
 const rows = computed(() => cores.view?.cores ?? [])
-/** What an SSH core forwards to the jumphost, if anything: `agent`, `x11` or `both`. */
-const forwards = (row: CoreRow): 'agent' | 'x11' | 'both' | null =>
-  row.transport !== 'ssh' ? null : row.forward_agent && row.forward_x11 ? 'both' : row.forward_agent ? 'agent' : row.forward_x11 ? 'x11' : null
+/** What an SSH core forwards to the jumphost: `none`, `agent`, `x11` or `both`. */
+const forwards = (row: CoreRow): 'none' | 'agent' | 'x11' | 'both' =>
+  row.forward_agent && row.forward_x11 ? 'both' : row.forward_agent ? 'agent' : row.forward_x11 ? 'x11' : 'none'
+const forwardsKey = (row: CoreRow) => `cores.list.forwards.${forwards(row)}${row.forward_x11 && row.x11_trusted ? 'Trusted' : ''}`
+/** A forwarding that gives the jumphost something of this computer: the SSH agent, or trusted X11. */
+const forwardsRisk = (row: CoreRow) => Boolean(row.forward_agent || (row.forward_x11 && row.x11_trusted))
+/** X11 on the link that is up: `forwarded` or `no_display`; null without a link or without X11. */
+const x11Of = (row: CoreRow) => {
+  const s = rowLink(row)
+  return s.state === 'linked' && row.forward_x11 ? (s.x11 ?? null) : null
+}
 const link = computed(() => app.state?.core)
 const activating = ref<string | null>(null)
 const problem = ref<string | null>(null)
 /** What the last action did, in words (a live status inside the dialog: an announcement would wait for it to close). */
 const done = ref('')
 const removing = ref<CoreRow | null>(null)
+const forwarding = ref<CoreRow | null>(null)
+/** The cores whose forwarding changed while the window held a link to them, by id, with the link they had then: that
+ *  link keeps the old settings. Each one is forgotten when its core is linked again. */
+const relink = ref<Record<string, string>>({})
+const relinking = ref<string | null>(null)
 const adding = ref<null | { preset?: { name?: string; host?: string; port?: number; account?: string; behindProxy?: boolean; connectAtStart?: boolean } }>(null)
 const heading = ref<HTMLElement | null>(null)
 const list = ref<HTMLElement | null>(null)
@@ -77,6 +97,19 @@ onMounted(async () => {
 const rowId = (row: CoreRow) => `core-row-${row.id.replace(/[^A-Za-z0-9_-]/g, '_')}`
 /** The state of the window's link to the row's core: the active core's from the application's state, which says it first. */
 const rowLink = (row: CoreRow): CoreLinkState => (row.active && link.value ? link.value : (row.link ?? { state: 'none' }))
+/** The link the row's core has: `linked` with its instance, else the state. */
+const linkMark = (row: CoreRow) => {
+  const s = rowLink(row)
+  return s.state === 'linked' ? `linked:${s.instance}:${s.key_changes}` : s.state
+}
+// A core linked again (another link than the one it had when its forwarding changed) has the new forwarding.
+watch(
+  () => rows.value.map((r) => [r.id, linkMark(r)] as const),
+  (now) => {
+    for (const [id, mark] of now) if (relink.value[id] && relink.value[id] !== mark && mark.startsWith('linked')) delete relink.value[id]
+  },
+)
+
 const failedOf = (row: CoreRow) => {
   const s = rowLink(row)
   return s.state === 'failed' ? s : null
@@ -98,7 +131,7 @@ async function use(row: CoreRow): Promise<void> {
   activating.value = row.id
   try {
     await coresApi.activate(row.id)
-    done.value = t('cores.list.switched', { name: coreLabel(t, row) })
+    done.value = namedText(t, 'cores.list.switched', row, 'name')
   } catch (e) {
     problem.value = coreErrorText(t, te, asApiError(e))
   } finally {
@@ -109,6 +142,47 @@ async function use(row: CoreRow): Promise<void> {
 function openAdd(row?: CoreRow): void {
   adding.value = row ? { preset: { name: row.name ?? undefined, host: row.host, port: row.port, account: row.account, connectAtStart: row.connect_at_start } } : {}
   emit('under', true)
+}
+
+function openForwarding(row: CoreRow): void {
+  forwarding.value = row
+  emit('under', true)
+}
+
+async function forwardingSaved(result: SetForwardingResult): Promise<void> {
+  const row = forwarding.value!
+  forwarding.value = null
+  cores.view = result.view
+  const now = result.view.cores.find((c) => c.id === row.id) ?? row
+  if (result.linked) relink.value[row.id] = linkMark(now)
+  done.value = t(result.linked ? 'cores.forwarding.savedLinked' : 'cores.forwarding.saved', { name: coreLabel(t, row) })
+  const target = result.linked ? 'core-relink' : 'core-forwarding-entry'
+  // "Link again now" is drawn by this change: it is looked up once it is there.
+  await nextTick()
+  await closed(document.querySelector<HTMLElement>(`#${rowId(row)} [data-testid=${target}]`))
+}
+
+async function cancelForwarding(): Promise<void> {
+  const id = forwarding.value ? rowId(forwarding.value) : ''
+  forwarding.value = null
+  await closed(document.querySelector<HTMLElement>(`#${id} [data-testid=core-forwarding-entry]`))
+}
+
+/** Links the core again now, so the changed forwarding applies. */
+async function linkAgain(row: CoreRow): Promise<void> {
+  if (relinking.value) return
+  problem.value = null
+  done.value = ''
+  relinking.value = row.id
+  try {
+    await coresApi.retryLink(row.id)
+    delete relink.value[row.id]
+    done.value = t('cores.forwarding.relinked', { name: coreLabel(t, row) })
+  } catch (e) {
+    problem.value = coreErrorText(t, te, asApiError(e))
+  } finally {
+    relinking.value = null
+  }
 }
 
 function openRemove(row: CoreRow): void {
@@ -184,12 +258,28 @@ async function cancelAdd(): Promise<void> {
               <template v-if="failedOf(row) && !failedOf(row)!.reconnect">: {{ linkReasonOf(t, te, failedOf(row)!) }}</template>
             </span>
           </p>
-          <!-- A core over SSH that forwards the SSH agent or X11 says so, as a warning: both reach this computer from the
-               jumphost. The entry is fixed when it is added (no command changes it yet). -->
-          <p v-if="forwards(row)" class="core-row-link" data-tone="warning" data-testid="core-row-forwarding" :data-forwards="forwards(row)">
-            <Icon name="alert" />
-            <span>{{ t(`cores.list.forwards.${forwards(row)}`) }} {{ t('cores.list.forwardsFixed') }}</span>
+          <!-- What a core over SSH forwards to the jumphost: a warning for what gives it something of this computer. -->
+          <p
+            v-if="row.transport === 'ssh'"
+            class="core-row-link"
+            :data-tone="forwardsRisk(row) ? 'warning' : 'neutral'"
+            data-testid="core-row-forwarding"
+            :data-forwards="forwards(row)"
+            :data-x11-trusted="row.forward_x11 ? Boolean(row.x11_trusted) : undefined"
+          >
+            <Icon :name="forwardsRisk(row) ? 'alert' : 'dot'" />
+            <span>{{ t(forwardsKey(row)) }}</span>
           </p>
+          <p v-if="x11Of(row)" class="core-row-link" :data-tone="x11Of(row) === 'forwarded' ? 'success' : 'warning'" data-testid="core-row-x11" :data-x11="x11Of(row)">
+            <Icon :name="x11Of(row) === 'forwarded' ? 'check' : 'alert'" />
+            <span>{{ x11Of(row) === 'forwarded' ? t('cores.x11.forwarded') : t(row.x11_trusted ? 'cores.x11.noDisplayTrusted' : 'cores.x11.noDisplayUntrusted') }}</span>
+          </p>
+          <div v-if="relink[row.id]" class="core-row-relink" data-testid="core-row-relink">
+            <p class="core-row-link" data-tone="info"><Icon name="info" /><span>{{ t('cores.forwarding.nextLink') }}</span></p>
+            <button type="button" class="btn btn-sm" :aria-describedby="`${rowId(row)}-name`" :aria-disabled="relinking !== null" data-testid="core-relink" @click="linkAgain(row)">
+              <Icon name="refresh" />{{ relinking === row.id ? t('cores.forwarding.relinking') : t('cores.forwarding.relink') }}
+            </button>
+          </div>
           <p v-if="coreLogin(row)" class="core-row-link" :data-tone="loginTone(coreLogin(row)!)" data-testid="core-row-login" :data-state="coreLogin(row)!.state">
             <Icon :name="LOGIN_ICON[coreLogin(row)!.state]" />
             <span>{{ loginText(t, coreLogin(row)!) }}</span>
@@ -239,6 +329,17 @@ async function cancelAdd(): Promise<void> {
             <Icon name="play" />{{ activating === row.id ? t('cores.list.switching') : t('cores.list.use') }}
           </button>
           <button
+            v-if="row.transport === 'ssh'"
+            type="button"
+            class="btn btn-sm"
+            aria-haspopup="dialog"
+            :aria-describedby="`${rowId(row)}-name`"
+            data-testid="core-forwarding-entry"
+            @click="openForwarding(row)"
+          >
+            <Icon name="sliders" />{{ t('cores.forwarding.entry') }}
+          </button>
+          <button
             v-if="row.transport !== 'local'"
             type="button"
             class="btn btn-sm btn-quiet"
@@ -261,6 +362,7 @@ async function cancelAdd(): Promise<void> {
       </button>
     </div>
   </section>
+  <CoreForwardingDialog v-if="forwarding" :key="forwarding.id" :core="forwarding" @cancel="cancelForwarding" @saved="forwardingSaved" />
   <CoreRemoveConfirm v-if="removing" :key="removing.id" :core="removing" @cancel="cancelRemove" @removed="removedCore" />
   <CoreAddDialog v-if="adding" :preset="adding.preset" @close="cancelAdd" @done="addDone" />
 </template>

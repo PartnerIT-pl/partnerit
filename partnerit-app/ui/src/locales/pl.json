@@ -17,7 +17,8 @@
       "offline_grace": "Serwer był niedostępny zbyt długo, więc sesja się zakończyła. Zaloguj się ponownie, gdy serwer będzie dostępny.",
       "expired_no_refresh": "Logowanie wygasło. Zaloguj się ponownie.",
       "server_needed": "Logowanie wygasło, a serwer jest niedostępny. Aby kontynuować, potrzebny jest serwer.",
-      "core_needs_login": "Rdzeń PartnerIT „{core}” wymaga ponownego logowania: jego logowanie się skończyło, a żaden inny rdzeń nie mógł go zalogować. Zaloguj się ponownie."
+      "core_needs_login": "Rdzeń PartnerIT „{core}” wymaga ponownego logowania: jego logowanie się skończyło, a żaden inny rdzeń nie mógł go zalogować. Zaloguj się ponownie.",
+      "core_needs_loginLocal": "Rdzeń PartnerIT na tym komputerze wymaga ponownego logowania: jego logowanie się skończyło, a żaden inny rdzeń nie mógł go zalogować. Zaloguj się ponownie."
     },
     "error": {
       "unreachable": "Rdzeń PartnerIT nie może połączyć się z serwerem. Sprawdź adres i to, czy komputer rdzenia ma połączenie z serwerem.",
@@ -44,7 +45,8 @@
     "throughCore": "Logujesz się przez rdzeń PartnerIT „{core}”.",
     "waitingHint": "Strona logowania serwera jest otwarta w osobnym oknie. Jeśli go nie widać, przywołaj je przyciskiem poniżej.",
     "showView": "Pokaż okno logowania",
-    "linkDown": "Zaloguj się, gdy połączenie wróci: logowanie przechodzi przez rdzeń."
+    "linkDown": "Zaloguj się, gdy połączenie wróci: logowanie przechodzi przez rdzeń.",
+    "throughCoreLocal": "Logujesz się przez rdzeń PartnerIT na tym komputerze."
   },
   "terminal": {
     "new": "Nowy terminal",
@@ -130,7 +132,7 @@
       "not_paused": "Najpierw przejmij sesję: sterują nią jeszcze agenci."
     },
     "agent_cli_not_logged_in": "{name} nie jest zalogowany na komputerze rdzenia PartnerIT, więc agent nie został uruchomiony.",
-    "file_too_large": "Plik jest większy, niż przyjmuje Rdzeń (limit: {limit}).",
+    "file_too_large": "Plik jest większy, niż przyjmuje rdzeń (limit: {limit}).",
     "file_name_invalid": "Tej nazwy pliku nie można użyć do przesłania.",
     "not_a_file": "Ta ścieżka nie wskazuje pliku; może to być folder.",
     "destination_exists": "W tym miejscu jest już plik.",
@@ -159,7 +161,9 @@
     "through": "Rdzeń PartnerIT „{core}”, zalogowany przez „{through}”",
     "onCore": "Rdzeń PartnerIT „{core}”",
     "role": "Rola: {roles}",
-    "roles": "Role: {roles}"
+    "roles": "Role: {roles}",
+    "onCoreLocal": "Rdzeń PartnerIT na tym komputerze",
+    "throughLocal": "Rdzeń PartnerIT na tym komputerze, zalogowany przez „{through}”"
   },
   "role": {
     "admin": "administrator",
@@ -1252,6 +1256,20 @@
         "web": "W panelu WWW",
         "local": "W lokalnej powłoce",
         "other": "Inną drogą"
+      },
+      "subject": {
+        "os": "System operacyjny",
+        "version": "Wersja",
+        "service": "Usługa",
+        "port": "Port",
+        "role": "Rola",
+        "dependency": "Zależność",
+        "network": "Sieć",
+        "storage": "Pamięć masowa",
+        "hardware": "Sprzęt",
+        "software": "Oprogramowanie",
+        "config": "Konfiguracja",
+        "other": "Inne"
       }
     }
   },
@@ -1504,29 +1522,31 @@
         "scheme": "Metoda"
       },
       "file": {
-        "text": "{origin} otwiera okno wyboru pliku. Wskaż plik z tego komputera: trafi przez połączenie do przeglądarki sesji na Rdzeniu."
+        "text": "{origin} otwiera okno wyboru pliku. Wybierz plik z tego komputera: trafi przez połączenie do przeglądarki sesji na rdzeniu.",
+        "choose": "Wybierz plik…",
+        "drop": "Plik możesz też przeciągnąć z menedżera plików na to okno."
       },
       "files": {
-        "text": "{origin} otwiera okno wyboru plików. Wskaż jeden lub kilka plików z tego komputera: trafią przez połączenie do przeglądarki sesji na Rdzeniu.",
+        "text": "{origin} otwiera okno wyboru plików. Wybierz jeden lub kilka plików z tego komputera: trafią przez połączenie do przeglądarki sesji na rdzeniu.",
         "chosen": "Pliki do wysłania",
         "sent": "Wysłano",
         "sending": "Wysyłanie pliku {name}",
         "remove": "Usuń {name} z listy",
-        "path": "Plik na tym komputerze (pełna ścieżka)",
-        "addAnother": "Kolejny plik (pełna ścieżka)",
-        "add": "Dodaj",
         "drop": "Pliki możesz też przeciągnąć z menedżera plików na to okno.",
         "stop": "Przerwij wysyłanie",
         "refuse": "Nie wysyłaj niczego",
         "upload": "Wyślij",
-        "uploadMany": "Wyślij pliki ({n})"
+        "uploadMany": "Wyślij pliki ({n})",
+        "choose": "Wybierz pliki…",
+        "chooseMore": "Dodaj kolejne pliki…",
+        "dialogTitle": "Pliki dla {origin}"
       },
       "download": {
         "text": "{origin} rozpoczyna pobieranie w przeglądarce sesji.",
         "unnamed": "Plik bez nazwy",
-        "help": "Zachowany plik czeka na Rdzeniu. Znajdziesz go w karcie strony i stamtąd zapiszesz na tym komputerze.",
+        "help": "Zachowany plik czeka na rdzeniu. Znajdziesz go w karcie strony i stamtąd zapiszesz na tym komputerze.",
         "refuse": "Nie zachowuj",
-        "keep": "Zachowaj na Rdzeniu"
+        "keep": "Zachowaj na rdzeniu"
       }
     },
     "status": {
@@ -1586,10 +1606,10 @@
     "linkingLocal": "Łączenie z rdzeniem PartnerIT na tym komputerze…",
     "unknown": "Nieznany rdzeń",
     "local": {
-      "name": "Rdzeń"
+      "name": "Ten komputer"
     },
     "transport": {
-      "local": "Na tym komputerze",
+      "local": "Lokalnie",
       "wss": "Przez sieć (WSS)",
       "ssh": "Przez SSH"
     },
@@ -1629,7 +1649,6 @@
     },
     "indicator": {
       "label": "Rdzeń",
-      "local": "lokalny",
       "tip": "Używany rdzeń PartnerIT. Wybierz inny rdzeń"
     },
     "list": {
@@ -1649,17 +1668,20 @@
       "added": "Dodano rdzeń do listy.",
       "forwards": {
         "agent": "Przekazuje agenta SSH na jumphosta.",
-        "x11": "Przekazuje X11 na jumphosta.",
-        "both": "Przekazuje agenta SSH i X11 na jumphosta."
+        "x11": "Przekazuje X11 na jumphosta (niezaufane).",
+        "both": "Przekazuje agenta SSH i X11 (niezaufane) na jumphosta.",
+        "none": "Niczego nie przekazuje na jumphosta.",
+        "x11Trusted": "Przekazuje X11 na jumphosta (zaufane).",
+        "bothTrusted": "Przekazuje agenta SSH i X11 (zaufane) na jumphosta."
       },
-      "forwardsFixed": "Aby to zmienić, usuń rdzeń i dodaj go ponownie.",
       "x11": {
         "noDisplayUntrusted": "Przekazywanie X11 nie dało temu rdzeniowi ekranu. Przekazywanie niezaufane wymaga rozszerzenia SECURITY w Twoim serwerze X, a Twój go nie oferuje. Użyj dla tego rdzenia przekazywania zaufanego albo otwórz program w sesji ekranowej.",
         "noDisplayTrusted": "Przekazywanie X11 nie dało temu rdzeniowi ekranu. Sprawdź, czy na Twoim komputerze działa serwer X i czy sshd jumphosta zezwala na przekazywanie X11. Zamiast tego możesz otworzyć program w sesji ekranowej.",
         "trustedWarning": "Przekazywanie zaufane pozwala programom na jumphoście czytać to, co piszesz, i to, co jest na Twoim ekranie. Włącz je tylko dla jumphosta, któremu ufasz; bezpieczniejsze jest przekazywanie niezaufane."
       },
       "atStart": "Łączony przy każdym uruchomieniu okna",
-      "whenUsed": "Łączony, gdy go używasz"
+      "whenUsed": "Łączony, gdy go używasz",
+      "switchedLocal": "Okno używa teraz rdzenia na tym komputerze."
     },
     "register": {
       "choose": {
@@ -1718,8 +1740,6 @@
         "optionsHint": "Jedna para Klucz=Wartość w wierszu, jak w ssh_config, na przykład Port=2222",
         "nameHint": "Widoczna na liście rdzeni. Gdy pole jest puste: cel.",
         "forwarding": "Przekazywanie",
-        "x11": "Przekazuj X11",
-        "x11Hint": "Programy na jumphoście mogą wtedy widzieć, co piszesz i co jest na Twoim ekranie. Włącz tylko dla jumphosta, któremu ufasz.",
         "agent": "Przekazuj agenta SSH",
         "agentHint": "Każdy, kto ma roota na jumphoście, może używać Twoich kluczy SSH, dopóki połączenie jest otwarte."
       },
@@ -1768,7 +1788,8 @@
         "only": "Potwierdź tylko wtedy, gdy to parowanie przed chwilą rozpoczął ktoś zaufany albo Ty.",
         "timeout": "Bez odpowiedzi rdzeń odrzuci parowanie po dwóch minutach.",
         "confirm": "Potwierdź parowanie",
-        "decline": "Odrzuć"
+        "decline": "Odrzuć",
+        "textLocal": "Inne okno PartnerIT wpisało kod parowania rdzenia na tym komputerze i prosi o dostęp. Jeśli potwierdzisz, będzie mogło łączyć się z tym rdzeniem i pracować na nim tak jak Ty."
       },
       "window": "Okno",
       "through": "Połączenie",
@@ -1815,10 +1836,11 @@
       "through": "Zalogowano przez rdzeń „{core}”",
       "signedInPlain": "Zalogowano",
       "signedOut": "Nie zalogowano",
-      "needsLogin": "Wymaga ponownego logowania"
+      "needsLogin": "Wymaga ponownego logowania",
+      "signedInThroughLocal": "Zalogowano jako {name} przez rdzeń na tym komputerze",
+      "throughLocal": "Zalogowano przez rdzeń na tym komputerze"
     },
     "tag": {
-      "local": "Ten komputer",
       "label": "Rdzeń",
       "line": "Rdzeń: {core}"
     },
@@ -1829,7 +1851,8 @@
     "menu": {
       "group": "Używany rdzeń",
       "manage": "Zarządzaj rdzeniami…",
-      "failed": "Nie udało się przełączyć na „{name}”"
+      "failed": "Nie udało się przełączyć na „{name}”",
+      "failedLocal": "Nie udało się przełączyć na rdzeń na tym komputerze"
     },
     "sso": {
       "signingIn": "Logowanie przez inny rdzeń…",
@@ -1863,6 +1886,32 @@
         "local": "na komputerze, na którym działa rdzeń",
         "other": "przez {transport}"
       }
+    },
+    "x11": {
+      "legend": "Przekazywanie X11",
+      "off": "Wyłączone",
+      "untrusted": "Niezaufane (ssh -X)",
+      "trusted": "Zaufane (ssh -Y)",
+      "hint": "Programy graficzne uruchomione z Twoich terminali na jumphoście pokazują okna na tym ekranie. Przekazywanie niezaufane odgradza je od pozostałych okien; wymaga rozszerzenia SECURITY w Twoim serwerze X.",
+      "trustedWarning": "Przekazywanie zaufane oddaje programom na jumphoście cały Twój serwer X: widzą, co piszesz w każdym oknie i co jest na ekranie. Wybierz je tylko dla jumphosta, któremu ufasz, gdy przekazywanie niezaufane nie daje ekranu.",
+      "forwarded": "To połączenie przekazuje X11: programy graficzne z Twoich terminali pokazują się tutaj.",
+      "noDisplayTitle": "Przekazywanie X11 nie dało ekranu.",
+      "noDisplayTitleNamed": "Przekazywanie X11 rdzenia {core} nie dało ekranu.",
+      "noDisplayUntrusted": "Przekazywanie niezaufane wymaga rozszerzenia SECURITY w Twoim serwerze X, a ten go nie ma (nie ma go na przykład Xvnc). Dla jumphosta, któremu ufasz, wybierz przekazywanie zaufane albo uruchamiaj programy graficzne w sesji ekranu.",
+      "noDisplayTrusted": "Jumphost nie przygotował ekranu: jego sshd potrzebuje ustawienia X11Forwarding yes i programu xauth, a ten komputer działającego serwera X.",
+      "settings": "Ustawienia przekazywania…"
+    },
+    "forwarding": {
+      "entry": "Przekazywanie…",
+      "title": "Przekazywanie dla „{name}”",
+      "text": "Co połączenie SSH z tym rdzeniem przekazuje z tego komputera na jumphosta. Zmiana zadziała przy następnym połączeniu okna z rdzeniem.",
+      "save": "Zapisz",
+      "saved": "Zmieniono przekazywanie dla „{name}”. Zadziała przy następnym połączeniu.",
+      "savedLinked": "Zmieniono przekazywanie dla „{name}”. Obecne połączenie zachowuje dotychczasowe, dopóki okno nie połączy się z rdzeniem ponownie.",
+      "nextLink": "Nowe przekazywanie zadziała przy następnym połączeniu.",
+      "relink": "Połącz ponownie teraz",
+      "relinking": "Ponowne łączenie…",
+      "relinked": "Okno łączy się ponownie z „{name}” z nowym przekazywaniem."
     }
   },
   "coreLink": {
@@ -1949,10 +1998,8 @@
     "progressUnknown": "na razie {sent}",
     "cancel": "Przerwij",
     "tryAgain": "Spróbuj ponownie",
-    "pathHint": "Wpisz pełną ścieżkę, zaczynając od /.",
-    "pathHintWindows": "Wpisz pełną ścieżkę, zaczynając od dysku, np. C:\\.",
     "downloads": {
-      "title": "Pobrane pliki na Rdzeniu ({n})",
+      "title": "Pobrane pliki na rdzeniu ({n})",
       "save": "Zapisz na tym komputerze…",
       "saveAgain": "Zapisz ponownie…",
       "saving": "Zapisywanie pliku {name}",
@@ -1964,11 +2011,7 @@
       "hide": "Ukryj {name} na tej liście"
     },
     "save": {
-      "title": "Zapisz na tym komputerze",
-      "text": "Plik zostanie skopiowany przez połączenie z przeglądarki sesji na Rdzeniu we wskazane miejsce.",
-      "label": "Zapisz jako (pełna ścieżka)",
-      "invalid": "To nie jest pełna ścieżka.",
-      "ok": "Zapisz"
+      "title": "Zapisz {name} na tym komputerze"
     }
   },
   "display": {
@@ -1977,7 +2020,8 @@
       "person": "Twoje programy",
       "agent": "Programy: {agent}",
       "agentTab": "Programy: {agent}, karta {tab}",
-      "other": "Programy agenta"
+      "other": "Programy agenta",
+      "programsMore": "{names} i jeszcze {n}"
     },
     "onCore": "Rdzeń: {core}",
     "state": {

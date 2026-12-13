@@ -65,6 +65,10 @@ function valueParts(v: FactValue): { text: string; marker: boolean }[] {
     .map((p) => ({ text: p, marker: p.startsWith('[REDACTED:') }))
 }
 
+const SUBJECTS = ['os', 'version', 'service', 'port', 'role', 'dependency', 'network', 'storage', 'hardware', 'software', 'config', 'other']
+/** What a fact of an agent is about, by its catalogue name; a subject this page does not know yet is shown as it is. */
+const subjectName = (subject: string) => (SUBJECTS.includes(subject) ? t(`kb.facts.subject.${subject}`) : subject)
+
 const CHANNELS = ['ssh', 'rdp', 'vnc', 'web', 'local', 'other']
 /** How an agent learned a fact: the channel, and the session where there was one. */
 function channel(f: AgentFact): string {
@@ -147,6 +151,7 @@ const keyParts = (key: string) => key.match(/[^._]*[._]?/g)!.filter(Boolean)
             :data-conflict="f.conflict || undefined"
           >
             <p class="kb-agent-fact-head">
+              <span v-if="f.subject" class="kb-fact-subject" data-testid="kb-agent-fact-subject" :data-subject="f.subject">{{ subjectName(f.subject) }}</span>
               <code class="kb-fact-key"><template v-for="(p, i) in keyParts(f.key)" :key="i">{{ p }}<wbr /></template></code>
               <StatusBadge v-if="f.conflict" tone="warning" icon="alert" data-testid="kb-agent-fact-conflict">{{ t('kb.facts.conflict') }}</StatusBadge>
             </p>

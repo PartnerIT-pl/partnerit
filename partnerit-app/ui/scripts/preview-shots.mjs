@@ -555,6 +555,7 @@ const VIEWS = [
   ['files-download-question', 'dialog=web-download'],
   ['files-downloads', 'desktop=web-downloads'],
   ['files-save', 'desktop=web-downloads&save=1'],
+  ['files-chooser-picked', 'dialog=web-files&files=chosen&lang=pl'],
   // Display sessions (9.17b): in a tab (running, refused while the Windows session is disconnected, ended), the rows of
   // the sessions panel, and the page of a separate window.
   ['display-tab', 'display=tab'],
@@ -710,6 +711,19 @@ const VIEWS = [
   ['sshlink-failed-askpass', 'screen=core-failed&cores=ssh&link=ssh_askpass_unavailable'],
   ['sshlink-failed-transport-off', 'screen=core-failed&cores=ssh&link=transport_off'],
   ['sshlink-cores-list', 'dialog=cores&cores=ssh'],
+  // X11 forwarding of an SSH core (job-4lj.111): the three choices in the registration, the row with X11 forwarded or
+  // without a display, the dialog that changes it (trusted chosen), the offer to link again, the workspace's notice.
+  ['x11-register', 'screen=core-setup&setup=ssh-warn'],
+  ['x11-row-forwarded', 'dialog=cores&cores=ssh&x11=forwarded'],
+  ['x11-row-nodisplay', 'dialog=cores&cores=ssh&x11=nodisplay'],
+  ['x11-dialog', 'dialog=core-forwarding&cores=ssh&x11=nodisplay-trusted'],
+  ['x11-relink', 'dialog=core-forwarding&cores=ssh&relink=1'],
+  ['x11-notice', 'tab=1&cores=ssh&x11=nodisplay'],
+  ['x11-notice-trusted', 'tab=1&cores=ssh&x11=nodisplay-trusted'],
+  // A takeover while the login screen is shown (job-4lj.111), and the local core's name (job-4lj.92).
+  ['login-taken-over', 'screen=login&link=core_link_taken_over'],
+  ['local-name-menu', 'menu=account&cores=many'],
+  ['local-name-list', 'dialog=cores&cores=many'],
 ]
 const VARIANTS = [
   ['light', { dark: false }, ''],
@@ -729,7 +743,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window'])
+const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1430,31 +1444,31 @@ async function keyChecks(mode, extra) {
     ok((await count('rdp_session_pause')) === 0, 'Ctrl+Shift+D does nothing on an ended session', `${await count('rdp_session_pause')} pause calls`)
   })
 
-  // Files of a web session (9.11b): the page's file chooser takes full paths from its field (Enter adds, Enter on an
-  // empty field uploads), Escape refuses with no file; the download question has Don't keep focused and Escape answers
-  // it; the save dialog of a kept download starts in its path field, refuses a path that is not full and keeps the
-  // keyboard there, and Escape closes it back to the row's button.
+  // Files of a web session (9.11b, the system's dialogs since job-4lj.116): the page's file chooser opens with "Choose
+  // files…" focused; Enter opens the system's dialog (the preview answers at once), the files chosen are listed and the
+  // keyboard goes to Upload; a cancelled dialog leaves the keyboard where it was; Escape refuses with no file. The
+  // download question has Don't keep focused and Escape answers it. Saving a kept download opens the system's save
+  // dialog from the row's button, saves where it answers (allowed to replace, which the dialog asked), and the keyboard
+  // stays on the row; a cancelled dialog fetches nothing.
   await group(mode, 'the files of a web session', async (ok) => {
     const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
     await open(`dialog=web-files${extra}`)
-    await waitFor(`document.querySelector('[data-testid=web-file-path]') === document.activeElement`)
-    ok(true, 'the file chooser opens with its path field focused')
-    await evaluate(`(() => { const f = document.querySelector('[data-testid=web-file-path]'); f.value = '/home/demo/Documents/tenant-import-2026-12.csv'; f.dispatchEvent(new Event('input')) })()`)
+    await waitFor(`document.querySelector('[data-testid=web-file-choose]') === document.activeElement`)
+    ok(true, 'the file chooser opens with Choose files… focused')
     await key('Enter')
+    await waitFor(`document.querySelectorAll('[data-testid=web-file-chosen]').length === 2`, 3000)
     await sleep(150)
-    ok((await evaluate(`document.querySelectorAll('[data-testid=web-file-chosen]').length`)) === 1 && (await active()) === 'web-file-path', 'Enter adds the typed path and keeps the keyboard in the field', `${await active()}`)
-    await evaluate(`(() => { const f = document.querySelector('[data-testid=web-file-path]'); f.value = 'relative/name.txt'; f.dispatchEvent(new Event('input')) })()`)
-    await key('Enter')
-    await sleep(150)
-    ok((await shown('web-file-invalid')) && (await active()) === 'web-file-path' && (await evaluate(`document.querySelector('[data-testid=web-file-path]').getAttribute('aria-invalid')`)) === 'true', 'a path that is not full is refused in words, linked to the field', 'not refused')
-    await evaluate(`(() => { const f = document.querySelector('[data-testid=web-file-path]'); f.value = ''; f.dispatchEvent(new Event('input')) })()`)
+    ok((await calls('plugin:dialog|open')).includes('"multiple":true') && (await active()) === 'web-prompt-files-upload', 'Enter opens the system dialog for several files; the files are listed and Upload has the keyboard', `${await calls('plugin:dialog|open')} ${await active()}`)
     await key('Enter')
     await waitFor(`!document.querySelector('[data-testid=web-prompt]')`, 3000)
     const answered = JSON.parse(await calls('web_files_answer'))
-    ok(JSON.parse(await calls('files_put')).length === 1 && answered.length === 1 && answered[0].uploads.length === 1, 'Enter on the empty field uploads the file and answers with its upload', JSON.stringify(answered))
+    ok(JSON.parse(await calls('files_put')).length === 2 && answered.length === 1 && answered[0].uploads.length === 2, 'Enter on Upload sends both files and answers with their uploads', JSON.stringify(answered))
 
-    await open(`dialog=web-files${extra}`)
-    await waitFor(`document.querySelector('[data-testid=web-file-path]') === document.activeElement`)
+    await open(`dialog=web-file&pick=cancel${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-file-choose]') === document.activeElement`)
+    await key('Enter')
+    await sleep(300)
+    ok((await calls('plugin:dialog|open')).includes('"multiple":false') && (await evaluate(`document.querySelectorAll('[data-testid=web-file-chosen]').length`)) === 0 && (await active()) === 'web-file-choose', 'a page that takes one file asks for one; a cancelled dialog adds nothing and keeps the keyboard on Choose', `${await calls('plugin:dialog|open')} ${await active()}`)
     await key('Escape')
     await sleep(200)
     const refused = JSON.parse(await calls('web_files_answer'))
@@ -1468,23 +1482,21 @@ async function keyChecks(mode, extra) {
     const kept = JSON.parse(await calls('web_download_answer'))
     ok(kept.length === 1 && kept[0].id === 61 && kept[0].keep === false, "Escape answers Don't keep", JSON.stringify(kept))
 
-    await open(`desktop=web-downloads&save=1${extra}`)
-    await waitFor(`document.querySelector('[data-testid=web-save-path]') === document.activeElement`)
-    ok((await evaluate(`document.activeElement.value.endsWith('users-and-roles-2026-12-13.csv')`)), 'the save dialog starts in its path field with the file name filled in', await evaluate(`document.activeElement.value`))
-    await evaluate(`(() => { const f = document.querySelector('[data-testid=web-save-path]'); f.value = 'users.csv'; f.dispatchEvent(new Event('input')) })()`)
+    await open(`desktop=web-downloads&pick=cancel${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-download][data-id=dl-1] [data-testid=web-download-save]')`)
+    await evaluate(`document.querySelector('[data-testid=web-download][data-id=dl-1] [data-testid=web-download-save]').focus()`)
     await key('Enter')
-    await sleep(150)
-    ok((await shown('web-save-invalid')) && (await active()) === 'web-save-path' && (await calls('files_get')) === '[]', 'a path that is not full is refused and nothing is fetched', `${await active()}`)
-    await key('Escape')
-    await sleep(200)
-    ok(!(await shown('web-save-dialog')) && (await evaluate(`document.activeElement?.closest('[data-testid=web-download]')?.dataset.id`)) === 'dl-1', 'Escape closes it and the keyboard is back on the row', await active())
-    await key('Enter')
-    await waitFor(`document.querySelector('[data-testid=web-save-path]') === document.activeElement`)
-    await evaluate(`(() => { const f = document.querySelector('[data-testid=web-save-path]'); f.value = '/home/demo/Downloads/'; f.dispatchEvent(new Event('input')) })()`)
+    await sleep(300)
+    ok((await calls('plugin:dialog|save')).includes('users-and-roles-2026-12-13.csv') && (await calls('files_get')) === '[]' && (await evaluate(`document.activeElement?.closest('[data-testid=web-download]')?.dataset.id`)) === 'dl-1', 'Save opens the system save dialog with the file name; cancelled, nothing is fetched and the keyboard stays on the row', `${await calls('plugin:dialog|save')} ${await active()}`)
+
+    await open(`desktop=web-downloads${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-download][data-id=dl-1] [data-testid=web-download-save]')`)
+    await evaluate(`document.querySelector('[data-testid=web-download][data-id=dl-1] [data-testid=web-download-save]').focus()`)
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=web-download][data-id=dl-1]')?.dataset.state === 'done'`, 3000)
     const got = JSON.parse(await calls('files_get'))
-    ok(got.length === 1 && got[0].dest === '/home/demo/Downloads/users-and-roles-2026-12-13.csv' && got[0].id === 'dl-1', 'a folder alone saves the file under its own name there', JSON.stringify(got))
+    ok(got.length === 1 && got[0].dest === '/home/demo/Downloads/users-and-roles-2026-12-13.csv' && got[0].id === 'dl-1' && got[0].overwrite === true, 'the file is saved where the dialog answers, allowed to replace what the dialog asked about', JSON.stringify(got))
+    ok((await evaluate(`document.activeElement?.closest('[data-testid=web-download]')?.dataset.id`)) === 'dl-1', 'and the keyboard is still on its row', await active())
   })
 
   // Display sessions (9.17b): a display tab takes every key from the start (the person's input always reaches it) and
@@ -1508,13 +1520,22 @@ async function keyChecks(mode, extra) {
     await waitFor(`!document.querySelector('[data-testid=display-view]')`, 3000)
     const moved = JSON.parse(await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'display_move').map((c) => c.args))`))
     ok(moved.length === 1 && moved[0].to === 'window' && moved[0].width === 1024, 'Open in a window moves it with its size, and the tab closes', JSON.stringify(moved))
+    ok((await n('display_tab_closed')) === 0, 'a tab closed because its session moved to a window does not tell the window it closed', `${await n('display_tab_closed')} calls`)
+
+    await open(`display=ended${extra}`)
+    await waitFor(`document.querySelector('[data-testid=display-view][data-state=ended]')`)
+    await evaluate(`document.querySelector('[data-testid=display-view] .term-bar-end button').focus()`)
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=display-view]')`, 3000)
+    const closedTab = JSON.parse(await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'display_tab_closed').map((c) => c.args))`))
+    ok(closedTab.length === 1 && closedTab[0].name === 'display-conv-demo-0001', 'closing a display tab tells the window, so it forgets the tab', JSON.stringify(closedTab))
 
     await open(`panel=sessions${extra}`)
     await waitFor(`document.querySelector('[data-testid=display-row] [data-testid=display-show]')`)
     await evaluate(`document.querySelector('[data-testid=display-row] [data-testid=display-show]').focus()`)
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=display-view]')`, 3000)
-    ok((await n('display_open')) === 1 && (await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.textContent.includes('Claude Code')`)), 'Show opens the display session in a selected tab named by its programs', await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.textContent`))
+    ok((await n('display_open')) === 1 && (await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.textContent.includes('gedit, firefox')`)), 'Show opens the display session in a selected tab named by its programs', await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.textContent`))
     ok((await evaluate(`document.querySelector('[data-testid=display-row]')?.querySelector('[data-testid=display-row-place]')?.dataset.place`)) === 'tab', 'and its row says it is shown in a tab', 'not said')
 
     await open(`display=window${extra}`)
@@ -1836,6 +1857,38 @@ async function keyChecks(mode, extra) {
     await sleep(400)
     ok((await calls('core_unregister')) === JSON.stringify([{ id: 'wss:operator@jump.example.test:7443', force: false }]), 'Tab and Enter remove the core, without force', await calls('core_unregister'))
     ok((await evaluate(`document.querySelectorAll('[data-testid=core-row]').length`)) === 2, 'and the list loses its row', 'still there')
+  })
+
+  // The forwarding of an SSH core (job-4lj.111): "Forwarding…" opens the dialog with the keyboard on the X11 choice in
+  // force; the arrows choose another, Enter saves only what changed; the core is linked, so the row offers "Link again
+  // now" and the keyboard goes there; Enter links it again. Escape in the dialog changes nothing and goes back.
+  await group(mode, 'the forwarding of an SSH core', async (ok) => {
+    const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
+    await open(`dialog=cores&cores=ssh${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-row][data-transport=ssh] [data-testid=core-forwarding-entry]')`)
+    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=ssh] [data-testid=core-forwarding-entry]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-forwarding]')`)
+    await sleep(200)
+    ok((await evaluate(`document.activeElement?.dataset.value`)) === 'off', 'Forwarding… opens the dialog with the keyboard on the X11 choice in force', await active())
+    await key('Escape')
+    await sleep(300)
+    ok(!(await shown('core-forwarding')) && (await calls('core_set_forwarding')) === '[]' && (await active()) === 'core-forwarding-entry', 'Escape changes nothing and the keyboard is back on Forwarding…', `${await calls('core_set_forwarding')} ${await active()}`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-forwarding]')`)
+    await sleep(200)
+    await key('ArrowRight')
+    await key('ArrowRight')
+    ok((await evaluate(`document.activeElement?.dataset.value`)) === 'trusted' && (await shown('core-x11-warning')), 'the arrows choose trusted X11, and its warning shows', await active())
+    await key('ArrowLeft')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-row-relink]')`, 3000)
+    await sleep(300)
+    ok((await calls('core_set_forwarding')) === JSON.stringify([{ id: 'ssh:deploy@build-01.example.test', forwardX11: true, x11Trusted: false }]), 'Enter saves only the X11 change, untrusted', await calls('core_set_forwarding'))
+    ok((await active()) === 'core-relink' && (await evaluate(`document.querySelector('[data-testid=core-row][data-transport=ssh] [data-testid=core-row-forwarding]')?.dataset.forwards`)) === 'both', 'the row says the new forwarding, offers Link again now and has the keyboard there', await active())
+    await key('Enter')
+    await sleep(300)
+    ok((await calls('core_link_retry')) === JSON.stringify([{ id: 'ssh:deploy@build-01.example.test' }]) && !(await shown('core-row-relink')), 'Enter links the core again and the offer goes', await calls('core_link_retry'))
   })
 
   // The core's questions (a pairing to confirm) and the screen of a link that failed or was lost.

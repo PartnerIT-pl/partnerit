@@ -10,7 +10,7 @@
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../api'
-import { activeCore, coreLabel, coreLogin, cores, throughLabel } from '../cores'
+import { activeCore, coreLogin, cores, namedText, throughLabel } from '../cores'
 import { has } from '../features'
 import { keysOf } from '../keyboard'
 import { ui } from '../panels'
@@ -34,8 +34,8 @@ const coreLine = computed(() => {
   const row = activeCore()
   if (!row) return null
   const through = throughLabel(t, coreLogin(row))
-  if (through) return t('account.through', { core: coreLabel(t, row), through })
-  if (row.transport !== 'local' || (cores.view?.cores.length ?? 0) > 1) return t('account.onCore', { core: coreLabel(t, row) })
+  if (through) return namedText(t, 'account.through', row, 'core', { through })
+  if (row.transport !== 'local' || (cores.view?.cores.length ?? 0) > 1) return namedText(t, 'account.onCore', row)
   return null
 })
 const trigger = ref<HTMLButtonElement | null>(null)

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // The downloads a web session's browser keeps on the core (the person chose to keep them in the download question),
 // shown under the page's controls of its tab (WebPanel.vue), one row each: the file's name and size, then what can be
-// done with it now. Saving copies the file over the link to a place of this computer the person names (the save
-// dialog below); the row then shows the progress with Cancel, where it was saved, or why it failed with the way on
+// done with it now. Saving copies the file over the link to a place of this computer the person chooses in the
+// system's save dialog (dialogs.ts); the row then shows the progress with Cancel, where it was saved, or why it failed with the way on
 // (Replace for a file that is already there, Try again for the rest). A saved row can be put out of sight.
 //
 // The list stays out of the way: nothing is shown while the session keeps no download, each row is one line that wraps
@@ -11,17 +11,20 @@
 // a small window or a large text. The progress is a native <progress> (its value is read out), and the words beside it
 // say the same in bytes, so nothing depends on the bar alone.
 //
-// The save dialog asks for the full path of the new file: the folder used last plus the file's name is filled in, with
-// the name selected, so a second file goes to the same folder with one key.
+// The save dialog starts in the folder used last with the file's name, so a second file goes to the same folder with
+// one key. The system's dialog asks before a file that is already there is chosen, so the copy may write over it;
+// "Replace" stays for a file that appeared after the dialog closed. A dialog the person cancels changes nothing, and
+// the keyboard stays on the row's button. Once the saving starts the row's buttons change with its state, so the
+// keyboard goes to the row itself, which stays.
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { WebDownload } from '../api'
-import { cancelTransfer, doneShare, downloadKey, downloadsOf, files, isFullPath, lastFolder, readDownloads, saveDownload, transferOf, windowsPaths } from '../files'
+import { asApiError, type WebDownload } from '../api'
+import { pickSavePath } from '../dialogs'
+import { cancelTransfer, doneShare, downloadKey, downloadsOf, files, lastFolder, readDownloads, saveDownload, transferOf } from '../files'
 import { errorText, formatSize } from '../text'
 import Icon from './ui/Icon.vue'
-import ModalDialog from './ui/ModalDialog.vue'
 
-const props = defineProps<{ session: string; core: string | null; tabKey: number }>()
+const props = defineProps<{ session: string; core: string | null }>()
 const { t, te } = useI18n()
 /** Open at the start when the window is at least 36 lines of text tall. */
 const roomy = window.innerHeight / (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) >= 36
@@ -67,50 +70,38 @@ const hide = (d: WebDownload) => {
 
 // ---- the save dialog
 
-const asking = ref<WebDownload | null>(null)
-const field = ref<HTMLInputElement | null>(null)
-const path = ref('')
-const invalid = ref(false)
-const ids = computed(() => ({ field: `web-save-path-${props.tabKey}`, hint: `web-save-hint-${props.tabKey}`, error: `web-save-error-${props.tabKey}` }))
+const list = ref<HTMLElement | null>(null)
+/** The download whose save dialog is open: its button does nothing meanwhile. */
+const asking = ref<string | null>(null)
+/** Why the system's dialog could not open, on the row it was asked for. */
+const dialogFailed = ref<{ id: string; text: string } | null>(null)
 
 async function ask(d: WebDownload): Promise<void> {
+  if (asking.value) return
+  asking.value = d.id
+  dialogFailed.value = null
   const before = savingOf(d)?.dest
-  // The place used last for this file, else the folder used last with the file's name.
-  path.value = before && stateOf(d) === 'exists' ? before : `${lastFolder.value}${d.name}`
-  invalid.value = false
-  asking.value = d
-  await nextTick()
-  const f = field.value
-  if (f) {
-    const cut = Math.max(f.value.lastIndexOf('/'), f.value.lastIndexOf('\\')) + 1
-    const dot = f.value.lastIndexOf('.')
-    // With a folder: the name selected, to keep or replace. Without one: the caret before the name, where the folder goes.
-    if (cut > 0) f.setSelectionRange(cut, dot > cut ? dot : f.value.length)
-    else f.setSelectionRange(0, 0)
+  try {
+    // The place used last for this file, else the folder used last with the file's name.
+    const dest = await pickSavePath(before && stateOf(d) === 'exists' ? before : `${lastFolder.value}${d.name}`, t('files.save.title', { name: d.name }))
+    if (dest) {
+      saveDownload(props.core, props.session, d, dest, true)
+      await nextTick()
+      list.value?.querySelector<HTMLElement>(`[data-testid=web-download][data-id="${CSS.escape(d.id)}"]`)?.focus()
+    }
+  } catch (e) {
+    dialogFailed.value = { id: d.id, text: errorText(t, te, asApiError(e)) }
+  } finally {
+    asking.value = null
   }
-}
-
-function save(): void {
-  const d = asking.value
-  if (!d) return
-  let dest = path.value.trim()
-  if (!isFullPath(dest)) {
-    invalid.value = true
-    field.value?.focus()
-    return
-  }
-  // A folder alone: the file keeps its name there.
-  if (/[\\/]$/.test(dest)) dest += d.name
-  asking.value = null
-  saveDownload(props.core, props.session, d, dest)
 }
 </script>
 
 <template>
   <details v-if="rows.length" class="web-files" data-testid="web-downloads" :open="roomy">
     <summary class="web-files-title" data-testid="web-downloads-summary"><Icon name="download" />{{ t('files.downloads.title', { n: rows.length }) }}</summary>
-    <ul class="web-files-list">
-      <li v-for="d in rows" :key="d.id" class="web-file" data-testid="web-download" :data-id="d.id" :data-state="stateOf(d)">
+    <ul ref="list" class="web-files-list">
+      <li v-for="d in rows" :key="d.id" class="web-file" tabindex="-1" data-testid="web-download" :data-id="d.id" :data-state="stateOf(d)">
         <span class="web-file-name">
           <Icon name="file" /><span class="web-file-title" data-testid="web-download-name">{{ d.name }}</span>
           <span v-if="sizeText(d)" class="muted">{{ sizeText(d) }}</span>
@@ -133,7 +124,7 @@ function save(): void {
             <Icon name="check" class="web-file-ok" /><span>{{ t('files.downloads.saved') }} <span class="web-file-path">{{ savingOf(d)!.dest }}</span></span>
           </span>
           <span class="web-file-end">
-            <button type="button" class="btn btn-sm btn-quiet" data-testid="web-download-save" aria-haspopup="dialog" @click="ask(d)">{{ t('files.downloads.saveAgain') }}</button>
+            <button type="button" class="btn btn-sm btn-quiet" data-testid="web-download-save" :aria-disabled="asking === d.id || undefined" aria-haspopup="dialog" @click="ask(d)">{{ t('files.downloads.saveAgain') }}</button>
             <button type="button" class="btn btn-sm btn-icon btn-quiet" data-testid="web-download-hide" :aria-label="t('files.downloads.hide', { name: d.name })" v-tip="t('files.downloads.hide', { name: d.name })" @click="hide(d)"><Icon name="x" /></button>
           </span>
         </template>
@@ -142,7 +133,7 @@ function save(): void {
             <Icon name="alert" /><span>{{ t('files.downloads.exists') }} <span class="web-file-path">{{ savingOf(d)!.dest }}</span></span>
           </span>
           <span class="web-file-end">
-            <button type="button" class="btn btn-sm" data-testid="web-download-save" aria-haspopup="dialog" @click="ask(d)">{{ t('files.downloads.elsewhere') }}</button>
+            <button type="button" class="btn btn-sm" data-testid="web-download-save" :aria-disabled="asking === d.id || undefined" aria-haspopup="dialog" @click="ask(d)">{{ t('files.downloads.elsewhere') }}</button>
             <button type="button" class="btn btn-sm btn-danger" data-testid="web-download-replace" @click="replace(d)">{{ t('files.downloads.replace') }}</button>
           </span>
         </template>
@@ -150,48 +141,15 @@ function save(): void {
           <span class="web-file-note" data-tone="danger" role="alert" data-testid="web-download-failed" :data-code="transfer(d)?.error?.code">
             <Icon name="alert" /><span>{{ failText(d) }}</span>
           </span>
-          <button type="button" class="btn btn-sm web-file-end" data-testid="web-download-save" aria-haspopup="dialog" @click="ask(d)"><Icon name="refresh" />{{ t('files.tryAgain') }}</button>
+          <button type="button" class="btn btn-sm web-file-end" data-testid="web-download-save" :aria-disabled="asking === d.id || undefined" aria-haspopup="dialog" @click="ask(d)"><Icon name="refresh" />{{ t('files.tryAgain') }}</button>
         </template>
         <template v-else>
           <span v-if="stateOf(d) === 'cancelled'" class="web-file-note muted" role="status" data-testid="web-download-cancelled">{{ t('files.downloads.cancelled') }}</span>
-          <button type="button" class="btn btn-sm web-file-end" data-testid="web-download-save" aria-haspopup="dialog" @click="ask(d)"><Icon name="download" />{{ t('files.downloads.save') }}</button>
+          <button type="button" class="btn btn-sm web-file-end" data-testid="web-download-save" :aria-disabled="asking === d.id || undefined" aria-haspopup="dialog" @click="ask(d)"><Icon name="download" />{{ t('files.downloads.save') }}</button>
         </template>
+        <p v-if="dialogFailed?.id === d.id" class="web-file-note web-file-dialog-failed" data-tone="danger" role="alert" data-testid="web-download-dialog-failed"><Icon name="alert" /><span>{{ dialogFailed.text }}</span></p>
       </li>
     </ul>
 
-    <ModalDialog v-if="asking" :key="`save:${asking.id}`" labelledby="web-save-title" describedby="web-save-text" @cancel="asking = null" @dismissed="asking = null">
-      <form class="modal-body" data-testid="web-save-dialog" novalidate @submit.prevent="save()">
-        <div class="modal-head">
-          <Icon name="download" />
-          <h2 id="web-save-title">{{ t('files.save.title') }}</h2>
-        </div>
-        <p class="web-prompt-origin" data-testid="web-save-name">{{ asking.name }}</p>
-        <p id="web-save-text" class="field-hint">{{ t('files.save.text') }}</p>
-        <div class="field">
-          <label :for="ids.field">{{ t('files.save.label') }}</label>
-          <input
-            :id="ids.field"
-            ref="field"
-            v-model="path"
-            class="input"
-            type="text"
-            autocomplete="off"
-            autocapitalize="none"
-            spellcheck="false"
-            autofocus
-            :aria-invalid="invalid || undefined"
-            :aria-describedby="invalid ? `${ids.error} ${ids.hint}` : ids.hint"
-            data-testid="web-save-path"
-            @input="invalid = false"
-          />
-          <p v-if="invalid" :id="ids.error" class="message" data-tone="danger" role="alert" data-testid="web-save-invalid"><Icon name="alert" /><span>{{ t('files.save.invalid') }}</span></p>
-          <p :id="ids.hint" class="field-hint">{{ windowsPaths() ? t('files.pathHintWindows') : t('files.pathHint') }}</p>
-        </div>
-        <div class="actions">
-          <button type="button" class="btn" data-testid="web-save-cancel" @click="asking = null">{{ t('prompt.cancel') }}</button>
-          <button type="submit" class="btn btn-primary" data-testid="web-save-ok"><Icon name="download" />{{ t('files.save.ok') }}</button>
-        </div>
-      </form>
-    </ModalDialog>
   </details>
 </template>

@@ -156,9 +156,3 @@ export async function cancelTransfer(core: string | null, transfer: string): Pro
     // The transfer ended meanwhile, or the core is not linked: its own end says what happened.
   }
 }
-
-/** A full path of this computer: `/…` on Unix, `C:\…` or `\\server\…` on Windows. */
-export const isFullPath = (p: string) => p.startsWith('/') || /^[a-z]:[\\/]/i.test(p) || p.startsWith('\\\\')
-
-/** Whether this computer names its files the Windows way (the examples in the dialogs follow it). */
-export const windowsPaths = () => /windows/i.test(navigator.userAgent)

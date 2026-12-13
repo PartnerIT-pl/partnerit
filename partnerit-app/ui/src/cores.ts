@@ -3,8 +3,10 @@
 // are made here, so the registration, the settings, the status bar and the screen of a failed link say the same
 // words.
 //
-// The local core has no name of its own: the page names it ("Core" / "Rdzeń"). A registered core is named by the
-// person, or by Rust after its address.
+// The local core has no name of its own: the page names it "This computer" / "Ten komputer" wherever a core is named
+// (lists, tags, the status bar, dialogs), and a sentence that would quote it ("the PartnerIT core “This computer”")
+// has a form of its own for it instead (`namedText`). A registered core is named by the person, or by Rust after its
+// address.
 import { listen } from '@tauri-apps/api/event'
 import { reactive, watch } from 'vue'
 import { coresApi, listenCore, type ApiError, type CoreLinkState, type CoreLogin, type CoreQuestion, type CoreRow, type CoresView, type Delegation } from './api'
@@ -56,11 +58,20 @@ export function activeCore(): CoreRow | null {
 /** Whether the local core is on the list (found on this computer). */
 export const localListed = (): boolean => Boolean(cores.view?.cores.some((c) => c.transport === 'local'))
 
-/** The core's name on screen. */
+/** The core's name on screen: "This computer" for the local core. */
 export function coreLabel(t: T, row: CoreRow | null | undefined): string {
   if (!row) return t('cores.unknown')
   if (row.transport === 'local') return t('cores.local.name')
   return row.name || row.id
+}
+
+/**
+ * A sentence that names a core: `key` with the core's name in `param`, or the sentence's `…Local` form for the local
+ * core ("the PartnerIT core on this computer" rather than a quoted "This computer").
+ */
+export function namedText(t: T, key: string, row: CoreRow | null | undefined, param = 'core', named: Record<string, unknown> = {}): string {
+  if (row?.transport === 'local') return t(`${key}Local`, named)
+  return t(key, { ...named, [param]: coreLabel(t, row) })
 }
 
 // ---- which core a thing belongs to (tabs, session lists, questions, holds)
@@ -68,8 +79,7 @@ export function coreLabel(t: T, row: CoreRow | null | undefined): string {
 // Every core numbers its own terminals, questions, holds and agents, so the page keys and matches them by core and id
 // (`itemKey`). On screen a thing names its core only when that tells the person something: while the window holds
 // links to more than one core, or when the thing belongs to a core that is not the active one. With a single core in
-// use the status bar already names it, and a name repeated on every tab and question would be noise. The local core
-// is named "This computer" in these places, so a line labelled "Core" does not read "Core: Core".
+// use the status bar already names it, and a name repeated on every tab and question would be noise.
 
 /** The key of an item a core numbers itself (a question, a hold, a terminal, an agent): its core and its id. */
 export const itemKey = (core: string | null | undefined, id: string | number): string => `${core ?? ''}\u0000${id}`
@@ -83,12 +93,8 @@ export const holdsLink = (row: CoreRow): boolean => row.link?.state === 'linked'
 /** How many cores the window holds a live link to now. */
 export const linkedCount = (): number => cores.view?.cores.filter(holdsLink).length ?? 0
 
-/** A core's short name where a line or a tag already says "Core": "This computer" for the local core. */
-export function coreShortName(t: T, row: CoreRow | null | undefined): string {
-  if (!row) return t('cores.unknown')
-  if (row.transport === 'local') return t('cores.tag.local')
-  return row.name || row.id
-}
+/** A core's name where a line or a tag already says "Core": the same as `coreLabel`. */
+export const coreShortName = coreLabel
 
 /** Whether a thing of the core `core` names its core on screen (see the head of this part). */
 export function coreTagShown(core: string | null | undefined): boolean {
@@ -206,6 +212,8 @@ export function throughLabel(t: T, login: CoreLogin | null): string | null {
 /** A core's login in words: "Signed in as Anna Nowak", "… through the core Jumphost", "Not signed in", "Needs a new login". */
 export function loginText(t: T, login: CoreLogin): string {
   if (login.state === 'signed_in') {
+    if (login.through && coreRow(login.through)?.transport === 'local')
+      return login.name ? t('cores.login.signedInThroughLocal', { name: login.name }) : t('cores.login.throughLocal')
     const through = throughLabel(t, login)
     if (through) return login.name ? t('cores.login.signedInThrough', { name: login.name, core: through }) : t('cores.login.through', { core: through })
     return login.name ? t('cores.login.signedIn', { name: login.name }) : t('cores.login.signedInPlain')

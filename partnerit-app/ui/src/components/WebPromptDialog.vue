@@ -18,10 +18,11 @@
 //   - ask_user: the agent's request. Its words are quoted as the agent's, not as the window's. "Do it in the page" takes
 //     control and opens the page's tab; the request then waits in the tab (WebPanel.vue), and giving control back answers
 //     it. "Decline" tells the agent the user will not.
-//   - file_chooser: the page opened its file chooser. The person names files of this computer by their full path, or
-//     drops them from the file manager onto the window (the window's drop event carries their paths); each one is
-//     listed with its name first and its path under it. Upload sends them one after another over the link (`files_put`),
-//     each with its progress, and answers the question with the uploads; a file that is refused (too large, not a file)
+//   - file_chooser: the page opened its file chooser. "Choose files…" (it has the keyboard) opens the system's own
+//     dialog for opening files (dialogs.ts), where the person can also type a path; files dropped from the file manager
+//     onto the window are taken too (the window's drop event carries their paths). The page gets paths only. Each file
+//     is listed with its name first and its path under it; once files are chosen the keyboard goes to Upload. Upload
+//     sends them one after another over the link (`files_put`), each with its progress, and answers the question with the uploads; a file that is refused (too large, not a file)
 //     stops there and says why, the rest stay, and Upload goes on from it. Refuse, or Escape, answers with no file; while
 //     files are being sent, Escape stops the sending first.
 //   - download: the page started a download. Its file name is the largest text; Keep has it kept on the core, where the
@@ -32,10 +33,11 @@
 // Rust only (`web_prompt_answer`): no v-model, no store, no event, no log. Autocomplete is off for the password, so that
 // no WebView offers to keep it.
 import { getCurrentWebview } from '@tauri-apps/api/webview'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type ApiError, type WebChoice, type WebQuestion } from '../api'
-import { cancelTransfer, doneShare, isFullPath, newTransfer, putFile, transferOf, windowsPaths } from '../files'
+import { pickFiles } from '../dialogs'
+import { cancelTransfer, doneShare, newTransfer, putFile, transferOf } from '../files'
 import { services } from '../services'
 import { linkAsking } from '../ssh-link'
 import { errorText, formatSize } from '../text'
@@ -157,17 +159,17 @@ interface Chosen {
   error: ApiError | null
 }
 const chosen = ref<Chosen[]>([])
-const pathField = ref<HTMLInputElement | null>(null)
-const typedPath = ref('')
-const pathInvalid = ref(false)
+const chooseButton = ref<HTMLButtonElement | null>(null)
+const uploadButton = ref<HTMLButtonElement | null>(null)
+/** The system's dialog is open. */
+const picking = ref(false)
 const uploading = ref(false)
 /** Files are being dragged over the window (its drop event says so). */
 const dragging = ref(false)
 
 watch(currentKey, () => {
   chosen.value = []
-  typedPath.value = ''
-  pathInvalid.value = false
+  picking.value = false
   uploading.value = false
   dragging.value = false
 })
@@ -184,25 +186,28 @@ function addPaths(paths: string[]): void {
   chosen.value = q.multiple ? [...chosen.value, ...items] : [items[items.length - 1]]
 }
 
-/** Adds the typed path; false when there is nothing typed, so Enter goes on to Upload. */
-function addTyped(): boolean {
-  const p = typedPath.value.trim()
-  if (!p) return false
-  if (!isFullPath(p)) {
-    pathInvalid.value = true
-    pathField.value?.focus()
-    return true
+/** Opens the system's dialog for the question of `key`; the files chosen there join the list, and Upload gets the keyboard. */
+async function choose(key: string): Promise<void> {
+  if (picking.value || uploading.value) return
+  problem.value = null
+  picking.value = true
+  try {
+    const q = current.value
+    const paths = await pickFiles(t('web.prompt.files.dialogTitle', { origin: q?.origin ?? '' }), q?.multiple !== false)
+    if (currentKey.value !== key) return
+    addPaths(paths)
+    await nextTick()
+    ;(paths.length ? uploadButton.value : chooseButton.value)?.focus()
+  } catch (e) {
+    if (currentKey.value === key) problem.value = errorText(t, te, asApiError(e))
+  } finally {
+    picking.value = false
   }
-  addPaths([p])
-  typedPath.value = ''
-  pathInvalid.value = false
-  pathField.value?.focus()
-  return true
 }
 
 function removeChosen(i: number): void {
   chosen.value.splice(i, 1)
-  pathField.value?.focus()
+  chooseButton.value?.focus()
 }
 
 const chosenTransfer = (c: Chosen) => (c.transfer ? transferOf(current.value?.core ?? null, c.transfer) : undefined)
@@ -214,7 +219,6 @@ function chosenProgress(c: Chosen): string {
 
 /** Sends the chosen files one after another, then answers the question with their uploads. */
 async function upload(key: string): Promise<void> {
-  if (addTyped() && pathInvalid.value) return
   const q = current.value
   if (!q || q.kind !== 'file_chooser' || itemKey(q.core, q.id) !== key || uploading.value || !chosen.value.length) return
   uploading.value = true
@@ -267,7 +271,7 @@ watch(
       if (current.value?.kind === 'file_chooser') offDrop = off
       else off()
     } catch {
-      // No drop events here: the paths are typed.
+      // No drop events here: the system's dialog is the way.
     }
   },
   { immediate: true },
@@ -359,30 +363,20 @@ async function doInPage(q: WebQuestion): Promise<void> {
             ><Icon name="x" /></button>
           </li>
         </ul>
-        <div class="field web-chooser-field" :data-dragging="dragging">
-          <label for="web-prompt-path">{{ current.multiple && chosen.length ? t('web.prompt.files.addAnother') : t('web.prompt.files.path') }}</label>
-          <div class="web-chooser-add">
-            <input
-              id="web-prompt-path"
-              ref="pathField"
-              v-model="typedPath"
-              class="input"
-              type="text"
-              autocomplete="off"
-              autocapitalize="none"
-              spellcheck="false"
-              autofocus
-              :disabled="uploading"
-              :aria-invalid="pathInvalid || undefined"
-              :aria-describedby="pathInvalid ? 'web-prompt-path-error web-prompt-path-hint' : 'web-prompt-path-hint'"
-              data-testid="web-file-path"
-              @input="pathInvalid = false"
-              @keydown.enter.prevent="addTyped() || upload(currentKey!)"
-            />
-            <button type="button" class="btn" data-testid="web-file-add" :disabled="uploading" @click="addTyped()"><Icon name="plus" />{{ t('web.prompt.files.add') }}</button>
-          </div>
-          <p v-if="pathInvalid" id="web-prompt-path-error" class="message" data-tone="danger" role="alert" data-testid="web-file-invalid"><Icon name="alert" /><span>{{ t('files.save.invalid') }}</span></p>
-          <p id="web-prompt-path-hint" class="field-hint">{{ windowsPaths() ? t('files.pathHintWindows') : t('files.pathHint') }} {{ t('web.prompt.files.drop') }}</p>
+        <div class="web-chooser-field" :data-dragging="dragging">
+          <button
+            ref="chooseButton"
+            type="button"
+            class="btn"
+            autofocus
+            aria-describedby="web-prompt-drop"
+            data-testid="web-file-choose"
+            :aria-disabled="picking || uploading"
+            @click="choose(currentKey!)"
+          >
+            <Icon name="folder" />{{ chosen.length && current.multiple ? t('web.prompt.files.chooseMore') : current.multiple ? t('web.prompt.files.choose') : t('web.prompt.file.choose') }}
+          </button>
+          <p id="web-prompt-drop" class="field-hint">{{ t(current.multiple ? 'web.prompt.files.drop' : 'web.prompt.file.drop') }}</p>
         </div>
       </template>
       <!-- The agent's words, quoted as the agent's. -->
@@ -476,7 +470,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
       <div v-else-if="current.kind === 'file_chooser'" class="actions">
         <button v-if="uploading" type="button" class="btn" data-testid="web-prompt-files-stop" @click="stopUpload()">{{ t('web.prompt.files.stop') }}</button>
         <button v-else type="button" class="btn" data-testid="web-prompt-files-refuse" :disabled="busy" @click="refuseFiles(currentKey!)">{{ t('web.prompt.files.refuse') }}</button>
-        <button type="button" class="btn btn-primary" data-testid="web-prompt-files-upload" :disabled="busy || uploading || (!chosen.length && !typedPath.trim())" @click="upload(currentKey!)">
+        <button ref="uploadButton" type="button" class="btn btn-primary" data-testid="web-prompt-files-upload" :disabled="busy || uploading || !chosen.length" @click="upload(currentKey!)">
           <Icon name="upload" />{{ current.multiple && chosen.length > 1 ? t('web.prompt.files.uploadMany', { n: chosen.length }) : t('web.prompt.files.upload') }}
         </button>
       </div>

@@ -7,7 +7,11 @@
 //     "Link now" ends the pause (`core_link_retry`). It is announced once, assertively (a network drop: the work in the
 //     terminals does not reach the core), and the link's return politely, with a short notification;
 //   - "While no window was attached": the steps the core refused because no person was there (`core-refused-steps`),
-//     the count in the sentence and the list folded; "Got it" empties the core's list.
+//     the count in the sentence and the list folded; "Got it" empties the core's list;
+//   - X11 forwarding brought no display (`core-x11-notice`): a warning per core, naming the core when the window holds
+//     links to several or it is not the one in use, with why in the words of the trust asked for (untrusted forwarding
+//     needs the SECURITY extension of the X server); "Settings…" opens the list of cores, where the forwarding is
+//     changed, and "Got it" puts the band away. It is announced politely once.
 // When the page missed events of the core it reads its lists again (link.ts); the notification of the link's return
 // says so. `Linked.resumed` is not shown on its own: whether the window session was resumed matters to the person only
 // through what was missed, which `core-events-missed` already tells.
@@ -15,9 +19,10 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi } from '../api'
-import { activeCore, coreErrorText, coreLabel } from '../cores'
-import { dismissRefused, link, reconnecting, useNextTry } from '../link'
+import { activeCore, coreErrorText, coreLabel, coreTag } from '../cores'
+import { dismissRefused, dismissX11, link, reconnecting, useNextTry } from '../link'
 import { announce, notify, withdraw } from '../notify'
+import { ui } from '../panels'
 import { app } from '../state'
 import { focusActiveTerminal } from '../workspace'
 import SshLinkNotice from './SshLinkNotice.vue'
@@ -104,6 +109,29 @@ watch(
   },
   { immediate: true },
 )
+
+// ---- X11 forwarding without a display
+const x11Notices = computed(() => link.x11)
+const x11Title = (core: string) => {
+  const tag = coreTag(t, core)
+  return tag ? t('cores.x11.noDisplayTitleNamed', { core: tag }) : t('cores.x11.noDisplayTitle')
+}
+watch(
+  () => link.x11.map((n) => n.core).join(','),
+  (now, before) => {
+    const fresh = link.x11.find((n) => !(before ?? '').split(',').includes(n.core))
+    if (fresh) announce(x11Title(fresh.core))
+  },
+  { immediate: true },
+)
+function x11Settings(): void {
+  ui.settingsSection = 'cores'
+  ui.settingsOpen = true
+}
+function x11Seen(core: string): void {
+  dismissX11(core)
+  requestAnimationFrame(() => focusActiveTerminal())
+}
 </script>
 
 <template>
@@ -157,5 +185,31 @@ watch(
     <button type="button" class="btn link-band-action" data-testid="core-refused-dismiss" @click="dismiss()">
       <Icon name="check" />{{ t('coreLink.away.dismiss') }}
     </button>
+  </section>
+  <section
+    v-for="n in x11Notices"
+    :key="n.core"
+    class="message link-band"
+    data-tone="warning"
+    :aria-labelledby="`link-x11-title-${n.core}`"
+    data-testid="core-x11-notice"
+    :data-core="n.core"
+    :data-trust="n.trust"
+  >
+    <Icon name="alert" />
+    <div class="link-band-body">
+      <div class="link-band-lead">
+        <h2 :id="`link-x11-title-${n.core}`" class="link-band-title">{{ x11Title(n.core) }}</h2>
+        {{ t(n.trust === 'trusted' ? 'cores.x11.noDisplayTrusted' : 'cores.x11.noDisplayUntrusted') }}
+      </div>
+    </div>
+    <span class="link-band-actions">
+      <button type="button" class="btn link-band-action" aria-haspopup="dialog" data-testid="core-x11-settings" @click="x11Settings()">
+        <Icon name="sliders" />{{ t('cores.x11.settings') }}
+      </button>
+      <button type="button" class="btn link-band-action" data-testid="core-x11-dismiss" @click="x11Seen(n.core)">
+        <Icon name="check" />{{ t('coreLink.away.dismiss') }}
+      </button>
+    </span>
   </section>
 </template>

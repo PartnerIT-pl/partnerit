@@ -428,6 +428,38 @@
    settings (CoresSetting.vue), the screen of a failed link (CoreLinkFailed.vue). Quiet: plain rows and fields, a line
    between parts, no card around the form. */
 
+/* What an SSH link forwards (CoreForwardingFields.vue): X11's three choices on one line while they fit, one under the
+   other in a narrow box or at a large text, then the hint; the SSH agent's checkbox after it. */
+.core-forwarding {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.core-x11 {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.core-x11-legend {
+  padding: 0;
+}
+
+.core-x11-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+}
+
+.core-x11 > .field-hint {
+  margin: 0;
+}
+
 .core-column {
   display: flex;
   flex-direction: column;
@@ -690,6 +722,20 @@
 
 .core-row-link[data-tone='danger'] {
   color: var(--danger);
+}
+
+.core-row-link[data-tone='info'] > .icon,
+.core-row-link[data-tone='neutral'] > .icon {
+  color: var(--text-muted);
+}
+
+/* A changed forwarding waits for the next link: the sentence, and "Link again now" under it. */
+.core-row-relink {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  margin-block-start: var(--space-1);
 }
 
 /* The state of an agent CLI under its name in the start dialog: quiet; a state the core would refuse is put into words
@@ -1025,6 +1071,14 @@
 .tools-failed-retry,
 .link-band-action {
   flex: none;
+}
+
+/* Two buttons of a band stay together, and wrap together under the text. */
+.link-band-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 /* ---- the link to the core (CoreLinkBand.vue, LinkState.vue). The steps the core refused while no window was attached:
@@ -1890,6 +1944,11 @@
   border-block-start: var(--border-width) solid var(--border);
 }
 
+/* The system's save dialog could not open: why, on a line of its own under the row. */
+.web-file-dialog-failed {
+  flex-basis: 100%;
+}
+
 .web-file-name {
   display: inline-flex;
   flex: 0 1 auto;
@@ -2026,14 +2085,18 @@
   overflow-wrap: anywhere;
 }
 
-.web-chooser-add {
+/* "Choose files…" and, beside it or under it in a narrow box, that files can be dropped as well. */
+.web-chooser-field {
   display: flex;
-  gap: var(--space-2);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
 }
 
-.web-chooser-add > .input {
-  flex: 1 1 auto;
-  min-inline-size: 0;
+.web-chooser-field > .field-hint {
+  flex: 1 1 14rem;
+  margin: 0;
 }
 
 /* Under forced colours the system draws the bar, so its value stays visible. */
@@ -2043,8 +2106,8 @@
   }
 }
 
-/* Files dragged over the window: the field that takes them is marked. */
-.web-chooser-field[data-dragging='true'] .input {
+/* Files dragged over the window: the place that takes them is marked. */
+.web-chooser-field[data-dragging='true'] {
   outline: var(--mark-width) dashed var(--accent);
   outline-offset: var(--focus-offset);
 }

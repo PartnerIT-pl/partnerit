@@ -23,8 +23,8 @@
 // private socket and keeps the path, selectable for copying, in a closed disclosure and in the tooltip
 // (content-first-noise-reduction); on Windows it is `127.0.0.1:<port>`, short enough to be shown as it is.
 // A display session (a desktop the core keeps for programs with a graphical interface: the person's, or an agent's
-// conversation's) has a row after the sessions: whose programs it shows, its display and size, how many programs the
-// agents started in it, its state (a disconnected or locked Windows session is said in words), and where it is shown
+// conversation's) has a row after the sessions: the programs started in it by name, whose programs they are, its
+// display and size, how many programs the agents started in it, its state (a disconnected or locked Windows session is said in words), and where it is shown
 // now (a tab, a separate window, or nowhere). "Show" opens it where the person chose for its programs before, a tab
 // the first time; moving it is done in the view itself.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -35,7 +35,7 @@ import { withKeys } from '../keyboard'
 import { announce } from '../notify'
 import { closeSide, showView } from '../panels'
 import { askedInPage, displayPlaceOf, finishAskedInPage, isDesktopKind, readWebStatus, services, type ControlKind } from '../services'
-import { displayLabel, showDisplay } from '../display'
+import { displayLabel, displayOwner, programNames, showDisplay } from '../display'
 import type { DisplayView } from '../api'
 import { errorText, formatTime } from '../text'
 import { displayTab, openDesktopTab, openSessionTab, workspace } from '../workspace'
@@ -440,6 +440,7 @@ async function handOver(): Promise<void> {
       </div>
       <p class="meta">
         <span>{{ t('display.kind') }}</span>
+        <span v-if="programNames(v).length" data-testid="display-row-owner">{{ displayOwner(t, v) }}</span>
         <span data-testid="display-row-size">{{ t('rdp.row.desktop', { width: v.width, height: v.height }) }}</span>
         <span>{{ t('display.row.display', { display: v.display }) }}</span>
         <span v-if="v.programs.length" data-testid="display-row-programs">{{ t('display.row.programs', { n: v.programs.length }) }}</span>

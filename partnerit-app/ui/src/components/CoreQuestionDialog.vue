@@ -11,7 +11,7 @@
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreQuestion } from '../api'
-import { coreErrorText, coreLabel, coreRow, cores, itemKey } from '../cores'
+import { coreErrorText, coreRow, cores, itemKey, namedText } from '../cores'
 import { linkAsking } from '../ssh-link'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -35,7 +35,7 @@ const transportWords = computed(() => {
   return te(`cores.question.via.${k}`) ? t(`cores.question.via.${k}`) : k
 })
 // The core that asks, which need not be the active one.
-const coreName = computed(() => coreLabel(t, coreRow(current.value?.core) ?? null))
+const askingCore = computed(() => coreRow(current.value?.core) ?? null)
 
 async function answer(q: CoreQuestion, choice: 'confirm' | 'decline'): Promise<void> {
   if (sending.value === itemKey(q.core, q.id)) return
@@ -80,7 +80,7 @@ function forget(answered: CoreQuestion): void {
       <!-- The text scrolls when the window is small or the text large; the answers stay in view under it. -->
       <ScrollArea :label="t('cores.question.scroll')">
       <div id="core-question-text" class="stack">
-        <p>{{ t('cores.question.pairing.text', { core: coreName }) }}</p>
+        <p>{{ namedText(t, 'cores.question.pairing.text', askingCore) }}</p>
         <p>{{ t('cores.question.pairing.only') }}</p>
       </div>
       <dl class="facts" data-testid="core-question-facts">

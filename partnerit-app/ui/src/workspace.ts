@@ -218,11 +218,14 @@ export function openSessionTab(name: string): Tab {
   return tab
 }
 
-export async function closeTab(key: number): Promise<void> {
+export async function closeTab(key: number, opts: { moved?: boolean } = {}): Promise<void> {
   const strip = stripTabs()
   const at = strip.findIndex((t) => t.key === key)
   if (at < 0) return
   const closing = strip[at]
+  // A display tab the person closed: the window forgets that the session is shown in a tab (`display_places`). A tab
+  // closed because its session moved to a separate window says nothing: the window knows that already.
+  if (isDesktop(closing) && closing.kind === 'display' && !opts.moved) void api.displayTabClosed(closing.name, closing.desktop.core).catch(() => {})
   if (isDesktop(closing)) workspace.desktops.splice(workspace.desktops.indexOf(closing), 1)
   else workspace.tabs.splice(workspace.tabs.indexOf(closing), 1)
   if (!isDesktop(closing) && closing.session.id) forgetEnded(closing.session.id, closing.session.core)
