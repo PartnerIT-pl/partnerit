@@ -470,7 +470,25 @@ export const webQuestions: Record<string, WebQuestion> = {
     id: 58, kind: 'ask_user', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://sso.example.test',
     message: 'Please confirm the sign-in on your phone and choose the "Demo admins" tenant; then give control back.', conversation: 'conv-demo-0001',
   },
+  // The page's file chooser (one file, several files) and a download the page started.
+  file: { id: 59, kind: 'file_chooser', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test', multiple: false },
+  files: { id: 60, kind: 'file_chooser', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test', multiple: true },
+  download: {
+    id: 61, kind: 'download', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test',
+    url: 'https://admin.example.test/reports/export', suggested_name: 'users-and-roles-2026-12-13.csv',
+  },
 }
+
+/** Paths of this computer the person names in the file chooser (preview `files=…`); `large` is refused as too large. */
+export const chosenPaths = ['/home/demo/Documents/tenant-import-2026-12.csv', '/home/demo/Documents/certificates/admin-example-test-chain.pem', '/home/demo/Videos/screen-recording-large.mp4']
+
+/** The downloads the web session keeps on the core (preview `desktop=web-downloads`). */
+export const webDownloads = [
+  { id: 'dl-1', name: 'users-and-roles-2026-12-13.csv', size: 48_213 },
+  { id: 'dl-2', name: 'audit-export-full-2026-q4.zip', size: 41_943_040 },
+  { id: 'dl-3', name: 'invoice-2026-11.pdf', size: 312_444 },
+  { id: 'dl-4', name: 'backup-config.json', size: 9_310 },
+]
 
 /** A click on a web page, held for approval: the button is named by the gate, the picture shows it. */
 export const holdWeb: HoldView = {

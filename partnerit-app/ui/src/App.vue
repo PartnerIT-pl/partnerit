@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { asApiError } from './api'
 import { resetAudit } from './audit'
 import { services, initServices, resetInbox } from './services'
+import { initFiles } from './files'
 import { resetInboxView } from './inbox'
 import { clearToasts, live } from './notify'
 import { ui } from './panels'
@@ -55,6 +56,8 @@ onMounted(async () => {
     // The list of cores is shown in the settings and the status bar; a window that cannot read it still works.
     await initCores().catch(() => {})
     await initServices()
+    // The progress of file transfers and the downloads web sessions keep (files.ts).
+    await initFiles()
     // The link's measurements, the steps refused while no window was attached, the events the page missed (link.ts).
     await initLink()
     watchControl(t)

@@ -23,6 +23,9 @@ const CORE_EVENTS = new Set([
   'link_quality',
   'core-events-missed',
   'core-refused-steps',
+  'file-transfer',
+  'web-download',
+  'display_sessions',
 ])
 
 export function emit(event: string, payload?: unknown, core?: string): Promise<void> {

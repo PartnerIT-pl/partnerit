@@ -125,9 +125,24 @@
     "core_not_linked": "Okno nie jest połączone ze swoim rdzeniem PartnerIT, więc nie udało się tego zrobić. Poczekaj, aż połączenie wróci, albo wybierz inny rdzeń w ustawieniach.",
     "question_not_found": "To pytanie nie jest już otwarte.",
     "session_failed_kind": {
-      "view_not_open": "Widok tej sesji nie jest już otwarty, więc klawisze i ruchy myszy do niej nie dotarły. Otwórz widok ponownie."
+      "view_not_open": "Widok tej sesji nie jest już otwarty, więc klawisze i ruchy myszy do niej nie dotarły. Otwórz widok ponownie.",
+      "no_session": "Ta sesja już nie istnieje.",
+      "not_paused": "Najpierw przejmij sesję: sterują nią jeszcze agenci."
     },
-    "agent_cli_not_logged_in": "{name} nie jest zalogowany na komputerze rdzenia PartnerIT, więc agent nie został uruchomiony."
+    "agent_cli_not_logged_in": "{name} nie jest zalogowany na komputerze rdzenia PartnerIT, więc agent nie został uruchomiony.",
+    "file_too_large": "Plik jest większy, niż przyjmuje Rdzeń (limit: {limit}).",
+    "file_name_invalid": "Tej nazwy pliku nie można użyć do przesłania.",
+    "not_a_file": "Ta ścieżka nie wskazuje pliku; może to być folder.",
+    "destination_exists": "W tym miejscu jest już plik.",
+    "too_many_uploads": "W sesji czeka zbyt wiele plików do wysłania. Wysyłaj mniej naraz.",
+    "file_not_found": "Nie znaleziono pliku.",
+    "transfer_interrupted": "Przesyłanie urwało się i nie zostawiło niepełnego pliku. Spróbuj ponownie.",
+    "transfer_size_mismatch": "Plik dotarł w innym rozmiarze, niż zapowiedziano, więc został odrzucony. Spróbuj ponownie.",
+    "transfer_local_error": "Ten komputer nie mógł odczytać ani zapisać pliku. Sprawdź ścieżkę i uprawnienia.",
+    "transfer_exists": "Przesyłanie o tej nazwie już trwa.",
+    "cancelled": "Przesyłanie przerwano.",
+    "clipboard_secret": "Tekst wygląda na sekret ({rule}), więc nie trafił do sesji.",
+    "clipboard_too_large": "Tekst jest dłuższy, niż przyjmuje schowek sesji ({limit})."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -1430,7 +1445,10 @@
         "password": "Hasło dla strony",
         "code": "Kod jednorazowy dla strony",
         "auth": "Witryna prosi o konto i hasło",
-        "ask_user": "Agent prosi Cię o pomoc"
+        "ask_user": "Agent prosi Cię o pomoc",
+        "file": "Strona prosi o plik",
+        "files": "Strona prosi o pliki",
+        "download": "Strona chce pobrać plik"
       },
       "origin": {
         "agent": "Agent chce otworzyć tę witrynę:",
@@ -1479,6 +1497,31 @@
         "field": "Pole",
         "realm": "Obszar",
         "scheme": "Metoda"
+      },
+      "file": {
+        "text": "{origin} otwiera okno wyboru pliku. Wskaż plik z tego komputera: trafi przez połączenie do przeglądarki sesji na Rdzeniu."
+      },
+      "files": {
+        "text": "{origin} otwiera okno wyboru plików. Wskaż jeden lub kilka plików z tego komputera: trafią przez połączenie do przeglądarki sesji na Rdzeniu.",
+        "chosen": "Pliki do wysłania",
+        "sent": "Wysłano",
+        "sending": "Wysyłanie pliku {name}",
+        "remove": "Usuń {name} z listy",
+        "path": "Plik na tym komputerze (pełna ścieżka)",
+        "addAnother": "Kolejny plik (pełna ścieżka)",
+        "add": "Dodaj",
+        "drop": "Pliki możesz też przeciągnąć z menedżera plików na to okno.",
+        "stop": "Przerwij wysyłanie",
+        "refuse": "Nie wysyłaj niczego",
+        "upload": "Wyślij",
+        "uploadMany": "Wyślij pliki ({n})"
+      },
+      "download": {
+        "text": "{origin} rozpoczyna pobieranie w przeglądarce sesji.",
+        "unnamed": "Plik bez nazwy",
+        "help": "Zachowany plik czeka na Rdzeniu. Znajdziesz go w karcie strony i stamtąd zapiszesz na tym komputerze.",
+        "refuse": "Nie zachowuj",
+        "keep": "Zachowaj na Rdzeniu"
       }
     },
     "status": {
@@ -1894,6 +1937,33 @@
     "notice": {
       "touch": "Dotknij klucza sprzętowego.",
       "says": "ssh informuje:"
+    }
+  },
+  "files": {
+    "progress": "{sent} z {size}",
+    "progressUnknown": "na razie {sent}",
+    "cancel": "Przerwij",
+    "tryAgain": "Spróbuj ponownie",
+    "pathHint": "Wpisz pełną ścieżkę, zaczynając od /.",
+    "pathHintWindows": "Wpisz pełną ścieżkę, zaczynając od dysku, np. C:\\.",
+    "downloads": {
+      "title": "Pobrane pliki na Rdzeniu ({n})",
+      "save": "Zapisz na tym komputerze…",
+      "saveAgain": "Zapisz ponownie…",
+      "saving": "Zapisywanie pliku {name}",
+      "saved": "Zapisano w",
+      "exists": "Taki plik już istnieje:",
+      "elsewhere": "Zapisz gdzie indziej…",
+      "replace": "Zastąp",
+      "cancelled": "Zapisywanie przerwano.",
+      "hide": "Ukryj {name} na tej liście"
+    },
+    "save": {
+      "title": "Zapisz na tym komputerze",
+      "text": "Plik zostanie skopiowany przez połączenie z przeglądarki sesji na Rdzeniu we wskazane miejsce.",
+      "label": "Zapisz jako (pełna ścieżka)",
+      "invalid": "To nie jest pełna ścieżka.",
+      "ok": "Zapisz"
     }
   }
 }

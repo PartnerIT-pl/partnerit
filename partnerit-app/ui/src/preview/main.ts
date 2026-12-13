@@ -135,6 +135,7 @@ import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
 import { openAgentTab, openDesktopTab, openSessionTab, workspace, activate } from '../workspace'
 import { openSide, showView, ui } from '../panels'
+import { downloadKey, files as fileStore, transferKey } from '../files'
 import { openTab } from '../workspace'
 import { vTip } from '../tooltip'
 import '../style.css'
@@ -501,6 +502,37 @@ mockIPC(
         webPrompts = webPrompts.filter((x) => x.id !== args.id)
         void emit('web-prompts', { questions: webPrompts }, askCore ?? undefined)
         return null
+      case 'web_files_answer':
+      case 'web_download_answer':
+        webPrompts = webPrompts.filter((x) => x.id !== args.id)
+        void emit('web-prompts', { questions: webPrompts }, askCore ?? undefined)
+        return null
+      case 'web_downloads':
+        return desktopParam === 'web-downloads' ? F.webDownloads : []
+      case 'files_put': {
+        // A file of this computer to the core: refused when it is too large, else sent in steps (`files=sending`: it
+        // stays at the first step, so the progress is seen).
+        const path = String(args.path)
+        const name = path.split('/').pop() ?? path
+        const transfer = String(args.transfer)
+        const size = 6_815_744
+        if (path.includes('large')) {
+          void emit('file-transfer', { transfer, direction: 'put', name, size: 0, sent: 0, state: 'failed', code: 'file_too_large' })
+          throw { code: 'file_too_large', data: { limit: 104_857_600 } }
+        }
+        void emit('file-transfer', { transfer, direction: 'put', name, size, sent: Math.round(size * 0.37), state: 'running' })
+        if (q.get('files') === 'sending') return new Promise(() => {})
+        await new Promise((r) => setTimeout(r, 150))
+        return { id: `upload-${transfer}`, name, size }
+      }
+      case 'files_get': {
+        const dest = String(args.dest)
+        if (dest.includes('exists') && !args.overwrite) throw { code: 'destination_exists', data: {} }
+        await new Promise((r) => setTimeout(r, 150))
+        return { name: dest.split('/').pop(), size: 1000 }
+      }
+      case 'files_cancel':
+        return { cancelled: true }
       case 'web_status':
         return browserMissing
           ? { browser: { available: false, error_code: 'no_browser', detail: 'Looked for google-chrome, chromium, chromium-browser and microsoft-edge on PATH.' } }
@@ -827,6 +859,46 @@ async function workspaceScenario(): Promise<void> {
       sessions = sessions.filter((s) => !(s.name === shownDesktop.name && (s.kind === shownDesktop.kind || s.kind === 'tunnel')))
       void emit('sessions', sessions)
       await until(() => workspace.desktops[0]?.desktop.state.status === 'ended')
+    }
+  }
+  // The downloads the web session keeps, in every state of a row: not saved, being saved, saved, refused because the
+  // file is already there; save=1 opens the save dialog of the first one.
+  if (desktopParam === 'web-downloads') {
+    await until(() => document.querySelectorAll('[data-testid=web-download]').length === F.webDownloads.length)
+    const core = workspace.desktops[0].desktop.core
+    const at = (i: number, transfer: string, dest: string, state: 'running' | 'done' | 'failed', sent: number) => {
+      const d = F.webDownloads[i]
+      fileStore.saving[downloadKey(core, F.WEB_NAME, d.id)] = { transfer, dest }
+      fileStore.transfers[transferKey(core, transfer)] = {
+        core, transfer, direction: 'get', name: d.name, size: d.size, sent, state,
+        error: state === 'failed' ? { code: 'destination_exists', data: {} } : null,
+      }
+    }
+    at(1, 'get-demo-2', '/home/demo/Downloads/audit-export-full-2026-q4.zip', 'running', 15_728_640)
+    at(2, 'get-demo-3', '/home/demo/Downloads/invoice-2026-11.pdf', 'done', 312_444)
+    at(3, 'get-demo-4', '/home/demo/Downloads/backup-config.json', 'failed', 0)
+    if (q.get('save') === '1') {
+      await nextTick()
+      const save = document.querySelector<HTMLButtonElement>('[data-testid=web-download][data-id=dl-1] [data-testid=web-download-save]')
+      save?.focus()
+      save?.click()
+      await until(() => document.querySelector('[data-testid=web-save-dialog]'))
+    }
+  }
+  // The page's file chooser with files named (files=chosen), being sent (files=sending), or one refused (files=failed).
+  if ((dialog === 'web-file' || dialog === 'web-files') && q.get('files')) {
+    await until(() => document.querySelector('[data-testid=web-file-path]'))
+    const field = document.querySelector<HTMLInputElement>('[data-testid=web-file-path]')!
+    const named = q.get('files') === 'failed' ? [F.chosenPaths[0], F.chosenPaths[2]] : [F.chosenPaths[0], F.chosenPaths[1]]
+    for (const path of dialog === 'web-file' ? named.slice(0, 1) : named) {
+      field.value = path
+      field.dispatchEvent(new Event('input'))
+      document.querySelector<HTMLButtonElement>('[data-testid=web-file-add]')?.click()
+      await nextTick()
+    }
+    if (q.get('files') !== 'chosen') {
+      document.querySelector<HTMLButtonElement>('[data-testid=web-prompt-files-upload]')?.click()
+      await until(() => document.querySelector(q.get('files') === 'failed' ? '[data-testid=web-file-failed]' : '[data-testid=web-file-progress]'))
     }
   }
   if (dialog === 'agent') ui.agentStartOpen = true

@@ -125,9 +125,24 @@
     "core_not_linked": "The window is not linked to its PartnerIT core, so this could not be done. Wait until the link is back, or choose another core in the settings.",
     "question_not_found": "This question is no longer open.",
     "session_failed_kind": {
-      "view_not_open": "The view of this session is no longer open, so your keys and pointer did not reach it. Open the view again."
+      "view_not_open": "The view of this session is no longer open, so your keys and pointer did not reach it. Open the view again.",
+      "no_session": "This session no longer exists.",
+      "not_paused": "Take control of the session first: the agents still have it."
     },
-    "agent_cli_not_logged_in": "{name} is not logged in on the PartnerIT core's computer, so the agent was not started."
+    "agent_cli_not_logged_in": "{name} is not logged in on the PartnerIT core's computer, so the agent was not started.",
+    "file_too_large": "The file is larger than the core takes ({limit}).",
+    "file_name_invalid": "This file name cannot be used for the transfer.",
+    "not_a_file": "This path is not a file; it may be a folder.",
+    "destination_exists": "There is already a file at that place.",
+    "too_many_uploads": "The session has too many files waiting to be uploaded. Send fewer at once.",
+    "file_not_found": "The file was not found.",
+    "transfer_interrupted": "The transfer broke off and left no half-written file. Try again.",
+    "transfer_size_mismatch": "The file arrived with a different size than announced and was discarded. Try again.",
+    "transfer_local_error": "This computer could not read or write the file. Check the path and its permissions.",
+    "transfer_exists": "A transfer of this name is already running.",
+    "cancelled": "The transfer was stopped.",
+    "clipboard_secret": "The text looks like a secret ({rule}), so it was not sent to the session.",
+    "clipboard_too_large": "The text is longer than the session's clipboard takes ({limit})."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -1430,7 +1445,10 @@
         "password": "Password for a page",
         "code": "One-time code for a page",
         "auth": "The site asks for an account and a password",
-        "ask_user": "The agent asks you"
+        "ask_user": "The agent asks you",
+        "file": "The page asks for a file",
+        "files": "The page asks for files",
+        "download": "The page wants to download a file"
       },
       "origin": {
         "agent": "The agent wants to open this site:",
@@ -1479,6 +1497,31 @@
         "field": "Field",
         "realm": "Realm",
         "scheme": "Method"
+      },
+      "file": {
+        "text": "{origin} opened its file chooser. Name a file of this computer: it is sent over the link to the session's browser on the core."
+      },
+      "files": {
+        "text": "{origin} opened its file chooser. Name one or more files of this computer: they are sent over the link to the session's browser on the core.",
+        "chosen": "Files to upload",
+        "sent": "Sent",
+        "sending": "Sending {name}",
+        "remove": "Remove {name}",
+        "path": "File on this computer (full path)",
+        "addAnother": "Another file (full path)",
+        "add": "Add",
+        "drop": "You can also drop files from your file manager onto this window.",
+        "stop": "Stop sending",
+        "refuse": "Send nothing",
+        "upload": "Upload",
+        "uploadMany": "Upload {n} files"
+      },
+      "download": {
+        "text": "{origin} started a download in the session's browser.",
+        "unnamed": "A file without a name",
+        "help": "A kept file waits on the core. The page's tab lists it, and from there you save it to this computer.",
+        "refuse": "Don't keep",
+        "keep": "Keep on the core"
       }
     },
     "status": {
@@ -1894,6 +1937,33 @@
     "notice": {
       "touch": "Touch your security key.",
       "says": "ssh says:"
+    }
+  },
+  "files": {
+    "progress": "{sent} of {size}",
+    "progressUnknown": "{sent} so far",
+    "cancel": "Stop",
+    "tryAgain": "Try again",
+    "pathHint": "Type the full path, starting with /.",
+    "pathHintWindows": "Type the full path, starting with the drive, such as C:\\.",
+    "downloads": {
+      "title": "Downloads kept on the core ({n})",
+      "save": "Save to this computer…",
+      "saveAgain": "Save again…",
+      "saving": "Saving {name}",
+      "saved": "Saved to",
+      "exists": "There is already a file at",
+      "elsewhere": "Save elsewhere…",
+      "replace": "Replace it",
+      "cancelled": "Saving was stopped.",
+      "hide": "Hide {name} from this list"
+    },
+    "save": {
+      "title": "Save to this computer",
+      "text": "The file is copied over the link from the session's browser on the core to the place you name.",
+      "label": "Save as (full path)",
+      "invalid": "This is not a full path.",
+      "ok": "Save"
     }
   }
 }

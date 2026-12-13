@@ -547,6 +547,14 @@ const VIEWS = [
   ['web-no-browser', 'panel=sessions&browser=missing'],
   ['web-disconnect', 'dialog=disconnect-web'],
   ['web-approvals', 'panel=approvals&holds=web'],
+  // Files of a web session (9.11b): the page's file chooser, a download question, the kept downloads and saving one.
+  ['files-chooser-one', 'dialog=web-file'],
+  ['files-chooser-chosen', 'dialog=web-files&files=chosen'],
+  ['files-chooser-sending', 'dialog=web-files&files=sending'],
+  ['files-chooser-failed', 'dialog=web-files&files=failed'],
+  ['files-download-question', 'dialog=web-download'],
+  ['files-downloads', 'desktop=web-downloads'],
+  ['files-save', 'desktop=web-downloads&save=1'],
   ['agent-start', 'dialog=agent'],
   ['shortcuts', 'dialog=shortcuts'],
   ['disconnect', 'dialog=disconnect'],
@@ -712,7 +720,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
+const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1411,6 +1419,63 @@ async function keyChecks(mode, extra) {
     ok((await canvasAttr('data-control')) === 'none' && (await shown('desktop-close')), 'an ended session says so and offers to close the tab', `${await canvasAttr('data-control')}`)
     await key('D', CTRL | SHIFT)
     ok((await count('rdp_session_pause')) === 0, 'Ctrl+Shift+D does nothing on an ended session', `${await count('rdp_session_pause')} pause calls`)
+  })
+
+  // Files of a web session (9.11b): the page's file chooser takes full paths from its field (Enter adds, Enter on an
+  // empty field uploads), Escape refuses with no file; the download question has Don't keep focused and Escape answers
+  // it; the save dialog of a kept download starts in its path field, refuses a path that is not full and keeps the
+  // keyboard there, and Escape closes it back to the row's button.
+  await group(mode, 'the files of a web session', async (ok) => {
+    const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
+    await open(`dialog=web-files${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-file-path]') === document.activeElement`)
+    ok(true, 'the file chooser opens with its path field focused')
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=web-file-path]'); f.value = '/home/demo/Documents/tenant-import-2026-12.csv'; f.dispatchEvent(new Event('input')) })()`)
+    await key('Enter')
+    await sleep(150)
+    ok((await evaluate(`document.querySelectorAll('[data-testid=web-file-chosen]').length`)) === 1 && (await active()) === 'web-file-path', 'Enter adds the typed path and keeps the keyboard in the field', `${await active()}`)
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=web-file-path]'); f.value = 'relative/name.txt'; f.dispatchEvent(new Event('input')) })()`)
+    await key('Enter')
+    await sleep(150)
+    ok((await shown('web-file-invalid')) && (await active()) === 'web-file-path' && (await evaluate(`document.querySelector('[data-testid=web-file-path]').getAttribute('aria-invalid')`)) === 'true', 'a path that is not full is refused in words, linked to the field', 'not refused')
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=web-file-path]'); f.value = ''; f.dispatchEvent(new Event('input')) })()`)
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=web-prompt]')`, 3000)
+    const answered = JSON.parse(await calls('web_files_answer'))
+    ok(JSON.parse(await calls('files_put')).length === 1 && answered.length === 1 && answered[0].uploads.length === 1, 'Enter on the empty field uploads the file and answers with its upload', JSON.stringify(answered))
+
+    await open(`dialog=web-files${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-file-path]') === document.activeElement`)
+    await key('Escape')
+    await sleep(200)
+    const refused = JSON.parse(await calls('web_files_answer'))
+    ok(refused.length === 1 && refused[0].uploads.length === 0 && !(await shown('web-prompt')), 'Escape refuses the chooser with no file', JSON.stringify(refused))
+
+    await open(`dialog=web-download${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-prompt-download-refuse]')`)
+    ok((await active()) === 'web-prompt-download-refuse', "the download question opens with Don't keep focused", await active())
+    await key('Escape')
+    await sleep(200)
+    const kept = JSON.parse(await calls('web_download_answer'))
+    ok(kept.length === 1 && kept[0].id === 61 && kept[0].keep === false, "Escape answers Don't keep", JSON.stringify(kept))
+
+    await open(`desktop=web-downloads&save=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-save-path]') === document.activeElement`)
+    ok((await evaluate(`document.activeElement.value.endsWith('users-and-roles-2026-12-13.csv')`)), 'the save dialog starts in its path field with the file name filled in', await evaluate(`document.activeElement.value`))
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=web-save-path]'); f.value = 'users.csv'; f.dispatchEvent(new Event('input')) })()`)
+    await key('Enter')
+    await sleep(150)
+    ok((await shown('web-save-invalid')) && (await active()) === 'web-save-path' && (await calls('files_get')) === '[]', 'a path that is not full is refused and nothing is fetched', `${await active()}`)
+    await key('Escape')
+    await sleep(200)
+    ok(!(await shown('web-save-dialog')) && (await evaluate(`document.activeElement?.closest('[data-testid=web-download]')?.dataset.id`)) === 'dl-1', 'Escape closes it and the keyboard is back on the row', await active())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=web-save-path]') === document.activeElement`)
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=web-save-path]'); f.value = '/home/demo/Downloads/'; f.dispatchEvent(new Event('input')) })()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=web-download][data-id=dl-1]')?.dataset.state === 'done'`, 3000)
+    const got = JSON.parse(await calls('files_get'))
+    ok(got.length === 1 && got[0].dest === '/home/demo/Downloads/users-and-roles-2026-12-13.csv' && got[0].id === 'dl-1', 'a folder alone saves the file under its own name there', JSON.stringify(got))
   })
 
   // VNC (work package 3.3): the password question. Its masked field is the only field and has the keyboard; the rule

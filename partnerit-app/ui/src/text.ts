@@ -20,7 +20,9 @@ export function errorText(t: T, te: Te, e: ApiError): string {
   if (e.code === 'session_failed' && typeof data.kind === 'string' && te(`errors.session_failed_kind.${data.kind}`)) {
     return t(`errors.session_failed_kind.${data.kind}`, { ...data })
   }
-  return te(key) ? t(key, { detail: '', reason: '', platform: '', ...data }) : t('errors.unknown', { detail: e.code })
+  // A size limit is a count of bytes: said in the window's units (`file_too_large`, `clipboard_too_large`).
+  const named = typeof data.limit === 'number' ? { ...data, limit: formatSize(data.limit) } : data
+  return te(key) ? t(key, { detail: '', reason: '', platform: '', limit: '', rule: '', ...named }) : t('errors.unknown', { detail: e.code })
 }
 
 /** Why a terminal ended: "exited (code)", "killed", and so on. */

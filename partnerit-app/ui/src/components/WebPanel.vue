@@ -16,7 +16,8 @@
 //     aria-activedescendant: arrows, Home, End, type-ahead, Enter chooses, Escape closes; placed below the select, or
 //     above it when there is no room);
 //   - the agent's request to the user (`tmux_web_ask_user`) that the user chose to do in the page: its words above the
-//     page, "Decline" next to them, and giving control back is the answer "done".
+//     page, "Decline" next to them, and giving control back is the answer "done";
+//   - the downloads the session keeps on the core, each with "Save to this computer" (WebDownloads.vue).
 // The page follows the panel's size: the browser's viewport is set to the stage's size, so the picture is drawn 1:1.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -30,6 +31,7 @@ import CoreElsewhere from './CoreElsewhere.vue'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
+import WebDownloads from './WebDownloads.vue'
 
 const props = defineProps<{ tab: DesktopTab; active: boolean }>()
 const { t, te } = useI18n()
@@ -524,6 +526,9 @@ const giveBack = () => giveBackControl(props.tab)
         <button type="submit" class="btn btn-sm btn-primary" data-testid="web-dialog-ok">{{ dialog.kind === 'beforeunload' ? t('web.dialog.leave') : t('web.dialog.ok') }}</button>
       </form>
     </div>
+
+    <!-- The downloads the session keeps on the core: each one can be saved to this computer. -->
+    <WebDownloads v-if="!ended && !away" :session="tab.name" :core="core" :tab-key="tab.key" />
 
     <div ref="stage" class="desktop-stage web-stage" data-testid="desktop-stage">
       <div
