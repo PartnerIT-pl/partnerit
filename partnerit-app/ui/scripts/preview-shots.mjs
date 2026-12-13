@@ -650,6 +650,13 @@ const VIEWS = [
   ['desktop-quality', 'desktop=agent&quality=1'],
   ['desktop-quality-slow', 'desktop=web-agent&quality=slow'],
   ['kb-reach', 'view=kb&kbsel=web01'],
+  ['kb-facts', 'view=kb&kbsel=web01&kbtab=facts'],
+  ['kb-facts-system', 'view=kb&kbsel=shop&kbtab=facts'],
+  ['kb-facts-jump', 'view=kb&kbsel=web01&kbtab=facts&kbjump=1'],
+  ['kb-facts-none', 'view=kb&kbsel=bare&kbtab=facts'],
+  ['core-failed-taken-window', 'screen=core-failed&cores=remote&link=core_link_taken_over&takenby=window'],
+  ['login-link-down', 'screen=login&link=reconnecting'],
+  ['login-link-down-remote', 'screen=login&cores=remote&link=reconnecting'],
   ['core-question', 'screen=workspace&tab=1&dialog=core-question&questions=2'],
   ['core-question-login', 'screen=login&dialog=core-question'],
   ['settings-pinned-core', 'dialog=settings&pinned=core'],
@@ -705,7 +712,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
+const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1778,6 +1785,21 @@ async function keyChecks(mode, extra) {
     await key('Enter')
     await sleep(300)
     ok((await calls('core_link_retry')) === JSON.stringify([{}]), 'Use the core here takes the core back', await calls('core_link_retry'))
+    const why = await evaluate(`document.querySelector('[data-testid=core-failed-why]')?.textContent ?? ''`)
+    ok(why.includes('w-5f2c9a1e') && !(await shown('core-failed-details')), 'the takeover names the other window in words, without the English detail', why)
+
+    // The login screen while the link is being linked again: the warning takes no keyboard, Link now is a tab stop.
+    await open(`screen=login&link=reconnecting${extra}`)
+    await waitFor(`document.querySelector('[data-testid=login-link-down]')`)
+    await sleep(200)
+    ok((await evaluate(`document.querySelector('[data-testid=login-link-next]')?.textContent ?? ''`)).length > 0, 'the login screen says the link is being linked again, with the next try', 'no countdown')
+    await evaluate(`document.querySelector('[data-testid=settings-entry]').blur(); document.body.focus()`)
+    let stops = 0
+    while ((await active()) !== 'login-link-now' && stops++ < 6) await key('Tab')
+    ok((await active()) === 'login-link-now', 'Link now on the login screen is reached with Tab', await active())
+    await key('Enter')
+    await sleep(300)
+    ok((await calls('core_link_retry')) === JSON.stringify([{}]), 'and Enter on it ends the pause', await calls('core_link_retry'))
   })
 
   // Following the Omarchy theme (desktop-theme.ts): the switch in the settings, reached and turned with the keyboard.
@@ -1870,13 +1892,25 @@ async function keyChecks(mode, extra) {
     ok((await evaluate(`document.activeElement.dataset.testid`)).startsWith('kb-unassigned'), 'End moves to the last item (a host without a system)', await active())
     await evaluate(`document.querySelector('[data-testid=kb-tabs] [aria-selected=true]').focus()`)
     await key('ArrowRight')
-    ok((await active()) === 'kb-tab-notes' && (await shown('kb-notes')), 'ArrowRight in the tabs selects and shows the next one', await active())
+    ok((await active()) === 'kb-tab-facts' && (await shown('kb-facts')), 'ArrowRight in the tabs selects and shows the next one', await active())
     await key('Home')
     ok((await active()) === 'kb-tab-document' && (await shown('kb-document')), 'Home goes back to the first tab', await active())
     await key('Escape')
     await sleep(300)
     ok(!(await shown('kb-view')), 'Escape closes the view', 'still open')
     ok(await evaluate(`Boolean(document.activeElement?.closest('.xterm'))`), 'and the keyboard is back in the terminal', await active())
+
+    // The facts tab: a conflicting agent fact leads to the collected fact it disagrees with.
+    await open(`view=kb&kbsel=web01&kbtab=facts${extra}`)
+    await waitFor(`document.querySelector('[data-testid=kb-agent-fact-collected]')`)
+    ok((await evaluate(`document.querySelector('[data-testid=kb-agent-fact]')?.dataset.conflict`)) === 'true', 'the agent fact in conflict comes first, marked', 'not first')
+    await evaluate(`document.querySelector('[data-testid=kb-agent-fact-collected]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    const row = await evaluate(`(() => { const a = document.activeElement; return a?.dataset.testid === 'kb-collected-fact' ? a.dataset.id + '/' + a.dataset.target : String(a?.dataset.testid) })()`)
+    ok(row === 'fact-w01-04/true', 'Enter on "Show the collected fact" moves the keyboard to that row, marked', row)
+    const regions = await evaluate(`[...document.querySelectorAll('[data-testid=kb-facts-collected]')].every((r) => r.tabIndex === 0 && r.getAttribute('aria-label'))`)
+    ok(regions, 'the table of collected facts is a named region the keyboard can scroll', 'no name or tab stop')
   })
 
   // The question about a new host: announced, never opened by itself; the choices are radio buttons; Escape is "later".

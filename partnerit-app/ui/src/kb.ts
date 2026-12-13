@@ -1,6 +1,6 @@
 // The state of the knowledge-base view (src-tauri/src/kb_view.rs and the lists of src-tauri/src/registry.rs): the
 // systems of this workstation with their hosts, the hosts without a system, and for the one that is shown its
-// generated document, its notes and the settings of the collection. A host may be in several systems: it is listed
+// generated document, its facts as data, its notes and the settings of the collection. A host may be in several systems: it is listed
 // under each of them (the same host, one target). The registry lists everything it knows; the
 // knowledge base adds what is described (facts, notes, a document). While the view is open it follows the `kb_changed`
 // event, which carries no text: the page asks again for what it shows.
@@ -11,6 +11,7 @@ import {
   KB_CHANGED_EVENT,
   kbApi,
   type DocumentView,
+  type FactsView,
   type HostEntry,
   type HostRow,
   type NotesView,
@@ -21,8 +22,8 @@ import {
   type Target,
 } from './kb-api'
 
-export type KbTab = 'document' | 'notes' | 'collection'
-export const KB_TABS: readonly KbTab[] = ['document', 'notes', 'collection']
+export type KbTab = 'document' | 'facts' | 'notes' | 'collection'
+export const KB_TABS: readonly KbTab[] = ['document', 'facts', 'notes', 'collection']
 
 /** Collection settings the user changed and has not saved: the whole list of switched-off collectors. */
 export interface Draft {
@@ -51,6 +52,8 @@ export const kb = reactive({
   detailLoading: false,
   doc: null as DocumentView | null,
   docProblem: null as ApiError | null,
+  facts: null as FactsView | null,
+  factsProblem: null as ApiError | null,
   notes: null as NotesView | null,
   notesProblem: null as ApiError | null,
   settings: null as SettingsView | null,
@@ -129,6 +132,8 @@ export function resetKb(): void {
     detailLoading: false,
     doc: null,
     docProblem: null,
+    facts: null,
+    factsProblem: null,
     notes: null,
     notesProblem: null,
     settings: null,
@@ -147,9 +152,11 @@ function clearDetail(): void {
   detailGeneration++
   kb.detailLoading = false
   kb.doc = null
+  kb.facts = null
   kb.notes = null
   kb.settings = null
   kb.docProblem = null
+  kb.factsProblem = null
   kb.notesProblem = null
   kb.settingsProblem = null
 }
@@ -189,17 +196,19 @@ export async function reloadKb(): Promise<void> {
   if (kb.selected) await loadDetail()
 }
 
-/** Reads the document, the notes and the settings of the selected target; each may fail by itself. */
+/** Reads the document, the facts, the notes and the settings of the selected target; each may fail by itself. */
 export async function loadDetail(): Promise<void> {
   const target = kb.selected
   if (!target) return
   const mine = ++detailGeneration
   kb.detailLoading = true
-  const [doc, notes, settings] = await Promise.allSettled([kbApi.document(target), kbApi.notes(target), kbApi.settingsGet(target)])
+  const [doc, facts, notes, settings] = await Promise.allSettled([kbApi.document(target), kbApi.facts(target), kbApi.notes(target), kbApi.settingsGet(target)])
   if (mine !== detailGeneration) return
   kb.detailLoading = false
   kb.doc = doc.status === 'fulfilled' ? doc.value : null
   kb.docProblem = doc.status === 'rejected' ? asApiError(doc.reason) : null
+  kb.facts = facts.status === 'fulfilled' ? facts.value : null
+  kb.factsProblem = facts.status === 'rejected' ? asApiError(facts.reason) : null
   kb.notes = notes.status === 'fulfilled' ? notes.value : null
   kb.notesProblem = notes.status === 'rejected' ? asApiError(notes.reason) : null
   kb.settings = settings.status === 'fulfilled' ? settings.value : null

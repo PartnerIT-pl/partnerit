@@ -15,9 +15,9 @@
 //     newest connection first: a core on this window's list by its name there, the core in use marked, any other by
 //     the account and computer it runs under; for a clone also the duplicate keys, in words, each other host a
 //     way to it: ui-components/tooltip keeps what a person needs in order to act out of a hint), the actions of the
-//     registry (choose a system, add to one more, and per system "take out of"; the hint says the notes there are kept, hidden while the host is out), and three
-//     tabs (ui-components/tabs: selection follows focus) for the generated document, the notes and the settings of
-//     the collection.
+//     registry (choose a system, add to one more, and per system "take out of"; the hint says the notes there are kept, hidden while the host is out), and four
+//     tabs (ui-components/tabs: selection follows focus) for the generated document, the facts as data (KbFacts.vue:
+//     the agents' facts beside the collected ones, conflicts marked), the notes and the settings of the collection.
 // A compact window shows one pane at a time, with a way back to the list.
 //
 // This component also hosts what the registry asks of the user, because it lives as long as the workspace: the
@@ -40,6 +40,7 @@ import { formatSize } from '../text'
 import { focusActiveTerminal } from '../workspace'
 import HostSystemDialog from './HostSystemDialog.vue'
 import KbCollection from './KbCollection.vue'
+import KbFacts from './KbFacts.vue'
 import KbMarkdown from './KbMarkdown'
 import KbNotes from './KbNotes.vue'
 import EmptyState from './ui/EmptyState.vue'
@@ -211,6 +212,8 @@ function selectTab(tab: KbTab): void {
 }
 
 const notesCount = computed(() => kb.notes?.notes.length ?? 0)
+/** Agents' facts that disagree with a collected value: counted on the tab, so a conflict is found without opening it. */
+const conflictCount = computed(() => (kb.facts?.hosts ?? []).reduce((n, h) => n + h.agent.filter((f) => f.conflict).length, 0))
 
 // ---- notifications of the registry (they wait in the bar's count; a notification that goes loses nothing)
 
@@ -491,7 +494,11 @@ watch(() => kb.unassigned, pruneWaiting)
             :aria-selected="kb.tab === tab"
             @click="selectTab(tab)"
           >
-            {{ t(`kb.tabs.${tab}`) }}<span v-if="tab === 'notes' && notesCount" class="count">{{ notesCount }}</span>
+            {{ t(`kb.tabs.${tab}`) }}<span v-if="tab === 'notes' && notesCount" class="count">{{ notesCount }}</span><span
+              v-if="tab === 'facts' && conflictCount"
+              class="count kb-tab-conflicts"
+              data-testid="kb-tab-conflicts"
+            ><Icon name="alert" /><span class="visually-hidden">{{ t('kb.facts.countConflicts', { n: conflictCount }) }}</span><span aria-hidden="true">{{ conflictCount }}</span></span>
           </button>
         </div>
 
@@ -519,6 +526,11 @@ watch(() => kb.unassigned, pruneWaiting)
             {{ t('kb.document.none') }}
             <template #hint>{{ t('kb.document.noneHint') }} <code class="kb-doc-path-inline">{{ kb.doc.path }}</code></template>
           </EmptyState>
+        </div>
+
+        <!-- The facts as data -->
+        <div v-show="kb.tab === 'facts'" id="kb-panel-facts" class="kb-panel" role="tabpanel" aria-labelledby="kb-tab-facts" data-testid="kb-facts">
+          <KbFacts />
         </div>
 
         <!-- The notes -->

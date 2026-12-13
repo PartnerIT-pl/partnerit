@@ -18,7 +18,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow } from '../api'
 import { agentClis, cliAdvice, cliStateText, cliTone, readAgentClis } from '../agent-clis'
-import { coreAddress, coreErrorText, coreLabel, coreLogin, cores, delegationShown, delegationText, delegationTone, linkReason, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
+import { coreAddress, coreErrorText, coreLabel, coreLogin, cores, delegationShown, delegationText, delegationTone, linkReasonOf, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
 import type { CoreLinkState } from '../api'
 import { ui } from '../panels'
 import { app } from '../state'
@@ -181,7 +181,7 @@ async function cancelAdd(): Promise<void> {
             <Icon :name="rowLink(row).state === 'none' ? 'dot' : LINK_ICON[linkTone(rowLink(row))]" />
             <span>
               <span class="core-row-link-state">{{ linkShort(t, rowLink(row)) }}</span>
-              <template v-if="failedOf(row) && !failedOf(row)!.reconnect">: {{ linkReason(t, te, failedOf(row)!.code) }}</template>
+              <template v-if="failedOf(row) && !failedOf(row)!.reconnect">: {{ linkReasonOf(t, te, failedOf(row)!) }}</template>
             </span>
           </p>
           <!-- A core over SSH that forwards the SSH agent or X11 says so, as a warning: both reach this computer from the

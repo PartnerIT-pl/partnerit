@@ -118,8 +118,10 @@
 //   setup=ssh-link        with screen=core-setup (or dialog=core-add): the SSH step sent; the window links the core and
 //                         does not answer in the preview
 //   cores=ssh             the SSH core is in use and forwards the SSH agent (the settings' row warns)
-//   quality=1|slow        the link's measurements (`link_quality`): a good link, or a slow one, shown at the foot of a
-//                         desktop view
+//   quality=1|slow        the link's measurements (`link_quality`): a good link, or a slow one whose pictures are at a
+//                         coarse level (`coarse`), shown at the foot of a desktop view
+//   takenby=window|transport|none  with link=core_link_taken_over: the core named only the other window, only how it
+//                         is linked, or neither (`?`); by default both
 import { emit } from './emit'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
@@ -271,10 +273,17 @@ const LINK_DETAILS: Record<string, string> = {
   transport_off: 'this core does not accept links over SSH: its SSH switch is off (ssh = true in core.toml, or --ssh when it is started directly)',
 }
 const linkCode = q.get('link') ?? (screen === 'core-failed' ? 'core_link_lost' : null)
+/** The other window of a takeover as the core named it (`takenby=`); `?` for what it did not say. */
+const takenOver = () => {
+  const by = q.get('takenby')
+  return { window: by === 'transport' || by === 'none' ? '?' : 'w-5f2c9a1e', transport: by === 'window' || by === 'none' ? '?' : 'wss' }
+}
 const coreLink = (name: AppState['screen']): AppState['core'] | undefined =>
   linkCode === 'reconnecting'
     ? { state: 'failed', code: 'core_link_lost', detail: 'the link to the core ended', reconnect: { attempt: 3, retry_in_s: 8 } }
-    : linkCode
+    : linkCode === 'core_link_taken_over'
+      ? { state: 'failed', code: linkCode, detail: LINK_DETAILS[linkCode], taken_over: takenOver() }
+      : linkCode
       ? { state: 'failed', code: linkCode, detail: LINK_DETAILS[linkCode] ?? 'the handshake failed' }
       : name === 'core_setup'
         ? { state: 'none' }
@@ -759,7 +768,13 @@ async function workspaceScenario(): Promise<void> {
   // The link to the core: the steps refused while no window was attached, the link's measurements.
   if (q.get('refused') === '1') await emit('core-refused-steps', { operator_window: 'none', steps: F.refusedSteps() })
   const quality = q.get('quality')
-  if (quality) await emit('link_quality', quality === 'slow' ? { rtt_ms: 412.6, frames_per_second: 2.4, kbit_per_second: 310.2 } : { rtt_ms: 18.3, frames_per_second: 24.5, kbit_per_second: 2875.4 })
+  if (quality)
+    await emit(
+      'link_quality',
+      quality === 'slow'
+        ? { rtt_ms: 412.6, frames_per_second: 2.4, kbit_per_second: 310.2, picture_level: 4, coarse: true }
+        : { rtt_ms: 18.3, frames_per_second: 24.5, kbit_per_second: 2875.4, picture_level: 0, coarse: false },
+    )
 
   const panel = q.get('panel')
   if (panel === 'approvals' || panel === 'sessions' || panel === 'sync') openSide(panel)

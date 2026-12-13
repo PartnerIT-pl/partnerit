@@ -152,68 +152,6 @@ export interface LinkQuality {
   coarse: boolean
 }
 
-/** Where an imported fact comes from (crates/services kb_view.rs `OriginView`). */
-export interface KbFactOrigin {
-  from: string
-  device: string | null
-  remote_host: string | null
-  imported_at: string
-}
-
-/** A fact value: a boolean, an integer, a string or a list of strings; secrets are replaced by their markers. */
-export type KbFactValue = boolean | number | string | string[]
-
-/** A fact a collector read: source `collector`, date `collected_at`, basis `command`. */
-export interface KbCollectedFact {
-  id: string
-  key: string
-  value: KbFactValue
-  collector: string
-  command: string
-  collected_at: string
-  confidence: 'read' | 'to_confirm'
-  origin: KbFactOrigin | null
-  redacted: number
-}
-
-/**
- * A fact an agent recorded: source `protocol` (the channel), `session` and `author`, date `recorded_at`, basis `basis`.
- * `conflict`: a collector's current fact of the same key has another value (the collected one wins for display);
- * `collected_fact_id` names that collected fact, also when the values agree.
- */
-export interface KbAgentFact {
-  id: string
-  key: string
-  subject: string
-  value: KbFactValue
-  basis: string
-  protocol: string
-  session: string | null
-  author: string
-  recorded_at: string
-  system_id: string | null
-  origin: KbFactOrigin | null
-  conflict: boolean
-  collected_fact_id: string | null
-  redacted: number
-}
-
-export interface KbHostFacts {
-  host_id: string
-  short_id: string
-  machine_name: string | null
-  collected: KbCollectedFact[]
-  agent: KbAgentFact[]
-}
-
-/** The command `kb_facts {kind, id}`: one host's, or every host of a system's, facts as data. */
-export interface KbFactsView {
-  kind: 'system' | 'host'
-  id: string
-  name: string
-  hosts: KbHostFacts[]
-}
-
 /**
  * The steps the core refused while no window was attached (the page event `core-refused-steps`, the core's command
  * `core_refused_steps`): `kind` is open (`approval`, `ssh_password`, `host_key`, `rdp_certificate`, `web_<kind>`, …);
@@ -992,8 +930,6 @@ export function asApiError(e: unknown): ApiError {
 
 export const api = {
   appState: () => invoke<AppState>('app_state'),
-  /** The facts of a host or a system as data: collected and agents', with the conflict mark. */
-  kbFacts: (kind: 'system' | 'host', id: string, core?: string | null) => invoke<KbFactsView>('kb_facts', { kind, id, ...on(core) }),
   loginStart: () => invoke<void>('login_start'),
   loginCancel: () => invoke<void>('login_cancel'),
   logout: () => invoke<void>('logout'),

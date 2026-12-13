@@ -149,6 +149,24 @@ export function linkReason(t: T, te: Te, code: string): string {
   return te(`cores.link.${code}`) ? t(`cores.link.${code}`) : t('cores.link.other', { code })
 }
 
+const TAKEN_VIA = ['ssh', 'wss', 'tls', 'local']
+
+/**
+ * Why a link failed, from its whole state: after a takeover it names the other window and how it is linked, as the
+ * core said (`taken_over`; `?` for what it did not say, which the sentence then leaves out), else as `linkReason`.
+ * The window's English `detail` says the same and is not needed beside it.
+ */
+export function linkReasonOf(t: T, te: Te, s: Extract<CoreLinkState, { state: 'failed' }>): string {
+  const by = s.code === 'core_link_taken_over' ? s.taken_over : undefined
+  if (!by) return linkReason(t, te, s.code)
+  const window = by.window && by.window !== '?' ? by.window : null
+  const transport = by.transport && by.transport !== '?' ? by.transport : null
+  if (!window && !transport) return linkReason(t, te, s.code)
+  const via = transport ? (TAKEN_VIA.includes(transport) ? t(`cores.takenOver.via.${transport}`) : t('cores.takenOver.via.other', { transport })) : ''
+  const lead = window && via ? t('cores.takenOver.named', { window, via }) : window ? t('cores.takenOver.window', { window }) : t('cores.takenOver.transport', { via })
+  return `${lead} ${t('cores.takenOver.rest')}`
+}
+
 /**
  * The text of an error of the cores' commands: `errors.<code>` first, then the link's words for a handshake's code
  * (`untrusted_certificate`, `handshake_timeout`, …); `core_not_unpaired` names why the core could not be reached.

@@ -5,7 +5,9 @@
 //   view=kb               the Systems view
 //   kb=empty|fail|error   a new installation (nothing); the registry cannot be read; the knowledge base cannot be read
 //   kbsel=shop|web01|db01|mail01|bare|web02|web04   the item shown (default: the first system); web02 and web04 are clones
-//   kbtab=document|notes|collection     the tab of the detail
+//   kbtab=document|facts|notes|collection     the tab of the detail
+//   kbjump=1              with kbtab=facts: "Show the collected fact" of the first conflict pressed
+//   kbfacts=error         the facts cannot be read
 //   kbplain=1             the document as plain text
 //   kbchange=1            a collector switched off and not saved; kbsave=error: saving it is refused
 //   host=known|unknown|offline   a connect recorded mail01 and the server answered so (in the standalone mode the
@@ -111,6 +113,11 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
         const exists = args.id === K.SHOP || args.id === K.WEB01
         return { value: K.document(args.kind as 'system' | 'host', String(args.id), s.name, exists) }
       }
+      case 'kb_facts': {
+        if (q.get('kbfacts') === 'error') fail('kb_unavailable', { detail: 'the knowledge base is not open' })
+        const s = subject(String(args.kind), String(args.id))
+        return { value: K.facts(args.kind as 'system' | 'host', String(args.id), s.name, hosts) }
+      }
       case 'kb_notes': {
         // A host's notes of its current systems and its unplaced ones; those of a system it left stay hidden.
         const s = subject(String(args.kind), String(args.id))
@@ -161,6 +168,11 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
       await until(() => !kb.detailLoading)
       await nextTick()
       if (q.get('kbplain') === '1') el('kb-document-plain')?.click()
+      if (q.get('kbjump') === '1') {
+        await until(() => el('kb-agent-fact-collected'))
+        el('kb-agent-fact-collected')?.click()
+        await new Promise((r) => setTimeout(r, 200))
+      }
       if (q.get('kbout') === '1') {
         el('kb-unassign')?.click()
         await until(() => el('kb-status'))

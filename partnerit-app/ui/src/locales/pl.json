@@ -43,7 +43,8 @@
     "standaloneHint": "Nie masz serwera? Aplikacja może też pracować samodzielnie. Tryb pracy zmienisz w ustawieniach.",
     "throughCore": "Logujesz się przez rdzeń PartnerIT „{core}”.",
     "waitingHint": "Strona logowania serwera jest otwarta w osobnym oknie. Jeśli go nie widać, przywołaj je przyciskiem poniżej.",
-    "showView": "Pokaż okno logowania"
+    "showView": "Pokaż okno logowania",
+    "linkDown": "Zaloguj się, gdy połączenie wróci: logowanie przechodzi przez rdzeń."
   },
   "terminal": {
     "new": "Nowy terminal",
@@ -1053,7 +1054,8 @@
       "label": "Opis",
       "document": "Dokument",
       "notes": "Notatki",
-      "collection": "Zbieranie"
+      "collection": "Zbieranie",
+      "facts": "Fakty"
     },
     "document": {
       "generated": "Zapisany {time} · {size}",
@@ -1191,6 +1193,46 @@
       "none": "Żaden rdzeń jeszcze się z nim nie łączył",
       "here": "To okno",
       "last": "ostatnio {time}"
+    },
+    "facts": {
+      "countCollected": "Odczytane przez kolektory: {n}",
+      "countAgent": "Zapisane przez agentów: {n}",
+      "countConflicts": "Rozbieżności: {n}",
+      "agentTitle": "Zapisane przez agentów",
+      "collectedTitle": "Odczytane przez kolektory",
+      "agentNone": "Żaden agent nie zapisał tu jeszcze faktu. Agenci zapisują to, czego się dowiedzą, narzędziem kb_fact.",
+      "collectedNone": "Żaden kolektor nie odczytał jeszcze tego hosta.",
+      "none": "Nie ma jeszcze faktów.",
+      "noneHint": "Kolektory odczytują fakty po udanym połączeniu z hostem, a agenci zapisują to, czego się dowiedzą, narzędziem kb_fact.",
+      "noHosts": "Ten system nie ma hostów.",
+      "conflict": "Rozbieżność",
+      "collectedValue": "Wartość odczytana:",
+      "conflictHint": "Kolektor odczytał dla tej pozycji inną wartość. Obowiązuje wartość odczytana i to ją pokazuje dokument.",
+      "showCollected": "Pokaż odczytany fakt",
+      "agrees": "Zgodny z wartością odczytaną",
+      "disputed": "Agent zapisał inną wartość",
+      "toConfirm": "Do potwierdzenia: odczytano, ale nie udało się sprawdzić znaczenia",
+      "basis": "Skąd to wiadomo:",
+      "inSession": "{channel}, sesja {session}",
+      "imported": "Pobrany z serwera {time}",
+      "importedFrom": "Pobrany z serwera (urządzenie {device}) {time}",
+      "yes": "tak",
+      "no": "nie",
+      "tableLabel": "Fakty odczytane przez kolektory na hoście {host}",
+      "col": {
+        "item": "Pozycja",
+        "value": "Wartość",
+        "source": "Źródło",
+        "read": "Odczyt"
+      },
+      "channel": {
+        "ssh": "Przez SSH",
+        "rdp": "Przez RDP",
+        "vnc": "Przez VNC",
+        "web": "W panelu WWW",
+        "local": "W lokalnej powłoce",
+        "other": "Inną drogą"
+      }
     }
   },
   "rdp": {
@@ -1755,6 +1797,19 @@
         "delegation_refused": "Serwer odmówił przekazania logowania temu rdzeniowi. Zaloguj się, aby kontynuować.",
         "other": "Serwer odmówił ({code}). Zaloguj się, aby kontynuować."
       }
+    },
+    "takenOver": {
+      "named": "Inne okno PartnerIT, {window}, przejęło ten rdzeń {via}.",
+      "window": "Inne okno PartnerIT, {window}, przejęło ten rdzeń.",
+      "transport": "Inne okno PartnerIT przejęło ten rdzeń {via}.",
+      "rest": "Sesje działają tam dalej, ale to okno już ich nie otrzymuje.",
+      "via": {
+        "ssh": "przez SSH",
+        "wss": "przez sieć (WSS)",
+        "tls": "przez sieć (TLS)",
+        "local": "na komputerze, na którym działa rdzeń",
+        "other": "przez {transport}"
+      }
     }
   },
   "coreLink": {
@@ -1805,7 +1860,8 @@
       "rtt": "{n} ms",
       "fps": "{n} kl./s",
       "kbit": "{n} kb/s",
-      "mbit": "{n} Mb/s"
+      "mbit": "{n} Mb/s",
+      "coarse": "Niższa jakość obrazu"
     }
   },
   "sshLink": {

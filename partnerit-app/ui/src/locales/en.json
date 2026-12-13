@@ -43,7 +43,8 @@
     "standaloneHint": "No server? The application can also work standalone. Change the work mode in the settings.",
     "throughCore": "You log in through the PartnerIT core “{core}”.",
     "waitingHint": "The server's sign-in page is open in a separate window. If you cannot see it, bring it to the front with the button below.",
-    "showView": "Show the login window"
+    "showView": "Show the login window",
+    "linkDown": "Log in once the link is back: the login runs through the core."
   },
   "terminal": {
     "new": "New terminal",
@@ -1053,7 +1054,8 @@
       "label": "Description",
       "document": "Document",
       "notes": "Notes",
-      "collection": "Collection"
+      "collection": "Collection",
+      "facts": "Facts"
     },
     "document": {
       "generated": "Written {time} · {size}",
@@ -1191,6 +1193,46 @@
       "none": "No core has connected to it yet",
       "here": "This window",
       "last": "last connected {time}"
+    },
+    "facts": {
+      "countCollected": "Read by collectors: {n}",
+      "countAgent": "Recorded by agents: {n}",
+      "countConflicts": "Conflicts: {n}",
+      "agentTitle": "Recorded by agents",
+      "collectedTitle": "Read by collectors",
+      "agentNone": "No agent has recorded a fact here yet. Agents record what they learn with the kb_fact tool.",
+      "collectedNone": "No collector has read this host yet.",
+      "none": "No facts yet.",
+      "noneHint": "Collectors read facts when a connection to the host succeeds; agents record what they learn with the kb_fact tool.",
+      "noHosts": "This system has no hosts.",
+      "conflict": "Conflict",
+      "collectedValue": "Collected value:",
+      "conflictHint": "A collector read another value for this item. The collected value counts: the document shows it.",
+      "showCollected": "Show the collected fact",
+      "agrees": "Agrees with the collected value",
+      "disputed": "An agent recorded another value",
+      "toConfirm": "To be confirmed: read, but its meaning could not be checked",
+      "basis": "How it was learned:",
+      "inSession": "{channel}, session {session}",
+      "imported": "Imported from the server {time}",
+      "importedFrom": "Imported from the server (device {device}) {time}",
+      "yes": "yes",
+      "no": "no",
+      "tableLabel": "Facts read by collectors on {host}",
+      "col": {
+        "item": "Item",
+        "value": "Value",
+        "source": "Source",
+        "read": "Read"
+      },
+      "channel": {
+        "ssh": "Over SSH",
+        "rdp": "Over RDP",
+        "vnc": "Over VNC",
+        "web": "In a web panel",
+        "local": "In a local shell",
+        "other": "Another way"
+      }
     }
   },
   "rdp": {
@@ -1755,6 +1797,19 @@
         "delegation_refused": "The server refused to pass the login on to this core. Log in to continue.",
         "other": "The server refused it ({code}). Log in to continue."
       }
+    },
+    "takenOver": {
+      "named": "Another PartnerIT window, {window}, {via}, took this core over.",
+      "window": "Another PartnerIT window, {window}, took this core over.",
+      "transport": "Another PartnerIT window, {via}, took this core over.",
+      "rest": "Its sessions go on there; this window no longer receives them.",
+      "via": {
+        "ssh": "linked over SSH",
+        "wss": "linked over the web (WSS)",
+        "tls": "linked over the web (TLS)",
+        "local": "on the core's own computer",
+        "other": "linked over {transport}"
+      }
     }
   },
   "coreLink": {
@@ -1805,7 +1860,8 @@
       "rtt": "{n} ms",
       "fps": "{n} frames/s",
       "kbit": "{n} kbit/s",
-      "mbit": "{n} Mbit/s"
+      "mbit": "{n} Mbit/s",
+      "coarse": "Coarser picture"
     }
   },
   "sshLink": {

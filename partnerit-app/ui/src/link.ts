@@ -11,7 +11,7 @@
 //   began): the lists the events keep are read again (the active core's all, another core's questions), and `missed`
 //   counts up so the workspace can say so once;
 // - when a broken link is being linked again (`failed` with `reconnect`), when that state arrived, for the countdown.
-import { reactive, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch, type ComputedRef } from 'vue'
 import { coresApi, listenCore, listenShown, shownCore, type CoreLinkState, type LinkQuality, type Reconnect, type RefusedStep } from './api'
 import { kb, reloadKb } from './kb'
 import { reloadQueues, reloadServices } from './services'
@@ -33,6 +33,35 @@ export function reconnecting(s: CoreLinkState | undefined | null): Reconnect | n
 
 /** Whether the link is down while the workspace stays: terminals and views keep their last picture. */
 export const linkDown = (): boolean => reconnecting(app.state?.core) !== null
+
+/**
+ * The countdown to the next try of the active core's link while it is being linked again, for a component: `retry` is
+ * the try (null while the link is not being linked again) and `nextTry` its sentence (`coreLink.down.next` or
+ * `.now`), which changes every second. Nothing here is announced: the components announce the start themselves.
+ */
+export function useNextTry(t: (key: string, named?: Record<string, unknown>) => string): { retry: ComputedRef<Reconnect | null>; nextTry: ComputedRef<string> } {
+  const retry = computed(() => reconnecting(app.state?.core))
+  const now = ref(Date.now())
+  let timer = 0
+  watch(
+    retry,
+    (r) => {
+      window.clearInterval(timer)
+      timer = 0
+      if (r) {
+        now.value = Date.now()
+        timer = window.setInterval(() => (now.value = Date.now()), 1000)
+      }
+    },
+    { immediate: true },
+  )
+  onBeforeUnmount(() => window.clearInterval(timer))
+  const left = computed(() => (retry.value ? Math.max(0, retry.value.retry_in_s - Math.floor((now.value - link.pauseFrom) / 1000)) : 0))
+  const nextTry = computed(() =>
+    !retry.value ? '' : left.value > 0 ? t('coreLink.down.next', { n: left.value, attempt: retry.value.attempt }) : t('coreLink.down.now', { attempt: retry.value.attempt }),
+  )
+  return { retry, nextTry }
+}
 
 /** Subscribes to the link's events of the page. */
 export async function initLink(): Promise<void> {

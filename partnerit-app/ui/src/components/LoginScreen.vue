@@ -12,11 +12,19 @@
 //
 // Single sign-on: while the window signs the core in through another linked core, the screen says so (a status, the
 // form stays usable: a login started here stops it); when it failed, why, as a warning above the form.
+//
+// The link to the core in use broke and the window links it again by itself (`app_state.core` `failed` with
+// `reconnect`): a warning above the form says so in the words of the workspace's band (CoreLinkBand.vue), that the
+// login waits for the link, and counts down to the next try; "Link now" ends the pause. Its start is announced once;
+// the countdown is not a live region. What ssh says meanwhile (a security key waiting for a touch) is a line of it.
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, asApiError } from '../api'
+import { api, asApiError, coresApi } from '../api'
 import { ui } from '../panels'
-import { activeCore, coreLabel, cores, delegationShown, delegationText } from '../cores'
+import { activeCore, coreErrorText, coreLabel, cores, delegationShown, delegationText } from '../cores'
+import { useNextTry } from '../link'
+import { announce } from '../notify'
+import SshLinkNotice from './SshLinkNotice.vue'
 import { app } from '../state'
 import { errorText } from '../text'
 import FormField from './ui/FormField.vue'
@@ -43,6 +51,32 @@ watch(
 const core = computed(() => activeCore())
 const coreName = computed(() => coreLabel(t, core.value))
 const showCore = computed(() => Boolean(core.value && (core.value.transport !== 'local' || (cores.view?.cores.length ?? 0) > 1)))
+
+// The link to the core is down and being linked again: the band's words, naming the core unless it is this computer's.
+const { retry, nextTry } = useNextTry(t)
+const linkText = (key: string) => (core.value && core.value.transport !== 'local' ? t(`coreLink.${key}`, { core: coreName.value }) : t(`coreLink.${key}Local`))
+const linking = ref(false)
+const linkProblem = ref<string | null>(null)
+watch(
+  () => Boolean(retry.value),
+  (down, was) => {
+    if (down && !was) announce(linkText('down.announce'))
+    if (!down) linkProblem.value = null
+  },
+  { immediate: true },
+)
+async function linkNow(): Promise<void> {
+  if (linking.value) return
+  linkProblem.value = null
+  linking.value = true
+  try {
+    await coresApi.retryLink()
+  } catch (e) {
+    linkProblem.value = coreErrorText(t, te, asApiError(e))
+  } finally {
+    linking.value = false
+  }
+}
 
 // The single sign-on of this core through another one, while it runs or when it failed (signed in, the screen goes).
 const sso = computed(() => {
@@ -137,6 +171,22 @@ function showView() {
       <p v-if="showCore" class="login-core" data-testid="login-core" :data-core="core!.id">
         <Icon name="server" /><span>{{ t('login.throughCore', { core: coreName }) }}</span>
       </p>
+      <section v-if="retry" class="message login-link" data-tone="warning" aria-labelledby="login-link-title" data-testid="login-link-down" :data-attempt="retry.attempt" :data-busy="linking">
+        <Icon name="refresh" />
+        <div class="stack">
+          <p><strong id="login-link-title">{{ linkText('down.title') }}</strong> {{ t('login.linkDown') }}</p>
+          <p class="muted" data-testid="login-link-next">{{ nextTry }}</p>
+          <p v-if="linkProblem" data-testid="login-link-problem">{{ linkProblem }}</p>
+          <SshLinkNotice plain />
+          <div class="actions">
+            <button type="button" class="btn" :aria-disabled="linking" data-testid="login-link-now" @click="linkNow()">
+              <progress v-if="linking" class="spinner" aria-hidden="true"></progress>
+              <Icon v-else name="refresh" />
+              {{ t('coreLink.down.linkNow') }}
+            </button>
+          </div>
+        </div>
+      </section>
       <div v-if="sso?.state === 'signing_in'" class="login-sso" role="status" data-testid="login-sso" data-state="signing_in">
         <LoadingState :label="delegationText(t, te, sso)" />
         <span>{{ delegationText(t, te, sso) }}</span>

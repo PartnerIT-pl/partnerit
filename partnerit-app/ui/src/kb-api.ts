@@ -282,6 +282,68 @@ export interface SettingsView {
   collectors: CollectorInfo[]
 }
 
+/** Where an imported fact comes from (crates/services kb_view.rs `OriginView`). */
+export interface FactOrigin {
+  from: string
+  device: string | null
+  remote_host: string | null
+  imported_at: string
+}
+
+/** A fact value: a boolean, an integer, a string or a list of strings; secrets are replaced by their markers. */
+export type FactValue = boolean | number | string | string[]
+
+/** A fact a collector read: source `collector`, date `collected_at`, basis `command`. */
+export interface CollectedFact {
+  id: string
+  key: string
+  value: FactValue
+  collector: string
+  command: string
+  collected_at: string
+  confidence: 'read' | 'to_confirm'
+  origin: FactOrigin | null
+  redacted: number
+}
+
+/**
+ * A fact an agent recorded: source `protocol` (the channel), `session` and `author`, date `recorded_at`, basis `basis`.
+ * `conflict`: a collector's current fact of the same key has another value (the collected one wins for display);
+ * `collected_fact_id` names that collected fact, also when the values agree.
+ */
+export interface AgentFact {
+  id: string
+  key: string
+  subject: string
+  value: FactValue
+  basis: string
+  protocol: string
+  session: string | null
+  author: string
+  recorded_at: string
+  system_id: string | null
+  origin: FactOrigin | null
+  conflict: boolean
+  collected_fact_id: string | null
+  redacted: number
+}
+
+export interface HostFacts {
+  host_id: string
+  short_id: string
+  machine_name: string | null
+  collected: CollectedFact[]
+  agent: AgentFact[]
+}
+
+/** The command `kb_facts {kind, id}`: one host's, or every host of a system's, facts as data. */
+export interface FactsView {
+  kind: TargetKind
+  id: string
+  name: string
+  hosts: HostFacts[]
+}
+
 /** Payload of `kb_changed`: no text, the page asks again for what it shows. */
 export interface KbChanged {
   revision: number
@@ -306,6 +368,8 @@ export const kbApi = {
   hostUnassign: (hostId: string, systemId: string) => invoke<Placement>('registry_host_unassign', { hostId, systemId }),
   overview: () => invoke<Overview>('kb_overview'),
   document: (target: Target) => invoke<DocumentView>('kb_document', { kind: target.kind, id: target.id }),
+  /** The facts as data: those collectors read and those agents recorded, with the conflict mark (`kb_facts`). */
+  facts: (target: Target) => invoke<FactsView>('kb_facts', { kind: target.kind, id: target.id }),
   /** For a host: the notes of its current systems and its unplaced ones, or with `system` only those in that system. */
   notes: (target: Target, system?: string) => invoke<NotesView>('kb_notes', { kind: target.kind, id: target.id, ...(system ? { system } : {}) }),
   settingsGet: (target: Target) => invoke<SettingsView>('kb_settings_get', { kind: target.kind, id: target.id }),

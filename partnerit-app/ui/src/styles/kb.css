@@ -278,7 +278,7 @@
   cursor: pointer;
 }
 
-/* The three tabs of the description (ui-components/tabs): the selected one is marked by an underline and weight. */
+/* The four tabs of the description (ui-components/tabs): the selected one is marked by an underline and weight. */
 .kb-tabs {
   display: flex;
   gap: var(--space-1);
@@ -508,6 +508,222 @@
   gap: var(--space-1);
   align-items: center;
   font-size: var(--text-sm);
+}
+
+/* ---- the facts as data: per host the agents' facts (a list like the notes), then the collected ones (a table) */
+
+.kb-facts-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.kb-facts-conflicts,
+.kb-fact-disputed,
+.kb-tab-conflicts {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  color: var(--warning);
+}
+
+.kb-facts-host {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.kb-facts-host + .kb-facts-host {
+  margin-block-start: var(--space-3);
+  padding-block-start: var(--space-3);
+  border-block-start: var(--border-width) solid var(--border-strong);
+}
+
+.kb-facts-host-title {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+}
+
+.kb-facts-host-title > .icon {
+  color: var(--text-muted);
+}
+
+.kb-facts-part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.kb-facts-part > .field-hint {
+  margin: 0;
+}
+
+.kb-facts-part-title {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+
+.kb-agent-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-inline-size: var(--measure);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kb-agent-fact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-block-end: var(--space-3);
+  border-block-end: var(--border-width) solid var(--border);
+}
+
+/* A fact in conflict carries a rule at its start in the warning colour (a border, so forced colours keep it); its
+   badge says it in a word. */
+.kb-agent-fact[data-conflict='true'] {
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--mark-width) solid var(--warning);
+}
+
+.kb-agent-fact p {
+  margin: 0;
+}
+
+.kb-agent-fact-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+}
+
+/* A key breaks after its dots and underscores (KbFacts.vue puts the break points there); inside a word only when one
+   word is wider than its column. */
+.kb-fact-key,
+.kb-facts-table .kb-fact-key {
+  overflow-wrap: break-word;
+}
+
+.kb-fact-value {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.kb-fact-dispute {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.kb-fact-agrees,
+.kb-fact-note {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  font-size: var(--text-sm);
+}
+
+.kb-fact-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.kb-fact-basis {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* The collected facts: a region that scrolls sideways by itself and names its table (ui-atoms/responsive-table); the
+   shared data-table rules make each row a card below 50 em of this region. */
+.kb-facts-region {
+  min-inline-size: 0;
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+  container: table / inline-size;
+}
+
+.kb-facts-table {
+  font-size: var(--text-sm);
+}
+
+.kb-facts-table tbody tr:last-child > td {
+  border-block-end: 0;
+}
+
+.kb-fact-cell-value {
+  min-inline-size: 12em;
+  overflow-wrap: anywhere;
+}
+
+.kb-fact-sub {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  margin-block-start: var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.kb-fact-command {
+  display: block;
+  margin-block-start: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+/* A collected fact an agent disagrees with: the warning mark at its start edge, as a table marks a row. */
+.data-table tr[data-flag='warning'] > td:first-child {
+  border-inline-start: var(--mark-width) solid var(--warning);
+  padding-inline-start: calc(var(--table-start) - var(--mark-width));
+}
+
+/* The row an agent's fact led to stays marked until another one is chosen; while it has the keyboard the window's
+   focus ring is drawn inside it, so the region's edge does not cut it. */
+.kb-facts-table tr[data-target='true'] > td {
+  background: var(--accent-soft);
+}
+
+.kb-facts-table tr:focus {
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+@supports (container-type: inline-size) {
+  @container table (width < 50em) {
+    :root:not(.no-enhance) .data-table tr[data-flag='warning'] {
+      border-inline-start: var(--mark-width) solid var(--warning);
+    }
+
+    :root:not(.no-enhance) .data-table tr[data-flag='warning'] > td {
+      border-inline-start: 0;
+      padding-inline-start: calc(var(--space-3) - var(--mark-width) + var(--border-width));
+    }
+
+    :root:not(.no-enhance) .kb-facts-table tr[data-target='true'] {
+      background: var(--accent-soft);
+    }
+  }
 }
 
 /* ---- the settings of the collection */

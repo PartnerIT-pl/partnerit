@@ -12,11 +12,11 @@
 // says so. `Linked.resumed` is not shown on its own: whether the window session was resumed matters to the person only
 // through what was missed, which `core-events-missed` already tells.
 // Neither band takes the keyboard: the terminals keep it.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi } from '../api'
 import { activeCore, coreErrorText, coreLabel } from '../cores'
-import { dismissRefused, link, reconnecting } from '../link'
+import { dismissRefused, link, reconnecting, useNextTry } from '../link'
 import { announce, notify, withdraw } from '../notify'
 import { app } from '../state'
 import { focusActiveTerminal } from '../workspace'
@@ -25,7 +25,7 @@ import Icon from './ui/Icon.vue'
 
 const { t, te, locale } = useI18n()
 
-const retry = computed(() => reconnecting(app.state?.core))
+const { retry, nextTry } = useNextTry(t)
 /** The core in use, by name; this computer's core has none, so its texts say "this computer's core" instead. */
 const coreName = computed(() => {
   const core = activeCore()
@@ -34,26 +34,7 @@ const coreName = computed(() => {
 /** `coreLink.<key>` naming the core in use, or its `Local` variant for this computer's core. */
 const named = (key: string) => (coreName.value ? t(`coreLink.${key}`, { core: coreName.value }) : t(`coreLink.${key}Local`))
 
-// ---- the countdown to the next try (no live region: only its start and the link's return are announced)
-const now = ref(Date.now())
-let timer = 0
-watch(
-  retry,
-  (r) => {
-    window.clearInterval(timer)
-    timer = 0
-    if (r) {
-      now.value = Date.now()
-      timer = window.setInterval(() => (now.value = Date.now()), 1000)
-    }
-  },
-  { immediate: true },
-)
-onBeforeUnmount(() => window.clearInterval(timer))
-const left = computed(() => (retry.value ? Math.max(0, retry.value.retry_in_s - Math.floor((now.value - link.pauseFrom) / 1000)) : 0))
-const nextTry = computed(() =>
-  !retry.value ? '' : left.value > 0 ? t('coreLink.down.next', { n: left.value, attempt: retry.value.attempt }) : t('coreLink.down.now', { attempt: retry.value.attempt }),
-)
+// The countdown to the next try has no live region: only its start and the link's return are announced.
 
 const linking = ref(false)
 const problem = ref<string | null>(null)

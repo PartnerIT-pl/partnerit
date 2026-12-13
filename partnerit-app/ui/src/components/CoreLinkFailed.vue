@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // The screen shown while the window cannot link its PartnerIT core (`app_state.core` `failed`): the core could not be
 // started or linked, or a link that was up has ended (`core_link_lost`). It names the core and says why in words
-// (`cores.link.<code>`); the window's English detail is under "Technical details", folded. The actions:
+// (`cores.link.<code>`); the window's English detail is under "Technical details", folded. After a takeover the
+// reason names the other window and how it is linked (`taken_over`), so the detail, which says only that in
+// English, is left out. The actions:
 //   - "Try again" links the same core again (`core_link_retry`: the settings file is not rewritten); after another
 //     window took the core over (`core_link_taken_over`) the same command takes it back, and the button says so: the
 //     other window then loses the core, as this one did;
@@ -14,7 +16,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreLinkState } from '../api'
-import { activeCore, coreAddress, coreErrorText, coreLabel, linkReason, transportText } from '../cores'
+import { activeCore, coreAddress, coreErrorText, coreLabel, linkReasonOf, transportText } from '../cores'
 import { ui } from '../panels'
 import { app } from '../state'
 import CoreAddDialog from './CoreAddDialog.vue'
@@ -79,11 +81,11 @@ function openCores(): void {
       <div class="message" :data-tone="lost || takenOver ? 'warning' : 'danger'" data-testid="core-failed-reason">
         <Icon name="alert" />
         <div class="stack">
-          <p>{{ linkReason(t, te, failed.code) }}</p>
+          <p data-testid="core-failed-why">{{ linkReasonOf(t, te, failed) }}</p>
           <p v-if="advice">{{ advice }}</p>
         </div>
       </div>
-      <details v-if="failed.detail" class="tools-failed-details" data-testid="core-failed-details">
+      <details v-if="failed.detail && !failed.taken_over" class="tools-failed-details" data-testid="core-failed-details">
         <summary>{{ t('cores.failed.details') }}</summary>
         <code class="tools-failed-detail">{{ failed.code }}: {{ failed.detail }}</code>
       </details>

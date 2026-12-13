@@ -330,7 +330,11 @@ The window's registry commands carry the same list in each host row.
 The Linux collectors are verified in Debian and Rocky Linux containers; the FreeBSD ones were not run on a real host,
 and the Windows ones over RDP were run on Windows 11 with an account without an administrator's rights, so the one that
 needs those rights (`windows.features`) was not run on a real host yet. The Systems view shows each system's generated
-`ARCHITECTURE.md` (with the agents' facts), its notes and the collection settings. The agents' facts travel to the
+`ARCHITECTURE.md` (with the agents' facts), its facts as data, its notes and the collection settings. The Facts tab
+lists, per host, what agents recorded (source, channel and session, date, basis), with any fact that disagrees with a
+collected value first and marked as a conflict, its tab counting the conflicts; "Show the collected fact" moves to the
+collector's value, which wins. The collected facts follow as a table of item, value, collector with its exact command,
+and the date. A value with detected secrets shows their markers and says how many. The agents' facts travel to the
 server with the other knowledge-base changes. The server keeps them (`kb_agent_fact`) and lists them with each system's facts, with source, channel, basis, author and date, beside the collected facts: a collector's fact of the same key wins for display and a differing agent's value is marked as a conflict. The system page (`/knowledge/<system>`) shows them the same way: "Recorded by an agent" with the channel and session, the basis, author, date and uploading core behind "Basis and author", and a "Values differ" mark with the collected and the agent's value. Its counts of facts (per system and per host) count the collected facts only.
 
 What agents learned on one core is known to the agents of the others. The download of a system, made when a host is attached to it, carries the agents' facts of the matching host records: the host's own facts and those recorded in that system. They are merged into the core's knowledge base, so `kb_system` and `kb_search` show them with their source, channel, session, author and date, marked "on another core". A collector's fact of the same key still wins for display and a differing value is shown as a conflict; a newer fact of the core's own agents is kept. What is downloaded is never uploaded again. The download happens when a host is attached to a system and then again every ten minutes for each system that has a host of this core in it, so a connection or a fact from another core arrives within minutes. The first repeat comes two to three minutes after the login, not at once, and the systems of one round are asked two seconds apart. When the server cannot be reached the wait doubles up to an hour and returns to ten minutes after the first success. The repeat runs only in the server mode, while a person is logged in; the standalone mode and a logged-out core never ask the server. A repeated download is not added to the managers' list of downloads again.
@@ -474,7 +478,8 @@ Each session has a row in the Sessions panel with these actions:
   Only what changed travels: text and flat areas exactly and compressed, a scrolled area as a copy of what the tab
   already shows plus the new lines, a closed menu or a window brought back from the pictures the tab keeps. Photos and
   video go as JPEG, coarser on a slow link so that typing and scrolling stay quick; they sharpen again with the next
-  changes once the link allows. The window does not show the link's measurement yet.
+  changes once the link allows. The tab's foot line shows the link's measurement (round trip, pictures a second,
+  throughput), and "Coarser picture" while the link holds a view's picture at a coarse level.
 - **Take control** (Ctrl+Shift+D in the desktop's tab) pauses the agents; your mouse and keyboard go to the session.
   Keys the local system would catch are sent as in Microsoft's Remote Desktop client: Ctrl+Alt+End for
   Ctrl+Alt+Del, Alt+Home for the Start menu, Alt+Page Up and Alt+Page Down to switch programs.
@@ -677,11 +682,14 @@ session is resumed, the page keeps its workspace meanwhile, terminals keep their
 with their history (up to 10000 rows), desktop views are opened again, and the page is told when it missed events and
 which steps the core refused meanwhile. A wrong or used token opens a new session. Linking again never pairs, so a key
 revoked meanwhile stays revoked. A second window with a paired key takes the core over: the core tells the first window
-before it ends that link, and the first window shows that another window has the core and does not link again by itself
-until the person tries again. The values that belong to a link (the desktop values of a local window) are given to
-programs only while that link is the current one. Every link is an audit record: `core_link_opened`,
-`core_link_resumed`, `core_link_taken_over` and `core_link_closed`. The window does not yet show a marker on a terminal
-whose link is down, the takeover notice in its own words, or what happened while it was away.
+before it ends that link, and the first window shows that another window has the core, naming that window and how it is
+linked when the core says so, and does not link again by itself until the person uses the core there again. The values
+that belong to a link (the desktop values of a local window) are given to programs only while that link is the current
+one. Every link is an audit record: `core_link_opened`, `core_link_resumed`, `core_link_taken_over` and
+`core_link_closed`. While a broken link is linked again, a band over the workspace counts down to the next try and
+offers "Link now", terminals and desktop views are marked as showing their last picture, and the steps the core refused
+while no window was attached are listed once the link is back; on the login screen the same state is a warning above
+the form, with the countdown and "Link now".
 
 Programs with a graphical interface follow the window's current link. On a local link they open on the person's own
 desktop: the core gives the person's terminals and the agents the `DISPLAY` (or `WAYLAND_DISPLAY`), `XAUTHORITY` and
@@ -759,7 +767,8 @@ changed: a copy inside the page's picture for a scroll, blocks the page keeps in
 zlib for a rectangle of few colours, and JPEG only for one of many; numbered messages let the page notice a loss and
 ask for a key picture. The link measures its round trip and throughput and chooses each view's level, the JPEG quality
 from 65 up to 85 on a fast link and down to 45 on a slow one, predicting a level's size from the share of JPEG in the
-view's recent updates; the measurement reaches the window as the event `link_quality`. Commands, events and terminal output are compressed with zstd when both ends offer it, pictures
+view's recent updates; the measurement reaches the window as the event `link_quality`, with the lowest level any view
+is at (`picture_level`, 0 the best of 5) and whether it is a coarse one (`coarse`, level 3 or 4). Commands, events and terminal output are compressed with zstd when both ends offer it, pictures
 never; a question of the core (a password, a host key, an approval, a pairing) is shown in the window, and a typed
 answer travels only in the link's answer frame. The window links none of the services: its program carries the link,
 its key and its own settings only. Status: in progress; the window links a broken link again by itself and resumes its
