@@ -1,0 +1,376 @@
+//! The hand-off pipe on Windows: how the front gives a TCP connection to the account's core.
+//!
+//! The front owns the message-mode named pipe [`PIPE`]; it creates the first instance with
+//! `FILE_FLAG_FIRST_PIPE_INSTANCE`, refuses remote clients, and its descriptor lets every signed-in account connect but
+//! only the front create instances ([`rules::pipe_sddl`]). Every core of an account connects and sends [`HELLO`]; the
+//! front knows the core by the kernel's answer for the client's process (`GetNamedPipeClientProcessId`) and by the
+//! client's token (impersonated at the identification level, which reads the account's SID and cannot act as it), not
+//! by anything the core says. For each connection the front duplicates the socket into that process
+//! (`WSADuplicateSocketW`), sends the socket's description ([`rules::connection_message`]), waits for the core's
+//! answer and closes its own descriptor without shutting the connection down. Nothing of the connection was read: the
+//! core reads the ClientHello itself.
+//!
+//! `WSADuplicateSocketW` needs `PROCESS_DUP_HANDLE` on the core's process, which an unprivileged front does not have:
+//! a core whose WSS switch is set grants it to the front's SID alone ([`super::core_side`]). A core without the switch
+//! grants nothing, so the front cannot put a socket into it.
+//!
+//! The core checks the other end too: the pipe's owner must be the front's virtual account, so a process of another
+//! account that created the name before the front started does not receive the cores' registrations.
+
+use super::sys::{self, Descriptor, Owned};
+use crate::front::rules::{self, HELLO, PIPE, PROTOCOL_INFO_LEN};
+use std::collections::HashMap;
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::watch;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_BROKEN_PIPE, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Networking::WinSock::{WSADuplicateSocketW, WSAGetLastError, WSASocketW, WSAStartup, FROM_PROTOCOL_INFO, INVALID_SOCKET, SOCKET, WSADATA, WSAPROTOCOL_INFOW, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+use windows_sys::Win32::Security::{RevertToSelf, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY};
+use windows_sys::Win32::Storage::FileSystem::{CreateFileW, ReadFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, WriteFile, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING, READ_CONTROL, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, ImpersonateNamedPipeClient, PeekNamedPipe, SetNamedPipeHandleState, PIPE_READMODE_MESSAGE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+
+const _: () = assert!(std::mem::size_of::<WSAPROTOCOL_INFOW>() == PROTOCOL_INFO_LEN);
+
+/// How often a core tries the front's pipe again while the front is not there.
+pub const RETRY: Duration = Duration::from_secs(5);
+
+/// The largest message either end reads.
+const MAX_MESSAGE: usize = 4096;
+
+/// What a core may do with the front's pipe: read and write data and attributes, read its descriptor (to check its
+/// owner), synchronise. Not `GENERIC_WRITE`: it includes `FILE_APPEND_DATA` (create a pipe instance), which the pipe's
+/// descriptor does not grant other accounts.
+const CLIENT_ACCESS: u32 = FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE;
+
+/// Winsock for this process (counted by Windows; the standard library and tokio start it too).
+fn winsock() {
+    // SAFETY: plain data filled by the call.
+    let mut data: WSADATA = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    unsafe { WSAStartup(0x0202, &mut data) };
+}
+
+/// Reads one message.
+fn read_message(h: HANDLE) -> io::Result<Vec<u8>> {
+    let mut buf = vec![0u8; MAX_MESSAGE];
+    let mut n = 0u32;
+    // SAFETY: the buffer is valid for its length; a synchronous handle.
+    if unsafe { ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut()) } == 0 {
+        // SAFETY: no preconditions.
+        let e = unsafe { GetLastError() };
+        if e == ERROR_MORE_DATA {
+            return Err(io::Error::other("a hand-off message was too long"));
+        }
+        return Err(io::Error::from_raw_os_error(e as i32));
+    }
+    buf.truncate(n as usize);
+    Ok(buf)
+}
+
+fn write_message(h: HANDLE, data: &[u8]) -> io::Result<()> {
+    let mut n = 0u32;
+    // SAFETY: the data is valid for its length; a synchronous handle.
+    if unsafe { WriteFile(h, data.as_ptr(), data.len() as u32, &mut n, std::ptr::null_mut()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if n as usize != data.len() {
+        return Err(io::Error::other("a hand-off message was cut short"));
+    }
+    Ok(())
+}
+
+/// The front's link to one core.
+pub struct CoreLink {
+    pipe: Owned,
+    pid: u32,
+    /// One hand-off at a time: a message and its answer belong together.
+    busy: Mutex<()>,
+}
+
+impl CoreLink {
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Whether the core still holds its end of the pipe.
+    pub fn alive(&self) -> bool {
+        let mut available = 0u32;
+        // SAFETY: a pipe handle this link owns; nothing is read.
+        unsafe { PeekNamedPipe(self.pipe.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut available, std::ptr::null_mut()) != 0 }
+    }
+
+    /// Hands `socket` to the core (blocking): duplicates it into the core's process and waits for the core's answer.
+    /// The caller closes its own descriptor afterwards. `Err(Refused)` means the core does not let the front put a
+    /// socket into it (it granted nothing: its WSS switch is off).
+    pub fn hand(&self, socket: SOCKET, id: u64) -> Result<(), HandError> {
+        let _one = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+        // SAFETY: plain data, filled by the call.
+        let mut info: WSAPROTOCOL_INFOW = unsafe { std::mem::zeroed() };
+        // SAFETY: a socket the caller holds open; `info` is valid for writing.
+        if unsafe { WSADuplicateSocketW(socket, self.pid, &mut info) } != 0 {
+            // SAFETY: no preconditions.
+            let e = unsafe { WSAGetLastError() };
+            // WSAEINVAL (10022): no PROCESS_DUP_HANDLE on the core's process.
+            return Err(if e == 10022 { HandError::Refused } else { HandError::Io(io::Error::from_raw_os_error(e)) });
+        }
+        // SAFETY: WSAPROTOCOL_INFOW is plain data of PROTOCOL_INFO_LEN bytes (checked above).
+        let bytes: &[u8; PROTOCOL_INFO_LEN] = unsafe { &*(&info as *const WSAPROTOCOL_INFOW as *const [u8; PROTOCOL_INFO_LEN]) };
+        write_message(self.pipe.0, &rules::connection_message(id, bytes)).map_err(HandError::Io)?;
+        let answer = read_message(self.pipe.0).map_err(HandError::Io)?;
+        if rules::is_taken(&answer, id) {
+            Ok(())
+        } else {
+            Err(HandError::NotTaken)
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum HandError {
+    /// The core grants the front no right to put a socket into it.
+    Refused,
+    /// The core answered that it could not take the socket.
+    NotTaken,
+    Io(io::Error),
+}
+
+impl std::fmt::Display for HandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HandError::Refused => f.write_str("the core does not let the front give it a connection (its WSS switch is off)"),
+            HandError::NotTaken => f.write_str("the core could not take the connection"),
+            HandError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// The cores connected to the front's pipe, by the SID of their account.
+#[derive(Clone)]
+pub struct Cores {
+    by_sid: Arc<Mutex<HashMap<String, Arc<CoreLink>>>>,
+    /// Counts registrations, so a connection waiting for its core wakes when one connects.
+    registered: Arc<watch::Sender<u64>>,
+}
+
+impl Cores {
+    /// The live core of the account `sid`; a core whose end of the pipe is closed is forgotten.
+    pub fn get(&self, sid: &str) -> Option<Arc<CoreLink>> {
+        let mut m = self.by_sid.lock().unwrap_or_else(|p| p.into_inner());
+        let link = m.get(sid)?.clone();
+        if link.alive() {
+            Some(link)
+        } else {
+            m.remove(sid);
+            None
+        }
+    }
+
+    pub fn forget(&self, sid: &str, link: &Arc<CoreLink>) {
+        let mut m = self.by_sid.lock().unwrap_or_else(|p| p.into_inner());
+        if m.get(sid).is_some_and(|l| Arc::ptr_eq(l, link)) {
+            m.remove(sid);
+        }
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.registered.subscribe()
+    }
+}
+
+/// Creates one instance of the front's pipe.
+fn instance(descriptor: &Descriptor, first: bool) -> io::Result<Owned> {
+    let sa = descriptor.attributes();
+    let open = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+    // SAFETY: a NUL-terminated name and security attributes valid for the call.
+    let h = unsafe {
+        CreateNamedPipeW(sys::wide(PIPE).as_ptr(), open, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, MAX_MESSAGE as u32, MAX_MESSAGE as u32, 0, &sa)
+    };
+    if h == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Owned(h))
+}
+
+/// The front's pipe: binds its first instance (failing when another process serves the name already) and accepts the
+/// cores on a thread of its own from then on.
+pub fn listen() -> io::Result<Cores> {
+    winsock();
+    let descriptor = Descriptor::from_sddl(&rules::pipe_sddl(&sys::own_sid()?))?;
+    let first = instance(&descriptor, true)?;
+    let cores = Cores { by_sid: Arc::default(), registered: Arc::new(watch::channel(0).0) };
+    let accepting = cores.clone();
+    std::thread::Builder::new().name("partnerit-front-pipe".into()).spawn(move || accept(accepting, descriptor, first))?;
+    Ok(cores)
+}
+
+fn accept(cores: Cores, descriptor: Descriptor, mut next: Owned) {
+    loop {
+        // SAFETY: a pipe instance this thread owns; a synchronous wait for a client.
+        let connected = unsafe { ConnectNamedPipe(next.0, std::ptr::null_mut()) } != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+        let pipe = std::mem::replace(&mut next, loop {
+            match instance(&descriptor, false) {
+                Ok(i) => break i,
+                Err(e) => {
+                    partnerit_pty::log(&format!("the front's pipe could not take another core: {e}"));
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+        });
+        if !connected {
+            continue;
+        }
+        let cores = cores.clone();
+        // Each core on a thread of its own: one that connects and says nothing holds only its own thread.
+        let _ = std::thread::Builder::new().name("partnerit-front-core".into()).spawn(move || register(cores, pipe));
+    }
+}
+
+/// Reads a core's hello, learns its process and account, and registers it.
+fn register(cores: Cores, pipe: Owned) {
+    let mut pid = 0u32;
+    // SAFETY: a connected pipe instance.
+    if unsafe { GetNamedPipeClientProcessId(pipe.0, &mut pid) } == 0 {
+        return;
+    }
+    // A pipe server may impersonate its client only after it has read from the pipe.
+    match read_message(pipe.0) {
+        Ok(m) if m == HELLO => {}
+        _ => return,
+    }
+    let Ok(sid) = client_sid(pipe.0) else { return };
+    let link = Arc::new(CoreLink { pipe, pid, busy: Mutex::new(()) });
+    // A newer core of the same account replaces the older link (the older core has stopped, or is about to).
+    cores.by_sid.lock().unwrap_or_else(|p| p.into_inner()).insert(sid.clone(), link);
+    partnerit_pty::debug(&format!("the core of {sid} (pid {pid}) linked to the front"));
+    cores.registered.send_modify(|n| *n += 1);
+}
+
+/// The account of the pipe's client, read from its token at the identification level.
+fn client_sid(pipe: HANDLE) -> io::Result<String> {
+    // SAFETY: a connected pipe from which a message was read; the impersonation is this thread's and is reverted
+    // before the function returns.
+    unsafe {
+        if ImpersonateNamedPipeClient(pipe) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut token: HANDLE = std::ptr::null_mut();
+        let r = if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) != 0 {
+            let token = Owned(token);
+            sys::token_user(token.0)
+        } else {
+            Err(io::Error::last_os_error())
+        };
+        RevertToSelf();
+        r
+    }
+}
+
+/// The SID of the owner of a kernel object.
+fn owner_of(h: HANDLE) -> io::Result<String> {
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut sd: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: an open handle; the descriptor is LocalAlloc'd by the call and freed below, `owner` points into it.
+    unsafe {
+        let rc = GetSecurityInfo(h, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sd);
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc as i32));
+        }
+        let r = sys::sid_text(owner);
+        windows_sys::Win32::Foundation::LocalFree(sd);
+        r
+    }
+}
+
+/// The core's end: connects to the front's pipe, checks that the front's virtual account owns it, and says hello.
+fn connect() -> io::Result<Owned> {
+    // SAFETY: a NUL-terminated name; the identification level lets the front read this process's account and nothing more.
+    let h = unsafe { CreateFileW(sys::wide(PIPE).as_ptr(), CLIENT_ACCESS, 0, std::ptr::null(), OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, std::ptr::null_mut()) };
+    if h == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let pipe = Owned(h);
+    let mode = PIPE_READMODE_MESSAGE;
+    // SAFETY: a pipe handle this function owns.
+    if unsafe { SetNamedPipeHandleState(pipe.0, &mode, std::ptr::null(), std::ptr::null()) } == 0 {
+        let e = io::Error::last_os_error();
+        return Err(io::Error::new(e.kind(), format!("message mode: {e}")));
+    }
+    let owner = owner_of(pipe.0).map_err(|e| io::Error::new(e.kind(), format!("the pipe's owner: {e}")))?;
+    let front = rules::front_sid();
+    if owner != front {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{PIPE} belongs to {owner}, not to the front's account {front}; not the front's pipe")));
+    }
+    write_message(pipe.0, HELLO)?;
+    Ok(pipe)
+}
+
+/// The core's side for as long as it runs, on a thread of its own: connects to the front's pipe (again every
+/// [`RETRY`] while it is not there, and after it went away) and passes every connection the front hands over to
+/// `handle` (non-blocking is not set; its ClientHello unread).
+pub fn serve_handed<F>(handle: F)
+where
+    F: Fn(std::net::TcpStream) + Send + 'static,
+{
+    winsock();
+    let spawned = std::thread::Builder::new().name("partnerit-core-front".into()).spawn(move || {
+        let mut said = false;
+        loop {
+            match connect() {
+                Ok(pipe) => {
+                    partnerit_pty::debug(&format!("linked to the front listener at {PIPE}"));
+                    said = false;
+                    if let Err(e) = take(&pipe, &handle) {
+                        if e.raw_os_error() != Some(ERROR_BROKEN_PIPE as i32) {
+                            partnerit_pty::log(&format!("the front listener's link failed: {e}"));
+                        }
+                    }
+                }
+                // No front (not installed, disabled or not started), or busy: normal, and tried again quietly.
+                Err(e) if matches!(e.raw_os_error(), Some(2) | Some(231)) => {
+                    if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) {
+                        std::thread::sleep(Duration::from_millis(200));
+                        continue;
+                    }
+                }
+                Err(e) if !said => {
+                    partnerit_pty::log(&format!("the front listener at {PIPE} is not used: {e}"));
+                    said = true;
+                }
+                Err(_) => {}
+            }
+            std::thread::sleep(RETRY);
+        }
+    });
+    if let Err(e) = spawned {
+        partnerit_pty::log(&format!("the front listener's link could not start: {e}"));
+    }
+}
+
+/// Takes connections from the front until it closes the pipe.
+fn take<F: Fn(std::net::TcpStream)>(pipe: &Owned, handle: &F) -> io::Result<()> {
+    use std::os::windows::io::FromRawSocket;
+    loop {
+        let m = read_message(pipe.0)?;
+        let Some((id, info)) = rules::parse_connection(&m) else { continue };
+        // SAFETY: the bytes are a WSAPROTOCOL_INFOW the front wrote for this process.
+        let info: WSAPROTOCOL_INFOW = unsafe { std::ptr::read_unaligned(info.as_ptr() as *const WSAPROTOCOL_INFOW) };
+        // SAFETY: `info` describes a socket duplicated into this process.
+        let socket = unsafe { WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &info, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT) };
+        if socket == INVALID_SOCKET {
+            // SAFETY: no preconditions.
+            partnerit_pty::log(&format!("a connection from the front listener could not be taken: Winsock error {}", unsafe { WSAGetLastError() }));
+            write_message(pipe.0, &rules::answer(id, false))?;
+            continue;
+        }
+        // SAFETY: a socket this process now owns, given to the stream that closes it.
+        let stream = unsafe { std::net::TcpStream::from_raw_socket(socket as u64) };
+        write_message(pipe.0, &rules::answer(id, true))?;
+        handle(stream);
+    }
+}

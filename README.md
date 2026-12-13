@@ -622,8 +622,8 @@ setting names), and the configuration files are `%APPDATA%\PartnerIT\core\core.t
 `%ProgramData%\PartnerIT\core\core.toml`. A core started on demand has no window and its log goes to `core.log` next
 to the lock. `partnerit-core stop` sets the core's stop event; a job object ends every program the core started when
 the core ends in any way, also when it is killed. A core on Windows has no SSH transport (no `partnerit-core stdio`):
-a window on the same computer links it over its pipe, and a window on another computer over RDP (WSS is still to come
-there).
+a window on the same computer links it over its pipe, and a window on another computer over RDP or over WSS through
+the Windows front listener (see below).
 
 **The RDP link** (work package 9.12b). The window logs on to the Windows account's session with its own RDP client
 (NLA; the server certificate and the password are asked in the window's RDP question dialog, under the core's name, and
@@ -686,6 +686,36 @@ and `wss-accounts`): the package's units and polkit rule, the front starting an 
 the pinned authority, the refusals, and two accounts behind one front. The window's list of cores pairs with a WSS core
 with the typed code, pins its authority and links it (see "Cores" under "How to use it"); its registration view is
 being built.
+
+**The front listener on Windows** (work package 9.8c) is a Windows service, `PartnerITFront`, which reaches every
+edition, Home included. An administrator registers it in an elevated prompt:
+
+```powershell
+partnerit-core front install --group "PartnerIT users"   # an existing local group, by name or SID; --listen <address>
+Set-Service PartnerITFront -StartupType Automatic; Start-Service PartnerITFront
+```
+
+`front install` copies the program to `%ProgramFiles%\PartnerIT\front` (only administrators can write there),
+registers the service disabled, run as its own virtual account `NT SERVICE\PartnerITFront` (no password, no
+privileges; not LocalSystem, since it parses what anyone who reaches the port sends), and adds the inbound firewall rule
+"PartnerIT front listener" for TCP 7443, bound to that program. `partnerit-core front uninstall` removes the service,
+the rule, the program and the log (`%ProgramData%\PartnerIT\front\front.log`). The front listens on `0.0.0.0:7443`
+(IPv4), reads the ClientHello without consuming it, serves only local user accounts that are members of the
+group as Windows lists the account's local groups (nested groups included), and hands the untouched socket to the
+account's core with `WSADuplicateSocketW` over a named pipe it owns (`\\.\pipe\partnerit-core-front`); the core checks
+that the pipe's owner is the front's account. Each account switches WSS on for itself (`wss = true` in
+`%APPDATA%\PartnerIT\core\core.toml`) and runs its core once: a core whose switch is set grants the front the right to
+put a socket into its process, and registers the account's on-demand task `PartnerIT-core-<account>`, which only the
+front may run besides the account; a core whose switch is off grants nothing and deletes the task. When no core of the
+account runs, the front runs that task, which starts the core in the account's interactive session, so its GUI
+programs can be shown; while the account is not logged on the task starts nothing, and after 10 s the window is told
+`no_interactive_session`. The welcome says whether the core runs in an interactive session (`interactive_session`).
+The window shows the front's refusals with their reasons: `front_account_not_served` (an unknown account, or one outside
+the group), `front_no_core` (the core's WSS switch is off, or it has not run with the switch set) and
+`no_interactive_session`. Status: in progress; checked by hand on the win11 test VM (Windows 11 Pro) with the headless
+window client (see the Windows rows under "Building and testing"); not tested: an account that is not logged on (the
+`no_interactive_session` path was seen only once, by accident), Windows Home, IPv6, domain accounts, two accounts at
+once, and a reboot with the service set to start automatically; no script repeats the check yet.
 
 A window's key gets into `authorized_windows` by pairing. Each window installation has one Ed25519 window key, made at
 first use, whose secret half stays in the workstation's key store. `partnerit-core pair` prints a
@@ -834,8 +864,8 @@ Status: in progress. The core runs on Linux, started on demand, in the standalon
 server mode with its own login and single sign-on by delegation, and the window works as its client with its login
 view, linking several cores at once and keeping a copy of each remote core's refresh token; the window's pairing
 dialog and the views of the window's list of cores are still to come. On
-Windows the core runs on its named pipe and serves the RDP link of its session (see above); its WSS front listener is
-still to come there.
+Windows the core runs on its named pipe and serves the RDP link of its session and WSS links through the Windows front
+listener (see above).
 
 The services live in one library without a window, `partnerit-app/crates/services` (`partnerit-services`): the MCP
 host and its tools, the approval gate, the audit log, the leases, secret detection, the SSH, RDP, VNC and web sessions,
@@ -925,6 +955,7 @@ answer.
 | `cargo test -p partnerit-app --features ui-selftest win11_rdp_link -- --ignored --nocapture` | not a script: the RDP link against the Windows machine at `PARTNERIT_RDP_WIN_HOST` (account `User`, the test password), with a core built with `test-driver` installed there per user: the first link pairs inside the RDP connection, a command reaches the SSH server at `PARTNERIT_RDP_WIN_SSHD` (`address:port` as the Windows machine sees it, for example the sshd test container published on the libvirt bridge), the RDP connection ends while the core keeps its SSH session, and a new link resumes the window session; the core's audit shows the gap; skipped in normal runs |
 | `cargo test -p partnerit-app --features ui-selftest win11_rdp_display -- --ignored --nocapture` | not a script: display sessions on that Windows machine over an RDP link, with the same installed core: `tmux_display_run` starts a Windows Forms window, the window lists the display session with its program and its view gets pictures, the program is clicked through the tools and the clipboard goes both ways; while the RDP connection is ended, tool calls the core makes by itself answer `display_session_disconnected`; after a new link the display works again; the core's audit has the records; skipped in normal runs |
 | `cargo test -p partnerit-display --test windows` (on Windows) | the Windows capture source in the account's connected session: the desktop's picture through the owner-only pipe to the core's VNC client, the pipe's network path refused, the person and one conversation sharing the desktop and a second conversation refused; it skips outside an interactive session |
+| `cargo test -p partnerit-core --lib` (on Windows) | with the front listener's Windows parts: the front's virtual-account SID as Windows derives it, accounts and local groups deciding what the front serves, a core granting the front and reporting whether it runs in an interactive session. The WSS link through the installed service was checked by hand on the win11 test VM (2026-12-13; no script yet): `front install` elevated, a pairing and a pinned link from the headless window client (`--connect <VM address>`), the front starting a stopped core through the account's task, the refusals `front_account_not_served` (Guest, an unknown account) and `front_no_core` (WSS switch off, with and without a running core), and `front uninstall` leaving no service, rule, directory or open port |
 | `cargo test -p partnerit-rdp-tools --test windows_shell -- --ignored` | not a check: a command loop on that Windows machine for build work. It runs the PowerShell scripts dropped into `$PARTNERIT_RDP_WIN_SHELL_DIR/in` through the RDP tools and writes the results to `out/`, until a file `stop` appears; `.shot`, `.click` and `.key` files take a screenshot or send a click or keys, so a person-approved prompt can be answered (see the test's header) |
 | `e2e-gate.sh` | hold, measured impact, Cancel, Approve, single use, time-out |
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |

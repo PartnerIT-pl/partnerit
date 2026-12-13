@@ -1,30 +1,26 @@
-//! `partnerit-core front`: the front listener, the one WSS port of a jumphost (`[::]:7443`).
+//! The front listener on Linux: the one WSS port of a jumphost (`[::]:7443`).
 //!
 //! It is the only service of PartnerIT, installed disabled by the package (`partnerit-core-front.service`), and runs as
 //! its own unprivileged user. For each TCP connection it
-//! 1. counts the source against the limits ([`limits`]): connections per period and connections held open;
-//! 2. reads the TLS ClientHello without consuming it ([`hello`]) and takes the account from the server name
-//!    `<account>.<jumphost>` ([`directory::account_of`]); a hello that is slow, malformed or has no such name ends the
+//! 1. counts the source against the limits ([`super::limits`]): connections per period and connections held open;
+//! 2. reads the TLS ClientHello without consuming it ([`super::hello`]) and takes the account from the server name
+//!    `<account>.<jumphost>` ([`super::directory::account_of`]); a hello that is slow, malformed or has no such name ends the
 //!    connection;
 //! 3. serves only accounts of the group the administrator allows (`group` in the system file's `[front]` section;
-//!    [`directory`]); an unknown account and one that is not allowed get the same answer, a TLS `unrecognized_name`
+//!    [`super::directory`]); an unknown account and one that is not allowed get the same answer, a TLS `unrecognized_name`
 //!    alert;
 //! 4. counts the account against its limit, and hands the untouched connection to the account's core over the hand-off
-//!    socket ([`handoff`]); when no core of the account is connected, it asks for one ([`Starter`]: the template unit
+//!    socket ([`super::handoff`]); when no core of the account is connected, it asks for one ([`Starter`]: the template unit
 //!    `partnerit-core@<account>.service`, which the front may start through the package's polkit rule) and holds the
 //!    connection until that core connects or [`Config::core_time_limit`] passes.
 //!
 //! The front sees no plaintext and holds no key: the account's core terminates TLS with its own certificate authority
 //! and checks the window key bound to the TLS exporter value. A core whose WSS switch is off refuses what it is handed.
 
-pub mod directory;
-pub mod handoff;
-pub mod hello;
-pub mod limits;
-
-use directory::{Directory, Served};
-use handoff::CoreLink;
-use limits::{Counters, Exceeded, Limits};
+use super::directory::{self, Directory, Served};
+use super::handoff::{self, CoreLink};
+use super::hello;
+use super::limits::{Counters, Exceeded, Limits};
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};

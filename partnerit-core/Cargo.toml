@@ -69,12 +69,18 @@ toml = "1"
 libc = "0.2"
 
 # Windows: the core's named pipe and its stop event (`partnerit-core stop`), and the detached core's log on its error
-# output (src/daemon.rs). The version tokio already uses.
+# output (src/daemon.rs). The version tokio already uses. The front listener (src/front/windows): the service, the
+# hand-off pipe, `WSADuplicateSocketW`, the allowed group, security descriptors, and whether the core runs in an
+# interactive window station.
 [target.'cfg(windows)'.dependencies]
 partnerit-pipe = { path = "../partnerit-app/crates/pipe" }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_RemoteDesktop", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_Services", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_Networking_WinSock", "Win32_NetworkManagement_NetManagement"] }
+# The SID of the front's virtual account (src/front/rules.rs).
+sha1 = "0.10"
 
 [dev-dependencies]
+# The rules of the Windows front are tested on every system (src/front/rules.rs).
+sha1 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "net"] }
 tempfile = "3"
 # The SSH settings type of the test's isolation hook (tests/ssh_audit.rs).

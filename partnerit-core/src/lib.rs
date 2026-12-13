@@ -30,7 +30,7 @@ pub mod admin;
 pub mod authorized;
 pub mod config;
 pub mod daemon;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod front;
 pub mod key_changes;
 pub mod leftovers;
@@ -218,6 +218,11 @@ impl Program {
         // window on this computer reads it (`partnerit_link::link_local`).
         let mut config = CoreConfig::new(&core.instance, &core.host, &core.account);
         config.outlives_logout = logind::outlives_logout();
+        // Windows: GUI programs need the core in an interactive session of its account; the welcome says whether it is.
+        #[cfg(windows)]
+        {
+            config.interactive_session = front::windows::core_side::interactive_session();
+        }
         let acceptor = Acceptor::new(config, Arc::new(keys.authorized.clone()), Attempts::new(AttemptLimits::default())).with_pairing(CodeFile::in_dir(&state_dir));
         let sweeping = rt::spawn({
             let keys = keys.clone();

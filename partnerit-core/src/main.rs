@@ -7,8 +7,9 @@
 //! and every program of its terminals and removes the socket. `partnerit-core start` attaches to the running core or
 //! starts it detached; `partnerit-core stop` stops it.
 //!
-//! On Windows the same commands run the core on its named pipe, except `stdio` and `front`: a core on Windows has no SSH
-//! transport, and its front listener is a Windows service of its own (plan, "Windows"). It runs until
+//! On Windows the same commands run the core on its named pipe, except `stdio`: a core on Windows has no SSH transport.
+//! `front install|uninstall|service` there register, remove and run the front listener as a Windows service (plan,
+//! "Windows"). The core runs until
 //! `partnerit-core stop` sets its stop event, or Ctrl+C or Ctrl+Break when it was started by hand; a job object ends
 //! every program it started when it ends in any way.
 
@@ -123,6 +124,8 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
        partnerit-core windows list [--data-dir <dir>]
        partnerit-core windows revoke <key> [--data-dir <dir>]
        partnerit-core config show [--on-demand] [settings]
+       partnerit-core front install --group <local group> [--listen <address>]
+       partnerit-core front uninstall
 
   serve                The whole core: terminals (Windows pseudo-consoles), services and the link to a window,
                        accepted only from the window keys listed in authorized_windows in the data directory, or from
@@ -184,6 +187,22 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
   config show          Prints the effective value of every setting and where it comes from. It reads the
                        variables as a serve started directly does; --on-demand shows what a core started on demand
                        has (the files and the flags only).
+
+  front install        The front listener, the WSS port of this computer, as a Windows service (run it in an elevated
+                       prompt). It copies this program to %ProgramFiles%\\PartnerIT\\front, registers the service
+                       PartnerITFront disabled, run as its own virtual account NT SERVICE\\PartnerITFront, and adds
+                       the inbound firewall rule \"PartnerIT front listener\" for its port (--listen, else
+                       0.0.0.0:7443). The front serves only the accounts of the local group --group (a name or a
+                       SID; it must exist, with the accounts as its members). Enable it with
+                       Set-Service PartnerITFront -StartupType Automatic; Start-Service PartnerITFront. It reads
+                       the TLS ClientHello without consuming it, takes the account from the server name
+                       <account>.<computer>, and hands the untouched connection to that account's core; it sees no
+                       plaintext and holds no key. When the account's core is not running, the front starts it in
+                       the account's interactive session through the account's task, which a core whose WSS switch
+                       is set registers at its start (and a core whose switch is off deletes); while the account is
+                       not logged on, the link is refused with that reason. Its log is
+                       %ProgramData%\\PartnerIT\\front\\front.log.
+  front uninstall      Stops and removes the service, its firewall rule, its program and its log (elevated).
 
   A core on Windows has no SSH transport (no stdio command): a window on this computer links it over its named pipe,
   a window on another computer over WSS or over RDP. The account's core serves the RDP link of its own Windows
@@ -722,6 +741,8 @@ fn serve_main() -> i32 {
     #[cfg(windows)]
     if places.link == partnerit_link::Places::Account {
         program.serve_rdp_link();
+        let wss = program.wss();
+        partnerit_core::front::windows::core_side::prepare_and_link(config.switches().wss, move |s| wss.hand(s));
     }
     #[cfg(target_os = "linux")]
     if places.link == partnerit_link::Places::Account {
@@ -968,14 +989,116 @@ fn front_main() -> i32 {
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+/// `partnerit-core front install|uninstall|service` on Windows: the front listener as a Windows service
+/// (`partnerit_core::front::windows`).
+#[cfg(windows)]
 fn front_main() -> i32 {
-    log("front is not available on this system yet");
+    use partnerit_core::front::windows::service;
+    let args = match args_after(2) {
+        Ok(a) => a,
+        Err(e) => {
+            log(&e);
+            return 2;
+        }
+    };
+    let (command, rest) = match args.split_first() {
+        Some((c, rest)) => (c.as_str(), rest.to_vec()),
+        None => {
+            log("front needs a command: install, uninstall or service; see --help");
+            return 2;
+        }
+    };
+    match command {
+        "install" => exit_code((|| {
+            let (group, rest) = value_flag(rest, "--group")?;
+            let (listen, rest) = value_flag(rest, "--listen")?;
+            no_more(&rest)?;
+            let group = group.ok_or("front install needs --group <local group>: the front serves only the accounts of that group")?;
+            service::install(&group, listen.as_deref())
+        })()),
+        "uninstall" => exit_code(no_more(&rest).and_then(|()| service::uninstall())),
+        "service" => front_service(rest),
+        other => {
+            log(&format!("unknown front command {other:?}; see --help"));
+            2
+        }
+    }
+}
+
+/// `partnerit-core front service --group <SID> [--listen <address>] [--verbose]`: run by the service manager only.
+#[cfg(windows)]
+fn front_service(args: Vec<String>) -> i32 {
+    use partnerit_core::front::rules;
+    use partnerit_core::front::windows::{service, Config, Front, LocalGroup};
+    let setup = (|| {
+        let (group, rest) = value_flag(args, "--group")?;
+        let (listen, mut rest) = value_flag(rest, "--listen")?;
+        rest.retain(|a| {
+            let verbose = a == "--verbose";
+            if verbose {
+                set_verbose(true);
+            }
+            !verbose
+        });
+        no_more(&rest)?;
+        let group = group.ok_or("front service needs --group <SID>")?;
+        let listen = listen.unwrap_or_else(|| rules::LISTEN.to_string());
+        let listen: std::net::SocketAddr = listen.parse().map_err(|e| format!("the front's address {listen:?}: {e}"))?;
+        Ok::<_, String>((group, listen))
+    })();
+    let (group, listen) = match setup {
+        Ok(x) => x,
+        Err(e) => {
+            log(&e);
+            return 2;
+        }
+    };
+    let run = move |stop: std::sync::Arc<tokio::sync::Notify>| -> i32 {
+        service::log_to_file();
+        let group = match LocalGroup::new(&group) {
+            Ok(g) => g,
+            Err(e) => {
+                log(&format!("the front's group {group}: {e}"));
+                return 2;
+            }
+        };
+        let (group_name, group_sid) = (group.name().to_string(), group.sid().to_string());
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime");
+        rt.block_on(async {
+            let front = match Front::bind(Config::new(listen), group).await {
+                Ok(f) => f,
+                Err(e) => {
+                    log(&format!("the front could not listen: {e}"));
+                    return 1;
+                }
+            };
+            let listening = front.local_addr().map(|a| a.to_string()).unwrap_or_default();
+            log(&format!("the front listens on {listening}, serving the accounts of the group {group_name} ({group_sid}), and hands over through {}", rules::PIPE));
+            service::running();
+            tokio::select! {
+                _ = front.run() => {}
+                _ = stop.notified() => debug("stopping: the service manager"),
+            }
+            0
+        })
+    };
+    match service::dispatch(Box::new(run)) {
+        Ok(()) => 0,
+        Err(e) => {
+            log(&format!("front service is run by the Windows service manager only ({e}); install it with partnerit-core front install"));
+            2
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn front_main() -> i32 {
+    log("front is not available on this system");
     2
 }
 
 /// The value of `flag` among `args` when given, and the arguments that are not it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn value_flag(args: Vec<String>, flag: &str) -> Result<(Option<String>, Vec<String>), String> {
     let (mut value, mut rest) = (None, Vec::new());
     let mut it = args.into_iter();
