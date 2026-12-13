@@ -483,7 +483,8 @@ async fn state<W: AsyncWrite + Unpin>(w: &mut W, transport: Transport, x11: Opti
 }
 
 /// What `partnerit-core stdio --pair-for <key>` tells the window before any byte of the core: the SSH login is the proof
-/// for the first pairing, so the code travels in the same login as the link.
+/// for the first pairing, so the code travels in the same login as the link. Unix only, like `stdio`.
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy)]
 pub enum PairingOffer<'a> {
     /// The core does not accept the key yet: its pairing code (`{"type":"pairing_code","code":"…"}`).
@@ -507,6 +508,7 @@ struct PairingOfferMsg<'a> {
 const PAIRING_OFFER: &str = "pairing_code";
 
 /// Writes the pairing offer of an SSH link to the window's side of the stream (`partnerit-core stdio --pair-for`).
+#[cfg(unix)]
 pub async fn offer_pairing_code<W: AsyncWrite + Unpin>(w: &mut W, offer: PairingOffer<'_>) -> io::Result<()> {
     let msg = match offer {
         PairingOffer::Code(code) => PairingOfferMsg { kind: PAIRING_OFFER, code: Some(code.as_str()), unavailable: false },

@@ -55,8 +55,11 @@ Links:
         <variable> (never from the command line); a question without an answer is cancelled.
 
 Steps, in the order given, once the link is open:
-  --run <shell command>        A terminal of the core runs it (sh -c; on Windows cmd.exe /c); its output and exit
-                               code are reported.
+  --run <shell command>        A terminal of the core runs it (`sh -c`, or `cmd.exe /d /c` with --shell cmd); its
+                               output and exit code are reported.
+  --shell sh|cmd               The command interpreter of the core's computer for --run. The welcome does not name the
+                               core's platform, so it is given: default `sh`, except on the `local` link of a Windows
+                               window, where the core runs on the same Windows computer and the default is `cmd`.
   --call <command> <json>      A command of the services; its result or its error.
   --events <n>                 Subscribe to the core's events and wait for <n> of them (at most 10 s).
   --attach <terminal> [--history <rows>] [--wait <seconds>]
@@ -172,11 +175,19 @@ struct Rule {
     variable: Option<String>,
 }
 
+/// The command interpreter of the core's computer, for `--run`.
+#[derive(Clone, Copy)]
+enum Shell {
+    Sh,
+    Cmd,
+}
+
 struct Script {
     key: PathBuf,
     id: String,
     link: Link,
     steps: Vec<Step>,
+    shell: Shell,
     rules: Vec<Rule>,
     /// The target of `--sso-delegate`.
     target: Option<Ssh>,
@@ -189,6 +200,7 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
     let (mut core, mut host, mut port, mut account, mut code, mut pin) = (None, None, wss::PORT, None, None, None);
     let (mut destination, mut options, mut forward_agent, mut pairing) = (None, Vec::new(), false, true);
     let mut x11 = X11Mode::Off;
+    let mut shell = None;
     let (mut askpass_helper, mut askpass_answers) = (None, Vec::new());
     let (mut steps, mut rules) = (Vec::new(), Vec::new());
     let (mut target_destination, mut target_options) = (None, Vec::new());
@@ -224,6 +236,13 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
             "--pin" => pin = Some(PathBuf::from(value(&mut it, &a)?)),
             "--connect" => {
                 let _ = CONNECT.set(value(&mut it, &a)?);
+            }
+            "--shell" => {
+                shell = Some(match value(&mut it, &a)?.as_str() {
+                    "sh" => Shell::Sh,
+                    "cmd" => Shell::Cmd,
+                    other => return Err(format!("--shell takes sh or cmd, not {other:?}")),
+                })
             }
             "--run" => steps.push(Step::Run(value(&mut it, &a)?)),
             "--call" => {
@@ -291,7 +310,10 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
     if steps.iter().any(|s| matches!(s, Step::SsoDelegate)) && target.is_none() {
         return Err("--sso-delegate needs --target-ssh".into());
     }
-    Ok(Script { key, id, link, steps, rules, target })
+    // The welcome does not name the core's platform. A local core runs on this computer, so it has this platform's
+    // interpreter; any other link says it with --shell.
+    let shell = shell.unwrap_or(if cfg!(windows) && matches!(link, Link::Local { .. }) { Shell::Cmd } else { Shell::Sh });
+    Ok(Script { key, id, link, steps, shell, rules, target })
 }
 
 /// A program named without a directory is looked up on PATH, as a window finds its core.
@@ -351,19 +373,22 @@ fn answer_questions(window: WindowEnd, mut questions: Questions, rules: Vec<Rule
     });
 }
 
-async fn run_in_terminal(window: &WindowEnd, command: &str) -> Result<Value, Value> {
+async fn run_in_terminal(window: &WindowEnd, shell: Shell, command: &str) -> Result<Value, Value> {
     // The program waits for a line, so all its output comes after the attach.
-    #[cfg(unix)]
-    let argv = json!(["sh", "-c", format!("read go; {command}")]);
-    // Windows: the command line of `cmd.exe`.
-    #[cfg(windows)]
-    let argv = json!(["cmd.exe", "/d", "/c", format!("set /p go= & {command}")]);
+    let argv = match shell {
+        Shell::Sh => json!(["sh", "-c", format!("read go; {command}")]),
+        // The command line of `cmd.exe`.
+        Shell::Cmd => json!(["cmd.exe", "/d", "/c", format!("set /p go= & {command}")]),
+    };
     let opened = window.call("terminal_open", &raw(&json!({"request": {"argv": argv, "cols": 200, "rows": 50}}))).await.map_err(|e| call_error(&e))?;
     let opened: Value = serde_json::from_str(opened.get()).unwrap_or(Value::Null);
     let id = opened["id"].as_str().ok_or_else(|| json!({"code": "no_terminal_id", "opened": opened}))?.to_string();
     let (_, stream) = window.attach(&raw(&json!({"terminal": id}))).await.map_err(|e| call_error(&e))?;
     // A Windows pseudo-console ends a line at a carriage return.
-    let line: &[u8] = if cfg!(windows) { b"go\r" } else { b"go\n" };
+    let line: &[u8] = match shell {
+        Shell::Cmd => b"go\r",
+        Shell::Sh => b"go\n",
+    };
     stream.sender.write(line).await.map_err(|_| json!({"code": "link_lost"}))?;
     let mut receiver = stream.receiver;
     let mut out = Vec::new();
@@ -649,7 +674,7 @@ async fn run(mut script: Script) -> (bool, Value) {
     let mut steps = Vec::new();
     for step in &script.steps {
         let (name, r) = match step {
-            Step::Run(command) => ("run", run_in_terminal(&window, command).await),
+            Step::Run(command) => ("run", run_in_terminal(&window, script.shell, command).await),
             Step::Call(command, args) => {
                 let args: Value = serde_json::from_str(args).unwrap_or(Value::Null);
                 let r = window.call(command, &raw(&args)).await.map(|r| serde_json::from_str::<Value>(r.get()).unwrap_or(Value::Null)).map_err(|e| call_error(&e));

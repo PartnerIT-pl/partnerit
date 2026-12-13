@@ -47,11 +47,6 @@ pub(crate) fn write(path: &Path, lines: &[String]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn write(_path: &Path, _lines: &[String]) -> std::io::Result<()> {
-    Ok(())
-}
-
 /// Ends what the record at `path` proves to be left of a previous core's programs, then removes the record. Returns
 /// how many recorded sessions it looked at. Call it only while no core uses the record (the core's lock is held).
 #[cfg(target_os = "linux")]

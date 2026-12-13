@@ -372,6 +372,7 @@ mod tests {
         assert_eq!(both.last().unwrap(), &format!("partnerit-core stdio --x11 --pair-for {}", key.to_text()));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_pairing_offer_carries_the_code_or_nothing_and_comes_first() {
         use crate::handshake::{offer_pairing_code, state_transport, PairingOffer, Transport};

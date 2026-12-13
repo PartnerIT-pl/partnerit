@@ -3,16 +3,51 @@
 The PartnerIT core: the one program that does the work on a computer. In one process it holds the pseudo-terminals
 (`ssh`, shells, agents, each with a model of its screen), runs the services (SSH, RDP, VNC and web sessions, agents and
 their MCP tools, the approval gate, the audit log, the knowledge base, synchronisation) and serves the link to a window
-(`partnerit-app/crates/link/PROTOCOL.md`).
+(`partnerit-app/crates/link/PROTOCOL.md`). The window (`partnerit-app`) holds none of this: it is a client of a core. It
+links the core of its own computer over a local socket (or named pipe), and the cores of other computers over SSH
+(`stdio`), WSS (`front`) or RDP, and shows what the core streams. A core outlives the window that started it.
 
 ```
 partnerit-core start     # attaches to the account's running core, or starts it detached; prints its pid and socket
-partnerit-core stop      # the core ends every program it started, then exits
-partnerit-core stdio [--x11]  # the core's end of an SSH link: attaches or starts, then copies frames to and from the socket;
-                         # --x11 also hands the login's forwarded DISPLAY to the core (for the person's terminals of this link)
+partnerit-core stop      # the core ends every program it started, tells its windows, then exits
+partnerit-core stdio [--x11] [--pair-for <key>]   # the core's end of an SSH link: attaches or starts, then copies frames to and
+                         # from the socket (Unix only); --x11 also hands the login's forwarded DISPLAY to the core
 partnerit-core serve     # the account's core in the foreground (what `start` runs detached)
 partnerit-core serve --server <url> [--refresh-token key-store|window]   # the same in the server mode (also for `start`)
+partnerit-core pair      # a one-time pairing code for a new window; `windows list|revoke` manage the paired keys
+partnerit-core config show [--on-demand]   # every effective setting and where it comes from
+partnerit-core front     # the jumphost's WSS front listener (Linux; Windows has `front install|uninstall`, see --help)
 ```
+
+Platforms: Linux (all subcommands), Windows (all but `stdio`; see the status below) and macOS (expected to work, not
+verified). `partnerit-core --help` lists every subcommand and flag of the platform it runs on.
+
+## Where the window finds the core
+
+The window carries no core. It looks for the program, in this order, and uses the first it finds: next to its own
+executable, then at the fixed places of an installed core, the account's own first, then in the directories of `PATH`.
+
+| System | Fixed places |
+|---|---|
+| Linux | `/usr/bin/partnerit-core` |
+| macOS | `/usr/local/bin/partnerit-core` |
+| Windows | `%LOCALAPPDATA%\Programs\PartnerIT\partnerit-core.exe`, then `%ProgramFiles%\PartnerIT\partnerit-core.exe` |
+
+The RDP worker, which starts the core in a Windows session from the window's RDP link, searches the same two Windows
+places and then `PATH`. The window reads the list in `partnerit-app/src-tauri/src/sidecar.rs`, the worker in
+`partnerit-app/src-tauri/src/rdp_link.rs`.
+
+## Data and runtime directories
+
+| | Linux and macOS | Windows |
+|---|---|---|
+| lock (names the socket or pipe) | `~/.local/state/partnerit-core/core.lock` | `%LOCALAPPDATA%\PartnerIT\core\core.lock` |
+| socket or pipe, runtime files | `/run/user/<uid>/partnerit-core/` (else `~/.local/state/partnerit-core/runtime/`) | a named pipe with a random name; files in `%LOCALAPPDATA%\PartnerIT\core\runtime` |
+| data (`authorized_windows`, instance id, audit log, knowledge base) | `~/.local/share/partnerit-core/` | `%LOCALAPPDATA%\PartnerIT\core` |
+| log of a detached core | `~/.local/state/partnerit-core/core.log` | none |
+
+The `data` setting moves the data directory; `--state-dir` and `--data-dir` name directories of a test or development core.
+Details follow.
 
 No core runs until something needs it. One core runs per account: `serve` holds a lock,
 `~/.local/state/partnerit-core/core.lock`, for its whole life, and writes into it its pid and, once it listens, its
@@ -138,17 +173,18 @@ open per source, 1024 open in all. A core whose `wss` switch is set serves what 
 `behind_proxy`). A window pairs over it with a code from `partnerit-core pair`, and the core sends its authority with
 its proof of the code. With the switch off the core closes a handed connection before TLS and logs why.
 
-Status: in progress. `serve`, `start`, `stop`, `pair` and `windows` work on Linux in the standalone mode and in the
+Status: `serve`, `start`, `stop`, `pair`, `windows` and `config show` work on Linux in the standalone mode and in the
 server mode; `stdio` carries a link over SSH (the window runs `ssh -T <account>@<jumphost> partnerit-core stdio`) and a
-window pairs on the local socket, over WSS and over its SSH login; with `stdio --x11` the login's forwarded X11 display
-goes to the person's terminals of that link only. Still to come: single sign-on by delegation, pairing
-over RDP, and the window as a client
-of the core (the window still runs the services in its own process). macOS is expected to work and is not verified; it
-has no `PR_SET_PDEATHSIG`, so there only the hangup ends a killed core's programs. On Windows `serve`, `start`, `stop`,
-`pair`, `windows` and `config show` work (tested on a Windows 11 virtual machine): the lock and the runtime files under
-`%LOCALAPPDATA%\PartnerIT\core`, a named pipe with a random name that only the account can open, the start detached
-from the starter's console and job, `stop` through the core's stop event, and a job object that ends the core's
-programs with it. There is no `stdio` (no SSH transport) and no `front` on Windows.
+window pairs on the local socket, over WSS, over its SSH login and, on Windows, over RDP; with `stdio --x11` the login's
+forwarded X11 display goes to the person's terminals of that link only. macOS is expected to work and is not verified;
+it has no `PR_SET_PDEATHSIG`, so there only the hangup ends a killed core's programs. On Windows `serve`, `start`,
+`stop`, `pair`, `windows` and `config show` work (tested on a Windows 11 virtual machine): the lock and the runtime
+files under `%LOCALAPPDATA%\PartnerIT\core`, a named pipe with a random name that only the account can open, the
+start detached from the starter's console and job, `stop` through the core's stop event, and a job object that ends
+the core's programs with it. The Windows core serves the RDP link of its session and, with its WSS switch set, the
+connections its front listener hands it. There is no `stdio` (no SSH transport) on Windows. The Windows package carries
+only the core: the helpers it starts for agents (`partnerit-askpass`, `partnerit-mcp-bridge`, `partnerit-hook-bridge`)
+and the pinned `bd` are Unix-only and have no Windows build yet.
 
 The terminal protocol of [PROTOCOL.md](PROTOCOL.md) is served inside the program, over an in-memory stream, for the
 services; there is no separate pseudo-terminal process. Windows runs on ConPTY (`partnerit-app/crates/pty/src/pty/windows.rs`);

@@ -56,7 +56,6 @@ struct Live {
     /// `{key, id, transport}`, for the records.
     window: Value,
     session: String,
-    local: bool,
     /// Why the core closed it, when it did.
     reason: Option<&'static str>,
 }
@@ -161,7 +160,7 @@ impl WindowSessions {
             return;
         }
         let previous = st.current.and_then(|g| st.live.get(&g).filter(|l| !l.end.is_closed()).map(|l| (g, l.end.clone(), l.window.clone(), l.session.clone())));
-        st.live.insert(begun.generation, Live { end: end.clone(), key: link.key.clone(), window: window.clone(), session: begun.session.clone(), local, reason: None });
+        st.live.insert(begun.generation, Live { end: end.clone(), key: link.key.clone(), window: window.clone(), session: begun.session.clone(), reason: None });
         st.current = Some(begun.generation);
         // Under the lock, so the place of the current link and the link the questions go to change together.
         if local {
