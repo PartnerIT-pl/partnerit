@@ -265,10 +265,14 @@ mod tests {
         path
     }
 
-    /// The askpass helper the build has in `sidecars/bin`, when it is there.
-    fn helper() -> Option<PathBuf> {
+    /// A program the build installed in `sidecars/bin` (`<name>-<target triple>`). A test binary has no sidecar next to
+    /// it, so `crate::sidecar::locate` cannot find the core here; the test fails with the way to build it instead of
+    /// passing without testing anything.
+    fn sidecar(name: &str) -> PathBuf {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecars/bin");
-        std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("partnerit-askpass-")))
+        let prefix = format!("{name}-");
+        let found = std::fs::read_dir(&dir).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix))));
+        found.unwrap_or_else(|| panic!("no {name} in {}: build it first (sidecars/build-core.sh for the core, the sidecars' build scripts for the helpers)", dir.display()))
     }
 
     /// The whole of the window's side against a real core: every login asks its question through the askpass endpoint
@@ -277,10 +281,7 @@ mod tests {
     /// same core for a paired one.
     #[tokio::test]
     async fn the_first_link_pairs_over_the_login_and_a_link_after_a_break_does_not() {
-        let (Some(helper), Ok(core)) = (helper(), crate::sidecar::locate(None)) else {
-            eprintln!("no askpass helper or core program in sidecars/bin: skipped");
-            return;
-        };
+        let (helper, core) = (sidecar("partnerit-askpass"), sidecar("partnerit-core"));
         let base = tempfile::Builder::new().prefix("pit-sl-").tempdir_in("/tmp").unwrap();
         let (state, data) = (base.path().join("s"), base.path().join("d"));
         let stand_in = fake_ssh(base.path(), &core, &state, &data);

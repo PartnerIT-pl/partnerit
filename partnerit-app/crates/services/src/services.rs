@@ -252,9 +252,9 @@ pub struct Services {
     wanted: AtomicBool,
     /// The application is ending ([`Services::close_blocking`]): nothing starts the services again.
     closing: AtomicBool,
-    /// The login that is starting the services came from the browser, not from the stored files (the `Login` record
-    /// says which); read and cleared by the start.
-    interactive_login: AtomicBool,
+    /// How the login that is starting the services came about (the `Login` record says which); read and cleared by
+    /// the start. Nothing noted means the start from the stored login.
+    next_login_method: Mutex<Option<&'static str>>,
     /// Serialises starting and stopping.
     lifecycle: tokio::sync::Mutex<()>,
     running: Mutex<Option<Arc<Running>>>,
@@ -398,7 +398,7 @@ impl Services {
             standalone,
             wanted: AtomicBool::new(false),
             closing: AtomicBool::new(false),
-            interactive_login: AtomicBool::new(false),
+            next_login_method: Mutex::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
             running: Mutex::new(None),
             audit: Mutex::new(None),
@@ -705,15 +705,25 @@ impl Services {
 
     /// The login that comes next is an interactive one (the browser), not a restored one.
     pub fn note_interactive_login(&self) {
-        self.interactive_login.store(true, Ordering::SeqCst);
+        *lock(&self.next_login_method) = Some("interactive");
+    }
+
+    /// The login that comes next was handed over by another core of the same user (single sign-on), not typed.
+    pub fn note_delegated_login(&self) {
+        *lock(&self.next_login_method) = Some("delegated");
+    }
+
+    /// The method of the login record that comes now; reading it clears it, so the next start is a stored one.
+    fn take_login_method(&self) -> &'static str {
+        lock(&self.next_login_method).take().unwrap_or("stored")
     }
 
     /// Writes `login` to the audit log of the device when the services of a login have started, before the
-    /// synchronisation uploads it. Both the interactive login and the start from the stored login come here; `method`
+    /// synchronisation uploads it. The interactive login, a login handed over by another core and the start from the stored login come here; `method`
     /// tells which. Nothing is written without a login (the standalone mode, the development build).
     fn record_login(&self, running: &Running) {
         let Some(user) = running.login_user.clone() else { return };
-        let method = if self.interactive_login.swap(false, Ordering::SeqCst) { "interactive" } else { "stored" };
+        let method = self.take_login_method();
         let ctx = Context { user_id: Some(user), ..Context::default() };
         if let Err(e) = running.audit.append(&ctx, Event::Login { method: Some(method.into()) }) {
             eprintln!("[PartnerIT] the login record could not be written: {e}");
@@ -1561,6 +1571,30 @@ mod tests {
     use super::*;
     use partnerit_approvals::State as HoldState;
     use partnerit_gate::report::{Note, Outcome, Report, Section};
+
+    #[test]
+    fn the_login_record_names_how_the_login_came_about_and_a_later_start_is_stored() {
+        let dir = std::env::temp_dir().join(format!("partnerit-login-method-test-{}", std::process::id()));
+        let services = Services::new(ServicesConfig {
+            ui: Arc::new(crate::ui::NoUi),
+            gate: Gate::new(true),
+            manager: Arc::new(Manager::new(Vec::new(), std::path::PathBuf::from("/"))),
+            data_dir: dir.join("data"),
+            runtime_dir: dir.join("run"),
+            resource_dir: None,
+            helper_dir: dir.join("bin"),
+            core: test_core(),
+            standalone: true,
+            hooks: Default::default(),
+        });
+        assert_eq!(services.take_login_method(), "stored");
+        services.note_interactive_login();
+        assert_eq!(services.take_login_method(), "interactive");
+        assert_eq!(services.take_login_method(), "stored");
+        services.note_delegated_login();
+        assert_eq!(services.take_login_method(), "delegated");
+        assert_eq!(services.take_login_method(), "stored");
+    }
 
     fn status(session: Option<&str>) -> Status {
         Status {

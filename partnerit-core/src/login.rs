@@ -322,11 +322,14 @@ fn on_event(login: Option<&Arc<Login>>, gate: &Weak<Gate>, services: &Weak<Servi
     match &event {
         AuthEvent::LoggedIn { .. } | AuthEvent::Renewed { .. } => {
             if let Some(services) = services.upgrade() {
-                // A delegated login is recorded with the method of a start from the stored login: the services' login
-                // record knows only `interactive` and `stored`.
+                // The services' login record says how the login came about: typed, delegated or restored.
                 let delegated = login.is_some_and(|l| l.delegated_login.load(Ordering::SeqCst));
-                if matches!(event, AuthEvent::LoggedIn { .. }) && !delegated {
-                    services.note_interactive_login();
+                if matches!(event, AuthEvent::LoggedIn { .. }) {
+                    if delegated {
+                        services.note_delegated_login();
+                    } else {
+                        services.note_interactive_login();
+                    }
                 }
                 services.want();
                 rt::spawn(async move { services.start().await });

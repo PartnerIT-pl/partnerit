@@ -224,7 +224,7 @@ pub enum Event {
     },
     /// The user logged in (the window's services started for this login).
     Login {
-        /// How: `interactive` (the browser login) or `stored` (the login restored from the stored files). Absent in
+        /// How: `interactive` (the browser login), `delegated` (handed over by another core of the user) or `stored` (the login restored from the stored files). Absent in
         /// records of versions that did not say.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         method: Option<String>,
