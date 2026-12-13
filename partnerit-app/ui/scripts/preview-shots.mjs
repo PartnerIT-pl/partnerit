@@ -570,6 +570,11 @@ const VIEWS = [
   ['winsession-offer', 'cores=windows&display=disconnected'],
   ['winsession-confirm', 'cores=windows&display=disconnected&winsession=confirm'],
   ['winsession-opening', 'cores=windows&display=disconnected&winsession=opening'],
+  ['winsession-logon-busy', 'cores=windows&display=disconnected&winsession=logon-session_busy'],
+  ['winsession-logon-contention', 'cores=windows&display=disconnected&winsession=logon-session_contention'],
+  ['winsession-logon-reconnection', 'cores=windows&display=disconnected&winsession=logon-reconnection'],
+  ['winsession-logon-refused', 'cores=windows&display=disconnected&winsession=logon-disconnect_refused'],
+  ['winsession-logon-failed', 'cores=windows&display=disconnected&winsession=error-logon_held'],
   ['winsession-password', 'cores=windows&display=disconnected&winsession=password'],
   ['winsession-waiting', 'cores=windows&display=disconnected&winsession=waiting'],
   ['winsession-held', 'cores=windows&display=disconnected&winsession=held'],
@@ -581,6 +586,7 @@ const VIEWS = [
   ['winsession-window-confirm', 'cores=windows&display=window-disconnected&winsession=confirm'],
   ['winsession-window-password', 'cores=windows&display=window-disconnected&winsession=password'],
   ['winsession-window-held', 'cores=windows&display=window-disconnected&winsession=held'],
+  ['winsession-window-logon-busy', 'cores=windows&display=window-disconnected&winsession=logon-session_busy'],
   ['winsession-window-unreachable', 'cores=windows&display=window-disconnected&winsession=error-unreachable'],
   ['agent-start', 'dialog=agent'],
   ['shortcuts', 'dialog=shortcuts'],
@@ -782,7 +788,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused'])
+const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1636,6 +1642,24 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=windows-session-open]')`, 3000)
     ok((await n('windows_session_cancel')) === 1 && (await active()) === 'windows-session-note', 'Cancel stops the opening, and the keyboard stays on the line that says what happened', `${await n('windows_session_cancel')} calls, ${await active()}`)
     ok(!(await shown('windows-session-outcome')), 'a cancelled opening is not reported as an error', await evaluate(`document.querySelector('[data-testid=windows-session-outcome]')?.textContent`))
+
+    // A logon that another account's sign-in holds: the line says so in its own words (not the window's English
+    // detail), in the warning tone, and Cancel still stops it.
+    await open(`cores=windows&display=disconnected&winsession=logon-session_busy${extra}`)
+    await waitFor(`document.querySelector('[data-logon-held=session_busy]')`)
+    const held = await evaluate(`document.querySelector('[data-testid=windows-session-note]').textContent`)
+    const tone = await evaluate(`document.querySelector('[data-logon-held]').dataset.tone`)
+    ok(held.includes('win11.example.test') && !held.includes('Session Busy') && tone === 'warning', 'a held logon is said with the computer, in the warning tone, without the English detail', `${tone}: ${held}`)
+    await evaluate(`document.querySelector('[data-testid=windows-session-cancel]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=windows-session-open]')`, 3000)
+    ok((await n('windows_session_cancel')) === 1 && !(await shown('windows-session-outcome')), 'Cancel stops a held logon too, and it is not reported as an error', `${await n('windows_session_cancel')} calls`)
+
+    await open(`cores=windows&display=disconnected&winsession=error-logon_held${extra}`)
+    await waitFor(`document.querySelector('[data-testid=windows-session-outcome][data-code=rdp_logon_held]')`)
+    const heldEnd = await evaluate(`document.querySelector('[data-testid=windows-session-outcome-text]').textContent`)
+    const busy = await evaluate(`document.querySelector('[data-testid=display-disconnected]')?.dataset.logonHeld ?? ''`)
+    ok(heldEnd.includes('Another account is signed in') && heldEnd.includes('try again') && busy === '', 'a logon still held at the end is refused with its text and advice, and the held line is gone', `${busy}: ${heldEnd}`)
 
     await open(`cores=windows&display=window-disconnected&winsession=password${extra}`)
     await waitFor(`document.querySelector('[data-testid=rdp-prompt-field]') === document.activeElement`)

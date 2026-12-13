@@ -8,7 +8,7 @@
 // Offered only for a core linked over WSS (its row on the list of cores says the transport): the window refuses the
 // others (`windows_session_wss_only`), and an RDP link holds its session itself.
 import { reactive } from 'vue'
-import { asApiError, listenCore, windowsSessionApi, WINDOWS_SESSION_EVENT, type ApiError, type WindowsSessionState, type WindowsSessionStateName } from './api'
+import { asApiError, listenCore, windowsSessionApi, WINDOWS_SESSION_EVENT, type ApiError, type WindowsSessionHeld, type WindowsSessionState, type WindowsSessionStateName } from './api'
 import { coreRow } from './cores'
 
 /** The reasons a connection closes that are not an error of its opening. */
@@ -23,6 +23,9 @@ export interface WindowsSessionView {
   /** The computer the connection goes to and its Remote Desktop port, as the window last said them. */
   host: string | null
   port: number | null
+  /** While opening: the dialog of Windows that holds the logon because another account is signed in at the computer
+   *  (the connection shows no picture, so the dialog cannot be answered from here); null otherwise. */
+  held: WindowsSessionHeld | null
 }
 
 const views = reactive<Record<string, WindowsSessionView>>({})
@@ -30,7 +33,7 @@ let listening: Promise<unknown> | null = null
 
 function viewOf(core: string): WindowsSessionView {
   // Read back through the reactive record, so the caller gets its proxy, not the plain object assigned.
-  if (!views[core]) views[core] = { state: 'closed', outcome: null, host: null, port: null }
+  if (!views[core]) views[core] = { state: 'closed', outcome: null, host: null, port: null, held: null }
   return views[core]
 }
 
@@ -48,6 +51,8 @@ function outcomeOf(core: string, s: WindowsSessionState): WindowsSessionOutcome 
 function apply(core: string, s: WindowsSessionState): void {
   const v = viewOf(core)
   v.state = s.state
+  // Every event of the opening says the dialog that holds it now, if any; it is gone once the state moves on.
+  v.held = s.state === 'opening' ? (s.held ?? null) : null
   if (s.host) v.host = s.host
   if (s.port) v.port = s.port
   if (s.state !== 'closed') v.outcome = null
@@ -75,7 +80,10 @@ export function windowsSession(core: string): WindowsSessionView {
     void windowsSessionApi.state(core).then(
       (s) => {
         // An event that came first is newer than this answer.
-        if (v.state === 'closed') v.state = s.state
+        if (v.state === 'closed') {
+          v.state = s.state
+          v.held = s.state === 'opening' ? (s.held ?? null) : null
+        }
         v.host ??= s.host ?? null
         v.port ??= s.port ?? null
       },
@@ -94,8 +102,11 @@ export async function openWindowsSession(core: string): Promise<void> {
     apply(core, await windowsSessionApi.open(core))
   } catch (e) {
     const error = asApiError(e)
-    if (v.state === 'opening') v.state = 'closed'
-    if (error.code === 'windows_session_opening') v.state = 'opening'
+    // An opening already running keeps its state (and the dialog that holds it); any other error ends this one.
+    if (error.code !== 'windows_session_opening') {
+      v.state = v.state === 'opening' ? 'closed' : v.state
+      v.held = null
+    } else v.state = 'opening'
     v.outcome = error.code === 'rdp_cancelled' ? null : { kind: 'error', error }
   }
 }

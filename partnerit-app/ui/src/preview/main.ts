@@ -85,12 +85,15 @@
 //   cores=windows         the local core and a Windows computer linked over WSS, in use (with display=disconnected or
 //                         window-disconnected: its display session is disconnected, and the window can open the Windows
 //                         session over Remote Desktop)
-//   winsession=confirm|opening|password|certificate|waiting|held|closed-<reason>|error-unreachable|error-auth|error-not_needed
+//   winsession=confirm|opening|logon-<held>|password|certificate|waiting|held|closed-<reason>|error-unreachable|error-auth|
+//              error-not_needed|error-logon_held
 //                         with cores=windows and a disconnected display: the question before opening the Windows session,
-//                         the opening (until Cancel is pressed), its RDP password or certificate question, open with the picture not back yet,
+//                         the opening (until Cancel is pressed), the opening held by a dialog of Windows while another
+//                         account is signed in (`session_busy`, `session_contention`, `reconnection`,
+//                         `disconnect_refused`; until Cancel), its RDP password or certificate question, open with the picture not back yet,
 //                         open with the picture back, closed by itself (`no_display_sessions`, `core_unreachable`,
 //                         `core_removed`, `connection_ended`), or refused (Remote Desktop unreachable, the password not
-//                         accepted, no display session waiting)
+//                         accepted, no display session waiting, the logon still held by another account's sign-in)
 //   browser=missing       no Chromium-family browser is installed (the sessions panel says so)
 //   scroll=web            with panel=sessions: the panel scrolled to the web row
 //   dialog=disconnect-web with the sessions panel: the Disconnect confirmation of the web session
@@ -230,8 +233,21 @@ const WIN_ERRORS: Record<string, { code: string; data: Record<string, unknown> }
   },
   auth: { code: 'rdp_auth_failed', data: { detail: 'the logon was refused' } },
   not_needed: { code: 'windows_session_not_needed', data: { detail: 'no display session of this core waits for its Windows session: none is disconnected or locked' } },
+  logon_held: {
+    code: 'rdp_logon_held',
+    data: { detail: 'the Windows session did not finish its logon: another account is signed in on the Windows computer, and Windows shows its Session Busy dialog' },
+  },
 }
-function winPublish(core: string, s: { state: 'opening' | 'open' | 'closed'; reason?: string; detail?: string | null }): void {
+/** The errors that end an opening already announced (the others refuse it before it starts). */
+const WIN_LATE_ERRORS = new Set(['windows_session_rdp_unreachable', 'rdp_logon_held'])
+/** winsession=logon-<held>: the English text the window sends with each dialog (LogonNotice::message). */
+const WIN_HELD_DETAIL: Record<string, string> = {
+  session_busy: 'another account is signed in on the Windows computer, and Windows shows its Session Busy dialog: it is asking that account to let the session go',
+  session_contention: "another account is signed in on the Windows computer, and Windows shows its Session Contention dialog in this connection's session",
+  reconnection: "Windows shows its Session Reconnection dialog in this connection's session; the logon waits for an answer there",
+  disconnect_refused: 'the account signed in on the Windows computer refused to let its session go (Windows shows its Disconnection Refused dialog)',
+}
+function winPublish(core: string, s: { state: 'opening' | 'open' | 'closed'; reason?: string; detail?: string | null; held?: string }): void {
   winState = s.state
   void emit('windows-session', { ...s, ...WIN_TARGET }, core)
 }
@@ -688,9 +704,11 @@ mockIPC(
         // error's code as the reason) and, once the session is unlocked, the display sessions active again.
         const core = String(args.coreId ?? shownCore() ?? 'local')
         const err = winParam.startsWith('error-') ? WIN_ERRORS[winParam.slice(6)] : undefined
-        if (err && err.code !== 'windows_session_rdp_unreachable') throw err
+        if (err && !WIN_LATE_ERRORS.has(err.code)) throw err
         winPublish(core, { state: 'opening' })
-        if (winParam === 'opening') {
+        if (winParam === 'opening' || winParam.startsWith('logon-')) {
+          const held = winParam.slice(6)
+          if (WIN_HELD_DETAIL[held]) setTimeout(() => winPublish(core, { state: 'opening', held, detail: WIN_HELD_DETAIL[held] }), 200)
           await new Promise<void>((r) => (winCancel = r))
           winPublish(core, { state: 'closed', reason: 'rdp_cancelled', detail: 'the opening was cancelled' })
           throw { code: 'rdp_cancelled', data: { detail: 'the opening was cancelled' } }
@@ -1008,6 +1026,7 @@ async function winScenario(): Promise<void> {
   click('windows-session-confirm-ok')
   if (winParam === 'password' || winParam === 'certificate') await until(() => document.querySelector('[data-testid=rdp-prompt]'))
   else if (winParam === 'opening') await until(() => document.querySelector('[data-windows-session=opening]'))
+  else if (winParam.startsWith('logon-')) await until(() => document.querySelector('[data-logon-held]'))
   else if (winParam === 'waiting') await until(() => document.querySelector('[data-windows-session=open]'))
   else if (winParam === 'held') await until(() => document.querySelector('[data-testid=windows-session-held]') && document.querySelector('[data-testid=display-view][data-state=running]'))
   else await until(() => document.querySelector('[data-testid=windows-session-outcome]'))

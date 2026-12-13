@@ -1910,7 +1910,8 @@
         "rdp_auth_failed": "Sprawdź konto, a także domenę, jeśli ją ma, i spróbuj ponownie: hasło zostanie zapytane od nowa.",
         "rdp_unreachable": "Sprawdź, czy komputer jest włączony, czy ma włączony Pulpit zdalny i czy jego port jest osiągalny, a potem spróbuj ponownie.",
         "rdp_certificate_changed": "Jeśli certyfikat komputera wymieniono z powodu, który znasz, spróbuj ponownie i zaufaj nowemu. W przeciwnym razie najpierw zapytaj administratora tego komputera.",
-        "rdp_worker_unavailable": "Zainstaluj partnerit-core na komputerze z Windows dla tego konta, a potem spróbuj ponownie."
+        "rdp_worker_unavailable": "Zainstaluj partnerit-core na komputerze z Windows dla tego konta, a potem spróbuj ponownie.",
+        "rdp_logon_held": "Poproś osobę zalogowaną przy komputerze, żeby się wylogowała albo zwolniła sesję, a potem spróbuj ponownie."
       },
       "takenTitle": "Ten rdzeń jest używany w innym oknie",
       "takeBack": "Używaj rdzenia tutaj",
@@ -2189,6 +2190,12 @@
     "disconnected": "Sesja Windows tego ekranu jest rozłączona lub zablokowana. Zaloguj się przy komputerze albo otwórz sesję stąd przez Pulpit zdalny.",
     "open": "Otwórz sesję przez Pulpit zdalny",
     "opening": "Otwieranie sesji Windows na {computer} przez Pulpit zdalny…",
+    "logonHeld": {
+      "session_busy": "Na {computer} jest zalogowane inne konto. Windows pyta to konto, przy komputerze, czy zwolni sesję: odpowiedz tam albo zaczekaj. PartnerIT czeka najwyżej minutę.",
+      "session_contention": "Na {computer} jest zalogowane inne konto. Windows pyta, czy przejąć jego sesję, w oknie, którego to połączenie nie pokazuje: wyloguj tamto konto przy komputerze albo zaczekaj. PartnerIT czeka najwyżej minutę.",
+      "reconnection": "Windows pyta, czy ponownie połączyć sesję na {computer}, w oknie, którego to połączenie nie pokazuje. Jeśli jest tam zalogowane inne konto, wyloguj je przy komputerze albo zaczekaj. PartnerIT czeka najwyżej minutę.",
+      "disconnect_refused": "Konto zalogowane na {computer} nie zgodziło się zwolnić sesji. Sesja otworzy się dopiero wtedy, gdy to konto się wyloguje."
+    },
     "openWaiting": "Sesja Windows jest otwarta. Obraz wróci za chwilę.",
     "held": "PartnerIT utrzymuje sesję Windows na {computer} przez Pulpit zdalny. W tym czasie na ekranie komputera widać ekran blokady.",
     "close": "Zamknij połączenie",

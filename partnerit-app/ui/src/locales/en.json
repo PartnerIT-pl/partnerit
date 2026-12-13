@@ -1910,7 +1910,8 @@
         "rdp_auth_failed": "Check the account, and its domain if it has one, then try again: the password is asked anew.",
         "rdp_unreachable": "Check that the computer is on, that Remote Desktop is enabled there and that its port can be reached, then try again.",
         "rdp_certificate_changed": "If the computer's certificate was replaced for a reason you know, try again and trust the new one. Otherwise ask the computer's administrator first.",
-        "rdp_worker_unavailable": "Install partnerit-core on the Windows computer for this account, then try again."
+        "rdp_worker_unavailable": "Install partnerit-core on the Windows computer for this account, then try again.",
+        "rdp_logon_held": "Ask the person signed in at the computer to sign out or to let the session go, then try again."
       },
       "takenTitle": "This core is in use in another window",
       "takeBack": "Use the core here",
@@ -2189,6 +2190,12 @@
     "disconnected": "The Windows session of this display is disconnected or locked. Sign in at the computer, or open the session from here over Remote Desktop.",
     "open": "Open the session over Remote Desktop",
     "opening": "Opening the Windows session on {computer} over Remote Desktop…",
+    "logonHeld": {
+      "session_busy": "Another account is signed in at {computer}. Windows is asking that account, at the computer, to let its session go: answer there, or wait. PartnerIT waits up to a minute.",
+      "session_contention": "Another account is signed in at {computer}. Windows asks whether to take its session over, in a dialog this connection cannot show: sign that account out at the computer, or wait. PartnerIT waits up to a minute.",
+      "reconnection": "Windows asks whether to reconnect the session on {computer}, in a dialog this connection cannot show. If another account is signed in there, sign it out at the computer, or wait. PartnerIT waits up to a minute.",
+      "disconnect_refused": "The account signed in at {computer} refused to let its session go. The session can open only after that account signs out."
+    },
     "openWaiting": "The Windows session is open. The picture comes back in a moment.",
     "held": "PartnerIT holds the Windows session on {computer} over Remote Desktop. While it does, the computer's own screen shows the lock screen.",
     "close": "Close the connection",

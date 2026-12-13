@@ -7,7 +7,10 @@
 //   - disconnected: what happened and the two ways back (sign in at the computer, or open it from here), with the
 //     action "Open the session over Remote Desktop", which asks first (WindowsSessionConfirm.vue). While it opens the
 //     line names the computer and offers "Cancel" (the certificate and the password are the RDP questions,
-//     RdpPromptDialog.vue, with a Cancel of their own); once it is open and the picture is not back yet, the line says
+//     RdpPromptDialog.vue, with a Cancel of their own). While another account is signed in at the computer, Windows holds
+//     the logon with a dialog this connection cannot show (`held`): the line then says so in the warning tone, names
+//     what helps (an answer at that computer, the other account signing out, or waiting) and keeps "Cancel"; the English `detail` of the dialog is not
+//     shown, its meaning is in the text of each `held` value. Once it is open and the picture is not back yet, the line says
 //     it comes back in a moment.
 //   - open: one quiet line that the window holds the session and the computer shows the lock screen meanwhile, with
 //     "Close the connection".
@@ -37,9 +40,10 @@ const note = ref<HTMLElement | null>(null)
 const computer = computed(() => view.host ?? coreRow(props.core)?.host ?? props.core)
 
 /** Logon errors whose advice for the RDP link holds for this connection too. */
-const ADVISED = new Set(['rdp_auth_failed', 'rdp_certificate_changed'])
+const ADVISED = new Set(['rdp_auth_failed', 'rdp_certificate_changed', 'rdp_logon_held'])
 
 const noteText = computed(() => {
+  if (view.state === 'opening' && view.held) return t(`windowsSession.logonHeld.${view.held}`, { computer: computer.value })
   if (view.state === 'opening') return t('windowsSession.opening', { computer: computer.value })
   if (view.state === 'open') return t('windowsSession.openWaiting')
   return t('windowsSession.disconnected')
@@ -86,8 +90,15 @@ async function confirm(): Promise<void> {
 </script>
 
 <template>
-  <div v-if="phase === 'disconnected'" class="display-line" :data-tone="view.state === 'closed' ? 'warning' : 'neutral'" data-testid="display-disconnected" :data-windows-session="view.state">
-    <LoadingState v-if="view.state === 'opening'" :label="noteText" />
+  <div
+    v-if="phase === 'disconnected'"
+    class="display-line"
+    :data-tone="view.state === 'closed' || view.held ? 'warning' : 'neutral'"
+    data-testid="display-disconnected"
+    :data-windows-session="view.state"
+    :data-logon-held="view.held ?? undefined"
+  >
+    <LoadingState v-if="view.state === 'opening'" :label="t('windowsSession.opening', { computer })" />
     <Icon v-else :name="view.state === 'open' ? 'monitor' : 'alert'" />
     <span ref="note" class="display-line-text" role="status" tabindex="-1" data-testid="windows-session-note">{{ noteText }}</span>
     <span class="display-line-end">
