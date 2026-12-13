@@ -233,7 +233,11 @@ build_app() { # <os>
     TAURI=(${PARTNERIT_TAURI_CLI:-cargo tauri})
   fi
   step "$PA/scripts/check-release-has-no-test-driver.sh" || return 1
-  [ -d "$PA/ui/node_modules" ] || { step "${LIMITED[@]}" npm ci --prefix "$PA/ui" || return 1; }
+  # npm ci when the dependencies are not installed or the lockfile changed since npm last wrote node_modules (npm records
+  # the installed tree in node_modules/.package-lock.json, which is newer than package-lock.json after an install).
+  if [ ! -f "$PA/ui/node_modules/.package-lock.json" ] || [ "$PA/ui/package-lock.json" -nt "$PA/ui/node_modules/.package-lock.json" ]; then
+    step "${LIMITED[@]}" npm ci --prefix "$PA/ui" || return 1
+  fi
   # The window's build script wants the core in sidecars/bin (the development layout: tauri-build copies it next to the
   # executable of every cargo build). The overlay below leaves it out of the package.
   build_core_binary "$triple" || return 1

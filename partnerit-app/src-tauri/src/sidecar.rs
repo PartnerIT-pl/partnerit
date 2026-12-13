@@ -6,8 +6,10 @@
 //! 1. next to the window's executable: a development build and the tests find the core that
 //!    `sidecars/build-core.sh` built there (the base `tauri.conf.json` lists it in `bundle > externalBin`, so
 //!    tauri-build copies it in every cargo build), and the Linux packages put both programs in `/usr/bin`;
-//! 2. the fixed place of the installed package: `/usr/bin/partnerit-core` on Linux, `/usr/local/bin/partnerit-core` on
-//!    macOS, `%ProgramFiles%\PartnerIT\Core\partnerit-core.exe` on Windows;
+//! 2. the fixed places of an installed core, the account's own first: `/usr/bin/partnerit-core` on Linux,
+//!    `/usr/local/bin/partnerit-core` on macOS, `%LOCALAPPDATA%\Programs\PartnerIT\partnerit-core.exe` and then
+//!    `%ProgramFiles%\PartnerIT\partnerit-core.exe` on Windows (the list the Windows RDP worker searches too,
+//!    `rdp_link.rs`);
 //! 3. a directory of `PATH`.
 //!
 //! When none holds it the error names every place searched, and the window shows how to install the core package.
@@ -28,21 +30,24 @@ pub fn file_name() -> &'static str {
     }
 }
 
-/// The fixed place of the installed package on this system.
-fn installed_place() -> Option<PathBuf> {
+/// The fixed places of an installed core on this system, the account's own first.
+fn installed_places() -> Vec<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     if cfg!(windows) {
-        std::env::var_os("ProgramFiles").filter(|v| !v.is_empty()).map(|pf| PathBuf::from(pf).join("PartnerIT").join("Core").join(file_name()))
+        let per_user = var("LOCALAPPDATA").map(|d| d.join("Programs").join("PartnerIT").join(file_name()));
+        let machine = var("ProgramFiles").map(|d| d.join("PartnerIT").join(file_name()));
+        per_user.into_iter().chain(machine).collect()
     } else if cfg!(target_os = "macos") {
-        Some(PathBuf::from("/usr/local/bin").join(file_name()))
+        vec![PathBuf::from("/usr/local/bin").join(file_name())]
     } else {
-        Some(PathBuf::from("/usr/bin").join(file_name()))
+        vec![PathBuf::from("/usr/bin").join(file_name())]
     }
 }
 
-/// Finds the core: next to the window's executable, then at the package's fixed place, then on `PATH`.
+/// Finds the core: next to the window's executable, then at the fixed places of an installed core, then on `PATH`.
 pub fn locate() -> Result<PathBuf, ApiError> {
     let exe = std::env::current_exe().map_err(|e| ApiError::with("sidecar_missing", json!({ "detail": e.to_string() })))?;
-    locate_from(&exe, installed_place().as_deref(), std::env::var_os("PATH"))
+    locate_from(&exe, &installed_places(), std::env::var_os("PATH"))
 }
 
 /// A program the core package installs beside the core (for example `partnerit-askpass`): next to the window's
@@ -59,10 +64,10 @@ pub fn helper(name: &str) -> PathBuf {
 }
 
 /// The testable part.
-fn locate_from(exe: &Path, installed: Option<&Path>, path: Option<OsString>) -> Result<PathBuf, ApiError> {
+fn locate_from(exe: &Path, installed: &[PathBuf], path: Option<OsString>) -> Result<PathBuf, ApiError> {
     let next_to_exe = exe.parent().map(|d| d.join(file_name()));
     let on_path = path.iter().flat_map(std::env::split_paths).filter(|d| d.is_absolute()).map(|d| d.join(file_name()));
-    let searched: Vec<PathBuf> = next_to_exe.into_iter().chain(installed.map(Path::to_path_buf)).chain(on_path).collect();
+    let searched: Vec<PathBuf> = next_to_exe.into_iter().chain(installed.iter().cloned()).chain(on_path).collect();
     match searched.iter().find(|p| p.is_file()) {
         Some(p) => Ok(p.clone()),
         None => Err(ApiError::with("sidecar_missing", json!({ "searched": searched.iter().map(|p| p.display().to_string()).collect::<Vec<_>>() }))),
@@ -84,29 +89,32 @@ mod tests {
     }
 
     #[test]
-    fn the_core_is_found_next_to_the_executable_then_at_the_fixed_place_then_on_the_path() {
+    fn the_core_is_found_next_to_the_executable_then_at_the_fixed_places_in_order_then_on_the_path() {
         let d = tempfile::tempdir().unwrap();
         let bin = d.path().join("bin");
-        let fixed = d.path().join("usr").join("bin");
+        let per_user = d.path().join("home").join("Programs");
+        let machine = d.path().join("usr").join("bin");
         let on_path = d.path().join("opt").join("tools");
-        for dir in [&bin, &fixed, &on_path] {
+        for dir in [&bin, &per_user, &machine, &on_path] {
             fs::create_dir_all(dir).unwrap();
         }
         let exe = bin.join("partnerit-app");
         let path = std::env::join_paths([Path::new("relative"), on_path.as_path()]).unwrap();
-        let fixed_core = fixed.join(file_name());
+        let fixed = [per_user.join(file_name()), machine.join(file_name())];
         // Nothing yet: the error lists every searched path, in the search order; a relative PATH entry is not searched.
-        let err = locate_from(&exe, Some(&fixed_core), Some(path.clone())).unwrap_err();
+        let err = locate_from(&exe, &fixed, Some(path.clone())).unwrap_err();
         assert_eq!(err.code, "sidecar_missing");
-        assert_eq!(err.data["searched"], json!([bin.join(file_name()), fixed_core.clone(), on_path.join(file_name())].map(|p| p.display().to_string())));
+        assert_eq!(err.data["searched"], json!([bin.join(file_name()), fixed[0].clone(), fixed[1].clone(), on_path.join(file_name())].map(|p| p.display().to_string())));
         // Only on the path.
         fs::write(on_path.join(file_name()), b"core on the path").unwrap();
-        assert_eq!(locate_from(&exe, Some(&fixed_core), Some(path.clone())).unwrap(), on_path.join(file_name()));
-        // The fixed place wins over the path.
-        fs::write(&fixed_core, b"installed core").unwrap();
-        assert_eq!(locate_from(&exe, Some(&fixed_core), Some(path.clone())).unwrap(), fixed_core);
-        // Next to the executable wins over both.
+        assert_eq!(locate_from(&exe, &fixed, Some(path.clone())).unwrap(), on_path.join(file_name()));
+        // The later fixed place wins over the path, the earlier (the account's own) over the later.
+        fs::write(&fixed[1], b"installed core").unwrap();
+        assert_eq!(locate_from(&exe, &fixed, Some(path.clone())).unwrap(), fixed[1]);
+        fs::write(&fixed[0], b"the account's core").unwrap();
+        assert_eq!(locate_from(&exe, &fixed, Some(path.clone())).unwrap(), fixed[0]);
+        // Next to the executable wins over all.
         fs::write(bin.join(file_name()), b"core").unwrap();
-        assert_eq!(locate_from(&exe, Some(&fixed_core), Some(path)).unwrap(), bin.join(file_name()));
+        assert_eq!(locate_from(&exe, &fixed, Some(path)).unwrap(), bin.join(file_name()));
     }
 }

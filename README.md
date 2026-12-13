@@ -388,9 +388,9 @@ and shows the login screen.
 
 **Cores.** At every start the window looks for a core on this computer (a core that already runs, or the installed
 `partnerit-core` program: the window carries no core, so it needs the `partnerit-core` package of its own version; it
-looks next to its own executable, then at the package's fixed place (`/usr/bin/partnerit-core` on Linux,
-`/usr/local/bin/partnerit-core` on macOS, `%ProgramFiles%\PartnerIT\Core\partnerit-core.exe` on Windows), then on
-`PATH`, and when it finds none it says to install the `partnerit-core` package of the window's version) and puts it on
+looks next to its own executable, then at the fixed places of an installed core (`/usr/bin/partnerit-core` on Linux,
+`/usr/local/bin/partnerit-core` on macOS, `%LOCALAPPDATA%\Programs\PartnerIT\partnerit-core.exe` and then
+`%ProgramFiles%\PartnerIT\partnerit-core.exe` on Windows), then on `PATH`, and when it finds none it says to install the `partnerit-core` package of the window's version) and puts it on
 its list of cores. Remote cores are registered in the window: over WSS with the
 jumphost, the core's account and the one-time code that `partnerit-core pair` prints there (the window pins the core's
 certificate authority from that pairing; after `untrusted_certificate` register the same core again to pair anew), or
