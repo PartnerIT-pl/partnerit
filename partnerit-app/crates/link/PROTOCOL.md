@@ -59,10 +59,11 @@ Keys, nonces and signatures are written in URL-safe base64 without padding.
 
 **The transport.** The accepting side, the process that receives the window's connection on the core's computer,
 writes the statement as the first frame on the core's stream before it passes on any byte of the window
-(`state_transport`): the window itself for a local link (`local`), `partnerit-core stdio` for SSH (`ssh`), the
-PowerShell worker for RDP (`rdp`). A window behind `stdio` or the worker cannot choose the label: its own first frame
-reaches the core after the statement and is read as the hello. A core that takes a WSS connection terminates TLS itself
-and knows the transport (`Stated::ByCore`); `wss` stated on a stream is refused (`transport_refused`). The label is an
+(`state_transport`): the window itself for a local link (`local`), `partnerit-core stdio` for SSH (`ssh`). A window
+behind `stdio` cannot choose the label: its own first frame reaches the core after the statement and is read as the
+hello. A core that takes a WSS connection terminates TLS itself, and a core on Windows opens the RDP link channel
+(`PartnerIT::Link`) in its own session itself, so each knows its transport (`Stated::ByCore`); `wss` or `rdp` stated on
+a stream is refused (`transport_refused`). The label is an
 audit field and a switch, not a protection: any process of the account can connect to the core's socket and state
 any other label.
 
@@ -94,6 +95,25 @@ window then sends a pairing hello with that code, or a plain one. A link after a
 runs plain `partnerit-core stdio` and never pairs. When `ssh` ends before the welcome, its
 error output and exit status give the code: `ssh_auth_failed`, `ssh_host_key_failed`, `ssh_unreachable` (the only one a
 window tries again) or `remote_core_missing`. The window kills its `ssh` when the link ends.
+
+**Over RDP** (the window's `rdp_link.rs`, the core's `rdp.rs`, `partnerit-rdp`'s link channel). The window logs on to
+the Windows account's session with its RDP client (NLA required; the certificate and the password are asked in the
+window) and registers the dynamic virtual channel `PartnerIT::Link`. The account's core opens the channel's server end in
+its own session (`WTSVirtualChannelOpenEx`), whenever an RDP client is connected, and serves one link on it with the
+transport it knows itself (`Stated::ByCore(Transport::Rdp)`); the binding value is empty, as on the other transports,
+the RDP logon being the connection's authentication. The link's bytes travel as DVC messages of at most 64 KiB in
+each direction (each read on the core's side is one chunk with its `CHANNEL_PDU_HEADER`, reassembled by the core). The
+core closes the channel when the link ends and opens it again; a refused handshake therefore ends that channel, and the
+window may link again on the same connection once it reopens. The core starts the handshake, and its time limit, with
+the window's first message (the window always writes first), not when the channel opens: a reopened channel may wait
+for many seconds while the window runs its worker job. When the channel does not open within a few seconds (no
+core runs in the session), or the core does not accept the window's key, the window starts the PowerShell worker in the
+same connection (Win+R and `\\tsclient\ai\agent.ps1` on the connection's redirected drive, the RDP tools' worker) and
+has it run `partnerit-core pair --for <window key>` on a first link (it attaches to the core or starts it, and prints
+`accepted`, `code <code>` or `unavailable`), or `partnerit-core start` after a break; a link after a break never pairs.
+The window disconnects the RDP connection when the link ends: the Windows session stays, disconnected and not logged
+off, with the core and its programs, and the next connection reaches the same session. Every connection runs NLA, so a
+link after a break asks the person for the password again; the window keeps no copy.
 
 **The hello.** `version` is the PartnerIT version of the window. `window.id` names the window installation and
 `window.key` is the public half of its Ed25519 window key. `resume` asks to resume a window session with the token the
@@ -228,8 +248,9 @@ seconds for the welcome (`PAIRING_TIME_LIMIT`).
 
 Who carries the code: on the local transport the window reads it from the code file (or issues one there, as `pair`
 does) after the socket's owner checked out, and the person types nothing (`link_local`); over SSH `partnerit-core stdio
---pair-for` sends it in the link's own login ("Over SSH" above); over RDP the window runs `partnerit-core pair` in its own
-login; over WSS the person types it.
+--pair-for` sends it in the link's own login ("Over SSH" above); over RDP the PowerShell worker the window starts in
+the link's own RDP connection runs `partnerit-core pair --for <window key>` and the window reads the code from the
+worker's result ("Over RDP" below); over WSS the person types it.
 
 **The window key.** One Ed25519 key pair per window installation, made at first use; its secret half stays in the
 workstation's key store (`WindowKeyPair::load_or_create` over a `WindowKeyStore`), and only the public half leaves the

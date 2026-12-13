@@ -7,7 +7,8 @@
 //! instance id and the transport's binding value, so a proof opens no other handshake and the code itself never
 //! travels. On the local transport the window reads the code from the file itself (or issues one, which is what
 //! `partnerit-core pair` does); over SSH `partnerit-core stdio --pair-for` sends it in the link's own login; over RDP
-//! the window runs `partnerit-core pair` in its own login; over WSS the person types it.
+//! the PowerShell worker the window starts in the link's own RDP connection runs `partnerit-core pair --for <window
+//! key>` and hands the code to the window; over WSS the person types it.
 
 use crate::key::WindowKey;
 use hmac::{Hmac, KeyInit, Mac};

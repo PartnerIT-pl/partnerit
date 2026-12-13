@@ -86,7 +86,7 @@ pub enum HandshakeError {
     KeyNotAccepted,
     /// Too many failed or open handshakes from this source; try again later.
     TooManyAttempts,
-    /// The transport was stated on the stream where only the core may know it (`wss`).
+    /// The transport was stated on the stream where only the core may know it (`wss`, `rdp`).
     TransportRefused,
     /// The window tried to pair, and its proof of the code does not check (the attempt is counted against the code).
     WrongPairingCode,
@@ -458,8 +458,8 @@ fn label_ok(s: &str) -> bool {
 
 /// The accepting side's statement of the transport: the first frame on the core's stream, written before any byte of
 /// the window is passed on. The window, as the accepting side of a local link, writes `local` itself; `partnerit-core
-/// stdio` writes `ssh` and the PowerShell worker `rdp`. `wss` cannot be stated: only a core that accepted a TLS
-/// connection itself knows it ([`Stated::ByCore`]), and a core refuses it on the stream.
+/// stdio` writes `ssh`. `wss` and `rdp` cannot be stated: only a core that accepted a TLS connection, or opened the RDP
+/// link channel in its session, knows them ([`Stated::ByCore`]), and a core refuses them on the stream.
 pub async fn state_transport<W: AsyncWrite + Unpin>(w: &mut W, transport: Transport) -> io::Result<()> {
     state(w, transport, None).await
 }
@@ -623,7 +623,8 @@ impl fmt::Debug for CoreConfig {
 pub enum Stated {
     /// The accepting side's statement is the first frame on the stream (the core's socket or named pipe).
     OnStream,
-    /// The core accepted the connection itself (a WSS connection handed over by the front listener).
+    /// The core accepted the connection itself: a WSS connection handed over by the front listener, or the RDP link
+    /// channel the core opened in its Windows session.
     ByCore(Transport),
 }
 
@@ -849,7 +850,7 @@ impl Acceptor {
                 if s.kind != "transport" {
                     return Err(HandshakeError::Malformed("expected the transport statement"));
                 }
-                if s.transport == Transport::Wss {
+                if matches!(s.transport, Transport::Wss | Transport::Rdp) {
                     return Err(HandshakeError::TransportRefused);
                 }
                 if s.transport == Transport::Ssh {

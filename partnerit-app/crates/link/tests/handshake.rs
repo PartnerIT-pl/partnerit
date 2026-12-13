@@ -223,15 +223,17 @@ async fn a_signature_of_another_nonce_instance_or_binding_is_refused() {
 }
 
 #[tokio::test]
-async fn wss_cannot_be_stated_on_the_stream() {
-    let key = WindowKeyPair::generate().unwrap();
-    let acceptor = acceptor_for(&key.public(), config(), Attempts::default());
-    let (core_side, b) = accepting(&acceptor, incoming("local"));
-    let (r, mut w) = tokio::io::split(b);
-    state_transport(&mut w, Transport::Wss).await.unwrap();
-    let e = connect(r, w, &hello(&key), &[], WINDOW_TIME_LIMIT, Options::default()).await.unwrap_err();
-    assert_eq!(e.code(), "transport_refused");
-    assert!(matches!(core_side.await.unwrap().unwrap_err(), HandshakeError::TransportRefused));
+async fn wss_and_rdp_cannot_be_stated_on_the_stream() {
+    for transport in [Transport::Wss, Transport::Rdp] {
+        let key = WindowKeyPair::generate().unwrap();
+        let acceptor = acceptor_for(&key.public(), config(), Attempts::default());
+        let (core_side, b) = accepting(&acceptor, incoming("local"));
+        let (r, mut w) = tokio::io::split(b);
+        state_transport(&mut w, transport).await.unwrap();
+        let e = connect(r, w, &hello(&key), &[], WINDOW_TIME_LIMIT, Options::default()).await.unwrap_err();
+        assert_eq!(e.code(), "transport_refused", "{transport}");
+        assert!(matches!(core_side.await.unwrap().unwrap_err(), HandshakeError::TransportRefused), "{transport}");
+    }
 }
 
 #[tokio::test]
