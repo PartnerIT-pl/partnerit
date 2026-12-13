@@ -15,7 +15,9 @@
 // - when a broken link is being linked again (`failed` with `reconnect`), when that state arrived, for the countdown.
 import { computed, onBeforeUnmount, reactive, ref, watch, type ComputedRef } from 'vue'
 import { coresApi, listenCore, listenShown, shownCore, type CoreLinkState, type CoreX11Notice, type LinkQuality, type Reconnect, type RefusedStep } from './api'
+import { reloadCoreQuestions } from './cores'
 import { kb, reloadKb } from './kb'
+import { reloadObserved } from './registry'
 import { reloadQueues, reloadServices } from './services'
 import { app } from './state'
 
@@ -83,11 +85,13 @@ export async function initLink(): Promise<void> {
   })
   await listenCore<{ seq: number | null }>('core-events-missed', (_payload, core) => {
     link.missed++
+    void reloadCoreQuestions(core)
     if (core !== shownCore()) {
       void reloadQueues(core)
       return
     }
     void reloadServices()
+    void reloadObserved()
     if (kb.open) void reloadKb()
   })
   watch(

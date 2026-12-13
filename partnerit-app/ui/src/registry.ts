@@ -177,18 +177,48 @@ export function showInKb(target?: Target): void {
 
 /** The login ended. */
 export function resetRegistry(): void {
+  heard.clear()
   registry.waiting = []
   registry.recent = []
   registry.dialog = null
   registry.placed = null
 }
 
+/** The hosts the page has taken in (observed, by an event or a reading), so a reading after a gap adds each once. */
+const heard = new Set<string>()
+
+function takeIn(view: LookupView): void {
+  heard.add(view.host_id)
+  drop(view.host_id)
+  registry.waiting.push(view)
+  if (!registry.recent.includes(view.host_id)) registry.recent.push(view.host_id)
+}
+
+/**
+ * The page missed events of the active core (`core-events-missed`): the hosts a connect recorded meanwhile are read
+ * back, because `registry_host_observed` is sent once. A host the page has taken in already (and perhaps decided about)
+ * is not added again; one that has a system by now does not wait.
+ */
+export async function reloadObserved(): Promise<void> {
+  try {
+    const seen = await kbApi.hostsObserved()
+    const fresh = seen.filter((v) => !heard.has(v.host_id))
+    for (const view of fresh) takeIn(view)
+    if (fresh.length > 0 && kb.open) void reloadKb()
+    if (fresh.length > 0) {
+      // Hosts that got a system by another way during the gap do not wait.
+      const rows = await kbApi.hostsUnassigned()
+      for (const view of fresh) if (!rows.some((h) => h.host_id === view.host_id)) drop(view.host_id)
+    }
+  } catch {
+    // Not logged in, or the services are not up: the events bring them.
+  }
+}
+
 /** Subscribes to the hosts a connect records on the active core. */
 export async function initRegistry(): Promise<void> {
   await listenShown<LookupView>(OBSERVED_EVENT, (view) => {
-    drop(view.host_id)
-    registry.waiting.push(view)
-    if (!registry.recent.includes(view.host_id)) registry.recent.push(view.host_id)
+    takeIn(view)
     if (kb.open) void reloadKb()
   })
   // The hosts that wait for a system were recorded by the active core: another active core has its own.

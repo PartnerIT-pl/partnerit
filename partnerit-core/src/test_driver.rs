@@ -20,6 +20,9 @@
 //!   cases). `ui.call {command: "test_agent_state"}` reports the agent programs started and still running (exact pid),
 //!   the launch directories left, the MCP socket, the tools the host offers, the registry's hosts, the launches and the
 //!   latest ends by the program itself.
+//! - `ui.call {command: "test_observe_host", args: {after_ms, name}}` has the registry record a new host `<name>` that
+//!   much later, in the background, and announce it (`registry_host_observed`) as a connect does: the window self-test
+//!   uses it to have an event happen while its link is down (a gap).
 //! - `serve --test-guard-wait <seconds>` shortens the wait for an agent launch's guard; `serve --test-home <dir>` gives
 //!   the core (and every program it starts) another `HOME`, so a test can start a launch in `~` without touching the
 //!   account's home. A started core takes nothing from its starter's environment, so these are options, not variables.
@@ -40,6 +43,7 @@ pub const COMMAND: &str = "test_tool_call";
 pub const SSH_STATE: &str = "test_ssh_state";
 pub const AGENT_START: &str = "test_agent_start";
 pub const AGENT_STATE: &str = "test_agent_state";
+pub const OBSERVE_HOST: &str = "test_observe_host";
 /// The serve option of the guard's wait ([`guard_wait_flag`]).
 pub const GUARD_WAIT_FLAG: &str = "--test-guard-wait";
 /// The serve option of the core's `HOME` ([`home_flag`]).
@@ -115,6 +119,30 @@ pub async fn agent_start(commands: &Commands, raw: &RawValue) -> Result<Box<RawV
     let extra = partnerit_services::agents::Extra { prompt: a.prompt, model: a.model };
     let view = partnerit_services::agents::start_with(&commands.services, &commands.manager, &commands.gate, a.request, extra).await?;
     serde_json::value::to_raw_value(&view).map_err(|e| ApiError::with("core_error", json!({ "detail": e.to_string() })))
+}
+
+/// `test_observe_host`: records a new host `name` in the registry after `after_ms` and announces it like a connect;
+/// answers `{scheduled: name}` at once.
+pub fn observe_host(commands: &Commands, raw: &RawValue) -> Result<Box<RawValue>, ApiError> {
+    #[derive(Deserialize)]
+    struct A {
+        after_ms: u64,
+        name: String,
+    }
+    let a: A = serde_json::from_str(raw.get()).map_err(|e| ApiError::with("invalid_arguments", json!({ "detail": e.to_string() })))?;
+    let running = commands.services.running().ok_or_else(|| ApiError::new("services_stopped"))?;
+    let systems = running.systems.clone().ok_or_else(|| ApiError::new("registry_unavailable"))?;
+    let services = Arc::downgrade(&commands.services);
+    let name = a.name.clone();
+    tokio::spawn(async move {
+        use partnerit_systems::{Evidence, Fingerprint, FingerprintKind, Observation};
+        tokio::time::sleep(Duration::from_millis(a.after_ms)).await;
+        let Ok(fingerprint) = Fingerprint::new(FingerprintKind::SshHostKey, "SHA256", &format!("SHA256:fakeGapFingerprint{name}")) else { return };
+        if let Ok(Observation::New { host }) = systems.observe(&Evidence::new(&format!("{name}.example.test"), 22, Some(&name), vec![fingerprint])) {
+            partnerit_services::registry::announce_new_host(&services, host);
+        }
+    });
+    Ok(serde_json::value::to_raw_value(&json!({ "scheduled": a.name })).expect("serialises"))
 }
 
 /// `test_agent_state`: `{running, started, alive, launch_dirs, mcp_socket, tools, hosts, agents, ended}`.

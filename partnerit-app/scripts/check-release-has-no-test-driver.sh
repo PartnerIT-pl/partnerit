@@ -140,7 +140,7 @@ check_package() {
   case "$pkg" in
     partnerit-app)
       if grep -a -q -e 'selftest_tool_call' -e 'selftest_ssh_state' -e 'PARTNERIT_SELFTEST_SSH_PASSWORD' \
-        -e 'selftest_agent_start' -e 'selftest_agent_state' "$binary"; then
+        -e 'selftest_agent_start' -e 'selftest_agent_state' -e 'selftest_observe_host' -e 'selftest_link_gap' "$binary"; then
         echo "FAIL: the executable $binary contains the test-only direct tool call of the self-test"
         bad=1
       fi
@@ -174,7 +174,7 @@ check_package() {
       # state, the isolated ssh's home, the agent start and state, and the options of the login's timers, the guard's wait
       # and the core's HOME.
       if grep -a -q -e 'test_tool_call' -e 'conv-core-test' -e 'second-core-test' -e 'test_ssh_state' -e 'test-ssh-home' \
-        -e 'test-login-tuning' -e 'test_agent_start' -e 'test_agent_state' -e 'test-guard-wait' -e 'test-home' "$binary"; then
+        -e 'test-login-tuning' -e 'test_agent_start' -e 'test_agent_state' -e 'test_observe_host' -e 'test-guard-wait' -e 'test-home' "$binary"; then
         echo "FAIL: the executable $binary contains a test-only part of the core (test_driver.rs)"
         bad=1
       fi

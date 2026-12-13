@@ -111,8 +111,11 @@ import { api, listenCore, type AgentEnded, type AgentView } from './api'
 import { audit, POLL_MS } from './audit'
 import { featureReport } from './features'
 import { inbox } from './inbox'
+import { cores } from './cores'
+import { link } from './link'
 import { toggleSide } from './panels'
 import { app } from './state'
+import { registry } from './registry'
 import { agentOf, services } from './services'
 import { tools } from './tools'
 import type { setupI18n } from './i18n'
@@ -1631,6 +1634,25 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (label !== tr('agent.guard.notGuardedShort')) throw new Error(`the tab label reads "${label}"`)
       pid2 = await waitFor('the second stand-in pid', () => standInPid(unguarded))
       return `"${bar.textContent?.trim()}"; tab "${label}"`
+    })
+
+    await step('after a gap in the link the host the core recorded meanwhile waits for a system, and the agents are still there', async () => {
+      // The core records a host 1.5 s from now (`test_observe_host`) and the link is down for 4.5 s: the event
+      // `registry_host_observed` is sent while the window is away and must be found again once the link is up.
+      const name = `gaphost${Date.now() % 100000}`
+      const missedBefore = link.missed
+      const waits = () => registry.waiting.some((w) => w.machine_name === name)
+      await invoke('selftest_observe_host', { name, afterMs: 1500 })
+      await invoke('selftest_link_gap', { ms: 4500 })
+      await waitFor('the link to be down', () => app.state?.core?.state !== 'linked', 10000)
+      await sleep(2500)
+      if (waits()) throw new Error('the host was announced during the gap: the gap did not hide the event')
+      await waitFor('the link to be up again', () => app.state?.core?.state === 'linked', 30000)
+      await waitFor('the host that was recorded during the gap, among those that wait for a system', waits, 20000)
+      if (link.missed === missedBefore) throw new Error('the page was not told it missed events (core-events-missed)')
+      if (!agentOf(guarded.session.id) || !agentOf(unguarded.session.id)) throw new Error('an agent launch is no longer listed after the link came back')
+      if (cores.questions.length > 0) throw new Error(`the page keeps ${cores.questions.length} core question(s) nobody asked`)
+      return `"${name}" waits; ${link.missed - missedBefore} reading(s) after the gap`
     })
 
     await step('a directory that does not exist is refused with a message in the tab', async () => {

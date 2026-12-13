@@ -121,6 +121,7 @@ pub const COMMANDS: &[&str] = &[
     "registry_lookup_host",
     "registry_attach_host",
     "registry_systems_list",
+    "registry_hosts_observed",
     "registry_hosts_unassigned",
     "registry_system_create",
     "registry_host_assign",
@@ -562,6 +563,7 @@ impl Commands {
                 done(registry::registry_attach_host(s, a.host_id, a.system_id).await)
             }
             "registry_systems_list" => done(registry::registry_systems_list(s)),
+            "registry_hosts_observed" => done(registry::registry_hosts_observed(s)),
             "registry_hosts_unassigned" => done(registry::registry_hosts_unassigned(s)),
             "registry_system_create" => {
                 #[derive(Deserialize)]
@@ -666,13 +668,13 @@ mod tests {
     }
 
     /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
-    /// `unknown_command`), the list has the 103 commands of the window, and a name outside it is unknown.
+    /// `unknown_command`), the list has the 104 commands of the window, and a name outside it is unknown.
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 103);
+        assert_eq!(COMMANDS.len(), 104);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 103);
+        assert_eq!(unique.len(), 104);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

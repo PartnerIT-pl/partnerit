@@ -20,6 +20,9 @@
 //!   all) and `PARTNERIT_SELFTEST_CORE_HOME` (the core's `HOME`) become its options.
 //! * [`hold_before_complete`]: `PARTNERIT_SELFTEST_LOGIN_HOLD=<n>` holds the n-th login redirect the view catches, before
 //!   it is handed to the core, until the script has done its part (the login-refused case revokes the device there).
+//! * `selftest_link_gap` breaks the link to the active core and holds the next link for a time, and
+//!   `selftest_observe_host` has the core record a new host a moment later: together they make an event happen in a
+//!   gap of the link, which the page must find again after the link is up (`core-events-missed`).
 //! * `selftest_ssh_target` gives the page the test container's address and its visibly fake password from the test's
 //!   environment (`PARTNERIT_SELFTEST_SSH_TARGET`, `PARTNERIT_SELFTEST_SSH_PORT`, `PARTNERIT_SELFTEST_SSH_PASSWORD`); the page types the
 //!   password into the password window like a user. It is never in a file of the repository.
@@ -156,6 +159,40 @@ pub fn core_test_args() -> Vec<std::ffi::OsString> {
 pub async fn selftest_agent_start(links: State<'_, Arc<Links>>, request: Value, prompt: Option<String>, model: Option<String>) -> Result<Value, PageError> {
     enabled()?;
     Ok(links.route(None)?.call_json("test_agent_start", json!({ "request": request, "prompt": prompt, "model": model })).await?)
+}
+
+/// `selftest_observe_host`: the core records a new host `name` in its registry `after_ms` later and announces it like a
+/// connect does (`registry_host_observed`).
+#[tauri::command]
+pub async fn selftest_observe_host(links: State<'_, Arc<Links>>, name: String, after_ms: u64) -> Result<Value, PageError> {
+    enabled()?;
+    Ok(links.route(None)?.call_json("test_observe_host", json!({ "after_ms": after_ms, "name": name })).await?)
+}
+
+/// When the next link of a core may be taken, in milliseconds since the epoch (`selftest_link_gap`); 0 for no hold.
+static GAP_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// `selftest_link_gap`: breaks the link to the active core as a transport failure would and holds the next link for
+/// `ms`, so the core can emit events the window does not get (a gap).
+#[tauri::command]
+pub fn selftest_link_gap(links: State<'_, Arc<Links>>, ms: u64) -> Result<(), PageError> {
+    enabled()?;
+    GAP_UNTIL_MS.store(now_ms() + ms, std::sync::atomic::Ordering::SeqCst);
+    links.route(None)?.break_link();
+    Ok(())
+}
+
+/// Waits while a gap of `selftest_link_gap` lasts: called by the link before it takes the core again.
+pub async fn hold_reconnect() {
+    let until = GAP_UNTIL_MS.load(std::sync::atomic::Ordering::SeqCst);
+    let now = now_ms();
+    if until > now {
+        tokio::time::sleep(std::time::Duration::from_millis(until - now)).await;
+    }
 }
 
 /// The agent launches and their processes (the core's `test_agent_state`), with the test's own settings: the work

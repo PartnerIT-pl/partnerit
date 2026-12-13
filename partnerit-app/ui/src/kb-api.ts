@@ -362,6 +362,8 @@ export const kbApi = {
   attachHost: (hostId: string, systemId: string) => invoke<AttachReport>('registry_attach_host', { hostId, systemId }),
   systemsList: () => invoke<SystemRow[]>('registry_systems_list'),
   hostsUnassigned: () => invoke<HostRow[]>('registry_hosts_unassigned'),
+  /** The latest hosts a connect recorded in this login (oldest first), what `registry_host_observed` said: read after a gap. */
+  hostsObserved: () => invoke<LookupView[]>('registry_hosts_observed'),
   systemCreate: (hostId: string, name: string, prefix: string, area: string | null) =>
     invoke<Placement>('registry_system_create', { hostId, name, prefix, area }),
   hostAssign: (hostId: string, systemId: string) => invoke<Placement>('registry_host_assign', { hostId, systemId }),

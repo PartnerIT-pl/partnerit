@@ -21,7 +21,7 @@ path = "src/main.rs"
 # Test-only: the `test_tool_call` command (src/test_driver.rs), a direct tool call without an agent. It turns on
 # `partnerit-mcp/test-driver`; partnerit-app/scripts/check-release-has-no-test-driver.sh fails when a default-feature
 # build has it. It also links `partnerit-ssh` for the type of the self-test's SSH isolation hook (src/test_driver.rs).
-test-driver = ["partnerit-mcp/test-driver", "dep:partnerit-ssh"]
+test-driver = ["partnerit-mcp/test-driver", "dep:partnerit-ssh", "dep:partnerit-systems"]
 
 [[test]]
 name = "ssh_audit"
@@ -54,6 +54,8 @@ partnerit-audit = { path = "../partnerit-app/crates/audit" }
 partnerit-auth = { path = "../partnerit-app/crates/auth" }
 # Test-only (feature `test-driver`): the SSH settings type of the self-test's isolation hook (src/test_driver.rs).
 partnerit-ssh = { path = "../partnerit-app/crates/ssh", optional = true }
+# Test-only (feature `test-driver`): the evidence of a host the self-test has the registry record (`test_observe_host`).
+partnerit-systems = { path = "../partnerit-app/crates/systems", optional = true }
 # The server's address: the one destination of `relay.open`.
 url = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "sync", "time", "process", "macros", "signal"] }

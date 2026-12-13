@@ -913,7 +913,10 @@ end copies the link between its standard streams and the account's core, which i
 kills its own `ssh` when the link ends, and pairs in that same SSH login the first time: `partnerit-core stdio
 --pair-for <window key>` sends the core's pairing code before the link, so the person answers `ssh`'s password or
 passphrase question once). Each
-command of the page goes to the core by name (`ui.call`) and the core's events reach the page under their own names;
+command of the page goes to the core by name (`ui.call`) and the core's events reach the page under their own names; when
+the link broke and came back, events sent meanwhile are not replayed: the page reads the core's state again (the lists,
+the questions, and the hosts the core recorded that still wait for a system), and a row of the list of cores carries its
+core's single sign-on state (`delegation`) while the page can read every linked core's agents and sessions apart;
 a terminal is a byte stream of the link whose flow follows what the page has written; a desktop view (RDP, VNC, web or
 a display session) is a frame stream of the link: the core's pictures reach the page unchanged, at most three updates are
 unacknowledged, the pictures in flight stay within about one round trip of the link, a key picture of the whole desktop

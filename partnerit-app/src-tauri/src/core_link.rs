@@ -695,6 +695,14 @@ impl CoreLink {
         self.end_now()
     }
 
+    /// Breaks the link as a transport failure would (the self-test's gap): the window links the core again by itself.
+    #[cfg(feature = "ui-selftest")]
+    pub fn break_link(&self) {
+        if let Ok(end) = self.end_now() {
+            end.close();
+        }
+    }
+
     fn end_now(&self) -> Result<WindowEnd, PageError> {
         lock(&self.inner).end.clone().filter(|e| !e.is_closed()).ok_or_else(|| PageError::new("core_not_linked"))
     }
@@ -1111,6 +1119,9 @@ impl CoreLink {
                 _ = tokio::time::sleep(pause) => {}
                 _ = self.retry_now.notified() => {}
             }
+            // The self-test holds the next link for a time to make a gap (`selftest_link_gap`).
+            #[cfg(feature = "ui-selftest")]
+            crate::selftest_tools::hold_reconnect().await;
             if lock(&self.inner).generation != generation {
                 return;
             }

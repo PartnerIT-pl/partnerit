@@ -58,6 +58,9 @@
 //!   in several systems is listed in `hosts` of each of them, as the same `HostRow`. `reachable_from` of a `HostRow` is
 //!   `[{instance, host, account, last_connected}]`, the cores the host is reached from, newest connection first
 //!   (`host` and `account` are those of the core's computer and account; the core of the payload is this core).
+//! - `registry_hosts_observed` → `[LookupView]`, the latest hosts a connect recorded in this login (32 at most, oldest
+//!   first, each once, as the event carried them): the page reads them after a gap in its link, because the event is
+//!   sent once.
 //! - `registry_hosts_unassigned` → `[HostRow]`, the hosts that have no system (the dialog's candidates), newest first.
 //! - `registry_system_create {hostId, name, prefix, area?}` → `{system:{id, name, prefix, area, created_at,
 //!   created_by}, host:HostRow, documents}`: creates a system (new UUID) and assigns the host to it in one step. The
@@ -105,6 +108,17 @@ use crate::services::Services;
 use crate::sync::TicketFileTokens;
 
 pub const OBSERVED_EVENT: &str = "registry_host_observed";
+
+/// How many observed hosts the core keeps for `registry_hosts_observed`.
+const OBSERVED_KEPT: usize = 32;
+
+/// Remembers an observed host: the latest [`OBSERVED_KEPT`], oldest first, each host once (a newer view replaces it).
+pub(crate) fn keep_observed(kept: &mut Vec<LookupView>, view: LookupView) {
+    kept.retain(|v| v.host_id != view.host_id);
+    kept.push(view);
+    let over = kept.len().saturating_sub(OBSERVED_KEPT);
+    kept.drain(..over);
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LookupView {
@@ -193,12 +207,16 @@ pub fn announce_new_host(services: &Weak<Services>, host: Host) {
         let Some(services) = services.upgrade() else { return };
         let ui = services.ui().clone();
         let id = host.id.clone();
-        let view = rt::spawn_blocking(move || lookup_blocking(&services, &id)).await;
+        let for_lookup = services.clone();
+        let view = rt::spawn_blocking(move || lookup_blocking(&for_lookup, &id)).await;
         let view = match view {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => view_of(&host, Lookup::NotKnownNow { reason: e.code.to_string() }),
             Err(_) => view_of(&host, Lookup::NotKnownNow { reason: "the lookup was interrupted".into() }),
         };
+        if let Some(running) = services.running() {
+            running.note_observed(view.clone());
+        }
         ui::emit(&*ui, OBSERVED_EVENT, view);
     });
 }
@@ -433,6 +451,12 @@ pub fn registry_systems_list(services: &Arc<Services>) -> Result<Vec<SystemRow>,
     Ok(systems_list(&local(&services)?.0))
 }
 
+/// The latest hosts a connect recorded in this login (what `registry_host_observed` said), oldest first. A window
+/// reads them after a gap in its link (`core-events-missed`), because the event is sent once and not replayed.
+pub fn registry_hosts_observed(services: &Arc<Services>) -> Result<Vec<LookupView>, ApiError> {
+    Ok(services.require_login()?.observed())
+}
+
 /// The hosts no system has yet.
 pub fn registry_hosts_unassigned(services: &Arc<Services>) -> Result<Vec<HostRow>, ApiError> {
     Ok(hosts_unassigned(&local(&services)?.0))
@@ -497,6 +521,20 @@ mod tests {
         let registry = Registry::open(&dir.path().join("systems")).unwrap();
         let kb = Kb::open(&dir.path().join("kb")).unwrap();
         Fixture { _dir: dir, registry, kb }
+    }
+
+    #[test]
+    fn observed_hosts_are_kept_once_each_and_the_latest_are_kept() {
+        let view = |id: &str| LookupView { host_id: id.into(), machine_name: None, address: None, lookup: Lookup::Unknown };
+        let mut kept = Vec::new();
+        for n in 0..OBSERVED_KEPT + 5 {
+            keep_observed(&mut kept, view(&format!("h{n}")));
+        }
+        assert_eq!(kept.len(), OBSERVED_KEPT);
+        assert_eq!(kept[0].host_id, "h5", "the oldest leave first");
+        keep_observed(&mut kept, view("h10"));
+        assert_eq!(kept.len(), OBSERVED_KEPT, "a host seen again is kept once");
+        assert_eq!(kept.last().unwrap().host_id, "h10", "and as the newest");
     }
 
     fn code(r: Result<Placement, ApiError>) -> (&'static str, serde_json::Value) {

@@ -157,9 +157,22 @@ pub struct Running {
     /// The logged-in user whose `Login` record was written; the `Logout` record names the same user. `None` without
     /// a login (the standalone mode, the development build): neither record is written then.
     login_user: Option<String>,
+    /// The latest hosts a connect recorded (what `registry_host_observed` said), for `registry_hosts_observed`: the
+    /// event is sent once, and a window that was away reads them back.
+    observed: Mutex<Vec<crate::registry::LookupView>>,
 }
 
 impl Running {
+    /// Remembers a host a connect recorded (see [`crate::registry::keep_observed`]).
+    pub(crate) fn note_observed(&self, view: crate::registry::LookupView) {
+        crate::registry::keep_observed(&mut lock(&self.observed), view);
+    }
+
+    /// The latest hosts a connect recorded in this login, oldest first.
+    pub(crate) fn observed(&self) -> Vec<crate::registry::LookupView> {
+        lock(&self.observed).clone()
+    }
+
     pub fn incident_store(&self) -> &Arc<IncidentStore> {
         &self.incidents
     }
@@ -1083,6 +1096,7 @@ impl Services {
             registry_refresh,
             standalone: self.standalone,
             login_user: user,
+            observed: Mutex::new(Vec::new()),
         }))
     }
 

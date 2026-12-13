@@ -121,6 +121,11 @@ pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode
                 #[cfg(feature = "test-driver")]
                 Request::Call(call) if call.command == crate::test_driver::AGENT_STATE => call.reply.ok(&crate::test_driver::agent_state(&commands)),
                 #[cfg(feature = "test-driver")]
+                Request::Call(call) if call.command == crate::test_driver::OBSERVE_HOST => match crate::test_driver::observe_host(&commands, &call.args) {
+                    Ok(r) => call.reply.ok(&r),
+                    Err(e) => call.reply.err(e.code, e.data),
+                },
+                #[cfg(feature = "test-driver")]
                 Request::Call(call) if call.command == crate::test_driver::SSH_STATE => call.reply.ok(&crate::test_driver::ssh_state(&commands)),
                 Request::Call(call) if call.command == END_ALL_AND_STOP => {
                     if mode.sessions.current_generation() != Some(generation) {

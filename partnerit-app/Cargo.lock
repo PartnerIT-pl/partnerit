@@ -3792,6 +3792,7 @@ dependencies = [
  "partnerit-pty",
  "partnerit-services",
  "partnerit-ssh",
+ "partnerit-systems",
  "serde",
  "serde_json",
  "sha1 0.10.7",
