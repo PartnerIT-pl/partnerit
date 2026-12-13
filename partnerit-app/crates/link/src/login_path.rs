@@ -156,6 +156,23 @@ mod tests {
         Account { uid: 1000, name: "tester".into(), home: home.to_path_buf(), shell: None }
     }
 
+    /// `super::read_from`, tried again while the script is "Text file busy" (ETXTBSY). The tests run in threads of one
+    /// process: a child that another thread forks between `fork` and `exec` still holds the write handle of the script
+    /// this test has just written, and the kernel refuses to execute a file open for writing. It lasts moments.
+    fn read_from(shell: &Path, account: &Account, limit: Duration) -> Result<OsString, String> {
+        let mut tries = 0;
+        loop {
+            let r = super::read_from(shell, account, limit);
+            match &r {
+                Err(e) if e.contains("Text file busy") && tries < 20 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => return r,
+            }
+        }
+    }
+
     /// A fake login shell: a script that runs `body` instead of the real shell; it is called as `shell -l -c <script>`.
     fn fake_shell(dir: &Path, body: &str) -> std::path::PathBuf {
         let p = dir.join("fakesh");

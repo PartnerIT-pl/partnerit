@@ -684,3 +684,73 @@ async fn the_window_learns_why_the_core_closed_its_link() {
     timeout(Duration::from_secs(5), window.closed()).await.unwrap();
     assert_eq!(window.closing(), None);
 }
+
+/// A writer that fails every write once `broken` is set: a peer that is gone.
+struct Breakable<W> {
+    inner: W,
+    broken: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl<W: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Breakable<W> {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+            return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+        }
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// The race of job-4lj.115: the core says `closing` and closes at once, and the window's writer fails before its
+/// reader has read the notification. The window must still report the reason, not a broken link.
+#[tokio::test]
+async fn a_closing_that_arrived_before_the_write_failed_is_still_delivered() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let broken = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new(AtomicBool::new(true));
+    // core -> window goes through a pump that holds the bytes back while the gate is shut.
+    let (core_w, mut pump_in) = tokio::io::duplex(256 * 1024);
+    let (mut pump_out, window_r) = tokio::io::duplex(256 * 1024);
+    let (window_w, core_r) = tokio::io::duplex(256 * 1024);
+    let pump_gate = gate.clone();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 4096];
+        loop {
+            let n = match pump_in.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            while !pump_gate.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            if pump_out.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+        }
+    });
+    let (core_r, _) = tokio::io::split(core_r);
+    let (_, core_w) = tokio::io::split(core_w);
+    let (window_r, _) = tokio::io::split(window_r);
+    let (_, window_w) = tokio::io::split(window_w);
+    let window_w = Breakable { inner: window_w, broken: broken.clone() };
+    let (core, _requests, window, _q) = common::open(core_r, core_w, window_r, window_w, Options::default(), Options::default()).await;
+
+    gate.store(false, Ordering::SeqCst);
+    broken.store(true, Ordering::SeqCst);
+    core.close_because("taken_over", &json!({"window": "w-other", "transport": "wss"}));
+    // The window's next write fails while the notification is still held back.
+    let w = window.clone();
+    tokio::spawn(async move {
+        let _ = w.call("echo", &raw("{}")).await;
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    gate.store(true, Ordering::SeqCst);
+    timeout(Duration::from_secs(5), window.closed()).await.expect("the link ends");
+    let closing = window.closing().expect("the reason was read before the link was failed");
+    assert_eq!(closing.reason, "taken_over");
+}

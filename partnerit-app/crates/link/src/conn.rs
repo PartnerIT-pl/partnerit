@@ -158,6 +158,9 @@ pub(crate) struct Conn {
     pub(crate) events: Mutex<EventsHub>,
 }
 
+/// How long the reader may go on after a write failed, so a frame already received is still handled.
+const WRITE_FAILED_GRACE: Duration = Duration::from_secs(1);
+
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -193,7 +196,12 @@ impl Conn {
         });
         let wconn = conn.clone();
         let writer = tokio::spawn(async move {
-            sched::run_writer(&wconn.out, write).await;
+            let failed = sched::run_writer(&wconn.out, write).await;
+            if failed {
+                // The peer is gone, but what it sent before may still be unread (the `closing` notification of a
+                // takeover): the reader gets a moment to end the link itself before it is aborted.
+                let _ = tokio::time::timeout(WRITE_FAILED_GRACE, wconn.closed()).await;
+            }
             wconn.fail_all();
         });
         let rconn = conn.clone();

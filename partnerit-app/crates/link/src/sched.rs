@@ -498,8 +498,9 @@ fn compressed(o: &Outgoing) -> Option<Vec<u8>> {
 }
 
 /// The writer task: writes frames by tier until the link closes or a write fails; flushes whenever nothing else is
-/// ready. Returns when it has ended; the caller marks the link closed.
-pub(crate) async fn run_writer<W: AsyncWrite + Unpin>(out: &Out, mut w: W) {
+/// ready. Returns when it has ended, with `true` when a write failed (the peer is gone) and `false` when the link was
+/// closed on purpose; the caller marks the link closed.
+pub(crate) async fn run_writer<W: AsyncWrite + Unpin>(out: &Out, mut w: W) -> bool {
     loop {
         match out.next() {
             Next::Write(mut o) => {
@@ -509,12 +510,12 @@ pub(crate) async fn run_writer<W: AsyncWrite + Unpin>(out: &Out, mut w: W) {
                     o.bytes.zeroize();
                 }
                 if r.is_err() {
-                    return;
+                    return true;
                 }
             }
             Next::Wait(until) => {
                 if w.flush().await.is_err() {
-                    return;
+                    return true;
                 }
                 tokio::select! {
                     _ = out.wake.notified() => {}
@@ -523,7 +524,7 @@ pub(crate) async fn run_writer<W: AsyncWrite + Unpin>(out: &Out, mut w: W) {
             }
             Next::Idle => {
                 if w.flush().await.is_err() {
-                    return;
+                    return true;
                 }
                 // `notify_one` stores a permit when the writer is not waiting yet, so a frame queued between `next`
                 // and here is not missed.
@@ -534,7 +535,7 @@ pub(crate) async fn run_writer<W: AsyncWrite + Unpin>(out: &Out, mut w: W) {
             Next::End => {
                 let _ = w.flush().await;
                 let _ = w.shutdown().await;
-                return;
+                return false;
             }
         }
     }
