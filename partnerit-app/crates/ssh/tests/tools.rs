@@ -1,6 +1,8 @@
 //! The `tmux_ssh_*` tools through the MCP host: every tool registered with a valid schema, the instructions name only
 //! real tools, errors are structured, and the audit summary of the arguments withholds a secret (it is written before the
 //! tool runs).
+// The fixture's directory is in /tmp for the Unix socket path of the askpass endpoint: Unix only.
+#![cfg(unix)]
 
 mod common;
 

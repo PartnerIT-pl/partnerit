@@ -522,6 +522,8 @@ fn reader_filters_and_tolerates_a_growing_file() {
     let next = reader.next().unwrap().unwrap();
     assert_eq!(next.seq, 4);
     let full = std::fs::read(&path).unwrap();
+    // The writer goes first: on Windows its handle lets nobody else write (the crate's "Durability and locking").
+    drop(w);
     let mut raw = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
     use std::io::Write;
     raw.write_all(b"{\"v\":1,\"seq\":5").unwrap();

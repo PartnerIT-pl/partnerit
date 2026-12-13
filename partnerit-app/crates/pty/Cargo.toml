@@ -17,9 +17,10 @@ memchr = "2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# ConPTY, job objects and the named pipe's security descriptor (src/pty/windows.rs, src/socket/windows.rs). The version
-# tokio already uses.
+# ConPTY and job objects (src/pty/windows.rs). The version tokio already uses. The named pipe of src/socket/windows.rs
+# is partnerit-pipe's.
 [target.'cfg(windows)'.dependencies]
+partnerit-pipe = { path = "../pipe" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

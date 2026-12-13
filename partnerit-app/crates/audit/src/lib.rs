@@ -63,9 +63,11 @@
 //!
 //! Each [`Writer::append`] writes the records of the call with one `write`, then `fdatasync`s before it returns. The file
 //! is created with mode 0600 on Unix. On Windows no ACL is set: the file inherits the ACL of its directory, which
-//! the application places in the per-user data directory. One writer per file: appends are serialised by a mutex and
-//! the file carries an exclusive advisory lock (`flock`, `LockFileEx`), so a second writer gets
-//! [`AuditError::Locked`]. The advisory lock is also held, briefly, by a child process between `fork` and `exec`.
+//! the application places in the per-user data directory. One writer per file: appends are serialised by a mutex, and a
+//! second writer gets [`AuditError::Locked`]. On Unix the file carries an exclusive advisory lock (`flock`), also held,
+//! briefly, by a child process between `fork` and `exec`. On Windows the writer's handle shares the file for reading
+//! only, so any other open for writing fails, while readers (the verification at the open, the audit view) still read
+//! it: a byte-range lock there is mandatory and would refuse those reads too.
 //!
 //! # Secrets
 //!

@@ -1,30 +1,10 @@
-//! One core per account, started on demand: the core's lock and the accepting side's attach-or-start.
+//! The lock and the detached start on Linux and macOS.
 //!
-//! **The lock.** A running core holds a write lock on `core.lock` for its whole life ([`CoreLock`]). For the account's
-//! core the file is at one fixed place under the account's home, `~/.local/state/partnerit-core/core.lock`, the home
-//! read from the account database, not from `HOME`. The file names the core: `pid <n>` from the moment it holds the
-//! lock, then `socket <path>` once it listens. The lock is an `fcntl` record lock, so a reader tests it without taking
-//! it ([`probe`]); the kernel releases it when the core ends in any way, a crash or a SIGKILL included, and the core's
-//! children never hold it. A process must never open the lock file while it holds the lock (closing any descriptor of
-//! the file would release a record lock), so only the core itself takes it, and nothing in the core reads it.
-//!
-//! **Attach or start.** An accepting side (the window on this computer, `partnerit-core stdio`, the front listener,
-//! the tests) calls [`attach_or_start`]: it reads the socket's name from the lock file, or starts
-//! `partnerit-core serve` detached and waits until the new core names its socket. It never computes the socket's path
-//! itself, so a different `XDG_RUNTIME_DIR` or any other variable cannot lead it to a second core. Two starts at the
-//! same moment may both start a `serve`; one takes the lock, the other ends at once, and both starters attach to the
-//! one that holds it.
-//!
-//! **Detaching** (spike 9.0a): the three standard streams on `/dev/null`, a new session, and, when the account's user
-//! manager is reachable (its bus socket exists in `/run/user/<uid>`), a scope of its own (`systemd-run --user
-//! --scope`), which outlives the login that started it when lingering is on. The started core gets an environment made
-//! from the account alone ([`core_environment`]): nothing of the starter's, so no `DISPLAY`, no `XAUTHORITY` and no
-//! `PARTNERIT_CORE_*` setting.
-//!
-//! **Places.** [`Places::Account`] is the account's core at the fixed places; [`Places::Dirs`] is a core of the tests
-//! or a development build with explicit state and data directories, its lock in the state directory, so it never meets
-//! the account's core.
+//! The lock is an `fcntl` record lock on the whole file, so a reader tests it without taking it (`F_GETLK`). A process
+//! must never open the lock file while it holds the lock (closing any descriptor of the file would release a record
+//! lock), so only the core itself takes it, and nothing in the core reads it.
 
+use super::{content_naming, holder_of, Holder, Places, LOCK_FILE};
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
@@ -34,16 +14,6 @@ use std::os::unix::fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOp
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
-
-/// The lock file's name, in the lock directory.
-pub const LOCK_FILE: &str = "core.lock";
-
-/// How long [`attach_or_start`] waits by default for a core to name its socket (a first start makes the core's data).
-pub const START_TIME_LIMIT: Duration = Duration::from_secs(30);
-
-/// How often a starter looks at the lock while it waits.
-const POLL: Duration = Duration::from_millis(25);
 
 /// Where `systemd-run` may be. Fixed places, not the starter's `PATH`.
 const SYSTEMD_RUN: &[&str] = &["/usr/bin/systemd-run", "/bin/systemd-run", "/usr/sbin/systemd-run", "/usr/local/bin/systemd-run"];
@@ -105,33 +75,6 @@ impl Account {
         let bus = self.runtime_dir()?.join("bus");
         let m = std::fs::symlink_metadata(&bus).ok()?;
         (m.file_type().is_socket() && m.uid() == self.uid).then_some(bus)
-    }
-}
-
-/// Which core: the account's, or one with explicit directories.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Places {
-    /// The account's core: its lock at [`Account::lock_dir`], its other directories chosen by the core.
-    Account,
-    /// A core of the tests or of a development build: the lock and the socket in `state_dir`, the data in `data_dir`.
-    Dirs { state_dir: PathBuf, data_dir: PathBuf },
-}
-
-impl Places {
-    /// The directory of the lock file.
-    pub fn lock_dir(&self) -> io::Result<PathBuf> {
-        match self {
-            Places::Account => Ok(Account::current()?.lock_dir()),
-            Places::Dirs { state_dir, .. } => Ok(state_dir.clone()),
-        }
-    }
-
-    /// The arguments of `partnerit-core serve` for these places.
-    pub fn serve_args(&self) -> Vec<OsString> {
-        match self {
-            Places::Account => Vec::new(),
-            Places::Dirs { state_dir, data_dir } => vec!["--state-dir".into(), state_dir.into(), "--data-dir".into(), data_dir.into()],
-        }
     }
 }
 
@@ -218,53 +161,12 @@ impl CoreLock {
 
     /// Names the socket the core listens on, for every starter: call it once the socket accepts connections.
     pub fn publish(&self, socket: &Path) -> io::Result<()> {
-        let bytes = socket.as_os_str().as_bytes();
-        if bytes.contains(&b'\n') {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the socket's path contains a line break"));
-        }
-        let mut content = format!("pid {}\nsocket ", std::process::id()).into_bytes();
-        content.extend_from_slice(bytes);
-        content.push(b'\n');
-        self.write(&content)
+        self.write(&content_naming(socket)?)
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
-}
-
-/// What the lock in a lock directory says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Holder {
-    /// No core runs.
-    None,
-    /// A core holds the lock and has not named its socket yet.
-    Starting { pid: Option<u32> },
-    /// A core holds the lock and listens on `socket`.
-    Ready { pid: u32, socket: PathBuf },
-}
-
-impl Holder {
-    pub fn pid(&self) -> Option<u32> {
-        match self {
-            Holder::None => None,
-            Holder::Starting { pid } => *pid,
-            Holder::Ready { pid, .. } => Some(*pid),
-        }
-    }
-}
-
-/// `(pid, socket)` from the lock file's content.
-fn parse(content: &[u8]) -> (Option<u32>, Option<PathBuf>) {
-    let (mut pid, mut socket) = (None, None);
-    for line in content.split(|b| *b == b'\n') {
-        if let Some(v) = line.strip_prefix(b"pid ") {
-            pid = std::str::from_utf8(v).ok().and_then(|v| v.parse().ok());
-        } else if let Some(v) = line.strip_prefix(b"socket ") {
-            socket = Some(PathBuf::from(OsStr::from_bytes(v)));
-        }
-    }
-    (pid, socket)
 }
 
 /// Reads the lock in `dir` without taking it. Never call it in a process that holds that lock (see the module).
@@ -281,17 +183,21 @@ pub fn probe(dir: &Path) -> io::Result<Holder> {
     let Some(locker) = holder(&file)? else { return Ok(Holder::None) };
     let mut content = Vec::new();
     file.read_to_end(&mut content)?;
-    let (pid, socket) = parse(&content);
-    // The content is the holder's when the numbers agree; a holder this process cannot see is taken at its word.
-    let current = match (locker, pid) {
-        (Some(l), Some(p)) => l == p,
-        (None, Some(_)) => true,
-        (_, None) => false,
-    };
-    Ok(match (current, pid, socket) {
-        (true, Some(pid), Some(socket)) => Holder::Ready { pid, socket },
-        _ => Holder::Starting { pid: locker.or(pid) },
-    })
+    Ok(holder_of(true, locker, &content))
+}
+
+pub(super) fn path_from_bytes(v: &[u8]) -> PathBuf {
+    PathBuf::from(OsStr::from_bytes(v))
+}
+
+pub(super) fn path_bytes(p: &Path) -> Vec<u8> {
+    p.as_os_str().as_bytes().to_vec()
+}
+
+/// The directory of the pairing code file of the core listening on `socket`: the socket's own (the core's state
+/// directory, which only the core chooses for the account's core).
+pub(super) fn pairing_dir(_places: &Places, socket: &Path) -> io::Result<PathBuf> {
+    socket.parent().map(Path::to_path_buf).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("the core's socket {} has no directory", socket.display())))
 }
 
 /// The system's locale (`LANG` in `/etc/locale.conf`), else `C.UTF-8`.
@@ -377,78 +283,35 @@ fn spawn(program: &Path, places: &Places, serve_args: &[OsString], account: &Acc
     cmd.spawn()
 }
 
-/// The core an accepting side links to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Attached {
-    /// The socket the core named in its lock.
-    pub socket: PathBuf,
-    pub pid: u32,
-    /// Whether this call started it.
-    pub started: bool,
+/// The starts of one [`super::attach_or_start`]: a scope first when the user manager is reachable, then a new session
+/// alone when `systemd-run` could not make the scope (the user manager refused, or is going away).
+pub(super) struct Starter {
+    account: Account,
+    last: Option<Detach>,
+    tried_session: bool,
 }
 
-/// Attaches to the core of `places`, or starts `program serve` detached and waits (at most `time_limit`) until a core
-/// names its socket (see the module). `program` is the `partnerit-core` to start: the window's own copy, or the
-/// running program itself for `partnerit-core stdio` and `start`. `serve_args` (the server mode: `--server <url>`,
-/// `--refresh-token key-store|window`) are given to the `serve` this call starts; a core that already runs keeps the
-/// mode it was started with.
-pub async fn attach_or_start(program: &Path, places: &Places, serve_args: &[OsString], time_limit: Duration) -> io::Result<Attached> {
-    let lock_dir = places.lock_dir()?;
-    let account = Account::current()?;
-    let deadline = Instant::now() + time_limit;
-    // The core this call started, and how; a scope is tried first when the user manager is reachable.
-    let mut child: Option<(Child, Detach)> = None;
-    let mut tried_session = false;
-    loop {
-        match probe(&lock_dir)? {
-            Holder::Ready { pid, socket } => {
-                let started = matches!(&child, Some((c, _)) if c.id() == pid);
-                if let Some((c, _)) = child.take() {
-                    reap(c);
-                }
-                return Ok(Attached { socket, pid, started });
-            }
-            Holder::Starting { .. } => {}
-            Holder::None => {
-                let exited = match &mut child {
-                    Some((c, _)) => c.try_wait()?,
-                    None => None,
-                };
-                match (&child, exited) {
-                    (None, _) => {
-                        let how = if account.user_bus().is_some() && systemd_run().is_some() { Detach::Scope } else { Detach::Session };
-                        tried_session |= how == Detach::Session;
-                        child = Some((spawn(program, places, serve_args, &account, how)?, how));
-                    }
-                    // `systemd-run` could not make the scope (the user manager refused, or is going away): a new
-                    // session alone.
-                    (Some((_, Detach::Scope)), Some(_)) if !tried_session => {
-                        tried_session = true;
-                        child = Some((spawn(program, places, serve_args, &account, Detach::Session)?, Detach::Session));
-                    }
-                    (Some(_), Some(status)) => {
-                        return Err(io::Error::other(format!("{} serve ended ({status}) without starting a core", program.display())));
-                    }
-                    (Some(_), None) => {}
-                }
-            }
-        }
-        if Instant::now() >= deadline {
-            if let Some((c, _)) = child.take() {
-                reap(c);
-            }
-            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("no core named its socket in {} within {time_limit:?}", lock_dir.join(LOCK_FILE).display())));
-        }
-        tokio::time::sleep(POLL).await;
+impl Starter {
+    pub(super) fn new() -> io::Result<Starter> {
+        Ok(Starter { account: Account::current()?, last: None, tried_session: false })
     }
-}
 
-/// Waits for a started process on a thread of its own, so it never stays a zombie of a long-lived starter (the
-/// window). A short-lived starter ends first and the process passes to the system.
-fn reap(mut child: Child) {
-    let _ = std::thread::Builder::new().name("partnerit-core-reaper".into()).spawn(move || {
-        let _ = child.wait();
-    });
+    pub(super) fn start(&mut self, program: &Path, places: &Places, serve_args: &[OsString]) -> io::Result<Child> {
+        let how = if self.account.user_bus().is_some() && systemd_run().is_some() { Detach::Scope } else { Detach::Session };
+        self.tried_session |= how == Detach::Session;
+        self.last = Some(how);
+        spawn(program, places, serve_args, &self.account, how)
+    }
+
+    /// The started process ended without a core: the next way to start it, when there is one.
+    pub(super) fn again(&mut self, program: &Path, places: &Places, serve_args: &[OsString]) -> io::Result<Option<Child>> {
+        if self.last != Some(Detach::Scope) || self.tried_session {
+            return Ok(None);
+        }
+        self.tried_session = true;
+        self.last = Some(Detach::Session);
+        spawn(program, places, serve_args, &self.account, Detach::Session).map(Some)
+    }
 }
 
 #[cfg(test)]
@@ -469,26 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lock_file_names_the_pid_and_the_socket() {
-        assert_eq!(parse(b"pid 42\nsocket /run/user/1/partnerit-core/core.sock\n"), (Some(42), Some(PathBuf::from("/run/user/1/partnerit-core/core.sock"))));
-        assert_eq!(parse(b"pid 42\n"), (Some(42), None));
-        assert_eq!(parse(b""), (None, None));
-    }
-
-    #[test]
-    fn a_missing_or_unlocked_lock_file_means_no_core() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(probe(dir.path()).unwrap(), Holder::None);
-        std::fs::write(dir.path().join(LOCK_FILE), "pid 1\nsocket /nowhere\n").unwrap();
-        assert_eq!(probe(dir.path()).unwrap(), Holder::None, "content without a lock is a core that ended");
-    }
-
-    #[test]
-    fn places_of_the_tests_keep_the_lock_in_the_state_directory() {
-        let p = Places::Dirs { state_dir: "/s".into(), data_dir: "/d".into() };
-        assert_eq!(p.lock_dir().unwrap(), PathBuf::from("/s"));
-        assert_eq!(p.serve_args(), ["--state-dir", "/s", "--data-dir", "/d"].map(OsString::from).to_vec());
-        assert!(Places::Account.serve_args().is_empty());
+    fn the_accounts_lock_is_under_its_home() {
         assert!(Places::Account.lock_dir().unwrap().ends_with(".local/state/partnerit-core"));
     }
 }

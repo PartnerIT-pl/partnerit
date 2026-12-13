@@ -42,7 +42,7 @@ pub fn helper() -> PathBuf {
         let st = Command::new(cargo).args(["build", "-q", "-p", "partnerit-askpass"]).current_dir(app_dir()).status().expect("cargo build partnerit-askpass");
         assert!(st.success(), "building partnerit-askpass failed");
         let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| app_dir().join("target"));
-        let p = target.join("debug/partnerit-askpass");
+        let p = target.join("debug").join(format!("partnerit-askpass{}", std::env::consts::EXE_SUFFIX));
         assert!(p.is_file(), "{} missing", p.display());
         p
     })

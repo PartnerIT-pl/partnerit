@@ -298,7 +298,8 @@ pub fn sq(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Agent launching is Unix-only for now: the helpers reach the application over a Unix socket (job-8vg.26).
+/// Agent launching is Unix-only for now. The helpers reach the core on Windows too (named pipes), but the launch's
+/// files are written for Unix: hook commands in `sh` quoting and links to the user's own CLI files.
 #[cfg(unix)]
 fn ensure_supported() -> io::Result<()> {
     Ok(())

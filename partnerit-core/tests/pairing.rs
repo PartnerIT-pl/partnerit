@@ -25,7 +25,7 @@ fn hello(key: &WindowKeyPair) -> WindowHello<'_> {
 
 /// A pairing attempt on the local socket with `code`.
 async fn pair_with(socket: &Path, key: &WindowKeyPair, code: &PairingCode) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
-    let (r, mut w) = tokio::net::UnixStream::connect(socket).await.unwrap().into_split();
+    let (r, mut w) = open_raw(socket).await;
     state_transport(&mut w, Transport::Local).await.unwrap();
     pair(r, w, &hello(key), code, &[], PAIRING_TIME_LIMIT, Options::default()).await
 }
@@ -49,8 +49,7 @@ fn records(data: &Path, kind: &str) -> Vec<Value> {
 /// A client that skips the handshake: after the transport it sends a call, an answer and a decision straight away.
 async fn without_handshake(socket: &Path, question: &str) -> Value {
     use tokio::io::AsyncWriteExt;
-    let stream = tokio::net::UnixStream::connect(socket).await.unwrap();
-    let (mut r, mut w) = stream.into_split();
+    let (mut r, mut w) = open_raw(socket).await;
     state_transport(&mut w, Transport::Local).await.unwrap();
     let frames = [
         json!({"jsonrpc": "2.0", "method": "answer", "params": {"id": question, "choice": "confirm"}}),
@@ -89,13 +88,17 @@ fn an_unpaired_key_is_refused_also_from_a_second_client_and_cannot_act_for_the_a
 
 #[test]
 fn five_wrong_codes_spend_the_code_and_the_code_file_is_private() {
-    use std::os::unix::fs::PermissionsExt;
     let core = Core::start(Default::default());
     let socket = core.socket();
     let right = partnerit_core::admin::pair(&state_dir(&core)).unwrap();
-    let file = state_dir(&core).join(pairing::CODE_FILE);
-    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600, "the code file is the account's only");
-    assert_eq!(std::fs::metadata(state_dir(&core)).unwrap().permissions().mode() & 0o777, 0o700, "in a private directory");
+    // Windows: both keep the access list of the account's directory.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file = state_dir(&core).join(pairing::CODE_FILE);
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600, "the code file is the account's only");
+        assert_eq!(std::fs::metadata(state_dir(&core)).unwrap().permissions().mode() & 0o777, 0o700, "in a private directory");
+    }
     let key = WindowKeyPair::generate().unwrap();
     rt::block_on(async {
         for i in 0..CODE_ATTEMPTS {
@@ -229,7 +232,7 @@ fn a_window_on_this_computer_pairs_by_itself() {
     let socket = core.socket();
     let key = WindowKeyPair::generate().unwrap();
     rt::block_on(async {
-        let (welcomed, _end, _q) = link_local(&socket, &hello(&key), Options::default()).await.expect("paired and linked");
+        let (welcomed, _end, _q) = link_local(&socket, &state_dir(&core), &hello(&key), Options::default()).await.expect("paired and linked");
         assert!(welcomed.paired);
         assert_eq!(welcomed.transport, Transport::Local);
         assert!(welcomed.key_changes.iter().any(|c| c.by == "pairing"), "no window was attached, so nobody confirmed: {:?}", welcomed.key_changes);

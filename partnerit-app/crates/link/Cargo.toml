@@ -50,8 +50,25 @@ required-features = ["wss"]
 
 [target.'cfg(unix)'.dependencies]
 # The window checks that the core's socket belongs to this account (geteuid); the core's lock (fcntl record locks),
-# the account database (getpwuid_r) and the detached start (setsid) of src/start.rs.
+# the account database (getpwuid_r) and the detached start (setsid) of src/start/unix.rs.
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The core's named pipe and the check of the process serving it (src/local.rs).
+partnerit-pipe = { path = "../pipe" }
+# The core's lock (byte-range locks), the account's folders, its environment for a started core (src/start/windows.rs).
+# The version tokio already uses.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util"] }

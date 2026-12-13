@@ -10,7 +10,6 @@ pub const PREVIOUS_LOG_FILE: &str = "core.log.1";
 
 /// Moves the log of the earlier start aside to [`PREVIOUS_LOG_FILE`], replacing the one kept before. Only a regular
 /// file is moved; anything else under that name (a link planted in the directory) is left for the open to refuse.
-#[cfg(unix)]
 fn keep_previous_log(lock_dir: &Path) {
     let current = lock_dir.join(LOG_FILE);
     if std::fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_file()) {
@@ -49,8 +48,32 @@ pub fn log_to_file_when_detached(lock_dir: &Path) {
     }
 }
 
-#[cfg(not(unix))]
-pub fn log_to_file_when_detached(_lock_dir: &Path) {}
+/// Windows: a core started detached has its error output on `NUL`, a character device that is not a console; its log
+/// lines then go to [`LOG_FILE`] in `lock_dir`, as on Unix. The file keeps the access list of the lock directory,
+/// which only the account can open. The standard library reads the error handle at every write, so replacing it is
+/// enough.
+#[cfg(windows)]
+pub fn log_to_file_when_detached(lock_dir: &Path) {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_CHAR};
+    use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, SetStdHandle, STD_ERROR_HANDLE};
+    // SAFETY: plain calls on this process's own standard handle.
+    let detached = unsafe {
+        let h = GetStdHandle(STD_ERROR_HANDLE);
+        let mut mode = 0;
+        !h.is_null() && h != INVALID_HANDLE_VALUE && GetFileType(h) == FILE_TYPE_CHAR && GetConsoleMode(h, &mut mode) == 0
+    };
+    if !detached {
+        return;
+    }
+    keep_previous_log(lock_dir);
+    let Ok(file) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(lock_dir.join(LOG_FILE)) else { return };
+    // The handle stays open for the process's whole life.
+    let h = file.into_raw_handle() as HANDLE;
+    // SAFETY: a valid handle that is never closed.
+    unsafe { SetStdHandle(STD_ERROR_HANDLE, h) };
+}
 
 #[cfg(all(test, unix))]
 mod tests {

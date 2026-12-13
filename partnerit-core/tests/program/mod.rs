@@ -17,25 +17,34 @@ pub struct Core {
     pub dir: tempfile::TempDir,
 }
 
+/// A fresh directory for a core: in `/tmp` on Unix (short enough for the socket's path), in the system's temporary
+/// directory on Windows, where the core listens on a named pipe.
+fn fresh_dir() -> tempfile::TempDir {
+    let b = tempfile::Builder::new().prefix("pc-").to_owned();
+    #[cfg(unix)]
+    return b.tempdir_in("/tmp").unwrap();
+    #[cfg(windows)]
+    return b.tempdir().unwrap();
+}
+
 impl Core {
-    /// A core on a fresh directory in `/tmp` (short enough for the socket's path), the test's own program directory as
-    /// its helper directory.
+    /// A core on a fresh directory ([`fresh_dir`]), the test's own program directory as its helper directory.
     pub fn start(hooks: TestHooks) -> Core {
         Self::start_with(hooks, PathBuf::from("/nonexistent"))
     }
 
     pub fn start_with(hooks: TestHooks, helper_dir: PathBuf) -> Core {
-        Self::start_in(tempfile::Builder::new().prefix("pc-").tempdir_in("/tmp").unwrap(), hooks, helper_dir, None)
+        Self::start_in(fresh_dir(), hooks, helper_dir, None)
     }
 
     /// A core in the server mode of `login`, on a fresh directory.
     pub fn start_server(login: LoginSettings) -> Core {
-        Self::start_in(tempfile::Builder::new().prefix("pc-").tempdir_in("/tmp").unwrap(), Default::default(), PathBuf::from("/nonexistent"), Some(login))
+        Self::start_in(fresh_dir(), Default::default(), PathBuf::from("/nonexistent"), Some(login))
     }
 
     /// A core on a fresh directory that accepts links over the given transports only.
     pub fn start_switched(switches: partnerit_core::config::Switches) -> Core {
-        Self::start_full(tempfile::Builder::new().prefix("pc-").tempdir_in("/tmp").unwrap(), Default::default(), PathBuf::from("/nonexistent"), None, switches)
+        Self::start_full(fresh_dir(), Default::default(), PathBuf::from("/nonexistent"), None, switches)
     }
 
     /// A core on `dir` (a directory an earlier core of the test used keeps its data).
@@ -104,10 +113,19 @@ pub async fn link_as(socket: &Path, key: &WindowKeyPair, transport: Transport, d
     link_resuming(socket, key, transport, desktop, None).await
 }
 
+/// A raw connection to the core's link, split: its socket, on Windows its named pipe.
+pub async fn open_raw(socket: &Path) -> (Box<dyn tokio::io::AsyncRead + Unpin + Send>, Box<dyn tokio::io::AsyncWrite + Unpin + Send>) {
+    #[cfg(unix)]
+    let stream = tokio::net::UnixStream::connect(socket).await.expect("the socket answers");
+    #[cfg(windows)]
+    let stream = partnerit_pipe::connect(socket.to_str().unwrap()).await.expect("the pipe answers").0;
+    let (r, w) = tokio::io::split(stream);
+    (Box::new(r), Box::new(w))
+}
+
 /// The same link asking to resume a window session.
 pub async fn link_resuming(socket: &Path, key: &WindowKeyPair, transport: Transport, desktop: Option<&RawValue>, resume: Option<&Resume>) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
-    let stream = tokio::net::UnixStream::connect(socket).await.expect("the socket answers");
-    let (r, mut w) = stream.into_split();
+    let (r, mut w) = open_raw(socket).await;
     state_transport(&mut w, transport).await.unwrap();
     let hello = WindowHello { id: "window-test", key, resume, desktop, x11: None };
     connect(r, w, &hello, &[], WINDOW_TIME_LIMIT, Options::default()).await

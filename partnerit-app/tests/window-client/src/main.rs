@@ -45,7 +45,8 @@ Links:
         are never answered (no askpass), so a login that needs one fails.
 
 Steps, in the order given, once the link is open:
-  --run <shell command>        A terminal of the core runs it (sh -c); its output and exit code are reported.
+  --run <shell command>        A terminal of the core runs it (sh -c; on Windows cmd.exe /c); its output and exit
+                               code are reported.
   --call <command> <json>      A command of the services; its result or its error.
   --events <n>                 Subscribe to the core's events and wait for <n> of them (at most 10 s).
   --view <json> --frames <n> [--save <dir>]
@@ -71,8 +72,12 @@ impl WindowKeyStore for FileStore {
 
     fn save(&self, secret: &Secret) -> io::Result<()> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&self.0)?;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        // Windows: the file keeps the access list of its directory, a test directory of the account.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut f = o.open(&self.0)?;
         f.write_all(secret.expose().as_bytes())
     }
 }
@@ -223,12 +228,18 @@ fn answer_questions(window: WindowEnd, mut questions: Questions, rules: Vec<Rule
 
 async fn run_in_terminal(window: &WindowEnd, command: &str) -> Result<Value, Value> {
     // The program waits for a line, so all its output comes after the attach.
+    #[cfg(unix)]
     let argv = json!(["sh", "-c", format!("read go; {command}")]);
+    // Windows: the command line of `cmd.exe`.
+    #[cfg(windows)]
+    let argv = json!(["cmd.exe", "/d", "/c", format!("set /p go= & {command}")]);
     let opened = window.call("terminal_open", &raw(&json!({"request": {"argv": argv, "cols": 200, "rows": 50}}))).await.map_err(|e| call_error(&e))?;
     let opened: Value = serde_json::from_str(opened.get()).unwrap_or(Value::Null);
     let id = opened["id"].as_str().ok_or_else(|| json!({"code": "no_terminal_id", "opened": opened}))?.to_string();
     let (_, stream) = window.attach(&raw(&json!({"terminal": id}))).await.map_err(|e| call_error(&e))?;
-    stream.sender.write(b"go\n").await.map_err(|_| json!({"code": "link_lost"}))?;
+    // A Windows pseudo-console ends a line at a carriage return.
+    let line: &[u8] = if cfg!(windows) { b"go\r" } else { b"go\n" };
+    stream.sender.write(line).await.map_err(|_| json!({"code": "link_lost"}))?;
     let mut receiver = stream.receiver;
     let mut out = Vec::new();
     let ended = tokio::time::timeout(Duration::from_secs(30), async {
@@ -336,7 +347,7 @@ async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd,
             let attached = partnerit_link::attach_or_start(&program, &places, &[], partnerit_link::start::START_TIME_LIMIT)
                 .await
                 .map_err(|e| json!({"code": "core_not_started", "message": e.to_string()}))?;
-            let (w, end, q) = link_local(&attached.socket, &hello, Options::default()).await.map_err(|e| refusal(&e))?;
+            let (w, end, q) = link_local(&attached.socket, &attached.pairing_dir, &hello, Options::default()).await.map_err(|e| refusal(&e))?;
             Ok((describe(&w, json!({"started": attached.started, "pid": attached.pid})), end, q))
         }
         Link::WssPair { target, code, pin } => {

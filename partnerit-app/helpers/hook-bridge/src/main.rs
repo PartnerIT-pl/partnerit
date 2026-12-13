@@ -34,15 +34,13 @@
 //!
 //! Only JSON built here is printed; no byte of the application's answer is passed through, and the event content
 //! is never written to stderr or to a log.
-// On Windows the exchange with the application is a stub (job-8vg.26); the socket code is Unix-only.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -218,24 +216,35 @@ fn cli_name(cli: Cli) -> &'static str {
     }
 }
 
-/// Windows has no application socket yet (job-8vg.26): every hook fails closed with this reason.
-#[cfg(not(unix))]
-fn exchange(_args: &Args, _started: Instant, _payload: &[u8], _oversized: bool) -> Result<Answer, &'static str> {
-    Err("the PartnerIT hook bridge is not supported on Windows yet")
+/// The application's socket, with both directions bounded by `limit`.
+#[cfg(unix)]
+fn connect(socket: &Path, limit: Duration) -> std::io::Result<UnixStream> {
+    let stream = UnixStream::connect(socket)?;
+    let _ = stream.set_read_timeout(Some(limit));
+    let _ = stream.set_write_timeout(Some(limit));
+    Ok(stream)
+}
+
+/// Windows: the application's named pipe, whose server must run as this user, with both directions bounded by
+/// `limit`.
+#[cfg(windows)]
+fn connect(socket: &Path, limit: Duration) -> std::io::Result<partnerit_pipe::PipeFile> {
+    let name = socket.to_str().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "the pipe name is not text"))?;
+    let pipe = partnerit_pipe::PipeFile::open(name)?;
+    pipe.set_read_timeout(Some(limit));
+    pipe.set_write_timeout(Some(limit));
+    Ok(pipe)
 }
 
 /// Sends one hook message to the application and reads its answer. `oversized`: `payload` is the bridge's notice
 /// about an event too large to forward, not the event.
-#[cfg(unix)]
 fn exchange(args: &Args, started: Instant, payload: &[u8], oversized: bool) -> Result<Answer, &'static str> {
     let key = match std::fs::read_to_string(&args.key_file) {
         Ok(k) if !k.trim().is_empty() && k.trim().bytes().all(|b| b.is_ascii_hexdigit()) => k.trim().to_string(),
         _ => return Err("the launch key is missing"),
     };
-    let mut stream = UnixStream::connect(&args.socket).map_err(|_| "the application is not reachable")?;
     let remaining = args.deadline.saturating_sub(started.elapsed()).max(Duration::from_millis(1));
-    let _ = stream.set_read_timeout(Some(remaining));
-    let _ = stream.set_write_timeout(Some(remaining));
+    let mut stream = connect(&args.socket, remaining).map_err(|_| "the application is not reachable")?;
     let mut preamble = json!({"v": 1, "role": "hook", "key": key, "cli": cli_name(args.cli), "event": args.event, "len": payload.len()});
     if oversized {
         preamble["oversized"] = json!(true);

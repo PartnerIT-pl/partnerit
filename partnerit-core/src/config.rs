@@ -40,6 +40,9 @@ use std::path::{Path, PathBuf};
 pub const SYSTEM_FILE: &str = "/etc/partnerit-core/core.toml";
 /// The user's file, relative to the account's home.
 pub const USER_FILE: &str = ".config/partnerit-core/core.toml";
+/// Windows: both files, relative to the user's roaming application data (`%APPDATA%`) and to the computer's
+/// (`%ProgramData%`).
+pub const WINDOWS_FILE: &str = r"PartnerIT\core\core.toml";
 
 /// A setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -372,6 +375,17 @@ impl Files {
     pub fn account() -> Files {
         Files { user: partnerit_link::start::Account::current().ok().map(|a| a.home.join(USER_FILE)), system: PathBuf::from(SYSTEM_FILE) }
     }
+
+    /// Windows: the user's file in `%APPDATA%` and the system's in `%ProgramData%`, both folders as the system names
+    /// them, never the variables. The system file is not checked for its owner: a person who can write it is binding
+    /// only themselves.
+    #[cfg(windows)]
+    pub fn account() -> Files {
+        match partnerit_link::start::Account::current() {
+            Ok(a) => Files { user: Some(a.app_data.join(WINDOWS_FILE)), system: a.program_data.join(WINDOWS_FILE) },
+            Err(_) => Files { user: None, system: PathBuf::from(r"C:\ProgramData").join(WINDOWS_FILE) },
+        }
+    }
 }
 
 /// The effective configuration: every setting with the source it comes from.
@@ -613,6 +627,8 @@ mod tests {
         assert_eq!((e.wss(), e.server(), e.source(Key::Wss), e.source(Key::Server)), (true, Some("https://flag.example"), Source::CommandLine, Source::CommandLine));
     }
 
+    // Unix absolute paths (`/d`, `/`); the settings' parsing is the same on Windows.
+    #[cfg(unix)]
     #[test]
     fn a_core_started_on_demand_ignores_the_environment() {
         // The caller passes no environment for it: the files alone decide.
@@ -642,6 +658,8 @@ mod tests {
         assert!(Effective::resolve(&Layer::default(), None, &user, &open).unwrap().wss());
     }
 
+    // Unix absolute paths (`/d`, `/`); the settings' parsing is the same on Windows.
+    #[cfg(unix)]
     #[test]
     fn the_flags_of_the_settings_are_read_and_the_rest_is_handed_back() {
         let (l, rest) = Layer::from_flags(["--no-ssh", "--wss", "--no-display", "--data-dir", "/d", "--verbose", "--tls-cert", "/c"].map(String::from).to_vec()).unwrap();
@@ -686,6 +704,8 @@ mod tests {
         assert_eq!(env(&[("PARTNERIT_CORE_SSH", "0")]).get(Key::Ssh), Some(&Value::Bool(false)));
     }
 
+    // Unix absolute paths (`/d`, `/`); the settings' parsing is the same on Windows.
+    #[cfg(unix)]
     #[test]
     fn the_files_are_checked() {
         let at = Path::new("core.toml");

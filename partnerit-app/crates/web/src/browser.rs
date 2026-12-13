@@ -583,6 +583,20 @@ mod tests {
         assert_eq!(kind_of(Path::new("/opt/x/chromium")), BrowserKind::Chromium);
     }
 
+    /// Windows: Edge, installed with the system in its program folder and not on `PATH`, is found as an Edge browser
+    /// (Chrome, when it is installed too, comes first).
+    #[cfg(windows)]
+    #[test]
+    fn edge_in_its_program_folder_is_found() {
+        let Some((edge, _)) = known_paths().into_iter().find(|(p, k)| *k == BrowserKind::Edge && p.is_file()) else {
+            eprintln!("SKIP: Edge is not installed");
+            return;
+        };
+        let found = find_browser(None).unwrap();
+        assert!(found.kind == BrowserKind::Chrome || found == BrowserExe { path: edge.clone(), kind: BrowserKind::Edge }, "{found:?}, Edge at {}", edge.display());
+        assert_eq!(kind_of(&edge), BrowserKind::Edge);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn sweep_removes_profiles_of_dead_owners_only() {

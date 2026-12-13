@@ -6,6 +6,7 @@
 // exit 1 and "FAIL line=<n> kind=<kind>" otherwise. Kinds are the ones of the Rust ProblemKind, in snake_case.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const SUFFIX_OPEN = Buffer.from(',"hash":"', 'latin1');
 const SUFFIX_LEN = 9 + 64 + 2;
@@ -91,7 +92,8 @@ export function verify(buf, expected) {
   return { head: { count: lastSeq, last_seq: lastSeq, last_hash: lastHash } };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// pathToFileURL: a Windows path is no URL path as it is (`C:\...`).
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [file, headFile] = process.argv.slice(2);
   const expected = headFile ? JSON.parse(readFileSync(headFile, 'utf8')) : null;
   const res = verify(readFileSync(file), expected);

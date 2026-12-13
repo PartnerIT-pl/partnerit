@@ -12,14 +12,14 @@
 //! - a question still waiting for the human is dropped when its `ssh` launch ends or the helper goes away
 //!   ([`PromptResponder::dismissed`]).
 //!
-//! Transport (Linux and macOS): a Unix socket in a directory the application creates with mode 0700, the socket 0600;
-//! a peer must have the same user id (`SO_PEERCRED`) and present the token of a registered launch. Windows needs a
-//! named pipe instead (job-hfs.12); the protocol stays the same. None of this protects against a hostile program of
-//! the same user (plan, "Protection limits").
+//! Transport: on Linux and macOS a Unix socket in a directory the application creates with mode 0700, the socket 0600;
+//! a peer must have the same user id (`SO_PEERCRED`). On Windows a named pipe with a random name that only this user
+//! can open, whose clients must run as this user (`partnerit_pipe`). Either way the peer presents the token of a
+//! registered launch, and the protocol is the same. None of this protects against a hostile program of the same user
+//! (plan, "Protection limits").
 //!
 //! The answer exists only in memory ([`Secret`]), on the socket and in the helper. It is never logged, never in an
 //! event, never in a tool result.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports))] // Windows: only the stubs of job-8vg.26 are used
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -31,7 +31,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
@@ -212,7 +212,7 @@ impl AskpassObserver for NoAskpassObserver {
 #[derive(Clone)]
 pub struct AskpassConfig {
     /// Directory for the socket; created with mode 0700 if missing. Keep the path short (Unix socket paths are limited
-    /// to about 100 bytes).
+    /// to about 100 bytes). On Windows the pipe is no file; the directory is still the service's private directory.
     pub dir: PathBuf,
     /// The `partnerit-askpass` executable.
     pub helper: PathBuf,
@@ -368,9 +368,16 @@ fn new_token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-#[cfg(not(unix))]
+/// Windows: the directory inherits the access list of the application's per-user data, which only this user can
+/// open; it must be a real directory, not a link.
+#[cfg(windows)]
 fn private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)
+    std::fs::create_dir_all(dir)?;
+    let m = std::fs::symlink_metadata(dir)?;
+    if !m.is_dir() || m.file_type().is_symlink() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a directory", dir.display())));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -387,10 +394,34 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 const MAX_REQUEST: u64 = 64 * 1024;
 
 impl AskpassService {
-    /// Windows: no askpass endpoint yet (a named pipe with a client check, job-8vg.26), so SSH cannot ask for a password.
-    #[cfg(not(unix))]
-    pub fn start(_cfg: AskpassConfig, _responder: Arc<dyn PromptResponder>, _observer: Arc<dyn AskpassObserver>) -> std::io::Result<Arc<AskpassService>> {
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the SSH password endpoint is not supported on Windows yet"))
+    /// Windows: creates the named pipe (a new random name, this user only) and starts accepting. Needs a Tokio
+    /// runtime.
+    #[cfg(windows)]
+    pub fn start(cfg: AskpassConfig, responder: Arc<dyn PromptResponder>, observer: Arc<dyn AskpassObserver>) -> std::io::Result<Arc<AskpassService>> {
+        private_dir(&cfg.dir)?;
+        let name = partnerit_pipe::random_name("partnerit-askpass");
+        let mut listener = partnerit_pipe::Listener::bind(&name)?;
+        let svc = Arc::new(AskpassService {
+            cfg,
+            socket: PathBuf::from(name),
+            inner: Mutex::new(Inner { by_token: HashMap::new() }),
+            responder,
+            observer,
+            next: AtomicU64::new(1),
+            accept: Mutex::new(None),
+        });
+        let weak = Arc::downgrade(&svc);
+        let h = tokio::spawn(async move {
+            loop {
+                // The listener admits only clients that run as this user (the counterpart of `SO_PEERCRED`).
+                let Ok((pipe, _pid)) = listener.accept().await else { continue };
+                let Some(svc) = weak.upgrade() else { return };
+                let (rd, wr) = tokio::io::split(pipe);
+                tokio::spawn(async move { svc.serve(rd, wr).await });
+            }
+        });
+        *svc.accept.lock().unwrap() = Some(h);
+        Ok(svc)
     }
 
     /// Binds the socket and starts accepting. Needs a Tokio runtime.
@@ -419,7 +450,7 @@ impl AskpassService {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { continue };
                 let Some(svc) = weak.upgrade() else { return };
-                tokio::spawn(async move { svc.serve(stream).await });
+                tokio::spawn(async move { svc.serve_unix(stream).await });
             }
         });
         *svc.accept.lock().unwrap() = Some(h);
@@ -431,10 +462,12 @@ impl AskpassService {
     }
 
     /// The service's private directory (mode 0700, owned by this user), which also holds the Unix sockets of the SSH
-    /// tunnels (job-rrg.3). Checked again on each call: an error means it is missing or no longer private.
-    #[cfg(not(unix))]
+    /// tunnels (job-rrg.3). Checked again on each call: an error means it is missing or no longer private. Windows:
+    /// a real directory under the application's per-user data (see `private_dir`).
+    #[cfg(windows)]
     pub fn private_dir(&self) -> std::io::Result<&Path> {
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "a private directory is not supported on Windows yet"))
+        private_dir(&self.cfg.dir)?;
+        Ok(&self.cfg.dir)
     }
 
     /// See the Unix variant above; Unix permissions are what makes the directory private.
@@ -537,14 +570,19 @@ impl AskpassService {
     }
 
     #[cfg(unix)]
-    async fn serve(self: Arc<Self>, stream: UnixStream) {
+    async fn serve_unix(self: Arc<Self>, stream: UnixStream) {
         // Same user only.
         let uid = unsafe { libc::getuid() };
         match stream.peer_cred() {
             Ok(c) if c.uid() == uid => {}
             _ => return self.reject(),
         }
-        let (rd, mut wr) = stream.into_split();
+        let (rd, wr) = stream.into_split();
+        self.serve(rd, wr).await
+    }
+
+    /// One question of a helper whose user was checked.
+    async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(self: Arc<Self>, rd: R, mut wr: W) {
         let mut rd = BufReader::new(rd.take(MAX_REQUEST));
         let mut line = String::new();
         match tokio::time::timeout(Duration::from_secs(5), rd.read_line(&mut line)).await {

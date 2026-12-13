@@ -6,10 +6,14 @@
 //! directories of a test or development core instead. It runs until a signal (TERM, INT, HUP), then ends the services
 //! and every program of its terminals and removes the socket. `partnerit-core start` attaches to the running core or
 //! starts it detached; `partnerit-core stop` stops it.
+//!
+//! On Windows the same commands run the core on its named pipe, except `stdio` and `front`: a core on Windows has no SSH
+//! transport, and its front listener is a Windows service of its own (plan, "Windows"). It runs until
+//! `partnerit-core stop` sets its stop event, or Ctrl+C or Ctrl+Break when it was started by hand; a job object ends
+//! every program it started when it ends in any way.
 
 use partnerit_pty::{debug, log, server, set_verbose};
 use std::path::PathBuf;
-#[cfg(unix)]
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -106,10 +110,76 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
 const HELP: &str = "\
 partnerit-core: the PartnerIT core
 
-The core does not run on Windows yet: serve, start, stop and stdio are not available there (a core on Windows is to
-be reached over RDP or WSS).
+Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
+       partnerit-core start [--state-dir <dir>] [settings]
+       partnerit-core stop [--state-dir <dir>]
+       partnerit-core pair [--state-dir <dir>]
+       partnerit-core windows list [--data-dir <dir>]
+       partnerit-core windows revoke <key> [--data-dir <dir>]
+       partnerit-core config show [--on-demand] [settings]
 
-Usage: partnerit-core --version | --help
+  serve                The whole core: terminals (Windows pseudo-consoles), services and the link to a window,
+                       accepted only from the window keys listed in authorized_windows in the data directory, or from
+                       a window that proves the pairing code. One core runs per account: it holds the lock
+                       %LOCALAPPDATA%\\PartnerIT\\core\\core.lock, which names its named pipe (a new name with 128
+                       random bits at every start, open only to this account and only on this computer), and a second
+                       serve ends at once. Its runtime files are in %LOCALAPPDATA%\\PartnerIT\\core\\runtime, its data
+                       in %LOCALAPPDATA%\\PartnerIT\\core unless the data setting names another directory. --state-dir
+                       (with a data directory) names a test or development core instead, with its lock in the state
+                       directory. Runs until partnerit-core stop, Ctrl+C or Ctrl+Break. Every program it started ends
+                       with it, also when it is killed.
+  settings             Each setting is given, strongest first, by its flag, its PARTNERIT_CORE_* variable (read only
+                       by a serve started directly: a core started on demand has the account's own environment
+                       without them), the user's file %APPDATA%\\PartnerIT\\core\\core.toml and the system file
+                       %ProgramData%\\PartnerIT\\core\\core.toml. lock = true in the system file makes every setting
+                       it sets binding. Both files are TOML with the settings' names as keys (--user-config <file> and
+                       --system-config <file> name other files, for tests); a file that cannot be read or understood
+                       stops the core.
+    --wss, --no-wss    Accept links handed over by the front listener (default: off, never on by default;
+                       PARTNERIT_CORE_WSS=0|1). A link over a switched-off transport is refused with the reason.
+    --tls-cert <file>, --tls-key <file>
+                       The WSS certificate of this account's core (PARTNERIT_CORE_TLS_CERT, PARTNERIT_CORE_TLS_KEY).
+    --behind-proxy     Drop the exporter binding, for a core behind a TLS proxy (PARTNERIT_CORE_BEHIND_PROXY=1).
+    --web-local, --no-web-local
+                       Web sessions may run the browser on the operator's machine (default: off;
+                       PARTNERIT_CORE_WEB_LOCAL=0|1).
+    --display, --no-display
+                       Display sessions for GUI programs (default: on; PARTNERIT_CORE_DISPLAY=0|1).
+    --data-dir <dir>   The data directory (PARTNERIT_CORE_DATA; key data).
+    --path <dirs>      The search path (PATH) of the terminals and agents the core starts (PARTNERIT_CORE_PATH; key
+                       path). Default: the account's own PATH.
+    --server <url>     The server mode: the core logs in to this PartnerIT server (the window shows the server's
+                       login page; the core registers itself as a device named <host> (<account>)), keeps and
+                       renews the ticket, and lets work start only with a valid one. Without it the core works in
+                       the standalone mode, with no server and no login (PARTNERIT_CORE_SERVER).
+    --refresh-token key-store|window
+                       Where the core keeps its refresh token: the workstation's key store, or memory with a copy
+                       in the attached window, so that nothing is stored on this computer (the default). The
+                       window's local core uses key-store (PARTNERIT_CORE_REFRESH_TOKEN).
+  start                Attaches to the running core, or starts serve detached (standard streams on NUL, a console of
+                       its own without a window, a new process group, out of the starter's job object when that job
+                       allows it), and prints its pid, its pipe and whether it was started. The core outlives start.
+                       The settings' flags are passed to the serve it starts; a core that already runs keeps the
+                       configuration it was started with.
+  stop                 Stops the running core: it ends every program it started, then exits.
+  pair                 Issues a one-time pairing code (16 characters, valid 10 minutes, five attempts) into the
+                       pairing_code file in the core's runtime directory and prints it; it replaces the code issued
+                       before. Works with or without a running core. While a paired window is attached, a new
+                       pairing must also be confirmed in that window.
+  windows list         Lists the window keys this core accepts, with their labels.
+  windows revoke <key> Removes a window key (the whole key or at least its first 8 characters). The next link with
+                       it is refused, a running core closes its current link within seconds, and the revocation is
+                       an audit record shown to the next window that attaches.
+
+  config show          Prints the effective value of every setting and where it comes from. It reads the
+                       variables as a serve started directly does; --on-demand shows what a core started on demand
+                       has (the files and the flags only).
+
+  A core on Windows has no SSH transport (no stdio command): a window on this computer links it over its named pipe,
+  a window on another computer over RDP or WSS.
+
+  --verbose            Log connections and lifetime events (never terminal content).
+  --version, --help
 ";
 
 /// The options that need no subcommand: `--version` and `--help`.
@@ -166,8 +236,50 @@ fn stop_signals() -> Option<impl std::future::Future<Output = &'static str>> {
     })
 }
 
-/// How long `partnerit-core stop` waits for the core to end its programs and exit.
+/// Windows: resolves with the name of the first console event that asks the core to stop (a core run by hand).
+#[cfg(windows)]
+fn stop_signals() -> Option<impl std::future::Future<Output = &'static str>> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+    let (Ok(mut c), Ok(mut b), Ok(mut x)) = (ctrl_c(), ctrl_break(), ctrl_close()) else {
+        return None;
+    };
+    Some(async move {
+        tokio::select! {
+            _ = c.recv() => "Ctrl+C",
+            _ = b.recv() => "Ctrl+Break",
+            _ = x.recv() => "the console closing",
+        }
+    })
+}
+
+/// Windows: the core's stop event, named after its pipe (`partnerit_link::start::stop_event_name`), which
+/// `partnerit-core stop` sets; resolves when it is set. Made before the lock names the pipe, so a `stop` that reads the
+/// name finds the event.
+#[cfg(windows)]
+fn stop_event(socket: &std::path::Path) -> Result<impl std::future::Future<Output = &'static str>, String> {
+    let name = partnerit_link::start::stop_event_name(socket);
+    let event = partnerit_pipe::Event::create(&name).map_err(|e| format!("the core's stop event {name} could not be made: {e}"))?;
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    std::thread::Builder::new()
+        .name("partnerit-core-stop".into())
+        .spawn(move || {
+            event.wait();
+            let _ = tx.send(());
+        })
+        .map_err(|e| format!("the core's stop event could not be watched: {e}"))?;
+    Ok(async move {
+        let _ = rx.await;
+        "partnerit-core stop"
+    })
+}
+
+/// Unix: `partnerit-core stop` sends SIGTERM ([`stop_signals`]).
 #[cfg(unix)]
+fn stop_event(_socket: &std::path::Path) -> Result<std::future::Pending<&'static str>, String> {
+    Ok(std::future::pending())
+}
+
+/// How long `partnerit-core stop` waits for the core to end its programs and exit.
 const STOP_TIME_LIMIT: Duration = Duration::from_secs(60);
 
 /// The value of `flag` among `args` (an absolute path) when given, and the arguments that are not it.
@@ -199,7 +311,6 @@ fn no_more(rest: &[String]) -> Result<(), String> {
 }
 
 /// The arguments of `serve`, `start` and `config show`.
-#[cfg(unix)]
 struct ServeArgs {
     /// `--state-dir`: a test or development core (it needs a data directory too).
     state_dir: Option<PathBuf>,
@@ -220,12 +331,10 @@ struct ServeArgs {
 }
 
 /// The value of `flag` among `args` (an absolute path) when given, and the arguments that are not it.
-#[cfg(unix)]
 fn path_flag(args: Vec<String>, flag: &str) -> Result<(Option<PathBuf>, Vec<String>), String> {
     dir_flag(args, flag)
 }
 
-#[cfg(unix)]
 fn serve_args(args: Vec<String>) -> Result<ServeArgs, String> {
     use partnerit_core::config::{Files, Layer};
     let (state_dir, rest) = dir_flag(args, "--state-dir")?;
@@ -294,34 +403,21 @@ fn serve_args(args: Vec<String>) -> Result<ServeArgs, String> {
 
 /// The effective configuration of a core started on demand (the files and the flags) or, with `environment`, of a core
 /// started directly.
-#[cfg(unix)]
 fn effective(args: &ServeArgs, environment: bool) -> Result<partnerit_core::config::Effective, String> {
     let var = |k: &str| std::env::var(k).ok();
     partnerit_core::config::Effective::load(&args.files, &args.flags, environment.then_some(&var as &dyn Fn(&str) -> Option<String>))
 }
 
 /// The state directory of the account's core (the running core's, else the next one's).
-#[cfg(unix)]
 fn account_state_dir() -> Result<PathBuf, String> {
     partnerit_core::places::Places::account_state_dir().map_err(|e| format!("the core's state directory could not be found: {e}"))
 }
 
-#[cfg(windows)]
-fn account_state_dir() -> Result<PathBuf, String> {
-    Err("--state-dir is required on Windows; see --help".into())
-}
-
 /// The data directory of the account's core: the one the configuration files name, else the fixed one.
-#[cfg(unix)]
 fn account_data_dir() -> Result<PathBuf, String> {
     let files = partnerit_core::config::Files::account();
     let configured = partnerit_core::config::Effective::load(&files, &Default::default(), None)?;
     partnerit_core::places::Places::account_with_data(configured.data()).map(|p| p.data_dir).map_err(|e| format!("the core's data directory could not be found: {e}"))
-}
-
-#[cfg(windows)]
-fn account_data_dir() -> Result<PathBuf, String> {
-    Err("--data-dir is required on Windows; see --help".into())
 }
 
 fn exit_code(r: Result<(), String>) -> i32 {
@@ -383,7 +479,6 @@ fn windows_main() -> i32 {
 }
 
 /// `partnerit-core config show [--on-demand] [setting flags]`: the effective values and where each comes from.
-#[cfg(unix)]
 fn config_main() -> i32 {
     exit_code((|| {
         let mut args = args_after(2)?;
@@ -409,32 +504,7 @@ fn config_main() -> i32 {
     })())
 }
 
-#[cfg(windows)]
-fn config_main() -> i32 {
-    log("config is not available on Windows yet");
-    2
-}
-
-#[cfg(windows)]
-fn serve_main() -> i32 {
-    log("serve is not available on Windows yet: the core's named pipe is still to come");
-    2
-}
-
-#[cfg(windows)]
-fn start_main() -> i32 {
-    log("start is not available on Windows yet: the core's named pipe is still to come");
-    2
-}
-
-#[cfg(windows)]
-fn stop_main() -> i32 {
-    log("stop is not available on Windows yet: the core's named pipe is still to come");
-    2
-}
-
 /// The services' test hooks of a core built with the test driver: the guard's wait the run asks for.
-#[cfg(unix)]
 #[cfg(feature = "test-driver")]
 fn test_hooks(args: &ServeArgs) -> partnerit_services::services::TestHooks {
     let mut hooks = partnerit_services::services::TestHooks::default();
@@ -444,14 +514,12 @@ fn test_hooks(args: &ServeArgs) -> partnerit_services::services::TestHooks {
     hooks
 }
 
-#[cfg(unix)]
 #[cfg(not(feature = "test-driver"))]
 fn test_hooks(_args: &ServeArgs) -> partnerit_services::services::TestHooks {
     Default::default()
 }
 
 /// `partnerit-core serve`: the core of the account (or of the given directories) for as long as it is not stopped.
-#[cfg(unix)]
 fn serve_main() -> i32 {
     use partnerit_core::daemon;
     use partnerit_services::rt;
@@ -493,6 +561,11 @@ fn serve_main() -> i32 {
     };
     daemon::log_to_file_when_detached(&places.lock_dir);
     daemon::not_dumpable();
+    // Windows: every program the core starts from now on ends with it, also when it is killed.
+    #[cfg(windows)]
+    if let Err(e) = partnerit_pty::pty::end_programs_with_this_process() {
+        log(&format!("the core's job object could not be made, so its programs may outlive a crash of the core: {e}"));
+    }
     // A test core's own `HOME` (`--test-home`), before the search path and the runtime read the environment.
     #[cfg(feature = "test-driver")]
     if let Some(home) = &args.home {
@@ -508,7 +581,14 @@ fn serve_main() -> i32 {
     }
     // The search path of the terminals and the agent launches: the `path` setting, else the account's login shell (the
     // starter's fixed path stays when the shell fails). Before the runtime starts threads: it changes this process's PATH.
+    #[cfg(unix)]
     log(&partnerit_core::search_path::apply(config.path()));
+    // Windows: the account's own PATH, which the core's environment already has, unless the `path` setting names one.
+    #[cfg(windows)]
+    if let Some(path) = config.path() {
+        std::env::set_var("PATH", path);
+        log("the PATH is the `path` setting");
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
     rt::set(runtime.handle().clone());
     // The programs of the core's terminals get the account's usual environment, not the variables of whoever started
@@ -546,6 +626,14 @@ fn serve_main() -> i32 {
             return 1;
         }
     };
+    let stopped = match stop_event(program.socket()) {
+        Ok(s) => s,
+        Err(e) => {
+            log(&e);
+            program.stop_blocking();
+            return 1;
+        }
+    };
     if let Err(e) = lock.publish(program.socket()) {
         log(&format!("the core's socket could not be named in {}: {e}", lock.path().display()));
         program.stop_blocking();
@@ -572,6 +660,7 @@ fn serve_main() -> i32 {
         };
         tokio::select! {
             why = signals => why,
+            why = stopped => why,
             _ = program.stop_requested() => "the window changed the work mode",
         }
     });
@@ -583,7 +672,6 @@ fn serve_main() -> i32 {
 }
 
 /// `partnerit-core start`: attaches to the running core or starts it detached, prints its pid and socket, and exits.
-#[cfg(unix)]
 fn start_main() -> i32 {
     exit_code((|| {
         let args = serve_args(args_after(2)?)?;
@@ -625,7 +713,7 @@ fn stdio_main() -> i32 {
 
 #[cfg(windows)]
 fn stdio_main() -> i32 {
-    log("stdio is not available on Windows: a core on Windows is reached over RDP or WSS");
+    log("stdio is not available on Windows: a core on Windows has no SSH transport; it is linked over its named pipe on this computer, over RDP or WSS from another");
     2
 }
 
@@ -657,6 +745,43 @@ fn stop_main() -> i32 {
             }
         }
         let deadline = std::time::Instant::now() + STOP_TIME_LIMIT;
+        while read()? != Holder::None {
+            if std::time::Instant::now() >= deadline {
+                return Err(format!("the core (pid {pid}) did not stop within {STOP_TIME_LIMIT:?}"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!("stopped {pid}");
+        Ok(())
+    })())
+}
+
+/// `partnerit-core stop [--state-dir <dir>]` on Windows: sets the running core's stop event and waits until it has
+/// ended its programs and exited. A core that has not named its pipe yet is waited for first.
+#[cfg(windows)]
+fn stop_main() -> i32 {
+    use partnerit_link::start::{probe, Holder};
+    exit_code((|| {
+        let (state_dir, rest) = dir_flag(args_after(2)?, "--state-dir")?;
+        no_more(&rest)?;
+        let lock_dir = match state_dir {
+            Some(d) => d,
+            None => partnerit_core::places::Places::account().map_err(|e| format!("the account's places could not be found: {e}"))?.lock_dir,
+        };
+        let read = || probe(&lock_dir).map_err(|e| format!("the core's lock in {} could not be read: {e}", lock_dir.display()));
+        let deadline = std::time::Instant::now() + STOP_TIME_LIMIT;
+        let (pid, socket) = loop {
+            match read()? {
+                Holder::None => {
+                    eprintln!("No core runs.");
+                    return Ok(());
+                }
+                Holder::Ready { pid, socket } => break (pid, socket),
+                Holder::Starting { .. } if std::time::Instant::now() >= deadline => return Err(format!("the core did not name its pipe within {STOP_TIME_LIMIT:?}")),
+                Holder::Starting { .. } => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
+        partnerit_pipe::Event::set(&partnerit_link::start::stop_event_name(&socket)).map_err(|e| format!("the core (pid {pid}) could not be asked to stop: {e}"))?;
         while read()? != Holder::None {
             if std::time::Instant::now() >= deadline {
                 return Err(format!("the core (pid {pid}) did not stop within {STOP_TIME_LIMIT:?}"));

@@ -41,11 +41,11 @@ PartnerIT is in pre-release: v0.1.1 is published on GitHub Releases (Linux packa
 for Apple silicon and the server's container image), and it can be built from source. On Linux, SSH work, approvals, secret redaction and the
 audit log work in the window, with the server or without it. Remote desktops (RDP, VNC) and the built-in browser are
 in progress: built and tested against local test containers, never run against a real Windows or macOS server or a
-real web panel. There is no Windows build of the window to install yet: the window's source compiles on Windows (a debug
-build on a Windows 11 virtual machine) and the PartnerIT core runs there (ConPTY and a named pipe, tested on that machine
-through its own tests, not yet from the window), but the agents' connection to the window and the SSH password prompt
-have no Windows implementation, so they report "not supported on Windows yet". The macOS image has not been tested on
-a Mac.
+real web panel. There is no Windows build of the window to install yet. The PartnerIT core runs on Windows (tested on a
+Windows 11 virtual machine): it starts on demand, listens on a named pipe only the account can open, runs its terminals
+on ConPTY, and its SSH password prompt works over a named pipe too. The agents' connection to the core is built on
+named pipes there as well, but launching an agent on Windows is not implemented yet and is refused with that reason. The window on Windows is in progress. The macOS image
+has not been tested on a Mac.
 
 ## What it does
 
@@ -547,7 +547,7 @@ partnerit-app  (Tauri 2: Rust + Vue 3)
 partnerit-core  (Rust, one program: `partnerit-core serve`, one per account, started on demand)
 ├── pseudo-terminals · screen models (in the same process, over an in-process stream)
 ├── the services of partnerit-app/crates/services
-└── the link to a window: one private Unix socket, window keys paired into authorized_windows
+└── the link to a window: one private Unix socket (a named pipe on Windows), window keys paired into authorized_windows
 
 partnerit-server  (Nuxt 4 + Drizzle + PostgreSQL)
 └── OAuth 2.0 authorization server · users and roles · synchronisation intake · manager views
@@ -578,6 +578,17 @@ core started on demand reads the files alone, and `partnerit-core config show` p
 default. Every program the core starts ends with the core,
 also when the core is killed (the terminals' hangup, `PR_SET_PDEATHSIG` on each program, and a sweep of what is left at
 the next start). The welcome tells the window whether the core outlives the account's logout (`outlives_logout`).
+
+On Windows the lock is `%LOCALAPPDATA%\PartnerIT\core\core.lock`. It names the core's named pipe, which gets a new
+name with 128 random bits at every start and opens only to the account and only on that computer; a window and the
+helper programs also check that the pipe's server runs as the account. The runtime files are in
+`%LOCALAPPDATA%\PartnerIT\core\runtime`, the data in `%LOCALAPPDATA%\PartnerIT\core` (or the directory the `data`
+setting names), and the configuration files are `%APPDATA%\PartnerIT\core\core.toml` and
+`%ProgramData%\PartnerIT\core\core.toml`. A core started on demand has no window and its log goes to `core.log` next
+to the lock. `partnerit-core stop` sets the core's stop event; a job object ends every program the core started when
+the core ends in any way, also when it is killed. A core on Windows has no SSH transport (no `partnerit-core stdio`):
+a window on the same computer links it over its pipe, and windows on other computers are to reach it over RDP or WSS,
+which are still to come there.
 
 WSS links reach a jumphost's cores through one port, the *front listener* (`partnerit-core front`, the system service
 `partnerit-core-front.service`), which the core's Linux package installs disabled; it is the only service of PartnerIT.
@@ -710,8 +721,9 @@ the code with `auth.complete_delegated` (`crates/link/PROTOCOL.md`, section 5.6)
 Status: in progress. The core runs on Linux, started on demand, in the standalone mode and, with `--server`, in the
 server mode with its own login and single sign-on by delegation, and the window works as its client with its login
 view, linking several cores at once and keeping a copy of each remote core's refresh token; the window's pairing
-dialog, pairing over RDP, X11 forwarding over SSH, the views of the window's list of cores, and the core on Windows are
-still to come.
+dialog, pairing over RDP, X11 forwarding over SSH and the views of the window's list of cores are still to come. On
+Windows the core runs on its named pipe (see above); its WSS front listener and the RDP transport are still to come
+there.
 
 The services live in one library without a window, `partnerit-app/crates/services` (`partnerit-services`): the MCP
 host and its tools, the approval gate, the audit log, the leases, secret detection, the SSH, RDP, VNC and web sessions,
@@ -1107,7 +1119,7 @@ Status: in progress until the first workflow run and a test of the `.deb` on a r
 This machine's system is built locally; the others are built by the GitHub Actions workflow `.github/workflows/release.yml`,
 which the script starts and waits for (the commit must be on `origin/main`). The Tauri CLI (`cargo install tauri-cli
 --version '^2' --locked`) is needed for the window. The window is **in progress for Windows**: the script reports it as
-blocked there (the agent-launch helpers are Unix-only and the `bd` sidecar is not packaged for Windows), and the Windows
+blocked there (launching an agent is not implemented on Windows and the `bd` sidecar is not packaged for Windows), and the Windows
 job of the workflow builds the PartnerIT core alone, as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip`.
 macOS installers are not signed. `--publish` refuses to run when the working tree is dirty, the commit is not on
 `origin/main` or the version is not greater than the last tag.

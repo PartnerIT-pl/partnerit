@@ -198,16 +198,16 @@ async fn on_the_local_transport_the_window_pairs_by_itself() {
         }
     });
     let key = WindowKeyPair::generate().unwrap();
-    let (welcomed, _end, _q) = link_local(&socket, &hello(&key), Options::default()).await.expect("linked");
+    let (welcomed, _end, _q) = link_local(&socket, dir.path(), &hello(&key), Options::default()).await.expect("linked");
     assert!(welcomed.paired, "the first link paired");
     assert!(keys.accepts(&key.public()));
     assert!(!dir.path().join(pairing::CODE_FILE).exists(), "the code it issued is spent");
-    let (welcomed, _end2, _q2) = link_local(&socket, &hello(&key), Options::default()).await.expect("linked again");
+    let (welcomed, _end2, _q2) = link_local(&socket, dir.path(), &hello(&key), Options::default()).await.expect("linked again");
     assert!(!welcomed.paired, "the second link needs no pairing");
 
     // A socket in a directory others can enter is not this account's core.
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let e = link_local(&socket, &hello(&key), Options::default()).await.unwrap_err();
+    let e = link_local(&socket, dir.path(), &hello(&key), Options::default()).await.unwrap_err();
     assert_eq!(e.code(), "foreign_core", "{e}");
     core.abort();
 }

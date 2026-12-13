@@ -140,9 +140,13 @@ its proof of the code. With the switch off the core closes a handed connection b
 Status: in progress. `serve`, `start`, `stop`, `pair` and `windows` work on Linux in the standalone mode and in the
 server mode; `stdio` carries a link over SSH (the window runs `ssh -T <account>@<jumphost> partnerit-core stdio`) and a
 window pairs on the local socket, over WSS and over its SSH login. Still to come: single sign-on by delegation, pairing
-over RDP, X11 forwarding, the core on Windows (the named pipe, the lock and the detached start there), and the window as a client
+over RDP, X11 forwarding, and the window as a client
 of the core (the window still runs the services in its own process). macOS is expected to work and is not verified; it
-has no `PR_SET_PDEATHSIG`, so there only the hangup ends a killed core's programs.
+has no `PR_SET_PDEATHSIG`, so there only the hangup ends a killed core's programs. On Windows `serve`, `start`, `stop`,
+`pair`, `windows` and `config show` work (tested on a Windows 11 virtual machine): the lock and the runtime files under
+`%LOCALAPPDATA%\PartnerIT\core`, a named pipe with a random name that only the account can open, the start detached
+from the starter's console and job, `stop` through the core's stop event, and a job object that ends the core's
+programs with it. There is no `stdio` (no SSH transport) and no `front` on Windows.
 
 The terminal protocol of [PROTOCOL.md](PROTOCOL.md) is served inside the program, over an in-memory stream, for the
 services; there is no separate pseudo-terminal process. Windows runs on ConPTY (`partnerit-app/crates/pty/src/pty/windows.rs`);
@@ -177,7 +181,9 @@ the refused steps, and that `core_end_all` ends the session while the services s
 in `tests/` serve the pseudo-terminal library in the test's own process, in a private temporary directory, and drive it
 with the application's own client library (a development dependency by path, named once in `Cargo.toml`). They cover the
 methods, the attach stream and flow control, several viewers of one terminal under continuous output and the events.
-They are Unix-only; on Windows `tests/windows.rs` covers a PowerShell session (write, read, resize, kill), `cmd.exe` by
-`argv` with its exit code and last output, and `server.stop`. On Windows build and test
+`tests/pairing.rs`, `tests/login.rs`, `tests/wss.rs` and the link tests of `tests/link.rs` also run on Windows, over the
+core's named pipe; the tests that run `sh` in a terminal and the rest are Unix-only, and on Windows `tests/windows.rs`
+covers a PowerShell session (write, read, resize, kill), `cmd.exe` by `argv` with its exit code and last output, and
+`server.stop`. On Windows build and test
 from a Developer PowerShell or Git Bash with the MSVC toolchain (`cargo test --manifest-path partnerit-app/Cargo.toml -p partnerit-pty -p partnerit-core`). `echo_round_trip_is_fast` prints the measured key-echo
 latency (`cargo test --test attach echo_round_trip -- --nocapture`).

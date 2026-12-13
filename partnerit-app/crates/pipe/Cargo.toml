@@ -1,0 +1,31 @@
+[package]
+name = "partnerit-pipe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Windows named pipes and events that only this user can open: the core's link, the askpass endpoint and the agents' socket, with their peer checks"
+
+# Empty on every other system: the Unix side uses private Unix sockets.
+[features]
+default = ["tokio"]
+# The asynchronous server and client (the core and the window). The helpers use only the blocking client and leave it
+# out, so they stay small.
+tokio = ["dep:tokio"]
+
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1", features = ["net", "time", "rt"], optional = true }
+getrandom = "0.3"
+# The version tokio already uses.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "time", "net"] }

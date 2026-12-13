@@ -164,6 +164,8 @@ async fn paint_of(window: &WindowEnd, id: &str, history: u32) -> (String, partne
     (String::from_utf8_lossy(&paint).into_owned(), stream)
 }
 
+// The terminal runs a `sh` script; tests/windows.rs covers the terminals on Windows.
+#[cfg(unix)]
 #[test]
 fn a_terminal_attached_again_after_a_resume_is_painted_with_its_history() {
     let core = Core::start(Default::default());
@@ -268,6 +270,8 @@ fn only_a_listed_window_key_gets_a_link() {
     core.stop();
 }
 
+// The terminal runs a `sh` script; tests/windows.rs covers the terminals on Windows.
+#[cfg(unix)]
 #[test]
 fn a_terminal_is_a_byte_stream_with_its_paint_first() {
     let core = Core::start(Default::default());

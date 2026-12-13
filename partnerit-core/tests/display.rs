@@ -3,6 +3,8 @@
 //! a desktop view (`view.open`, `kind: "display"`) and "end all" ends. The display session needs TigerVNC's `Xvnc`
 //! on this computer; without it the second test checks the refusal the terminal carries and prints SKIP for the rest.
 //! The X server picks a free display number itself: nobody's own display is touched.
+// X11 display sessions and `sh` terminals: Unix only.
+#![cfg(unix)]
 
 mod program;
 

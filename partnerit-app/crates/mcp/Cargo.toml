@@ -30,6 +30,10 @@ time = { version = "0.3", default-features = false, features = ["std"] }
 # Image content of tool results (work package 2.2); the version already in the lock file.
 base64 = "0.22"
 
+# The agents' named pipe on Windows (src/server.rs).
+[target.'cfg(windows)'.dependencies]
+partnerit-pipe = { path = "../pipe" }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
 tempfile = "3"

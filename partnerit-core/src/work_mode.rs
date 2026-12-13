@@ -230,8 +230,11 @@ mod tests {
         let back: toml::Table = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(back.get("ssh"), Some(&toml::Value::Boolean(false)));
         assert!(!back.contains_key("server") && !back.contains_key("refresh_token"));
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         // What the core's own reader makes of it.
         assert!(crate::config::File::read(&file, false).is_ok());
     }

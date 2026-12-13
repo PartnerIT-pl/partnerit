@@ -819,7 +819,7 @@ impl CoreLink {
                 // A key revoked while the link was down stays revoked: linking again never pairs.
                 partnerit_link::link_local_paired_only(&attached.socket, &hello, Options::default()).await
             } else {
-                partnerit_link::link_local(&attached.socket, &hello, Options::default()).await
+                partnerit_link::link_local(&attached.socket, &attached.pairing_dir, &hello, Options::default()).await
             };
             let (welcomed, end, questions) = linked.map_err(|e| failed(e.code(), e.to_string()))?;
             let mode = match end.call(crate::app_state::CORE_WORK_MODE, &RawValue::from_string("null".into()).expect("valid")).await {

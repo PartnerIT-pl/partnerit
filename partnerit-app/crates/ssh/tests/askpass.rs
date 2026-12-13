@@ -1,7 +1,6 @@
 //! The askpass endpoint and the real `partnerit-askpass` helper, without `ssh`: the protocol, prompt classification on the way,
 //! the remembered cancel (job-8vg.12), unknown tokens, and questions dropped when their launch or helper goes away.
-// Unix-only test: Unix permissions, sockets or signals (job-8vg.26).
-#![cfg(unix)]
+// On Windows the endpoint is a named pipe (`partnerit_pipe`); the same cases run there.
 
 mod common;
 
@@ -11,7 +10,22 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+
+/// A raw connection to the endpoint, as a helper makes it.
+#[cfg(unix)]
+type Raw = tokio::net::UnixStream;
+#[cfg(windows)]
+type Raw = tokio::net::windows::named_pipe::NamedPipeClient;
+
+#[cfg(unix)]
+async fn open_raw(sock: &std::path::Path) -> Raw {
+    Raw::connect(sock).await.unwrap()
+}
+
+#[cfg(windows)]
+async fn open_raw(sock: &std::path::Path) -> Raw {
+    partnerit_pipe::connect(sock.to_str().unwrap()).await.unwrap().0
+}
 
 #[derive(Default)]
 struct Events(Mutex<Vec<(Option<PromptKind>, &'static str)>>);
@@ -96,14 +110,14 @@ async fn helper_answers_by_kind_and_a_cancel_is_remembered() {
     assert_eq!(svc.launches(), 0);
 }
 
-async fn raw_request(sock: &std::path::Path, token: &str, prompt: &str) -> UnixStream {
-    let mut s = UnixStream::connect(sock).await.unwrap();
+async fn raw_request(sock: &std::path::Path, token: &str, prompt: &str) -> Raw {
+    let mut s = open_raw(sock).await;
     let req = serde_json::json!({"v": 1, "token": token, "kind": "secret", "prompt": prompt, "pid": 1, "ppid": 1});
     s.write_all(format!("{req}\n").as_bytes()).await.unwrap();
     s
 }
 
-async fn read_reply(s: UnixStream) -> Option<serde_json::Value> {
+async fn read_reply(s: Raw) -> Option<serde_json::Value> {
     let mut line = String::new();
     let n = tokio::time::timeout(Duration::from_secs(5), BufReader::new(s).read_line(&mut line)).await.expect("reply in time").ok()?;
     (n > 0).then(|| serde_json::from_str(&line).unwrap())

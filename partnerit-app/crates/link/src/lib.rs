@@ -41,6 +41,9 @@
 //! The window side also keeps the window key: one Ed25519 pair per window installation, made at first use, its secret
 //! half in the workstation's key store ([`WindowKeyPair::load_or_create`], [`WindowKeyStore`]).
 //!
+//! The local transport runs over the core's private Unix socket, or on Windows over its named pipe that only the
+//! account can open (`partnerit_pipe`).
+//!
 //! Both ends ([`CoreEnd`], [`WindowEnd`]) run over any `AsyncRead + AsyncWrite` (a Unix socket, a named pipe, ssh's
 //! standard streams, a TLS stream, an RDP virtual channel) inside a tokio runtime, and depend on no window: the core
 //! program, the window and a headless test client use them alike.
@@ -51,18 +54,15 @@ mod flow;
 pub mod frame;
 mod handshake;
 mod key;
-#[cfg(unix)]
 mod local;
 #[cfg(unix)]
 pub mod login_path;
 mod msg;
 mod pace;
 pub mod pairing;
-#[cfg(unix)]
 pub mod process;
 mod relay_proxy;
 mod sched;
-#[cfg(unix)]
 pub mod start;
 #[cfg(unix)]
 pub mod stdio;
@@ -81,9 +81,7 @@ pub use crate::handshake::{
     MAX_HANDSHAKE_MESSAGE, MAX_KEY_CHANGES, VERSION, WINDOW_TIME_LIMIT,
 };
 pub use crate::key::{delegation_message, DelegationSignature, WindowKey, WindowKeyPair, WindowKeyStore, DELEGATION_V1};
-#[cfg(unix)]
 pub use crate::local::{link_local, link_local_paired_only};
-#[cfg(unix)]
 pub use crate::start::{attach_or_start, Attached, CoreLock, Places};
 pub use crate::pairing::{CodeFile, PairingCode};
 pub use crate::relay_proxy::{ProxyDecision, ProxyLog, ProxyTexts, RelayProxy, MAX_HEAD as PROXY_MAX_HEAD};

@@ -5,7 +5,7 @@
 //! - the services (`partnerit_services`): SSH, RDP, VNC and web sessions, agents, the approval gate, the audit log,
 //!   the knowledge base, synchronisation;
 //! - the link to a window (`partnerit_link`, `partnerit-app/crates/link/PROTOCOL.md`) on a private socket in the state
-//!   directory, accepted only from a window key listed in `authorized_windows` in the data directory
+//!   directory (on Windows a named pipe only the account can open, with a new random name at every start), accepted only from a window key listed in `authorized_windows` in the data directory
 //!   ([`authorized`]), or from a window that proves the one-time pairing code in the state directory
 //!   (`partnerit_link::pairing`). A pairing while another window is attached must be confirmed in that window
 //!   ([`link_ui::LinkUi::confirm_pairing`]); every pairing and revocation is an audit record and is listed in the
@@ -37,7 +37,6 @@ pub mod leftovers;
 pub mod link_ui;
 pub mod login;
 pub mod logind;
-#[cfg(unix)]
 pub mod places;
 pub mod requests;
 #[cfg(unix)]
@@ -75,6 +74,18 @@ const SWEEP_PERIOD: Duration = Duration::from_secs(2);
 
 /// The socket's file name in the state directory.
 pub const SOCKET: &str = "core.sock";
+
+/// Where the core listens: the socket in the state directory; on Windows a named pipe with 128 random bits in its name
+/// (`partnerit_pipe`), which the lock names for every starter.
+fn endpoint(state_dir: &Path) -> PathBuf {
+    #[cfg(unix)]
+    return state_dir.join(SOCKET);
+    #[cfg(windows)]
+    {
+        let _ = state_dir;
+        PathBuf::from(partnerit_pipe::random_name("partnerit-core"))
+    }
+}
 
 /// What a core is started with.
 pub struct Settings {
@@ -188,7 +199,7 @@ impl Program {
         }
         let commands = Commands { services: services.clone(), manager: manager.clone(), gate, facets: Arc::new(FacetCache::default()) };
 
-        let socket = state_dir.join(SOCKET);
+        let socket = endpoint(&state_dir);
         let (listener, guard) = partnerit_pty::socket::bind_private(&socket).map_err(io::Error::other)?;
         let sessions = window_session::WindowSessions::new(ui.clone(), services.clone());
         let keys = Keys {

@@ -177,12 +177,13 @@ pub async fn one_cli_state(cli: CliKind, env: BTreeMap<String, String>) -> Resul
 /// `PATH`: the host's peer check accepts only these files.
 pub fn bridges(exe: Option<&Path>) -> (PathBuf, PathBuf) {
     let dir = exe.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/nonexistent"));
-    (dir.join("partnerit-mcp-bridge"), dir.join("partnerit-hook-bridge"))
+    bridges_in(&dir)
 }
 
-/// The MCP and hook bridges in `dir` (the directory of the program's executable).
+/// The MCP and hook bridges in `dir` (the directory of the program's executable), with `.exe` on Windows.
 pub fn bridges_in(dir: &Path) -> (PathBuf, PathBuf) {
-    (dir.join("partnerit-mcp-bridge"), dir.join("partnerit-hook-bridge"))
+    let exe = std::env::consts::EXE_SUFFIX;
+    (dir.join(format!("partnerit-mcp-bridge{exe}")), dir.join(format!("partnerit-hook-bridge{exe}")))
 }
 
 /// The working directory the user chose: empty means the home directory, `~` and `~/…` are under it; the result must

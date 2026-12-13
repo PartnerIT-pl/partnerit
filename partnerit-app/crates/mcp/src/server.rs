@@ -18,10 +18,9 @@
 //!
 //! The socket lives in a directory with mode 0700 and has mode 0600.
 //!
-//! Windows: the socket, the peer check and the connection handling are Unix-only (`cfg(unix)`). On Windows [`serve`]
-//! returns an `Unsupported` error, so the window builds there and says that agent launching is not supported yet; the
-//! named-pipe transport with a client token check is job-8vg.26. The wire handling stays compiled but unused there.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+//! Windows: a named pipe with a random name instead of the socket, which only this user can open and whose clients
+//! must run as this user (`partnerit_pipe`, the counterpart of `SO_PEERCRED`); the peer's executable comes from its
+//! process (`QueryFullProcessImageNameW`). The wire format is the same.
 
 use crate::host::Host;
 use crate::launch::CliKind;
@@ -39,9 +38,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 #[cfg(unix)]
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::UnixListener;
 use tokio::task::JoinSet;
 
 /// Longest preamble line.
@@ -70,6 +69,13 @@ pub struct PeerCheck {
     pub mcp_exe: Option<PathBuf>,
     /// When set, a hook peer must run this executable.
     pub hook_exe: Option<PathBuf>,
+}
+
+/// What the server knows of a connected peer before it reads anything.
+struct Peer {
+    /// The peer runs as the user of the application.
+    same_user: bool,
+    pid: Option<i32>,
 }
 
 /// A running server. Dropping it stops accepting connections and removes the socket file.
@@ -113,9 +119,13 @@ pub fn serve(host: Arc<Host>, dir: &Path, check: PeerCheck) -> io::Result<Server
             tokio::select! {
                 r = listener.accept() => {
                     let Ok((stream, _)) = r else { continue };
+                    let Ok(cred) = stream.peer_cred() else { continue };
+                    // SAFETY: geteuid has no preconditions and cannot fail.
+                    let peer = Peer { same_user: same_user(cred.uid(), unsafe { libc::geteuid() }), pid: cred.pid() };
+                    let (read, write) = stream.into_split();
                     let host = host.clone();
                     let check = check.clone();
-                    conns.spawn(async move { connection(host, stream, &check).await });
+                    conns.spawn(async move { connection(host, read, write, peer, &check).await });
                 }
                 Some(_) = conns.join_next(), if !conns.is_empty() => {}
             }
@@ -124,10 +134,36 @@ pub fn serve(host: Arc<Host>, dir: &Path, check: PeerCheck) -> io::Result<Server
     Ok(ServerHandle { socket, accept })
 }
 
-/// Windows has no Unix socket with peer credentials: the helpers cannot reach the application yet (job-8vg.26).
-#[cfg(not(unix))]
-pub fn serve(_host: Arc<Host>, _dir: &Path, _check: PeerCheck) -> io::Result<ServerHandle> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "the agent socket is not supported on Windows yet"))
+/// Windows: makes `dir` (the launches' private directory) and listens on a named pipe with a new random name, which
+/// [`ServerHandle::socket_path`] gives (see the module).
+#[cfg(windows)]
+pub fn serve(host: Arc<Host>, dir: &Path, check: PeerCheck) -> io::Result<ServerHandle> {
+    std::fs::create_dir_all(dir)?;
+    let m = std::fs::symlink_metadata(dir)?;
+    if !m.is_dir() || m.file_type().is_symlink() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the socket directory is not a directory"));
+    }
+    let name = partnerit_pipe::random_name("partnerit-agents");
+    let mut listener = partnerit_pipe::Listener::bind(&name)?;
+    let check = Arc::new(check);
+    let accept = tokio::spawn(async move {
+        let mut conns = JoinSet::new();
+        loop {
+            tokio::select! {
+                r = listener.accept() => {
+                    // The listener admits only clients that run as this user.
+                    let Ok((pipe, pid)) = r else { continue };
+                    let peer = Peer { same_user: true, pid: i32::try_from(pid).ok() };
+                    let (read, write) = tokio::io::split(pipe);
+                    let host = host.clone();
+                    let check = check.clone();
+                    conns.spawn(async move { connection(host, read, write, peer, &check).await });
+                }
+                Some(_) = conns.join_next(), if !conns.is_empty() => {}
+            }
+        }
+    });
+    Ok(ServerHandle { socket: PathBuf::from(name), accept })
 }
 
 #[cfg(unix)]
@@ -199,29 +235,30 @@ fn peer_exe(pid: Option<i32>) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_vec(buf)))
 }
 
+/// Windows: the executable of the peer's process.
+#[cfg(windows)]
+fn peer_exe(pid: Option<i32>) -> Option<PathBuf> {
+    partnerit_pipe::process_image(u32::try_from(pid?).ok()?).ok()
+}
+
 /// The peer must run as the user of the application.
 #[cfg(unix)]
 fn same_user(peer_uid: u32, me: u32) -> bool {
     peer_uid == me
 }
 
-#[cfg(unix)]
 fn exe_matches(expected: &Option<PathBuf>, pid: Option<i32>) -> bool {
     let Some(expected) = expected else { return true };
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     peer_exe(pid).is_some_and(|actual| canon(&actual) == canon(expected))
 }
 
-#[cfg(unix)]
-async fn connection(host: Arc<Host>, stream: UnixStream, check: &PeerCheck) {
-    let cred = match stream.peer_cred() {
-        Ok(c) => c,
-        Err(_) => return,
-    };
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    let me = unsafe { libc::geteuid() };
-    let (read, mut write) = stream.into_split();
-    if !same_user(cred.uid(), me) {
+async fn connection<R, W>(host: Arc<Host>, read: R, mut write: W, peer: Peer, check: &PeerCheck)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    if !peer.same_user {
         host.record_refused("unknown", "the peer runs as another user");
         reply(&mut write, json!({"ok": false, "error": "refused: the peer runs as another user"})).await;
         return;
@@ -251,7 +288,7 @@ async fn connection(host: Arc<Host>, stream: UnixStream, check: &PeerCheck) {
     }
     match pre.role.as_str() {
         "mcp" => {
-            if !exe_matches(&check.mcp_exe, cred.pid()) {
+            if !exe_matches(&check.mcp_exe, peer.pid) {
                 host.record_refused("mcp", "the peer is not the expected MCP bridge executable");
                 reply(&mut write, json!({"ok": false, "error": "refused: unexpected peer executable"})).await;
                 return;
@@ -282,7 +319,7 @@ async fn connection(host: Arc<Host>, stream: UnixStream, check: &PeerCheck) {
             }
         }
         "hook" => {
-            let decision = hook(&host, &mut reader, pre, check, cred.pid()).await;
+            let decision = hook(&host, &mut reader, pre, check, peer.pid).await;
             let answer = match decision {
                 crate::hooks::Decision::Allow => json!({"v": 1, "decision": "allow", "reason": null}),
                 crate::hooks::Decision::Deny { reason } => json!({"v": 1, "decision": "deny", "reason": reason}),
@@ -299,10 +336,9 @@ async fn connection(host: Arc<Host>, stream: UnixStream, check: &PeerCheck) {
     }
 }
 
-#[cfg(unix)]
-async fn hook(
+async fn hook<R: AsyncRead + Unpin>(
     host: &Host,
-    reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+    reader: &mut BufReader<R>,
     pre: Preamble,
     check: &PeerCheck,
     pid: Option<i32>,

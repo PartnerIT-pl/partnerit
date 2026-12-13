@@ -3823,6 +3823,7 @@ dependencies = [
 name = "partnerit-askpass"
 version = "0.1.0"
 dependencies = [
+ "partnerit-pipe",
  "serde_json",
 ]
 
@@ -3898,6 +3899,7 @@ dependencies = [
  "partnerit-identity",
  "partnerit-link",
  "partnerit-mcp",
+ "partnerit-pipe",
  "partnerit-pty",
  "partnerit-services",
  "partnerit-ssh",
@@ -3908,6 +3910,7 @@ dependencies = [
  "toml",
  "url",
  "vt100",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4012,6 +4015,7 @@ dependencies = [
 name = "partnerit-hook-bridge"
 version = "0.1.0"
 dependencies = [
+ "partnerit-pipe",
  "serde",
  "serde_json",
 ]
@@ -4087,6 +4091,7 @@ dependencies = [
  "hmac 0.13.0",
  "libc",
  "partnerit-credentials",
+ "partnerit-pipe",
  "rcgen",
  "serde",
  "serde_json",
@@ -4095,6 +4100,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "windows-sys 0.61.2",
  "zeroize",
  "zstd",
 ]
@@ -4111,6 +4117,7 @@ dependencies = [
  "partnerit-classify",
  "partnerit-gate",
  "partnerit-identity",
+ "partnerit-pipe",
  "partnerit-secrets",
  "rmcp",
  "serde",
@@ -4125,6 +4132,7 @@ dependencies = [
 name = "partnerit-mcp-bridge"
 version = "0.1.0"
 dependencies = [
+ "partnerit-pipe",
  "serde_json",
 ]
 
@@ -4146,11 +4154,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "partnerit-pipe"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "partnerit-pty"
 version = "0.1.0"
 dependencies = [
  "libc",
  "memchr",
+ "partnerit-pipe",
  "serde",
  "serde_json",
  "tokio",
@@ -4299,6 +4317,7 @@ dependencies = [
  "partnerit-identity",
  "partnerit-lease",
  "partnerit-mcp",
+ "partnerit-pipe",
  "partnerit-pty",
  "partnerit-secrets",
  "partnerit-systems",

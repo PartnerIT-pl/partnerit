@@ -38,9 +38,9 @@ struct Inner {
 
 /// Appends records to one log file. Share it between threads with `Arc`.
 ///
-/// There is exactly one writer per file: appends are serialised inside the process, and an exclusive advisory lock on
-/// the file refuses a second writer (another process or another `Writer` in this one) with [`AuditError::Locked`].
-/// The lock lives as long as the `Writer`.
+/// There is exactly one writer per file: appends are serialised inside the process, and a second writer (another
+/// process or another `Writer` in this one) is refused with [`AuditError::Locked`]: by an exclusive advisory lock on
+/// Unix, by the share mode of the writer's handle on Windows (see the crate). Either lives as long as the `Writer`.
 pub struct Writer {
     inner: Mutex<Inner>,
     redactor: Arc<dyn Redactor>,
@@ -95,7 +95,17 @@ impl Writer {
         // log in the per-user data directory, which is not readable by other users. No extra ACL is set here.
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        let file = opts.open(&path)?;
+        // Windows: others may read, nobody else may write (see the crate). A byte-range lock (`File::try_lock`) is
+        // mandatory there and refused the verification's own read below (os error 33).
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut opts, FILE_SHARE_READ);
+        let file = match opts.open(&path) {
+            Ok(f) => f,
+            #[cfg(windows)]
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => return Err(AuditError::Locked(path)),
+            Err(e) => return Err(e.into()),
+        };
+        #[cfg(unix)]
         match file.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Err(AuditError::Locked(path)),
@@ -263,6 +273,13 @@ impl Writer {
         Ok(s)
     }
 }
+
+/// `FILE_SHARE_READ` of the Windows API.
+#[cfg(windows)]
+const FILE_SHARE_READ: u32 = 0x1;
+/// `ERROR_SHARING_VIOLATION`: another handle's share mode refuses this open.
+#[cfg(windows)]
+const ERROR_SHARING_VIOLATION: i32 = 32;
 
 #[cfg(unix)]
 fn sync_parent_dir(path: &Path) {

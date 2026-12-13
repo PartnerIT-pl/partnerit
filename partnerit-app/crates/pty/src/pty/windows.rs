@@ -40,7 +40,7 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, GetProcessTimes, InitializeProcThreadAttributeList, OpenProcess,
+    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, InitializeProcThreadAttributeList, OpenProcess,
     QueryFullProcessImageNameW, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED,
     CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES,
@@ -383,6 +383,18 @@ fn created(pid: u32) -> Option<u64> {
     let (mut c, mut e, mut k, mut u) = (zero, zero, zero, zero);
     check(unsafe { GetProcessTimes(raw(&h), &mut c, &mut e, &mut k, &mut u) }).ok()?;
     Some(((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64)
+}
+
+/// Puts this process into a job object of its own that ends every process still in it when the job's last handle
+/// closes. The core calls it at its start: every program it starts afterwards is in the job (a terminal's own job is
+/// nested in it), and when the core ends in any way, a crash and a kill included, the system closes its handle and ends
+/// them all. The counterpart of the session sweep and `PR_SET_PDEATHSIG` on Linux. The handle stays open for the
+/// process's whole life and is not inherited.
+pub fn end_programs_with_this_process() -> io::Result<()> {
+    let job = Job::new()?;
+    check(unsafe { AssignProcessToJobObject(raw(&job.0), GetCurrentProcess()) })?;
+    std::mem::forget(job);
+    Ok(())
 }
 
 /// No process groups on Windows: nothing to identify. The job object does what the session sweep does on Linux.
