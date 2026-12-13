@@ -51,6 +51,7 @@ async fn a_window_with_an_accepted_key_is_welcomed_and_its_link_works() {
     let key = WindowKeyPair::generate().unwrap();
     let mut config = config();
     config.outlives_logout = false;
+    config.interactive_session = false;
     let acceptor = acceptor_for(&key.public(), config, Attempts::default());
     let (core_side, b) = accepting(&acceptor, incoming("ssh"));
     let (r, mut w) = tokio::io::split(b);
@@ -78,6 +79,7 @@ async fn a_window_with_an_accepted_key_is_welcomed_and_its_link_works() {
     assert_eq!(welcomed.transport, Transport::Ssh);
     assert_eq!((welcomed.window_session.as_str(), welcomed.resume_token.expose(), welcomed.generation), ("ws-0", TOKEN, 7));
     assert!(!welcomed.outlives_logout);
+    assert!(!welcomed.interactive_session, "the welcome carries whether the core runs in an interactive session");
     assert_eq!(welcomed.transports, vec![Transport::Local, Transport::Ssh]);
 
     let call = tokio::spawn(async move { window.call("version", &serde_json::value::to_raw_value(&json!({})).unwrap()).await });

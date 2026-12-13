@@ -336,6 +336,7 @@ struct WelcomeOut<'a> {
     resume_token: &'a Secret,
     generation: u64,
     outlives_logout: bool,
+    interactive_session: bool,
     transports: &'a [Transport],
     #[serde(skip_serializing_if = "<[KeyChange]>::is_empty")]
     key_changes: &'a [KeyChange],
@@ -353,6 +354,7 @@ struct WelcomeIn {
     resume_token: SecretIn,
     generation: u64,
     outlives_logout: bool,
+    interactive_session: bool,
     transports: Vec<Transport>,
     #[serde(default)]
     key_changes: Vec<KeyChange>,
@@ -583,6 +585,10 @@ pub struct CoreConfig {
     pub account: String,
     /// Whether the core outlives the account's logout (lingering, `KillUserProcesses`).
     pub outlives_logout: bool,
+    /// Whether the core runs where programs with a graphical interface can be shown. On Windows: in an interactive
+    /// session of its account (a core started outside one, in session 0, has no desktop for its display sessions).
+    /// True on the other systems, whose display sessions do not depend on where the core was started.
+    pub interactive_session: bool,
     /// The transports the core offers.
     pub transports: Vec<Transport>,
     /// From the connection to a checked signature; a slower handshake is closed.
@@ -598,6 +604,7 @@ impl CoreConfig {
             host: host.into(),
             account: account.into(),
             outlives_logout: true,
+            interactive_session: true,
             transports: vec![Transport::Local],
             time_limit: CORE_TIME_LIMIT,
             log: None,
@@ -612,6 +619,7 @@ impl fmt::Debug for CoreConfig {
             .field("host", &self.host)
             .field("account", &self.account)
             .field("outlives_logout", &self.outlives_logout)
+            .field("interactive_session", &self.interactive_session)
             .field("transports", &self.transports)
             .field("time_limit", &self.time_limit)
             .finish_non_exhaustive()
@@ -1026,6 +1034,7 @@ where
             resume_token: &welcome.resume_token,
             generation: welcome.generation,
             outlives_logout: self.config.outlives_logout,
+            interactive_session: self.config.interactive_session,
             transports: &self.config.transports,
             key_changes: &welcome.key_changes,
             compression: zstd.then_some("zstd"),
@@ -1076,6 +1085,8 @@ pub struct Welcomed {
     pub resume_token: Secret,
     pub generation: u64,
     pub outlives_logout: bool,
+    /// Whether the core runs where GUI programs can be shown ([`CoreConfig::interactive_session`]).
+    pub interactive_session: bool,
     pub transports: Vec<Transport>,
     /// Whether this handshake paired the window's key (and the core proved that it knows the code).
     pub paired: bool,
@@ -1198,6 +1209,7 @@ where
         resume_token: w.resume_token.0,
         generation: w.generation,
         outlives_logout: w.outlives_logout,
+        interactive_session: w.interactive_session,
         transports: w.transports,
         paired,
         authority,

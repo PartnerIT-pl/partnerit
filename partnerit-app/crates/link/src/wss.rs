@@ -476,13 +476,38 @@ where
 }
 
 /// A failure to open the connection as the handshake reports it: a certificate the window does not trust is
-/// `untrusted_certificate`, anything else the link was lost.
+/// `untrusted_certificate`; an alert the jumphost's front listener answers with (it holds no certificate, so a TLS
+/// alert in the clear is all it can say) is a refusal with its reason; anything else the link was lost.
 fn open_error(e: io::Error) -> HandshakeError {
     let tls = e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>());
-    if matches!(tls, Some(rustls::Error::InvalidCertificate(_))) {
-        return HandshakeError::UntrustedCertificate;
+    match tls {
+        Some(rustls::Error::InvalidCertificate(_)) => HandshakeError::UntrustedCertificate,
+        Some(rustls::Error::AlertReceived(alert)) => match front_refusal(*alert) {
+            Some((code, message)) => HandshakeError::Refused { code: code.into(), message: message.into() },
+            None => HandshakeError::Io(e),
+        },
+        _ => HandshakeError::Io(e),
     }
-    HandshakeError::Io(e)
+}
+
+/// The reasons the front listener refuses with, by the alert it sends before any handshake (`partnerit-core`,
+/// `src/front`). A core's own TLS ends with the same alerts only on a mismatch of TLS versions or ciphers, which two
+/// ends of one PartnerIT version do not have.
+fn front_refusal(alert: rustls::AlertDescription) -> Option<(&'static str, &'static str)> {
+    match alert {
+        rustls::AlertDescription::UnrecognisedName => {
+            Some(("front_account_not_served", "the jumphost's front listener does not serve this account: there is no such account there, or it is not in the group the front serves"))
+        }
+        rustls::AlertDescription::AccessDenied => Some((
+            "no_interactive_session",
+            "the account is not logged on at the jumphost: its core starts only in the account's interactive session (Windows); log on there, or open the session over RDP, and link again",
+        )),
+        rustls::AlertDescription::HandshakeFailure => Some((
+            "front_no_core",
+            "the account's core on the jumphost does not take WSS links: its WSS switch is off, or it has not run there with the switch set (the front listener's log says which)",
+        )),
+        _ => None,
+    }
 }
 
 async fn within<T>(limit: Duration, f: impl std::future::Future<Output = Result<T, HandshakeError>>) -> Result<T, HandshakeError> {

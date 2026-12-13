@@ -38,6 +38,8 @@ Links:
         write the authority the window pins (DER) to <file>.
   wss --host <jumphost> [--port <port>] --account <account> --pin <file>
         Link over WSS trusting only the authority pinned in <file>.
+  Both WSS links take --connect <address>: connect to that address (an IP) instead of <jumphost>, which then names
+  only the server name, for a jumphost without a DNS name.
   ssh --destination <[user@]host> [--option <Key=Value>]... [--forward-agent] [--x11 off|untrusted|trusted] [--no-pairing]
       [--askpass <partnerit-askpass> [--askpass-answer <kind>:<variable>]...]
         Link over the system `ssh`: `ssh -T <options> <destination> partnerit-core stdio`, where the core of the
@@ -220,6 +222,9 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
             "--account" => account = Some(value(&mut it, &a)?),
             "--code" => code = Some(value(&mut it, &a)?),
             "--pin" => pin = Some(PathBuf::from(value(&mut it, &a)?)),
+            "--connect" => {
+                let _ = CONNECT.set(value(&mut it, &a)?);
+            }
             "--run" => steps.push(Step::Run(value(&mut it, &a)?)),
             "--call" => {
                 let command = value(&mut it, &a)?;
@@ -297,6 +302,17 @@ fn on_path(program: &Path) -> PathBuf {
     std::env::var_os("PATH")
         .and_then(|p| std::env::split_paths(&p).map(|d| d.join(program)).find(|c| c.is_file()))
         .unwrap_or_else(|| program.to_path_buf())
+}
+
+/// `--connect`: the address WSS links connect to, when it is not the jumphost's name.
+static CONNECT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// A TCP connection to `--connect` (port of the target) when given.
+async fn connect_to(target: &Target) -> Result<Option<tokio::net::TcpStream>, HandshakeError> {
+    match CONNECT.get() {
+        None => Ok(None),
+        Some(address) => tokio::net::TcpStream::connect((address.as_str(), target.port)).await.map(Some).map_err(HandshakeError::Io),
+    }
 }
 
 fn refusal(e: &HandshakeError) -> Value {
@@ -471,6 +487,7 @@ async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd,
             "core": {"instance": w.core.instance, "host": w.core.host, "account": w.core.account, "version": w.core.version},
             "window_session": w.window_session,
             "outlives_logout": w.outlives_logout,
+            "interactive_session": w.interactive_session,
             "x11": w.x11,
         });
         if let (Value::Object(m), Value::Object(e)) = (&mut v, extra) {
@@ -491,7 +508,11 @@ async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd,
         }
         Link::WssPair { target, code, pin } => {
             let code = PairingCode::parse(code).ok_or_else(|| json!({"code": "bad_code_format"}))?;
-            let (w, end, q) = wss::pair(target, &code, &hello, Options::default()).await.map_err(|e| refusal(&e))?;
+            let paired = match connect_to(target).await.map_err(|e| refusal(&e))? {
+                Some(stream) => wss::pair_over(stream, target, &code, &hello, Duration::from_secs(120), Options::default()).await,
+                None => wss::pair(target, &code, &hello, Options::default()).await,
+            };
+            let (w, end, q) = paired.map_err(|e| refusal(&e))?;
             let authority = w.authority.clone().ok_or_else(|| json!({"code": "no_authority"}))?;
             std::fs::write(pin, &authority).map_err(|e| json!({"code": "pin_not_written", "message": e.to_string()}))?;
             Ok((describe(&w, json!({"server_name": target.server_name(), "pinned_bytes": authority.len()})), end, q))
@@ -524,7 +545,11 @@ async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd,
         }
         Link::Wss { target, pin } => {
             let authority = std::fs::read(pin).map_err(|e| json!({"code": "no_pin", "message": e.to_string()}))?;
-            let (w, end, q) = wss::connect(target, &authority, &hello, Options::default()).await.map_err(|e| refusal(&e))?;
+            let linked = match connect_to(target).await.map_err(|e| refusal(&e))? {
+                Some(stream) => wss::connect_over(stream, target, &authority, &hello, Duration::from_secs(30), Options::default()).await,
+                None => wss::connect(target, &authority, &hello, Options::default()).await,
+            };
+            let (w, end, q) = linked.map_err(|e| refusal(&e))?;
             Ok((describe(&w, json!({"server_name": target.server_name()})), end, q))
         }
     }

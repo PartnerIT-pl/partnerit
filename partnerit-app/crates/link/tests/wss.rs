@@ -261,3 +261,34 @@ async fn a_company_certificate_replaces_the_core_authority() {
     let e = wss::connect_over(tcp(&core).await, &elsewhere, &pinned, &hello(&key), LIMIT, Options::default()).await.unwrap_err();
     assert_eq!(e.code(), "untrusted_certificate", "{e}");
 }
+
+/// A front listener that refuses: it reads the ClientHello, answers with one TLS alert in the clear and closes.
+async fn refusing_front(alert: u8) -> SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = tcp.read(&mut buf).await;
+            let _ = tcp.write_all(&[21, 3, 3, 0, 2, 2, alert]).await;
+            let _ = tcp.shutdown().await;
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn a_front_listener_s_refusal_reaches_the_window_with_its_reason() {
+    let key = WindowKeyPair::generate().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let code = CodeFile::in_dir(dir.path()).issue().unwrap();
+    let authority = own_core().await.authority.clone();
+    for (alert, want) in [(112u8, "front_account_not_served"), (49, "no_interactive_session"), (40, "front_no_core")] {
+        let front = refusing_front(alert).await;
+        let e = wss::pair_over(TcpStream::connect(front).await.unwrap(), &target(), &code, &hello(&key), LIMIT, Options::default()).await.unwrap_err();
+        assert_eq!(e.code(), want, "alert {alert}: {e}");
+        let e = wss::connect_over(TcpStream::connect(front).await.unwrap(), &target(), &authority, &hello(&key), LIMIT, Options::default()).await.unwrap_err();
+        assert_eq!(e.code(), want, "alert {alert} on a pinned link: {e}");
+    }
+}

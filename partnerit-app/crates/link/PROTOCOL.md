@@ -51,7 +51,7 @@ core -> window           {"type":"challenge","nonce":"<32 random bytes>","instan
 window -> core           {"type":"proof","signature":"<64 bytes>"}
 core -> window           {"type":"welcome","core":{"instance":"…","host":"…","account":"…","version":"0.1.0"},
                           "transport":"ssh","window_session":"ws-…","resume_token":"<fresh token>","generation":7,
-                          "outlives_logout":true,"transports":["local","ssh"],"key_changes":[…],"compression":"zstd","x11":true}
+                          "outlives_logout":true,"interactive_session":true,"transports":["local","ssh"],"key_changes":[…],"compression":"zstd","x11":true}
 either step, core -> window  {"type":"refused","code":"…","message":"…","versions":{"core":"…","window":"…"}}
 ```
 
@@ -152,7 +152,9 @@ asked about a key whose holder has not proved it.
 **The welcome.** `core` names the core: its instance id, host, account and version. `transport` is the one the
 accepting side stated. `window_session` is the window session the link is attached to: the resumed one, or a new one.
 `resume_token` is a fresh token for that session. `generation` is the link's generation, which grows with every link to
-the core. `outlives_logout` says whether the core will outlive the account's logout. `transports` lists the transports
+the core. `outlives_logout` says whether the core will outlive the account's logout. `interactive_session` says whether
+the core runs where programs with a graphical interface can be shown: on Windows, whether it runs in an interactive
+session of its account (not in session 0); always true on the other systems. `transports` lists the transports
 the core offers. `key_changes` (left out when empty) lists the pairings and revocations of window keys that no other
 window has seen yet, oldest first, at most 50: `{event, key, at, window?, label?, transport?, by}`, where `event` is
 `window_key_paired` or `window_key_revoked` (the kind of the change's audit record), `at` is in Unix seconds and `by`
