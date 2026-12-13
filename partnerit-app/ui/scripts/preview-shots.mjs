@@ -570,6 +570,8 @@ const VIEWS = [
   ['winsession-offer', 'cores=windows&display=disconnected'],
   ['winsession-confirm', 'cores=windows&display=disconnected&winsession=confirm'],
   ['winsession-opening', 'cores=windows&display=disconnected&winsession=opening'],
+  ['winsession-cancel-click', 'cores=windows&display=disconnected&winsession=opening'],
+  ['winsession-cancel-keys', 'cores=windows&display=disconnected&winsession=opening'],
   ['winsession-logon-busy', 'cores=windows&display=disconnected&winsession=logon-session_busy'],
   ['winsession-logon-contention', 'cores=windows&display=disconnected&winsession=logon-session_contention'],
   ['winsession-logon-reconnection', 'cores=windows&display=disconnected&winsession=logon-reconnection'],
@@ -850,6 +852,22 @@ if (!args.includes('--no-shots')) {
         // A click without a pointer (detail 0) is how Enter on the button arrives: the keyboard goes into the menu.
         await evaluate(`(() => { const b = document.querySelector('[data-testid=core-indicator]'); b?.focus(); b?.click() })()`)
         await sleep(300)
+      }
+      // Cancel of an opening Windows session, with the mouse and with the keyboard: the line that says what happened
+      // has the keyboard either way, and only the keyboard's way shows its ring.
+      if (view === 'winsession-cancel-click') {
+        const [x, y] = await evaluate(`(() => { const r = document.querySelector('[data-testid=windows-session-cancel]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`)
+        await page('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+        await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+        // The pointer is moved away, so the picture shows the line, not the button's hover.
+        await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+        await sleep(400)
+      }
+      if (view === 'winsession-cancel-keys') {
+        await evaluate(`document.querySelector('[data-testid=windows-session-cancel]')?.focus()`)
+        // Enter as the keyboard checks press it (key() is defined further down, with them).
+        for (const type of ['keyDown', 'keyUp']) await page('Input.dispatchKeyEvent', { type, windowsVirtualKeyCode: 13, key: 'Enter', code: 'Enter', text: type === 'keyDown' ? '\r' : undefined })
+        await sleep(400)
       }
       if (view === 'agent-warnings-open') {
         await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-warnings-toggle]')?.click()`)
@@ -1642,6 +1660,32 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=windows-session-open]')`, 3000)
     ok((await n('windows_session_cancel')) === 1 && (await active()) === 'windows-session-note', 'Cancel stops the opening, and the keyboard stays on the line that says what happened', `${await n('windows_session_cancel')} calls, ${await active()}`)
     ok(!(await shown('windows-session-outcome')), 'a cancelled opening is not reported as an error', await evaluate(`document.querySelector('[data-testid=windows-session-outcome]')?.textContent`))
+    // The line that got the keyboard shows the ring to a keyboard user, and not after a click on Cancel (job-4lj.135).
+    const ring = () => evaluate(`getComputedStyle(document.querySelector('[data-testid=windows-session-note]')).outlineStyle`)
+    ok((await ring()) !== 'none', 'after Enter on Cancel the line with the keyboard shows the focus ring', await ring())
+    await open(`cores=windows&display=disconnected&winsession=opening${extra}`)
+    await waitFor(`document.querySelector('[data-testid=windows-session-cancel]')`)
+    const [cx, cy] = await evaluate(`(() => { const r = document.querySelector('[data-testid=windows-session-cancel]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`)
+    await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy })
+    await page('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 })
+    await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 })
+    await waitFor(`document.querySelector('[data-testid=windows-session-open]')`, 3000)
+    ok((await active()) === 'windows-session-note' && (await ring()) === 'none', 'after a click on Cancel the line has the keyboard without a ring', `${await active()}, ${await ring()}`)
+    // Opened with the mouse: the question's button is gone before the line takes the keyboard, which some engines
+    // count as focus from nowhere and ring.
+    const clickOn = async (testid) => {
+      const [x, y] = await evaluate(`(() => { const r = document.querySelector('[data-testid=${testid}]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`)
+      await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+      await page('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+      await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+    }
+    await open(`cores=windows&display=disconnected${extra}`)
+    await waitFor(`document.querySelector('[data-testid=windows-session-open]')`)
+    await clickOn('windows-session-open')
+    await waitFor(`document.querySelector('[data-testid=windows-session-confirm-ok]')`)
+    await clickOn('windows-session-confirm-ok')
+    await waitFor(`document.activeElement?.dataset.testid === 'windows-session-note'`, 3000)
+    ok((await ring()) === 'none', 'opened with the mouse, the line that says so has the keyboard without a ring', await ring())
 
     // A logon that another account's sign-in holds: the line says so in its own words (not the window's English
     // detail), in the warning tone, and Cancel still stops it.

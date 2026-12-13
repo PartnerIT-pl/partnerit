@@ -1411,9 +1411,11 @@ input[type='checkbox'] {
     border-color: CanvasText;
   }
 
+  /* The whole ring stays visible in the system's colours: its track in GrayText (Canvas was the page's own colour, so
+     only the turning quarter showed, a small arc that read as a stray mark), the turning quarter in CanvasText. */
   .spinner {
     forced-color-adjust: none;
-    border-color: Canvas;
+    border-color: GrayText;
     border-block-start-color: CanvasText;
   }
 

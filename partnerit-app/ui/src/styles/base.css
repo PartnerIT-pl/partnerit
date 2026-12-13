@@ -114,6 +114,13 @@ textarea {
   outline: none;
 }
 
+/* A line that says what an action did gets the keyboard from script, so that it is read out and Tab goes on from it.
+   For a keyboard user it shows the ring; after a click it does not, whatever the engine thinks of focus moved by
+   script (input-modality.ts keeps `data-input`). The specificity is above the rules that draw such a line's ring. */
+:root[data-input='pointer'] :is([role='status'], [role='alert'])[tabindex='-1']:focus {
+  outline: none;
+}
+
 /* Text that only assistive technology reads; it stays in the DOM and in textContent. */
 .visually-hidden {
   position: absolute;

@@ -175,6 +175,7 @@ import { setShownCore, shownCore } from '../api'
 import { itemKey } from '../cores'
 import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
+import { trackInputModality } from '../input-modality'
 import { openAgentTab, openDesktopTab, openSessionTab, workspace, activate } from '../workspace'
 import { openSide, showView, ui } from '../panels'
 import { downloadKey, files as fileStore, transferKey } from '../files'
@@ -1495,6 +1496,8 @@ async function scenario(): Promise<void> {
     endAgent,
   }
 }
+
+trackInputModality()
 
 setupI18n().then(async (i18n) => {
   if (displayWindow) {

@@ -4,11 +4,14 @@ import { createApp } from 'vue'
 import App from './App.vue'
 import DisplayWindow from './components/DisplayWindow.vue'
 import { setupI18n } from './i18n'
+import { trackInputModality } from './input-modality'
 import './style.css'
 import { vTip } from './tooltip'
 
 /** A separate window of a display session (src-tauri/src/display_windows.rs, labelled `display-<n>`) mounts only the session's view. */
 const displayWindow = '__TAURI_INTERNALS__' in window && getCurrentWindow().label.startsWith('display-')
+
+trackInputModality()
 
 setupI18n().then(async (i18n) => {
   if (displayWindow) {
