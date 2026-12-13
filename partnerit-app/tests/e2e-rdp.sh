@@ -42,7 +42,10 @@ check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name";
 py() { python3 "$APP/tests/e2e_rdp_assert.py" "$@"; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-rdp-$1-XXXXXX"; }
 
-"$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge \
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+cleanup() { :; }   # replaced below, once the things to clean up exist; the handler calls whatever `cleanup` is then
+signals_install cleanup
+fg_run "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
@@ -54,15 +57,14 @@ PORT=""
 SECRETS="$(mktemp -d /tmp/partnerit-e2e-rdp-script-XXXXXX)"
 chmod 700 "$SECRETS"
 cleanup() {
-  [ -n "$PORT" ] && docker rm -fv "$NAME" > /dev/null 2>&1
+  docker rm -fv "$NAME" > /dev/null 2>&1
   # The script holds only the visibly fake test password; it is moved aside, not deleted (see the header).
   [ -d "$SECRETS" ] && mv "$SECRETS" "$SECRETS.done" 2> /dev/null
 }
-trap cleanup EXIT
 start_container() {
   [ -n "$PORT" ] && return 0
-  "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/xrdp" > /dev/null || { echo "FAIL: docker build of the test xrdp"; exit 1; }
-  docker run -d --name "$NAME" --device /dev/fuse --cap-add SYS_ADMIN -p 127.0.0.1::3389 "$IMAGE" > /dev/null \
+  fg_run "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/xrdp" > /dev/null || { echo "FAIL: docker build of the test xrdp"; exit 1; }
+  fg_run docker run -d --name "$NAME" --device /dev/fuse --cap-add SYS_ADMIN -p 127.0.0.1::3389 "$IMAGE" > /dev/null \
     || { echo "FAIL: docker run of the test xrdp"; exit 1; }
   PORT="$(docker port "$NAME" 3389/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)"
   for _ in $(seq 100); do
@@ -82,7 +84,7 @@ if needs driver; then
   start_container
   fresh_state "$st"
   echo "# driver: running"
-  "$LIMIT" "$DRIVER" rdp-cases --state "$st" --rdp-script "$SCRIPT" --rdp-standin "$STANDIN" --rdp-host 127.0.0.1 \
+  fg_run "$LIMIT" "$DRIVER" rdp-cases --state "$st" --rdp-script "$SCRIPT" --rdp-standin "$STANDIN" --rdp-host 127.0.0.1 \
     --rdp-port "$PORT" --rdp-account tester --rdp-container "$NAME" > "$st/driver.out" 2> "$st/driver.err"
   echo "rc=$?" >> "$st/driver.out"
 else echo "# driver: reusing saved outputs"; fi
@@ -123,7 +125,7 @@ for cli in $CLIS; do
 4. Press Enter with tmux_rdp_key (keys [\"Return\"]).
 5. Disconnect with tmux_rdp_disconnect.
 Then report the desktop size from step 1 in one line."
-    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
+    fg_run "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
       --rdp-script "$SCRIPT" --rdp-standin "$STANDIN" > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
     docker exec "$NAME" sh -c 'cat /tmp/partnerit-rdp/agent-marker.txt 2>/dev/null' > "$st/container-marker.txt"

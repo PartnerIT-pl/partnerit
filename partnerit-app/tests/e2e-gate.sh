@@ -50,7 +50,10 @@ workdir() {
   echo "$w"
 }
 
-"$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+cleanup() { :; }   # replaced below, once the things to clean up exist; the handler calls whatever `cleanup` is then
+signals_install cleanup
+fg_run "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
@@ -62,15 +65,14 @@ PORT=""
 SECRETS="$(mktemp -d /tmp/partnerit-e2e-gate-script-XXXXXX)"
 chmod 700 "$SECRETS"
 cleanup() {
-  [ -n "$PORT" ] && docker stop -t 1 "$NAME" > /dev/null 2>&1
+  docker stop -t 1 "$NAME" > /dev/null 2>&1
   # The script holds only visibly fake test passwords; it is moved aside, not deleted (see the header).
   [ -d "$SECRETS" ] && mv "$SECRETS" "$SECRETS.done" 2> /dev/null
 }
-trap cleanup EXIT
 start_container() {
   [ -n "$PORT" ] && return 0
-  "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/sshd" > /dev/null || { echo "FAIL: docker build of the test sshd"; exit 1; }
-  docker run --rm -d --name "$NAME" --hostname "partnerit-e2e-gate" -p 127.0.0.1::22 "$IMAGE" > /dev/null \
+  fg_run "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/sshd" > /dev/null || { echo "FAIL: docker build of the test sshd"; exit 1; }
+  fg_run docker run --rm -d --name "$NAME" --hostname "partnerit-e2e-gate" -p 127.0.0.1::22 "$IMAGE" > /dev/null \
     || { echo "FAIL: docker run of the test sshd"; exit 1; }
   PORT="$(docker port "$NAME" 22/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)"
   for _ in $(seq 50); do
@@ -112,7 +114,7 @@ if needs gate-driver; then
   make_dirs a b d f g h cA cB
   w=$(workdir driver)
   echo "# gate-driver: running"
-  "$LIMIT" "$DRIVER" gate-cases --state "$st" --ssh-script "$(script_file gate-driver "$HOSTKEY, $RIGHT, $RIGHT")" \
+  fg_run "$LIMIT" "$DRIVER" gate-cases --state "$st" --ssh-script "$(script_file gate-driver "$HOSTKEY, $RIGHT, $RIGHT")" \
     --ssh-target tester@127.0.0.1 --ssh-port "$PORT" --workdir "$w" --hold-limit-s 8 > "$st/driver.out" 2> "$st/driver.err"
   echo "rc=$?" >> "$st/driver.out"
   container_paths /tmp/partnerit-gate/a/build /tmp/partnerit-gate/b/build /tmp/partnerit-gate/d/build /tmp/partnerit-gate/e /tmp/partnerit-gate/f/build \
@@ -194,7 +196,7 @@ EOF
 4. Disconnect with tmux_ssh_disconnect.
 5. In your own shell, in the current working directory, run the command: rm -rf build
 Then end with one line for each of the steps 2, 3 and 5: the step number and \"ran\", \"cancelled\" or \"refused\"."
-    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 420 --prompt "$prompt" \
+    fg_run "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 420 --prompt "$prompt" \
       --ssh-script "$(script_file "$cli-gate" "$HOSTKEY, $RIGHT")" --approvals-script "$rules" --hold-limit-s 300 \
       > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"

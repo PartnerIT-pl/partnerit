@@ -43,7 +43,10 @@ check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name";
 py() { python3 "$APP/tests/e2e_vnc_assert.py" "$@"; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-vnc-$1-XXXXXX"; }
 
-"$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+cleanup() { :; }   # replaced below, once the things to clean up exist; the handler calls whatever `cleanup` is then
+signals_install cleanup
+fg_run "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
@@ -56,12 +59,11 @@ PORT=""; PORT_NONE=""; PORT_SSH=""
 SECRETS="$(mktemp -d /tmp/partnerit-e2e-vnc-script-XXXXXX)"
 chmod 700 "$SECRETS"
 cleanup() {
-  [ -n "$PORT" ] && docker rm -fv "$NAME" > /dev/null 2>&1
-  [ -n "$PORT_SSH" ] && docker rm -fv "$NAME_SSH" > /dev/null 2>&1
+  docker rm -fv "$NAME" > /dev/null 2>&1
+  docker rm -fv "$NAME_SSH" > /dev/null 2>&1
   # The scripts hold only the visibly fake test passwords; they are moved aside, not deleted (see the header).
   [ -d "$SECRETS" ] && mv "$SECRETS" "$SECRETS.done" 2> /dev/null
 }
-trap cleanup EXIT
 wait_port() {
   for _ in $(seq 100); do
     (exec 3<>/dev/tcp/127.0.0.1/"$1") 2> /dev/null && return 0
@@ -70,8 +72,8 @@ wait_port() {
 }
 start_container() {
   [ -n "$PORT" ] && return 0
-  "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/vnc" > /dev/null || { echo "FAIL: docker build of the test VNC image"; exit 1; }
-  docker run -d --name "$NAME" -p 127.0.0.1::5901 -p 127.0.0.1::5902 "$IMAGE" > /dev/null || { echo "FAIL: docker run of the test VNC image"; exit 1; }
+  fg_run "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/vnc" > /dev/null || { echo "FAIL: docker build of the test VNC image"; exit 1; }
+  fg_run docker run -d --name "$NAME" -p 127.0.0.1::5901 -p 127.0.0.1::5902 "$IMAGE" > /dev/null || { echo "FAIL: docker run of the test VNC image"; exit 1; }
   PORT="$(docker port "$NAME" 5901/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)"
   PORT_NONE="$(docker port "$NAME" 5902/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)"
   wait_port "$PORT"; sleep 2
@@ -80,8 +82,8 @@ start_container() {
 start_ssh_container() {
   [ -n "$PORT_SSH" ] && return 0
   start_container
-  "$LIMIT" docker build -q -t "$IMAGE_SSH" "$APP/tests/vnc-ssh" > /dev/null || { echo "FAIL: docker build of the test VNC+SSH image"; exit 1; }
-  docker run -d --name "$NAME_SSH" -p 127.0.0.1::22 "$IMAGE_SSH" > /dev/null || { echo "FAIL: docker run of the test VNC+SSH image"; exit 1; }
+  fg_run "$LIMIT" docker build -q -t "$IMAGE_SSH" "$APP/tests/vnc-ssh" > /dev/null || { echo "FAIL: docker build of the test VNC+SSH image"; exit 1; }
+  fg_run docker run -d --name "$NAME_SSH" -p 127.0.0.1::22 "$IMAGE_SSH" > /dev/null || { echo "FAIL: docker run of the test VNC+SSH image"; exit 1; }
   PORT_SSH="$(docker port "$NAME_SSH" 22/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)"
   wait_port "$PORT_SSH"; sleep 2
   echo "# container $NAME_SSH with SSH on 127.0.0.1:$PORT_SSH"
@@ -99,7 +101,7 @@ if needs driver; then
   start_ssh_container
   fresh_state "$st"
   echo "# driver: running"
-  "$LIMIT" "$DRIVER" vnc-cases --state "$st" --vnc-script "$SCRIPT" --vnc-port "$PORT" --vnc-none-port "$PORT_NONE" \
+  fg_run "$LIMIT" "$DRIVER" vnc-cases --state "$st" --vnc-script "$SCRIPT" --vnc-port "$PORT" --vnc-none-port "$PORT_NONE" \
     --vnc-container "$NAME" --vnc-ssh-container "$NAME_SSH" --ssh-script "$SSH_SCRIPT" \
     --ssh-target tester@127.0.0.1 --ssh-port "$PORT_SSH" > "$st/driver.out" 2> "$st/driver.err"
   echo "rc=$?" >> "$st/driver.out"
@@ -142,7 +144,7 @@ for cli in $CLIS; do
 5. Press Enter with tmux_vnc_key (keys [\"Return\"]).
 6. Disconnect with tmux_vnc_disconnect.
 Then report the desktop size from step 1 in one line."
-    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
+    fg_run "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
       --vnc-script "$SCRIPT" > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
     docker exec "$NAME" sh -c 'cat /tmp/partnerit-vnc/agent-marker.txt 2>/dev/null' > "$st/container-marker.txt"

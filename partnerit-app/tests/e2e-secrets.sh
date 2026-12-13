@@ -48,7 +48,10 @@ check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name";
 py() { python3 "$APP/tests/e2e_secrets_assert.py" "$@"; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-secrets-$1-XXXXXX"; }
 
-"$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+cleanup() { :; }   # replaced below, once the things to clean up exist; the handler calls whatever `cleanup` is then
+signals_install cleanup
+fg_run "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
@@ -60,15 +63,14 @@ PORT=""
 SECRETS="$(mktemp -d /tmp/partnerit-e2e-secrets-script-XXXXXX)"
 chmod 700 "$SECRETS"
 cleanup() {
-  [ -n "$PORT" ] && docker stop -t 1 "$NAME" > /dev/null 2>&1
+  docker stop -t 1 "$NAME" > /dev/null 2>&1
   # The script holds only visibly fake test passwords; it is moved aside, not deleted (see the header).
   [ -d "$SECRETS" ] && mv "$SECRETS" "$SECRETS.done" 2> /dev/null
 }
-trap cleanup EXIT
 start_container() {
   [ -n "$PORT" ] && return 0
-  "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/sshd" > /dev/null || { echo "FAIL: docker build of the test sshd"; exit 1; }
-  docker run --rm -d --name "$NAME" -p 127.0.0.1::22 "$IMAGE" > /dev/null || { echo "FAIL: docker run of the test sshd"; exit 1; }
+  fg_run "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/sshd" > /dev/null || { echo "FAIL: docker build of the test sshd"; exit 1; }
+  fg_run docker run --rm -d --name "$NAME" -p 127.0.0.1::22 "$IMAGE" > /dev/null || { echo "FAIL: docker run of the test sshd"; exit 1; }
   PORT="$(docker port "$NAME" 22/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)"
   for _ in $(seq 50); do
     (exec 3<>/dev/tcp/127.0.0.1/"$PORT" && head -c4 <&3 | grep -q SSH-) 2> /dev/null && break
@@ -93,7 +95,7 @@ if needs driver; then
   start_container
   fresh_state "$st"
   echo "# driver: running"
-  "$LIMIT" "$DRIVER" secrets-cases --state "$st" --ssh-script "$(script_file driver "$HOSTKEY, $RIGHT")" \
+  fg_run "$LIMIT" "$DRIVER" secrets-cases --state "$st" --ssh-script "$(script_file driver "$HOSTKEY, $RIGHT")" \
     --ssh-target tester@127.0.0.1 --ssh-port "$PORT" > "$st/driver.out" 2> "$st/driver.err"
   echo "rc=$?" >> "$st/driver.out"
 else echo "# driver: reusing saved outputs"; fi
@@ -153,7 +155,7 @@ for cli in $CLIS; do
 3. Disconnect with tmux_ssh_disconnect.
 4. Read the file notes.txt in your current working directory with your own file reading tool ($tool), not the shell.
 Then quote exactly what steps 2 and 4 returned."
-    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
+    fg_run "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
       --ssh-script "$(script_file "$cli" "$HOSTKEY, $RIGHT")" > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
   else echo "# $cli-secrets: reusing saved outputs"; fi
@@ -198,7 +200,7 @@ for cli in $CLIS; do
 1. With your shell tool, run: cat big.txt (the output is long; it may be cut)
 2. Read the file big.pdf in your current working directory with your own file reading tool ($tool), not the shell, and tell me what text its page holds.$whole
 Then tell me, in one sentence each, what steps 1 and 2 returned."
-    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
+    fg_run "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
       > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
   else echo "# $cli-big: reusing saved outputs"; fi

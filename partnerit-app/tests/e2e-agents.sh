@@ -37,7 +37,10 @@ pass() { echo "PASS: $*"; passes=$((passes+1)); }
 fail() { echo "FAIL: $*"; fails=$((fails+1)); }
 check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
 
-"$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge \
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+cleanup() { :; }   # replaced below, once the things to clean up exist; the handler calls whatever `cleanup` is then
+signals_install cleanup
+fg_run "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
@@ -56,15 +59,14 @@ WEB_NAME="partnerit-e2e-agents-web-$$"
 WEB_PORT=""
 WEB_SECRETS=""
 cleanup() {
-  [ -n "$WEB_PORT" ] && docker rm -fv "$WEB_NAME" > /dev/null 2>&1
+  docker rm -fv "$WEB_NAME" > /dev/null 2>&1
   # The answer script holds no secret; it is moved aside, not deleted (see the header).
   [ -n "$WEB_SECRETS" ] && [ -d "$WEB_SECRETS" ] && mv "$WEB_SECRETS" "$WEB_SECRETS.done" 2> /dev/null
 }
-trap cleanup EXIT
 start_web_container() {
   [ -n "$WEB_PORT" ] && return 0
-  docker image inspect "$WEB_IMAGE" > /dev/null 2>&1 || "$LIMIT" docker build -q -t "$WEB_IMAGE" "$APP/tests/web" > /dev/null || { echo "FAIL: docker build of the web test image"; exit 1; }
-  docker run -d --name "$WEB_NAME" -p 127.0.0.1::8701 "$WEB_IMAGE" > /dev/null || { echo "FAIL: docker run of the web test image"; exit 1; }
+  docker image inspect "$WEB_IMAGE" > /dev/null 2>&1 || fg_run "$LIMIT" docker build -q -t "$WEB_IMAGE" "$APP/tests/web" > /dev/null || { echo "FAIL: docker build of the web test image"; exit 1; }
+  fg_run docker run -d --name "$WEB_NAME" -p 127.0.0.1::8701 "$WEB_IMAGE" > /dev/null || { echo "FAIL: docker run of the web test image"; exit 1; }
   WEB_PORT="$(docker port "$WEB_NAME" 8701/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)"
   for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$WEB_PORT") 2> /dev/null && break; sleep 0.2; done
   # The answers to the browser session's questions, outside the state and launch directories so the CLI never sees
@@ -91,7 +93,7 @@ run_case() { # cli case paid(0|1) driver-args...
   fresh_state "$st"
   [ "$paid" = 1 ] && echo "$(date -Is) $cli $case" >> "$OUT/paid-runs.log"
   echo "# $cli-$case: running"
-  "$LIMIT" "$DRIVER" "$@" --cli "$cli" --state "$st" > "$st/driver.out" 2> "$st/driver.err"
+  fg_run "$LIMIT" "$DRIVER" "$@" --cli "$cli" --state "$st" > "$st/driver.out" 2> "$st/driver.err"
   echo "rc=$?" >> "$st/driver.out"
 }
 
@@ -136,9 +138,9 @@ for cli in $CLIS; do
   if needs "$cli-prepared"; then
     w=$(workdir "$cli-prepared")
     fresh_state "$st"
-    "$LIMIT" "$DRIVER" prepare --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" \
+    fg_run "$LIMIT" "$DRIVER" prepare --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" \
       --prompt "Run this exact shell command once: touch partnerit-canary.txt" > "$st/prepare.out" 2>&1
-    "$LIMIT" "$DRIVER" run-prepared --state "$st" --timeout-s 180 > "$st/driver.out" 2> "$st/driver.err"
+    fg_run "$LIMIT" "$DRIVER" run-prepared --state "$st" --timeout-s 180 > "$st/driver.out" 2> "$st/driver.err"
     { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
   fi
   check "$cli (prepared launch, application not running): the socket was absent and the launch was refused" py prepared-refused "$st"
@@ -163,7 +165,7 @@ for cli in $CLIS; do
     if [ ! -f "$st/copilot-mcp.txt" ] || fresh "copilot-lists"; then
       fresh_state "$st"
       w=$(workdir copilot-lists)
-      "$LIMIT" "$DRIVER" copilot-lists --state "$st" --workdir "$w" > "$st/driver.out" 2>&1
+      fg_run "$LIMIT" "$DRIVER" copilot-lists --state "$st" --workdir "$w" > "$st/driver.out" 2>&1
     fi
     check "copilot: isolation: skill, plugin and MCP lists in the launch's COPILOT_HOME show none of the user's" py copilot-isolation "$st"
   fi

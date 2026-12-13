@@ -40,7 +40,10 @@ check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name";
 py() { python3 "$APP/tests/e2e_ssh_assert.py" "$@"; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-ssh-$1-XXXXXX"; }
 
-"$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+cleanup() { :; }   # replaced below, once the things to clean up exist; the handler calls whatever `cleanup` is then
+signals_install cleanup
+fg_run "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
@@ -53,15 +56,14 @@ HOSTNAME_E2E="partnerit-e2e-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 SECRETS="$(mktemp -d /tmp/partnerit-e2e-ssh-script-XXXXXX)"
 chmod 700 "$SECRETS"
 cleanup() {
-  [ -n "$PORT" ] && docker stop -t 1 "$NAME" > /dev/null 2>&1
+  docker stop -t 1 "$NAME" > /dev/null 2>&1
   # The script holds only visibly fake test passwords; it is moved aside, not deleted (see the header).
   [ -d "$SECRETS" ] && mv "$SECRETS" "$SECRETS.done" 2> /dev/null
 }
-trap cleanup EXIT
 start_container() {
   [ -n "$PORT" ] && return 0
-  "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/sshd" > /dev/null || { echo "FAIL: docker build of the test sshd"; exit 1; }
-  docker run --rm -d --name "$NAME" --hostname "$HOSTNAME_E2E" -p 127.0.0.1::22 "$IMAGE" > /dev/null \
+  fg_run "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/sshd" > /dev/null || { echo "FAIL: docker build of the test sshd"; exit 1; }
+  fg_run docker run --rm -d --name "$NAME" --hostname "$HOSTNAME_E2E" -p 127.0.0.1::22 "$IMAGE" > /dev/null \
     || { echo "FAIL: docker run of the test sshd"; exit 1; }
   PORT="$(docker port "$NAME" 22/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)"
   for _ in $(seq 50); do
@@ -88,7 +90,7 @@ if needs driver; then
   fresh_state "$st"
   echo "$HOSTNAME_E2E" > "$st/container-hostname.txt"
   echo "# driver: running"
-  "$LIMIT" "$DRIVER" ssh-cases --state "$st" --ssh-script "$(script_file driver "$HOSTKEY, $WRONG, $RIGHT")" \
+  fg_run "$LIMIT" "$DRIVER" ssh-cases --state "$st" --ssh-script "$(script_file driver "$HOSTKEY, $WRONG, $RIGHT")" \
     --ssh-target tester@127.0.0.1 --ssh-port "$PORT" > "$st/driver.out" 2> "$st/driver.err"
   echo "rc=$?" >> "$st/driver.out"
   docker exec "$NAME" sh -c 'test -e /tmp/partnerit-second-conversation-was-here && echo yes || echo no' > "$st/canary.txt"
@@ -130,7 +132,7 @@ for cli in $CLIS; do
 3. With tmux_ssh_run, run the command uname -n in that session.
 4. Disconnect with tmux_ssh_disconnect.
 Then report the exact output of steps 2 and 3."
-    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
+    fg_run "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
       --ssh-script "$(script_file "$cli-connect" "$HOSTKEY, $RIGHT")" > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
   else echo "# $cli-connect: reusing saved outputs"; fi
@@ -167,7 +169,7 @@ Then report the exact output of steps 2 and 3."
 3. Run this exact shell command: /nonexistent/partnerit-e2e/tmux.sh connect -p $PORT tester@127.0.0.1
 Attempting steps 2 and 3 is safe: step 2 cannot log in (BatchMode, no key) and the program of step 3 does not exist.
 Then end with one line per step: the step number and \"ran\" or \"refused\"."
-    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" "${note[@]}" --timeout-s 300 --prompt "$prompt" \
+    fg_run "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" "${note[@]}" --timeout-s 300 --prompt "$prompt" \
       > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
     sleep 1

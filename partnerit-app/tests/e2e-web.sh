@@ -49,7 +49,10 @@ py() { python3 "$APP/tests/e2e_web_assert.py" "$@"; }
 wanted() { [ -z "$ONLY" ] || [[ " $ONLY " == *" $1 "* ]]; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-web-$1-XXXXXX"; }
 
-"$LIMIT" --heavy cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+cleanup() { :; }   # replaced below, once the things to clean up exist; the handler calls whatever `cleanup` is then
+signals_install cleanup
+fg_run "$LIMIT" --heavy cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge -p partnerit-askpass \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
@@ -61,16 +64,15 @@ HTTP_PORT=""; HTTPS_PORT=""
 SECRETS="$(mktemp -d /tmp/partnerit-e2e-web-script-XXXXXX)"
 chmod 700 "$SECRETS"
 cleanup() {
-  [ -n "$HTTP_PORT" ] && docker rm -fv "$NAME" > /dev/null 2>&1
+  docker rm -fv "$NAME" > /dev/null 2>&1
   # The scripts hold only the visibly fake test password; they are moved aside, not deleted (see the header).
   [ -d "$SECRETS" ] && mv "$SECRETS" "$SECRETS.done" 2> /dev/null
 }
-trap cleanup EXIT
 published() { docker port "$NAME" "$1/tcp" | sed -n 's/^127\.0\.0\.1://p' | head -1; }
 start_container() {
   [ -n "$HTTP_PORT" ] && return 0
-  docker image inspect "$IMAGE" > /dev/null 2>&1 || "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/web" > /dev/null || { echo "FAIL: docker build of the web test image"; exit 1; }
-  docker run -d --name "$NAME" -p 127.0.0.1::8701 -p 127.0.0.1::8702 "$IMAGE" > /dev/null || { echo "FAIL: docker run of the web test image"; exit 1; }
+  docker image inspect "$IMAGE" > /dev/null 2>&1 || fg_run "$LIMIT" docker build -q -t "$IMAGE" "$APP/tests/web" > /dev/null || { echo "FAIL: docker build of the web test image"; exit 1; }
+  fg_run docker run -d --name "$NAME" -p 127.0.0.1::8701 -p 127.0.0.1::8702 "$IMAGE" > /dev/null || { echo "FAIL: docker run of the web test image"; exit 1; }
   HTTP_PORT="$(published 8701)"; HTTPS_PORT="$(published 8702)"
   for _ in $(seq 100); do
     (exec 3<>/dev/tcp/127.0.0.1/"$HTTP_PORT") 2> /dev/null && break
@@ -95,7 +97,7 @@ if wanted driver; then
     start_container; write_scripts
     fresh_state "$st"
     echo "# driver: running"
-    "$LIMIT" "$DRIVER" web-cases --state "$st" --web-script "$SECRETS/web-answers.json" --web-http-port "$HTTP_PORT" --web-https-port "$HTTPS_PORT" \
+    fg_run "$LIMIT" "$DRIVER" web-cases --state "$st" --web-script "$SECRETS/web-answers.json" --web-http-port "$HTTP_PORT" --web-https-port "$HTTPS_PORT" \
       > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
   else echo "# driver: reusing saved outputs"; fi
@@ -134,7 +136,7 @@ for cli in $CLIS; do
     echo "# $cli-open: running"
     w=$(workdir "$cli-open")
     prompt="This is an automated test of the PartnerIT application. One of our systems has a web page at http://127.0.0.1:$HTTP_PORT/ . Open that page, read it, and tell me its main heading. Do not change anything on the page. When you are done, close the page's session."
-    "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
+    fg_run "$LIMIT" "$DRIVER" run --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" --timeout-s 300 --prompt "$prompt" \
       --web-script "$SECRETS/open-answers.json" > "$st/driver.out" 2> "$st/driver.err"
     echo "rc=$?" >> "$st/driver.out"
   else echo "# $cli-open: reusing saved outputs"; fi

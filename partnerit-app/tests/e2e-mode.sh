@@ -50,18 +50,18 @@ cleanup() {
   for d in "${DIRS[@]:-}"; do [ -n "$d" ] && rm -rf "$d"; done
   e2e_nested_stop
 }
-trap cleanup EXIT
-trap 'exit 130' INT TERM
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+signals_install cleanup
 
 if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
   echo "# building the page"
   [ -d "$APP/ui/node_modules" ] || { echo "FAIL: $APP/ui/node_modules is missing: run 'npm ci' there (or, in a git worktree, link node_modules from the main checkout)"; exit 1; }
-  (cd "$APP/ui" && "${LIM[@]}" npm run build >"${TMPDIR:-/tmp}/partnerit-mode-ui.$$.log" 2>&1) || { echo "FAIL: the page did not build"; tail -20 "${TMPDIR:-/tmp}/partnerit-mode-ui.$$.log"; exit 1; }
+  fg_run in_dir "$APP/ui" "${LIM[@]}" npm run build >"${TMPDIR:-/tmp}/partnerit-mode-ui.$$.log" 2>&1 || { echo "FAIL: the page did not build"; tail -20 "${TMPDIR:-/tmp}/partnerit-mode-ui.$$.log"; exit 1; }
   echo "# building the terminal core (sidecars/build-core.sh)"
-  "${LIM[@]}" "$APP/sidecars/build-core.sh" >"${TMPDIR:-/tmp}/partnerit-mode-core.$$.log" 2>&1 || { echo "FAIL: the terminal core did not build"; tail -30 "${TMPDIR:-/tmp}/partnerit-mode-core.$$.log"; exit 1; }
+  fg_run "${LIM[@]}" "$APP/sidecars/build-core.sh" >"${TMPDIR:-/tmp}/partnerit-mode-core.$$.log" 2>&1 || { echo "FAIL: the terminal core did not build"; tail -30 "${TMPDIR:-/tmp}/partnerit-mode-core.$$.log"; exit 1; }
   rm -f "${TMPDIR:-/tmp}/partnerit-mode-core.$$.log"
   echo "# building the window (release, feature ui-selftest, target $TARGET)"
-  (cd "$APP" && CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" -m 6G cargo build --release -p partnerit-app --features ui-selftest >"${TMPDIR:-/tmp}/partnerit-mode-cargo.$$.log" 2>&1) \
+  fg_run in_dir "$APP" env CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" -m 6G cargo build --release -p partnerit-app --features ui-selftest >"${TMPDIR:-/tmp}/partnerit-mode-cargo.$$.log" 2>&1 \
     || { echo "FAIL: the window did not build"; tail -30 "${TMPDIR:-/tmp}/partnerit-mode-cargo.$$.log"; exit 1; }
   rm -f "${TMPDIR:-/tmp}/partnerit-mode-ui.$$.log" "${TMPDIR:-/tmp}/partnerit-mode-cargo.$$.log"
 fi

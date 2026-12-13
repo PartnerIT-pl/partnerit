@@ -24,8 +24,8 @@ cleanup() {
   fixture_down
   rm -rf "$WORK"
 }
-trap cleanup EXIT
-trap 'exit 130' INT TERM
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+signals_install cleanup
 
 export E2E_WORK="$WORK"
 FAILS=0
@@ -37,7 +37,7 @@ psql_q() { docker exec "$E2E_PG_CONTAINER" psql -U postgres -d partnerit_test -A
 rows() { psql_q "select count(*) from sync_item where device_id='$DEVICE'"; }
 
 echo "# building the driver"
-(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-sync --example e2e_sync) || { echo "FAIL: the driver did not build"; exit 1; }
+fg_run in_dir "$APP" "${LIM[@]}" cargo build -q -p partnerit-sync --example e2e_sync || { echo "FAIL: the driver did not build"; exit 1; }
 DRIVER=$(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-sync --example e2e_sync --message-format=json 2>/dev/null | grep -o '"executable":"[^"]*e2e_sync"' | tail -1 | cut -d'"' -f4)
 [ -x "$DRIVER" ] || { echo "FAIL: the driver executable was not found"; exit 1; }
 

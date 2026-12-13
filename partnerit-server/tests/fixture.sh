@@ -12,6 +12,12 @@
 # Containers are named partnerit-test-auth-* and published on 127.0.0.1 only; the database password is visibly fake. The
 # existing .output build is reused when no server source is newer than it. Builds and servers run through
 # scripts/run-limited.sh (memory cap) when it exists; exit code 137 there means the cap killed the process.
+#
+# Signals (job-4lj.130): the long steps of fixture_up run through `fg_run`, so a script that sources
+# partnerit-app/tests/lib/signals.sh before this file (and installs its handlers) is stopped by SIGTERM at once, also
+# during the build. Without that library `fg_run` runs the command in the foreground, as before.
+declare -F fg_run >/dev/null || fg_run() { "$@"; }
+declare -F in_dir >/dev/null || in_dir() { cd "$1" && shift && "$@"; }
 FIXTURE_SERVER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 FIXTURE_ROOT=$(cd "$FIXTURE_SERVER_DIR/.." && pwd)
 FIXTURE_PG=${FIXTURE_PG:-partnerit-test-auth-pg}
@@ -89,7 +95,7 @@ fixture_up() {
     exec {FIXTURE_LOCK_FD}>"$FIXTURE_LOCK" || { echo "fixture: cannot open the lock $FIXTURE_LOCK" >&2; FIXTURE_LOCK_FD=""; return 1; }
     if ! flock -n "$FIXTURE_LOCK_FD"; then
       echo "# another test run uses the server fixture; waiting up to $FIXTURE_LOCK_WAIT s"
-      flock -w "$FIXTURE_LOCK_WAIT" "$FIXTURE_LOCK_FD" || { echo "fixture: another test run still holds the fixture" >&2; return 1; }
+      fg_run flock -w "$FIXTURE_LOCK_WAIT" "$FIXTURE_LOCK_FD" || { echo "fixture: another test run still holds the fixture" >&2; return 1; }
     fi
   fi
   _fixture_port_free "$FIXTURE_PG_PORT" || { echo "fixture: port $FIXTURE_PG_PORT is in use" >&2; return 1; }
@@ -108,7 +114,7 @@ fixture_up() {
 
   echo "# starting PostgreSQL ($FIXTURE_PG, 127.0.0.1:$FIXTURE_PG_PORT)"
   docker rm -fv "$FIXTURE_PG" >/dev/null 2>&1
-  docker run -d --name "$FIXTURE_PG" -p "127.0.0.1:$FIXTURE_PG_PORT:5432" -e POSTGRES_PASSWORD=test-only-fake-pg-password -e POSTGRES_DB=partnerit_test postgres:17-alpine >/dev/null || { echo "fixture: PostgreSQL did not start" >&2; return 1; }
+  fg_run docker run -d --name "$FIXTURE_PG" -p "127.0.0.1:$FIXTURE_PG_PORT:5432" -e POSTGRES_PASSWORD=test-only-fake-pg-password -e POSTGRES_DB=partnerit_test postgres:17-alpine >/dev/null || { echo "fixture: PostgreSQL did not start" >&2; return 1; }
   # Readiness is a real query over TCP (`-h 127.0.0.1`), not pg_isready and not the Unix socket: the image first runs a
   # temporary server for its initialisation, which listens on the socket only and is then restarted, and pg_isready
   # can pass in the gap before that restart ("migration failed ... CREATE SCHEMA", seen twice under load). A query that
@@ -133,14 +139,14 @@ fixture_up() {
   fi
   if [ -n "$stale" ]; then
     echo "# building the server ($stale)"
-    (cd "$FIXTURE_SERVER_DIR" && "${FIXTURE_HEAVY[@]}" npx nuxt build >"$FIXTURE_TMP/build.log" 2>&1) || { echo "fixture: build failed" >&2; tail -30 "$FIXTURE_TMP/build.log" >&2; return 1; }
+    fg_run in_dir "$FIXTURE_SERVER_DIR" "${FIXTURE_HEAVY[@]}" npx nuxt build >"$FIXTURE_TMP/build.log" 2>&1 || { echo "fixture: build failed" >&2; tail -30 "$FIXTURE_TMP/build.log" >&2; return 1; }
   else
     echo "# reusing the current server build"
   fi
 
   echo "# migrating and seeding"
-  (cd "$FIXTURE_SERVER_DIR" && "${FIXTURE_LIM[@]}" npm run migrate >"$FIXTURE_TMP/migrate.log" 2>&1) || { echo "fixture: migration failed" >&2; cat "$FIXTURE_TMP/migrate.log" >&2; return 1; }
-  (cd "$FIXTURE_SERVER_DIR" && "${FIXTURE_LIM[@]}" npx tsx tests/seed.ts "$E2E_ADMIN_TOTP_FILE" >"$FIXTURE_TMP/seed.log" 2>&1) || { echo "fixture: seeding failed" >&2; cat "$FIXTURE_TMP/seed.log" >&2; return 1; }
+  fg_run in_dir "$FIXTURE_SERVER_DIR" "${FIXTURE_LIM[@]}" npm run migrate >"$FIXTURE_TMP/migrate.log" 2>&1 || { echo "fixture: migration failed" >&2; cat "$FIXTURE_TMP/migrate.log" >&2; return 1; }
+  fg_run in_dir "$FIXTURE_SERVER_DIR" "${FIXTURE_LIM[@]}" npx tsx tests/seed.ts "$E2E_ADMIN_TOTP_FILE" >"$FIXTURE_TMP/seed.log" 2>&1 || { echo "fixture: seeding failed" >&2; cat "$FIXTURE_TMP/seed.log" >&2; return 1; }
 
   # TRUST_PROXY lets a test play the reverse proxy: it sends a different X-Forwarded-For per simulated browser, so the
   # rate limiter treats them separately. The application's own requests come from the socket address.

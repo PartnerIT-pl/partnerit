@@ -20,10 +20,6 @@ if ! command -v dbus-run-session >/dev/null || ! command -v gnome-keyring-daemon
   exit 0
 fi
 
-echo "# building the key store test"
-EXE=$(cd "$APP" && "${LIM[@]}" cargo test -q -p partnerit-auth --test keyring --no-run --message-format=json 2>/dev/null | grep -o '"executable":"[^"]*keyring-[^"]*"' | tail -1 | cut -d'"' -f4)
-[ -x "$EXE" ] || { echo "FAIL: the key store test did not build"; exit 1; }
-
 T=$(mktemp -d /tmp/partnerit-keystore.XXXXXX)
 cleanup() {
   # Only processes that were started with this directory in their command line (the keyring daemon's control
@@ -31,8 +27,13 @@ cleanup() {
   pkill -u "$(id -u)" -f -- "$T" 2>/dev/null
   rm -rf "$T"
 }
-trap cleanup EXIT
-trap 'exit 130' INT TERM
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+signals_install cleanup
+echo "# building the key store test"
+fg_run in_dir "$APP" "${LIM[@]}" cargo test -q -p partnerit-auth --test keyring --no-run --message-format=json >"$T/build.json" 2>/dev/null   # a failure shows below, as before
+EXE=$(grep -o '"executable":"[^"]*keyring-[^"]*"' "$T/build.json" | tail -1 | cut -d'"' -f4)
+[ -x "$EXE" ] || { echo "FAIL: the key store test did not build"; exit 1; }
+
 
 mkdir -p "$T/run" "$T/data" "$T/config" "$T/cache"
 chmod 700 "$T/run"
@@ -49,7 +50,7 @@ verdict() { # <exit code> <message>
 
 # 1. a real Secret Service. `--login` reads the keyring password from stdin and creates an unlocked login keyring
 # (`--unlock` alone waits for a prompt that no one can answer).
-timeout 120 dbus-run-session -- bash -c '
+fg_run timeout 120 dbus-run-session -- bash -c '
   [ "$DBUS_SESSION_BUS_ADDRESS" != "$OWNER_BUS" ] || { echo "the private session bus is the owner bus; stopping"; exit 3; }
   echo -n "fake-throwaway-keyring-password" | gnome-keyring-daemon --foreground --login --components=secrets --control-directory="$T/run/keyring" >"$T/daemon.log" 2>&1 &
   daemon=$!
@@ -80,7 +81,7 @@ cat >"$T/bare-bus.conf" <<'CONF'
   </policy>
 </busconfig>
 CONF
-timeout 120 dbus-run-session --config-file="$T/bare-bus.conf" -- bash -c '
+fg_run timeout 120 dbus-run-session --config-file="$T/bare-bus.conf" -- bash -c '
   [ "$DBUS_SESSION_BUS_ADDRESS" != "$OWNER_BUS" ] || exit 3
   "$EXE" --ignored --exact without_a_key_store_every_operation_fails_with_a_storage_error_and_does_not_hang --nocapture
 ' >"$T/case2.log" 2>&1
@@ -89,7 +90,7 @@ grep -E "the message without|test result" "$T/case2.log"
 verdict $RC "case 2: a session bus without a Secret Service gives the storage error on every operation"
 
 # 3. no session bus at all.
-env -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY -u WAYLAND_DISPLAY timeout 120 "$EXE" --ignored --exact without_a_key_store_every_operation_fails_with_a_storage_error_and_does_not_hang --nocapture >"$T/case3.log" 2>&1
+fg_run env -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY -u WAYLAND_DISPLAY timeout 120 "$EXE" --ignored --exact without_a_key_store_every_operation_fails_with_a_storage_error_and_does_not_hang --nocapture >"$T/case3.log" 2>&1
 RC=$?
 grep -E "the message without|test result" "$T/case3.log"
 verdict $RC "case 3: no session bus gives the storage error on every operation"

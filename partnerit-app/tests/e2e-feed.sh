@@ -28,8 +28,8 @@ cleanup() {
   [ -n "${FIXTURE_TMP:-}" ] && fixture_down
   rm -rf "$WORK"
 }
-trap cleanup EXIT
-trap 'exit 130' INT TERM
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+signals_install cleanup
 
 export E2E_WORK="$WORK"
 FAILS=0
@@ -42,14 +42,14 @@ stream_stat() { psql_q "select count(*) || ',' || count(distinct number) || ',' 
 
 touch "$MARK"
 echo "# building the driver"
-(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-feed --example e2e_feed) || { echo "FAIL: the driver did not build"; exit 1; }
+fg_run in_dir "$APP" "${LIM[@]}" cargo build -q -p partnerit-feed --example e2e_feed || { echo "FAIL: the driver did not build"; exit 1; }
 DRIVER=$(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-feed --example e2e_feed --message-format=json 2>/dev/null | grep -o '"executable":"[^"]*e2e_feed"' | tail -1 | cut -d'"' -f4)
 [ -x "$DRIVER" ] || { echo "FAIL: the driver executable was not found"; exit 1; }
 
 # The fixture's ports are fixed: when another run holds them, wait for it instead of touching it.
 for _ in $(seq 1 24); do
   _fixture_port_free "$FIXTURE_PG_PORT" && _fixture_port_free "$FIXTURE_SERVER_PORT" && break
-  echo "# the server fixture is in use by another run; waiting"; sleep 15
+  echo "# the server fixture is in use by another run; waiting"; fg_run sleep 15
 done
 fixture_up || { echo "FAIL: the server fixture did not start"; exit 1; }
 

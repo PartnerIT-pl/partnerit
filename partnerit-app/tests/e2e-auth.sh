@@ -27,28 +27,28 @@ cleanup() {
   fixture_down
   rm -rf "$WORK"
 }
-trap cleanup EXIT
-trap 'exit 130' INT TERM
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+signals_install cleanup
 
 export E2E_WORK="$WORK" E2E_HELPER="$APP/tests/auth/helper.mjs" E2E_NODE=node
 FAILS=0
 LOG="$WORK/output.log"
 
 echo "# building the test driver"
-(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-auth --example e2e_auth) || { echo "FAIL: the driver did not build"; exit 1; }
+fg_run in_dir "$APP" "${LIM[@]}" cargo build -q -p partnerit-auth --example e2e_auth || { echo "FAIL: the driver did not build"; exit 1; }
 DRIVER=$(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-auth --example e2e_auth --message-format=json 2>/dev/null | grep -o '"executable":"[^"]*e2e_auth"' | tail -1 | cut -d'"' -f4)
 [ -x "$DRIVER" ] || { echo "FAIL: the driver executable was not found"; exit 1; }
 # The core's login (phase core-login): partnerit-core in the driver's process, with the test driver's tool calls.
 CORE_DRIVER=""
 if [ -z "${E2E_ONLY:-}" ] || [[ " $E2E_ONLY " == *" core-login "* ]]; then
-  (cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-core --example e2e_login --features test-driver) || { echo "FAIL: the core's driver did not build"; exit 1; }
+  fg_run in_dir "$APP" "${LIM[@]}" cargo build -q -p partnerit-core --example e2e_login --features test-driver || { echo "FAIL: the core's driver did not build"; exit 1; }
   CORE_DRIVER=$(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-core --example e2e_login --features test-driver --message-format=json 2>/dev/null | grep -o '"executable":"[^"]*e2e_login"' | tail -1 | cut -d'"' -f4)
   [ -x "$CORE_DRIVER" ] || { echo "FAIL: the core's driver executable was not found"; exit 1; }
 fi
 # Single sign-on by delegation (phase core-sso): two cores in the driver's process, one interactive login.
 SSO_DRIVER=""
 if [ -z "${E2E_ONLY:-}" ] || [[ " $E2E_ONLY " == *" core-sso "* ]]; then
-  (cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-core --example e2e_sso --features test-driver) || { echo "FAIL: the single sign-on driver did not build"; exit 1; }
+  fg_run in_dir "$APP" "${LIM[@]}" cargo build -q -p partnerit-core --example e2e_sso --features test-driver || { echo "FAIL: the single sign-on driver did not build"; exit 1; }
   SSO_DRIVER=$(cd "$APP" && "${LIM[@]}" cargo build -q -p partnerit-core --example e2e_sso --features test-driver --message-format=json 2>/dev/null | grep -o '"executable":"[^"]*e2e_sso"' | tail -1 | cut -d'"' -f4)
   [ -x "$SSO_DRIVER" ] || { echo "FAIL: the single sign-on driver executable was not found"; exit 1; }
 fi
@@ -138,7 +138,7 @@ tls_certificates() {
 }
 if command -v openssl >/dev/null 2>&1 && tls_certificates; then
   docker rm -fv "$TLS_CONTAINER" >/dev/null 2>&1
-  if docker run -d --name "$TLS_CONTAINER" --network host -v "$TLS_DIR:/tls:ro" -v "$APP/tests/auth/tls-proxy.py:/tls-proxy.py:ro" python:3-alpine python /tls-proxy.py "$TLS_PORT" "$TLS_BACKEND_PORT" /tls/leaf.pem /tls/leaf.key >/dev/null; then
+  if fg_run docker run -d --name "$TLS_CONTAINER" --network host -v "$TLS_DIR:/tls:ro" -v "$APP/tests/auth/tls-proxy.py:/tls-proxy.py:ro" python:3-alpine python /tls-proxy.py "$TLS_PORT" "$TLS_BACKEND_PORT" /tls/leaf.pem /tls/leaf.key >/dev/null; then
     TLS_SERVER_LOG="$WORK/tls-server.log"
     setsid env NITRO_HOST=127.0.0.1 NITRO_PORT="$TLS_BACKEND_PORT" BASE_URL="$TLS_URL" TRUST_PROXY=true "${LIM[@]}" bash -c "cd '$SERVER' && exec node .output/server/index.mjs" >"$TLS_SERVER_LOG" 2>&1 &
     TLS_SERVER_PID=$!

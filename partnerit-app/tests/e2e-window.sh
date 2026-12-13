@@ -187,16 +187,16 @@ stop_cores() {
 cleanup() {
   stop_cores "$WORK"
   fixture_down
-  [ -n "$SSHD_PORT" ] && docker stop -t 1 "$SSHD" >/dev/null 2>&1
-  [ -n "$XRDP_PORT" ] && docker stop -t 1 "$XRDP" >/dev/null 2>&1
-  [ -n "$VNC_PORT" ] && docker stop -t 1 "$VNC" >/dev/null 2>&1
-  [ -n "$VNCSSH_PORT" ] && docker stop -t 1 "$VNCSSH" >/dev/null 2>&1
-  [ -n "$WEBPAGES_PORT" ] && docker stop -t 1 "$WEBPAGES" >/dev/null 2>&1
+  docker stop -t 1 "$SSHD" >/dev/null 2>&1
+  docker stop -t 1 "$XRDP" >/dev/null 2>&1
+  docker stop -t 1 "$VNC" >/dev/null 2>&1
+  docker stop -t 1 "$VNCSSH" >/dev/null 2>&1
+  docker stop -t 1 "$WEBPAGES" >/dev/null 2>&1
   if [ -n "${PARTNERIT_E2E_KEEP_WORK:-}" ]; then echo "# work directory kept: $WORK"; else rm -rf "$WORK"; fi
   e2e_nested_stop
 }
-trap cleanup EXIT
-trap 'exit 130' INT TERM
+source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
+signals_install cleanup
 
 e2e_nested_start
 export E2E_WORK="$WORK" PARTNERIT_E2E_HELPER="$APP/tests/auth/helper.mjs"
@@ -207,15 +207,15 @@ helper() { node "$PARTNERIT_E2E_HELPER" "$@"; }
 if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
   echo "# building the page"
   [ -d "$APP/ui/node_modules" ] || { echo "FAIL: $APP/ui/node_modules is missing: run 'npm ci' there (or, in a git worktree, link node_modules from the main checkout)"; exit 1; }
-  (cd "$APP/ui" && "${LIM[@]}" npm run build >"$WORK/ui-build.log" 2>&1) || { echo "FAIL: the page did not build"; tail -20 "$WORK/ui-build.log"; exit 1; }
+  fg_run in_dir "$APP/ui" "${LIM[@]}" npm run build >"$WORK/ui-build.log" 2>&1 || { echo "FAIL: the page did not build"; tail -20 "$WORK/ui-build.log"; exit 1; }
   echo "# building the terminal core (sidecars/build-core.sh)"
-  "${LIM[@]}" "$APP/sidecars/build-core.sh" >>"$WORK/cargo-build.log" 2>&1 || { echo "FAIL: the terminal core did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
+  fg_run "${LIM[@]}" "$APP/sidecars/build-core.sh" >>"$WORK/cargo-build.log" 2>&1 || { echo "FAIL: the terminal core did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
   echo "# building the window (release, feature ui-selftest, target $TARGET)"
-  (cd "$APP" && CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" -m 6G cargo build --release -p partnerit-app --features ui-selftest >"$WORK/cargo-build.log" 2>&1) \
+  fg_run in_dir "$APP" env CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" -m 6G cargo build --release -p partnerit-app --features ui-selftest >"$WORK/cargo-build.log" 2>&1 \
     || { echo "FAIL: the window did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
   # The helpers go next to the executable, where the window looks for them (the password helper and the two bridges of
   # the agent launches).
-  (cd "$APP" && CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" cargo build --release -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge >>"$WORK/cargo-build.log" 2>&1) \
+  fg_run in_dir "$APP" env CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" cargo build --release -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge >>"$WORK/cargo-build.log" 2>&1 \
     || { echo "FAIL: the helpers did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
   # The self-test's core: the window's build copied the plain core of sidecars/bin next to it; the self-test's tool
   # calls need the core's test driver (src/test_driver.rs, the feature test-driver). It is built into the self-test's
@@ -225,7 +225,7 @@ if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
   # The plain core the window's build left next to the executable goes first, so the build puts the test core in its
   # place. The build needs the 6 GiB cap: at 4 GiB the linker is killed without a message.
   rm -f "$TARGET/release/partnerit-core"
-  (cd "$APP" && CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" -m 6G cargo build --release -p partnerit-core --features test-driver >>"$WORK/cargo-build.log" 2>&1) \
+  fg_run in_dir "$APP" env CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" -m 6G cargo build --release -p partnerit-core --features test-driver >>"$WORK/cargo-build.log" 2>&1 \
     || { echo "FAIL: the self-test's core did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
   grep -aqF conv-core-test "$TARGET/release/partnerit-core" 2>/dev/null \
     || { echo "FAIL: the self-test's core ($TARGET/release/partnerit-core) has no test driver after its build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
@@ -339,8 +339,8 @@ fail() { echo "FAIL: $*"; FAILS=$((FAILS+1)); }
 
 # The xrdp container of the rdp case (tests/xrdp; removed when stopped).
 start_xrdp() {
-  "${LIM[@]}" docker build -q -t partnerit-rdp-xrdp:test "$APP/tests/xrdp" >/dev/null || { echo "FAIL: docker build of the test xrdp"; return 1; }
-  docker run --rm -d --name "$XRDP" --device /dev/fuse --cap-add SYS_ADMIN -p 127.0.0.1::3389 partnerit-rdp-xrdp:test >/dev/null \
+  fg_run "${LIM[@]}" docker build -q -t partnerit-rdp-xrdp:test "$APP/tests/xrdp" >/dev/null || { echo "FAIL: docker build of the test xrdp"; return 1; }
+  fg_run docker run --rm -d --name "$XRDP" --device /dev/fuse --cap-add SYS_ADMIN -p 127.0.0.1::3389 partnerit-rdp-xrdp:test >/dev/null \
     || { echo "FAIL: docker run of the test xrdp"; return 1; }
   XRDP_PORT=$(docker port "$XRDP" 3389/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
   for _ in $(seq 100); do
@@ -378,11 +378,11 @@ wait_port() {
   return 1
 }
 start_vnc() {
-  "${LIM[@]}" docker build -q -t partnerit-vnc-tigervnc:test "$APP/tests/vnc" >/dev/null || { echo "FAIL: docker build of the test VNC server"; return 1; }
-  "${LIM[@]}" docker build -q -t partnerit-vnc-ssh:test "$APP/tests/vnc-ssh" >/dev/null || { echo "FAIL: docker build of the test VNC-over-SSH server"; return 1; }
-  docker run --rm -d --name "$VNC" -p 127.0.0.1::5901 partnerit-vnc-tigervnc:test >/dev/null || { echo "FAIL: docker run of the test VNC server"; return 1; }
+  fg_run "${LIM[@]}" docker build -q -t partnerit-vnc-tigervnc:test "$APP/tests/vnc" >/dev/null || { echo "FAIL: docker build of the test VNC server"; return 1; }
+  fg_run "${LIM[@]}" docker build -q -t partnerit-vnc-ssh:test "$APP/tests/vnc-ssh" >/dev/null || { echo "FAIL: docker build of the test VNC-over-SSH server"; return 1; }
+  fg_run docker run --rm -d --name "$VNC" -p 127.0.0.1::5901 partnerit-vnc-tigervnc:test >/dev/null || { echo "FAIL: docker run of the test VNC server"; return 1; }
   VNC_PORT=$(docker port "$VNC" 5901/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
-  docker run --rm -d --name "$VNCSSH" -p 127.0.0.1::22 partnerit-vnc-ssh:test >/dev/null || { echo "FAIL: docker run of the test VNC-over-SSH server"; return 1; }
+  fg_run docker run --rm -d --name "$VNCSSH" -p 127.0.0.1::22 partnerit-vnc-ssh:test >/dev/null || { echo "FAIL: docker run of the test VNC-over-SSH server"; return 1; }
   VNCSSH_PORT=$(docker port "$VNCSSH" 22/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
   wait_port "$VNC_PORT" && wait_port "$VNCSSH_PORT" || { echo "FAIL: the VNC containers do not listen"; return 1; }
   # The desktop's terminal of the direct container is up when the session log says so.
@@ -417,8 +417,8 @@ check_vnc_case() {
 start_web_pages() {
   # The tag carries a short hash of tests/web (the same pipeline as the Rust tests); built only when missing.
   local image="partnerit-web-test:$(cd "$APP/tests/web" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)"
-  docker image inspect "$image" >/dev/null 2>&1 || "${LIM[@]}" docker build -q -t "$image" "$APP/tests/web" >/dev/null || { echo "FAIL: docker build of the test pages"; return 1; }
-  docker run --rm -d --name "$WEBPAGES" -p 127.0.0.1::8701 -p 127.0.0.1::8702 "$image" >/dev/null || { echo "FAIL: docker run of the test pages"; return 1; }
+  docker image inspect "$image" >/dev/null 2>&1 || fg_run "${LIM[@]}" docker build -q -t "$image" "$APP/tests/web" >/dev/null || { echo "FAIL: docker build of the test pages"; return 1; }
+  fg_run docker run --rm -d --name "$WEBPAGES" -p 127.0.0.1::8701 -p 127.0.0.1::8702 "$image" >/dev/null || { echo "FAIL: docker run of the test pages"; return 1; }
   WEBPAGES_PORT=$(docker port "$WEBPAGES" 8701/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
   WEBPAGES_TLS_PORT=$(docker port "$WEBPAGES" 8702/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
   wait_port "$WEBPAGES_PORT" && wait_port "$WEBPAGES_TLS_PORT" || { echo "FAIL: the test pages do not listen"; return 1; }
@@ -433,8 +433,8 @@ check_web_case() {
 
 # The sshd container of the ssh case, with a directory of 7 files for the held rm -rf.
 start_sshd() {
-  "${LIM[@]}" docker build -q -t partnerit-test-sshd:local "$APP/tests/sshd" >/dev/null || { echo "FAIL: docker build of the test sshd"; return 1; }
-  docker run --rm -d --name "$SSHD" --hostname partnerit-e2e-window -p 127.0.0.1::22 partnerit-test-sshd:local >/dev/null || { echo "FAIL: docker run of the test sshd"; return 1; }
+  fg_run "${LIM[@]}" docker build -q -t partnerit-test-sshd:local "$APP/tests/sshd" >/dev/null || { echo "FAIL: docker build of the test sshd"; return 1; }
+  fg_run docker run --rm -d --name "$SSHD" --hostname partnerit-e2e-window -p 127.0.0.1::22 partnerit-test-sshd:local >/dev/null || { echo "FAIL: docker run of the test sshd"; return 1; }
   SSHD_PORT=$(docker port "$SSHD" 22/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
   for _ in $(seq 50); do
     (exec 3<>/dev/tcp/127.0.0.1/"$SSHD_PORT" && head -c4 <&3 | grep -q SSH-) 2>/dev/null && break
@@ -1079,7 +1079,7 @@ check_single_instance() {
   p1=$!
   sleep 8   # the guard is the first plugin; its D-Bus name is taken long before the page is up
   if ! kill -0 "$p1" 2>/dev/null; then fail "single-instance: the first window did not stay open"; return; fi
-  env -u PARTNERIT_UI_SELFTEST LANG=en_US.UTF-8 PARTNERIT_SELFTEST_DIR=$a timeout 30 "${LIM[@]}" "$BIN" >"$WORK/single-2.out" 2>"$WORK/single-2.err"
+  fg_run env -u PARTNERIT_UI_SELFTEST LANG=en_US.UTF-8 PARTNERIT_SELFTEST_DIR=$a timeout 30 "${LIM[@]}" "$BIN" >"$WORK/single-2.out" 2>"$WORK/single-2.err"
   code=$?
   if [ "$code" = 0 ]; then pass "single-instance: a second start with the same directory exited 0"
   else fail "single-instance: a second start with the same directory exited $code (0 expected; 124 is a timeout)"; fi
@@ -1284,7 +1284,7 @@ if want expired; then
   run_case seed en_US.UTF-8                       # a ticket of 60 s
   fixture_stop_server || FAILS=$((FAILS+1))
   echo "# waiting for the 60 s ticket to run out"
-  sleep 66
+  fg_run sleep 66
   run_case expired en_US.UTF-8                    # 5: server stopped, ticket past its term: the server is needed
 fi
 # job-8vg.40: the end of the offline grace. A ticket of 60 s, a window that starts with it and no server, and a grace of 4 s

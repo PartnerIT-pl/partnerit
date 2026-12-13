@@ -28,22 +28,27 @@ fi
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; FAILS=$((FAILS+1)); }
 
+# SIGINT, SIGTERM and SIGHUP clean up at once, also while the lock is awaited or a build runs (job-4lj.130). Until this run
+# holds the lock the cleanup removes only its own temporary directory: the container below may be another run's.
+source "$ROOT/partnerit-app/tests/lib/signals.sh"
+cleanup() { rm -rf "$TMP"; }
+signals_install cleanup
+
 # One run at a time on the workstation, across checkouts and worktrees: the container name and the ports are fixed, and
 # the clean-up of a second run would remove the first run's database. A second run waits for the first to finish.
 if command -v flock >/dev/null 2>&1; then
   exec 9>"${PARTNERIT_SERVER_TEST_LOCK:-${XDG_RUNTIME_DIR:-/tmp}/partnerit-test-server.lock}"
   if ! flock -n 9; then
     echo "# another run of the server test holds the lock; waiting for it to finish"
-    flock -w "${PARTNERIT_SERVER_TEST_LOCK_WAIT:-3600}" 9 || { echo "FAIL: another run of the server test still holds the lock"; rm -rf "$TMP"; exit 1; }
+    fg_run flock -w "${PARTNERIT_SERVER_TEST_LOCK_WAIT:-3600}" 9 || { echo "FAIL: another run of the server test still holds the lock"; rm -rf "$TMP"; exit 1; }
   fi
 fi
 
-cleanup() {
+cleanup() {   # replaces the early one: this run now holds the lock, so the container and the server are its own
   [ -n "$SERVER_PID" ] && kill -- -"$SERVER_PID" 2>/dev/null
   docker rm -fv "$PG" >/dev/null 2>&1
   rm -rf "$TMP"
 }
-trap cleanup EXIT
 
 port_free() { ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 port_free "$PG_PORT" || { echo "FAIL: port $PG_PORT is in use"; exit 1; }
@@ -57,7 +62,7 @@ unset NODE_ENV   # the production build must not depend on it (rate limiter, sec
 
 echo "# starting PostgreSQL ($PG, 127.0.0.1:$PG_PORT)"
 docker rm -fv "$PG" >/dev/null 2>&1
-docker run -d --name "$PG" -p "127.0.0.1:$PG_PORT:5432" -e POSTGRES_PASSWORD=test-only-fake-pg-password -e POSTGRES_DB=partnerit_test postgres:17-alpine >/dev/null || { echo "FAIL: PostgreSQL did not start"; exit 1; }
+fg_run docker run -d --name "$PG" -p "127.0.0.1:$PG_PORT:5432" -e POSTGRES_PASSWORD=test-only-fake-pg-password -e POSTGRES_DB=partnerit_test postgres:17-alpine >/dev/null || { echo "FAIL: PostgreSQL did not start"; exit 1; }
 # Over TCP, not the Unix socket: see the same wait in tests/fixture.sh (the image's temporary initialisation server).
 # Readiness is a real query over TCP: pg_isready can pass in the gap before the image's restart after its
 # initialisation, and the migration then fails. The limit is PARTNERIT_PG_WAIT seconds (default 90).
@@ -66,7 +71,7 @@ for _ in $(seq 1 $((PG_WAIT * 2))); do docker exec "$PG" psql -h 127.0.0.1 -U po
 [ -n "${PG_UP:-}" ] || { echo "FAIL: PostgreSQL did not answer a query within $PG_WAIT s"; exit 1; }
 
 echo "# building the server"
-"${HEAVY[@]}" npx nuxt build >"$TMP/build.log" 2>&1 || { echo "FAIL: build"; tail -30 "$TMP/build.log"; exit 1; }
+fg_run "${HEAVY[@]}" npx nuxt build >"$TMP/build.log" 2>&1 || { echo "FAIL: build"; tail -30 "$TMP/build.log"; exit 1; }
 
 # The production server, started through the memory cap. TRUST_PROXY lets the test play the reverse proxy: it sends a
 # different X-Forwarded-For per simulated client, so the rate limiter treats the clients separately.
@@ -78,7 +83,7 @@ SERVE
 chmod +x "$TMP/serve.sh"
 
 # --- empty database: the server must refuse to start and say what to do ---
-timeout 90 "$TMP/serve.sh" >"$TMP/empty.log" 2>&1
+fg_run timeout 90 "$TMP/serve.sh" >"$TMP/empty.log" 2>&1
 RC=$?
 if [ $RC -ne 0 ] && [ $RC -ne 124 ] && grep -q 'npm run migrate' "$TMP/empty.log"; then
   pass "starting the server against an empty database fails (exit code $RC) with the message: $(grep -m1 'npm run migrate' "$TMP/empty.log" | cut -c1-150)"
@@ -87,8 +92,8 @@ else
 fi
 
 echo "# migrating"
-"${LIM[@]}" npm run migrate >"$TMP/migrate.log" 2>&1 || { echo "FAIL: migration"; cat "$TMP/migrate.log"; exit 1; }
-"${LIM[@]}" npx tsx tests/seed.ts "$TMP/admin-totp" >"$TMP/seed.log" 2>&1 || { echo "FAIL: seeding"; cat "$TMP/seed.log"; exit 1; }
+fg_run "${LIM[@]}" npm run migrate >"$TMP/migrate.log" 2>&1 || { echo "FAIL: migration"; cat "$TMP/migrate.log"; exit 1; }
+fg_run "${LIM[@]}" npx tsx tests/seed.ts "$TMP/admin-totp" >"$TMP/seed.log" 2>&1 || { echo "FAIL: seeding"; cat "$TMP/seed.log"; exit 1; }
 
 echo "# starting the production build on $B"
 setsid "$TMP/serve.sh" >"$TMP/server.log" 2>&1 &
@@ -96,63 +101,63 @@ SERVER_PID=$!
 for _ in $(seq 1 60); do curl -s "$B/api/health" 2>/dev/null | grep -q '"status":"ok"' && break; sleep 0.5; done
 curl -s "$B/api/health" | grep -q '"status":"ok"' || { echo "FAIL: the server did not become healthy"; tail -20 "$TMP/server.log"; exit 1; }
 
-E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" E2E_REUSE_SECONDS=3 "${LIM[@]}" node tests/e2e.mjs
+E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" E2E_REUSE_SECONDS=3 fg_run "${LIM[@]}" node tests/e2e.mjs
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # The interface language rules (Accept-Language parsing, precedence of the stored choice) that need no server.
-"${LIM[@]}" npx tsx tests/locale-unit.ts
+fg_run "${LIM[@]}" npx tsx tests/locale-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # Query-string parsing of the manager API (inclusive end of a date-only `to`, page bounds); needs no server.
-"${LIM[@]}" npx tsx tests/params-unit.ts
+fg_run "${LIM[@]}" npx tsx tests/params-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # The error codes of the manager and administration API and the page's map from a code to a text; needs no server.
-"${LIM[@]}" npx tsx tests/refusal-unit.ts
+fg_run "${LIM[@]}" npx tsx tests/refusal-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # The order of the hosts of a system in a registry lookup (most recently seen first, ties by host id).
-"${LIM[@]}" npx tsx tests/registry-order-unit.ts
+fg_run "${LIM[@]}" npx tsx tests/registry-order-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # The clone marks of the registry hosts (same key, another machine name; unreadable clones are only counted).
-"${LIM[@]}" npx tsx tests/duplicates-unit.ts
+fg_run "${LIM[@]}" npx tsx tests/duplicates-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # The labels a device reports at registration (host, account), without a server.
-"${LIM[@]}" npx tsx tests/device-labels-unit.ts
+fg_run "${LIM[@]}" npx tsx tests/device-labels-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # Synchronisation intake: checks that need no server (tokens, secret rules, validation), then the HTTP scenarios.
-"${LIM[@]}" npx tsx tests/sync-unit.ts
+fg_run "${LIM[@]}" npx tsx tests/sync-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # Read models of the manager's views: the folding rules without a server, then the manager API over uploads of all four
 # streams. This scenario runs before the intake scenario below because it counts everything in the database.
-"${LIM[@]}" npx tsx tests/models-unit.ts
+fg_run "${LIM[@]}" npx tsx tests/models-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 # The registry fold against the database, in transactions that are rolled back (nothing stays).
-"${LIM[@]}" npx tsx tests/registry-fold.ts
+fg_run "${LIM[@]}" npx tsx tests/registry-fold.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Agents' facts: the fold and the fact list over them, also in rolled-back transactions.
-"${LIM[@]}" npx tsx tests/agent-facts-unit.ts
+fg_run "${LIM[@]}" npx tsx tests/agent-facts-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
-E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" "${LIM[@]}" node tests/e2e-manager.mjs
+E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" fg_run "${LIM[@]}" node tests/e2e-manager.mjs
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
-E2E_BASE_URL="$B" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" "${LIM[@]}" node tests/e2e-sync.mjs
+E2E_BASE_URL="$B" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" fg_run "${LIM[@]}" node tests/e2e-sync.mjs
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # The registry of systems: upload, the device lookup and download, the manager's registry views (it runs a rebuild).
-E2E_BASE_URL="$B" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" "${LIM[@]}" node tests/e2e-registry.mjs
+E2E_BASE_URL="$B" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" fg_run "${LIM[@]}" node tests/e2e-registry.mjs
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # Single sign-on by delegation: the endpoint, its refusals, the withdrawal of open codes (the server runs with a 20 s age limit).
-E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" "${LIM[@]}" node tests/e2e-delegation.mjs
+E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" fg_run "${LIM[@]}" node tests/e2e-delegation.mjs
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # The models the intake built, item by item, over every scenario above, against a rebuild from the stored items alone.
-"${LIM[@]}" npx tsx tests/models-check.ts
+fg_run "${LIM[@]}" npx tsx tests/models-check.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
 # No scenario above may leave a stack trace in the server log (an unhandled error in a handler or a body reader).
