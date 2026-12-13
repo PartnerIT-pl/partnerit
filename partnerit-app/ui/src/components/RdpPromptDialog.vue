@@ -14,7 +14,9 @@
 // Closing the dialog (Escape) cancels the connection attempt.
 //
 // The window's own RDP link to a core on a Windows computer asks the same questions (rdp_link.rs), under the core's id
-// and with the core's id as their session: such a question names the core it links instead of a session.
+// and with the core's id as their session: such a question names the core it links instead of a session. So does the
+// window's RDP connection that opens the Windows session of a core linked over WSS (windows_session.rs); its password
+// question says that instead of a link.
 //
 // The typed password is read from the field when it is sent, the field is cleared at once, and the value goes to Rust
 // only (`rdp_prompt_answer`): no v-model, no store, no event, no log. Autocomplete is off, so that no WebView offers to
@@ -28,6 +30,7 @@ import { errorText } from '../text'
 import Icon, { type IconName } from './ui/Icon.vue'
 import { coreLabel, coreRow, coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
+import { windowsSession, windowsSessionOffered } from '../windows-session'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const { t, te } = useI18n()
@@ -51,6 +54,11 @@ const linkName = computed(() => {
   const id = current.value?.core ?? ''
   const row = coreRow(id)
   return row ? coreLabel(t, row) : id.replace(/^rdp:/, '')
+})
+/** A question of opening a WSS core's Windows session over Remote Desktop (windows-session.ts), not of a link. */
+const windowsSessionAsk = computed(() => {
+  const core = current.value?.core
+  return Boolean(linkCore.value && core && windowsSessionOffered(core) && windowsSession(core).state === 'opening')
 })
 const account = (q: RdpQuestion) => (q.domain ? `${q.domain}\\${q.account ?? ''}` : (q.account ?? ''))
 
@@ -101,7 +109,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
         {{
           current.kind === 'password'
             ? linkCore
-              ? t('rdp.prompt.linkPasswordText', { target: current.target, core: linkName })
+              ? t(windowsSessionAsk ? 'rdp.prompt.windowsSessionPasswordText' : 'rdp.prompt.linkPasswordText', { target: current.target, core: linkName })
               : t('rdp.prompt.passwordText', { target: current.target })
             : t('rdp.prompt.unknownText', { target: current.target })
         }}

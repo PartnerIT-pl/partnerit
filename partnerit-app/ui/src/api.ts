@@ -1256,4 +1256,49 @@ export interface DisplayShown {
 /** The event of a change of place, to every window of the application; its payload is a `DisplayShown`. */
 export const DISPLAY_PLACE_EVENT = 'display-place'
 
+// ---- The Windows session of a WSS core, opened over Remote Desktop (src-tauri/src/windows_session.rs) -------------
+// A Windows core linked over WSS runs in the account's console session; while that session is locked or disconnected,
+// its display sessions answer `display_session_disconnected`. On Windows Pro the window can open the session over
+// Remote Desktop (no picture), so the display sessions work again. The certificate and the password are asked as the
+// window's RDP questions under the core's id (`rdp-prompts`, RdpPromptDialog.vue). windows-session.ts keeps the state.
+
+/** The state of a core's Remote Desktop connection to its Windows session. */
+export type WindowsSessionStateName = 'opening' | 'open' | 'closed'
+
+/**
+ * Why a connection closed: `closed_by_person`, `no_display_sessions` (two reads in a row without display sessions),
+ * `core_unreachable` (no answer for 120 s), `core_removed` (the core left the list), `connection_ended` (someone signed
+ * in at the computer, or the computer ended it).
+ */
+export type WindowsSessionCloseReason = 'closed_by_person' | 'no_display_sessions' | 'core_unreachable' | 'core_removed' | 'connection_ended'
+
+/**
+ * The state (`windows_session_state`) and each change of it (the event `windows-session`). A connection that did not
+ * open is `closed` with the error's code as its `reason` (`windows_session_rdp_unreachable`, `rdp_auth_failed`,
+ * `rdp_cancelled`, ...) and its English detail.
+ */
+export interface WindowsSessionState {
+  state: WindowsSessionStateName
+  reason?: string | null
+  detail?: string | null
+  /** While open: how long it has been open. */
+  open_ms?: number
+}
+
+/** The event of every change of a core's connection (`listenCore`). */
+export const WINDOWS_SESSION_EVENT = 'windows-session'
+
+export const windowsSessionApi = {
+  /**
+   * Opens the core's Windows session; resolves once it is open (an open one is kept as it is). Errors:
+   * `windows_session_not_needed`, `windows_session_wss_only`, `windows_session_opening`,
+   * `windows_session_rdp_unreachable` (`{host, port, detail}`), and the codes of an RDP logon (`rdp_auth_failed`,
+   * `rdp_cancelled`, ...).
+   */
+  open: (core: string) => invoke<WindowsSessionState>('windows_session_open', { coreId: core }),
+  /** Ends the core's connection: `closed` says whether one was open. */
+  close: (core: string) => invoke<{ closed: boolean }>('windows_session_close', { coreId: core }),
+  state: (core: string) => invoke<WindowsSessionState>('windows_session_state', { coreId: core }),
+}
+
 export { Channel }

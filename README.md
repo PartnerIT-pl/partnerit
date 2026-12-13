@@ -112,7 +112,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | `tmux_vnc_*` | VNC compiled into the application, directly or through an SSH tunnel | in progress: tested against TigerVNC, never against a macOS or Windows VNC server |
 | `tmux_web_*` | a browser in the window for a system's web panels, driven by the agents with the same guards | in progress: tested against local test pages only |
 | Files and clipboard over the link | a file of your computer goes to a web session of the core for its file chooser, a kept web download comes to your computer, and the clipboard text of RDP, VNC and display sessions goes both ways; text going to a session passes secret detection, and a file or a clipboard text is recorded by its name and size or its length, never its content | in progress: the link's `files.put` and `files.get` (in pieces with the link's credit, 256 MiB at most, an interrupted transfer leaves no partial file), the core's side, the window's commands (`files_put`, `files_get`, `files_cancel` and the event `file-transfer`) and the clipboard commands are built and tested without a browser; the window's dialogs for the file chooser, the download question and saving a kept download show the progress and the refusal texts, and choose files through the system's file dialogs or by dropping them on the window; the clipboard has no buttons in the desktop views yet, and the transfer was not run through a real web session and a link between two computers |
-| Display sessions | programs with a graphical interface that an agent or the person starts on a core the window reaches over SSH, WSS or RDP appear in a desktop the core owns (TigerVNC `Xvnc` on Linux), read by the core's own VNC client | in progress: the core's side works on Linux (tested with Xvnc on this workstation) and on Windows over an RDP link and over a WSS link (the account's desktop captured inside the core: the RDP session, or the console session of a WSS core; checked on the win11 test VM); on Windows Pro the window can open a WSS core's locked or disconnected session over RDP (built and checked without a page: no button for it yet); the window lists them in the sessions panel and shows one in a tab or a separate window (checked in the page's preview, not yet against a real core) |
+| Display sessions | programs with a graphical interface that an agent or the person starts on a core the window reaches over SSH, WSS or RDP appear in a desktop the core owns (TigerVNC `Xvnc` on Linux), read by the core's own VNC client | in progress: the core's side works on Linux (tested with Xvnc on this workstation) and on Windows over an RDP link and over a WSS link (the account's desktop captured inside the core: the RDP session, or the console session of a WSS core; checked on the win11 test VM); on Windows Pro the window can open a WSS core's locked or disconnected session over RDP, from the display session's line (the logic checked on the win11 VM, the page in its preview); the window lists them in the sessions panel and shows one in a tab or a separate window (checked in the page's preview, not yet against a real core) |
 | `tmux_display_*` | an agent starts a program with a window in its conversation's display session, sees it in screenshots with a grid and operates it, with the same lease, guards, approval gate and audit as the RDP and VNC tools | in progress: works on Linux against `Xvnc` in the core's tests; not yet run by an agent CLI, and the window does not list the programs' terminals yet |
 | Sessions panel | who holds which session, the last command, background jobs, pausing the agents to take the keyboard | works for SSH, RDP, VNC and web sessions |
 | Approval gate | holds a risky command, measures its impact read-only, Cancel or Approve | works on Linux for the SSH tools and the agent's own shell |
@@ -801,9 +801,19 @@ Remote Desktop off or blocked) the window says so with what to do instead (`wind
 RDP logon moves the account's one session from the console to that connection, and the computer's screen shows the
 lock screen. Nothing logs the account on by itself.
 
+In the window, the line under the bar of a disconnected display session of a WSS core says to sign in at the computer
+or to open the session from here, with **Open the session over Remote Desktop**. A short question comes first: while
+the window holds the session, the computer's own screen shows the lock screen and nobody can work at that computer. The
+certificate and password questions follow, also in a display session's separate window. The line then says the session
+is opening; once it is open the picture comes back, and a line says the window holds the session, with **Close the
+connection**. When the connection closes by itself, a line says why (no display session needs it, the core did not
+answer, the core was removed, someone signed in at the computer). A refusal is said in the same place; for a
+Remote Desktop port that does not answer, the line says what to do instead.
+
 Status: in progress. Checked on the win11 test VM (Windows 11 Pro) over an RDP link (the check `win11_rdp_display`)
 and over a WSS link (the check `win11_wss_display`), see "Building and testing". The window's commands for opening the
-session over RDP are built and tested without a page: the page has no button for them yet. Not checked: Windows Home
+session over RDP are tested against the VM without a page; the page's part is checked in its preview with a simulated
+core, not yet against the VM. Not checked: Windows Home
 (reasoned: the same console session and capture, no RDP server, so only the person at the computer can unlock it), a
 computer without a monitor, several monitors, programs that run elevated.
 
@@ -841,8 +851,8 @@ Linux, from `x11-xserver-utils`), so a window can have the size of its program. 
 and the rows were checked in the page's preview with a simulated core, not yet with a real `Xvnc` in the running window.
 A tab and a row are named by the programs started in the session ("gedit, firefox"; the row also says whose programs
 they are), and by their owner while no program is named;
-nothing yet measures the program's windows to size the display by itself, and a disconnected Windows
-session cannot be reconnected from the window.
+nothing yet measures the program's windows to size the display by itself. A disconnected Windows session of a WSS core
+can be opened from the display session's line (see "On Windows over a WSS link" above).
 The page tells the window when the person closes a display tab (`display_tab_closed {name, coreId}`), so
 `display_places` forgets it. A separate window is titled "`<program>` – `<core name>` – PartnerIT" (the local core has no name:
 "`<program>` – PartnerIT"). The core's list of display sessions names each program it started (`programs: [{terminal,

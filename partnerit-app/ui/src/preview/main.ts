@@ -82,6 +82,15 @@
 //   display=tab|disconnected|ended  the display session of the Claude Code conversation in a tab: running, refused while
 //                         its Windows session is disconnected, or just ended (panel=sessions lists both display sessions)
 //   display=window|window-disconnected|window-ended  the page of a separate window of that display session
+//   cores=windows         the local core and a Windows computer linked over WSS, in use (with display=disconnected or
+//                         window-disconnected: its display session is disconnected, and the window can open the Windows
+//                         session over Remote Desktop)
+//   winsession=confirm|opening|password|certificate|waiting|held|closed-<reason>|error-unreachable|error-auth|error-not_needed
+//                         with cores=windows and a disconnected display: the question before opening the Windows session,
+//                         the opening, its RDP password or certificate question, open with the picture not back yet,
+//                         open with the picture back, closed by itself (`no_display_sessions`, `core_unreachable`,
+//                         `core_removed`, `connection_ended`), or refused (Remote Desktop unreachable, the password not
+//                         accepted, no display session waiting)
 //   browser=missing       no Chromium-family browser is installed (the sessions panel says so)
 //   scroll=web            with panel=sessions: the panel scrolled to the web row
 //   dialog=disconnect-web with the sessions panel: the Disconnect confirmation of the web session
@@ -192,6 +201,31 @@ const displayState = displayWindow ? (displayParam!.slice(7) || 'running') : (di
 let displays: DisplayView[] = empty
   ? []
   : F.displays.map((v) => (v.name === F.DISPLAY_AGENT && displayState === 'disconnected' ? { ...v, state: 'disconnected' as const } : v))
+/** winsession=…: the Windows session of a WSS core opened over Remote Desktop (see the head of this file). */
+const winParam = q.get('winsession') ?? ''
+let winState: 'opening' | 'open' | 'closed' = 'closed'
+/** Answers the RDP question of the opening: the person's choice. */
+let winAnswer: ((choice: string) => void) | null = null
+const WIN_ERRORS: Record<string, { code: string; data: Record<string, unknown> }> = {
+  unreachable: {
+    code: 'windows_session_rdp_unreachable',
+    data: {
+      host: 'win11.example.test',
+      port: 3389,
+      detail: 'the Remote Desktop port win11.example.test:3389 does not answer (connection refused): Windows Home has no Remote Desktop, and on Windows Pro it may be switched off or blocked by a firewall; log on at the computer and unlock the session there',
+    },
+  },
+  auth: { code: 'rdp_auth_failed', data: { detail: 'the logon was refused' } },
+  not_needed: { code: 'windows_session_not_needed', data: { detail: 'no display session of this core waits for its Windows session: none is disconnected or locked' } },
+}
+function winPublish(core: string, s: { state: 'opening' | 'open' | 'closed'; reason?: string; detail?: string | null }): void {
+  winState = s.state
+  void emit('windows-session', s, core)
+}
+function setDisplayState(state: 'active' | 'disconnected', core: string): void {
+  displays = displays.map((v) => (v.name === F.DISPLAY_AGENT ? { ...v, state } : v))
+  void emit('display_sessions', displays, core)
+}
 /** The desktop shown with desktop=…: the RDP session ai-win-app01, or with vnc-… the tunnelled VNC session. */
 const shownDesktop = desktopParam?.startsWith('vnc-')
   ? { kind: 'vnc' as const, name: 'ai-build-01-vnc-5901', state: desktopParam.slice(4) }
@@ -597,6 +631,8 @@ mockIPC(
         // Only which question and which choice: never the value.
         calls.push({ cmd, args: { id: args.id, choice: args.choice } })
         rdpPrompts = rdpPrompts.filter((x) => x.id !== args.id)
+        winAnswer?.(String(args.choice))
+        winAnswer = null
         // To the core that asked: a question of the window's RDP link is under the linked core's id.
         void emit('rdp-prompts', { questions: rdpPrompts }, (args.coreId as string | undefined) ?? askCore ?? undefined)
         return null
@@ -616,6 +652,43 @@ mockIPC(
         webPrompts = webPrompts.filter((x) => x.id !== args.id)
         void emit('web-prompts', { questions: webPrompts }, askCore ?? undefined)
         return null
+      case 'windows_session_state':
+        return { state: winState }
+      case 'windows_session_open': {
+        // As windows_session.rs: `opening`, the RDP questions under the core's id, then `open` (or `closed` with the
+        // error's code as the reason) and, once the session is unlocked, the display sessions active again.
+        const core = String(args.coreId ?? shownCore() ?? 'local')
+        const err = winParam.startsWith('error-') ? WIN_ERRORS[winParam.slice(6)] : undefined
+        if (err && err.code !== 'windows_session_rdp_unreachable') throw err
+        winPublish(core, { state: 'opening' })
+        if (winParam === 'opening') return new Promise(() => {})
+        if (winParam === 'password' || winParam === 'certificate') {
+          rdpPrompts = [F.windowsSessionQuestions[winParam === 'password' ? 'password' : 'unknown']]
+          void emit('rdp-prompts', { questions: rdpPrompts }, core)
+          const choice = await new Promise<string>((r) => (winAnswer = r))
+          if (choice === 'cancel' || choice === 'reject') {
+            winPublish(core, { state: 'closed', reason: 'rdp_cancelled', detail: 'the sign-in was cancelled' })
+            throw { code: 'rdp_cancelled', data: { detail: 'the sign-in was cancelled' } }
+          }
+        }
+        await new Promise((r) => setTimeout(r, 300))
+        if (err) {
+          winPublish(core, { state: 'closed', reason: err.code, detail: String(err.data.detail) })
+          throw err
+        }
+        winPublish(core, { state: 'open' })
+        if (winParam !== 'waiting') setTimeout(() => setDisplayState('active', core), 200)
+        return { state: 'open', open_ms: 0 }
+      }
+      case 'windows_session_close': {
+        const core = String(args.coreId ?? shownCore() ?? 'local')
+        const was = winState === 'open'
+        if (was) {
+          winPublish(core, { state: 'closed', reason: 'closed_by_person', detail: null })
+          setDisplayState('disconnected', core)
+        }
+        return { closed: was }
+      }
       case 'display_sessions':
         return displays
       case 'display_places':
@@ -859,6 +932,30 @@ mockIPC(
   { shouldMockEvents: true },
 )
 
+/** winsession=…: with a disconnected display session of the Windows computer linked over WSS (cores=windows), the
+ *  steps of opening its Windows session over Remote Desktop, up to the state named. */
+async function winScenario(): Promise<void> {
+  if (!winParam) return
+  const click = (id: string) => document.querySelector<HTMLElement>(`[data-testid=${id}]`)?.click()
+  if (winParam.startsWith('closed-')) {
+    // The connection was open and closed by itself.
+    winPublish(shownCore() ?? 'local', { state: 'closed', reason: winParam.slice(7), detail: null })
+    await until(() => document.querySelector('[data-testid=windows-session-outcome]'))
+    return
+  }
+  await until(() => document.querySelector('[data-testid=windows-session-open]'))
+  click('windows-session-open')
+  await until(() => document.querySelector('[data-testid=windows-session-confirm]'))
+  if (winParam === 'confirm') return
+  click('windows-session-confirm-ok')
+  if (winParam === 'password' || winParam === 'certificate') await until(() => document.querySelector('[data-testid=rdp-prompt]'))
+  else if (winParam === 'opening') await until(() => document.querySelector('[data-windows-session=opening]'))
+  else if (winParam === 'waiting') await until(() => document.querySelector('[data-windows-session=open]'))
+  else if (winParam === 'held') await until(() => document.querySelector('[data-testid=windows-session-held]') && document.querySelector('[data-testid=display-view][data-state=running]'))
+  else await until(() => document.querySelector('[data-testid=windows-session-outcome]'))
+  await new Promise((r) => setTimeout(r, 300))
+}
+
 const until = async (fn: () => unknown, ms = 5000) => {
   const end = performance.now() + ms
   while (!fn() && performance.now() < end) await new Promise((r) => setTimeout(r, 30))
@@ -1050,6 +1147,7 @@ async function workspaceScenario(): Promise<void> {
     const tab = workspace.desktops.find((d) => d.kind === 'display')!
     if (displayState !== 'disconnected') await until(() => (tab.desktop.stats.rects ?? 0) >= 6)
     else await until(() => tab.desktop.state.status === 'error')
+    if (displayState === 'disconnected') await winScenario()
     if (displayState === 'ended') {
       D.endSession(F.DISPLAY_AGENT, 'the display session ended with its conversation', 'ended')
       displays = displays.filter((v) => v.name !== F.DISPLAY_AGENT)
@@ -1323,9 +1421,12 @@ async function scenario(): Promise<void> {
 setupI18n().then(async (i18n) => {
   if (displayWindow) {
     // The page of a separate window of a display session, as main.ts mounts it for a window labelled `display-<n>`.
+    // Its core is the active one of the list (cores=windows: the Windows computer linked over WSS).
+    if (coresList.active) setShownCore(coresList.active)
     createApp(DisplayWindow).use(i18n).directive('tip', vTip).mount('#app')
     await until(() => document.querySelector(displayState === 'disconnected' ? '[data-testid=display-view][data-state=disconnected]' : '.desktop-canvas'))
     if (displayState !== 'disconnected') await new Promise((r) => setTimeout(r, 400))
+    else await winScenario()
     if (displayState === 'ended') {
       D.endSession(F.DISPLAY_AGENT, 'the display session ended with its conversation', 'ended')
       displays = displays.filter((v) => v.name !== F.DISPLAY_AGENT)

@@ -146,7 +146,7 @@
     "clipboard_secret": "Tekst wygląda na sekret ({rule}), więc nie trafił do sesji.",
     "clipboard_too_large": "Tekst jest dłuższy, niż przyjmuje schowek sesji ({limit}).",
     "display_session_disconnected": "Sesja Windows tego ekranu jest rozłączona lub zablokowana. Obraz i sterowanie wrócą, gdy zostanie połączona i odblokowana.",
-    "windows_session_rdp_unreachable": "Pulpit zdalny na {host} nie odpowiada, więc PartnerIT nie może otworzyć sesji Windows. Windows Home nie ma Pulpitu zdalnego, a w Windows Pro może być wyłączony lub zablokowany. Zaloguj się i odblokuj sesję przy komputerze.",
+    "windows_session_rdp_unreachable": "Pulpit zdalny na {host} nie odpowiada, więc PartnerIT nie może otworzyć sesji Windows. Windows Home nie ma Pulpitu zdalnego, a w Windows Pro może być wyłączony lub zablokowany przez zaporę. Zaloguj się i odblokuj sesję przy komputerze.",
     "windows_session_not_needed": "Żaden ekran tego rdzenia nie czeka na swoją sesję Windows.",
     "windows_session_wss_only": "PartnerIT otwiera sesję Windows w ten sposób tylko dla rdzenia połączonego przez WSS.",
     "windows_session_opening": "Sesja Windows jest już otwierana.",
@@ -1305,7 +1305,8 @@
       "acceptChanged": "Zaufaj nowemu certyfikatowi",
       "field": "Hasło konta {account}",
       "neverStored": "Wpisywane znaki są ukryte. Hasło trafia tylko do połączenia RDP: agent go nie widzi i nigdzie nie jest zapisywane.",
-      "submit": "Połącz"
+      "submit": "Połącz",
+      "windowsSessionPasswordText": "Okno otwiera sesję Windows rdzenia PartnerIT „{core}” przez Pulpit zdalny i loguje się do {target} na to konto. Hasło wpisujesz Ty."
     },
     "state": {
       "READY": "Sterują agenci",
@@ -2132,6 +2133,30 @@
       "inWindow": "Widoczna w osobnym oknie",
       "notShown": "Niewidoczna",
       "show": "Pokaż"
+    }
+  },
+  "windowsSession": {
+    "disconnected": "Sesja Windows tego ekranu jest rozłączona lub zablokowana. Zaloguj się przy komputerze albo otwórz sesję stąd przez Pulpit zdalny.",
+    "open": "Otwórz sesję przez Pulpit zdalny",
+    "opening": "Otwieranie sesji Windows na {computer} przez Pulpit zdalny…",
+    "openWaiting": "Sesja Windows jest otwarta. Obraz wróci za chwilę.",
+    "held": "PartnerIT utrzymuje sesję Windows na {computer} przez Pulpit zdalny. W tym czasie na ekranie komputera widać ekran blokady.",
+    "close": "Zamknij połączenie",
+    "dismiss": "Ukryj",
+    "closed": {
+      "no_display_sessions": "Połączenie Pulpitu zdalnego zostało zamknięte, bo żadna sesja graficzna już go nie potrzebuje.",
+      "core_unreachable": "Połączenie Pulpitu zdalnego zostało zamknięte, bo rdzeń nie odpowiadał przez dwie minuty.",
+      "core_removed": "Połączenie Pulpitu zdalnego zostało zamknięte, bo rdzeń usunięto z listy.",
+      "connection_ended": "Połączenie Pulpitu zdalnego zostało zamknięte: ktoś zalogował się przy komputerze albo komputer je zakończył."
+    },
+    "confirm": {
+      "title": "Otworzyć sesję Windows przez Pulpit zdalny?",
+      "scroll": "Co się stanie",
+      "signIn": "PartnerIT zaloguje się na {computer} jako {account} przez Pulpit zdalny, bez obrazu, żeby sesje graficzne rdzenia „{core}” znów działały. Hasło wpiszesz w następnym kroku.",
+      "lockScreen": "Dopóki PartnerIT utrzymuje sesję, na ekranie komputera widać ekran blokady i nikt nie może przy nim pracować.",
+      "closes": "Połączenie zamknie się, gdy je zamkniesz, gdy żadna sesja graficzna nie będzie go potrzebować albo gdy ktoś zaloguje się przy komputerze.",
+      "cancel": "Anuluj",
+      "ok": "Otwórz sesję"
     }
   }
 }

@@ -1640,6 +1640,22 @@
   min-block-size: 0;
 }
 
+/* In a tab of a small window at a large text size, the bar, a line about the Windows session and the footer can be
+   taller than the panel: the picture keeps a usable height and the view scrolls, instead of the picture shrinking to
+   nothing and the footer covering the status bar. */
+.display-stage-wrap[data-place='tab'] {
+  overflow-y: auto;
+}
+
+/* The bar and the lines keep their whole height; only the picture's place gives way. */
+.display-stage-wrap > :not(.display-stage) {
+  flex-shrink: 0;
+}
+
+.display-stage[data-place='tab'] {
+  min-block-size: min(10rem, 35vh);
+}
+
 .display-window {
   display: flex;
   flex-direction: column;
@@ -1659,6 +1675,63 @@
 
 .display-state {
   font-weight: var(--weight-strong);
+}
+
+/* A line under the bar (DisplayStage.vue, WindowsSessionLine.vue): the Windows session is disconnected, the window
+   holds it over Remote Desktop, or what came of that. One sentence or two that wrap, the line's one action at its end
+   (it moves under the text when the window is narrow); the tone is a mark at the start and the icon, never the
+   background. */
+.display-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-block-end: var(--border-width) solid var(--border);
+  border-inline-start: var(--mark-width) solid var(--border-strong);
+  background: var(--surface);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  flex: none;
+}
+
+.display-line > .icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.display-line > .loading {
+  flex: none;
+  padding: 0;
+}
+
+.display-line-text {
+  flex: 1 1 18rem;
+  min-inline-size: 0;
+}
+
+.display-line-end {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+
+.display-line[data-tone='warning'] {
+  border-inline-start-color: var(--warning);
+}
+
+.display-line[data-tone='warning'] > .icon {
+  color: var(--warning);
+}
+
+.display-line[data-tone='danger'] {
+  border-inline-start-color: var(--danger);
+}
+
+.display-line[data-tone='danger'] > .icon {
+  color: var(--danger);
 }
 
 /* The bar keeps one height whether or not it has a button (an ended session in a window has none). */

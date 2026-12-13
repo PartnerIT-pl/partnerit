@@ -11,7 +11,8 @@
 //     own view; there is no taking of control as on an RDP or VNC session), so the canvas is an application region;
 //   - disconnected: the Windows session of the display is disconnected or locked (the session's state, or the view
 //     refused with `display_session_disconnected`); a line under the bar says when the picture comes back, and the
-//     view opens again by itself once the session is active (`reopen`);
+//     view opens again by itself once the session is active (`reopen`). For a core linked over WSS the line also
+//     offers to open the session over Remote Desktop, and says while the window holds it (WindowsSessionLine.vue);
 //   - ended: the display session is gone (its conversation ended, "end all"); the picture greys out; a tab offers to
 //     close, a separate window says it can be closed (its own close button does it).
 //
@@ -28,6 +29,8 @@ import { errorText } from '../text'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
+import WindowsSessionLine from './WindowsSessionLine.vue'
+import { windowsSessionOffered } from '../windows-session'
 
 const props = defineProps<{
   desktop: DesktopSession
@@ -68,6 +71,9 @@ watch(
     if (now === 'active' && refusedDisconnected.value) emit('reopen')
   },
 )
+
+/** The core is linked over WSS: the window can open its Windows session over Remote Desktop. */
+const windowsOffered = computed(() => windowsSessionOffered(props.desktop.core))
 
 const STATE_ICON = { starting: 'monitor', running: 'appWindow', disconnected: 'alert', ended: 'power', error: 'alert' } as const
 
@@ -152,8 +158,10 @@ defineExpose({ chrome, focusBar })
         ><Icon :name="place === 'tab' ? 'appWindow' : 'inTab'" />{{ place === 'tab' ? t('display.toWindow') : t('display.toTab') }}</button>
       </span>
     </div>
-    <p v-if="phase === 'disconnected'" class="term-status display-note" data-tone="warning" role="status" data-testid="display-disconnected">
-      <Icon name="alert" /><span>{{ t('display.disconnected') }}</span>
+    <!-- A core linked over WSS: the window can open its Windows session over Remote Desktop (WindowsSessionLine.vue). -->
+    <WindowsSessionLine v-if="windowsOffered" :core="desktop.core ?? ''" :phase="phase" />
+    <p v-else-if="phase === 'disconnected'" class="display-line" data-tone="warning" data-testid="display-disconnected">
+      <Icon name="alert" /><span class="display-line-text" role="status">{{ t('display.disconnected') }}</span>
     </p>
     <p v-if="problem" class="term-status" data-tone="danger" role="alert" data-testid="display-problem"><Icon name="alert" /><span>{{ errorText(t, te, problem) }}</span></p>
     <div ref="stage" class="desktop-stage display-stage" :data-place="place" data-testid="display-stage">

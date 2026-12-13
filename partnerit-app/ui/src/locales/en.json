@@ -146,7 +146,7 @@
     "clipboard_secret": "The text looks like a secret ({rule}), so it was not sent to the session.",
     "clipboard_too_large": "The text is longer than the session's clipboard takes ({limit}).",
     "display_session_disconnected": "The Windows session of this display is disconnected or locked. The picture and your input come back when it is connected and unlocked.",
-    "windows_session_rdp_unreachable": "Remote Desktop on {host} does not answer, so PartnerIT cannot open the Windows session. Windows Home has no Remote Desktop, and on Windows Pro it may be off or blocked. Sign in and unlock the session at the computer instead.",
+    "windows_session_rdp_unreachable": "Remote Desktop on {host} does not answer, so PartnerIT cannot open the Windows session. Windows Home has no Remote Desktop; on Windows Pro it may be switched off or blocked by a firewall. Sign in and unlock the session at the computer instead.",
     "windows_session_not_needed": "No display session of this core is waiting for its Windows session.",
     "windows_session_wss_only": "PartnerIT opens the Windows session this way only for a core linked over WSS.",
     "windows_session_opening": "The Windows session is already being opened.",
@@ -1305,7 +1305,8 @@
       "acceptChanged": "Trust the new certificate",
       "field": "Password for {account}",
       "neverStored": "Typed characters are hidden. The password goes only to the RDP connection: the agent never sees it, and it is not stored.",
-      "submit": "Connect"
+      "submit": "Connect",
+      "windowsSessionPasswordText": "The window opens the Windows session of the PartnerIT core “{core}” over Remote Desktop and signs in to {target} with this account. You type its password."
     },
     "state": {
       "READY": "Agents have control",
@@ -2132,6 +2133,30 @@
       "inWindow": "Shown in a separate window",
       "notShown": "Not shown",
       "show": "Show"
+    }
+  },
+  "windowsSession": {
+    "disconnected": "The Windows session of this display is disconnected or locked. Sign in at the computer, or open the session from here over Remote Desktop.",
+    "open": "Open the session over Remote Desktop",
+    "opening": "Opening the Windows session on {computer} over Remote Desktop…",
+    "openWaiting": "The Windows session is open. The picture comes back in a moment.",
+    "held": "PartnerIT holds the Windows session on {computer} over Remote Desktop. While it does, the computer's own screen shows the lock screen.",
+    "close": "Close the connection",
+    "dismiss": "Dismiss",
+    "closed": {
+      "no_display_sessions": "The Remote Desktop connection closed because no display session needs it any more.",
+      "core_unreachable": "The Remote Desktop connection closed because the core did not answer for two minutes.",
+      "core_removed": "The Remote Desktop connection closed because the core was removed from the list.",
+      "connection_ended": "The Remote Desktop connection closed: someone signed in at the computer, or the computer ended it."
+    },
+    "confirm": {
+      "title": "Open the Windows session over Remote Desktop?",
+      "scroll": "What happens",
+      "signIn": "PartnerIT signs in to {computer} as {account} over Remote Desktop, without a picture, so that the display sessions of “{core}” work again. You type the password in the next step.",
+      "lockScreen": "While PartnerIT holds the session, the computer's own screen shows the lock screen and nobody can work at that computer.",
+      "closes": "The connection closes when you close it, when no display session needs it, or when someone signs in at the computer.",
+      "cancel": "Cancel",
+      "ok": "Open the session"
     }
   }
 }

@@ -13,11 +13,14 @@
 // regions); Escape on the bar goes back to the canvas.
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, asApiError, coresApi, listenCore, type ApiError, type DisplayShown, type DisplayView } from '../api'
+import { api, asApiError, coresApi, listenCore, type ApiError, type DisplayShown, type DisplayView, type RdpPromptsView, type RdpQuestion } from '../api'
 import { coreRow, coreShortName, cores } from '../cores'
 import { DesktopSession } from '../desktop-session'
 import { errorText } from '../text'
+import { services } from '../services'
+import { windowsSession, windowsSessionOffered } from '../windows-session'
 import DisplayStage from './DisplayStage.vue'
+import RdpPromptDialog from './RdpPromptDialog.vue'
 import Icon from './ui/Icon.vue'
 
 const { t, te } = useI18n()
@@ -43,6 +46,12 @@ function newView(info: DisplayShown): DesktopSession {
   return session
 }
 
+/** The window's own RDP questions for the core (their session is the core's id): the questions of opening its Windows
+ *  session over Remote Desktop. A question of an agent's RDP session stays with the main window. */
+function setRdp(core: string, questions: RdpQuestion[]): void {
+  services.rdpPrompts = questions.filter((q) => q.session === core).map((q) => ({ ...q, core }))
+}
+
 function setList(list: DisplayView[]): void {
   const info = shown.value
   if (!info) return
@@ -56,6 +65,10 @@ onMounted(async () => {
     shown.value = info
     desktop.value = newView(info)
     offs.push(await listenCore<DisplayView[]>('display_sessions', (list, core) => core === info.core && setList(list)))
+    // The window's own RDP questions for this core (opening its Windows session over Remote Desktop) are asked here
+    // too, where the person pressed the button, not only in the main window.
+    offs.push(await listenCore<RdpPromptsView>('rdp-prompts', (v, core) => core === info.core && setRdp(info.core, v.questions)))
+    void api.rdpPromptsPending(info.core).then((v) => setRdp(info.core, v.questions), () => {})
     void api.displaySessions(info.core).then(setList, () => {})
     try {
       cores.view = await coresApi.list()
@@ -74,9 +87,11 @@ watchEffect(() => {
   if (shown.value) document.title = t('display.windowTitle', { label: label.value, core: coreName.value ?? shown.value.core })
 })
 
-// The window follows the desktop's size, with the bar above it.
+// The window follows the desktop's size, with the bar above it and the lines under the bar (a line about the Windows
+// session comes and goes).
+const windows = computed(() => (shown.value && windowsSessionOffered(shown.value.core) ? windowsSession(shown.value.core) : null))
 watch(
-  () => [desktop.value?.state.width, desktop.value?.state.height] as const,
+  () => [desktop.value?.state.width, desktop.value?.state.height, windows.value?.state, Boolean(windows.value?.outcome)] as const,
   ([width, height]) => {
     const info = shown.value
     if (!info || !width || !height) return
@@ -144,5 +159,6 @@ function reopen(): void {
       @move="move()"
       @reopen="reopen()"
     />
+    <RdpPromptDialog v-if="shown" />
   </main>
 </template>

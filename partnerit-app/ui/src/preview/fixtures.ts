@@ -583,6 +583,30 @@ export const coreWss: CoreRow = {
   connect_at_start: true,
   link: LINKED('core-demo-0002', 'jump', 'operator'),
 }
+/** A Windows computer linked over WSS (its core runs in the account's console session); fake host and account. */
+export const coreWssWin: CoreRow = {
+  id: 'wss:User@win11.example.test:7443',
+  transport: 'wss',
+  name: 'Reception computer',
+  active: false,
+  host: 'win11.example.test',
+  port: 7443,
+  account: 'User',
+  core: { instance: 'core-demo-0005', host: 'WIN11', account: 'User' },
+  connect_at_start: true,
+  link: LINKED('core-demo-0005', 'WIN11', 'User'),
+}
+/** The questions of the window's RDP connection that opens that computer's Windows session (windows_session.rs). */
+export const windowsSessionQuestions: Record<string, RdpQuestion> = {
+  unknown: {
+    id: 9101, kind: 'certificate_unknown', session: coreWssWin.id, purpose: 'PartnerIT link User@win11.example.test:3389', target: 'win11.example.test:3389',
+    fingerprint: 'SHA256:FAKE55wincert55FAKE55wincert55FAKE55wincert55FAKE55wincert55FAKE', known_fingerprint: null, server_name: 'WIN11', account: null, domain: null,
+  },
+  password: {
+    id: 9102, kind: 'password', session: coreWssWin.id, purpose: 'PartnerIT link User@win11.example.test:3389', target: 'win11.example.test:3389',
+    fingerprint: 'SHA256:FAKE55wincert55FAKE55wincert55FAKE55wincert55FAKE55wincert55FAKE', known_fingerprint: null, server_name: 'WIN11', account: 'User', domain: null,
+  },
+}
 export const coreSsh: CoreRow = {
   id: 'ssh:deploy@build-01.example.test',
   transport: 'ssh',
@@ -684,6 +708,8 @@ export function coresView(kind: string | null): CoresView {
           ? [{ ...coreLocal, active: false }, coreWss, { ...coreSsh, active: true, forward_agent: true, link: LINKED('core-demo-0003', 'build-01', 'deploy') }]
           : kind === 'rdp'
             ? [coreLocal, { ...coreWss, connect_at_start: false }, coreRdp]
+          : kind === 'windows'
+            ? [{ ...coreLocal, active: false }, { ...coreWssWin, active: true }]
           : kind === 'none'
             ? []
             : [coreLocal]

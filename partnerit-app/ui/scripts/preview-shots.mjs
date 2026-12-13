@@ -565,6 +565,23 @@ const VIEWS = [
   ['display-window', 'display=window'],
   ['display-window-disconnected', 'display=window-disconnected'],
   ['display-window-ended', 'display=window-ended'],
+  // The Windows session of a computer linked over WSS, opened over Remote Desktop (job-4lj.119): the offer on the
+  // disconnected line, the question before it, the opening and its password question, open, closed by itself, refused.
+  ['winsession-offer', 'cores=windows&display=disconnected'],
+  ['winsession-confirm', 'cores=windows&display=disconnected&winsession=confirm'],
+  ['winsession-opening', 'cores=windows&display=disconnected&winsession=opening'],
+  ['winsession-password', 'cores=windows&display=disconnected&winsession=password'],
+  ['winsession-waiting', 'cores=windows&display=disconnected&winsession=waiting'],
+  ['winsession-held', 'cores=windows&display=disconnected&winsession=held'],
+  ['winsession-closed', 'cores=windows&display=disconnected&winsession=closed-no_display_sessions'],
+  ['winsession-ended', 'cores=windows&display=disconnected&winsession=closed-connection_ended'],
+  ['winsession-unreachable', 'cores=windows&display=disconnected&winsession=error-unreachable'],
+  ['winsession-auth', 'cores=windows&display=disconnected&winsession=error-auth'],
+  ['winsession-window-offer', 'cores=windows&display=window-disconnected'],
+  ['winsession-window-confirm', 'cores=windows&display=window-disconnected&winsession=confirm'],
+  ['winsession-window-password', 'cores=windows&display=window-disconnected&winsession=password'],
+  ['winsession-window-held', 'cores=windows&display=window-disconnected&winsession=held'],
+  ['winsession-window-unreachable', 'cores=windows&display=window-disconnected&winsession=error-unreachable'],
   ['agent-start', 'dialog=agent'],
   ['shortcuts', 'dialog=shortcuts'],
   ['disconnect', 'dialog=disconnect'],
@@ -754,7 +771,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped'])
+const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1561,6 +1578,57 @@ async function keyChecks(mode, extra) {
     await sleep(200)
     const back = JSON.parse(await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'display_move').map((c) => c.args))`))
     ok(back.length === 1 && back[0].to === 'tab', 'Enter moves it to a tab', JSON.stringify(back))
+  })
+
+  // The Windows session of a computer linked over WSS (job-4lj.119): the disconnected line offers to open it over Remote
+  // Desktop; the question before it has the keyboard on Cancel and Escape cancels; confirmed, the keyboard goes to the
+  // line that says it opens, the picture comes back, and "Close the connection" hands the keyboard to the bar. In a
+  // separate window the password question is asked there, and Escape cancels it quietly. A refusal is said in place and
+  // put away from the keyboard. Only a WSS core is offered it.
+  await group(mode, 'the display sessions: the Windows session over Remote Desktop', async (ok) => {
+    const n = (cmd) => count(cmd)
+    await open(`display=disconnected${extra}`)
+    await waitFor(`document.querySelector('[data-testid=display-view][data-state=disconnected]')`)
+    ok(!(await shown('windows-session-open')), 'a core that is not linked over WSS is not offered Remote Desktop', 'offered')
+
+    await open(`cores=windows&display=disconnected${extra}`)
+    await waitFor(`document.querySelector('[data-testid=windows-session-open]')`)
+    await evaluate(`document.querySelector('[data-testid=windows-session-open]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=windows-session-confirm]')`)
+    ok((await active()) === 'windows-session-confirm-cancel', 'the question before opening has the keyboard on Cancel', await active())
+    await key('Escape')
+    await waitFor(`!document.querySelector('[data-testid=windows-session-confirm]')`, 3000)
+    ok((await n('windows_session_open')) === 0 && (await active()) === 'windows-session-open', 'Escape cancels it, and the keyboard is back on the action', `${await n('windows_session_open')} calls, ${await active()}`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=windows-session-confirm]')`)
+    await key('Tab')
+    ok((await active()) === 'windows-session-confirm-ok', 'Tab moves to "Open the session"', await active())
+    await key('Enter')
+    await sleep(100)
+    ok((await n('windows_session_open')) === 1 && (await active()) === 'windows-session-note', 'Enter opens it, and the keyboard is on the line that says so', `${await n('windows_session_open')} calls, ${await active()}`)
+    await waitFor(`document.querySelector('[data-testid=display-view][data-state=running]') && document.querySelector('[data-testid=windows-session-held]')`, 5000)
+    ok(true, 'once open, the picture comes back and the line says the window holds the session')
+    await evaluate(`document.querySelector('[data-testid=windows-session-held] [data-testid=windows-session-close]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=windows-session-open]')`, 3000)
+    ok((await n('windows_session_close')) === 1 && (await active()) === 'display-to-window', 'Close the connection closes it and hands the keyboard to the bar', `${await n('windows_session_close')} calls, ${await active()}`)
+    ok(!(await shown('windows-session-outcome')), 'closing it oneself is not reported as an outcome', 'reported')
+
+    await open(`cores=windows&display=window-disconnected&winsession=password${extra}`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt-field]') === document.activeElement`)
+    ok(true, 'in a separate window the password question is asked there, with its field focused')
+    await key('Escape')
+    await waitFor(`document.querySelector('[data-testid=windows-session-open]')`, 3000)
+    ok(!(await shown('windows-session-outcome')), 'a cancelled sign-in is not reported as an error', await evaluate(`document.querySelector('[data-testid=windows-session-outcome]')?.textContent`))
+
+    await open(`cores=windows&display=disconnected&winsession=error-unreachable${extra}`)
+    await waitFor(`document.querySelector('[data-testid=windows-session-outcome][data-code=windows_session_rdp_unreachable]')`)
+    const said = await evaluate(`document.querySelector('[data-testid=windows-session-outcome-text]').textContent`)
+    ok(said.includes('win11.example.test') && said.includes('Windows Home'), 'an unreachable Remote Desktop port is said in place, with the computer and what to do instead', said)
+    await evaluate(`document.querySelector('[data-testid=windows-session-dismiss]').focus()`)
+    await key('Enter')
+    ok(!(await shown('windows-session-outcome')) && (await active()) === 'display-to-window', 'Dismiss puts it away and hands the keyboard to the bar', await active())
   })
 
   // VNC (work package 3.3): the password question. Its masked field is the only field and has the keyboard; the rule

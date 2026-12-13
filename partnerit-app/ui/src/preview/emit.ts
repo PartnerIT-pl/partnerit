@@ -27,6 +27,7 @@ const CORE_EVENTS = new Set([
   'web-download',
   'display_sessions',
   'core-x11-notice',
+  'windows-session',
 ])
 
 export function emit(event: string, payload?: unknown, core?: string): Promise<void> {
