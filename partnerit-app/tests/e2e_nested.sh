@@ -32,8 +32,24 @@ e2e_nested_stop() {
   E2E_NESTED_DIR=""
 }
 
+# job-4lj.100: a window on the desktop while every screen is off (power saving) is not drawn, and WebKitGTK then runs
+# no requestAnimationFrame callback: the steps that wait for one (a terminal shown next takes the keyboard) time out.
+# Only Hyprland is asked (hyprctl, the owner's desktop); elsewhere nothing is said, and a failed step still says when
+# the page got no frame (ui/src/selftest.ts).
+e2e_desktop_drawn_warning() {
+  command -v hyprctl > /dev/null 2>&1 || return 0
+  local monitors
+  monitors="$(hyprctl monitors 2> /dev/null)" || return 0
+  if printf '%s\n' "$monitors" | grep -q 'dpmsStatus:' && ! printf '%s\n' "$monitors" | grep -q 'dpmsStatus: 1'; then
+    echo "WARNING: every screen of the desktop is off, so the windows are not drawn and steps that wait for a frame fail; run with PARTNERIT_E2E_NESTED=1"
+  fi
+}
+
 e2e_nested_start() {
-  [ "${PARTNERIT_E2E_NESTED:-}" = 1 ] || return 0
+  if [ "${PARTNERIT_E2E_NESTED:-}" != 1 ]; then
+    e2e_desktop_drawn_warning
+    return 0
+  fi
   local server n sock i
   if command -v Xvnc > /dev/null 2>&1; then server=Xvnc
   elif command -v Xvfb > /dev/null 2>&1; then server=Xvfb

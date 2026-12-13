@@ -246,8 +246,26 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       steps.push({ name, ok: true, ms: Math.round(performance.now() - t0), ...(detail ? { detail } : {}) })
     } catch (e) {
       failed = true
-      steps.push({ name, ok: false, ms: Math.round(performance.now() - t0), detail: e instanceof Error ? e.message : String(e) })
+      const detail = e instanceof Error ? e.message : String(e)
+      steps.push({ name, ok: false, ms: Math.round(performance.now() - t0), detail: `${detail}${await notDrawn()}` })
     }
+  }
+
+  // job-4lj.100: a window on a desktop whose screen is off (power saving) or that is not shown gets no animation frames
+  // from WebKitGTK, so whatever the page does in requestAnimationFrame (a terminal shown next takes the keyboard,
+  // TerminalPanel.vue) never happens and a step times out with nothing that says why. A failed step therefore checks
+  // whether a frame still comes and says so.
+  async function notDrawn(): Promise<string> {
+    const drawn = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), 1000)
+      requestAnimationFrame(() => {
+        clearTimeout(timer)
+        resolve(true)
+      })
+    })
+    return drawn
+      ? ''
+      : ' [the page got no animation frame within 1 s: the window is not being drawn (the screen is off or the window is not shown), so steps that wait for a frame cannot pass; run with PARTNERIT_E2E_NESTED=1]'
   }
 
   // Progress goes to Rust after every step and at the start of each one, so a hang shows where it stopped.
