@@ -18,6 +18,7 @@ mod links;
 mod login_view;
 mod mode;
 mod page;
+mod rdp_link;
 mod selftest;
 // Test-only direct tool calls of the self-test. Not compiled without the feature.
 #[cfg(feature = "ui-selftest")]
@@ -119,6 +120,7 @@ macro_rules! commands {
             cores::cores_detect,
             cores::core_register_wss,
             cores::core_register_ssh,
+            cores::core_register_rdp,
             cores::core_set_forwarding,
             cores::core_unregister,
             cores::core_activate,
@@ -200,7 +202,7 @@ fn main() {
                 let app = app.handle().clone();
                 Arc::new(move |event, payload| page::emit(&app, event, payload))
             };
-            let shared = core_link::Shared::new(emit, iso, test_core(iso, selftest_dir.as_deref(), &user), app.path().resource_dir().ok())
+            let shared = core_link::Shared::new(emit, iso, test_core(iso, selftest_dir.as_deref(), &user), app.path().resource_dir().ok(), &config_dir)
                 .map_err(|e| format!("the window key could not be read or made: {e}"))?;
             app.manage(shared.ssh().clone());
             let links = links::Links::new(shared);

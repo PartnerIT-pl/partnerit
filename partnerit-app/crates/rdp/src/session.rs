@@ -384,6 +384,10 @@ pub(crate) enum Command {
     SetClipboard(String, oneshot::Sender<Result<(), SessionError>>),
     Resize(u32, u32, oneshot::Sender<Result<(), SessionError>>),
     Redraw(oneshot::Sender<Result<(), SessionError>>),
+    /// One message on the link channel.
+    LinkSend(Vec<u8>, oneshot::Sender<Result<(), SessionError>>),
+    /// Suppress Output on (`true`: no graphics updates) or off (the whole desktop again).
+    Suppress(bool, oneshot::Sender<Result<(), SessionError>>),
     Disconnect(EndReason),
 }
 
@@ -411,6 +415,8 @@ pub(crate) struct TaskParts {
     pub suppress_output: bool,
     pub clip_rx: mpsc::UnboundedReceiver<ClipboardMessage>,
     pub liveness: Option<Liveness>,
+    pub link_rx: mpsc::UnboundedReceiver<crate::link::LinkEvent>,
+    pub suppress_graphics: bool,
 }
 
 /// A connected RDP session.
@@ -418,6 +424,8 @@ pub struct Session {
     pub(crate) shared: Arc<Shared>,
     cmd: mpsc::Sender<Command>,
     task: Mutex<Option<JoinHandle<()>>>,
+    /// The link channel's events while no stream of [`Session::link_stream`] holds them.
+    link_events: Arc<Mutex<Option<crate::link::LinkEvents>>>,
 }
 
 impl std::fmt::Debug for Session {
@@ -450,9 +458,75 @@ impl Session {
             status: Status::default(),
             activated_at: Instant::now(),
             pending_resize: None,
+            suppress_graphics: parts.suppress_graphics,
         };
         let task = tokio::spawn(runner.run());
-        Session { shared, cmd, task: Mutex::new(Some(task)) }
+        let link_events = Arc::new(Mutex::new(Some(crate::link::LinkEvents { rx: parts.link_rx, opened: false })));
+        Session { shared, cmd, task: Mutex::new(Some(task)), link_events }
+    }
+
+    /// The link channel ([`crate::ConnectOptions::link_channel`]) as a byte stream, once the process in the session has
+    /// opened it (waited for up to `wait`). Each write becomes one message of at most [`crate::LINK_MESSAGE_MAX`]
+    /// bytes; the stream ends when the channel closes or the session ends (see `link.rs`). One stream at a time: when
+    /// it has ended, the next call waits for the channel's next open on the same connection. `NotAvailable` on a
+    /// connection without the link channel, while another stream is open, and when the channel did not open in time.
+    pub async fn link_stream(self: &Arc<Self>, wait: Duration) -> Result<tokio::io::DuplexStream, SessionError> {
+        use crate::link::{LinkEvent, LinkEvents};
+        let taken = self.link_events.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let LinkEvents { rx: mut events, opened } = taken.ok_or_else(|| SessionError::NotAvailable("the link channel is not registered on this connection, or a stream of it is open".into()))?;
+        // `Some(true)`: open; `Some(false)`: the session ended; `None`: not open in time.
+        let state = if opened {
+            Some(true)
+        } else {
+            tokio::time::timeout(wait, async {
+                loop {
+                    match events.recv().await {
+                        Some(LinkEvent::Opened) => return true,
+                        // What a channel opened and closed before the caller asked carried belongs to no link.
+                        Some(LinkEvent::Data(_) | LinkEvent::Closed) => {}
+                        None => return false,
+                    }
+                }
+            })
+            .await
+            .ok()
+        };
+        if state != Some(true) {
+            *self.link_events.lock().unwrap_or_else(|p| p.into_inner()) = Some(LinkEvents { rx: events, opened: false });
+            return Err(match state {
+                Some(_) => self.ended_error(),
+                None => SessionError::NotAvailable(format!("the link channel did not open within {} s", wait.as_secs())),
+            });
+        }
+        let session = Arc::downgrade(self);
+        let slot = Arc::downgrade(&self.link_events);
+        Ok(crate::link::bridge(
+            events,
+            move |message| {
+                let session = session.clone();
+                Box::pin(async move {
+                    match session.upgrade() {
+                        Some(s) => s.link_send(message).await.is_ok(),
+                        None => false,
+                    }
+                })
+            },
+            Box::new(move |events| {
+                if let Some(slot) = slot.upgrade() {
+                    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(events);
+                }
+            }),
+        ))
+    }
+
+    /// Sends one message on the link channel; returns when it was written to the connection.
+    pub async fn link_send(&self, data: Vec<u8>) -> Result<(), SessionError> {
+        self.call(|tx| Command::LinkSend(data, tx)).await
+    }
+
+    /// Suppress Output on (no graphics updates) or off (the whole desktop again).
+    pub async fn suppress(&self, on: bool) -> Result<(), SessionError> {
+        self.call(|tx| Command::Suppress(on, tx)).await
     }
 
     pub fn id(&self) -> u64 {
@@ -851,6 +925,9 @@ struct Runner {
     /// A resize held until [`RESIZE_SETTLE`] after the activation (the latest request wins), with the callers waiting
     /// for it to be sent.
     pending_resize: Option<PendingResize>,
+    /// [`crate::ConnectOptions::suppress_graphics`]: Suppress Output at the start and after every reactivation, in
+    /// place of a redraw.
+    suppress_graphics: bool,
 }
 
 /// A held resize: the size to send and every caller waiting for it (see [`Session::resize`]).
@@ -866,7 +943,7 @@ impl Runner {
         // connection to the session (spike, pitfall 3).
         let sync = ironrdp_input::synchronize_event(false, false, false, false);
         let mut reason = match self.fastpath(&[sync]).await {
-            Ok(()) => self.redraw().await.err(),
+            Ok(()) => self.refresh().await.err(),
             Err(r) => Some(r),
         };
         if reason.is_none() {
@@ -1064,7 +1141,7 @@ impl Runner {
                 if resized && self.shared.reported.load(Ordering::SeqCst) {
                     self.shared.observer.event(self.shared.id, &Event::Resized { width: w, height: h });
                 }
-                return self.redraw().await;
+                return self.refresh().await;
             }
         }
     }
@@ -1084,6 +1161,37 @@ impl Runner {
     async fn release_all(&mut self) -> Result<(), EndReason> {
         let events = self.input.release_all();
         self.fastpath(&events).await
+    }
+
+    /// After a (re)activation: the whole desktop again, or, on a connection without the picture, Suppress Output.
+    async fn refresh(&mut self) -> Result<(), EndReason> {
+        if self.suppress_graphics {
+            return self.send_suppress(true).await;
+        }
+        self.redraw().await
+    }
+
+    /// Suppress Output without a rectangle stops graphics updates; with the whole desktop it resumes them.
+    async fn send_suppress(&mut self, on: bool) -> Result<(), EndReason> {
+        use ironrdp_pdu::rdp::suppress_output::SuppressOutputPdu;
+        let desktop_rect = (!on).then(|| InclusiveRectangle { left: 0, top: 0, right: self.desktop.0.saturating_sub(1), bottom: self.desktop.1.saturating_sub(1) });
+        let mut buf = WriteBuf::new();
+        self.stage
+            .encode_static(&mut buf, ShareDataPdu::SuppressOutput(SuppressOutputPdu { desktop_rect }))
+            .map_err(|e| EndReason::Protocol(format!("suppress output: {}", e.report())))?;
+        let frame = buf.into_inner();
+        self.write(&frame).await
+    }
+
+    /// One message on the link channel, fragmented by `encode_dvc_messages` into DVC data PDUs of 1590 bytes.
+    async fn link_send(&mut self, data: Vec<u8>) -> Result<(), SessionError> {
+        let Some(channel_id) = self.stage.get_dvc::<crate::link::LinkDvc>().map(|d| d.channel_id()) else {
+            return Err(SessionError::NotAvailable("the link channel is not open".into()));
+        };
+        let messages: Vec<ironrdp_dvc::DvcMessage> = vec![Box::new(crate::link::Raw(data))];
+        let svc = ironrdp_dvc::encode_dvc_messages(channel_id, messages, ironrdp_svc::ChannelFlags::empty()).map_err(|e| SessionError::Protocol(format!("link: {e}")))?;
+        let frame = self.stage.encode_dvc_messages(svc).map_err(|e| SessionError::Protocol(format!("link: {}", e.report())))?;
+        self.write(&frame).await.map_err(SessionError::Ended)
     }
 
     async fn redraw(&mut self) -> Result<(), EndReason> {
@@ -1154,6 +1262,20 @@ impl Runner {
             }
             Command::Redraw(reply) => {
                 let r = self.redraw().await;
+                let _ = reply.send(r.as_ref().map(|_| ()).map_err(|e| SessionError::Ended(e.clone())));
+                r
+            }
+            Command::LinkSend(data, reply) => {
+                let r = self.link_send(data).await;
+                let ended = match &r {
+                    Err(SessionError::Ended(reason)) => Some(reason.clone()),
+                    _ => None,
+                };
+                let _ = reply.send(r);
+                ended.map_or(Ok(()), Err)
+            }
+            Command::Suppress(on, reply) => {
+                let r = self.send_suppress(on).await;
                 let _ = reply.send(r.as_ref().map(|_| ()).map_err(|e| SessionError::Ended(e.clone())));
                 r
             }

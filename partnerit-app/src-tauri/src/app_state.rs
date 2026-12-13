@@ -612,6 +612,26 @@ impl Controller {
         Ok(self.cores_view())
     }
 
+    /// Puts an RDP core on the list (`core_register_rdp`), as an SSH core is put there: its first link pairs inside the
+    /// RDP connection.
+    pub(crate) async fn register_rdp(self: &Arc<Self>, request: cores::RdpRequest) -> Result<cores::View, ApiErrorOut> {
+        let entry = cores::rdp_entry(&request).map_err(api)?;
+        let id = entry.id.clone();
+        let was_linked = self.links.get(&id).is_some();
+        if was_linked {
+            self.links.end(&id);
+        }
+        self.cores.put(entry).map_err(api)?;
+        if request.activate || self.cores.active().is_none() || self.cores.active().as_deref() == Some(id.as_str()) {
+            return self.activate_core(&id).await;
+        }
+        if was_linked || request.connect_at_start {
+            self.open_core(&id);
+        }
+        self.emit_if_changed();
+        Ok(self.cores_view())
+    }
+
     /// Changes the forwarding of a registered SSH core and keeps it (`core_set_forwarding`). The link that is up goes on
     /// with what it was made with; the next link of the core, also the window's reconnect after a break, uses the new
     /// settings.
@@ -643,6 +663,10 @@ impl Controller {
                 Err(e) => Err(cores::handshake_error(&e)),
             },
             (None, Some(Endpoint::Ssh { destination, options, forward_agent, x11 })) => match shared.link_ssh(id, &partnerit_link::process::Ssh { destination, options, forward_agent, x11 }, None, true).await {
+                Ok((_, end, _questions)) => cores::unpair(&end).await,
+                Err(e) => Err(cores::handshake_error(&e)),
+            },
+            (None, Some(Endpoint::Rdp { target })) => match shared.link_rdp(id, &target, None, true).await {
                 Ok((_, end, _questions)) => cores::unpair(&end).await,
                 Err(e) => Err(cores::handshake_error(&e)),
             },

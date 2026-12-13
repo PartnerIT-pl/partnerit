@@ -14,6 +14,10 @@
 //!   `untrusted_certificate`, and the person pairs again. The window never changes a remote core's work mode: a
 //!   remote core of another work mode or server than the window's is not used, and the link state names the reason
 //!   (`core_other_mode`).
+//! - **A core over RDP** ([`Endpoint::Rdp`]) on a Windows computer is linked over a dynamic virtual channel of an RDP
+//!   connection to the account's session (`rdp_link.rs`); the PowerShell worker started in that connection starts the
+//!   core when needed and gives the first link the pairing code. The window disconnects the connection when the link
+//!   ends, and the Windows session stays with the core. The work-mode rule is the WSS one.
 //! - **A core over SSH** ([`Endpoint::Ssh`]) is linked through the system `ssh` to the jumphost, where `partnerit-core
 //!   stdio` attaches to the account's core or starts it (`ssh_link.rs`). The SSH login is the proof for the first
 //!   pairing: the first link's `partnerit-core stdio --pair-for` sends the core's pairing code in the same login and the
@@ -90,7 +94,7 @@ const RECONNECT_MAX: Duration = Duration::from_secs(30);
 /// before every paint.
 pub const TERMINAL_HISTORY: u32 = 10_000;
 /// The failures of a link that another try can fix: the link or the core's start broke, or the core was busy.
-const RETRYABLE: &[&str] = &["link_lost", "handshake_timeout", "too_many_attempts", "core_not_started", "core_not_stopped", "ssh_unreachable"];
+const RETRYABLE: &[&str] = &["link_lost", "handshake_timeout", "too_many_attempts", "core_not_started", "core_not_stopped", "ssh_unreachable", "rdp_unreachable", "rdp_timed_out"];
 
 /// The error of a forwarded command, as the page receives it (`{code, data}`, the shape of `ApiError`).
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -277,6 +281,8 @@ pub enum Endpoint {
     /// A remote core over SSH: `ssh [options] <destination> partnerit-core stdio`, with the entry's agent and X11
     /// forwarding.
     Ssh { destination: String, options: Vec<String>, forward_agent: bool, x11: partnerit_link::process::X11Mode },
+    /// A core on a Windows computer over RDP: the session of `target`'s account.
+    Rdp { target: crate::rdp_link::RdpTarget },
 }
 
 /// What the window found of a local core at its start: its program, and a core of these places that already runs.
@@ -362,6 +368,8 @@ pub struct Shared {
     dialer: Dialer,
     /// The SSH links: the window's endpoint for `ssh`'s questions.
     ssh: Arc<SshLinks>,
+    /// The RDP links: their questions and the window's known RDP certificates.
+    rdp: Arc<crate::rdp_link::RdpLinks>,
     on_change: Mutex<Option<OnChange>>,
 }
 
@@ -437,20 +445,22 @@ fn window_key(iso: Isolation) -> std::io::Result<WindowKeyPair> {
 }
 
 impl Shared {
-    pub fn new(emit: Emit, iso: Isolation, test_core: Option<TestCore>, resource_dir: Option<PathBuf>) -> std::io::Result<Arc<Shared>> {
+    /// `config_dir`: the window's configuration directory, where it keeps the RDP certificates it accepted.
+    pub fn new(emit: Emit, iso: Isolation, test_core: Option<TestCore>, resource_dir: Option<PathBuf>, config_dir: &std::path::Path) -> std::io::Result<Arc<Shared>> {
         let key = window_key(iso)?;
         let (places, serve_args) = match &test_core {
             Some(t) => (t.places(), t.serve_args()),
             None => (Places::Account, Vec::new()),
         };
         let ssh = SshLinks::new(emit.clone(), ssh_askpass_dir(), SshLinks::helper_next_to_exe());
-        Ok(Shared::with(emit, key, places, serve_args, test_core, resource_dir, cores::tcp_dialer(), ssh))
+        let rdp = crate::rdp_link::RdpLinks::new(emit.clone(), config_dir.join(crate::rdp_link::KNOWN_CERTIFICATES));
+        Ok(Shared::with(emit, key, places, serve_args, test_core, resource_dir, cores::tcp_dialer(), ssh, rdp))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn with(emit: Emit, key: WindowKeyPair, places: Places, serve_args: Vec<OsString>, test_core: Option<TestCore>, resource_dir: Option<PathBuf>, dialer: Dialer, ssh: Arc<SshLinks>) -> Arc<Shared> {
+    fn with(emit: Emit, key: WindowKeyPair, places: Places, serve_args: Vec<OsString>, test_core: Option<TestCore>, resource_dir: Option<PathBuf>, dialer: Dialer, ssh: Arc<SshLinks>, rdp: Arc<crate::rdp_link::RdpLinks>) -> Arc<Shared> {
         let window_id = format!("w-{}", &key.public().to_text()[..12]);
-        Arc::new(Shared { emit, key, window_id, places, serve_args, test_core, resource_dir, dialer, ssh, on_change: Mutex::new(None) })
+        Arc::new(Shared { emit, key, window_id, places, serve_args, test_core, resource_dir, dialer, ssh, rdp, on_change: Mutex::new(None) })
     }
 
     /// The links of a test: its own key and events, WSS cores reached through `dialer`, no local core.
@@ -458,7 +468,8 @@ impl Shared {
     pub fn for_test(emit: Emit, key: WindowKeyPair, dialer: Dialer) -> Arc<Shared> {
         let dir = std::env::temp_dir().join(format!("pit-test-{}", std::process::id()));
         let ssh = SshLinks::new(emit.clone(), dir.join("ssh"), PathBuf::from("/nonexistent"));
-        Shared::with(emit, key, Places::Dirs { state_dir: dir.join("s"), data_dir: dir.join("d") }, Vec::new(), None, None, dialer, ssh)
+        let rdp = crate::rdp_link::RdpLinks::new(emit.clone(), dir.join(crate::rdp_link::KNOWN_CERTIFICATES));
+        Shared::with(emit, key, Places::Dirs { state_dir: dir.join("s"), data_dir: dir.join("d") }, Vec::new(), None, None, dialer, ssh, rdp)
     }
 
     /// Sends an event to the page.
@@ -497,6 +508,16 @@ impl Shared {
     /// One link to the core `core` over SSH, as the window makes it: `again` after a break (it never pairs).
     pub async fn link_ssh(&self, core: &str, ssh: &partnerit_link::process::Ssh, resume: Option<&Resume>, again: bool) -> Result<(partnerit_link::Welcomed, WindowEnd, partnerit_link::Questions), partnerit_link::HandshakeError> {
         self.ssh.link(core, ssh, &self.remote_hello_resuming(resume), Options::default(), again).await
+    }
+
+    /// The RDP links: the window's own RDP questions the page answers.
+    pub fn rdp(&self) -> &Arc<crate::rdp_link::RdpLinks> {
+        &self.rdp
+    }
+
+    /// One link to the core `core` over RDP, as the window makes it: `again` after a break (it never pairs).
+    pub async fn link_rdp(&self, core: &str, target: &crate::rdp_link::RdpTarget, resume: Option<&Resume>, again: bool) -> Result<(partnerit_link::Welcomed, WindowEnd, partnerit_link::Questions), partnerit_link::HandshakeError> {
+        self.rdp.link(core, target, &self.remote_hello_resuming(resume), Options::default(), again).await
     }
 
     /// The core of a development build or of the self-test, when this window has one.
@@ -801,6 +822,7 @@ impl CoreLink {
             Endpoint::Local => self.open_local(wanted, again).await,
             Endpoint::Wss { target, authority } => self.open_wss(wanted, &target, &authority).await,
             Endpoint::Ssh { destination, options, forward_agent, x11 } => self.open_ssh(wanted, &partnerit_link::process::Ssh { destination, options, forward_agent, x11 }, again).await,
+            Endpoint::Rdp { target } => self.open_rdp(wanted, &target, again).await,
         }
     }
 
@@ -825,6 +847,14 @@ impl CoreLink {
     async fn open_ssh(self: &Arc<Self>, wanted: &Wanted, ssh: &partnerit_link::process::Ssh, again: bool) -> Result<Opened, (String, String)> {
         let resume = lock(&self.inner).resume.clone();
         let linked = self.shared.link_ssh(&self.core, ssh, resume.as_ref(), again).await.map_err(|e| (e.code().to_string(), e.to_string()))?;
+        self.remote_opened(wanted, linked).await
+    }
+
+    /// Links a core on a Windows computer over RDP (pairing inside the RDP connection the first time), and uses it only
+    /// when its work mode is the window's. `again`: the link after a break, which never pairs.
+    async fn open_rdp(self: &Arc<Self>, wanted: &Wanted, target: &crate::rdp_link::RdpTarget, again: bool) -> Result<Opened, (String, String)> {
+        let resume = lock(&self.inner).resume.clone();
+        let linked = self.shared.link_rdp(&self.core, target, resume.as_ref(), again).await.map_err(|e| (e.code().to_string(), e.to_string()))?;
         self.remote_opened(wanted, linked).await
     }
 

@@ -46,7 +46,9 @@ Windows 11 virtual machine): it starts on demand, listens on a named pipe only t
 on ConPTY, and its SSH password prompt works over a named pipe too. The agents' connection to the core is built on
 named pipes there as well, but launching an agent on Windows is not implemented yet and is refused with that reason. The window built on Windows starts its local core or attaches to the running one, and
 its SSH sessions work: on the test machine it connected to an SSH server, ran a command and the audit log recorded it.
-Packaging the window for Windows is in progress. The macOS image
+A window on another computer can link a core on Windows over RDP, with nothing installed there beyond the core (in
+progress: the window's link code is tested against the Windows 11 virtual machine; the page has no form to register an
+RDP core yet). Packaging the window for Windows is in progress. The macOS image
 has not been tested on a Mac.
 
 ## What it does
@@ -102,7 +104,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server, its own data) or "server", chosen at the first start, changeable in the settings | works on Linux |
-| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH (the system `ssh`, pairing by itself over the login); removing a core revokes the window's key on it | in progress: the list, pairing, linking over WSS and over SSH, several cores linked at once with every command, terminal, view, question and event routed by its core, the work-mode rule and the revocation work and are tested; the registration (with linking a core at every start), the list in the settings with each core's link, start and login, the menu of cores in the status bar, the core's name on tabs, questions, holds and the lists of the core in use, and the dialog for `ssh`'s questions while a core links over SSH are built and checked in the page's preview, not yet in a window test with two linked cores; the forwarding of an SSH core (X11 off, untrusted or trusted, and the SSH agent) is chosen in the registration and changed from the core's row ("Forwarding…", applied at the next link, with "Link again now"); the local core is named "This computer" everywhere; "end all and stop" is not built, and whether a registered core links at every start cannot be changed yet |
+| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) SSH (the system `ssh`, pairing by itself over the login) or RDP (a core on a Windows computer, linked over a channel of an RDP connection to the account's session, pairing by itself inside that connection); removing a core revokes the window's key on it | in progress: the list, pairing, linking over WSS and over SSH, several cores linked at once with every command, terminal, view, question and event routed by its core, the work-mode rule and the revocation work and are tested; the registration (with linking a core at every start), the list in the settings with each core's link, start and login, the menu of cores in the status bar, the core's name on tabs, questions, holds and the lists of the core in use, and the dialog for `ssh`'s questions while a core links over SSH are built and checked in the page's preview, not yet in a window test with two linked cores; the forwarding of an SSH core (X11 off, untrusted or trusted, and the SSH agent) is chosen in the registration and changed from the core's row ("Forwarding…", applied at the next link, with "Link again now"); the local core is named "This computer" everywhere; "end all and stop" is not built, and whether a registered core links at every start cannot be changed yet; an RDP core is registered with the window's command `core_register_rdp` and linked by the window's code (tested against a Windows 11 virtual machine), but the page has no form for it yet and the window does not warn before an RDP link takes the account's session from the computer's console |
 | Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in on the server's own page in the window's login view, whose only route to the server is the core's relay; one login signs in every further core by delegation (single sign-on), each delegation signed with the window's key | in progress: works on Linux with the local core; single sign-on is tested between two local cores and against the test server, and over a real SSH link to a jumphost core (the jumphost core's audit records its login with the method `delegated`), not over a WSS link; its state (signing in through which core, signed in, or why it failed) is shown on the login screen and on the core's row of the list of cores; Windows and macOS are not tested |
 | Agents in terminals | the agent's CLI started by the application, with the application's tools | works on Linux |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
@@ -611,8 +613,24 @@ setting names), and the configuration files are `%APPDATA%\PartnerIT\core\core.t
 `%ProgramData%\PartnerIT\core\core.toml`. A core started on demand has no window and its log goes to `core.log` next
 to the lock. `partnerit-core stop` sets the core's stop event; a job object ends every program the core started when
 the core ends in any way, also when it is killed. A core on Windows has no SSH transport (no `partnerit-core stdio`):
-a window on the same computer links it over its pipe, and windows on other computers are to reach it over RDP or WSS,
-which are still to come there.
+a window on the same computer links it over its pipe, and a window on another computer over RDP (WSS is still to come
+there).
+
+**The RDP link** (work package 9.12b). The window logs on to the Windows account's session with its own RDP client
+(NLA; the server certificate and the password are asked in the window's RDP question dialog, under the core's name, and
+the password goes only into the RDP client). The connection shows no picture and registers a dynamic virtual channel,
+`PartnerIT::Link`; the account's core opens that channel in its own session whenever an RDP client is connected and
+serves the link over it, with the transport `rdp` known to the core itself. When no core runs in the session, or the
+core does not know the window's key yet, the window starts the RDP tools' PowerShell worker in the same connection
+(Win+R, on the connection's redirected drive) and has it run `partnerit-core pair --for <window key>` (the first link:
+the core is started when needed and gives its pairing code, so the window pairs inside the connection and the person
+types no code) or `partnerit-core start` (after a break). The worker looks for `partnerit-core.exe` in
+`%LOCALAPPDATA%\Programs\PartnerIT\`, then `%ProgramFiles%\PartnerIT\`, then on `PATH`. When the link ends the window
+disconnects the RDP connection: the Windows session stays, disconnected and not logged off, the core and its agents
+keep running, and the next RDP link resumes the window session. Every RDP connection needs the password again (the
+server requires NLA). Nothing is installed for the whole computer and nothing needs elevation. Status: in progress; the
+page has no form to register an RDP core, and the window does not yet warn before a link takes the session from the
+computer's console.
 
 WSS links reach a jumphost's cores through one port, the *front listener* (`partnerit-core front`, the system service
 `partnerit-core-front.service`), which the core's Linux package installs disabled; it is the only service of PartnerIT.
@@ -791,9 +809,9 @@ the code with `auth.complete_delegated` (`crates/link/PROTOCOL.md`, section 5.6)
 Status: in progress. The core runs on Linux, started on demand, in the standalone mode and, with `--server`, in the
 server mode with its own login and single sign-on by delegation, and the window works as its client with its login
 view, linking several cores at once and keeping a copy of each remote core's refresh token; the window's pairing
-dialog, pairing over RDP and the views of the window's list of cores are still to come. On
-Windows the core runs on its named pipe (see above); its WSS front listener and the RDP transport are still to come
-there.
+dialog and the views of the window's list of cores are still to come. On
+Windows the core runs on its named pipe and serves the RDP link of its session (see above); its WSS front listener is
+still to come there.
 
 The services live in one library without a window, `partnerit-app/crates/services` (`partnerit-services`): the MCP
 host and its tools, the approval gate, the audit log, the leases, secret detection, the SSH, RDP, VNC and web sessions,
@@ -880,6 +898,7 @@ answer.
 | `e2e-agents.sh` | Claude Code and Copilot CLI through the headless test driver, including reading a web panel unprompted |
 | `e2e-ssh.sh`, `e2e-rdp.sh`, `e2e-vnc.sh`, `e2e-web.sh` | the session tools against sshd, xrdp, TigerVNC and test-page containers |
 | `cargo test -p partnerit-rdp -p partnerit-rdp-tools --test windows -- --ignored` | not a script: the RDP client and tools against a Windows machine named in `PARTNERIT_RDP_WIN_HOST` (account and password in `PARTNERIT_RDP_WIN_USER`, `PARTNERIT_RDP_WIN_PASSWORD`); skipped in normal runs |
+| `cargo test -p partnerit-app --features ui-selftest win11_rdp_link -- --ignored --nocapture` | not a script: the RDP link against the Windows machine at `PARTNERIT_RDP_WIN_HOST` (account `User`, the test password), with a core built with `test-driver` installed there per user: the first link pairs inside the RDP connection, a command reaches the SSH server at `PARTNERIT_RDP_WIN_SSHD` (`address:port` as the Windows machine sees it, for example the sshd test container published on the libvirt bridge), the RDP connection ends while the core keeps its SSH session, and a new link resumes the window session; the core's audit shows the gap; skipped in normal runs |
 | `cargo test -p partnerit-rdp-tools --test windows_shell -- --ignored` | not a check: a command loop on that Windows machine for build work. It runs the PowerShell scripts dropped into `$PARTNERIT_RDP_WIN_SHELL_DIR/in` through the RDP tools and writes the results to `out/`, until a file `stop` appears; `.shot`, `.click` and `.key` files take a screenshot or send a click or keys, so a person-approved prompt can be answered (see the test's header) |
 | `e2e-gate.sh` | hold, measured impact, Cancel, Approve, single use, time-out |
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |

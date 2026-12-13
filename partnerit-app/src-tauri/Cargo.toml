@@ -32,6 +32,8 @@ partnerit-auth = { path = "../crates/auth" }
 partnerit-link = { path = "../crates/link", features = ["wss"] }
 # The window's own askpass endpoint for the questions of the `ssh` of an SSH link (src/ssh_link.rs).
 partnerit-ssh = { path = "../crates/ssh" }
+# The RDP connection of a link to a core on a Windows computer: the logon and the link channel (src/rdp_link.rs).
+partnerit-rdp = { path = "../crates/rdp" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # The picture of a held web action arrives as base64 (the version the core uses).

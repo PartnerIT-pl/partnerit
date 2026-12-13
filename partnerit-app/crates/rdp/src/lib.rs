@@ -10,6 +10,9 @@
 //! - Input: mouse, wheel, keys by scan code, Unicode text, [`Combo`] key combinations, [`Session::release_all`].
 //! - Clipboard: text both ways, held by the library, with a size limit.
 //! - Drive: a directory as a drive in the session ([`DriveOptions`]), confined to that directory, optionally read-only.
+//! - The link channel: the dynamic virtual channel [`LINK_CHANNEL`] that carries a window's link to a core in the
+//!   session ([`ConnectOptions::link_channel`], [`Session::link_stream`]), and a connection without the picture
+//!   ([`ConnectOptions::suppress_graphics`], [`Session::suppress`]).
 //! - Lifecycle: [`Session::disconnect`], [`Manager::end_all`], [`EndReason`] for a session that ends on its own,
 //!   [`SessionObserver`] for events. Reconnecting is the caller's decision.
 //!
@@ -57,6 +60,7 @@ mod credentials;
 mod drive;
 mod error;
 mod input;
+mod link;
 mod manager;
 mod session;
 mod target;
@@ -69,6 +73,7 @@ pub use credentials::{CredentialAnswer, CredentialFuture, CredentialRequest, Cre
 pub use drive::{DriveOptions, DriveStatus, DEFAULT_DRIVE_NAME};
 pub use error::{AccountProblem, AuthEvidence, ConnectError, EndReason, SessionError, Stage};
 pub use input::{us_scancode, Combo, InputEvent, Key, Modifier, MouseButton, Scancode, TextMode};
+pub use link::{LINK_CHANNEL, LINK_MESSAGE_MAX};
 pub use manager::{Event, Manager, NoObserver, SessionObserver};
 pub use partnerit_credentials::Secret;
 pub use session::{

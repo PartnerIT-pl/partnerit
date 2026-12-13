@@ -1,0 +1,998 @@
+//! The window's side of the RDP transport (plan, "Windows"; work package 9.12b; spike 9.0f, `docs/spikes/rdp-link.md`).
+//!
+//! A core on a Windows computer is linked from this window over RDP, with nothing installed there beyond the core:
+//!
+//! - **The logon.** The window logs on to the account's Windows session with `partnerit-rdp` (NLA required). The
+//!   server certificate and the account's password are asked in the window's existing RDP questions (the event
+//!   `rdp-prompts`, answered with `rdp_prompt_answer`, the contract of `partnerit_services::rdp_prompts`), under the
+//!   core's id: the page shows them as it shows a core's RDP questions. The password goes only from the page's answer
+//!   into the RDP client ([`RdpPrompts::answer`]); the window keeps no copy. An accepted certificate is kept in the
+//!   window's own known-certificates file. The connection shows no picture: it offers the graphics pipeline and sends
+//!   Suppress Output (`ConnectOptions::suppress_graphics`), and liveness is the link's own ping.
+//! - **The channel.** The connection registers the link channel `PartnerIT::Link`; the account's core opens its server
+//!   end in its own session (`partnerit-core/src/rdp.rs`), and the link runs over it with the transport stated by the
+//!   core (`rdp`).
+//! - **The worker.** When the core does not open the channel (it does not run), or does not accept this window's key
+//!   yet, the window starts the PowerShell worker exactly as the RDP tools start it (Win+R and the worker's line, on the
+//!   connection's redirected drive `\\tsclient\ai`, the window's private directory for this connection) and has it run
+//!   `partnerit-core pair --for <window key>` (a first link: it starts the core when needed and gives the pairing code,
+//!   so the window pairs inside this RDP connection and the person types no code) or `partnerit-core start` (a link
+//!   after a break, which never pairs). The worker is told to stop after its job; the job's result, which can hold the
+//!   pairing code, is read and removed at once, and the directory goes with the connection.
+//! - **The end.** When the link ends, the window disconnects the RDP connection: the Windows session stays
+//!   (disconnected, not logged off), and the core, its terminals and its agents keep running with no operator window.
+//!   The next link resumes the window session. Every connection needs the password again (NLA: the auto-reconnect
+//!   cookie cannot replace CredSSP), so a link after a break asks for it.
+//!
+//! The worker's file protocol is a trimmed copy of `partnerit-rdp-tools`' (`crates/rdp-tools/src/worker.rs`, the same
+//! `agent.ps1`): the window does not link `partnerit-rdp-tools`, which brings the core's services with it.
+
+use crate::core_link::PageError;
+use partnerit_link::pairing::PAIRING_TIME_LIMIT;
+use partnerit_link::{HandshakeError, Options, PairingCode, Questions, Secret, Welcomed, WindowEnd, WindowHello, WINDOW_TIME_LIMIT};
+use partnerit_rdp::{
+    Combo, ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions, DriveStatus, FileTrust,
+    Key, KnownHostsFile, Security, Session, SessionError, Target, TextMode, TrustAnswer, TrustQuestion,
+};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
+
+/// How long a question waits for the person before the logon is given up (the RDP questions' own limit).
+const ASK_TIME_LIMIT: Duration = Duration::from_secs(120);
+/// The desktop the session gets: the size display sessions are captured at on a Windows core (9.18).
+const DESKTOP: (u16, u16) = (1280, 800);
+/// How long the window waits for a core that already runs to open the channel (spike: 70-170 ms after the connection).
+const CHANNEL_WAIT: Duration = Duration::from_secs(5);
+/// How long the window waits for the channel after the worker started the core.
+const STARTED_CHANNEL_WAIT: Duration = Duration::from_secs(30);
+/// How long the window waits for the connection's drive (the session's logon announces it).
+const DRIVE_WAIT: Duration = Duration::from_secs(60);
+/// A new session ignores typing for several seconds after the logon (spike 0.5, pitfall 5); the RDP tools wait 6 s.
+const TYPING_SETTLE: Duration = Duration::from_secs(6);
+/// The worker's heartbeat after Win+R, per try (as the original: 20 s, then once more).
+const WORKER_WAIT: Duration = Duration::from_secs(20);
+/// The worker's job: the core's start and the pairing code.
+const JOB_WAIT: Duration = Duration::from_secs(60);
+/// The first id of the window's own RDP questions: far above the ids of a core's question queue, so the page's answer
+/// is told apart by its id alone.
+const FIRST_PROMPT_ID: u64 = 1 << 40;
+/// The window's known-certificates file of RDP links, in its configuration directory.
+pub const KNOWN_CERTIFICATES: &str = "rdp-link-known-certificates.json";
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Where the questions go: the page's events, or a test's list.
+pub type Emit = crate::ssh_link::Emit;
+
+/// A Windows core reached over RDP: the computer's RDP host and port and the account whose session runs the core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RdpTarget {
+    pub host: String,
+    pub port: u16,
+    /// The Windows account, `user` or `DOMAIN\user`.
+    pub account: String,
+}
+
+impl RdpTarget {
+    fn target(&self) -> Result<Target, HandshakeError> {
+        Target::new(&self.host, self.port).map_err(|e| refused("rdp_invalid_target", e.0))
+    }
+
+    fn purpose(&self) -> String {
+        format!("PartnerIT link {}@{}", self.account, Target::new(&self.host, self.port).map(|t| t.label()).unwrap_or_else(|_| self.host.clone()))
+    }
+
+    /// The account as the credentials name it: `DOMAIN\user` is split.
+    fn account_parts(&self) -> (String, Option<String>) {
+        match self.account.split_once('\\') {
+            Some((domain, user)) => (user.to_string(), Some(domain.to_string())),
+            None => (self.account.clone(), None),
+        }
+    }
+}
+
+fn refused(code: &str, message: impl Into<String>) -> HandshakeError {
+    HandshakeError::Refused { code: code.into(), message: message.into() }
+}
+
+/// The error of a failed RDP connection, as the link state names it. Only `rdp_unreachable` and `rdp_timed_out` are
+/// worth another try without the person (`core_link::RETRYABLE`).
+fn connect_error(e: &ConnectError) -> HandshakeError {
+    let code = match e {
+        ConnectError::InvalidTarget(_) | ConnectError::InvalidOptions(_) => "rdp_invalid_target",
+        ConnectError::Unreachable(_) | ConnectError::Refused => "rdp_unreachable",
+        ConnectError::TimedOut { .. } => "rdp_timed_out",
+        ConnectError::CertificateNotTrusted { .. } => "rdp_certificate_refused",
+        ConnectError::CertificateChanged { .. } => "rdp_certificate_changed",
+        ConnectError::AuthenticationFailed { .. } => "rdp_auth_failed",
+        ConnectError::AccountRestricted(_) => "rdp_account_restricted",
+        ConnectError::Cancelled => "rdp_cancelled",
+        ConnectError::NlaNotOffered { .. } | ConnectError::NlaRequired(_) => "rdp_nla_unavailable",
+        ConnectError::Tls(_) | ConnectError::TlsRecordError | ConnectError::ServerEnded(_) | ConnectError::Protocol(_) => "rdp_failed",
+    };
+    refused(code, e.message())
+}
+
+fn session_error(e: SessionError) -> HandshakeError {
+    refused("rdp_failed", e.message())
+}
+
+// ---- the questions
+
+/// The person's answer to one of the window's RDP questions.
+enum Answer {
+    Accept,
+    Reject,
+    Text(Secret),
+    Cancel,
+}
+
+struct Open {
+    core: String,
+    /// The question as the page sees it (`RdpQuestionView`).
+    view: Value,
+    answer: oneshot::Sender<Answer>,
+}
+
+/// The window's own RDP questions: the server certificate and the password of an RDP link's logon.
+pub struct RdpPrompts {
+    emit: Emit,
+    open: Mutex<BTreeMap<u64, Open>>,
+    next: AtomicU64,
+}
+
+/// A question asked: dropped when its connection attempt ends, which takes it away from the page.
+struct Asked {
+    prompts: Arc<RdpPrompts>,
+    id: u64,
+    core: String,
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if lock(&self.prompts.open).remove(&self.id).is_some() {
+            self.prompts.publish(&self.core);
+        }
+    }
+}
+
+impl RdpPrompts {
+    pub fn new(emit: Emit) -> Arc<RdpPrompts> {
+        Arc::new(RdpPrompts { emit, open: Mutex::new(BTreeMap::new()), next: AtomicU64::new(FIRST_PROMPT_ID) })
+    }
+
+    /// Whether `id` names one of the window's questions (not one of a core's).
+    pub fn owns(&self, id: u64) -> bool {
+        lock(&self.open).contains_key(&id)
+    }
+
+    /// The open questions of the core `core`, as `rdp_prompts_pending` gives them.
+    pub fn view(&self, core: &str) -> Value {
+        let questions: Vec<Value> = lock(&self.open).values().filter(|o| o.core == core).map(|o| o.view.clone()).collect();
+        json!({ "questions": questions })
+    }
+
+    /// Whether the core `core` has open questions of the window.
+    pub fn has(&self, core: &str) -> bool {
+        lock(&self.open).values().any(|o| o.core == core)
+    }
+
+    fn publish(&self, core: &str) {
+        (self.emit)("rdp-prompts", json!({ "core": core, "payload": self.view(core) }));
+    }
+
+    /// Asks the page; the answer arrives through [`RdpPrompts::answer`].
+    fn ask(self: &Arc<Self>, core: &str, mut view: Value) -> (Asked, oneshot::Receiver<Answer>) {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        view["id"] = json!(id);
+        let (answer, wait) = oneshot::channel();
+        lock(&self.open).insert(id, Open { core: core.to_string(), view, answer });
+        self.publish(core);
+        (Asked { prompts: self.clone(), id, core: core.to_string() }, wait)
+    }
+
+    /// The person's answer to question `id` (`accept` or `reject` for a certificate, `text` with the password for the
+    /// password, `cancel` for either). The errors are those of a core's RDP questions.
+    pub fn answer(&self, id: u64, choice: &str, value: Option<Secret>) -> Result<(), PageError> {
+        let mut open = lock(&self.open);
+        let kind = open.get(&id).ok_or_else(|| PageError::new("prompt_not_found"))?.view["kind"].as_str().unwrap_or_default().to_string();
+        let password = kind == "password";
+        let answer = match (choice, value) {
+            ("accept", _) if !password => Answer::Accept,
+            ("reject", _) if !password => Answer::Reject,
+            ("text", Some(v)) if password => Answer::Text(v),
+            ("cancel", _) => Answer::Cancel,
+            ("accept" | "reject" | "text", _) => return Err(PageError::new("prompt_answer_kind")),
+            _ => return Err(PageError::new("invalid_arguments")),
+        };
+        let o = open.remove(&id).ok_or_else(|| PageError::new("prompt_not_found"))?;
+        drop(open);
+        let _ = o.answer.send(answer);
+        self.publish(&o.core);
+        Ok(())
+    }
+
+    /// The certificate question of a link's logon.
+    fn certificate(self: &Arc<Self>, core: &str, purpose: &str, q: &TrustQuestion) -> impl std::future::Future<Output = TrustAnswer> + Send + 'static {
+        let view = json!({
+            "kind": if q.known.is_some() { "certificate_changed" } else { "certificate_unknown" },
+            "session": core,
+            "purpose": purpose,
+            "target": q.target.label(),
+            "fingerprint": q.presented.to_string(),
+            "known_fingerprint": q.known.map(|k| k.to_string()),
+            "server_name": q.subject,
+            "chain_valid": q.chain_valid,
+            "account": Value::Null,
+            "domain": Value::Null,
+        });
+        let (asked, wait) = self.ask(core, view);
+        async move {
+            let a = tokio::time::timeout(ASK_TIME_LIMIT, wait).await;
+            drop(asked);
+            match a {
+                Ok(Ok(Answer::Accept)) => TrustAnswer::Accept,
+                Ok(Ok(Answer::Reject)) => TrustAnswer::Reject,
+                _ => TrustAnswer::Cancel,
+            }
+        }
+    }
+}
+
+/// The password of a link's logon, asked in the page for the account the core's entry names.
+struct AskPassword {
+    prompts: Arc<RdpPrompts>,
+    core: String,
+    target: RdpTarget,
+}
+
+impl CredentialSource<CredentialRequest, CredentialAnswer> for AskPassword {
+    fn credentials(&self, req: CredentialRequest) -> CredentialFuture {
+        let (username, domain) = self.target.account_parts();
+        let view = json!({
+            "kind": "password",
+            "session": self.core,
+            "purpose": self.target.purpose(),
+            "target": req.target.label(),
+            "fingerprint": req.fingerprint.to_string(),
+            "known_fingerprint": Value::Null,
+            "server_name": req.server_name,
+            "chain_valid": false,
+            "account": username,
+            "domain": domain,
+        });
+        let (asked, wait) = self.prompts.ask(&self.core, view);
+        Box::pin(async move {
+            let a = tokio::time::timeout(ASK_TIME_LIMIT, wait).await;
+            drop(asked);
+            match a {
+                Ok(Ok(Answer::Text(password))) => CredentialAnswer::Provided(Credentials { username, domain, password }),
+                _ => CredentialAnswer::Cancel,
+            }
+        })
+    }
+}
+
+// ---- the worker's files
+
+/// The worker's file protocol on the connection's drive: a trimmed copy of `crates/rdp-tools/src/worker.rs` (same
+/// names, the same `agent.ps1`), without the audit and the leases.
+mod share {
+    use std::fs;
+    use std::io::{self, Write as _};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    pub const AGENT_PS1: &str = include_str!("../../crates/rdp-tools/resources/agent.ps1");
+    const AGENT_FILE: &str = "agent.ps1";
+    const GEN_FILE: &str = "agent.gen";
+    const ALIVE_FILE: &str = "agent.alive";
+    const QUEUE_DIR: &str = "queue";
+    const LEDGER_FILE: &str = "queue.txt";
+    /// The line the RDP tools type into Win+R.
+    pub const WINDOWS_RUN_LINE: &str = r"powershell -ExecutionPolicy Bypass -WindowStyle Minimized -File \\tsclient\ai\agent.ps1";
+    const WORKER_STALE: Duration = Duration::from_secs(5);
+    const BOM: &str = "\u{feff}";
+    const JOB_PREAMBLE: [&str; 2] = ["$ErrorActionPreference = \"Continue\"", "$ProgressPreference = \"SilentlyContinue\""];
+    const JOB_EPILOGUE: &str = "$global:__airc = if ($?) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }";
+
+    static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
+
+    fn epoch_secs() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    }
+
+    pub struct Share {
+        dir: PathBuf,
+    }
+
+    impl Share {
+        pub fn new(dir: &Path) -> Share {
+            Share { dir: dir.to_path_buf() }
+        }
+
+        fn path(&self, n: &str) -> PathBuf {
+            self.dir.join(n)
+        }
+
+        /// A fresh heartbeat of the current generation.
+        pub fn alive(&self) -> bool {
+            let Ok(gen) = fs::read_to_string(self.path(GEN_FILE)) else { return false };
+            let Ok(beat) = fs::read_to_string(self.path(ALIVE_FILE)) else { return false };
+            let mut it = beat.split_whitespace();
+            let epoch: u64 = it.next().and_then(|e| e.parse().ok()).unwrap_or(0);
+            let fresh = fs::metadata(self.path(ALIVE_FILE))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| SystemTime::now().duration_since(m).ok())
+                .is_some_and(|a| a <= WORKER_STALE);
+            epoch != 0 && it.next() == Some(gen.trim()) && fresh
+        }
+
+        /// The files of a worker start: the queue, the ledger, the script and a new generation.
+        pub fn prepare_start(&self) -> io::Result<()> {
+            fs::create_dir_all(self.path(QUEUE_DIR))?;
+            if !self.path(LEDGER_FILE).exists() {
+                fs::write(self.path(LEDGER_FILE), b"")?;
+            }
+            fs::write(self.path(AGENT_FILE), AGENT_PS1.as_bytes())?;
+            let gen = format!("{:010}-{:08x}", epoch_secs(), (std::process::id() as u64).wrapping_mul(2654435761).wrapping_add(epoch_secs()) as u32);
+            fs::write(self.path(GEN_FILE), format!("{gen}\n"))?;
+            if self.path(ALIVE_FILE).exists() {
+                fs::write(self.path(ALIVE_FILE), format!("0000000000 {gen} 0 exit\n"))?;
+            }
+            Ok(())
+        }
+
+        /// The worker ends after its current job.
+        pub fn stop(&self) -> io::Result<()> {
+            fs::write(self.path(GEN_FILE), "stop\n")
+        }
+
+        /// The text of a job's script: the preamble, the command and the epilogue, CRLF line ends.
+        pub fn job_script(command: &str) -> String {
+            let mut s = String::from(BOM);
+            for l in JOB_PREAMBLE.iter().copied().chain([command, JOB_EPILOGUE]) {
+                s.push_str(l);
+                s.push_str("\r\n");
+            }
+            s
+        }
+
+        pub fn submit(&self, command: &str) -> io::Result<String> {
+            let id = format!("x{}{:04}", epoch_secs(), NEXT_JOB.fetch_add(1, Ordering::Relaxed) % 10_000);
+            let tmp = self.path(&format!("{id}.tmp"));
+            fs::write(&tmp, Share::job_script(command))?;
+            fs::create_dir_all(self.path(QUEUE_DIR))?;
+            fs::rename(&tmp, self.path(QUEUE_DIR).join(format!("{id}.job")))?;
+            let mut ledger = fs::OpenOptions::new().create(true).append(true).open(self.path(LEDGER_FILE))?;
+            ledger.write_all(format!("{id}\n").as_bytes())?;
+            Ok(id)
+        }
+
+        /// The job's exit code and output once `<id>.done` has content (on Windows the file exists before its
+        /// content); its files are removed as they are read.
+        pub fn take_result(&self, id: &str) -> Option<(i32, String)> {
+            let done = fs::read_to_string(self.path(&format!("{id}.done"))).ok()?;
+            let digits: String = done.trim_start_matches(BOM).chars().filter(|c| c.is_ascii_digit() || *c == '-').collect();
+            if digits.is_empty() {
+                return None;
+            }
+            let out = fs::read(self.path(&format!("{id}.out"))).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            for f in [format!("{id}.out"), format!("{id}.done")] {
+                let _ = fs::remove_file(self.path(&f));
+            }
+            let _ = fs::remove_file(self.path(QUEUE_DIR).join(format!("{id}.ps1")));
+            Some((digits.parse().unwrap_or(1), out.trim_start_matches(BOM).replace("\r\n", "\n")))
+        }
+    }
+}
+
+/// What the worker's job is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Job {
+    /// The first link: attach or start the core, and its pairing code for this window's key.
+    PairFor,
+    /// A link after a break: attach or start the core.
+    Start,
+}
+
+/// The marker of the job's own lines in its output.
+const MARK: &str = "partnerit-link: ";
+
+/// The worker's job: finds `partnerit-core.exe` at the installation's places, per user and then for the whole computer,
+/// then on `PATH` (spike 9.0f, recommendation 4), and runs it. Every line it prints is marked, so the window reads
+/// nothing else of the output. The key is the window's public key, URL-safe base64 (checked).
+fn job_command(job: Job, key: &str) -> Option<String> {
+    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    let run = match job {
+        Job::PairFor => format!("& $__pitCore pair --for '{key}'"),
+        Job::Start => "& $__pitCore start".to_string(),
+    };
+    Some(
+        [
+            "$__pitCore = @((Join-Path $env:LOCALAPPDATA 'Programs\\PartnerIT\\partnerit-core.exe'), (Join-Path $env:ProgramFiles 'PartnerIT\\partnerit-core.exe')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1".to_string(),
+            "if (-not $__pitCore) { $__pitCore = Get-Command partnerit-core.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source }".to_string(),
+            format!("if (-not $__pitCore) {{ '{MARK}core_missing' }} else {{ {run} 2>&1 | ForEach-Object {{ '{MARK}' + $_ }} }}"),
+        ]
+        .join("\r\n"),
+    )
+}
+
+/// What the job's output says.
+#[derive(Debug)]
+enum Outcome {
+    /// The core accepts the key already, or (after a break) it runs.
+    Ready,
+    Code(PairingCode),
+    Failed { code: &'static str, detail: String },
+}
+
+/// Reads the job's marked lines. The detail of a failure never holds a line with the code.
+fn job_outcome(job: Job, rc: i32, output: &Secret) -> Outcome {
+    let lines: Vec<&str> = output.expose().lines().filter_map(|l| l.trim_end().strip_prefix(MARK)).collect();
+    if lines.contains(&"core_missing") {
+        return Outcome::Failed { code: "remote_core_missing", detail: "partnerit-core.exe was not found for this Windows account (per-user installation, Program Files, PATH)".into() };
+    }
+    let said = |lines: &[&str]| lines.iter().filter(|l| !l.starts_with("code ")).copied().collect::<Vec<_>>().join("; ");
+    match job {
+        Job::PairFor => {
+            for l in &lines {
+                if *l == "accepted" {
+                    return Outcome::Ready;
+                }
+                if let Some(code) = l.strip_prefix("code ").and_then(PairingCode::parse) {
+                    return Outcome::Code(code);
+                }
+                if *l == "unavailable" {
+                    return Outcome::Failed { code: "pairing_unavailable", detail: "the core could not issue a pairing code".into() };
+                }
+            }
+            Outcome::Failed { code: "core_not_started", detail: format!("partnerit-core pair ended with {rc}: {}", said(&lines)) }
+        }
+        Job::Start if rc == 0 && lines.iter().any(|l| *l == "started" || *l == "running") => Outcome::Ready,
+        Job::Start => Outcome::Failed { code: "core_not_started", detail: format!("partnerit-core start ended with {rc}: {}", said(&lines)) },
+    }
+}
+
+// ---- one connection
+
+/// A private directory of this process for one connection's drive, removed with the connection.
+fn private_dir() -> std::io::Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let dir = std::env::temp_dir().join(format!("pit-rdp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(&dir)?;
+    Ok(dir)
+}
+
+struct Connection {
+    session: Arc<Session>,
+    dir: PathBuf,
+    share: share::Share,
+    connected: Instant,
+}
+
+impl Connection {
+    async fn open(links: &RdpLinks, core: &str, target: &RdpTarget) -> Result<Connection, HandshakeError> {
+        let t = target.target()?;
+        let dir = private_dir().map_err(|e| refused("rdp_failed", format!("the connection's directory could not be made: {e}")))?;
+        let options = ConnectOptions {
+            security: Security::NlaRequired,
+            desktop: DESKTOP,
+            remotefx: false,
+            graphics_pipeline: true,
+            clipboard: false,
+            drive: Some(DriveOptions::new(&dir)),
+            client_name: "PartnerIT".into(),
+            prompt_timeout: ASK_TIME_LIMIT,
+            liveness: None,
+            link_channel: true,
+            suppress_graphics: true,
+            ..ConnectOptions::default()
+        };
+        let credentials = AskPassword { prompts: links.prompts.clone(), core: core.to_string(), target: target.clone() };
+        let trust = {
+            let (prompts, core, purpose) = (links.prompts.clone(), core.to_string(), target.purpose());
+            FileTrust::new(KnownHostsFile::new(&links.known_certificates), move |q| Box::pin(prompts.certificate(&core, &purpose, &q)))
+        };
+        match partnerit_rdp::connect(&t, &options, &credentials, &trust).await {
+            Ok(session) => Ok(Connection { session: Arc::new(session), share: share::Share::new(&dir), dir, connected: Instant::now() }),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                Err(connect_error(&e))
+            }
+        }
+    }
+
+    /// Disconnects (the Windows session stays) and removes the drive's directory.
+    async fn close(self) {
+        self.session.disconnect().await;
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+
+    async fn link(&self, hello: &WindowHello<'_>, opts: Options, again: bool) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+        // A core that runs in the session opens the channel within moments of the logon.
+        match self.session.link_stream(CHANNEL_WAIT).await {
+            Ok(stream) => {
+                let (r, w) = tokio::io::split(stream);
+                match partnerit_link::connect(r, w, hello, &[], WINDOW_TIME_LIMIT, opts.clone()).await {
+                    Ok(linked) => return Ok(linked),
+                    // A first link of a window the core does not know yet: the worker gets the code.
+                    Err(e) if !again && e.code() == "window_key_not_accepted" => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(SessionError::NotAvailable(_)) => {}
+            Err(e) => return Err(session_error(e)),
+        }
+        let job = if again { Job::Start } else { Job::PairFor };
+        let outcome = self.run_job(job, &hello.key.public().to_text()).await?;
+        let stream = match self.session.link_stream(STARTED_CHANNEL_WAIT).await {
+            Ok(s) => s,
+            Err(SessionError::NotAvailable(_)) => return Err(refused("core_not_started", "the core runs, but it did not open the RDP link channel in this session")),
+            Err(e) => return Err(session_error(e)),
+        };
+        let (r, w) = tokio::io::split(stream);
+        match outcome {
+            Outcome::Code(code) => partnerit_link::pair(r, w, hello, &code, &[], PAIRING_TIME_LIMIT, opts).await,
+            Outcome::Ready => partnerit_link::connect(r, w, hello, &[], WINDOW_TIME_LIMIT, opts).await,
+            Outcome::Failed { code, detail } => Err(refused(code, detail)),
+        }
+    }
+
+    /// The connection's drive, once the session's logon announced it.
+    async fn wait_drive(&self) -> Result<(), HandshakeError> {
+        let deadline = Instant::now() + DRIVE_WAIT;
+        loop {
+            match self.session.drive_status() {
+                DriveStatus::Accepted => return Ok(()),
+                DriveStatus::Refused(c) => return Err(refused("rdp_worker_unavailable", format!("the session refused the window's drive ({c})"))),
+                _ => {}
+            }
+            if let Some(e) = self.session.end_reason() {
+                return Err(refused("rdp_failed", e.message()));
+            }
+            if Instant::now() >= deadline {
+                return Err(refused("rdp_worker_unavailable", "the session did not take the window's drive in time"));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Starts the worker (Win+R and its line, typed blind: the connection shows no picture) and runs one job; the
+    /// worker is told to stop after it.
+    async fn run_job(&self, job: Job, key: &str) -> Result<Outcome, HandshakeError> {
+        let command = job_command(job, key).ok_or_else(|| refused("rdp_failed", "the window key cannot be passed to the worker"))?;
+        self.wait_drive().await?;
+        let settle = TYPING_SETTLE.saturating_sub(self.connected.elapsed());
+        tokio::time::sleep(settle).await;
+        let io = |e: std::io::Error| refused("rdp_worker_unavailable", format!("the worker's files could not be written: {e}"));
+        self.share.prepare_start().map_err(io)?;
+        let mut started = false;
+        for _ in 0..2 {
+            let t = Instant::now();
+            self.session.key_combo(&Combo::win_r()).await.map_err(session_error)?;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            self.session.type_text(share::WINDOWS_RUN_LINE, TextMode::Unicode).await.map_err(session_error)?;
+            self.session.key_press(Key::Enter).await.map_err(session_error)?;
+            while t.elapsed() < WORKER_WAIT && !self.share.alive() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            if self.share.alive() {
+                started = true;
+                break;
+            }
+        }
+        if !started {
+            return Err(refused("rdp_worker_unavailable", "the PowerShell worker did not start in the session"));
+        }
+        let result = async {
+            let id = self.share.submit(&command).map_err(io)?;
+            let deadline = Instant::now() + JOB_WAIT;
+            loop {
+                if let Some((rc, output)) = self.share.take_result(&id) {
+                    return Ok((rc, Secret::new(output)));
+                }
+                if Instant::now() >= deadline {
+                    return Err(refused("core_not_started", "the worker's job did not end in time"));
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        .await;
+        let _ = self.share.stop();
+        let (rc, output) = result?;
+        Ok(job_outcome(job, rc, &output))
+    }
+}
+
+/// The window's RDP links: their questions and the known-certificates file.
+pub struct RdpLinks {
+    prompts: Arc<RdpPrompts>,
+    known_certificates: PathBuf,
+    /// The RDP connection of the latest link, so a test can end the connection itself (a dropped connection).
+    #[cfg(test)]
+    last_session: Mutex<Option<std::sync::Weak<Session>>>,
+}
+
+impl RdpLinks {
+    /// `known_certificates`: the window's file of accepted RDP certificates ([`KNOWN_CERTIFICATES`]).
+    pub fn new(emit: Emit, known_certificates: PathBuf) -> Arc<RdpLinks> {
+        Arc::new(RdpLinks {
+            prompts: RdpPrompts::new(emit),
+            known_certificates,
+            #[cfg(test)]
+            last_session: Mutex::new(None),
+        })
+    }
+
+    pub fn prompts(&self) -> &Arc<RdpPrompts> {
+        &self.prompts
+    }
+
+    /// The link to the core `core` (its id on the list of cores) in the Windows session of `target`: one RDP connection
+    /// for the life of the link, disconnected when the link ends. `again`: a link after a break, which never pairs.
+    pub async fn link(&self, core: &str, target: &RdpTarget, hello: &WindowHello<'_>, opts: Options, again: bool) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+        let connection = Connection::open(self, core, target).await?;
+        #[cfg(test)]
+        {
+            *lock(&self.last_session) = Some(Arc::downgrade(&connection.session));
+        }
+        match connection.link(hello, opts, again).await {
+            Ok((welcomed, end, questions)) => {
+                let watched = end.clone();
+                tokio::spawn(async move {
+                    watched.closed().await;
+                    // The link ended: the RDP connection ends too, and the Windows session stays with the core.
+                    connection.close().await;
+                });
+                Ok((welcomed, end, questions))
+            }
+            Err(e) => {
+                connection.close().await;
+                Err(e)
+            }
+        }
+    }
+}
+
+/// The window's answer to a page's `rdp_prompt_answer` or `rdp_prompts_pending` that concerns one of its own RDP
+/// questions (`forward.rs`): `None` when the command is a core's.
+pub fn window_command(prompts: &RdpPrompts, command: &str, args: &mut Value, core: Option<&str>) -> Option<Result<Value, PageError>> {
+    match command {
+        "rdp_prompt_answer" => {
+            let id = args.get("id").and_then(Value::as_u64).filter(|id| prompts.owns(*id))?;
+            let choice = args.get("choice").and_then(Value::as_str).unwrap_or_default().to_string();
+            // The typed value leaves the page's arguments before anything else sees them.
+            let value = args.as_object_mut().and_then(|a| a.remove("value")).and_then(|v| match v {
+                Value::String(s) => Some(Secret::new(s)),
+                _ => None,
+            });
+            Some(prompts.answer(id, &choice, value).map(|_| Value::Null))
+        }
+        "rdp_prompts_pending" => {
+            let core = core.filter(|c| prompts.has(c))?;
+            Some(Ok(prompts.view(core)))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Sink = Arc<Mutex<Vec<(String, Value)>>>;
+
+    fn prompts() -> (Arc<RdpPrompts>, Sink) {
+        let sink: Sink = Arc::default();
+        let s = sink.clone();
+        (RdpPrompts::new(Arc::new(move |e, p| lock(&s).push((e.to_string(), p)))), sink)
+    }
+
+    fn target() -> RdpTarget {
+        RdpTarget { host: "192.0.2.10".into(), port: 3389, account: "LAB\\tester".into() }
+    }
+
+    fn request() -> CredentialRequest {
+        CredentialRequest { target: Target::new("192.0.2.10", 3389).unwrap(), fingerprint: partnerit_rdp::Fingerprint::of_der(b"fake certificate"), server_name: Some("WIN11".into()) }
+    }
+
+    #[tokio::test]
+    async fn the_password_is_asked_under_the_core_and_goes_only_into_the_credentials() {
+        let (prompts, sink) = prompts();
+        let ask = AskPassword { prompts: prompts.clone(), core: "rdp:LAB\\tester@192.0.2.10:3389".into(), target: target() };
+        let answer = ask.credentials(request());
+        let shown = lock(&sink).last().cloned().expect("an event");
+        assert_eq!(shown.0, "rdp-prompts");
+        assert_eq!(shown.1["core"], "rdp:LAB\\tester@192.0.2.10:3389");
+        let q = &shown.1["payload"]["questions"][0];
+        assert_eq!((q["kind"].as_str(), q["account"].as_str(), q["domain"].as_str(), q["target"].as_str()), (Some("password"), Some("tester"), Some("LAB"), Some("192.0.2.10:3389")));
+        let id = q["id"].as_u64().unwrap();
+        assert!(id >= FIRST_PROMPT_ID && prompts.owns(id));
+        assert_eq!(prompts.answer(id, "accept", None).unwrap_err().code, "prompt_answer_kind");
+        prompts.answer(id, "text", Some(Secret::new("fake-rdp-password-0001"))).unwrap();
+        match answer.await {
+            CredentialAnswer::Provided(c) => assert_eq!((c.username.as_str(), c.domain.as_deref(), c.password.expose()), ("tester", Some("LAB"), "fake-rdp-password-0001")),
+            CredentialAnswer::Cancel => panic!("provided"),
+        }
+        let events = lock(&sink).clone();
+        assert!(events.iter().all(|(_, p)| !p.to_string().contains("fake-rdp-password")), "the password is in no event");
+        assert_eq!(events.last().unwrap().1["payload"]["questions"], json!([]), "the answered question leaves the page");
+        assert_eq!(prompts.answer(id, "cancel", None).unwrap_err().code, "prompt_not_found");
+    }
+
+    #[tokio::test]
+    async fn a_question_whose_attempt_ended_is_taken_away() {
+        let (prompts, sink) = prompts();
+        let ask = AskPassword { prompts: prompts.clone(), core: "rdp:c".into(), target: target() };
+        let answer = ask.credentials(request());
+        assert!(prompts.has("rdp:c"));
+        drop(answer);
+        assert!(!prompts.has("rdp:c"));
+        assert_eq!(lock(&sink).last().unwrap().1["payload"]["questions"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn certificate_questions_take_accept_or_reject() {
+        let (prompts, sink) = prompts();
+        let q = TrustQuestion {
+            target: Target::new("192.0.2.10", 3389).unwrap(),
+            presented: partnerit_rdp::Fingerprint::of_der(b"new"),
+            known: Some(partnerit_rdp::Fingerprint::of_der(b"old")),
+            subject: Some("WIN11".into()),
+            chain_valid: false,
+        };
+        let answer = prompts.certificate("rdp:c", "PartnerIT link u@h:3389", &q);
+        let shown = lock(&sink).last().unwrap().1["payload"]["questions"][0].clone();
+        assert_eq!(shown["kind"], "certificate_changed");
+        assert!(shown["known_fingerprint"].as_str().unwrap().starts_with("SHA256:"));
+        let id = shown["id"].as_u64().unwrap();
+        assert_eq!(prompts.answer(id, "text", Some(Secret::new("x"))).unwrap_err().code, "prompt_answer_kind");
+        prompts.answer(id, "reject", None).unwrap();
+        assert_eq!(answer.await, TrustAnswer::Reject);
+    }
+
+    #[test]
+    fn the_page_s_answer_to_a_window_question_stays_in_the_window() {
+        let (prompts, _sink) = prompts();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let ask = AskPassword { prompts: prompts.clone(), core: "rdp:c".into(), target: target() };
+            let answer = ask.credentials(request());
+            let id = prompts.view("rdp:c")["questions"][0]["id"].as_u64().unwrap();
+            assert!(window_command(&prompts, "rdp_prompt_answer", &mut json!({ "id": 7, "choice": "cancel" }), Some("rdp:c")).is_none(), "a core's question id goes to the core");
+            assert!(window_command(&prompts, "rdp_prompts_pending", &mut json!({}), Some("ssh:x")).is_none());
+            assert_eq!(window_command(&prompts, "rdp_prompts_pending", &mut json!({}), Some("rdp:c")).unwrap().unwrap()["questions"][0]["id"], id);
+            let mut args = json!({ "id": id, "choice": "text", "value": "fake-rdp-password-0002" });
+            window_command(&prompts, "rdp_prompt_answer", &mut args, Some("rdp:c")).unwrap().unwrap();
+            assert!(args.get("value").is_none(), "the value left the arguments");
+            assert!(matches!(answer.await, CredentialAnswer::Provided(_)));
+        });
+    }
+
+    #[test]
+    fn the_job_finds_the_core_and_marks_its_lines() {
+        let key = "AbC-d_0123456789";
+        let pair = job_command(Job::PairFor, key).unwrap();
+        assert!(pair.contains("Programs\\PartnerIT\\partnerit-core.exe") && pair.contains("PartnerIT\\partnerit-core.exe") && pair.contains("Get-Command partnerit-core.exe"));
+        assert!(pair.contains(&format!("pair --for '{key}'")));
+        assert!(!pair.contains("exit"), "a job is dot-sourced in the worker: exit would end the worker");
+        assert!(job_command(Job::Start, key).unwrap().contains("& $__pitCore start"));
+        assert!(job_command(Job::PairFor, "a'b").is_none(), "only a key's characters reach the script");
+        let script = share::Share::job_script(&pair);
+        assert!(script.starts_with('\u{feff}') && script.contains("\r\n$global:__airc"));
+    }
+
+    #[test]
+    fn the_job_s_output_gives_the_code_and_hides_it_from_errors() {
+        let out = |s: &str| Secret::new(s.to_string());
+        assert!(matches!(job_outcome(Job::PairFor, 0, &out("noise\npartnerit-link: accepted\n")), Outcome::Ready));
+        match job_outcome(Job::PairFor, 0, &out("partnerit-link: code ABCD-EFGH-JKMN-PQRS\n")) {
+            Outcome::Code(c) => assert_eq!(c.as_str(), "ABCDEFGHJKMNPQRS"),
+            o => panic!("{o:?}"),
+        }
+        assert!(matches!(job_outcome(Job::PairFor, 0, &out("partnerit-link: unavailable")), Outcome::Failed { code: "pairing_unavailable", .. }));
+        assert!(matches!(job_outcome(Job::PairFor, 0, &out("partnerit-link: core_missing")), Outcome::Failed { code: "remote_core_missing", .. }));
+        match job_outcome(Job::PairFor, 2, &out("partnerit-link: the core could not be started: x\npartnerit-link: code ZZZZ\n")) {
+            Outcome::Failed { code, detail } => assert!(code == "core_not_started" && detail.contains("could not be started") && !detail.contains("ZZZZ")),
+            o => panic!("{o:?}"),
+        }
+        assert!(matches!(job_outcome(Job::Start, 0, &out("partnerit-link: pid 7\npartnerit-link: socket \\\\.\\pipe\\x\npartnerit-link: running\n")), Outcome::Ready));
+        assert!(matches!(job_outcome(Job::Start, 1, &out("partnerit-link: error")), Outcome::Failed { code: "core_not_started", .. }));
+    }
+
+    #[test]
+    fn the_worker_files_are_written_read_once_and_removed() {
+        let dir = private_dir().unwrap();
+        let share = share::Share::new(&dir);
+        share.prepare_start().unwrap();
+        assert!(dir.join("agent.ps1").exists() && !share.alive());
+        let id = share.submit("'hello'").unwrap();
+        assert!(dir.join("queue").join(format!("{id}.job")).exists());
+        assert_eq!(std::fs::read_to_string(dir.join("queue.txt")).unwrap(), format!("{id}\n"));
+        std::fs::write(dir.join(format!("{id}.out")), "\u{feff}partnerit-link: accepted\r\n").unwrap();
+        std::fs::write(dir.join(format!("{id}.done")), "\u{feff}").unwrap();
+        assert!(share.take_result(&id).is_none(), "a .done without its code is not finished");
+        std::fs::write(dir.join(format!("{id}.done")), "\u{feff}0\r\n").unwrap();
+        assert_eq!(share.take_result(&id), Some((0, "partnerit-link: accepted\n".to_string())));
+        assert!(!dir.join(format!("{id}.out")).exists(), "the output is removed once read");
+        share.stop().unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("agent.gen")).unwrap(), "stop\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn connection_failures_name_what_the_person_can_do() {
+        assert_eq!(connect_error(&ConnectError::Refused).code(), "rdp_unreachable");
+        assert_eq!(connect_error(&ConnectError::Cancelled).code(), "rdp_cancelled");
+        assert!(crate::core_link::retryable("rdp_unreachable") && !crate::core_link::retryable("rdp_cancelled") && !crate::core_link::retryable("rdp_auth_failed"));
+    }
+
+    // ---- the check on the win11 VM
+
+    fn win11_raw(v: &Value) -> Box<serde_json::value::RawValue> {
+        serde_json::value::to_raw_value(v).unwrap()
+    }
+
+    async fn win11_call(end: &WindowEnd, command: &str, args: Value) -> Result<Value, String> {
+        match end.call(command, &win11_raw(&args)).await {
+            Ok(r) => Ok(serde_json::from_str(r.get()).unwrap_or(Value::Null)),
+            Err(e) => Err(format!("{e:?}")),
+        }
+    }
+
+    async fn win11_tool(end: &WindowEnd, tool: &str, args: Value) -> Value {
+        let r = win11_call(end, "test_tool_call", json!({ "tool": tool, "args": args })).await.unwrap_or_else(|e| panic!("{tool}: {e}"));
+        println!("[win11] {tool}: is_error={} text={}", r["is_error"], r["text"].as_str().unwrap_or_default().replace('\n', " | "));
+        r
+    }
+
+    /// The link questions of the SSH login the core makes: the test container's host key and its visibly fake password.
+    fn win11_answer_ssh(end: WindowEnd, mut questions: Questions) {
+        tokio::spawn(async move {
+            while let Some(event) = questions.recv().await {
+                if let partnerit_link::QuestionEvent::Asked(q) = event {
+                    let answered = match q.kind.as_str() {
+                        "host_key" => end.answer(&q.id, "yes", None).is_ok(),
+                        "ssh_password" => end.answer(&q.id, "text", Some(&Secret::new("fake-ssh-password-0001"))).is_ok(),
+                        _ => false,
+                    };
+                    println!("[win11] link question {} answered={answered}", q.kind);
+                }
+            }
+        });
+    }
+
+    /// The issue's check (job-4lj.33) on the win11 VM, over its RDP port only: the first link logs on, starts the core
+    /// through the worker and pairs in the same connection; a command reaches the sshd test container; the RDP
+    /// connection ends while a job runs and the core keeps working; a new RDP link resumes the window session, and the
+    /// core's audit shows the gap. The core built with `test-driver` must be installed per user on the VM
+    /// (`%LOCALAPPDATA%\Programs\PartnerIT\partnerit-core.exe`). The win11 test password is the owner's test value.
+    ///
+    /// PARTNERIT_RDP_WIN_HOST=<VM address> PARTNERIT_RDP_WIN_SSHD=<address:port of the sshd container, seen from the VM>
+    /// cargo test -p partnerit-app win11_rdp_link -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn win11_rdp_link_pairs_outlives_the_connection_and_resumes() {
+        let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
+        let sshd = std::env::var("PARTNERIT_RDP_WIN_SSHD").expect("PARTNERIT_RDP_WIN_SSHD");
+        let (sshd_host, sshd_port) = sshd.rsplit_once(':').expect("address:port");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
+        let dir = private_dir().unwrap();
+        let links = RdpLinks::new(Arc::new(move |e, p| drop(tx.send((e.to_string(), p)))), dir.join(KNOWN_CERTIFICATES));
+        let prompts = links.prompts().clone();
+        tokio::spawn(async move {
+            let mut answered = std::collections::BTreeSet::new();
+            while let Some((event, payload)) = rx.recv().await {
+                assert_eq!(event, "rdp-prompts");
+                for q in payload["payload"]["questions"].as_array().cloned().unwrap_or_default() {
+                    let id = q["id"].as_u64().unwrap();
+                    if !answered.insert(id) {
+                        continue;
+                    }
+                    let kind = q["kind"].as_str().unwrap_or_default().to_string();
+                    let r = match kind.as_str() {
+                        "certificate_unknown" => prompts.answer(id, "accept", None),
+                        "password" => prompts.answer(id, "text", Some(Secret::new("testtest"))),
+                        _ => prompts.answer(id, "cancel", None),
+                    };
+                    println!("[win11] window question {kind} ({}) answered: {:?}", q["fingerprint"], r.map_err(|e| e.code));
+                }
+            }
+        });
+        let key = partnerit_link::WindowKeyPair::generate().unwrap();
+        let core = format!("rdp:User@{host}:3389");
+        let target = RdpTarget { host: host.clone(), port: 3389, account: "User".into() };
+        let hello = WindowHello { id: "w-win11-check", key: &key, resume: None, desktop: None };
+
+        let t = Instant::now();
+        let (welcomed, end, questions) = links.link(&core, &target, &hello, Options::default(), false).await.unwrap_or_else(|e| panic!("first link: {} {e}", e.code()));
+        println!(
+            "[win11] first link after {} ms: transport={} paired={} instance={} host={} account={} session={} generation={}",
+            t.elapsed().as_millis(),
+            welcomed.transport,
+            welcomed.paired,
+            welcomed.core.instance,
+            welcomed.core.host,
+            welcomed.core.account,
+            welcomed.window_session,
+            welcomed.generation
+        );
+        assert_eq!(welcomed.transport, partnerit_link::Transport::Rdp);
+        assert!(welcomed.paired, "the first link paired inside the RDP connection");
+        win11_answer_ssh(end.clone(), questions);
+        let connect = win11_tool(&end, "tmux_ssh_connect", json!({ "target": format!("tester@{sshd_host}"), "port": sshd_port.parse::<u16>().unwrap(), "timeout_s": 120 })).await;
+        assert_eq!(connect["is_error"], false, "{connect}");
+        let run = win11_tool(&end, "tmux_ssh_run", json!({ "command": "echo RUN_OK $(hostname)" })).await;
+        assert!(run["text"].as_str().unwrap_or_default().contains("RUN_OK"), "{run}");
+        let started = win11_tool(&end, "tmux_ssh_start", json!({ "command": "sleep 20; echo JOB_DONE" })).await;
+        let text = started["text"].as_str().unwrap_or_default().to_string();
+        let job = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["job"].as_str().map(str::to_string)).unwrap_or_else(|| panic!("a job id in {text}"));
+        println!("[win11] job from {text:?}: {job:?}");
+
+        // The RDP connection ends (as a dropped connection does): the link breaks, the core goes on.
+        let session = lock(&links.last_session).as_ref().and_then(|w| w.upgrade()).expect("the connection");
+        let ended = session.disconnect().await;
+        drop(session);
+        println!("[win11] the RDP connection ended: {}", ended.message());
+        tokio::time::timeout(Duration::from_secs(30), end.closed()).await.expect("the link ends with the connection");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+
+        let resume = partnerit_link::Resume { session: welcomed.window_session.clone(), token: welcomed.resume_token };
+        let hello = WindowHello { id: "w-win11-check", key: &key, resume: Some(&resume), desktop: None };
+        let t = Instant::now();
+        let (again, end, questions) = links.link(&core, &target, &hello, Options::default(), true).await.unwrap_or_else(|e| panic!("second link: {} {e}", e.code()));
+        println!(
+            "[win11] second link after {} ms: transport={} paired={} instance={} session={} generation={}",
+            t.elapsed().as_millis(),
+            again.transport,
+            again.paired,
+            again.core.instance,
+            again.window_session,
+            again.generation
+        );
+        assert_eq!(again.core.instance, welcomed.core.instance, "the same core");
+        assert_eq!(again.window_session, welcomed.window_session, "the window session resumed");
+        assert!(again.generation > welcomed.generation);
+        win11_answer_ssh(end.clone(), questions);
+        let still = win11_tool(&end, "tmux_ssh_run", json!({ "command": "echo STILL_CONNECTED" })).await;
+        assert!(still["text"].as_str().unwrap_or_default().contains("STILL_CONNECTED"), "the core's SSH session outlived the RDP connection: {still}");
+        // The job started before the gap, read through the same SSH session after it.
+        let waited = win11_tool(&end, "tmux_ssh_wait", json!({ "job": job, "timeout_s": 60 })).await;
+        let state = serde_json::from_str::<Value>(waited["text"].as_str().unwrap_or_default()).unwrap_or_default();
+        assert!(waited["is_error"] == false && state["exit_code"] == 0, "the job outlived the gap: {waited}");
+        let audit = win11_call(&end, "audit_page", json!({ "limit": 200 })).await.expect("audit_page");
+        let text = audit.to_string();
+        let records: Vec<Value> = audit["records"].as_array().or_else(|| audit["items"].as_array()).cloned().unwrap_or_default();
+        for r in records.iter().filter(|r| r.to_string().contains("core_link_") || r.to_string().contains("tmux_ssh")) {
+            println!("[win11] audit: {}", r.to_string().chars().take(400).collect::<String>());
+        }
+        assert!(text.contains("core_link_closed") && text.contains("core_link_resumed"), "the core's audit shows the gap");
+        let _ = win11_tool(&end, "tmux_ssh_disconnect", json!({})).await;
+        end.close();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

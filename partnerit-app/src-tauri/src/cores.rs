@@ -5,13 +5,15 @@
 //!   with the id [`LOCAL`]. It cannot be removed: it is found again at the next start.
 //! - **Registered cores** are kept in `cores.json` in the window's configuration directory: each has a name and what its
 //!   link needs ([`Address`]): over WSS the jumphost, the port, the core's account and the authority (DER) the window
-//!   pinned when it paired; over SSH the destination and its `ssh_config` options. The window stores no password,
+//!   pinned when it paired; over SSH the destination and its `ssh_config` options; over RDP the Windows computer's host,
+//!   its RDP port and the Windows account. The window stores no password,
 //!   token or pairing code; the pinned authority is a public certificate. The core's instance, host and account as it
 //!   reported them at pairing, and its device on the server once its login status names one, are kept too.
 //! - **Registering** a WSS core pairs with it with the code the person typed (`partnerit_link::wss::pair` with the
 //!   server name `<account>.<jumphost>`) and pins its authority; registering the same jumphost, port and account again
 //!   pairs again and replaces the pinned authority (what the person does after `untrusted_certificate`). An SSH core is
-//!   stored as typed; its first link pairs over the SSH login (`ssh_link.rs`).
+//!   stored as typed; its first link pairs over the SSH login (`ssh_link.rs`). An RDP core is stored as typed too; its
+//!   first link pairs inside the RDP connection (`rdp_link.rs`).
 //! - **Removing** a core first revokes the window's key on it over the link (`core_window_unpair`, `PROTOCOL.md`
 //!   section 5.1), then deletes the entry and the window's copy of that core's refresh token. When the core cannot be
 //!   reached, the removal is refused with the reason, unless the person forces it: the key then stays accepted on
@@ -26,7 +28,8 @@
 //!   window holds no link to it) and, in the server mode, its login (`login`: `signed_in` with the account's name and
 //!   the core a delegation came `through`, `signed_out`, or `needs_login` when no linked core could sign it in).
 //!
-//! Commands of the page: `cores_list`, `cores_detect`, `core_register_wss`, `core_register_ssh`, `core_set_forwarding`,
+//! Commands of the page: `cores_list`, `cores_detect`, `core_register_wss`, `core_register_ssh`, `core_register_rdp`,
+//! `core_set_forwarding`,
 //! `core_unregister`, `core_activate`, `core_link_retry`; the event `cores-changed` carries the same view as `cores_list` whenever it
 //! changes.
 
@@ -149,6 +152,12 @@ pub enum Address {
         #[serde(default)]
         forward_agent: bool,
     },
+    /// A core on a Windows computer, in the session of `account` (`user` or `DOMAIN\user`) reached over RDP.
+    Rdp {
+        host: String,
+        port: u16,
+        account: String,
+    },
 }
 
 /// One registered core.
@@ -191,6 +200,7 @@ impl Entry {
                     (true, true) => X11Mode::Trusted,
                 },
             }),
+            Address::Rdp { host, port, account } => Some(Endpoint::Rdp { target: crate::rdp_link::RdpTarget { host: host.clone(), port: *port, account: account.clone() } }),
         }
     }
 }
@@ -307,6 +317,22 @@ pub struct SshRequest {
     pub connect_at_start: bool,
 }
 
+/// What the page sends to register a core on a Windows computer reached over RDP.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RdpRequest {
+    pub name: Option<String>,
+    pub host: String,
+    /// Default 3389.
+    pub port: Option<u16>,
+    /// The Windows account, `user` or `DOMAIN\user`.
+    pub account: String,
+    #[serde(default)]
+    pub activate: bool,
+    #[serde(default)]
+    pub connect_at_start: bool,
+}
+
 /// What the page changes of a registered SSH core's forwarding (`core_set_forwarding`); what it leaves out stays.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ForwardingChange {
@@ -392,13 +418,47 @@ pub fn ssh_entry(r: &SshRequest) -> Result<Entry, PageError> {
     })
 }
 
+/// A Windows account name, `user` or `DOMAIN\user`: none of the characters Windows refuses in one, no control
+/// characters, at most one backslash.
+fn valid_windows_account(a: &str) -> bool {
+    let (domain, user) = a.split_once('\\').unwrap_or(("", a));
+    let ok = |part: &str| !part.chars().any(|c| c.is_control() || "\"/\\[]:;|=,+*?<>".contains(c));
+    !user.is_empty() && a.chars().count() <= 104 && ok(domain) && ok(user) && user.trim() == user
+}
+
+/// The entry of an RDP core, checked.
+pub fn rdp_entry(r: &RdpRequest) -> Result<Entry, PageError> {
+    let host = r.host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let account = r.account.trim();
+    if !valid_host(&host) {
+        return Err(invalid("core_host_invalid"));
+    }
+    if !valid_windows_account(account) {
+        return Err(invalid("core_account_invalid"));
+    }
+    let port = r.port.unwrap_or(partnerit_rdp::DEFAULT_PORT);
+    if port == 0 {
+        return Err(invalid("core_port_invalid"));
+    }
+    Ok(Entry {
+        id: format!("rdp:{account}@{host}:{port}"),
+        name: clean_name(r.name.as_deref(), format!("{account}@{host}"))?,
+        address: Address::Rdp { host, port, account: account.to_string() },
+        instance: None,
+        core_host: None,
+        core_account: None,
+        device_id: None,
+        connect_at_start: r.connect_at_start,
+    })
+}
+
 // ---- the list the page reads
 
 /// One row of the list as the page shows it. The pinned authority stays in the window.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Row {
     pub id: String,
-    /// `local`, `wss` or `ssh`.
+    /// `local`, `wss`, `ssh` or `rdp`.
     pub transport: &'static str,
     /// Empty for the local core: the page names it.
     pub name: Option<String>,
@@ -502,6 +562,12 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
                 row.forward_x11 = Some(*forward_x11);
                 row.x11_trusted = Some(*x11_trusted);
                 row.forward_agent = Some(*forward_agent);
+            }
+            Address::Rdp { host, port, account } => {
+                row.transport = "rdp";
+                row.host = Some(host.clone());
+                row.port = Some(*port);
+                row.account = Some(account.clone());
             }
         }
         cores.push(row);
@@ -691,6 +757,13 @@ pub async fn core_register_ssh(controller: State<'_, Arc<Controller>>, core: Ssh
     controller.inner().clone().register_ssh(core).await
 }
 
+/// Puts a core on a Windows computer, reached over RDP, on the list. Its first link logs on to the account's session,
+/// asks the person for the server certificate and the password (`rdp-prompts`) and pairs inside that connection.
+#[tauri::command]
+pub async fn core_register_rdp(controller: State<'_, Arc<Controller>>, core: RdpRequest) -> Result<View, ApiErrorOut> {
+    controller.inner().clone().register_rdp(core).await
+}
+
 /// Changes the forwarding of a registered SSH core: `forwardAgent`, `forwardX11` and `x11Trusted`, each only when
 /// given. The new settings apply to the next link of the core (`applies: "next_link"`); a link that is up keeps the old
 /// ones until the core is linked again (`core_link_retry`). Answers `{applies, linked, view}`; `core_not_found` and
@@ -773,6 +846,24 @@ pub(crate) mod tests {
         assert_eq!(cores.remove("wss:op@jump.example:7443").unwrap().as_deref(), Some(LOCAL));
         assert_eq!(load(dir.path()).active, None);
         assert_eq!(cores.activate("nothing").unwrap_err().code, "core_not_found");
+    }
+
+    #[test]
+    fn an_rdp_core_is_stored_with_its_host_port_and_account_and_no_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let cores = Cores::new(dir.path());
+        let r = |host: &str, account: &str| RdpRequest { name: None, host: host.into(), port: None, account: account.into(), activate: false, connect_at_start: false };
+        let entry = rdp_entry(&r("Win11.Example.", "LAB\\tester")).unwrap();
+        assert_eq!(entry.id, "rdp:LAB\\tester@win11.example:3389");
+        cores.put(entry).unwrap();
+        let stored: Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap()).unwrap();
+        assert_eq!(stored["cores"][0], json!({ "id": "rdp:LAB\\tester@win11.example:3389", "name": "LAB\\tester@win11.example", "transport": "rdp", "host": "win11.example", "port": 3389, "account": "LAB\\tester", "instance": null, "core_host": null, "core_account": null, "device_id": null, "connect_at_start": false }));
+        assert_eq!(cores.endpoint("rdp:LAB\\tester@win11.example:3389"), Some(Endpoint::Rdp { target: crate::rdp_link::RdpTarget { host: "win11.example".into(), port: 3389, account: "LAB\\tester".into() } }));
+        let row = cores.view().cores.into_iter().find(|r| r.transport == "rdp").unwrap();
+        assert_eq!((row.host.as_deref(), row.port, row.account.as_deref()), (Some("win11.example"), Some(3389), Some("LAB\\tester")));
+        for (host, account, code) in [("bad host", "u", "core_host_invalid"), ("h", "", "core_account_invalid"), ("h", "a\\b\\c", "core_account_invalid"), ("h", "u<x>", "core_account_invalid")] {
+            assert_eq!(rdp_entry(&r(host, account)).unwrap_err().code, code, "{host} {account}");
+        }
     }
 
     #[test]

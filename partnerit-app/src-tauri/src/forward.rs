@@ -14,6 +14,9 @@
 //!   A web answer that also changes the account goes as the command itself, since the link's answer has no field for
 //!   the account (`partnerit-core/src/link_ui.rs`).
 //! - `approval_picture` answers the page with the picture's bytes (the core answers `{png: <base64>}`).
+//! - The window's own RDP questions (the logon of an RDP link, `rdp_link.rs`) use the commands of a core's RDP
+//!   questions: `rdp_prompt_answer` for one of their ids and `rdp_prompts_pending` for a core that has some are
+//!   answered in the window.
 
 use crate::core_link::{CoreLink, PageError};
 use crate::links::Links;
@@ -55,6 +58,14 @@ pub fn invoke<R: Runtime>(invoke: Invoke<R>) {
         }
     };
     let core = take_core(&mut args);
+    let named = core.clone().or_else(|| links.active_id());
+    if let Some(answer) = crate::rdp_link::window_command(links.shared().rdp().prompts(), &command, &mut args, named.as_deref()) {
+        match answer {
+            Ok(v) => invoke.resolver.resolve(v),
+            Err(e) => invoke.resolver.reject(e),
+        }
+        return;
+    }
     invoke.resolver.respond_async_serialized(async move {
         let routed = match links.route(core.as_deref()) {
             Ok(link) => forward(&link, &command, args).await,

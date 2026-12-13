@@ -92,6 +92,14 @@ pub struct ConnectOptions {
     pub tcp_user_timeout: Option<Duration>,
     /// The idle-connection probe; `None` turns it off.
     pub liveness: Option<Liveness>,
+    /// Register the link channel ([`crate::LINK_CHANNEL`]): the connection of a window's link to a core in the
+    /// session (the RDP transport). The stream is [`Session::link_stream`].
+    pub link_channel: bool,
+    /// Ask the server for no graphics updates from the start (Suppress Output without a rectangle), and send that
+    /// again after every reactivation instead of asking for a redraw: a link connection shows no picture. Windows
+    /// honours it only while the desktop does not change (spike 9.0f, "Logon without the picture"); with
+    /// [`ConnectOptions::graphics_pipeline`] what it still sends is small.
+    pub suppress_graphics: bool,
 }
 
 impl Default for ConnectOptions {
@@ -110,6 +118,8 @@ impl Default for ConnectOptions {
             logon_timeout: Duration::from_secs(30),
             tcp_user_timeout: Some(Duration::from_secs(10)),
             liveness: Some(Liveness::default()),
+            link_channel: false,
+            suppress_graphics: false,
         }
     }
 }
@@ -502,6 +512,13 @@ async fn attempt(
     if options.graphics_pipeline {
         drdynvc = drdynvc.with_dynamic_channel(ironrdp_egfx::client::GraphicsPipelineClient::new(Box::new(NoGfxObserver), None));
     }
+    let (link_tx, link_rx) = mpsc::unbounded_channel();
+    if options.link_channel {
+        // A factory, not a one-time channel: the core closes the channel after a refused handshake and opens it
+        // again on the same connection, and a one-time listener would refuse the second open. The factory also
+        // keeps a sender for the life of the connection, so the events end only when the connection does.
+        drdynvc = drdynvc.with_dynamic_channel_factory(crate::link::LINK_CHANNEL, move || crate::link::LinkDvc::new(link_tx.clone()));
+    }
     connector = connector.with_static_channel(drdynvc);
     if options.clipboard {
         connector = connector.with_static_channel(CliprdrClient::new(Box::new(ClipBackend::new(clip_tx, Arc::clone(&clip)))));
@@ -630,6 +647,8 @@ async fn attempt(
         suppress_output: result.suppress_output_support,
         clip_rx,
         liveness: options.liveness,
+        link_rx,
+        suppress_graphics: options.suppress_graphics,
     };
     let session = Session::start(shared, parts);
 
