@@ -301,7 +301,13 @@ impl Out {
     }
 
     pub(crate) fn quality(&self) -> LinkQuality {
-        self.lock().meter.quality(Instant::now())
+        let s = self.lock();
+        let mut q = s.meter.quality(Instant::now());
+        for a in s.views.values().filter_map(|v| v.adapt.as_ref()) {
+            q.picture_level = Some(q.picture_level.map_or(a.level(), |l| l.max(a.level())));
+            q.coarse |= a.coarse();
+        }
+        q
     }
 
     /// Writes what is queued, then ends.

@@ -354,9 +354,11 @@ waiting lines are dropped, and once the window returns credit it gets one `misse
 dropped; it should then load its state again. CLOSE from the window ends the subscription.
 
 The core's program emits `link_quality` every 2 s while the link lasts (`CoreEnd::quality`): `{"rtt_ms":R,
-"frames_per_second":F,"kbit_per_second":K}`. `rtt_ms` is the last round trip of PING and PONG (`null` before the first),
+"frames_per_second":F,"kbit_per_second":K,"picture_level":L,"coarse":C}`. `rtt_ms` is the last round trip of PING and PONG (`null` before the first),
 `frames_per_second` the updates of all desktop views the window acknowledged a second and `kbit_per_second` their
-bytes, both over the last 2 s.
+bytes, both over the last 2 s. `picture_level` is the lowest level any desktop view is at now (section 5.4: an index into
+its levels, 0 the best; `null` when no view has levels) and `coarse` is true when some view is at a level in the lower
+half of its levels (3 or 4 of the 5 JPEG levels), so the page can say the picture is reduced.
 
 ### 5.3 Byte streams
 

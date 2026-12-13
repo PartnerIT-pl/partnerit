@@ -209,7 +209,7 @@ pub(crate) mod tests {
         assert_ne!(a_instance, b_instance, "two cores");
         // The core of the other work mode is not used, and its link says why.
         match links.get(&c_id).unwrap().state() {
-            LinkState::Failed { code, detail, reconnect: None } => {
+            LinkState::Failed { code, detail, reconnect: None, .. } => {
                 assert_eq!(code, "core_other_mode");
                 assert!(detail.contains("https://server.example"), "{detail}");
             }

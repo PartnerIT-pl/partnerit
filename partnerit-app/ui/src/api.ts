@@ -122,7 +122,15 @@ export type CoreLinkState =
       detail: string
       /** The link broke and the window links the core again by itself; the workspace stays meanwhile. */
       reconnect?: Reconnect
+      /** For `core_link_taken_over`: the other window that took the core over (`?` when the core did not say). */
+      taken_over?: TakenOver
     }
+
+/** The window that took a core over (core_link.rs `TakenOver`): its name and how it is linked (`ssh`, `tls`, ...). */
+export interface TakenOver {
+  window: string
+  transport: string
+}
 
 /** A broken link linked again (core_link.rs `Reconnect`): the number of this try, from 1, and the pause before it. */
 export interface Reconnect {
@@ -138,6 +146,72 @@ export interface LinkQuality {
   rtt_ms: number | null
   frames_per_second: number
   kbit_per_second: number
+  /** The lowest level any desktop view is at (0 the best of 5; null when no view has levels). */
+  picture_level: number | null
+  /** Some desktop view's picture is at a coarse level (3 or 4 of 5). */
+  coarse: boolean
+}
+
+/** Where an imported fact comes from (crates/services kb_view.rs `OriginView`). */
+export interface KbFactOrigin {
+  from: string
+  device: string | null
+  remote_host: string | null
+  imported_at: string
+}
+
+/** A fact value: a boolean, an integer, a string or a list of strings; secrets are replaced by their markers. */
+export type KbFactValue = boolean | number | string | string[]
+
+/** A fact a collector read: source `collector`, date `collected_at`, basis `command`. */
+export interface KbCollectedFact {
+  id: string
+  key: string
+  value: KbFactValue
+  collector: string
+  command: string
+  collected_at: string
+  confidence: 'read' | 'to_confirm'
+  origin: KbFactOrigin | null
+  redacted: number
+}
+
+/**
+ * A fact an agent recorded: source `protocol` (the channel), `session` and `author`, date `recorded_at`, basis `basis`.
+ * `conflict`: a collector's current fact of the same key has another value (the collected one wins for display);
+ * `collected_fact_id` names that collected fact, also when the values agree.
+ */
+export interface KbAgentFact {
+  id: string
+  key: string
+  subject: string
+  value: KbFactValue
+  basis: string
+  protocol: string
+  session: string | null
+  author: string
+  recorded_at: string
+  system_id: string | null
+  origin: KbFactOrigin | null
+  conflict: boolean
+  collected_fact_id: string | null
+  redacted: number
+}
+
+export interface KbHostFacts {
+  host_id: string
+  short_id: string
+  machine_name: string | null
+  collected: KbCollectedFact[]
+  agent: KbAgentFact[]
+}
+
+/** The command `kb_facts {kind, id}`: one host's, or every host of a system's, facts as data. */
+export interface KbFactsView {
+  kind: 'system' | 'host'
+  id: string
+  name: string
+  hosts: KbHostFacts[]
 }
 
 /**
@@ -918,6 +992,8 @@ export function asApiError(e: unknown): ApiError {
 
 export const api = {
   appState: () => invoke<AppState>('app_state'),
+  /** The facts of a host or a system as data: collected and agents', with the conflict mark. */
+  kbFacts: (kind: 'system' | 'host', id: string, core?: string | null) => invoke<KbFactsView>('kb_facts', { kind, id, ...on(core) }),
   loginStart: () => invoke<void>('login_start'),
   loginCancel: () => invoke<void>('login_cancel'),
   logout: () => invoke<void>('logout'),

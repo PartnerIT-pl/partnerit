@@ -551,7 +551,9 @@ async fn the_level_steps_down_on_a_slow_reader_and_up_again_when_it_is_fast() {
         assert!(Instant::now() < deadline, "the level did not go down: {:?}", levels.lock().unwrap());
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(core.quality().rtt_ms.is_some(), "the core measured the round trip");
+    let q = core.quality();
+    assert!(q.rtt_ms.is_some(), "the core measured the round trip");
+    assert_eq!((q.picture_level, q.coarse), (Some(SIZES.len() - 1), true), "the lowest level is a coarse picture: {q:?}");
     // The link becomes fast: after the hold the view goes back up to the best level.
     rate.store(64 * 1024 * 1024, Ordering::Relaxed);
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -561,6 +563,7 @@ async fn the_level_steps_down_on_a_slow_reader_and_up_again_when_it_is_fast() {
     }
     let q = core.quality();
     assert!(q.frames_per_second > 0.0 && q.kbit_per_second > 0.0, "{q:?}");
+    assert_eq!((q.picture_level, q.coarse), (Some(0), false), "the best level is not coarse: {q:?}");
     source.abort();
 }
 

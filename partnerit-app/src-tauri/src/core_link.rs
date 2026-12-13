@@ -173,7 +173,19 @@ pub enum LinkState {
         detail: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         reconnect: Option<Reconnect>,
+        /// Which window took the core over, for `core_link_taken_over`: the page names it in its own language.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        taken_over: Option<TakenOver>,
     },
+}
+
+/// The other window that took the core over, as the core's `closing` message names it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TakenOver {
+    /// The other window's name (`?` when the core did not say).
+    pub window: String,
+    /// How it is linked (`ssh`, `tls`, `local`...; `?` when the core did not say).
+    pub transport: String,
 }
 
 /// The window links its core again after the link broke.
@@ -187,7 +199,19 @@ pub struct Reconnect {
 
 impl LinkState {
     pub fn failed(code: impl Into<String>, detail: impl Into<String>) -> LinkState {
-        LinkState::Failed { code: code.into(), detail: detail.into(), reconnect: None }
+        LinkState::Failed { code: code.into(), detail: detail.into(), reconnect: None, taken_over: None }
+    }
+
+    /// Another window took the core over; `data` is the `data` of the core's `closing {reason: "taken_over"}`.
+    pub fn taken_over(data: &Value) -> LinkState {
+        let by = |k: &str| data.get(k).and_then(Value::as_str).unwrap_or("?").to_string();
+        let other = TakenOver { window: by("window"), transport: by("transport") };
+        LinkState::Failed {
+            code: "core_link_taken_over".into(),
+            detail: format!("another window ({}, over {}) took this core over", other.window, other.transport),
+            reconnect: None,
+            taken_over: Some(other),
+        }
     }
 
     /// Whether the window links the core again by itself.
@@ -609,7 +633,7 @@ impl CoreLink {
     }
 
     fn set_state(&self, state: LinkState) {
-        if let LinkState::Failed { code, detail, reconnect } = &state {
+        if let LinkState::Failed { code, detail, reconnect, .. } = &state {
             match reconnect {
                 Some(r) => eprintln!("[PartnerIT] no link to the core {}: {code} ({detail}); linking again in {} s (try {})", self.core, r.retry_in_s, r.attempt),
                 None => eprintln!("[PartnerIT] no link to the core {}: {code} ({detail})", self.core),
@@ -984,8 +1008,7 @@ impl CoreLink {
         }
         match closing {
             Some(c) if c.reason == "taken_over" => {
-                let by = |k: &str| c.data.get(k).and_then(Value::as_str).unwrap_or("?").to_string();
-                self.set_state(LinkState::failed("core_link_taken_over", format!("another window ({}, over {}) took this core over", by("window"), by("transport"))));
+                self.set_state(LinkState::taken_over(&c.data));
             }
             Some(c) if c.reason == "window_key_revoked" => {
                 self.set_state(LinkState::failed("window_key_not_accepted", "this window's key was revoked on the core; pair the window again"));
@@ -1008,7 +1031,7 @@ impl CoreLink {
         let mut detail = "the link to the core ended".to_string();
         for attempt in 1u32.. {
             let pause = reconnect_pause(attempt);
-            let state = LinkState::Failed { code: "core_link_lost".into(), detail: detail.clone(), reconnect: Some(Reconnect { attempt, retry_in_s: pause.as_secs() }) };
+            let state = LinkState::Failed { code: "core_link_lost".into(), detail: detail.clone(), reconnect: Some(Reconnect { attempt, retry_in_s: pause.as_secs() }), taken_over: None };
             if !self.set_state_of(generation, state) {
                 return;
             }
@@ -1300,12 +1323,19 @@ mod tests {
 
     #[test]
     fn a_link_being_linked_again_is_the_lost_state_with_its_try_and_keeps_the_workspace() {
-        let lost = LinkState::Failed { code: "core_link_lost".into(), detail: "d".into(), reconnect: Some(Reconnect { attempt: 3, retry_in_s: 4 }) };
+        let lost = LinkState::Failed { code: "core_link_lost".into(), detail: "d".into(), reconnect: Some(Reconnect { attempt: 3, retry_in_s: 4 }), taken_over: None };
         assert_eq!(serde_json::to_value(&lost).unwrap(), json!({ "state": "failed", "code": "core_link_lost", "detail": "d", "reconnect": { "attempt": 3, "retry_in_s": 4 } }));
         assert!(lost.reconnecting() && lost.keeps_workspace());
         let taken = LinkState::failed("core_link_taken_over", "d");
         assert_eq!(serde_json::to_value(&taken).unwrap(), json!({ "state": "failed", "code": "core_link_taken_over", "detail": "d" }));
         assert!(!taken.reconnecting() && !taken.keeps_workspace());
+        let by_other = LinkState::taken_over(&json!({ "window": "laptop", "transport": "ssh" }));
+        assert_eq!(
+            serde_json::to_value(&by_other).unwrap(),
+            json!({ "state": "failed", "code": "core_link_taken_over", "detail": "another window (laptop, over ssh) took this core over", "taken_over": { "window": "laptop", "transport": "ssh" } })
+        );
+        assert!(!by_other.keeps_workspace());
+        assert_eq!(serde_json::to_value(LinkState::taken_over(&json!({}))).unwrap()["taken_over"], json!({ "window": "?", "transport": "?" }));
         assert!(!LinkState::Connecting.keeps_workspace());
     }
 

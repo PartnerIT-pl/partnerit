@@ -38,6 +38,17 @@
 //!   `exists` is false and `text`, `sha256` and `generated_at` are `null`. `sha256` is the digest of the stored file
 //!   (the one a `document_regenerated` change carries), `generated_at` the time the file was last written (UTC,
 //!   `YYYY-MM-DDTHH:MM:SS.mmmZ`; the file is rewritten only when its content changes), `bytes` its size.
+//! - `kb_facts {kind, id}` → `{kind, id, name, hosts:[HostFacts]}`: the facts as data, for a host (one entry) or for a
+//!   system (each of its hosts, by name). `HostFacts = {host_id, short_id, machine_name|null, collected:[Collected],
+//!   agent:[AgentFact]}`. `Collected = {id, key, value, collector, command, collected_at, confidence:"read"|
+//!   "to_confirm", origin|null, redacted}`: the source is the collector, the basis the exact command, the date the first
+//!   read of this value. `AgentFact = {id, key, subject, value, basis, protocol, session|null, author, recorded_at,
+//!   system_id|null, origin|null, conflict, collected_fact_id|null, redacted}`: the source is the channel (`protocol`),
+//!   the session and the author. `conflict` is true when a collector's current fact of the same key has another value
+//!   (the one rule the document and the digest use, `AgentFact::conflicts_with`); `collected_fact_id` names that
+//!   collected fact (also when the values agree). `value` is a boolean, an integer, a string or a list of strings;
+//!   every text passes the secret filter (`redacted` counts the replacements). A host's own agent facts come with
+//!   those of each of its systems; for a system, with those of that system's placement. Errors as `kb_document`.
 //! - `kb_notes {kind, id, system?}` → `{document_id, notes:[Note]}`, oldest first. `Note = {id, kind:"observation"|
 //!   "conclusion", text, basis, author, created_at, refs:[string], origin|null, system_id|null, redacted}`; `author` is
 //!   a user or `<cli>:<conversation>`; `origin` (`{from, device|null, remote_host|null, imported_at}`) is set for a
@@ -452,6 +463,168 @@ pub fn notes(registry: &Registry, kb: &Kb, kind: &str, id: &str, system: Option<
     Ok(NotesView { document_id: target.document_id(), notes: notes.iter().map(note_view).collect() })
 }
 
+
+// ---- facts
+
+/// A fact a collector read. Its source is the collector, its date the first read of this value, its basis the exact
+/// command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CollectedFactView {
+    pub id: String,
+    pub key: String,
+    /// The value as the collector stored it: a boolean, an integer, a string or a list of strings.
+    pub value: serde_json::Value,
+    pub collector: String,
+    pub command: String,
+    pub collected_at: String,
+    /// `read`, or `to_confirm` for a value whose meaning could not be checked.
+    pub confidence: &'static str,
+    pub origin: Option<OriginView>,
+    pub redacted: usize,
+}
+
+/// A fact an agent recorded (`kb_fact`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentFactView {
+    pub id: String,
+    pub key: String,
+    /// What the fact is about (`os`, `service`, `port`, ...).
+    pub subject: &'static str,
+    pub value: serde_json::Value,
+    /// How the agent learned it.
+    pub basis: String,
+    /// The channel it came over (`ssh`, `rdp`, `web`, ...).
+    pub protocol: String,
+    pub session: Option<String>,
+    /// `<cli>:<conversation>`.
+    pub author: String,
+    pub recorded_at: String,
+    /// The system of a placement's fact; `None` for a fact of the host itself.
+    pub system_id: Option<String>,
+    pub origin: Option<OriginView>,
+    /// A collector's current fact of the same key has another value (the collected one wins for display).
+    pub conflict: bool,
+    /// The collector's current fact of the same key, when there is one: find it in the host's `collected`.
+    pub collected_fact_id: Option<String>,
+    pub redacted: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HostFacts {
+    pub host_id: String,
+    pub short_id: String,
+    pub machine_name: Option<String>,
+    pub collected: Vec<CollectedFactView>,
+    pub agent: Vec<AgentFactView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FactsView {
+    pub kind: Kind,
+    pub id: String,
+    pub name: String,
+    /// One host for a host; every host of the system, with the agents' facts of that system's placement, for a system.
+    pub hosts: Vec<HostFacts>,
+}
+
+/// A value for the page with every detected secret replaced by its marker, and how many were replaced.
+fn passed_value(v: &partnerit_feed::partnerit_kb::Value) -> (serde_json::Value, usize) {
+    use partnerit_feed::partnerit_kb::Value;
+    match v {
+        Value::Bool(b) => (json!(b), 0),
+        Value::Int(n) => (json!(n), 0),
+        Value::Text(t) => {
+            let (t, k) = passed(t);
+            (json!(t), k)
+        }
+        Value::List(l) => {
+            let mut k = 0;
+            let items: Vec<String> = l
+                .iter()
+                .map(|i| {
+                    let (i, n) = passed(i);
+                    k += n;
+                    i
+                })
+                .collect();
+            (json!(items), k)
+        }
+    }
+}
+
+fn origin_view(o: &partnerit_feed::partnerit_kb::Origin) -> OriginView {
+    OriginView { from: shown(&o.from), device: o.device.clone(), remote_host: o.remote_host.clone(), imported_at: o.imported_at.clone() }
+}
+
+fn host_facts(kb: &Kb, h: &Host, systems: &[String]) -> HostFacts {
+    use partnerit_feed::partnerit_kb::Confidence;
+    let collected = kb.facts(&h.id);
+    let agent = kb
+        .agent_facts(&h.id, systems)
+        .iter()
+        .map(|f| {
+            let same = collected.iter().find(|c| c.key == f.key);
+            let (value, a) = passed_value(&f.value);
+            let (basis, b) = passed(&f.basis);
+            let (author, c) = passed(&f.author);
+            AgentFactView {
+                id: f.id.clone(),
+                key: f.key.clone(),
+                subject: f.subject.as_str(),
+                value,
+                basis,
+                protocol: f.protocol.clone(),
+                session: f.session.clone(),
+                author,
+                recorded_at: f.recorded_at.clone(),
+                system_id: f.system_id.clone(),
+                origin: f.origin.as_ref().map(origin_view),
+                // The one rule of the knowledge base, the same as the document's and the digest's.
+                conflict: same.is_some_and(|c| f.conflicts_with(c)),
+                collected_fact_id: same.map(|c| c.id.clone()),
+                redacted: a + b + c,
+            }
+        })
+        .collect();
+    let collected = collected
+        .iter()
+        .map(|f| {
+            let (value, a) = passed_value(&f.value);
+            let (command, b) = passed(&f.command);
+            CollectedFactView {
+                id: f.id.clone(),
+                key: f.key.clone(),
+                value,
+                collector: f.collector.clone(),
+                command,
+                collected_at: f.collected_at.clone(),
+                confidence: if f.confidence == Confidence::ToConfirm { "to_confirm" } else { "read" },
+                origin: f.origin.as_ref().map(origin_view),
+                redacted: a + b,
+            }
+        })
+        .collect();
+    let row = crate::registry::host_row(h, &Default::default());
+    HostFacts { host_id: row.host_id, short_id: row.short_id, machine_name: row.machine_name, collected, agent }
+}
+
+/// The facts of a host, or of every host of a system, as data: those the collectors read and those agents recorded,
+/// each with its source, date and basis, and the conflict mark where an agent's fact disagrees with the collected one.
+pub fn facts(registry: &Registry, kb: &Kb, kind: &str, id: &str) -> Result<FactsView, ApiError> {
+    let subject = subject(registry, kind, id)?;
+    let name = subject.name();
+    Ok(match &subject {
+        Subject::Host(h) => FactsView { kind: Kind::Host, id: h.id.clone(), name, hosts: vec![host_facts(kb, h, &h.systems)] },
+        Subject::System(s) => {
+            let mut hosts: Vec<Host> = registry.hosts().into_iter().filter(|h| h.systems.contains(&s.id)).collect();
+            hosts.sort_by_key(|h| (h.machine_name.as_deref().unwrap_or("").to_lowercase(), h.id.clone()));
+            // Like the system's document: the agents' facts of this system's placement and the hosts' own.
+            let hosts = hosts.iter().map(|h| host_facts(kb, h, std::slice::from_ref(&s.id))).collect();
+            FactsView { kind: Kind::System, id: s.id.clone(), name, hosts }
+        }
+    })
+}
+
 // ---- settings
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -687,6 +860,17 @@ pub async fn kb_document(services: &Arc<Services>, kind: String, id: String) -> 
     .map_err(|_| ApiError::new("unknown"))?
 }
 
+/// The facts of a system or a host as data (see [`facts`]).
+pub async fn kb_facts(services: &Arc<Services>, kind: String, id: String) -> Result<FactsView, ApiError> {
+    let services = services.clone();
+    rt::spawn_blocking(move || {
+        let (registry, kb, _) = context(&services)?;
+        facts(&registry, &kb, &kind, &id)
+    })
+    .await
+    .map_err(|_| ApiError::new("unknown"))?
+}
+
 /// The notes of a system or a host; for a host, optionally only those in one system.
 pub async fn kb_notes(services: &Arc<Services>, kind: String, id: String, system: Option<String>) -> Result<NotesView, ApiError> {
     let services = services.clone();
@@ -801,6 +985,58 @@ mod tests {
         assert_eq!(o.unassigned_hosts[0].switches, SwitchSummary { collection_disabled: false, disabled_count: 0 });
         assert!(o.unassigned_hosts[0].system_ids.is_empty());
         assert!(!o.systems.iter().any(|s| s.id == unused.id));
+    }
+
+    #[test]
+    fn the_facts_come_as_data_with_the_conflict_the_document_shows() {
+        use partnerit_feed::partnerit_kb::{AgentFactInput, Subject};
+        let f = fixture();
+        let a = host(&f.registry, 1, "web01");
+        let shop = f.registry.create_system("Shop", "shop", None, BY).unwrap();
+        f.registry.assign(&a.id, &shop.id).unwrap();
+        f.kb.assign_host(&a.id, &shop.id).unwrap();
+        collect(&f.kb, &f.registry.host(&a.id).unwrap());
+        let collected = f.kb.facts(&a.id);
+        let c = collected.iter().find(|c| c.key == "os.release.pretty_name").expect("the fixture reads the operating system");
+        let input = |key: &str, value: &str| AgentFactInput {
+            subject: Subject::Os,
+            name: None,
+            key: Some(key.into()),
+            value: value.into(),
+            basis: "read from the console".into(),
+            protocol: "ssh".into(),
+            session: Some("ai-web01".into()),
+            author: "claude:conv-example".into(),
+        };
+        f.kb.add_agent_fact(&a.id, Some(&shop.id), &input("os.release.pretty_name", "Other Linux 1")).unwrap();
+        f.kb.add_agent_fact(&a.id, None, &input("os.release.pretty_name", &c.value.display())).unwrap();
+        f.kb.add_agent_fact(&a.id, None, &input("custom.note", "only the agent knows")).unwrap();
+
+        let v = facts(&f.registry, &f.kb, "host", &a.id.to_ascii_uppercase()).unwrap();
+        assert_eq!((v.kind, v.id.as_str(), v.name.as_str()), (Kind::Host, a.id.as_str(), "web01"));
+        let h = &v.hosts[0];
+        assert_eq!(h.collected.len(), collected.len());
+        let cv = h.collected.iter().find(|x| x.key == c.key).unwrap();
+        assert_eq!((cv.collector.as_str(), cv.confidence), (c.collector.as_str(), "read"));
+        assert!(!cv.command.is_empty() && cv.collected_at.ends_with('Z'));
+        assert_eq!(h.agent.len(), 3);
+        let in_system = h.agent.iter().find(|x| x.system_id.as_deref() == Some(shop.id.as_str())).unwrap();
+        assert!(in_system.conflict && in_system.collected_fact_id.as_deref() == Some(c.id.as_str()));
+        assert_eq!((in_system.protocol.as_str(), in_system.session.as_deref()), ("ssh", Some("ai-web01")));
+        let agreeing = h.agent.iter().find(|x| x.key == c.key && x.system_id.is_none()).unwrap();
+        assert!(!agreeing.conflict && agreeing.collected_fact_id.is_some(), "the same value is not a conflict");
+        let alone = h.agent.iter().find(|x| x.key == "custom.note").unwrap();
+        assert!(!alone.conflict && alone.collected_fact_id.is_none());
+        // The document marks the same fact.
+        let doc = f.kb.render(&Target::host(&a.id).unwrap(), &partnerit_feed::catalog_of(&f.registry)).unwrap();
+        assert!(doc.contains("**conflict:**"));
+
+        // A system gives its hosts, with the agents' facts of its own placement.
+        let sv = facts(&f.registry, &f.kb, "system", &shop.id).unwrap();
+        assert_eq!((sv.kind, sv.hosts.len()), (Kind::System, 1));
+        assert_eq!(sv.hosts[0].agent.len(), 3);
+        assert_eq!(facts(&f.registry, &f.kb, "host", "nope").unwrap_err().code, "kb_unknown_host");
+        assert_eq!(facts(&f.registry, &f.kb, "area", &a.id).unwrap_err().code, "kb_invalid");
     }
 
     #[test]

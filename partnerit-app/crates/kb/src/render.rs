@@ -318,7 +318,7 @@ fn render_agent_facts(ctx: &Ctx, catalog: &Catalog, state: &HostState, facts: &[
     for f in facts {
         let mut value = cell(&f.value.display());
         if let Some(c) = state.current.get(&f.key) {
-            if c.value.display() == f.value.display() {
+            if !f.conflicts_with(c) {
                 let _ = write!(value, " (agrees with the collected value, {})", ctx.src(c));
             } else {
                 let _ = write!(value, " (**conflict:** the collected value {} ({}) is the one shown above)", code(&cell(&show(&c.key, &c.value))), ctx.src(c));

@@ -451,3 +451,12 @@ impl Catalog {
 pub fn short_id(uuid: &str) -> String {
     uuid.chars().filter(|c| *c != '-').take(8).collect()
 }
+
+impl AgentFact {
+    /// Whether a collector's fact of the same key disagrees with this fact's value. The collected value wins for
+    /// display; this is the one rule behind the conflict mark of the document, the digest, the outcome of recording
+    /// a fact and the structured facts of the page.
+    pub fn conflicts_with(&self, collected: &Fact) -> bool {
+        collected.value.display() != self.value.display()
+    }
+}

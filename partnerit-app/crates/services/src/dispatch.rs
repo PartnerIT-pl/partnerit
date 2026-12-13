@@ -117,6 +117,7 @@ pub const COMMANDS: &[&str] = &[
     "kb_overview",
     "kb_document",
     "kb_notes",
+    "kb_facts",
     "kb_settings_get",
     "kb_settings_set",
     "incidents_list",
@@ -511,6 +512,10 @@ impl Commands {
             "kb_document" => {
                 let a: Target = args(raw)?;
                 done(kb_view::kb_document(s, a.kind, a.id).await)
+            }
+            "kb_facts" => {
+                let a: Target = args(raw)?;
+                done(kb_view::kb_facts(s, a.kind, a.id).await)
             }
             "kb_notes" => {
                 #[derive(Deserialize)]

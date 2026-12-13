@@ -105,7 +105,7 @@ pub struct AgentFactOutcome {
 impl AgentFactOutcome {
     /// A collected fact of the same key with another value.
     pub fn conflict(&self) -> bool {
-        self.collected.as_ref().is_some_and(|c| c.value.display() != self.fact.value.display())
+        self.collected.as_ref().is_some_and(|c| self.fact.conflicts_with(c))
     }
 }
 

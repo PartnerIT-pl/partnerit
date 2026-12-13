@@ -83,6 +83,11 @@ pub struct LinkQuality {
     pub frames_per_second: f64,
     /// Bytes of desktop views acknowledged, in kbit a second, over the last two seconds.
     pub kbit_per_second: f64,
+    /// The lowest level any desktop view is at now (an index into its levels, 0 the best); `None` when no view
+    /// has levels. The link sets it, not the meter.
+    pub picture_level: Option<usize>,
+    /// Some view's picture is at a coarse level: the lower half of its levels (level 3 or 4 of 5).
+    pub coarse: bool,
 }
 
 /// The measurements of one link (the core's end).
@@ -188,7 +193,13 @@ impl Meter {
             updates += usize::from(*end);
         }
         let secs = QUALITY_SPAN.as_secs_f64();
-        LinkQuality { rtt_ms: self.rtt_last.map(|r| r.as_secs_f64() * 1e3), frames_per_second: updates as f64 / secs, kbit_per_second: bytes as f64 * 8.0 / 1e3 / secs }
+        LinkQuality {
+            rtt_ms: self.rtt_last.map(|r| r.as_secs_f64() * 1e3),
+            frames_per_second: updates as f64 / secs,
+            kbit_per_second: bytes as f64 * 8.0 / 1e3 / secs,
+            picture_level: None,
+            coarse: false,
+        }
     }
 }
 
@@ -212,6 +223,11 @@ impl Adapt {
 
     pub(crate) fn level(&self) -> usize {
         self.level
+    }
+
+    /// The level is in the lower half of the levels (the picture is noticeably coarser than the best).
+    pub(crate) fn coarse(&self) -> bool {
+        self.level * 2 >= self.sizes.len()
     }
 
     /// The source's sizes changed; the level, its hold and the updates measured stay. Ignored when the number of
@@ -288,6 +304,13 @@ mod tests {
         assert_eq!((level, changes), (0, 1));
         let (level, changes) = run(&mut a, &mut t, 187_000.0, 2.5e6, Duration::from_millis(20), Duration::from_millis(60), 14.0);
         assert_eq!((level, changes), (0, 0), "no flapping on a link that carries the best level");
+    }
+
+    #[test]
+    fn the_lower_half_of_the_levels_is_coarse() {
+        let t = Instant::now();
+        let coarse: Vec<bool> = (0..RDP.len()).map(|l| Adapt::new(RDP.to_vec(), l, t).coarse()).collect();
+        assert_eq!(coarse, [false, false, false, true, true], "levels 3 and 4 of 5");
     }
 
     #[test]

@@ -426,7 +426,7 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
         let mut newest: Vec<&AgentFact> = facts.clone();
         newest.sort_by(|a, b| b.recorded_at.cmp(&a.recorded_at));
         for f in &facts {
-            if let Some(c) = collected.and_then(|hs| hs.current.get(&f.key)).filter(|c| c.value.display() != f.value.display()) {
+            if let Some(c) = collected.and_then(|hs| hs.current.get(&f.key)).filter(|c| f.conflicts_with(c)) {
                 conflicts.push(format!("{} {}: collected {}, agent {}", host_name(inner, catalog, h), f.key, show(&c.key, &c.value), f.value.display()));
             }
         }
