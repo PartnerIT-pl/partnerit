@@ -620,7 +620,7 @@ async fn call_value(window: &WindowEnd, command: &str, args: Value) -> Result<Va
 /// delegation. Nothing but states is reported; the one-time code stays in this function.
 async fn sso_delegate(source: &WindowEnd, key: &WindowKeyPair, script: &Script) -> Result<Value, Value> {
     let ssh = script.target.clone().ok_or_else(|| json!({"code": "no_target"}))?;
-    let second = Script { key: script.key.clone(), id: script.id.clone(), link: Link::Ssh { ssh, pairing: true, askpass: None }, steps: Vec::new(), rules: Vec::new(), target: None };
+    let second = Script { key: script.key.clone(), id: script.id.clone(), link: Link::Ssh { ssh, pairing: true, askpass: None }, steps: Vec::new(), shell: script.shell, rules: Vec::new(), target: None };
     let (_, target, target_questions) = open(&second, key).await.map_err(|e| json!({"code": "target_link_failed", "error": e}))?;
     answer_questions(target.clone(), target_questions, Vec::new(), Arc::new(Mutex::new(Vec::new())));
     let result = async {
