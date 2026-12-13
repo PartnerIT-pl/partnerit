@@ -1056,6 +1056,8 @@ case_display() {
   check "display: the frames reached the client (files, kilobytes: $frames)" bash -c 'set -- $1; [ "$1" -ge 2 ] && [ "$2" -ge 1 ]' _ "$frames"
   check "display: the click through the display session landed in the GTK program" jh_as operator test -s /home/operator/gtk-clicked
   check "display: a screenshot of the session was taken" is false "$out" steps.5.result.result.is_error || show "$out"
+  # The program's window is 300x200: the core sized the display to it by itself (the minimum is 320x200).
+  check "display: the core sized the display to the program's window" bash -c 'printf %s "$1" | grep -Eq "desktop\"?: *\"320x200\""' _ "$(tool_text "$out" 5)" || show "$out"
   stop_core operator
 }
 

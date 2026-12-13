@@ -793,13 +793,18 @@ with the reason: log on at the computer, or on Windows Pro link the core over RD
 *On Windows over a WSS link* the core runs in the account's console session (the account logged on at the computer;
 Windows Home has only this one), and its display sessions show the console's desktop. While that session is locked
 (Win+L's lock screen and its password prompt) or taken over by another connection, the tools answer
-`display_session_disconnected`, and the display comes back by itself when the session is unlocked at the computer. On
+`display_session_disconnected` (its text for the agent names the ways back: unlock the session at the computer, open it
+from the window's Remote Desktop connection for a WSS core, reconnect the link for an RDP core), and the display comes
+back by itself when the session is unlocked at the computer. On
 Windows Pro the window can also bring it back: `windows_session_open` logs on to the account's session over RDP
 (port 3389 of the WSS jumphost, the target's account) with the window's own RDP client, asks for the certificate and
 the password in the window's RDP questions (the password goes only into the RDP client), shows no picture, and keeps
 that connection while the core has display sessions (it disconnects after two reads in a row without one, two
 minutes without an answer from the core, `windows_session_close`, or when someone logs on at the computer). Its state
-is the event `windows-session` and `windows_session_state`. It is offered only while a display session of a WSS core
+is the event `windows-session` (every change carries the `host` and `port` the session is opened at) and
+`windows_session_state`; `windows_session_cancel` ends an opening that waits for the person's answer (the open call then
+answers `rdp_cancelled`). The certificate and password questions say they are for the Windows session of the account at
+that address, not for a link. It is offered only while a display session of a WSS core
 waits for its session (`windows_session_not_needed` otherwise). When the RDP port does not answer (Windows Home, or
 Remote Desktop off or blocked) the window says so with what to do instead (`windows_session_rdp_unreachable`). The
 RDP logon moves the account's one session from the console to that connection, and the computer's screen shows the
@@ -851,11 +856,14 @@ session to a separate window of its own (a second kind of window that mounts one
 programs at their own size under one bar that names them and the core, with no desktop around them, and **Move to a tab**
 brings it back. The choice is remembered per program (by the program's file name, `display-places.json` in the window's
 settings directory). The core's `display_resize {name, width, height}` sets a display's size (RandR through `xrandr` on
-Linux, from `x11-xserver-utils`), so a window can have the size of its program. Status: in progress. The tab, the window
+Linux, from `x11-xserver-utils`), so a window can have the size of its program. The core also sizes a display by itself:
+once a second it reads the top-level windows of the display (`xwininfo -root -tree`, from `x11-utils`), and a bounding
+box that stays the same for two looks becomes the display's size, kept between 320x200 and 2560x1600; a display with no
+window keeps its size, and a size set with `display_resize` ends the automatic sizing of that display. Status: in progress. The tab, the window
 and the rows were checked in the page's preview with a simulated core, not yet with a real `Xvnc` in the running window.
 A tab and a row are named by the programs started in the session ("gedit, firefox"; the row also says whose programs
 they are), and by their owner while no program is named;
-nothing yet measures the program's windows to size the display by itself. A disconnected Windows session of a WSS core
+the sizing by itself was checked against `Xvnc` with a GTK program on this workstation's tests, not in the running window with real Tauri display windows. A disconnected Windows session of a WSS core
 can be opened from the display session's line (see "On Windows over a WSS link" above).
 The page tells the window when the person closes a display tab (`display_tab_closed {name, coreId}`), so
 `display_places` forgets it. A separate window is titled "`<program>` – `<core name>` – PartnerIT" (the local core has no name:

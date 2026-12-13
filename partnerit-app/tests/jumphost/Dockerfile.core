@@ -8,7 +8,7 @@ FROM debian:stable-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         systemd systemd-sysv dbus polkitd libpam-systemd \
         openssh-server openssh-client sudo ca-certificates curl procps psmisc iproute2 netcat-openbsd tmux git python3 python3-gi gir1.2-gtk-3.0 \
-        chromium tigervnc-standalone-server tigervnc-common xterm x11-utils xauth xdotool dbus-x11 fonts-dejavu-core locales \
+        chromium tigervnc-standalone-server tigervnc-common xterm x11-utils x11-xserver-utils xauth xdotool dbus-x11 fonts-dejavu-core locales \
     && rm -rf /var/lib/apt/lists/* \
     # Units a container has no use for (devices, the console, time synchronisation).
     && systemctl mask getty@tty1.service console-getty.service systemd-udevd.service systemd-udev-trigger.service \

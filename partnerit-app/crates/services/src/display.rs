@@ -315,6 +315,9 @@ pub struct DisplaySession {
     started_ms: u64,
     /// The terminals of the programs `tmux_display_run` started in this display.
     programs: Mutex<Vec<DisplayProgram>>,
+    /// Set when the person or an agent set the size ([`DisplayLayer::resize`]): the display is then no longer sized to
+    /// the programs' windows by itself.
+    sized_by_request: AtomicBool,
 }
 
 impl DisplaySession {
@@ -482,10 +485,11 @@ impl DisplayLayer {
                 return Err(e);
             }
         };
-        let session = Arc::new(DisplaySession { name: name.clone(), owner: owner.clone(), display, vnc, started_ms: now_ms(), programs: Mutex::new(Vec::new()) });
+        let session = Arc::new(DisplaySession { name: name.clone(), owner: owner.clone(), display, vnc, started_ms: now_ms(), programs: Mutex::new(Vec::new()), sized_by_request: AtomicBool::new(false) });
         lock(&self.sessions).insert(name.clone(), session.clone());
         self.watch(&session);
         self.follow_state(&session);
+        self.follow_windows(&session);
         eprintln!("[PartnerIT] display session {name} started on {}", session.label());
         self.emit();
         Ok(session)
@@ -538,6 +542,49 @@ impl DisplayLayer {
         });
     }
 
+    /// Sizes the display to the programs' windows by itself (spike 9.16a): once a second the source tells the box that
+    /// holds every top-level window; a box that stays the same for two looks and differs from the desktop's size is set
+    /// (kept between [`AUTO_MIN`] and [`AUTO_MAX`]), and the clients follow. A display with no window keeps its size.
+    /// It ends when a size is set on request, when the source cannot size or cannot tell the windows, and with the
+    /// session.
+    fn follow_windows(&self, session: &Arc<DisplaySession>) {
+        let weak = Arc::downgrade(session);
+        crate::rt::spawn(async move {
+            let (mut seen, mut applied): (Option<(u16, u16)>, Option<(u16, u16)>) = (None, None);
+            loop {
+                tokio::time::sleep(AUTO_SIZE_POLL).await;
+                let Some(s) = weak.upgrade() else { return };
+                if !s.live() || s.sized_by_request.load(Ordering::SeqCst) {
+                    return;
+                }
+                if s.shown().is_err() {
+                    continue;
+                }
+                let probe = s.clone();
+                let extent = crate::rt::spawn_blocking(move || probe.display.windows_extent()).await.ok().flatten();
+                let Some((w, h)) = extent else {
+                    seen = None;
+                    continue;
+                };
+                let want = (w.clamp(AUTO_MIN.0, AUTO_MAX.0), h.clamp(AUTO_MIN.1, AUTO_MAX.1));
+                let steady = seen == Some(want);
+                seen = Some(want);
+                if !steady || applied == Some(want) || s.vnc.size() == want {
+                    continue;
+                }
+                let sizing = s.clone();
+                match crate::rt::spawn_blocking(move || sizing.resize_blocking(want.0, want.1)).await {
+                    Ok(Ok(())) => applied = Some(want),
+                    Ok(Err(e)) => {
+                        eprintln!("[PartnerIT] display session {} is not sized to its programs: {e}", s.name);
+                        return;
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+    }
+
     pub fn session(&self, name: &str) -> Option<Arc<DisplaySession>> {
         lock(&self.sessions).get(name).filter(|s| s.live()).cloned()
     }
@@ -550,6 +597,8 @@ impl DisplayLayer {
             return Err(ApiError::with("session_failed", json!({ "kind": "bad_size", "detail": format!("The size must be between {RESIZE_MIN} and {RESIZE_MAX} in both directions.") })));
         }
         let failed = |detail: String| ApiError::with("session_failed", json!({ "kind": "resize_failed", "detail": detail }));
+        // A size that was asked for stays: the display stops following the programs' windows.
+        s.sized_by_request.store(true, Ordering::SeqCst);
         crate::rt::spawn_blocking(move || s.resize_blocking(width, height)).await.map_err(|e| failed(e.to_string()))?.map_err(failed)
     }
 
@@ -783,6 +832,12 @@ pub async fn display_view_close(services: &Arc<Services>, view: u64) -> Result<(
 }
 
 /// The smallest and the largest side of a desktop the page may ask for.
+/// How often the windows of the programs in a display session are looked at.
+const AUTO_SIZE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+/// The smallest and the largest size a display takes when it is sized to the programs' windows by itself.
+const AUTO_MIN: (u16, u16) = (320, 200);
+const AUTO_MAX: (u16, u16) = (2560, 1600);
+
 pub const RESIZE_MIN: u16 = 64;
 pub const RESIZE_MAX: u16 = 8192;
 

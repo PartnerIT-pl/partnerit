@@ -124,6 +124,14 @@ pub trait RunningDisplay: Send + Sync {
         Err("this display source cannot change the desktop's size".into())
     }
 
+    /// The size the desktop needs to show every window of the programs in it: the right and bottom edges of their
+    /// top-level windows measured from the desktop's origin (spike 9.16a: no window manager, so a program's window sits at
+    /// (0,0) and the box is exact). `None` while there is no such window or when this source cannot tell. Blocking: it
+    /// may run a helper program; call it outside an async runtime's workers.
+    fn windows_extent(&self) -> Option<(u16, u16)> {
+        None
+    }
+
     /// Stops the server and removes the display's directory. Bounded (a few seconds); harmless to call again.
     fn stop(&self);
 }

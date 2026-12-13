@@ -414,6 +414,19 @@ impl RunningDisplay for Display {
         resize_with(Path::new(XRANDR), &self.label(), &self.cookie, width, height)
     }
 
+    fn windows_extent(&self) -> Option<(u16, u16)> {
+        let out = Command::new(XWININFO)
+            .args(["-root", "-tree"])
+            .env("DISPLAY", self.label())
+            .env("XAUTHORITY", &self.cookie)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        extent_of_tree(&String::from_utf8_lossy(&out.stdout))
+    }
+
     fn stop(&self) {
         let child = self.child.lock().unwrap_or_else(|p| p.into_inner()).take();
         if let Some(mut child) = child {
@@ -425,8 +438,44 @@ impl RunningDisplay for Display {
                 let _ = child.wait();
             }
         }
+        self._parent.lock().unwrap_or_else(|p| p.into_inner()).take();
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The window lister, found on `PATH` (the package `x11-utils` on Debian and Ubuntu).
+const XWININFO: &str = "xwininfo";
+/// The smallest side of a top-level window that counts as a program's window: the helper windows toolkits keep
+/// (1x1 or 10x10) are not.
+const MIN_WINDOW_SIDE: u32 = 16;
+
+/// The right and bottom edges of the top-level windows in the output of `xwininfo -root -tree`: those lines are the
+/// root's children, indented by five spaces, and end with the window's geometry (`420x260+0+0`) and its absolute
+/// position (`+0+0`). Windows with a side below [`MIN_WINDOW_SIDE`] and the parts left of or above the origin do not
+/// count. `None` when no window counts.
+pub fn extent_of_tree(tree: &str) -> Option<(u16, u16)> {
+    let (mut right, mut bottom) = (0i64, 0i64);
+    for line in tree.lines() {
+        let Some(rest) = line.strip_prefix("     ").filter(|r| r.starts_with("0x")) else { continue };
+        let mut tokens = rest.split_whitespace().rev();
+        let (Some(_position), Some(geometry)) = (tokens.next(), tokens.next()) else { continue };
+        let Some((w, h, x, y)) = parse_geometry(geometry) else { continue };
+        if w < MIN_WINDOW_SIDE || h < MIN_WINDOW_SIDE {
+            continue;
+        }
+        right = right.max(i64::from(x.max(0)) + i64::from(w));
+        bottom = bottom.max(i64::from(y.max(0)) + i64::from(h));
+    }
+    (right > 0 && bottom > 0).then(|| (u16::try_from(right).unwrap_or(u16::MAX), u16::try_from(bottom).unwrap_or(u16::MAX)))
+}
+
+/// `420x260+0+0` or `100x80-5+10`: width, height, x, y.
+fn parse_geometry(text: &str) -> Option<(u32, u32, i32, i32)> {
+    let (size, position) = text.split_at(text.find(['+', '-'])?);
+    let (w, h) = size.split_once('x')?;
+    let sign_at = position[1..].find(['+', '-'])? + 1;
+    let (x, y) = position.split_at(sign_at);
+    Some((w.parse().ok()?, h.parse().ok()?, x.parse().ok()?, y.parse().ok()?))
 }
 
 /// The RandR client, found on `PATH` (the package `x11-xserver-utils` on Debian and Ubuntu).
@@ -482,6 +531,24 @@ impl Drop for Display {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_extent_is_the_bounding_box_of_the_top_level_windows_without_helper_windows() {
+        let tree = "\nxwininfo: Window id: 0x44 (the root window) (has no name)\n\n  Root window id: 0x44 (the root window) (has no name)\n  Parent window id: 0x0 (none)\n     3 children:\n     0x200002 \"PartnerIT test button\": (\"x\" \"X\")  300x200+0+0  +0+0\n        1 child:\n        0x200003 (has no name): ()  900x900+5+5  +5+5\n     0x600001 (has no name): ()  10x10+700+700  +700+700\n     0x800002 \"A dialog\": (\"d\" \"D\")  150x120+200-30  +200-30\n";
+        // The dialog's top edge is above the origin: only its part inside the desktop counts. The 10x10 helper window
+        // and the child of the first window do not count.
+        assert_eq!(extent_of_tree(tree), Some((350, 200)));
+        assert_eq!(extent_of_tree("     1 child:\n     0x1 (has no name): ()  1x1+0+0  +0+0\n"), None);
+        assert_eq!(extent_of_tree(""), None);
+    }
+
+    #[test]
+    fn a_geometry_is_read_with_signed_positions() {
+        assert_eq!(parse_geometry("420x260+0+0"), Some((420, 260, 0, 0)));
+        assert_eq!(parse_geometry("100x80-5+10"), Some((100, 80, -5, 10)));
+        assert_eq!(parse_geometry("100x80"), None);
+        assert_eq!(parse_geometry("nonsense"), None);
+    }
 
     #[test]
     fn the_cookie_is_a_wildcard_entry_for_any_display_number() {
