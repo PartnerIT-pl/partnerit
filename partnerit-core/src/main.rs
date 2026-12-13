@@ -530,7 +530,7 @@ fn pair_for_main() -> i32 {
             println!("accepted");
             return Ok(());
         }
-        match partnerit_link::CodeFile::in_dir(&attached.pairing_dir).current_or_issue() {
+        match partnerit_link::CodeFile::automatic_in_dir(&attached.pairing_dir).current_or_issue() {
             Ok(code) => println!("code {}", code.as_str()),
             Err(e) => {
                 log(&format!("the pairing code could not be issued: {e}"));
@@ -826,7 +826,7 @@ fn stdio_main() -> i32 {
                 let code = if accepted {
                     None
                 } else {
-                    partnerit_link::CodeFile::in_dir(&attached.pairing_dir).current_or_issue().map_err(|e| log(&format!("the pairing code could not be issued: {e}"))).ok()
+                    partnerit_link::CodeFile::automatic_in_dir(&attached.pairing_dir).current_or_issue().map_err(|e| log(&format!("the pairing code could not be issued: {e}"))).ok()
                 };
                 let offer = match (&code, accepted) {
                     (Some(code), _) => PairingOffer::Code(code),

@@ -201,7 +201,7 @@ async fn on_the_local_transport_the_window_pairs_by_itself() {
     let (welcomed, _end, _q) = link_local(&socket, dir.path(), &hello(&key), Options::default()).await.expect("linked");
     assert!(welcomed.paired, "the first link paired");
     assert!(keys.accepts(&key.public()));
-    assert!(!dir.path().join(pairing::CODE_FILE).exists(), "the code it issued is spent");
+    assert!(!dir.path().join(pairing::AUTOMATIC_CODE_FILE).exists(), "the code it issued is spent");
     let (welcomed, _end2, _q2) = link_local(&socket, dir.path(), &hello(&key), Options::default()).await.expect("linked again");
     assert!(!welcomed.paired, "the second link needs no pairing");
 
@@ -210,4 +210,25 @@ async fn on_the_local_transport_the_window_pairs_by_itself() {
     let e = link_local(&socket, dir.path(), &hello(&key), Options::default()).await.unwrap_err();
     assert_eq!(e.code(), "foreign_core", "{e}");
     core.abort();
+}
+
+#[tokio::test]
+async fn an_automatic_pairing_leaves_the_code_a_person_is_typing() {
+    let dir = code_dir();
+    let keys = Keys::default();
+    let acceptor = Acceptor::new(config(), Arc::new(keys.clone()), Attempts::default()).with_pairing(CodeFile::in_dir(dir.path()));
+    let shown = CodeFile::in_dir(dir.path()).issue().unwrap();
+    let automatic = CodeFile::automatic_in_dir(dir.path()).current_or_issue().unwrap();
+    assert_ne!(shown.as_str(), automatic.as_str());
+
+    let (by_machine, by_person) = (WindowKeyPair::generate().unwrap(), WindowKeyPair::generate().unwrap());
+    let (core, window) = attempt(&acceptor, &keys, &by_machine, &automatic, true).await;
+    assert_eq!(core, Ok(true));
+    assert!(window.unwrap().paired);
+    assert!(CodeFile::in_dir(dir.path()).current().unwrap().is_some(), "the person's code is still outstanding");
+
+    let (core, window) = attempt(&acceptor, &keys, &by_person, &shown, true).await;
+    assert_eq!(core, Ok(true), "the person's attempt succeeds after the automatic pairing");
+    assert!(window.unwrap().paired);
+    assert!(keys.accepts(&by_machine.public()) && keys.accepts(&by_person.public()));
 }

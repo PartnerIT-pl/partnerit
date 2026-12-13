@@ -89,7 +89,7 @@ would break a long-lived link) or trusted (`ForwardX11=yes`, `ForwardX11Trusted=
 becomes `partnerit-core stdio --x11 …`. The window pairs in the link's own SSH login, so the person
 answers `ssh`'s questions once: its first link runs `partnerit-core stdio --pair-for <window key>`, which, before the
 first byte of the core, writes one handshake-format message to the window, `{"type":"pairing_code","code":"…"}`, with
-the core's valid pairing code (or a new one) when the core does not accept that key, without `code` when it does, and
+the valid automatic pairing code (or a new one) when the core does not accept that key, without `code` when it does, and
 with `"unavailable":true` in place of the code when none could be had (the window reports `pairing_unavailable`). The
 window then sends a pairing hello with that code, or a plain one. A link after a break
 runs plain `partnerit-core stdio` and never pairs. When `ssh` ends before the welcome, its
@@ -213,6 +213,11 @@ issues a one-time code: 16 characters of Crockford's base32 (`0-9`, `A-Z` withou
 valid 10 minutes, at most five attempts; a new code replaces the previous one. It is kept in the code file
 `pairing_code` (mode 0600) in the core's private runtime directory, the directory of its socket. A person types it
 grouped as `ABCD-EFGH-JKMN-PQRS`; case, dashes and spaces do not matter, and `I`, `L` are read as `1`, `O` as `0`.
+
+An automatic pairing (the local transport, `stdio --pair-for`, `pair --for`) never takes that code: it has its own, kept in
+`pairing_code_automatic` with the same rules, issued on demand and reused while valid. The core checks a proof against
+both codes; a match spends only the code it matched, so a person typing their code into a WSS window and an automatic
+pairing at the same moment both succeed.
 
 ```
 window -> core   {"type":"hello", …, "pair":{"nonce":"<32 random bytes of the window>"}}

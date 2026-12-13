@@ -70,7 +70,7 @@ pub async fn link_local(socket: &Path, pairing_dir: &Path, hello: &WindowHello<'
         Err(e) if e.code() == "window_key_not_accepted" => {}
         other => return other,
     }
-    let code = CodeFile::in_dir(pairing_dir).current_or_issue().map_err(|_| HandshakeError::PairingUnavailable)?;
+    let code = CodeFile::automatic_in_dir(pairing_dir).current_or_issue().map_err(|_| HandshakeError::PairingUnavailable)?;
     let (r, w) = opened(socket).await?;
     pair(r, w, hello, &code, &[], PAIRING_TIME_LIMIT, opts).await
 }

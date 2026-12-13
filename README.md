@@ -720,8 +720,10 @@ IPv6, domain accounts, two accounts at once, and a reboot with the service set t
 A window's key gets into `authorized_windows` by pairing. Each window installation has one Ed25519 window key, made at
 first use, whose secret half stays in the workstation's key store. `partnerit-core pair` prints a
 one-time code (16 characters, valid 10 minutes, five attempts); the window proves it knows the code and the core proves
-it back, without the code crossing the link. A window on the same computer pairs by itself: it reads the code from
-the core's private runtime directory. While a paired window is attached, a new pairing must also be confirmed in that
+it back, without the code crossing the link. A window on the same computer pairs by itself: it reads its own code
+from the core's private runtime directory. Every pairing the window does without a person (the local one, the SSH
+link's `stdio --pair-for`, the RDP connection's `pair --for`) uses a one-time code of its own, never the one
+`partnerit-core pair` showed you, so typing that code into a WSS window at the same moment still works. While a paired window is attached, a new pairing must also be confirmed in that
 window. `partnerit-core windows list` shows the paired keys and `partnerit-core windows revoke <key>` removes one (the
 core closes that window's link within seconds); a window that removes a core from its list revokes its own key there
 over the link (`core_window_unpair`). Every pairing and revocation is an

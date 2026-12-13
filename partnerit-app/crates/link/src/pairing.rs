@@ -5,8 +5,8 @@
 //! ([`CodeFile`]). A window that knows the code runs the pairing handshake ([`crate::pair`]): both sides prove that they
 //! know it by an HMAC-SHA256 keyed with the code over the window's public key, both nonces of the handshake, the core's
 //! instance id and the transport's binding value, so a proof opens no other handshake and the code itself never
-//! travels. On the local transport the window reads the code from the file itself (or issues one, which is what
-//! `partnerit-core pair` does); over SSH `partnerit-core stdio --pair-for` sends it in the link's own login; over RDP
+//! travels. On the local transport the window reads the automatic code from its file itself (or issues one; the code
+//! `partnerit-core pair` shows a person is a different one, so an automatic pairing never spends it); over SSH `partnerit-core stdio --pair-for` sends it in the link's own login; over RDP
 //! the PowerShell worker the window starts in the link's own RDP connection runs `partnerit-core pair --for <window
 //! key>` and hands the code to the window; over WSS the person types it.
 
@@ -24,6 +24,10 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// The code file's name in the core's private runtime directory (the directory of the core's socket).
 pub const CODE_FILE: &str = "pairing_code";
+/// The file of the code an automatic pairing spends (the local transport, `stdio --pair-for`, `pair --for`). It is a
+/// code of its own, so an automatic pairing never takes the code that `partnerit-core pair` showed a person, who may be
+/// typing it into a WSS window at that moment.
+pub const AUTOMATIC_CODE_FILE: &str = "pairing_code_automatic";
 /// The lock file next to it: every reader and writer of the code file holds it.
 const LOCK_FILE: &str = "pairing_code.lock";
 /// The characters of a code: 16 of them carry 80 random bits.
@@ -182,9 +186,14 @@ pub enum CodeCheck {
 /// reader and writer holds an exclusive lock on the lock file next to it, so `partnerit-core pair`, the window and
 /// the core's handshakes (up to eight at once) see one sequence of changes; the file is replaced by renaming a new
 /// one into place.
+///
+/// There are two codes in a directory: the person's ([`CodeFile::in_dir`], what `partnerit-core pair` issues) and the
+/// automatic one ([`CodeFile::automatic_in_dir`], what a window or `--pair-for` takes without a person). A proof is
+/// checked against both ([`CodeFile::check`]); each is spent by its own match.
 #[derive(Clone, Debug)]
 pub struct CodeFile {
     dir: PathBuf,
+    name: &'static str,
 }
 
 /// Handshakes of this process take their turn here before they take the file lock (an advisory lock is per open
@@ -216,11 +225,20 @@ fn open_private(path: &Path, create_new: bool) -> io::Result<File> {
 impl CodeFile {
     /// The code file in `dir`, the core's private runtime directory.
     pub fn in_dir(dir: &Path) -> CodeFile {
-        CodeFile { dir: dir.to_path_buf() }
+        CodeFile { dir: dir.to_path_buf(), name: CODE_FILE }
+    }
+
+    /// The automatic code of the same directory: the one an automatic pairing issues and spends.
+    pub fn automatic_in_dir(dir: &Path) -> CodeFile {
+        CodeFile { dir: dir.to_path_buf(), name: AUTOMATIC_CODE_FILE }
+    }
+
+    fn sibling(&self, name: &'static str) -> CodeFile {
+        CodeFile { dir: self.dir.clone(), name }
     }
 
     pub fn path(&self) -> PathBuf {
-        self.dir.join(CODE_FILE)
+        self.dir.join(self.name)
     }
 
     fn locked<T>(&self, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
@@ -244,7 +262,7 @@ impl CodeFile {
     }
 
     fn write(&self, stored: &Stored) -> io::Result<()> {
-        let tmp = self.dir.join(format!("{CODE_FILE}.new"));
+        let tmp = self.dir.join(format!("{}.new", self.name));
         let _ = std::fs::remove_file(&tmp);
         let mut file = open_private(&tmp, true)?;
         let text = Zeroizing::new(serde_json::to_string(stored).map_err(io::Error::other)?);
@@ -279,8 +297,9 @@ impl CodeFile {
         self.locked(|| Ok(Self::valid(self.read()?).and_then(|s| PairingCode::parse(&s.code))))
     }
 
-    /// The valid code, or a new one when there is none: how a window on the core's computer gets the code without the
-    /// person (the local transport).
+    /// The valid code of this file, or a new one when there is none: how a window on the core's computer gets the code
+    /// without the person (the local transport). Used on [`CodeFile::automatic_in_dir`], so it never hands out the
+    /// code a person was shown.
     pub fn current_or_issue(&self) -> io::Result<PairingCode> {
         if let Some(code) = self.current()? {
             return Ok(code);
@@ -288,24 +307,38 @@ impl CodeFile {
         self.issue()
     }
 
-    /// Checks a window's proof against the valid code. The attempt is counted and written before the comparison, so
-    /// handshakes running at once cannot try a code more than [`CODE_ATTEMPTS`] times; a match or the last wrong
-    /// attempt removes the file.
-    pub(crate) fn check(&self, matches: impl FnOnce(&PairingCode) -> bool) -> io::Result<CodeCheck> {
+    /// Checks a window's proof against the valid codes of the directory (the person's and the automatic one). Every
+    /// valid code counts the attempt, which is written before the comparison, so handshakes running at once cannot try
+    /// a code more than [`CODE_ATTEMPTS`] times; a match removes the code it matched (the other stays), and a code
+    /// whose last attempt was wrong is removed.
+    pub(crate) fn check(&self, mut matches: impl FnMut(&PairingCode) -> bool) -> io::Result<CodeCheck> {
         self.locked(|| {
-            let Some(mut stored) = Self::valid(self.read()?) else {
-                self.remove()?;
-                return Ok(CodeCheck::NoCode);
-            };
-            stored.attempts += 1;
-            self.write(&stored)?;
-            let code = PairingCode::parse(&stored.code).expect("checked by valid");
-            if matches(&code) {
-                self.remove()?;
-                return Ok(CodeCheck::Matched);
+            let files = [self.sibling(CODE_FILE), self.sibling(AUTOMATIC_CODE_FILE)];
+            let mut live = Vec::new();
+            for file in &files {
+                match Self::valid(file.read()?) {
+                    Some(mut stored) => {
+                        stored.attempts += 1;
+                        file.write(&stored)?;
+                        live.push((file, stored));
+                    }
+                    None => file.remove()?,
+                }
             }
-            if stored.attempts >= CODE_ATTEMPTS {
-                self.remove()?;
+            if live.is_empty() {
+                return Ok(CodeCheck::NoCode);
+            }
+            for (file, stored) in &live {
+                let code = PairingCode::parse(&stored.code).expect("checked by valid");
+                if matches(&code) {
+                    file.remove()?;
+                    return Ok(CodeCheck::Matched);
+                }
+            }
+            for (file, stored) in &live {
+                if stored.attempts >= CODE_ATTEMPTS {
+                    file.remove()?;
+                }
             }
             Ok(CodeCheck::Wrong)
         })
@@ -355,5 +388,21 @@ mod tests {
         let code = file.issue().unwrap();
         assert_eq!(file.check(|c| c.as_str() == code.as_str()).unwrap(), CodeCheck::Matched);
         assert_eq!(file.check(|_| true).unwrap(), CodeCheck::NoCode, "a code pairs once");
+    }
+
+    #[test]
+    fn an_automatic_code_is_separate_from_the_one_a_person_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let person = CodeFile::in_dir(dir.path());
+        let automatic = CodeFile::automatic_in_dir(dir.path());
+        let shown = person.issue().unwrap();
+        let auto = automatic.current_or_issue().unwrap();
+        assert_ne!(shown.as_str(), auto.as_str(), "the automatic pairing does not take the person's code");
+        assert_eq!(person.current().unwrap().unwrap().as_str(), shown.as_str());
+        assert_eq!(automatic.current_or_issue().unwrap().as_str(), auto.as_str(), "a valid automatic code is reused");
+        assert_eq!(person.check(|c| c.as_str() == auto.as_str()).unwrap(), CodeCheck::Matched);
+        assert!(automatic.current().unwrap().is_none(), "the automatic code is spent");
+        assert_eq!(person.current().unwrap().unwrap().as_str(), shown.as_str(), "the person's code is untouched");
+        assert_eq!(person.check(|c| c.as_str() == shown.as_str()).unwrap(), CodeCheck::Matched);
     }
 }
