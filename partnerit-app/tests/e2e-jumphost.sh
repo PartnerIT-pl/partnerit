@@ -4,7 +4,7 @@
 # Prints one PASS:/FAIL: line per assertion and exits 0 only when all pass. Each case also leaves a result object
 # (case, passed, failed, the assertions) in $WORK/<case>.json, printed at the end of the case.
 #
-# The test bed (every container and network is named partnerit-jh-*, published on 127.0.0.1 only where the host needs it,
+# The test bed (every container and network is named partnerit-jh-<run>-*, <run> being the process id of the run; the names below omit it, published on 127.0.0.1 only where the host needs it,
 # and removed at the end and before the start, also after a failure; the passwords are visibly fake):
 #   network partnerit-jh-targets (internal: no route in or out)
 #       partnerit-jh-sshd   the SSH target          (tests/sshd, account tester)           port 22
@@ -104,7 +104,7 @@
 # PARTNERIT_E2E_ONLY="no-route" (a space-separated list of case names) runs only those cases; without it every case runs.
 # PARTNERIT_E2E_KEEP=1 leaves the containers and networks up after the run (for debugging; remove them with
 # `tests/e2e-jumphost.sh down`). Run it through scripts/run-limited.sh. `tests/e2e-jumphost.sh down` removes every
-# partnerit-jh-* container and network.
+# partnerit-jh-* container and network of every run.
 set -uo pipefail
 APP=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ROOT=$(cd "$APP/.." && pwd)
@@ -114,29 +114,32 @@ HEAVY=()
 ONLY="${PARTNERIT_E2E_ONLY:-}"
 want() { [ -z "$ONLY" ] || [[ " $ONLY " == *" $1 "* ]]; }
 
-NET_TARGETS=partnerit-jh-targets
-NET_FRONT=partnerit-jh-front
-C_SSHD=partnerit-jh-sshd
-C_XRDP=partnerit-jh-xrdp
-C_VNC=partnerit-jh-vnc
-C_WEB=partnerit-jh-web
-C_DB=partnerit-jh-db
-C_SERVER=partnerit-jh-server
-C_CORE=partnerit-jh-core
-C_CLIENT=partnerit-jh-client
+# Every run names its containers and networks after itself (job-4lj.132): partnerit-jh-<run>-<name>, <run> being the
+# process id, so two runs at once (two checkouts) never remove or reuse each other's bed. Published ports are chosen by
+# docker. The image tags are shared: they are built from the checkout's files and only read by a run.
+RUN=${PARTNERIT_JH_RUN:-$$}
+NET_TARGETS=partnerit-jh-$RUN-targets
+NET_FRONT=partnerit-jh-$RUN-front
+C_SSHD=partnerit-jh-$RUN-sshd
+C_XRDP=partnerit-jh-$RUN-xrdp
+C_VNC=partnerit-jh-$RUN-vnc
+C_WEB=partnerit-jh-$RUN-web
+C_DB=partnerit-jh-$RUN-db
+C_SERVER=partnerit-jh-$RUN-server
+C_CORE=partnerit-jh-$RUN-core
+C_CLIENT=partnerit-jh-$RUN-client
 CORE_BIN=/opt/partnerit/bin     # on the jumphost
 CLIENT_BIN=/opt/partnerit/bin   # on the client
 
-# One run at a time: the names are fixed.
-LOCK=${PARTNERIT_JH_LOCK:-${XDG_RUNTIME_DIR:-/tmp}/partnerit-e2e-jumphost.lock}
-
-jh_down() {
+jh_down() { jh_remove "partnerit-jh-$RUN-"; }   # this run's containers and networks only
+# jh_remove <name prefix>: every container and network whose name starts with it.
+jh_remove() {
   local c
-  for c in $(docker ps -aq --filter 'name=^partnerit-jh-'); do docker rm -fv "$c" >/dev/null 2>&1; done
-  for c in $(docker network ls -q --filter 'name=^partnerit-jh-'); do docker network rm "$c" >/dev/null 2>&1; done
+  for c in $(docker ps -aq --filter "name=^$1"); do docker rm -fv "$c" >/dev/null 2>&1; done
+  for c in $(docker network ls -q --filter "name=^$1"); do docker network rm "$c" >/dev/null 2>&1; done
 }
 
-if [ "${1:-}" = down ]; then jh_down; echo "# every partnerit-jh-* container and network removed"; exit 0; fi
+if [ "${1:-}" = down ]; then jh_remove partnerit-jh-; echo "# every partnerit-jh-* container and network removed"; exit 0; fi
 
 WORK=$(mktemp -d)
 # A trap runs only between two commands: a signal that arrives while a child runs in the foreground waits for the child
@@ -168,20 +171,6 @@ trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 trap 'cleanup; exit 129' HUP
-
-# The test bed is taken before any heavy build, and this script takes the heavy-build lock only for its builds. A run
-# started under an outer `run-limited.sh --heavy` already holds that lock: waiting for the bed would then block the run
-# that holds the bed and waits for the heavy lock, so such a run does not wait.
-: >>"$LOCK" 2>/dev/null && exec {LOCK_FD}>"$LOCK" && {
-  flock -n "$LOCK_FD" || {
-    [ -n "${PARTNERIT_HEAVY_LOCK_HELD:-}" ] && {
-      echo "FAIL: another run holds the test bed, and this run holds the heavy-build lock; run this script without run-limited.sh --heavy"
-      exit 1
-    }
-    echo "# another jumphost run is in progress; waiting"
-    fg_run flock -w 900 "$LOCK_FD" || { echo "FAIL: another run holds the test bed"; exit 1; }
-  }
-}
 
 FAILS=0
 PASSES=0
@@ -237,13 +226,19 @@ is() { [ "$(jget "$2" "$3")" = "$1" ]; }
 has() { [[ "$(jget "$2" "$3")" == *"$1"* ]]; }
 # show <json>: the report on one line, for the log of a failed assertion.
 show() { printf '#   %s\n' "$(printf '%s' "$1" | tr -d '\r' | cut -c1-1500)"; }
-ip_of() { docker inspect -f "{{(index .NetworkSettings.Networks \"$2\").IPAddress}}" "$1"; }
+ip_of() { # ip_of <container> <network>: fails with a message when the container has no address there
+  local ip
+  ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$2\").IPAddress}}" "$1" 2>/dev/null)
+  [ -n "$ip" ] || { echo "FAIL: container $1 has no IP address on network $2 (removed, or never started)" >&2; return 1; }
+  printf '%s\n' "$ip"
+}
 # tcp_ok <executing container> <ip> <port> [seconds]: a TCP connect that succeeds within the time.
 tcp_ok() { docker exec "$1" timeout "${4:-4}" bash -c "exec 3<>/dev/tcp/$2/$3" 2>/dev/null; }
 # tcp_blocked: the same connect, which must not succeed (a timeout, a refusal or an unreachable network).
 tcp_blocked() { ! tcp_ok "$@"; }
 wait_tcp() { # wait_tcp <container> <ip> <port>
   local _
+  [ $# -ge 3 ] && [ -n "$2" ] || { echo "FAIL: wait_tcp <container> <ip> <port> called with an empty IP address or port (the target container is gone)" >&2; return 1; }
   for _ in $(seq 60); do tcp_ok "$1" "$2" "$3" 2 && return 0; sleep 1; done
   return 1
 }
@@ -1133,8 +1128,8 @@ case_web() {
 # web-local: the browser of a web session on the client, every connection through the core. A second client container
 # with Chromium (the client's image and the browser) on the front network only, its interface captured for the whole
 # case by a tcpdump container in its network namespace.
-C_CLIENT_WEB=partnerit-jh-client-web
-C_CAPTURE=partnerit-jh-capture
+C_CLIENT_WEB=partnerit-jh-$RUN-client-web
+C_CAPTURE=partnerit-jh-$RUN-capture
 # web_window <key> [options…]: the window client in the Chromium client, linked over the system `ssh`.
 web_window() {
   local key=$1; shift
@@ -1338,8 +1333,8 @@ sys.exit(0 if {"tmux_ssh_connect", "tmux_ssh_run"} <= done else 1)' "$finished"
 # the interactive login (the server's two HTTP steps) is `tests/auth/helper.mjs login-view`, run in a container on the
 # front network, the one place besides the cores where the server's name resolves. The server joins the front network
 # for this case only and leaves it again, so the other cases keep their picture of the bed.
-SSO_SERVER=partnerit-jh-sso-server
-SSO_IMAGE=partnerit-jh-sso-server:worktree
+SSO_SERVER=partnerit-jh-$RUN-sso-server
+SSO_IMAGE=partnerit-jh-sso-server:run-$RUN
 SSO_DB_NAME=partnerit_sso
 SSO_URL="http://$SSO_SERVER:3000"
 SSO_EMAIL=alice@example.invalid
