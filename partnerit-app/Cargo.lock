@@ -3682,6 +3682,7 @@ dependencies = [
  "partnerit-link",
  "partnerit-pipe",
  "partnerit-rdp",
+ "partnerit-rdp-tools",
  "partnerit-services",
  "partnerit-ssh",
  "partnerit-web",

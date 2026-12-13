@@ -1049,7 +1049,13 @@ impl Runner {
                 ActiveStageOutput::SaveSessionInfo { logon_complete: true } => {
                     self.shared.logged_on.store(true, Ordering::SeqCst);
                 }
+                ActiveStageOutput::SessionId(id) => {
+                    tracing::info!(target: "partnerit_rdp", session = self.shared.id, "the server's session id: {id}");
+                }
                 ActiveStageOutput::LogonErrors(info) => {
+                    // Every notification is logged (no secrets: a type and a code or a session id), so a probe sees
+                    // what the server says during a logon, for example when it takes over a session (job-4lj.117).
+                    tracing::info!(target: "partnerit_rdp", session = self.shared.id, "logon notification: {:?} {:?}", info.error_type, info.error_data);
                     let err = match (info.error_type, info.error_data) {
                         (_, LogonErrorNotificationData::ErrorCode(LogonErrorNotificationDataErrorCode::FailedBadPassword)) => {
                             Some(ConnectError::AuthenticationFailed { evidence: AuthEvidence::ServerRefused })

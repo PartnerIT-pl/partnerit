@@ -677,6 +677,7 @@ impl CoreLink {
             end.close();
         }
         self.withdraw(withdrawn);
+        self.shared.rdp().prompts().forget_core(&self.core);
         // The page's commands waiting for a link (`end_when_linked`) see the new state now, not at their deadline.
         self.state_changed.notify_waiters();
         self.retry_now.notify_waiters();
@@ -1016,6 +1017,10 @@ impl CoreLink {
                                 let payload = serde_json::from_str(payload.get()).unwrap_or(Value::Null);
                                 if name == crate::app_state::AUTH_EVENT {
                                     me.changed(Change::Auth(payload));
+                                } else if name == crate::rdp_link::PROMPTS_EVENT {
+                                    // The page keeps one RDP question list per core: the window's own questions of
+                                    // this core go with the core's (`rdp_link::RdpPrompts`).
+                                    me.shared.rdp().prompts().core_event(&me.core, &payload);
                                 } else {
                                     me.emit(&name, payload);
                                 }

@@ -15,8 +15,8 @@
 //!   the account (`partnerit-core/src/link_ui.rs`).
 //! - `approval_picture` answers the page with the picture's bytes (the core answers `{png: <base64>}`).
 //! - The window's own RDP questions (the logon of an RDP link, `rdp_link.rs`) use the commands of a core's RDP
-//!   questions: `rdp_prompt_answer` for one of their ids and `rdp_prompts_pending` for a core that has some are
-//!   answered in the window.
+//!   questions: `rdp_prompt_answer` for one of their ids is answered in the window, and the window adds them to the
+//!   core's answer to `rdp_prompts_pending` (the page keeps one list per core).
 
 use crate::core_link::{CoreLink, PageError};
 use crate::links::Links;
@@ -58,8 +58,7 @@ pub fn invoke<R: Runtime>(invoke: Invoke<R>) {
         }
     };
     let core = take_core(&mut args);
-    let named = core.clone().or_else(|| links.active_id());
-    if let Some(answer) = crate::rdp_link::window_command(links.shared().rdp().prompts(), &command, &mut args, named.as_deref()) {
+    if let Some(answer) = crate::rdp_link::window_command(links.shared().rdp().prompts(), &command, &mut args) {
         match answer {
             Ok(v) => invoke.resolver.resolve(v),
             Err(e) => invoke.resolver.reject(e),
@@ -67,9 +66,13 @@ pub fn invoke<R: Runtime>(invoke: Invoke<R>) {
         return;
     }
     invoke.resolver.respond_async_serialized(async move {
-        let routed = match links.route(core.as_deref()) {
-            Ok(link) => forward(&link, &command, args).await,
-            Err(e) => Err(e),
+        let routed = if command == "rdp_prompts_pending" {
+            rdp_pending(&links, core, args).await
+        } else {
+            match links.route(core.as_deref()) {
+                Ok(link) => forward(&link, &command, args).await,
+                Err(e) => Err(e),
+            }
         };
         routed.map_err(|e| InvokeError(serde_json::to_value(e).unwrap_or(Value::Null)))
     });
@@ -96,6 +99,21 @@ async fn forward(link: &CoreLink, command: &str, mut args: Value) -> Result<Invo
         return Ok(InvokeResponseBody::Raw(png));
     }
     Ok(InvokeResponseBody::Json(raw.get().to_string()))
+}
+
+/// The page's `rdp_prompts_pending`: the core's own RDP questions with the window's RDP questions of that core
+/// (`rdp_link::RdpPrompts`, one list per core on the page).
+async fn rdp_pending(links: &Links, core: Option<String>, args: Value) -> Result<InvokeResponseBody, PageError> {
+    let prompts = links.shared().rdp().prompts().clone();
+    let (id, from_core) = match links.route(core.as_deref()) {
+        Ok(link) => (Some(link.core_id().to_string()), link.call_json("rdp_prompts_pending", args).await),
+        Err(e) => (core.or_else(|| links.active_id()), Err(e)),
+    };
+    let view = match id {
+        Some(id) => prompts.pending(&id, from_core)?,
+        None => from_core?,
+    };
+    Ok(InvokeResponseBody::Json(view.to_string()))
 }
 
 /// The queue and the choice of a page command that answers a question of the core; `None` for every other command

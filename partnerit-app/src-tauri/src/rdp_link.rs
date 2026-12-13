@@ -23,6 +23,20 @@
 //!   (disconnected, not logged off), and the core, its terminals and its agents keep running with no operator window.
 //!   The next link resumes the window session. Every connection needs the password again (NLA: the auto-reconnect
 //!   cookie cannot replace CredSSP), so a link after a break asks for it.
+//! - **No signal before the takeover.** A client edition of Windows gives the account one interactive session, so the
+//!   logon takes the session from a person signed in at the computer's console (their screen shows the lock screen).
+//!   The window does not ask before it, because it has nothing reliable to ask from (job-4lj.117, probed on the win11 VM
+//!   with `crates/rdp/tests/windows_console.rs`): with the account signed in and active at the console, the logon
+//!   succeeded silently, the server sent no logon notification (no `LogonErrorsInfo` of any type, no redirection, no
+//!   arbitration), and it reported the same session id as for the session when it was only disconnected. Only the
+//!   connect time differed (0.6 s against 0.16 s), which is no signal. Everything the server says arrives after the
+//!   session was moved anyway. Nothing else can tell the window before the logon either: the core's channel runs over
+//!   this connection, so no linked core of the account can report its session's state first. Only the
+//!   page's static notice in the registration form warns of it.
+//!
+//!   A logon by another account, which Windows answers with its own server-drawn "someone is signed in" dialog and
+//!   the `LOGON_MSG_BUMP_OPTIONS` notification, was not tested: the VM has one test account. That connection shows
+//!   no picture, so nobody would see that dialog.
 //!
 //! The worker's file protocol is a trimmed copy of `partnerit-rdp-tools`' (`crates/rdp-tools/src/worker.rs`, the same
 //! `agent.ps1`): the window does not link `partnerit-rdp-tools`, which brings the core's services with it.
@@ -61,6 +75,9 @@ const JOB_WAIT: Duration = Duration::from_secs(60);
 /// The first id of the window's own RDP questions: far above the ids of a core's question queue, so the page's answer
 /// is told apart by its id alone.
 const FIRST_PROMPT_ID: u64 = 1 << 40;
+/// The page's event of a core's RDP questions (`partnerit_services::rdp_prompts::EVENT`; the window does not link the
+/// services).
+pub const PROMPTS_EVENT: &str = "rdp-prompts";
 /// The window's known-certificates file of RDP links, in its configuration directory.
 pub const KNOWN_CERTIFICATES: &str = "rdp-link-known-certificates.json";
 
@@ -153,9 +170,18 @@ struct Open {
 }
 
 /// The window's own RDP questions: the server certificate and the password of an RDP link's logon.
+///
+/// The page keeps one list of RDP questions per core (`rdp-prompts` `{core, payload}` replaces the list of that core).
+/// Two askers share a core's id: the core's own RDP tools (its agents' `tmux_rdp_*` sessions, the core's
+/// `rdp-prompts` event) and the window's logon of an RDP link or of the Windows session beside a WSS link. So the
+/// window keeps the core's latest list too ([`RdpPrompts::core_event`]) and sends every list of a core as both
+/// together, the core's first. The ids tell the askers apart: the window's start at [`FIRST_PROMPT_ID`], so an answer
+/// to one of them stays in the window and every other id goes to the core ([`window_command`]).
 pub struct RdpPrompts {
     emit: Emit,
     open: Mutex<BTreeMap<u64, Open>>,
+    /// The core's own open RDP questions per core, as its latest `rdp-prompts` event or `rdp_prompts_pending` gave them.
+    from_cores: Mutex<BTreeMap<String, Vec<Value>>>,
     next: AtomicU64,
 }
 
@@ -176,7 +202,7 @@ impl Drop for Asked {
 
 impl RdpPrompts {
     pub fn new(emit: Emit) -> Arc<RdpPrompts> {
-        Arc::new(RdpPrompts { emit, open: Mutex::new(BTreeMap::new()), next: AtomicU64::new(FIRST_PROMPT_ID) })
+        Arc::new(RdpPrompts { emit, open: Mutex::new(BTreeMap::new()), from_cores: Mutex::new(BTreeMap::new()), next: AtomicU64::new(FIRST_PROMPT_ID) })
     }
 
     /// Whether `id` names one of the window's questions (not one of a core's).
@@ -184,10 +210,16 @@ impl RdpPrompts {
         lock(&self.open).contains_key(&id)
     }
 
-    /// The open questions of the core `core`, as `rdp_prompts_pending` gives them.
+    /// The open RDP questions of the core `core` as the page gets them: the core's own, then the window's.
     pub fn view(&self, core: &str) -> Value {
-        let questions: Vec<Value> = lock(&self.open).values().filter(|o| o.core == core).map(|o| o.view.clone()).collect();
+        let mut questions: Vec<Value> = lock(&self.from_cores).get(core).cloned().unwrap_or_default();
+        questions.extend(self.window_questions(core));
         json!({ "questions": questions })
+    }
+
+    /// The window's own open questions of the core `core`.
+    fn window_questions(&self, core: &str) -> Vec<Value> {
+        lock(&self.open).values().filter(|o| o.core == core).map(|o| o.view.clone()).collect()
     }
 
     /// Whether the core `core` has open questions of the window.
@@ -196,7 +228,50 @@ impl RdpPrompts {
     }
 
     fn publish(&self, core: &str) {
-        (self.emit)("rdp-prompts", json!({ "core": core, "payload": self.view(core) }));
+        (self.emit)(PROMPTS_EVENT, json!({ "core": core, "payload": self.view(core) }));
+    }
+
+    /// Keeps the core's own list of a core's `rdp-prompts` event or `rdp_prompts_pending` answer (`{questions}`).
+    fn keep_core_questions(&self, core: &str, payload: &Value) {
+        let questions = payload.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut from_cores = lock(&self.from_cores);
+        if questions.is_empty() {
+            from_cores.remove(core);
+        } else {
+            from_cores.insert(core.to_string(), questions);
+        }
+    }
+
+    /// The core `core` sent its `rdp-prompts` event (the queue of its own RDP tools): the page gets it together with
+    /// the window's questions of that core.
+    pub fn core_event(&self, core: &str, payload: &Value) {
+        self.keep_core_questions(core, payload);
+        self.publish(core);
+    }
+
+    /// The link of the core `core` ended: its questions cannot be answered over it, so they leave the page. The core
+    /// still has them; the next link reads them again (`core-events-missed`, then `rdp_prompts_pending`).
+    pub fn forget_core(&self, core: &str) {
+        if lock(&self.from_cores).remove(core).is_some() {
+            self.publish(core);
+        }
+    }
+
+    /// The page's `rdp_prompts_pending` for the core `core`: the core's answer `from_core` (`{questions}`) with the
+    /// window's questions added. A core that cannot answer (it is not linked yet, during the logon of its RDP link)
+    /// gives the window's questions alone, when there are any.
+    pub fn pending(&self, core: &str, from_core: Result<Value, PageError>) -> Result<Value, PageError> {
+        match from_core {
+            Ok(mut v) => {
+                self.keep_core_questions(core, &v);
+                let mut questions = v.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
+                questions.extend(self.window_questions(core));
+                v["questions"] = Value::Array(questions);
+                Ok(v)
+            }
+            Err(_) if self.has(core) => Ok(json!({ "questions": self.window_questions(core) })),
+            Err(e) => Err(e),
+        }
     }
 
     /// Asks the page; the answer arrives through [`RdpPrompts::answer`].
@@ -706,9 +781,10 @@ impl RdpLinks {
     }
 }
 
-/// The window's answer to a page's `rdp_prompt_answer` or `rdp_prompts_pending` that concerns one of its own RDP
-/// questions (`forward.rs`): `None` when the command is a core's.
-pub fn window_command(prompts: &RdpPrompts, command: &str, args: &mut Value, core: Option<&str>) -> Option<Result<Value, PageError>> {
+/// The window's answer to a page's `rdp_prompt_answer` that concerns one of its own RDP questions (`forward.rs`):
+/// `None` when the command is a core's. (`rdp_prompts_pending` goes to the core, and [`RdpPrompts::pending`] adds the
+/// window's questions to its answer.)
+pub fn window_command(prompts: &RdpPrompts, command: &str, args: &mut Value) -> Option<Result<Value, PageError>> {
     match command {
         "rdp_prompt_answer" => {
             let id = args.get("id").and_then(Value::as_u64).filter(|id| prompts.owns(*id))?;
@@ -719,10 +795,6 @@ pub fn window_command(prompts: &RdpPrompts, command: &str, args: &mut Value, cor
                 _ => None,
             });
             Some(prompts.answer(id, &choice, value).map(|_| Value::Null))
-        }
-        "rdp_prompts_pending" => {
-            let core = core.filter(|c| prompts.has(c))?;
-            Some(Ok(prompts.view(core)))
         }
         _ => None,
     }
@@ -746,6 +818,32 @@ pub(crate) mod tests {
 
     fn request() -> CredentialRequest {
         CredentialRequest { target: Target::new("192.0.2.10", 3389).unwrap(), fingerprint: partnerit_rdp::Fingerprint::of_der(b"fake certificate"), server_name: Some("WIN11".into()) }
+    }
+
+    /// The password question of a link's logon to the core `core`, as the window asks it (for the tests of other modules).
+    pub(crate) fn ask_password(prompts: &Arc<RdpPrompts>, core: &str) -> CredentialFuture {
+        AskPassword { prompts: prompts.clone(), core: core.into(), target: target(), purpose: target().purpose() }.credentials(request())
+    }
+
+    /// The core's list and the window's list of one core reach the page together, and neither replaces the other.
+    #[tokio::test]
+    async fn the_core_s_questions_and_the_window_s_of_one_core_are_one_list() {
+        let (prompts, sink) = prompts();
+        let last = || lock(&sink).iter().rev().find(|(_, p)| p["core"] == "rdp:c").map(|(_, p)| p["payload"]["questions"].clone()).unwrap();
+        let ids = |v: Value| v.as_array().unwrap().iter().map(|q| q["id"].as_u64().unwrap()).collect::<Vec<_>>();
+        prompts.core_event("rdp:c", &json!({ "questions": [{ "id": 1, "kind": "certificate_unknown" }] }));
+        let window = ask_password(&prompts, "rdp:c");
+        let w = prompts.view("rdp:c")["questions"][1]["id"].as_u64().unwrap();
+        assert_eq!(ids(last()), vec![1, w], "the window's question did not replace the core's");
+        prompts.core_event("rdp:c", &json!({ "questions": [{ "id": 1, "kind": "certificate_unknown" }, { "id": 2, "kind": "password" }] }));
+        assert_eq!(ids(last()), vec![1, 2, w], "the core's new list did not replace the window's");
+        prompts.core_event("rdp:other", &json!({ "questions": [{ "id": 9, "kind": "password" }] }));
+        assert_eq!(ids(prompts.view("rdp:c")["questions"].clone()), vec![1, 2, w], "another core's list is its own");
+        assert_eq!(ids(prompts.pending("rdp:c", Ok(json!({ "questions": [{ "id": 2, "kind": "password" }] }))).unwrap()["questions"].clone()), vec![2, w]);
+        prompts.forget_core("rdp:c");
+        assert_eq!(ids(last()), vec![w], "a link that ended takes the core's questions away, not the window's");
+        drop(window);
+        assert_eq!(last(), json!([]));
     }
 
     #[tokio::test]
@@ -819,11 +917,12 @@ pub(crate) mod tests {
             let ask = AskPassword { prompts: prompts.clone(), core: "rdp:c".into(), target: target(), purpose: target().purpose() };
             let answer = ask.credentials(request());
             let id = prompts.view("rdp:c")["questions"][0]["id"].as_u64().unwrap();
-            assert!(window_command(&prompts, "rdp_prompt_answer", &mut json!({ "id": 7, "choice": "cancel" }), Some("rdp:c")).is_none(), "a core's question id goes to the core");
-            assert!(window_command(&prompts, "rdp_prompts_pending", &mut json!({}), Some("ssh:x")).is_none());
-            assert_eq!(window_command(&prompts, "rdp_prompts_pending", &mut json!({}), Some("rdp:c")).unwrap().unwrap()["questions"][0]["id"], id);
+            assert!(window_command(&prompts, "rdp_prompt_answer", &mut json!({ "id": 7, "choice": "cancel" })).is_none(), "a core's question id goes to the core");
+            assert!(window_command(&prompts, "rdp_prompts_pending", &mut json!({})).is_none(), "the pending list goes to the core");
+            assert_eq!(prompts.pending("rdp:c", Err(PageError::new("core_not_linked"))).unwrap()["questions"][0]["id"], id, "a core not linked yet: the window's alone");
+            assert_eq!(prompts.pending("ssh:x", Err(PageError::new("core_not_linked"))).unwrap_err().code, "core_not_linked");
             let mut args = json!({ "id": id, "choice": "text", "value": "fake-rdp-password-0002" });
-            window_command(&prompts, "rdp_prompt_answer", &mut args, Some("rdp:c")).unwrap().unwrap();
+            window_command(&prompts, "rdp_prompt_answer", &mut args).unwrap().unwrap();
             assert!(args.get("value").is_none(), "the value left the arguments");
             assert!(matches!(answer.await, CredentialAnswer::Provided(_)));
         });

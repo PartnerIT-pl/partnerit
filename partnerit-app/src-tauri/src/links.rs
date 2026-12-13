@@ -303,4 +303,78 @@ pub(crate) mod tests {
         links.end(&a_id);
         links.end(&c_id);
     }
+
+    /// The RDP questions of one core from its two askers (job-4lj.117): the core's own RDP tool (an agent's
+    /// `tmux_rdp_*` connection) asks a password, and the window's RDP logon under the same core's id asks one too. The
+    /// page's list of that core shows both, whichever asked last; each answer reaches its own asker.
+    #[test]
+    fn a_core_s_rdp_question_and_the_window_s_of_that_core_are_both_shown_and_each_answer_reaches_its_asker() {
+        use partnerit_rdp_tools::manager::{PasswordAnswer, PasswordRequest, RdpResponder as _};
+        let core = TestCore::start_with(None, None);
+        let log: Log = Arc::default();
+        let sink = log.clone();
+        let shared = Shared::for_test(Arc::new(move |e, p| lock(&sink).push((e.to_string(), p))), WindowKeyPair::generate().unwrap(), dialer_of(vec![("w.test", core.dialer())]));
+        let links = Links::new(shared);
+        let standalone = Wanted { server: None, key_store: false };
+        rt::block_on(async {
+            let id = pair_and_link(&links, "w.test", &core, &standalone).await;
+            let link = links.get(&id).unwrap();
+            let prompts = links.shared().rdp().prompts().clone();
+            let shown = || -> Vec<(u64, String)> {
+                lock(&log)
+                    .iter()
+                    .rev()
+                    .find(|(e, p)| e == "rdp-prompts" && p["core"] == id.as_str())
+                    .and_then(|(_, p)| p["payload"]["questions"].as_array().cloned())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|q| (q["id"].as_u64().unwrap(), q["purpose"].as_str().unwrap_or_default().to_string()))
+                    .collect()
+            };
+
+            // The core's RDP tool asks first.
+            let responder = core.services().running().unwrap().rdp.prompts.clone();
+            let core_asks = tokio::spawn(responder.password(PasswordRequest {
+                session: "rdp-1".into(),
+                purpose: "tmux_rdp_connect tester@192.0.2.20:3389".into(),
+                account: "tester".into(),
+                domain: None,
+                fingerprint: partnerit_rdp::Fingerprint::of_der(b"fake core certificate"),
+                server_name: None,
+            }));
+            until("the core's question on the page", || shown().len() == 1).await;
+            let core_q = shown()[0].0;
+
+            // The window's logon asks under the same core: the page's list holds both.
+            let window_asks = crate::rdp_link::tests::ask_password(&prompts, &id);
+            let both = shown();
+            assert_eq!(both.len(), 2, "the window's question did not replace the core's: {both:?}");
+            let window_q = both[1].0;
+            assert!(both[0].1.starts_with("tmux_rdp_connect") && both[1].1.starts_with("PartnerIT link "), "{both:?}");
+            assert_ne!(core_q, window_q);
+            let pending = prompts.pending(&id, link.call_json("rdp_prompts_pending", json!({})).await).unwrap();
+            assert_eq!(pending["questions"].as_array().unwrap().len(), 2, "the page's pending list has both: {pending}");
+
+            // The core's question is answered through the link: its tool gets the password, the window's stays.
+            assert!(crate::rdp_link::window_command(&prompts, "rdp_prompt_answer", &mut json!({ "id": core_q, "choice": "text", "value": "x" })).is_none(), "the core's id goes to the core");
+            assert!(link.answer_queue("rdp", &json!(core_q), "text", Some(partnerit_link::Secret::new("fake-rdp-password-core"))).await.unwrap(), "the link has the core's question");
+            match core_asks.await.unwrap() {
+                PasswordAnswer::Password(p) => assert_eq!(p.expose(), "fake-rdp-password-core"),
+                PasswordAnswer::Cancel => panic!("the core's tool got a cancel"),
+            }
+            until("the core's list without its question", || shown().len() == 1).await;
+            assert_eq!(shown()[0].0, window_q, "the core's new list did not replace the window's question");
+
+            // The window's question is answered in the window: its logon gets the password.
+            let mut args = json!({ "id": window_q, "choice": "text", "value": "fake-rdp-password-window" });
+            crate::rdp_link::window_command(&prompts, "rdp_prompt_answer", &mut args).unwrap().unwrap();
+            match window_asks.await {
+                partnerit_rdp::CredentialAnswer::Provided(c) => assert_eq!(c.password.expose(), "fake-rdp-password-window"),
+                partnerit_rdp::CredentialAnswer::Cancel => panic!("the window's logon got a cancel"),
+            }
+            assert!(shown().is_empty());
+            assert!(lock(&log).iter().all(|(_, p)| !p.to_string().contains("fake-rdp-password")), "no password in any event");
+            links.end(&id);
+        });
+    }
 }
