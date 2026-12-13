@@ -12,7 +12,8 @@
 //!   event).
 //! - Command `web_prompt_answer({id, choice, value?, account?})`, `choice` one of:
 //!   - `allow` / `refuse`: an `origin` question. `allow` lets this session reach the site from now on (until the
-//!     session ends); `refuse` blocks it for the session and the request that asked fails.
+//!     session ends); `refuse` blocks it for the session and the request that asked fails. The same for a `host`
+//!     question: a local-browser session's connection to the host is opened (from now on) or refused.
 //!   - `accept` / `reject`: a `certificate` question. `accept` trusts the certificate for this origin from now on (its
 //!     fingerprint is written to `<data directory>/web/known_certificates`; a changed certificate replaces the one
 //!     known); `reject` blocks. The page makes `reject` the default of a changed certificate (`known_fingerprint` is
@@ -29,12 +30,15 @@
 //!   `account`, a `value` with another choice), `services_not_running`.
 //!
 //! [`WebQuestionView`] fields (absent fields are not sent):
-//! - always: `id`; `kind`: `origin`, `certificate`, `secret`, `auth` or `ask_user`; `session` (`ai-web-...`); `purpose`
+//! - always: `id`; `kind`: `origin`, `host`, `certificate`, `secret`, `auth` or `ask_user`; `session` (`ai-web-...`); `purpose`
 //!   (what the agent opened the session for; empty for `ask_user`'s own text, which is `message`); `origin` (the
 //!   site the question is about; for `ask_user` the current page's);
 //! - `origin`: `url` (origin and path, never a query), `cause` (`api` for an agent's tool, `redirect`, or the browser's
 //!   reason such as `anchorClick` or `scriptInitiated`), `top_level` (the tab's own document, not a frame), `redirect`,
 //!   `frame` (the frame's identifier). The page says who caused it: the agent's tool, a link, a redirect or a script;
+//! - `host` (a local-browser session, its browser on the window's computer: a connection its page wants to a public
+//!   host that is neither an approved site's nor of the same site; `partnerit-web-tools`' `relay_rule.rs`): `host`
+//!   (the name or address the page asked for), `port`; `origin` is the tab's current site;
 //! - `certificate`: `url`, `error` (the browser's error name such as `ERR_CERT_AUTHORITY_INVALID`), `fingerprint`
 //!   (SHA-256 the server presented, `AA:BB:..`), `known_fingerprint` (the one accepted before for this origin: the
 //!   certificate changed);
@@ -66,7 +70,7 @@
 
 use partnerit_web::SecretKind;
 use partnerit_web_tools::{
-    Answer, AuthAnswer, AuthQuestion, CertificateAnswer, CertificateQuestion, DownloadAnswer, DownloadQuestion, FileAnswer, FileQuestion, OriginAnswer,
+    Answer, AuthAnswer, AuthQuestion, CertificateAnswer, CertificateQuestion, DownloadAnswer, DownloadQuestion, FileAnswer, FileQuestion, HostQuestion, OriginAnswer,
     OriginQuestion, Secret, SecretAnswer, SecretQuestion, UserAnswer, UserRequest, WebResponder,
 };
 use std::path::PathBuf;
@@ -124,6 +128,11 @@ pub struct WebQuestionView {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// `host`: the host a local-browser session's page wants to reach, and the port.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     /// `file_chooser`: the page accepts several files.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub multiple: Option<bool>,
@@ -442,6 +451,11 @@ impl WindowWebPrompts {
 impl WebResponder for WindowWebPrompts {
     fn operator_attached(&self) -> bool {
         self.operator.attached()
+    }
+
+    fn host(&self, q: HostQuestion) -> Answer<OriginAnswer> {
+        let view = WebQuestionView { kind: "host", session: q.session, purpose: q.purpose, origin: q.origin, host: Some(q.host), port: Some(q.port), ..WebQuestionView::default() };
+        self.ask(view, Reply::Origin, OriginAnswer::Refuse)
     }
 
     fn origin(&self, q: OriginQuestion) -> Answer<OriginAnswer> {

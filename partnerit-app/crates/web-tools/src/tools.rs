@@ -100,13 +100,14 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
                 "url": {"type": "string", "description": "The full address, http:// or https://"},
                 "purpose": {"type": "string", "description": "What you need the page for, in one sentence: the user sees it in every question about this session"},
                 "name": {"type": "string", "description": "Optional session name ai-<host-or-task> (default ai-web-<host>)"},
+                "placement": {"type": "string", "enum": ["core", "local"], "description": "Where the browser runs. `core` (the default): on the PartnerIT core's computer, the user watches it in the application. `local`: on the user's own computer, every connection still going through the core; use it only when the user asks for it. A local session works only while the user's application window is connected (otherwise calls fail with web_window_detached)."},
             }),
             &["url", "purpose"],
         ),
         handler(mgr, |m, c, a| async move {
             let url = need(&a, "url")?.to_string();
             let purpose = need(&a, "purpose")?.to_string();
-            m.open(&c.conversation, &url, &purpose, str_arg(&a, "name")).await
+            m.open_placed(&c.conversation, &url, &purpose, str_arg(&a, "name"), str_arg(&a, "placement")).await
         }),
     )?;
 

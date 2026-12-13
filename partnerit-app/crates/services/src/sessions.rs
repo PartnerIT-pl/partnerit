@@ -174,6 +174,9 @@ pub struct WebPageView {
     pub purpose: String,
     pub tabs: Vec<WebTabView>,
     pub dialog: Option<WebDialogView>,
+    /// Where the browser runs: `core` (the core's computer) or `local` (the window's computer, every connection through
+    /// the core).
+    pub placement: &'static str,
 }
 
 /// An SSH tunnel of a VNC session.
@@ -457,7 +460,7 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
         last_command: None,
         desktop: Some(DesktopView { width: i.view.0.min(u32::from(u16::MAX)) as u16, height: i.view.1.min(u32::from(u16::MAX)) as u16 }),
         vnc: None,
-        web: Some(WebPageView { origin: i.origin.clone(), url: i.url, title: i.title, purpose: i.purpose, tabs, dialog }),
+        web: Some(WebPageView { origin: i.origin.clone(), url: i.url, title: i.title, purpose: i.purpose, tabs, dialog, placement: i.placement }),
         tunnel: None,
         name: i.name,
         target: i.origin,

@@ -16,6 +16,9 @@
 //!   attached link ends and no newer one replaced it, what was still open is refused then
 //!   ([`Services::operator_detached`]).
 //!
+//! The window's own question `web_browser` (`{session, token}`, answered `opened` or an error code) asks it to start
+//! the browser of a local web session ([`WebWindow`]; `partnerit-web-tools`' `local.rs`).
+//!
 //! The kinds of the link's questions: `host_key`, `su_password`, `ssh_password`, `ssh_notice` (choice `dismiss`),
 //! `rdp_certificate`, `rdp_password`, `vnc_password`, `web_<kind of the web question>`, `approval` (choices `approve`
 //! and `cancel`), and `pairing` (choices `confirm` and `decline`; asked by [`LinkUi::confirm_pairing`] when another
@@ -132,6 +135,10 @@ impl LinkUi {
                 }
             }
         });
+        // The local web sessions this link does not bring back in time end (`partnerit-web-tools`' `local.rs`).
+        if let Some(r) = self.services.get().and_then(Weak::upgrade).and_then(|s| s.running()) {
+            r.web.mgr.local_browsers().link_attached();
+        }
         let me = self.me.clone();
         rt::spawn(async move {
             end.closed().await;
@@ -148,6 +155,7 @@ impl LinkUi {
                 current
             };
             // Without the lock: refusing the open questions changes their queues, which this port is told about.
+            // (The local web sessions detach by themselves: their DevTools streams end with the link.)
             if detached {
                 if let Some(services) = me.services.get().and_then(Weak::upgrade) {
                     services.operator_detached();
@@ -328,6 +336,30 @@ fn queue_name(queue: QuestionQueue) -> &'static str {
         QuestionQueue::Rdp => "rdp",
         QuestionQueue::Vnc => "vnc",
         QuestionQueue::Web => "web",
+    }
+}
+
+/// The core's way to the attached window for the browsers of local web sessions.
+pub struct WebWindow(Weak<LinkUi>);
+
+impl WebWindow {
+    pub fn new(ui: &Arc<LinkUi>) -> Arc<WebWindow> {
+        Arc::new(WebWindow(Arc::downgrade(ui)))
+    }
+}
+
+impl partnerit_services::web_relay::WindowLink for WebWindow {
+    fn attached(&self) -> bool {
+        self.0.upgrade().is_some_and(|u| u.attached())
+    }
+
+    fn ask_browser(&self, payload: serde_json::Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>> {
+        let ui = self.0.clone();
+        Box::pin(async move {
+            let ui = ui.upgrade()?;
+            let payload = serde_json::value::to_raw_value(&payload).ok()?;
+            ui.ask_window(partnerit_services::web_relay::BROWSER_QUESTION, &payload).await.map(|a| a.choice)
+        })
     }
 }
 

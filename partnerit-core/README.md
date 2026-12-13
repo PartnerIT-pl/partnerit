@@ -142,7 +142,9 @@ inherits them. A file that cannot be read or understood stops the core with a me
 The system file also has a `[front]` section (`listen`, `group`), read by the front listener.
 The core enforces `ssh` and `wss` itself: a link over a switched-off transport is refused with the reason (`transport_off`).
 WSS is never on by default; it is on only when `wss` is set. The core acts on `ssh`, `wss`, `server`, `refresh_token`,
-`display` and `data`; the other settings are read, checked and shown for the features that use them (in progress).
+`web_local`, `display` and `data`; `tls_cert`, `tls_key` and `behind_proxy` are used by the WSS transport. `web_local`
+makes new web sessions run their browser on the window's computer unless `tmux_web_open` asks for `placement: "core"`
+(the local-browser mode: the window's browser, every connection through the core; link protocol, section 5.9).
 `partnerit-core config show` prints every effective value and where it comes from (`--on-demand` shows what a core started
 on demand has). `--user-config <file>` and `--system-config <file>` name other files, for tests.
 

@@ -77,7 +77,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 use crate::rt;
 use crate::ui::{self, QuestionQueue, UiPort};
@@ -303,6 +303,10 @@ pub struct Services {
     link: Arc<crate::display::CurrentLink>,
     /// Display sessions are switched on (the core's `display` setting).
     display_enabled: AtomicBool,
+    /// New web sessions run their browser on the window's computer unless asked otherwise (the core's `web_local`).
+    web_local: AtomicBool,
+    /// The core's way to the attached window, for the browsers of local web sessions (`partnerit-web-tools`' `local.rs`).
+    web_window: OnceLock<Arc<dyn partnerit_web_tools::WindowLink>>,
 }
 
 /// The runtime directory of this application: the password socket's directory and the core's socket (`core/`) go there.
@@ -427,7 +431,19 @@ impl Services {
             last_status: Mutex::new(None),
             link: Arc::new(crate::display::CurrentLink::default()),
             display_enabled: AtomicBool::new(true),
+            web_local: AtomicBool::new(false),
+            web_window: OnceLock::new(),
         })
+    }
+
+    /// The core's `web_local` setting (off by default). Takes effect at the next start of the services.
+    pub fn set_web_local(&self, on: bool) {
+        self.web_local.store(on, Ordering::SeqCst);
+    }
+
+    /// Connects the core's way to the attached window (the browsers of local web sessions), once.
+    pub fn set_web_window(&self, link: Arc<dyn partnerit_web_tools::WindowLink>) {
+        let _ = self.web_window.set(link);
     }
 
     /// Where the window of the current link is (`display.rs`); the core's program sets it each time a window links.
@@ -887,8 +903,13 @@ impl Services {
         // sweeps the profiles that earlier runs left (a killed window leaves them) when it is made.
         let web = {
             let ui = self.ui.clone();
-            let settings = crate::web::settings(&self.runtime_dir, &self.data_dir, user.clone());
-            Arc::new(crate::web::WebLayer::new(audit.clone(), settings, move |view| ui::questions(&*ui, QuestionQueue::Web, view))?)
+            let mut settings = crate::web::settings(&self.runtime_dir, &self.data_dir, user.clone());
+            settings.web_local = self.web_local.load(Ordering::SeqCst);
+            let layer = crate::web::WebLayer::new(audit.clone(), settings, move |view| ui::questions(&*ui, QuestionQueue::Web, view))?;
+            if let Some(link) = self.web_window.get() {
+                layer.mgr.local_browsers().set_link(link.clone());
+            }
+            Arc::new(layer)
         };
         web.prompts.set_operator(self.operator.clone());
         {
@@ -1721,6 +1742,7 @@ mod tests {
             paused_by: None,
             paused_since_ms: None,
             view: (1280, 800),
+            placement: "core",
         };
         let v = hold_view(&status(Some("web-2")), None, &[], &[], &[], &[web]);
         assert_eq!(v.origin, OriginView::Web { session: "ai-web-panel".into(), origin: Some("https://panel.example.test".into()) });

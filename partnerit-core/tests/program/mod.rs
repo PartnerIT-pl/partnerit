@@ -66,6 +66,7 @@ impl Core {
             switches,
             wss_tls: Default::default(),
             display: true,
+            web_local: false,
         };
         let program = rt::block_on(Program::start(settings)).expect("the core starts");
         Core { program: Some(program), data, dir }

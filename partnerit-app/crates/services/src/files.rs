@@ -20,6 +20,12 @@
 //!   (`to_core`, `from_core`), `name`, `size`, the session and the `outcome` (`completed`, `interrupted`, `refused`,
 //!   with the `code` of a refusal or a failure). Never the file's content.
 //!
+//! - **A local-browser session** (its browser on the window's computer, `partnerit-web-tools`' `local.rs`). The files
+//!   stay on the window's computer: the window copies a chosen file into the browser's staging directory and answers
+//!   `web_files_answer` with the staged names it got (`<n>/<name>`, which the window's DevTools gate resolves inside
+//!   that directory and nowhere else), and saves a kept download from its own download directory. `files.put` and
+//!   `files.get` refuse such a session (`web_files_local`): no file of it passes through the core.
+//!
 //! Uploaded files sit in a private directory of the login (`<runtime directory>/web/uploads/<id>/<name>`) until their
 //! session ends or the login does; downloads sit in the session's download directory (`partnerit-web-tools`).
 
@@ -159,8 +165,10 @@ pub fn begin_put(services: &Arc<Services>, session: &str, name: &str, size: u64)
         check_size(size).map_err(|r| ApiError::with(r.code(), json!({ "limit": MAX_FILE_BYTES, "size": size })))?;
         check_name(name).map_err(|r| ApiError::new(r.code()))?;
         let r = services.require_login()?;
-        if r.web.mgr.session(session).is_none() {
-            return Err(crate::web_view::no_session(session));
+        match r.web.mgr.session(session) {
+            None => return Err(crate::web_view::no_session(session)),
+            Some(s) if s.placement() == partnerit_web_tools::Placement::Local => return Err(local_files()),
+            Some(_) => {}
         }
         r.web.files.retain_sessions(|s| r.web.mgr.session(s).is_some());
         r.web.files.begin_put(session, name, size)
@@ -200,6 +208,9 @@ pub fn begin_get(services: &Arc<Services>, session: &str, id: &str) -> Result<Ge
     let found = (|| -> Result<GetPlan, ApiError> {
         let r = services.require_login()?;
         let s = r.web.mgr.session(session).ok_or_else(|| crate::web_view::no_session(session))?;
+        if s.placement() == partnerit_web_tools::Placement::Local {
+            return Err(local_files());
+        }
         let d = s.kept_download(id).ok_or_else(|| ApiError::with("file_not_found", json!({ "id": id })))?;
         // The size now: the file is read as far as the size the window is told.
         let size = std::fs::metadata(&d.path).map_err(|_| ApiError::with("file_not_found", json!({ "id": id })))?.len();
@@ -241,8 +252,27 @@ pub fn web_files_answer(services: &Arc<Services>, id: u64, uploads: Vec<String>)
     if uploads.len() > 1 && !multiple {
         return Err(ApiError::with("invalid_arguments", json!({ "detail": "the file chooser takes one file" })));
     }
-    let paths = r.web.files.paths(&session, &uploads)?;
+    let local = r.web.mgr.session(&session).is_some_and(|s| s.placement() == partnerit_web_tools::Placement::Local);
+    let paths = if local { staged_names(&uploads)? } else { r.web.files.paths(&session, &uploads)? };
     r.web.prompts.answer_files(id, paths).map_err(|e| ApiError::new(e.code()))
+}
+
+/// A local session's files stay on the window's computer.
+fn local_files() -> ApiError {
+    ApiError::with("web_files_local", json!({ "detail": "the session's browser runs on the window's computer; its files stay there" }))
+}
+
+/// The staged names of a local session's file chooser (`<n>/<name>`, relative to the browser's staging directory on
+/// the window's computer). Only their form is checked here; the window's gate resolves them inside that directory.
+fn staged_names(names: &[String]) -> Result<Vec<PathBuf>, ApiError> {
+    names
+        .iter()
+        .map(|n| {
+            let p = Path::new(n);
+            let plain = !n.is_empty() && p.components().all(|c| matches!(c, std::path::Component::Normal(_))) && p.components().count() == 2;
+            if plain { Ok(p.to_path_buf()) } else { Err(ApiError::with("file_name_invalid", json!({ "detail": "a staged name is <n>/<name>" }))) }
+        })
+        .collect()
 }
 
 /// The user's answer to a download's question.
@@ -269,6 +299,14 @@ pub fn web_downloads(services: &Arc<Services>, session: String) -> Result<Vec<Do
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_session_takes_only_staged_names() {
+        assert_eq!(staged_names(&["3/report.txt".into()]).unwrap(), [PathBuf::from("3/report.txt")]);
+        for bad in ["report.txt", "../3/report.txt", "/etc/passwd", "3/../x", "1/2/x", ""] {
+            assert_eq!(staged_names(&[bad.to_string()]).unwrap_err().code, "file_name_invalid", "{bad}");
+        }
+    }
 
     fn store() -> (tempfile::TempDir, FileStore) {
         let dir = tempfile::tempdir().unwrap();

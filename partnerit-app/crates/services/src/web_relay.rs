@@ -1,0 +1,187 @@
+//! The core's ends of the opt-in local-browser mode on the link (`partnerit-link`'s `PROTOCOL.md` 5.3): the streams a
+//! window opens for a web session whose browser runs on its computer (`partnerit-web-tools`' `local.rs`).
+//!
+//! - `relay.open {target: "cdp", session, token, browser}`: the browser's DevTools records (NUL-terminated JSON, both
+//!   ways). The core is the DevTools client; the window's gate passes only what it allows. The stream's end detaches
+//!   the session (its calls are refused with `web_window_detached`) until the window opens it again; the session's end
+//!   closes it with `{"ended": true}`, after which the window closes the browser. The window closes it with
+//!   `{"browser_ended": true}` when the browser ended on its side.
+//! - `relay.open {target: "web", session, token, host, port}`: one connection of the browser's proxy. The relay rule
+//!   (`relay_rule.rs`) decides; the core connects only to an address the rule saw. A refusal is `relay_refused` with
+//!   the rule's `reason`.
+//!
+//! Every other relay target is refused by the core program as before.
+
+use crate::services::Services;
+pub use partnerit_web_tools::local::BROWSER_QUESTION;
+pub use partnerit_web_tools::WindowLink;
+use partnerit_link::{OpenStream, StreamItem};
+use partnerit_web::framing::Framer;
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// The longest wait for a connection of a local session to open.
+const CONNECT_LIMIT: Duration = Duration::from_secs(15);
+/// The size of one read from the target.
+const CHUNK: usize = 16 * 1024;
+
+fn refuse(open: OpenStream, reason: &str) {
+    open.refuse("relay_refused", json!({ "reason": reason }));
+}
+
+fn raw(v: serde_json::Value) -> Box<serde_json::value::RawValue> {
+    serde_json::value::to_raw_value(&v).expect("serialises")
+}
+
+/// Whether a relay's target is one of the local-browser mode's (`cdp`, `web`).
+pub fn is_local_target(params: &serde_json::value::RawValue) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Target {
+        target: Option<String>,
+    }
+    let t: Target = serde_json::from_str(params.get()).ok()?;
+    t.target.filter(|t| t == "cdp" || t == "web")
+}
+
+/// `relay.open {target: "cdp", ...}`.
+pub async fn cdp(services: &Arc<Services>, open: OpenStream) {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Params {
+        target: String,
+        session: String,
+        token: String,
+        browser: String,
+    }
+    let Ok(p) = serde_json::from_str::<Params>(open.params.get()) else { return refuse(open, "invalid_target") };
+    let Some(r) = services.running() else { return refuse(open, "no_session") };
+    let plugged = match r.web.mgr.local_browsers().plug(&p.session, &p.token, &p.browser) {
+        Ok(x) => x,
+        Err(detail) => {
+            eprintln!("[PartnerIT] a DevTools stream was refused: {detail}");
+            return refuse(open, "no_session");
+        }
+    };
+    let (channel, generation, mut out) = (plugged.channel, plugged.generation, plugged.out);
+    let stream = open.accept(&raw(json!({ "target": "cdp" })));
+    let (sender, mut receiver) = (stream.sender, stream.receiver);
+    // The window's records to the connection; the stream's end detaches the session.
+    let ch = channel.clone();
+    let reading = crate::rt::spawn(async move {
+        let mut framer = Framer::default();
+        let mut browser_ended = false;
+        'read: while let Some(item) = receiver.recv().await {
+            match item {
+                StreamItem::Data(b) => match framer.push(&b) {
+                    Ok(records) => {
+                        for rec in records {
+                            if !ch.deliver(generation, rec).await {
+                                break 'read;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                },
+                StreamItem::Closed(partnerit_link::CloseReason::Closed(Some(v))) if v.get("browser_ended").and_then(|b| b.as_bool()) == Some(true) => {
+                    browser_ended = true;
+                    break;
+                }
+                StreamItem::Closed(_) => break,
+                _ => {}
+            }
+        }
+        if browser_ended {
+            ch.end();
+        } else {
+            ch.detach(generation);
+        }
+    });
+    // The connection's records to the window, in order, nothing dropped.
+    while let Some(rec) = out.recv().await {
+        if sender.write(&rec).await.is_err() {
+            break;
+        }
+    }
+    if channel.is_ended() {
+        sender.close(Some(&json!({ "ended": true })));
+    } else {
+        sender.close(None);
+    }
+    channel.detach(generation);
+    let _ = reading.await;
+}
+
+/// `relay.open {target: "web", ...}`.
+pub async fn web(services: &Arc<Services>, open: OpenStream) {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Params {
+        target: String,
+        session: String,
+        token: String,
+        host: String,
+        port: u16,
+    }
+    let Ok(p) = serde_json::from_str::<Params>(open.params.get()) else { return refuse(open, "invalid_target") };
+    let Some(r) = services.running() else { return refuse(open, "no_session") };
+    let addrs = match r.web.mgr.relay_decide(&p.session, &p.token, &p.host, p.port).await {
+        Ok(a) => a,
+        Err(e) => return refuse(open, e.reason),
+    };
+    let tcp = match tokio::time::timeout(CONNECT_LIMIT, tokio::net::TcpStream::connect(&addrs[..])).await {
+        Ok(Ok(t)) => t,
+        Ok(Err(e)) => return open.refuse("relay_failed", json!({ "detail": format!("{}", e.kind()) })),
+        Err(_) => return open.refuse("relay_failed", json!({ "detail": "the host did not answer in time" })),
+    };
+    let _ = tcp.set_nodelay(true);
+    let stream = open.accept(&raw(json!({ "target": "web" })));
+    let (sender, mut receiver) = (stream.sender, stream.receiver);
+    let (mut from, mut to) = tcp.into_split();
+    let writing = crate::rt::spawn(async move {
+        while let Some(item) = receiver.recv().await {
+            match item {
+                StreamItem::Data(b) => {
+                    if to.write_all(&b).await.is_err() {
+                        break;
+                    }
+                }
+                StreamItem::Closed(_) => break,
+                _ => {}
+            }
+        }
+        let _ = to.shutdown().await;
+    });
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        match from.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if sender.write(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    sender.close(None);
+    let _ = writing.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_local_targets_come_here() {
+        let t = |s: &str| is_local_target(&serde_json::value::RawValue::from_string(s.to_string()).unwrap());
+        assert_eq!(t(r#"{"target":"cdp","session":"s","token":"t","browser":"chromium"}"#).as_deref(), Some("cdp"));
+        assert_eq!(t(r#"{"target":"web","session":"s","token":"t","host":"a.test","port":443}"#).as_deref(), Some("web"));
+        for other in [r#"{"target":"server"}"#, r#"{"session":"s","host":"127.0.0.1","port":22}"#, r#"{}"#, r#"{"target":"127.0.0.1:22"}"#, r#"[]"#] {
+            assert_eq!(t(other), None, "{other}");
+        }
+    }
+}

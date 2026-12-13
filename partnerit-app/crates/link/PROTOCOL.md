@@ -435,9 +435,10 @@ drops it; once the window returns credit the core sends one new paint (one DATA 
 program ends, the core sends what remains and CLOSE with `{"exit_code","finished_ms","reason","signal"}`. CLOSE from the
 window leaves the terminal; the program goes on.
 
-A **relay** (`relay.open {target:"server"}` for the login view; in the local-browser mode `{session, host, port}` to an
-origin approved in that session; the core's program refuses every other target): relayed bytes in both directions.
-Nothing is dropped: a sender that is ahead of the receiver's credit waits.
+A **relay** (`relay.open {target:"server"}` for the login view, section 5.7; `{target:"cdp", ...}` and
+`{target:"web", ...}` for a web session whose browser runs on the window's computer, section 5.9; the core's program
+refuses every other target): relayed bytes in both directions. Nothing is dropped: a sender that is ahead of the
+receiver's credit waits.
 
 ### 5.4 Frame streams
 
@@ -511,7 +512,8 @@ level is `1 - f + f * q`, `q` the quality's relative JPEG size (`crates/services
 The core asks; `id` is unique on the link, `kind` is one of `ssh_password`, `host_key`, `su_password`,
 `rdp_certificate`, `rdp_password`, `vnc_password`, the web kinds, `approval`, `pairing` (another window proved a
 pairing code while this one is attached; the payload is `{key, window, transport}` and the choices are `confirm` and
-`decline`) and `refresh_token` (section 5.6); `payload` is what the window shows. The
+`decline`), `refresh_token` (section 5.6) and `web_browser` (section 5.9; the window answers it itself and never shows
+it); `payload` is what the window shows. The
 window answers with a `choice` and, for a credential, a `value`. The core sends `withdrawn` when it no longer waits (the
 question was dropped, answered elsewhere, timed out, or its session ended); an answer to a question that is not open is
 ignored. With no window attached the core does not ask.
@@ -580,8 +582,8 @@ only: an agent's MCP call cannot reach them.
 
 `relay.open {"target":"server"}` opens a TCP connection to the host and port of the core's configured server, and
 answers `{"target":"server"}`. The login view's TLS runs through it to the server; the core sees ciphertext only. Any
-other target or parameter is refused with `relay_refused`, a core in the standalone mode refuses every relay, and a
-server that does not answer gives `relay_failed`.
+other parameter is refused with `relay_refused`, a core in the standalone mode refuses it, and a server that does not
+answer gives `relay_failed`. The targets of section 5.9 are the only others.
 
 The window's side of it is `RelayProxy` (`src/relay_proxy.rs`): an HTTP proxy on `127.0.0.1` that the login view gets as
 its `proxy_url`. It accepts `CONNECT` and absolute-form plain-http requests for the server's authority only, opens one
@@ -617,6 +619,35 @@ opened are the verdict's `error`: `transfer_interrupted`, `transfer_size_mismatc
 **Audit.** The core writes one record `file_transfer` for every file, completed or not: `direction` (`to_core`,
 `from_core`), `name`, `size`, the session and the `outcome` (`completed`, `interrupted`, `refused`) with a `code` for the
 last two. Never the content. The window logs no name or content either (section 8).
+
+### 5.9 The local-browser mode
+
+A web session opened with `placement: local` (or on a core whose `web_local` setting is on) runs its browser on the
+window's computer; the core stays the DevTools client and opens every connection of the page
+(`partnerit-web-tools/src/local.rs`, `partnerit-web/src/local/`).
+
+- **Start.** The core asks the window's own question `web_browser` with the payload `{session, token}`. The window
+  starts the browser (`--remote-debugging-pipe`, a fresh profile, its HTTP proxy on `127.0.0.1` with a credential of
+  the session) and answers `opened`, or an error code (`no_browser`, `launch_failed`, `unsupported_platform`). With no
+  window attached the open is refused at once (`web_window_detached`).
+- **DevTools.** The window opens `relay.open {target:"cdp", session, token, browser}` (`browser`: `chromium`, `chrome`,
+  `edge`, `other`); the core answers `{"target":"cdp"}`. Both directions carry the browser's records, JSON each ended by
+  a NUL. The window's gate passes a command of the core only when its method is on the allow-list and its parameters
+  keep to the rules (navigations http and https only, new targets `about:blank` only, downloads into the session's own
+  directory, files for a file chooser only from its staging directory, no proxy credential forwarded); a refused command
+  gets an error answer with its `id`. The window answers its proxy's challenge itself and never passes it on, and closes
+  a page target the session did not open. A record `{"partnerit": {...}}` from the core is the window's (today
+  `{"remove_download": <id>}`), never the browser's. The core closes the stream with `{"ended": true}` when the session
+  ends (the window then closes the browser); the window closes it with `{"browser_ended": true}` when the browser
+  ended. When the stream breaks with the link, the session's calls are refused at once with `web_window_detached`; the
+  window keeps the browser and opens the stream again on its next link, and the session continues. A link that does
+  not bring it back within 15 s ends the session.
+- **Connections.** Each connection of the browser's proxy is `relay.open {target:"web", session, token, host, port}`;
+  the core answers `{"target":"web"}` and relays bytes (TLS stays end to end). The core decides with its relay rule
+  (`partnerit-web-tools/src/relay_rule.rs`) and connects only to an address it checked; a refusal is `relay_refused`
+  with `{"reason": ...}`, a host that does not answer `relay_failed`. A host the rule asks about holds the open until
+  the person answers the web question `host` (link kind `web_host`).
+- **Files** of such a session stay on the window's computer: `files.put` and `files.get` refuse it (`web_files_local`).
 
 ## 6. Scheduling
 

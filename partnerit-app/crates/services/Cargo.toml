@@ -53,7 +53,8 @@ serde = { version = "1", features = ["derive"] }
 # `raw_value`: an event's payload is serialised once and handed to the UiPort as it is, so the page gets the same bytes
 # as when the window serialised it itself.
 serde_json = { version = "1", features = ["raw_value"] }
-tokio = { version = "1", features = ["sync", "time", "rt", "rt-multi-thread", "macros"] }
+# `net`, `io-util`: the relays of a local-browser session to the hosts its page reaches (src/web_relay.rs).
+tokio = { version = "1", features = ["sync", "time", "rt", "rt-multi-thread", "macros", "net", "io-util"] }
 
 # The state of an agent's process on macOS (`proc_pidinfo`, src/agents.rs).
 [target.'cfg(unix)'.dependencies]

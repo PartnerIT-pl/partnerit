@@ -18,6 +18,7 @@
 //!   limit, 6 blocked or held, 10 held by another conversation.
 
 use crate::certs::KnownCertificates;
+use crate::local::{LocalBrowsers, Placement};
 use crate::ctx::{event, record, record_with, WebCtx};
 use crate::guard::{self, Block};
 use partnerit_desktop_tools::lease::{LeaseBook, Ticket};
@@ -76,6 +77,9 @@ pub struct WebSettings {
     pub load_wait: Duration,
     /// The logged-in user, for the audit records.
     pub user_id: Option<String>,
+    /// The core's setting `web_local` (`PARTNERIT_CORE_WEB_LOCAL`): new sessions run their browser on the operator's
+    /// computer unless `tmux_web_open` asks for `core` (`local.rs`).
+    pub web_local: bool,
 }
 
 impl WebSettings {
@@ -90,6 +94,7 @@ impl WebSettings {
             question_timeout: Duration::from_secs(120),
             load_wait: Duration::from_secs(20),
             user_id: None,
+            web_local: false,
         }
     }
 
@@ -147,9 +152,27 @@ pub struct Session {
     /// Why the application ends the session, set before it closes the browser (the end watcher writes it).
     end_note: Mutex<Option<String>>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Where the browser runs; for `Local` the token that names its streams on the link (`local.rs`).
+    placement: Placement,
+    local_token: Option<String>,
+    /// The person's answers about hosts of the relay rule (local placement), and the questions open now.
+    relay_hosts: Mutex<HashMap<String, bool>>,
+    relay_asks: Mutex<HashMap<String, watch::Receiver<Option<bool>>>>,
+    /// The suggested name of each download, for a kept download of a local session (its file is the window's).
+    download_names: Mutex<HashMap<String, (String, u64)>>,
 }
 
 impl Session {
+    /// Where the session's browser runs.
+    pub fn placement(&self) -> Placement {
+        self.placement
+    }
+
+    /// Whether the browser runs on the operator's computer and that computer's window is linked now.
+    pub fn window_attached(&self) -> bool {
+        self.web.browser().window_channel().is_some_and(|c| c.is_attached())
+    }
+
     pub fn name(&self) -> String {
         self.ctx.name()
     }
@@ -247,6 +270,8 @@ pub struct SessionInfo {
     pub paused_since_ms: Option<u64>,
     /// The size of the picture in the window's view (frame pixels: the viewport times the device scale).
     pub view: (u32, u32),
+    /// Where the browser runs: `core` or `local`.
+    pub placement: &'static str,
 }
 
 /// A held call through the gate.
@@ -298,6 +323,7 @@ pub struct WebManager {
     sweep: SweepReport,
     watchers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     download_listener: Mutex<Option<DownloadListener>>,
+    local: Arc<LocalBrowsers>,
 }
 
 fn make_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
@@ -388,7 +414,13 @@ impl WebManager {
             sweep,
             watchers: Mutex::new(Vec::new()),
             download_listener: Mutex::new(None),
+            local: Arc::new(LocalBrowsers::default()),
         })
+    }
+
+    /// The browsers of the local sessions (the core program connects the window link and the DevTools streams).
+    pub fn local_browsers(&self) -> &Arc<LocalBrowsers> {
+        &self.local
     }
 
     /// Connects the approval gate. Without it a call that needs the user's approval is refused, fail closed.
@@ -566,7 +598,19 @@ impl WebManager {
             let why = s.web.end_reason().map(|r| r.message()).unwrap_or_else(|| "the session was closed".into());
             return Err(Fail::new(code::NOT_AVAILABLE, "session_ended", format!("Web session '{}' has ended ({why}). Nothing was done. {}", s.name(), Self::setup_instructions())));
         }
+        if s.placement == Placement::Local && !s.window_attached() {
+            return Err(Self::detached().with("session", json!(s.name())));
+        }
         Ok(())
+    }
+
+    /// A local session's call while its window is not linked: refused at once, never moved to the core's computer.
+    fn detached() -> Fail {
+        Fail::new(
+            code::NOT_AVAILABLE,
+            "web_window_detached",
+            "The operator's window is not connected; this session's browser runs on that window's computer. Nothing was done. Try again when the window is back, or tell the user; for unattended work open the session with placement `core`.",
+        )
     }
 
     fn not_paused(&self, s: &Session) -> Result<(), Fail> {
@@ -633,6 +677,7 @@ impl WebManager {
             WebError::NoHistory => Fail::new(code::USAGE, "no_history", "There is no earlier page in this tab."),
             WebError::WrongElement(_) | WebError::NoSuchOption(_) | WebError::InvalidUrl(_) | WebError::NoSuchTab(_) => Fail::new(code::USAGE, e.code(), format!("{e}. Nothing was done.")),
             WebError::RefusedField(k) => Fail::new(code::BLOCKED, "refused_field", format!("Not typed: a {} field is entered only by the user.", k.as_str())),
+            WebError::WindowDetached => Self::detached(),
             WebError::BrowserEnded | WebError::TargetGone(_) => Fail::new(code::NOT_AVAILABLE, e.code(), format!("{e}. {}", Self::setup_instructions())),
             WebError::ProtocolTimeout(_) => Fail::new(code::TIMEOUT, e.code(), format!("{e}; the page may be busy. Take a snapshot to see its state.")),
             _ => Fail::new(code::BUSY, e.code(), format!("{e}")),
@@ -671,7 +716,12 @@ impl WebManager {
     /// `tmux_web_open`: a new browser with a fresh profile, the starting origin allowed (the agent named it), the page
     /// loaded. The user is asked about every other origin, about certificates, and for passwords.
     pub async fn open(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>) -> Result<Value, Fail> {
-        let r = self.open_raw(who, url, purpose, name).await;
+        self.open_placed(who, url, purpose, name, None).await
+    }
+
+    /// `tmux_web_open` with its `placement` (`core` or `local`; without it the core's setting `web_local` decides).
+    pub async fn open_placed(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>, placement: Option<&str>) -> Result<Value, Fail> {
+        let r = self.open_raw(who, url, purpose, name, placement).await;
         let named = match &r {
             Ok(v) => v["session"].as_str().map(str::to_string),
             Err(f) => f.data["session"].as_str().map(str::to_string),
@@ -697,8 +747,10 @@ impl WebManager {
         Ok(origin)
     }
 
-    async fn open_raw(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>) -> Result<Value, Fail> {
+    async fn open_raw(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>, placement: Option<&str>) -> Result<Value, Fail> {
         let origin = Self::check_url(url)?;
+        let placement = crate::local::placement(placement, self.settings.web_local)
+            .map_err(|p| Fail::usage(format!("bad placement '{}': it must be `core` (the browser on the core's computer, the default) or `local` (on the operator's computer)", shown(&p))))?;
         if purpose.trim().is_empty() {
             return Err(Fail::usage("parameter `purpose` is required: say what you need the page for (the user sees it in the questions)"));
         }
@@ -727,11 +779,28 @@ impl WebManager {
         let mut launch = LaunchOptions::new(self.settings.profile_root());
         launch.executable = self.settings.browser.clone();
         launch.device_scale = self.settings.device_scale;
+        let call_timeout = launch.call_timeout;
         let opts = SessionOptions { launch, download_dir: downloads.clone(), viewport: self.settings.viewport };
-        let (web, rx) = match WebSession::launch(opts).await {
+        let launched = match placement {
+            Placement::Core => WebSession::launch(opts).await.map(|(w, rx)| (w, rx, None)),
+            Placement::Local => match self.local.launch(&name, call_timeout).await {
+                Ok((browser, events, token)) => match WebSession::start(browser, events, opts).await {
+                    Ok((w, rx)) => Ok((w, rx, Some(token))),
+                    Err(e) => {
+                        self.local.forget(&token);
+                        Err(e)
+                    }
+                },
+                Err(e) => Err(e),
+            },
+        };
+        let (web, rx, local_token) = match launched {
             Ok(x) => x,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&downloads);
+                if matches!(e, WebError::WindowDetached) {
+                    return Err(Self::detached());
+                }
                 let (c, kind, advice) = match &e {
                     WebError::NoBrowser(_) => (code::NOT_AVAILABLE, "no_browser", "A Chromium-family browser (Chrome, Chromium or Edge) must be installed on this computer; tell the user."),
                     WebError::UnsupportedPlatform => (code::NOT_AVAILABLE, "unsupported_platform", "The web interface does not work on this system yet; tell the user."),
@@ -762,6 +831,11 @@ impl WebManager {
             cleaned: AtomicBool::new(false),
             end_note: Mutex::new(None),
             tasks: Mutex::new(Vec::new()),
+            placement,
+            local_token,
+            relay_hosts: Mutex::new(HashMap::new()),
+            relay_asks: Mutex::new(HashMap::new()),
+            download_names: Mutex::new(HashMap::new()),
         });
         let exe = web.browser().executable().clone();
         event(&self.audit, &ctx, Event::SessionOpened { transport: "web".into() });
@@ -769,7 +843,7 @@ impl WebManager {
             &self.audit,
             &ctx,
             "web_opened",
-            json!({"url": origin_and_path(url), "origin": origin, "purpose": purpose, "browser": format!("{:?}", exe.kind).to_lowercase(), "version": web.browser().version()}),
+            json!({"url": origin_and_path(url), "origin": origin, "purpose": purpose, "browser": format!("{:?}", exe.kind).to_lowercase(), "version": web.browser().version(), "placement": placement.as_str()}),
         );
         // The application's known certificates, decided ahead (a changed one is asked again).
         for (o, fp) in self.known.all() {
@@ -786,7 +860,7 @@ impl WebManager {
         let t = self.lease(&s, who, self.settings.load_wait + Duration::from_secs(30))?;
         s.ctx.note_send();
         let nav = web.navigate(&tab, url, self.settings.load_wait).await;
-        let mut v = json!({"session": s.name(), "state": "READY", "purpose": purpose});
+        let mut v = json!({"session": s.name(), "state": "READY", "purpose": purpose, "placement": placement.as_str()});
         match nav {
             Ok(n) => {
                 self.navigated_json(&s, &mut v, &n);
@@ -893,18 +967,32 @@ impl WebManager {
                 }
             }
             SessionEvent::DownloadStarted { id, url, suggested_name, .. } => {
+                s.download_names.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), (suggested_name.clone(), 0));
                 if let Some(m) = self.me.upgrade() {
                     let s2 = s.clone();
                     s.spawn(async move { m.ask_download(&s2, id, url, suggested_name).await });
                 }
             }
-            SessionEvent::DownloadFinished { id, completed, path } => {
+            SessionEvent::DownloadFinished { id, completed, path, size } => {
                 let refused = s.refused_downloads.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
                 if refused {
                     if let Some(p) = &path {
                         let _ = std::fs::remove_file(p);
                     }
+                    if s.placement == Placement::Local {
+                        s.web.window_request(json!({"remove_download": id}));
+                    }
                 }
+                // A local session's file is the window's (`<id>` in its download directory): the core keeps its name
+                // and size only, and stands for the file with an empty path.
+                let path = if s.placement == Placement::Local && completed && !refused {
+                    if let Some(e) = s.download_names.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&id) {
+                        e.1 = size;
+                    }
+                    Some(PathBuf::new())
+                } else {
+                    path
+                };
                 record(&self.audit, &s.ctx, "web_download", json!({"outcome": if refused { "removed" } else if completed { "completed" } else { "failed" }}));
                 if let (false, true, Some(p)) = (refused, completed, path) {
                     // A small download can finish before the user has answered: it waits for the answer.
@@ -1043,11 +1131,18 @@ impl WebManager {
 
     /// A finished download the user kept: listed for the window, which is told.
     fn keep_download(&self, s: &Arc<Session>, id: String, path: PathBuf) {
-        let kept = KeptDownload {
-            id,
-            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            size: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
-            path,
+        let kept = if path.as_os_str().is_empty() {
+            // A local session: the file stays on the operator's computer, in the window's download directory.
+            let (name, size) = s.download_names.lock().unwrap_or_else(|p| p.into_inner()).get(&id).cloned().unwrap_or_default();
+            let name: String = name.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c }).collect();
+            KeptDownload { name: if name.trim().is_empty() { "download".into() } else { name }, size, path, id }
+        } else {
+            KeptDownload {
+                id,
+                name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                size: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                path,
+            }
         };
         s.kept_downloads.lock().unwrap_or_else(|p| p.into_inner()).push(kept.clone());
         let listener = self.download_listener.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -1073,6 +1168,7 @@ impl WebManager {
         } else {
             match finished {
                 // It finished before the answer: the file goes now.
+                Some(path) if path.as_os_str().is_empty() => s.web.window_request(json!({"remove_download": id})),
                 Some(path) => {
                     let _ = std::fs::remove_file(path);
                 }
@@ -1159,6 +1255,9 @@ impl WebManager {
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).retain(|x| !Arc::ptr_eq(x, s));
         self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), reason.to_string());
         self.book.leases().forget(&s.id());
+        if let Some(t) = &s.local_token {
+            self.local.forget(t);
+        }
         record(&self.audit, &s.ctx, "web_ended", json!({"code": code, "reason": reason}));
         event(&self.audit, &s.ctx, Event::SessionClosed { reason: reason.to_string() });
         let _ = std::fs::remove_dir_all(&s.downloads);
@@ -1973,6 +2072,7 @@ impl WebManager {
                     paused_by: paused.as_ref().map(|p| p.0.clone()),
                     paused_since_ms: paused.map(|p| p.1),
                     view: ((f64::from(w) * d).round() as u32, (f64::from(h) * d).round() as u32),
+                    placement: s.placement.as_str(),
                 }
             })
             .collect()
@@ -2216,6 +2316,79 @@ impl WebManager {
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_disconnect", json!({"by": "user", "user": by}));
         self.end_session(&s, "closed by the user").await;
         true
+    }
+}
+
+/// Why the core does not open a relay of a local session (`relay.open {target: "web"}`); the code the window gets is
+/// `relay_refused`, `reason` is the relay rule's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelayRefusal {
+    pub reason: &'static str,
+}
+
+/// How long the core waits for a name of a local session's connection to resolve.
+const RESOLVE_LIMIT: Duration = Duration::from_secs(10);
+
+impl WebManager {
+    /// The local session `session` whose streams the token `token` names.
+    pub fn local_session(&self, session: &str, token: &str) -> Option<Arc<Session>> {
+        self.all().into_iter().find(|s| s.name() == session && s.local_token.as_deref() == Some(token) && !s.ended())
+    }
+
+    /// A connection of a local session's browser (`relay.open {target: "web", session, token, host, port}`), decided by
+    /// the relay rule (`relay_rule.rs`): the addresses to connect to (only those the rule saw), or the refusal. A host
+    /// the rule asks about holds the connection until the person's answer (one question per host and session).
+    pub async fn relay_decide(&self, session: &str, token: &str, host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, RelayRefusal> {
+        let s = self.local_session(session, token).ok_or(RelayRefusal { reason: "no_session" })?;
+        let host = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() || port == 0 {
+            return Err(RelayRefusal { reason: "invalid_target" });
+        }
+        let addrs: Vec<std::net::SocketAddr> = match host.parse::<std::net::IpAddr>() {
+            Ok(ip) => vec![std::net::SocketAddr::new(ip, port)],
+            Err(_) => match tokio::time::timeout(RESOLVE_LIMIT, tokio::net::lookup_host((host.as_str(), port))).await {
+                Ok(Ok(a)) => a.collect(),
+                _ => Vec::new(),
+            },
+        };
+        let ips: Vec<std::net::IpAddr> = addrs.iter().map(|a| a.ip()).collect();
+        loop {
+            let approved = s.web.allowed_hosts();
+            let answered = s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).get(&host).copied();
+            match crate::relay_rule::decide(&crate::relay_rule::Facts { host: &host, approved_hosts: &approved, answered, addresses: &ips }) {
+                crate::relay_rule::Verdict::Allow(_) => return Ok(addrs),
+                crate::relay_rule::Verdict::RefuseQuietly(reason) => return Err(RelayRefusal { reason }),
+                crate::relay_rule::Verdict::Refuse(reason) => {
+                    record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_relay_refused", json!({"host": host, "port": port, "reason": reason}));
+                    return Err(RelayRefusal { reason });
+                }
+                crate::relay_rule::Verdict::Ask => self.ask_host(&s, &host, port).await,
+            }
+        }
+    }
+
+    /// The per-host question of the relay rule; a second connection to a host already asked about waits for the same
+    /// answer. Every outcome is remembered for the session (a refusal and no answer in time as refused, as for origins).
+    async fn ask_host(&self, s: &Arc<Session>, host: &str, port: u16) {
+        let open = s.relay_asks.lock().unwrap_or_else(|p| p.into_inner()).get(host).cloned();
+        if let Some(mut rx) = open {
+            let _ = rx.wait_for(|v| v.is_some()).await;
+            return;
+        }
+        let (tx, rx) = watch::channel(None);
+        s.relay_asks.lock().unwrap_or_else(|p| p.into_inner()).insert(host.to_string(), rx);
+        let q = HostQuestion { session: s.name(), purpose: s.purpose.clone(), host: host.to_string(), port, origin: s.origin_of_tab(&s.current_tab()) };
+        let (allow, by) = match self.ask(self.responder.host(q)).await {
+            Some(OriginAnswer::Allow) => (true, "user"),
+            Some(OriginAnswer::Refuse) if self.no_operator() => (false, NO_OPERATOR_WINDOW),
+            Some(OriginAnswer::Refuse) => (false, "user"),
+            None => (false, "timeout"),
+        };
+        s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).insert(host.to_string(), allow);
+        s.relay_asks.lock().unwrap_or_else(|p| p.into_inner()).remove(host);
+        tx.send_replace(Some(allow));
+        let kind = if allow { "web_host_allowed" } else { "web_host_refused" };
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), kind, json!({"host": host, "port": port, "by": by}));
     }
 }
 

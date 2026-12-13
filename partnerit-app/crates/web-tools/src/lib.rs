@@ -19,12 +19,15 @@
 pub mod certs;
 pub mod ctx;
 pub mod guard;
+pub mod local;
 pub mod manager;
 pub mod mask;
+pub mod relay_rule;
 pub mod responder;
 pub mod tools;
 
-pub use manager::{default_name, find_element, DownloadListener, KeptDownload, Session, SessionInfo, WaitFor, WebManager, WebSettings};
+pub use manager::{default_name, find_element, DownloadListener, KeptDownload, RelayRefusal, Session, SessionInfo, WaitFor, WebManager, WebSettings};
+pub use local::{LocalBrowsers, Placement, Plugged, WindowLink};
 pub use partnerit_desktop_tools::{code, Fail};
 pub use responder::*;
 pub use tools::{register_tools, TOOL_NAMES};

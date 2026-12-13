@@ -34,8 +34,11 @@
 //!   a CLOSE that carries its verdict (`{ok, ...}`); a request that is refused (a file above the limit, a bad name, no
 //!   such session or download) is answered with its error and no stream.
 //! - `relay.open {target: "server"}` opens a TCP connection to the configured server's host and port (the window's
-//!   login view talks TLS to the server through it; the core sees ciphertext only). Every other target, and any other
-//!   parameter, is refused with `relay_refused`; so is every relay of a core in the standalone mode.
+//!   login view talks TLS to the server through it; the core sees ciphertext only). Any other parameter is refused with
+//!   `relay_refused`, and so is this relay on a core in the standalone mode.
+//! - `relay.open {target: "cdp", ...}` and `{target: "web", ...}` are the streams of a web session whose browser runs on
+//!   the window's computer, in both modes (`partnerit_services::web_relay`). Every other target is refused with
+//!   `relay_refused`.
 
 use crate::login::{self, Login};
 use partnerit_client::{AttachOptions, Output};
@@ -158,7 +161,11 @@ pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode
                 },
                 Request::Attach(open) => attach(&commands, open).await,
                 Request::View(open) => view(&commands, open).await,
-                Request::Relay(open) => relay(login.as_deref().map(Login::server_address), open).await,
+                Request::Relay(open) => match partnerit_services::web_relay::is_local_target(&open.params).as_deref() {
+                    Some("cdp") => partnerit_services::web_relay::cdp(&commands.services, open).await,
+                    Some("web") => partnerit_services::web_relay::web(&commands.services, open).await,
+                    _ => relay(login.as_deref().map(Login::server_address), open).await,
+                },
                 Request::Put(open) => put(&commands, open).await,
                 Request::Get(open) => get(&commands, open).await,
             }
@@ -199,7 +206,7 @@ async fn relay(server: Option<Option<(String, u16)>>, open: OpenStream) {
     };
     match serde_json::from_str::<Params>(open.params.get()) {
         Ok(p) if p.target == "server" => {}
-        _ => return refuse(open, "the only relay target is {\"target\": \"server\"}"),
+        _ => return refuse(open, "the relay targets are server, cdp and web"),
     }
     let (host, port) = match server {
         Some(Some(address)) => address,

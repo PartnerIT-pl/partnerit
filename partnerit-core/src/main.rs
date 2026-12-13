@@ -707,6 +707,7 @@ fn serve_main() -> i32 {
         switches: config.switches(),
         wss_tls: partnerit_core::wss::WssTls { cert: config.tls_cert().map(Into::into), key: config.tls_key().map(Into::into), behind_proxy: config.behind_proxy() },
         display: config.display(),
+        web_local: config.web_local(),
         work_mode: partnerit_core::work_mode::WorkModeConfig {
             user_file: args.files.user.clone(),
             server: config.server().map(str::to_string),

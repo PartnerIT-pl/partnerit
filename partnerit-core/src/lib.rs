@@ -111,6 +111,9 @@ pub struct Settings {
     /// Display sessions for programs with a graphical interface: the `display` setting ([`config::Effective::display`];
     /// `partnerit_services::display`).
     pub display: bool,
+    /// Web sessions run their browser on the window's computer unless `tmux_web_open` asks for `core`: the `web_local`
+    /// setting ([`config::Effective::web_local`]; `partnerit_web_tools::local`).
+    pub web_local: bool,
     /// The work-mode setting as the window sees and changes it ([`work_mode`]).
     pub work_mode: work_mode::WorkModeConfig,
 }
@@ -140,7 +143,7 @@ impl Program {
     /// only with a valid ticket (restored from the cache, renewed, or from the next login), and a core without one
     /// starts and waits for the login.
     pub async fn start(settings: Settings) -> io::Result<Program> {
-        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login, switches, wss_tls, display, work_mode } = settings;
+        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login, switches, wss_tls, display, web_local, work_mode } = settings;
         #[cfg(feature = "test-driver")]
         let hooks = with_test_hooks(hooks, &data_dir);
         create_private_dir(&state_dir)?;
@@ -170,6 +173,8 @@ impl Program {
         });
         ui.set_services(&services);
         services.set_display_enabled(display);
+        services.set_web_local(web_local);
+        services.set_web_window(link_ui::WebWindow::new(&ui));
         let login = match login {
             Some(settings) => {
                 // A revoked device, a disabled user and the logout end everything the core runs: the services' sessions

@@ -195,6 +195,21 @@ pub enum UserAnswer {
     Declined,
 }
 
+/// A connection a page of a local-browser session wants to a host the relay rule does not allow by itself (a public
+/// host that is neither an approved origin's nor of its site; `relay_rule.rs`): the connection is held until the
+/// answer, which counts for the host for the rest of the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostQuestion {
+    pub session: String,
+    pub purpose: String,
+    /// The host the page asked for (a name, or an address literal).
+    pub host: String,
+    /// The port of the first connection that asked.
+    pub port: u16,
+    /// The tab's current origin (what the page belongs to).
+    pub origin: String,
+}
+
 /// Whoever answers a web session's questions: the application's window, or the test driver's script.
 pub trait WebResponder: Send + Sync {
     fn origin(&self, q: OriginQuestion) -> Answer<OriginAnswer>;
@@ -205,6 +220,10 @@ pub trait WebResponder: Send + Sync {
     /// Refused by default (the first version gives pages no local files).
     fn file_chooser(&self, _q: FileQuestion) -> Answer<FileAnswer> {
         Box::pin(async { FileAnswer::Refuse })
+    }
+    /// Refused by default: an answerer that does not know the local-browser mode lets no page reach another host.
+    fn host(&self, _q: HostQuestion) -> Answer<OriginAnswer> {
+        Box::pin(async { OriginAnswer::Refuse })
     }
     /// Refused by default (the first version saves no files from pages).
     fn download(&self, _q: DownloadQuestion) -> Answer<DownloadAnswer> {
