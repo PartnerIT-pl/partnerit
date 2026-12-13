@@ -412,3 +412,28 @@ fn end_all_and_stop_ends_the_work_stops_the_core_and_tells_the_window() {
         assert_eq!(window.closing().expect("the window is told why").reason, "core_stopping");
     });
 }
+
+#[test]
+fn server_stop_of_the_terminals_stops_the_program_and_tells_the_window() {
+    let core = Core::start(Default::default());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    let window = rt::block_on(async {
+        let (_, window, _q) = link(&socket, &key).await.unwrap();
+        // A client of the terminals asks the core to stop, the way a terminal client's `server.stop` does.
+        let pty = core.program().manager().pty().clone();
+        let transport = partnerit_client::InProcessTransport::new(move |d| {
+            tokio::spawn(pty.clone().serve_connection(d.read, d.write));
+        });
+        let client = partnerit_client::Client::connect(std::sync::Arc::new(transport), String::from("test-server-stop"), partnerit_client::ClientOptions::default()).await.unwrap();
+        client.server_stop().await.unwrap();
+        timeout(Duration::from_secs(10), core.program().stop_requested()).await.expect("the program is asked to stop");
+        window
+    });
+    core.stop();
+    rt::block_on(async {
+        timeout(Duration::from_secs(5), window.closed()).await.expect("the link ends");
+        assert_eq!(window.closing().expect("the window is told why").reason, "core_stopping");
+    });
+}

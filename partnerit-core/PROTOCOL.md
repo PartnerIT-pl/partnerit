@@ -1,9 +1,7 @@
 # partnerit-core protocol
 
 This is the complete description of how a client talks to the pseudo-terminals of `partnerit-core`: where the protocol runs, the wire format,
-every method, the attach and events streams, and what the core does with the programs it runs. Where the core
-deliberately behaves differently from the terminal core the application used before ("the previous core"), the
-difference is stated next to the behaviour and summarised at the end.
+every method, the attach and events streams, and what the core does with the programs it runs.
 
 ## 1. Where the protocol runs
 
@@ -18,14 +16,14 @@ The library keeps nothing on disk for its protocol and adopts nothing from an ea
 **Shutdown.** The terminals end with the program (`partnerit-core serve` ends on SIGTERM, SIGINT or SIGHUP and after
 `partnerit-core stop`). `server.stop` ends every running program (section 7) and sends CLOSE with the reason
 `server_stop` on every attach and events channel; the library then resolves `Core::exit_requested` with the reason
-`server.stop` and leaves it to whoever holds the library to end the process (`partnerit-core serve` does not wait on
-it).
+`server.stop`. `partnerit-core serve` waits on it (through `Program::stop_requested`) and stops through the same path
+as after `partnerit-core stop`: the linked windows are told the core is stopping, the services end and the process
+exits.
 
 **Logging.** Lines on standard error, prefixed `partnerit-core[<pid>]:`. Errors are always logged, connections and
 lifetime events only with `--verbose` of `partnerit-core serve`. Terminal content and program arguments are never logged.
 
-**Environment.** The core reads no variables of its own and exports none to its programs (the previous core exported
-`*_TERMINAL_ID`, `*_TERMINAL_SOCKET`, `*_SCOPE` and `*_SESSION` variables; nothing in the application reads them).
+**Environment.** The core reads no variables of its own and exports none to its programs.
 Variables whose names start with `PARTNERIT_` are removed from the environment programs inherit.
 
 ## 2. Connection
@@ -108,8 +106,7 @@ Also callable on channel 0; returns the hello result again.
  "live":2,"finished":1,"keeps_running_after_logout":null,"logout_linger_user":null}
 ```
 
-`holders` is always empty and the last two fields are always null; they are kept so the previous core's clients parse
-the answer.
+`holders` is always empty and the last two fields are always null.
 
 ### server.stop
 
@@ -164,8 +161,7 @@ asked, `"why"`:
 * `lines` > 0 on the main screen: up to `lines` rows of history above the screen, then the screen. `how` is
   `history`; `complete` is true when the history held at least `lines` rows.
 * `lines` > 0 on the alternate screen: the screen alone, `how` is `screen`, `complete` is false, `why` is
-  `alternate_screen`. The previous core could scroll a full-screen program to read past its screen (`how`
-  `stitched`); this core never moves a program to read it.
+  `alternate_screen`. The core never moves a program to read it.
 
 `text` is plain text: rows that the program's line wrapped across are joined into one line, trailing blanks of each
 line and trailing empty lines are left out, lines are separated by `\n`. A finished terminal can be read. The history
@@ -204,8 +200,7 @@ one. Then come, with `history` > 0 and on the main screen, up to that many histo
 scrollback; then the main screen; then, if active, `CSI ? 1049 h` and the alternate screen; then the modes, the cursor
 shape and `OSC 2 ; title ST`.
 
-Rows that wrapped are drawn as one continuous line, so a receiver keeps them as one line. The previous core drew every
-row as its own line; the application's test of that behaviour (job-8vg.23) changes with this core.
+Rows that wrapped are drawn as one continuous line, so a receiver keeps them as one line.
 
 Not part of the paint: a cursor saved with `ESC 7`, origin mode, custom tab stops, character sets. The `vt100` 0.18
 emulator the core uses does not expose them.
@@ -264,7 +259,7 @@ When a connection ends, all its attaches end the same way.
 | `name` | string or null |
 | `title` | the title the program set (`OSC 0`/`OSC 2`), control characters removed, at most 512 characters |
 | `screen` | always `exact` |
-| `status`, `status_ms` | always null: the core does not implement the previous core's `OSC 7501` status reports |
+| `status`, `status_ms` | always null: the core does not implement `OSC 7501` status reports |
 | `turn` | always 0 |
 | `keep` | always false |
 
@@ -320,8 +315,8 @@ Then the channel carries JSON lines, one per DATA frame or several, each ending 
 `seq` grows by one for every event of the core, whoever receives it. Every 15 seconds a
 `{"jsonrpc":"2.0","method":"heartbeat","params":{"seq":N}}` line comes. A subscriber with more than 1 MiB of lines
 waiting loses them and gets `{"jsonrpc":"2.0","method":"missed","params":{"seq":N}}` once it has room again; it should
-subscribe again for a new snapshot. Flow control is that of section 5.5. The previous core also sent `foreground`,
-`status` and `turn` events; this core does not (the application does not read them).
+subscribe again for a new snapshot. Flow control is that of section 5.5. The core sends no `foreground`, `status` or
+`turn` events.
 
 ## 9. Terminal queries
 
@@ -330,12 +325,10 @@ The core answers three queries itself and removes them from what clients receive
 (`CSI 6 n`, from the screen model). So a program gets exactly one answer whether no client, one or several are
 attached. Every other query passes through to the clients, whose terminals answer through their input.
 
-## 10. Differences from the previous core
+## 10. Properties of the core
 
 * Runs inside the program `partnerit-core`, reached over an in-memory stream. No server daemon, sessions, systemd units,
   state files, adoption of programs after a restart or marker files.
-* No exported variables in programs' environments.
 * Paints keep wrapped rows joined (5.2).
-* `terminal.read` never scrolls a full-screen program (`stitched` does not exist).
-* No `OSC 7501` status reports, no `foreground`, `status` or `turn` events; `holders` is empty.
+* `terminal.read` never scrolls a full-screen program.
 * Background jobs of programs are killed at shutdown (Linux).

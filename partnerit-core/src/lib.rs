@@ -300,9 +300,14 @@ impl Program {
         self.login.as_ref()
     }
 
-    /// Resolves when a window has changed the work mode and the core must stop ([`work_mode`]).
+    /// Resolves when the core must stop: a window changed the work mode ([`work_mode`]) or ended all work and stopped the
+    /// core (`core_end_all_and_stop`), or a client of the terminals called `server.stop`. The program then ends through
+    /// [`Program::stop_blocking`], the same way as after `partnerit-core stop`.
     pub async fn stop_requested(&self) {
-        self.stop.notified().await
+        tokio::select! {
+            _ = self.stop.notified() => {}
+            _ = self.manager.pty().exit_requested() => {}
+        }
     }
 
     /// Whether a window's link is attached.
