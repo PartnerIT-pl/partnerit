@@ -13,6 +13,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+/// How long the browser sits idle after the page has loaded before the requested hosts are counted.
+const IDLE_SECONDS: u64 = 30;
+
 const PAGE: &str = "<!doctype html><title>Local page</title><h1>Virtual machines</h1>";
 
 /// A server that answers every request with [`PAGE`].
@@ -100,9 +103,15 @@ async fn a_local_browser_opens_a_page_through_its_relays() {
     assert!(n.is_ok(), "the navigation: {n:?}; relays opened: {:?}", opened.lock().unwrap());
     let snap = ws.snapshot(&tab).await.expect("the snapshot").text;
     assert!(snap.contains("Virtual machines"), "{snap}");
-    // Every connection went through the opener (the relay); Chromium's own background requests (www.google.com was
-    // seen) are among them and the test's opener refuses them.
-    assert!(opened.lock().unwrap().contains(&format!("127.0.0.1:{port}")), "the page's host was relayed: {:?}", opened.lock().unwrap());
+    // Idle: the browser has no page to load, and nothing it does by itself may reach the relay. The opener sees every
+    // host the browser asks for before the relay rule decides (nothing is hidden by `BACKGROUND_HOSTS`).
+    tokio::time::sleep(Duration::from_secs(IDLE_SECONDS)).await;
+    let asked: Vec<String> = opened.lock().unwrap().clone();
+    eprintln!("hosts the browser asked the relay for: {asked:?}");
+    assert!(asked.contains(&format!("127.0.0.1:{port}")), "the page's host was relayed: {asked:?}");
+    let own = format!("127.0.0.1:{port}");
+    let strangers: Vec<&String> = asked.iter().filter(|h| **h != own).collect();
+    assert!(strangers.is_empty(), "the browser asked for hosts of its own after {IDLE_SECONDS} s: {strangers:?}");
     let _ = ws.close().await;
     lb.close();
 }

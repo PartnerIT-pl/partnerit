@@ -261,7 +261,7 @@ directory, files for a file chooser only from the session's staging directory; a
 closed. Which connections the core opens (its relay rule): a host of a site approved in the session passes; a host of
 the same site (the same registrable domain by the public-suffix list) passes too, by the owner's decision of
 2026-12-13, so with `example.com` approved `static.example.com` passes, while with `a.github.io` approved `b.github.io`
-does not; Chromium's own background hosts are refused without a question; a host whose address is loopback, private,
+does not; Chromium's own automatic connections are switched off where it is started, and the background hosts that still get through are refused without a question; a host whose address is loopback, private,
 link-local or carrier-grade NAT is refused, judged on the address the core resolved, even for a same-site name; every
 other host waits for your answer (the web question "host", once per host and session). When the window's link breaks,
 the session's calls are refused at once (`web_window_detached`); it never moves to the core's computer. The browser

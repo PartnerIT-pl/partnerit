@@ -141,6 +141,12 @@ impl LaunchOptions {
 }
 
 /// The switches of every start. No `--remote-debugging-port`, ever: the pipe is the only way in.
+///
+/// Chromium makes requests of its own, with no page asking for them. In the local-browser mode every one of them
+/// reaches the core's relay as a host the rule must decide about (`partnerit_web_tools::relay_rule`), so they are
+/// switched off here, at the source, instead of being listed as refused hosts. Measured with an idle browser and one
+/// approved page (Chromium 159 and 156, `tests/local.rs`): before, `www.google.com`, `accounts.google.com` and
+/// `clients2.google.com` were requested again and again. Every name below was looked up in the browser's binary.
 pub(crate) const SWITCHES: &[&str] = &[
     "--headless=new",
     "--remote-debugging-pipe",
@@ -150,20 +156,37 @@ pub(crate) const SWITCHES: &[&str] = &[
     "--disable-sync",
     "--password-store=basic",
     "--use-mock-keychain",
+    // Background networking of the browser itself: its update and variations checks, the component updater, the
+    // default apps, the extensions' own traffic.
     "--disable-background-networking",
     "--disable-component-update",
     "--disable-default-apps",
     "--disable-extensions",
-    "--disable-features=PasswordManagerOnboarding,AutofillServerCommunication,Translate,MediaRouter,OptimizationHints",
+    // Reports and pings a page or the browser sends on its own: hyperlink auditing (`<a ping>`), domain-reliability
+    // beacons, crash dumps; and the metrics switch, so that no usage reporting is started.
+    "--no-pings",
+    "--disable-domain-reliability",
+    "--disable-breakpad",
     "--metrics-recording-only",
+    // Features that fetch from Google: autofill's server, translation, the cast route discovery, optimisation hints,
+    // the network time query (`clients2.google.com/time`, seen idle) and the AI-mode eligibility check
+    // (`www.google.com/async/folae`, seen idle every few seconds).
+    "--disable-features=AutofillServerCommunication,Translate,MediaRouter,OptimizationHints,NetworkTimeServiceQuerying,AimEnabled",
+    // Chromium 159 and later: no list of the browser's Google accounts is fetched (`accounts.google.com/ListAccounts`,
+    // seen idle every few seconds) while the profile holds no Google cookie. Chromium 156 does not know the feature
+    // and still asks; the relay rule's background list is the net for it.
+    "--enable-features=SkipListAccountsWithoutGaiaCookies",
     "--mute-audio",
     // Larger than any view: the screencast is cut to the browser window's size; the view's size is set by emulation.
     "--window-size=3840,2160",
 ];
 
 /// The profile's preferences, written before the first start: no password manager, no leak check, no autofill, no
-/// sign-in, no welcome page.
-pub(crate) const PREFERENCES: &str = r#"{"credentials_enable_service":false,"profile":{"password_manager_enabled":false,"password_manager_leak_detection":false},"autofill":{"profile_enabled":false,"credit_card_enabled":false,"enabled":false},"signin":{"allowed":false},"browser":{"has_seen_welcome_page":true},"download":{"prompt_for_download":false}}"#;
+/// sign-in, no welcome page; and, against the browser's own requests: no search suggestions and no prediction of
+/// connections (`www.google.com:443` was pre-connected for the default search engine, idle, whenever either was on),
+/// no Safe Browsing lookups (they would be refused by the relay), and no sign-in at the next start either
+/// (`signin.allowed` is recomputed from `signin.allowed_on_next_startup` when the browser starts).
+pub(crate) const PREFERENCES: &str = r#"{"credentials_enable_service":false,"profile":{"password_manager_enabled":false,"password_manager_leak_detection":false},"autofill":{"profile_enabled":false,"credit_card_enabled":false,"enabled":false},"signin":{"allowed":false,"allowed_on_next_startup":false},"browser":{"has_seen_welcome_page":true},"download":{"prompt_for_download":false},"search":{"suggest_enabled":false},"net":{"network_prediction_options":2},"safebrowsing":{"enabled":false}}"#;
 
 /// The prefix of a session's profile directory under the profile root.
 pub const PROFILE_PREFIX: &str = "session-";
@@ -654,6 +677,17 @@ mod tests {
         let p: serde_json::Value = serde_json::from_str(PREFERENCES).unwrap();
         assert_eq!(p["credentials_enable_service"], false);
         assert_eq!(p["profile"]["password_manager_enabled"], false);
+        assert_eq!(p["signin"]["allowed_on_next_startup"], false);
+        assert_eq!(p["search"]["suggest_enabled"], false);
+        assert_eq!(p["net"]["network_prediction_options"], 2);
+        assert_eq!(p["safebrowsing"]["enabled"], false);
+    }
+
+    /// Chromium reads only the last `--disable-features` and the last `--enable-features`: each must appear once.
+    #[test]
+    fn the_feature_switches_are_single() {
+        assert_eq!(SWITCHES.iter().filter(|s| s.starts_with("--disable-features=")).count(), 1);
+        assert_eq!(SWITCHES.iter().filter(|s| s.starts_with("--enable-features=")).count(), 1);
     }
 
     #[test]

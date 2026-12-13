@@ -6,8 +6,11 @@
 //! In this order:
 //! 1. A host of an origin approved in the session (the agent's starting origin, an origin the person allowed in a
 //!    navigation question) passes, whatever its address: the managed network's own panels are the point.
-//! 2. Chromium's own background hosts ([`BACKGROUND_HOSTS`]) are refused quietly, without a question (the spike saw
-//!    26 requests to `accounts.google.com` that `--disable-background-networking` does not stop).
+//! 2. Chromium's own background hosts ([`BACKGROUND_HOSTS`]) are refused quietly, without a question. This is a safety
+//!    net: the browser is started with its automatic connections switched off (`partnerit_web::browser::SWITCHES`),
+//!    and `crates/web/tests/local.rs` asserts that an idle browser asks the relay for no host of its own; what is
+//!    left on the list is what some Chromium versions (156: `accounts.google.com`, `update.googleapis.com`) or
+//!    other browsers (Edge) still request.
 //! 3. Any other host whose address is not public (loopback, private, link-local, unique-local, CGNAT, unspecified,
 //!    multicast, reserved, documentation) is refused, without a question: the page cannot reach the jumphost's own
 //!    services or the managed network by a name of its own.
@@ -22,7 +25,8 @@
 
 use std::net::IpAddr;
 
-/// Chromium's own background endpoints: refused quietly unless the session approved one of them as an origin.
+/// Chromium's own background endpoints that can still get through the browser's switches: refused quietly unless the
+/// session approved one of them as an origin. A host is added here only after it was seen in a measured run.
 pub const BACKGROUND_HOSTS: &[&str] = &[
     "accounts.google.com",
     "clients1.google.com",
