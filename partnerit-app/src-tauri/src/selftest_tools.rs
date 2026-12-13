@@ -377,12 +377,16 @@ impl partnerit_auth::TokenStore for FileTokenStore {
 
     fn save(&self, token: &partnerit_link::Secret) -> Result<(), partnerit_auth::AuthError> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         let failed = |e: std::io::Error| partnerit_auth::AuthError::Storage(format!("{:?}", e.kind()));
         if let Some(dir) = self.0.parent() {
             std::fs::create_dir_all(dir).map_err(failed)?;
         }
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&self.0).map_err(failed)?;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        // Windows: the file keeps the access list of the self-test's directory.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut f = o.open(&self.0).map_err(failed)?;
         f.write_all(token.expose().as_bytes()).map_err(failed)
     }
 

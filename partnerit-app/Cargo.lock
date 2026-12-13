@@ -3794,6 +3794,7 @@ dependencies = [
  "partnerit-core",
  "partnerit-i18n",
  "partnerit-link",
+ "partnerit-pipe",
  "partnerit-services",
  "partnerit-ssh",
  "serde",

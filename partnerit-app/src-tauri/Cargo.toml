@@ -53,6 +53,10 @@ tauri = { version = "2", features = ["macos-proxy"] }
 # The self-test stops its own core (kill).
 libc = "0.2"
 
+# Windows: the self-test stops its own core through the core's stop event.
+[target.'cfg(windows)'.dependencies]
+partnerit-pipe = { path = "../crates/pipe" }
+
 # A second start of the window focuses the first one and exits (job-8vg.27, see `single_instance` in main.rs). On Linux the
 # plugin uses the D-Bus session bus (zbus, already in the tree through the key ring) and starts normally without one.
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]

@@ -1153,6 +1153,32 @@ pub fn queue_of(kind: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(unix)]
+fn ask_to_stop(_dir: &Path, pid: u32) -> Result<(), String> {
+    // SAFETY: kill takes plain integers; the lock in this window's own private directory names its own core.
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    }
+    Ok(())
+}
+
+/// Windows: the stop event named after the core's pipe (`partnerit-core stop` does the same); a core that has not named
+/// its pipe yet is waited for.
+#[cfg(windows)]
+fn ask_to_stop(dir: &Path, pid: u32) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + STOP_TIME_LIMIT;
+    loop {
+        match probe(dir).map_err(|e| e.to_string())? {
+            Holder::None => return Ok(()),
+            Holder::Ready { socket, .. } => {
+                return partnerit_pipe::Event::set(&partnerit_link::start::stop_event_name(&socket)).map_err(|e| format!("the core (pid {pid}) could not be asked to stop: {e}"));
+            }
+            Holder::Starting { .. } if std::time::Instant::now() >= deadline => return Err(format!("the core (pid {pid}) did not name its pipe within {STOP_TIME_LIMIT:?}")),
+            Holder::Starting { .. } => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
 /// What is left of a core of these places: (processes, socket present). A running core is one process.
 pub fn leftovers(places: &Places) -> (usize, bool) {
     let Ok(dir) = places.lock_dir() else { return (0, false) };
@@ -1163,18 +1189,16 @@ pub fn leftovers(places: &Places) -> (usize, bool) {
     }
 }
 
-/// Stops the core of these places (SIGTERM to the process that holds its lock) and waits until it has ended. The
-/// tests and the self-test stop their own cores this way; the installed window never stops the account's core.
+/// Stops the core of these places (SIGTERM to the process that holds its lock; on Windows the core's stop event) and
+/// waits until it has ended. The tests and the self-test stop their own cores this way; the installed window never
+/// stops the account's core.
 pub fn stop_core(places: &Places) -> Result<(), String> {
     let dir = places.lock_dir().map_err(|e| e.to_string())?;
     let pid = match probe(&dir).map_err(|e| e.to_string())? {
         Holder::None => return Ok(()),
         h => h.pid().ok_or("the core's process cannot be seen from here")?,
     };
-    // SAFETY: kill takes plain integers; the lock in this window's own private directory names its own core.
-    unsafe {
-        libc::kill(pid as libc::pid_t, libc::SIGTERM);
-    }
+    ask_to_stop(&dir, pid)?;
     let deadline = std::time::Instant::now() + STOP_TIME_LIMIT;
     while !matches!(probe(&dir), Ok(Holder::None)) {
         if std::time::Instant::now() >= deadline {

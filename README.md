@@ -44,7 +44,9 @@ in progress: built and tested against local test containers, never run against a
 real web panel. There is no Windows build of the window to install yet. The PartnerIT core runs on Windows (tested on a
 Windows 11 virtual machine): it starts on demand, listens on a named pipe only the account can open, runs its terminals
 on ConPTY, and its SSH password prompt works over a named pipe too. The agents' connection to the core is built on
-named pipes there as well, but launching an agent on Windows is not implemented yet and is refused with that reason. The window on Windows is in progress. The macOS image
+named pipes there as well, but launching an agent on Windows is not implemented yet and is refused with that reason. The window built on Windows starts its local core or attaches to the running one, and
+its SSH sessions work: on the test machine it connected to an SSH server, ran a command and the audit log recorded it.
+Packaging the window for Windows is in progress. The macOS image
 has not been tested on a Mac.
 
 ## What it does
