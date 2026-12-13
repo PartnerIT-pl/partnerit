@@ -105,6 +105,21 @@ impl WebSettings {
 // ---------------------------------------------------------------------------------------------------------------
 // Sessions
 
+/// A download the user chose to keep: finished, in the session's download directory, until the session ends. The window
+/// fetches it to the workstation (`files.get`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptDownload {
+    /// The browser's identifier of the download, unique within the session.
+    pub id: String,
+    /// The file's name (no path).
+    pub name: String,
+    pub path: PathBuf,
+    pub size: u64,
+}
+
+/// Told, with the session's name, when a kept download has finished.
+pub type DownloadListener = Arc<dyn Fn(&str, &KeptDownload) + Send + Sync>;
+
 /// One web session of the agents.
 pub struct Session {
     pub(crate) ctx: Arc<WebCtx>,
@@ -123,6 +138,11 @@ pub struct Session {
     user_edits: Mutex<Vec<ElementInfo>>,
     downloads: PathBuf,
     refused_downloads: Mutex<HashSet<String>>,
+    kept_downloads: Mutex<Vec<KeptDownload>>,
+    /// The user's answer to each download's question (`true`: keep), by the browser's id.
+    download_decisions: Mutex<HashMap<String, bool>>,
+    /// Downloads that finished before the user answered, by id: kept or removed when the answer comes.
+    finished_downloads: Mutex<HashMap<String, PathBuf>>,
     cleaned: AtomicBool,
     /// Why the application ends the session, set before it closes the browser (the end watcher writes it).
     end_note: Mutex<Option<String>>,
@@ -132,6 +152,16 @@ pub struct Session {
 impl Session {
     pub fn name(&self) -> String {
         self.ctx.name()
+    }
+
+    /// The downloads the user kept that have finished, oldest first.
+    pub fn kept_downloads(&self) -> Vec<KeptDownload> {
+        self.kept_downloads.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// One kept download by its id.
+    pub fn kept_download(&self, id: &str) -> Option<KeptDownload> {
+        self.kept_downloads.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|d| d.id == id).cloned()
     }
 
     pub fn id(&self) -> u64 {
@@ -267,6 +297,7 @@ pub struct WebManager {
     changes: watch::Sender<u64>,
     sweep: SweepReport,
     watchers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    download_listener: Mutex<Option<DownloadListener>>,
 }
 
 fn make_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
@@ -356,6 +387,7 @@ impl WebManager {
             changes: watch::channel(0).0,
             sweep,
             watchers: Mutex::new(Vec::new()),
+            download_listener: Mutex::new(None),
         })
     }
 
@@ -404,6 +436,20 @@ impl WebManager {
 
     fn by_name(&self, name: &str) -> Option<Arc<Session>> {
         self.all().into_iter().find(|s| s.name() == name)
+    }
+
+    /// Records a file that crossed the link (`file_transfer`: direction, name, size, outcome; never the content). A
+    /// session that is gone is recorded without its key.
+    pub fn record_file_transfer(&self, session: &str, data: Value) {
+        match self.by_name(session) {
+            Some(s) => record_with(&self.audit, &s.ctx.user_context(), &s.name(), "file_transfer", data),
+            None => record_with(&self.audit, &partnerit_audit::Context::default(), session, "file_transfer", data),
+        }
+    }
+
+    /// Sets who is told when a kept download has finished (the window shows it and fetches it).
+    pub fn set_download_listener(&self, listener: DownloadListener) {
+        *self.download_listener.lock().unwrap_or_else(|p| p.into_inner()) = Some(listener);
     }
 
     /// The named session, for the window.
@@ -710,6 +756,9 @@ impl WebManager {
             user_edits: Mutex::new(Vec::new()),
             downloads,
             refused_downloads: Mutex::new(HashSet::new()),
+            kept_downloads: Mutex::new(Vec::new()),
+            download_decisions: Mutex::new(HashMap::new()),
+            finished_downloads: Mutex::new(HashMap::new()),
             cleaned: AtomicBool::new(false),
             end_note: Mutex::new(None),
             tasks: Mutex::new(Vec::new()),
@@ -857,6 +906,16 @@ impl WebManager {
                     }
                 }
                 record(&self.audit, &s.ctx, "web_download", json!({"outcome": if refused { "removed" } else if completed { "completed" } else { "failed" }}));
+                if let (false, true, Some(p)) = (refused, completed, path) {
+                    // A small download can finish before the user has answered: it waits for the answer.
+                    let decided = s.download_decisions.lock().unwrap_or_else(|p| p.into_inner()).get(&id).copied();
+                    match decided {
+                        Some(true) => self.keep_download(s, id, p),
+                        _ => {
+                            s.finished_downloads.lock().unwrap_or_else(|p| p.into_inner()).insert(id, p);
+                        }
+                    }
+                }
             }
             SessionEvent::Certificate(c) => {
                 if let Some(m) = self.me.upgrade() {
@@ -982,6 +1041,21 @@ impl WebManager {
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_file_chooser", json!({"outcome": outcome, "files": files.len()}));
     }
 
+    /// A finished download the user kept: listed for the window, which is told.
+    fn keep_download(&self, s: &Arc<Session>, id: String, path: PathBuf) {
+        let kept = KeptDownload {
+            id,
+            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            size: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+            path,
+        };
+        s.kept_downloads.lock().unwrap_or_else(|p| p.into_inner()).push(kept.clone());
+        let listener = self.download_listener.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(listener) = listener {
+            listener(&s.name(), &kept);
+        }
+    }
+
     async fn ask_download(&self, s: &Arc<Session>, id: String, url: String, suggested_name: String) {
         let origin = origin_of(&url).unwrap_or_default();
         let q = DownloadQuestion { session: s.name(), origin: origin.clone(), url: url.clone(), suggested_name };
@@ -990,9 +1064,23 @@ impl WebManager {
             Some(DownloadAnswer::Refuse) => (false, "refused"),
             None => (false, "timed_out"),
         };
-        if !keep {
-            s.refused_downloads.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone());
-            let _ = s.web.cancel_download(&id).await;
+        s.download_decisions.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), keep);
+        let finished = s.finished_downloads.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+        if keep {
+            if let Some(path) = finished {
+                self.keep_download(s, id.clone(), path);
+            }
+        } else {
+            match finished {
+                // It finished before the answer: the file goes now.
+                Some(path) => {
+                    let _ = std::fs::remove_file(path);
+                }
+                None => {
+                    s.refused_downloads.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone());
+                    let _ = s.web.cancel_download(&id).await;
+                }
+            }
         }
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_download", json!({"origin": origin, "url": url, "outcome": outcome}));
     }

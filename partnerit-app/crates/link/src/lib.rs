@@ -50,6 +50,7 @@
 
 mod conn;
 mod core;
+pub mod files;
 mod flow;
 pub mod frame;
 mod handshake;

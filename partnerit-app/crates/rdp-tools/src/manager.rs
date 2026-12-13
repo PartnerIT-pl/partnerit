@@ -1266,6 +1266,34 @@ impl RdpManager {
         s.rdp.input_from_user(events).await.map_err(|e| Fail::new(code::NOT_AVAILABLE, "input_failed", e.message()).with("session", json!(s.name())))
     }
 
+    /// The person's clipboard text for the session, from the window. Only while the agents are paused, like input
+    /// (`not_paused`); the text passes secret detection first (`clipboard_secret`, an incident and an audit record
+    /// with the rule), then it becomes the session's next paste. The audit record carries the length, never the text.
+    pub async fn user_clipboard_set(&self, name: &str, text: &str) -> Result<(), Fail> {
+        let Some(s) = self.by_name(name) else {
+            return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no RDP session '{}'.", shown(name))));
+        };
+        if !s.paused() {
+            return Err(Fail::new(code::BUSY, "not_paused", "The agents control this session: take control (pause) before sending the clipboard.").with("session", json!(s.name())));
+        }
+        if let Err(rule) = partnerit_desktop_tools::clipboard::check_to_session(&self.audit, &self.incidents, &s.ctx, text, partnerit_desktop_tools::guard::POWERSHELL) {
+            return Err(Fail::new(code::BLOCKED, "clipboard_secret", format!("The clipboard text holds a secret (rule {rule}); nothing was sent.")).with("rule", json!(rule)));
+        }
+        s.ctx.note_send();
+        s.rdp.set_clipboard_text(text).await.map_err(clipboard_fail)
+    }
+
+    /// The text the session last copied, for the person's window (it may wait a moment for a fetch in flight); `None`
+    /// when the session has not copied text. Recorded by its length.
+    pub async fn user_clipboard_get(&self, name: &str) -> Result<Option<String>, Fail> {
+        let Some(s) = self.by_name(name) else {
+            return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no RDP session '{}'.", shown(name))));
+        };
+        let text = s.rdp.clipboard_text(Duration::from_secs(2)).await.map_err(clipboard_fail)?;
+        partnerit_desktop_tools::clipboard::record_from_session(&self.audit, &s.ctx, text.as_ref().map(|t| t.chars().count()).unwrap_or(0));
+        Ok(text)
+    }
+
     /// The user ends the session from the window, whoever holds it (the page asks for confirmation first): keys
     /// released, the connection closed, the directory removed, the lease forgotten. False when there is no such
     /// session.
@@ -1704,6 +1732,14 @@ impl TrustDecision for Trust {
 
     fn remember(&self, target: &Target, fingerprint: &Fingerprint) {
         let _ = self.store.set(target, fingerprint);
+    }
+}
+
+/// A clipboard operation of the session that failed: its own message, never the text.
+fn clipboard_fail(e: partnerit_rdp::SessionError) -> Fail {
+    match e {
+        partnerit_rdp::SessionError::TooLarge { limit } => Fail::new(code::USAGE, "too_large", format!("The clipboard text is larger than the limit of {limit} bytes.")).with("limit", json!(limit)),
+        other => Fail::new(code::BUSY, "clipboard_failed", format!("The clipboard could not be used: {}", other.message())),
     }
 }
 

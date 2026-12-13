@@ -24,6 +24,10 @@ pub enum Request {
     Relay(OpenStream),
     /// `view.open`: a desktop view as a frame stream.
     View(OpenView),
+    /// `files.put`: a file of the window's computer comes to the core, as a byte stream (`files.rs`).
+    Put(OpenStream),
+    /// `files.get`: a file of the core goes to the window's computer, as a byte stream (`files.rs`).
+    Get(OpenStream),
 }
 
 impl fmt::Debug for Request {
@@ -33,6 +37,8 @@ impl fmt::Debug for Request {
             Request::Attach(o) => write!(f, "Attach({} bytes of params)", o.params.get().len()),
             Request::Relay(o) => write!(f, "Relay({} bytes of params)", o.params.get().len()),
             Request::View(o) => write!(f, "View({} bytes of params)", o.params.get().len()),
+            Request::Put(o) => write!(f, "Put({} bytes of params)", o.params.get().len()),
+            Request::Get(o) => write!(f, "Get({} bytes of params)", o.params.get().len()),
         }
     }
 }
@@ -397,6 +403,8 @@ pub(crate) fn on_message(conn: &Arc<Conn>, payload: &[u8]) {
         }
         "terminal.attach" => Request::Attach(OpenStream { params: params.to_owned(), reply: Reply::new(conn, id), terminal: true }),
         "relay.open" => Request::Relay(OpenStream { params: params.to_owned(), reply: Reply::new(conn, id), terminal: false }),
+        "files.put" => Request::Put(OpenStream { params: params.to_owned(), reply: Reply::new(conn, id), terminal: false }),
+        "files.get" => Request::Get(OpenStream { params: params.to_owned(), reply: Reply::new(conn, id), terminal: false }),
         "view.open" => Request::View(OpenView { params: params.to_owned(), reply: Reply::new(conn, id) }),
         _ => {
             conn.log(&format!("unknown method {method}"));

@@ -109,6 +109,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | `tmux_rdp_*` | RDP compiled into the application: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and a Windows 11 virtual machine (local account); not against Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC compiled into the application, directly or through an SSH tunnel | in progress: tested against TigerVNC, never against a macOS or Windows VNC server |
 | `tmux_web_*` | a browser in the window for a system's web panels, driven by the agents with the same guards | in progress: tested against local test pages only |
+| Files and clipboard over the link | a file of your computer goes to a web session of the core for its file chooser, a kept web download comes to your computer, and the clipboard text of RDP, VNC and display sessions goes both ways; text going to a session passes secret detection, and a file or a clipboard text is recorded by its name and size or its length, never its content | in progress: the link's `files.put` and `files.get` (in pieces with the link's credit, 256 MiB at most, an interrupted transfer leaves no partial file), the core's side, the window's commands (`files_put`, `files_get`, `files_cancel` and the event `file-transfer`) and the clipboard commands are built and tested without a browser; the dialogs (choosing, saving, progress, the refusal texts) are not built, and the transfer was not run through a real web session and a link between two computers |
 | Display sessions | programs with a graphical interface that an agent or the person starts on a core the window reaches over SSH, WSS or RDP appear in a desktop the core owns (TigerVNC `Xvnc` on Linux), read by the core's own VNC client | in progress: the core's side works on Linux (tested with Xvnc on this workstation); the window does not show them yet and the Windows source is not built |
 | `tmux_display_*` | an agent starts a program with a window in its conversation's display session, sees it in screenshots with a grid and operates it, with the same lease, guards, approval gate and audit as the RDP and VNC tools | in progress: works on Linux against `Xvnc` in the core's tests; not yet run by an agent CLI, and the window does not list the programs' terminals yet |
 | Sessions panel | who holds which session, the last command, background jobs, pausing the agents to take the keyboard | works for SSH, RDP, VNC and web sessions |
@@ -234,7 +235,10 @@ that is removed when the session ends. Every site new to a session, a certificat
 HTTP login are questions in the window, and their answers never reach the agent. The agents read the page as text and
 click, type, select and answer dialogs; a click on Delete and the like waits for the approval panel with a picture of
 the element; secrets on a page are redacted and recorded. "Show page" opens the page in a tab where you can take
-control (Ctrl+Shift+D). A page's file chooser and downloads are refused. Tested on Linux against local test pages only.
+control (Ctrl+Shift+D). A page's file chooser and a download are questions: a file you choose goes over the link to the core
+(up to 256 MiB, in pieces, one audit record per file, never its content) and a download you keep is fetched to your
+computer. In progress: the commands of the core and of the window are built and tested; the dialogs that ask and show
+them are not built yet. Tested on Linux against local test pages only.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-browser-dark.png">

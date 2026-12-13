@@ -24,7 +24,7 @@ pub mod mask;
 pub mod responder;
 pub mod tools;
 
-pub use manager::{default_name, find_element, Session, SessionInfo, WaitFor, WebManager, WebSettings};
+pub use manager::{default_name, find_element, DownloadListener, KeptDownload, Session, SessionInfo, WaitFor, WebManager, WebSettings};
 pub use partnerit_desktop_tools::{code, Fail};
 pub use responder::*;
 pub use tools::{register_tools, TOOL_NAMES};

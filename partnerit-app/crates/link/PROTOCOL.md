@@ -286,7 +286,7 @@ link.
 Requests carry an `id` and get exactly one reply with the same `id`, with `result` or `error`. Replies may come in
 another order than the requests. Notifications carry no `id` and get no reply.
 
-The window's requests: `ui.call`, `ui.subscribe`, `terminal.attach`, `relay.open`, `view.open`. Its notification:
+The window's requests: `ui.call`, `ui.subscribe`, `terminal.attach`, `relay.open`, `view.open`, `files.put`, `files.get`. Its notification:
 `answer`. The core's notifications: `question`, `withdrawn` (section 5.5) and `closing`.
 
 `closing {reason, data}` comes right before the core ends the link on purpose, so the window learns why:
@@ -332,6 +332,18 @@ list: the key leaves `authorized_windows`, the revocation is an audit record (`w
 and is listed for the next window that attaches, and the core closes the link at its next sweep (within seconds). It
 answers `{revoked}`, false when the key was no longer accepted; `unpair_failed` when `authorized_windows` could not be
 written. A next link with that key must pair again.
+
+The **clipboard** text of RDP, VNC and display sessions travels as commands in both directions:
+`rdp_clipboard_set`, `vnc_clipboard_set` and `display_clipboard_set` (`{name, text}`, answering `{replaced}`: the
+characters the session could not take, which RFB cut text, being Latin-1, gets as `?`) put the person's text on the
+session's clipboard, and `rdp_clipboard_get`, `vnc_clipboard_get` and `display_clipboard_get` (`{name}`, answering
+`{text}`, `null` when the session has copied none) read what it last copied. Text going to a session passes secret
+detection like every other text that reaches a session: a secret refuses it with `clipboard_secret` (`data.rule`; an
+incident and an audit record `clipboard_blocked`, without the text). An RDP or VNC session takes it only while the agents
+are paused (`session_failed`, `data.kind` `not_paused`); a text above the session's limit is refused with
+`clipboard_too_large` (`data.limit`). The audit records `clipboard_set`, `clipboard_blocked` and `clipboard_read` carry the
+text's length, never the text; the text is in these commands' arguments and results and nowhere else. The RDP worker's
+drive is not a clipboard and is not reachable.
 
 ### 5.2 Events
 
@@ -528,12 +540,42 @@ its `proxy_url`. It accepts `CONNECT` and absolute-form plain-http requests for 
 relay per connection, and answers everything else `403` (`502` when the core cannot open the relay) with a small HTML page
 in the window's language that holds no text of the request.
 
+### 5.8 Files
+
+`files.put` and `files.get` open a byte stream (section 5.3) that carries one file, in DATA frames of at most 64 KiB,
+metered by CREDIT (section 7): a slow link slows the sender and neither end holds a file in memory. The file's size is
+stated when the stream opens, and the receiver takes exactly that many bytes. Files cross for a web session of the core
+(the web file chooser and web downloads); the core's RDP worker drive is never reachable by these requests.
+
+**`files.put {session, name, size}`**: a file of the window's computer goes to the core. `name` is a plain file name
+(no path separator, no control character, at most 255 bytes, not `.` or `..`), `size` the number of bytes. The core
+answers `{"channel":N,"result":{"id":"u1"}}`, `id` naming the upload; the window then sends exactly `size` bytes as DATA
+and waits. The core ends the stream with CLOSE and its verdict: `{"ok":true,"id","name","size"}` when every byte arrived
+(the upload then answers the web session's file chooser, `web_files_answer`), or `{"ok":false,"error":"<code>"}` when
+the transfer did not finish. The core writes the file as `<name>.part` and renames it only when it is whole, so an
+interrupted transfer (the window sends CLOSE, the link ends, more bytes arrive than stated, a disk error) leaves no file.
+
+**`files.get {session, id}`**: the window fetches a download the person kept in the web session (`web_downloads` lists
+them; the event `web-download` announces a finished one). The core answers `{"channel":N,"result":{"name","size"}}`,
+sends exactly `size` bytes as DATA and ends the stream with CLOSE `{"ok":true}`, or `{"ok":false,"error":"<code>"}` when
+the file could not be read to its end. The window writes `<destination>.part` and renames it when the file is whole.
+
+**Refusals.** A refused request is answered with an `api` error (section 4) and opens no channel: `file_too_large`
+(`data.limit` 268435456 bytes, 256 MiB, and `data.size`), `file_name_invalid`, `too_many_uploads` (16 at once for one
+session), `file_not_found` (no such download, or the file is gone), `session_failed` with `data.kind` `no_session`, and
+the login gate's refusals. The window checks the size and the name itself before it asks. Failures after the stream
+opened are the verdict's `error`: `transfer_interrupted`, `transfer_size_mismatch`, `transfer_local_error`.
+
+**Audit.** The core writes one record `file_transfer` for every file, completed or not: `direction` (`to_core`,
+`from_core`), `name`, `size`, the session and the `outcome` (`completed`, `interrupted`, `refused`) with a `code` for the
+last two. Never the content. The window logs no name or content either (section 8).
+
 ## 6. Scheduling
 
 Each end writes its frames in three tiers; a tier is served only when the tiers above it have nothing ready:
 
 1. **control**: every frame on channel 0, and CREDIT and ACK of every channel;
-2. **streams**: terminal bytes and paints, relay bytes, event lines, input on a view, and the CLOSE of those channels;
+2. **streams**: terminal bytes and paints, relay bytes, file bytes, event lines, input on a view, and the CLOSE of those channels;
 3. **frames**: the messages of desktop views, channel by channel in turn.
 
 Within a tier frames keep the order in which they were queued. So the reply that opens a channel always precedes the

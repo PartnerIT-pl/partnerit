@@ -106,3 +106,64 @@ fn a_remote_link_gives_the_terminals_the_persons_display_session_which_the_windo
     });
     core.stop();
 }
+
+/// A visibly fake token of the shape a code host issues, assembled at run time so the source holds no such string.
+fn fake_token() -> String {
+    ["gh", "p_", &"FaKeClIpB0aRd".repeat(3)].concat()
+}
+
+#[test]
+fn the_persons_clipboard_text_reaches_a_display_session_through_secret_detection_and_the_audit_holds_no_text() {
+    let core = Core::start(Default::default());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    rt::block_on(async {
+        let desktop = serde_json::value::to_raw_value(&json!({"DISPLAY": ":0"})).unwrap();
+        let (_, window, _questions) = link_as(&socket, &key, Transport::Ssh, Some(&desktop)).await.unwrap();
+        let (opened, _) = output_of(&window, "true").await;
+        if let Some(why) = opened.get("display_unavailable") {
+            println!("SKIP of the display session: {}", why["detail"]);
+            return;
+        }
+        // Plain text goes; the session takes ASCII as it is.
+        let sent = call(&window, "display_clipboard_set", json!({"name": "display-person", "text": "lunch at noon"})).await;
+        assert_eq!(sent, json!({"replaced": 0}));
+        // A secret is refused with its rule, and what the session copied is readable.
+        let token = fake_token();
+        let refused = window
+            .call("display_clipboard_set", &serde_json::value::to_raw_value(&json!({"name": "display-person", "text": format!("export TOKEN={token}")})).unwrap())
+            .await
+            .unwrap_err();
+        let partnerit_link::CallError::Api { code, data } = refused else { panic!("{refused:?}") };
+        assert_eq!(code, "clipboard_secret");
+        assert!(data["rule"].as_str().is_some_and(|r| !r.is_empty()), "{data}");
+        let got = call(&window, "display_clipboard_get", json!({"name": "display-person"})).await;
+        assert!(got.get("text").is_some(), "{got}");
+        // A session that is not there.
+        let missing = window.call("display_clipboard_set", &serde_json::value::to_raw_value(&json!({"name": "display-none", "text": "x"})).unwrap()).await.unwrap_err();
+        assert!(matches!(missing, partnerit_link::CallError::Api { ref code, .. } if code == "session_failed"), "{missing:?}");
+
+        // The records carry the length and the rule, never the text.
+        let data_dir = core.data.clone();
+        for _ in 0..100 {
+            if !records(&data_dir, "clipboard_blocked").is_empty() && !records(&data_dir, "clipboard_set").is_empty() && !records(&data_dir, "clipboard_read").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let blocked = records(&data_dir, "clipboard_blocked");
+        assert_eq!(blocked.len(), 1, "{blocked:?}");
+        assert_eq!((blocked[0]["data"]["direction"].as_str(), blocked[0]["data"]["category"].as_str()), (Some("to_session"), Some("secret")));
+        let set = records(&data_dir, "clipboard_set");
+        assert_eq!(set[0]["data"]["length"], json!("lunch at noon".len()), "{set:?}");
+        assert_eq!(records(&data_dir, "clipboard_read").len(), 1);
+        let whole = std::fs::read_dir(data_dir.join("standalone/audit"))
+            .unwrap()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
+            .collect::<String>();
+        assert!(!whole.contains(&token) && !whole.contains("lunch at noon"), "no clipboard text is in the audit log");
+    });
+    core.stop();
+}

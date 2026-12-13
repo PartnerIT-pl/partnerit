@@ -45,10 +45,10 @@
 //! - `ask_user`: `message` (the agent's words, already checked for secrets), `conversation` (the asking conversation's
 //!   identifier).
 //!
-//! `file_chooser` and `download` are not questions in this version (decision of 8.3, documented in `web.rs`): the
-//! responder does not override the library's defaults, so a page's file chooser and a download are refused without
-//! asking, and `partnerit-web-tools` records the refusal (`web_file_chooser`, `web_download` with `outcome:
-//! "refused"`). A page that needs a local file has no way to get it from the window yet.
+//! `file_chooser` (`multiple`) and `download` (`url`, `suggested_name`) are questions too. They are answered by their
+//! own commands (`web_files_answer`, `web_download_answer`, `files.rs`), not by `web_prompt_answer`, which only refuses
+//! them (`refuse` or `cancel`). A file chooser is answered with files the window has sent over the link (`files.put`);
+//! a kept download is fetched to the workstation by the window (`files.get`).
 //!
 //! # Where the secrets go
 //!
@@ -66,9 +66,10 @@
 
 use partnerit_web::SecretKind;
 use partnerit_web_tools::{
-    Answer, AuthAnswer, AuthQuestion, CertificateAnswer, CertificateQuestion, OriginAnswer, OriginQuestion, Secret, SecretAnswer, SecretQuestion, UserAnswer,
-    UserRequest, WebResponder,
+    Answer, AuthAnswer, AuthQuestion, CertificateAnswer, CertificateQuestion, DownloadAnswer, DownloadQuestion, FileAnswer, FileQuestion, OriginAnswer,
+    OriginQuestion, Secret, SecretAnswer, SecretQuestion, UserAnswer, UserRequest, WebResponder,
 };
+use std::path::PathBuf;
 use serde::{Deserialize, Deserializer, Serialize};
 use crate::operator::OperatorSlot;
 use partnerit_approvals::Operator;
@@ -123,6 +124,12 @@ pub struct WebQuestionView {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// `file_chooser`: the page accepts several files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multiple: Option<bool>,
+    /// `download`: the file's name as the site suggests it (the page's own text).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_name: Option<String>,
 }
 
 /// The whole queue, as the page gets it.
@@ -188,6 +195,8 @@ enum Reply {
     Secret(oneshot::Sender<SecretAnswer>),
     Auth(oneshot::Sender<AuthAnswer>),
     User(oneshot::Sender<UserAnswer>),
+    Files(oneshot::Sender<FileAnswer>),
+    Download(oneshot::Sender<DownloadAnswer>),
 }
 
 impl Reply {
@@ -199,6 +208,8 @@ impl Reply {
             Reply::Secret(tx) => drop(tx.send(SecretAnswer::Cancel)),
             Reply::Auth(tx) => drop(tx.send(AuthAnswer::Cancel)),
             Reply::User(tx) => drop(tx.send(UserAnswer::Declined)),
+            Reply::Files(tx) => drop(tx.send(FileAnswer::Refuse)),
+            Reply::Download(tx) => drop(tx.send(DownloadAnswer::Refuse)),
         }
     }
 }
@@ -331,6 +342,9 @@ impl WindowWebPrompts {
                     | (Reply::Auth(_), C::Cancel, false, false)
                     | (Reply::Auth(_), C::Text, true, true)
                     | (Reply::User(_), C::Done | C::Declined | C::Cancel, false, false)
+                    // The files and the download are answered by `answer_files` and `answer_download`; the plain
+                    // answer only refuses them.
+                    | (Reply::Files(_) | Reply::Download(_), C::Refuse | C::Cancel, false, false)
             );
             if !ok {
                 return Err(AnswerError::WrongKind);
@@ -348,7 +362,46 @@ impl WindowWebPrompts {
                     _ => AuthAnswer::Cancel,
                 })),
                 Reply::User(tx) => drop(tx.send(if choice == C::Done { UserAnswer::Done } else { UserAnswer::Declined })),
+                Reply::Files(tx) => drop(tx.send(FileAnswer::Refuse)),
+                Reply::Download(tx) => drop(tx.send(DownloadAnswer::Refuse)),
             }
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// The session and the number of files a file chooser question accepts (`None` for another kind of question or
+    /// one that is gone).
+    pub fn file_question(&self, id: u64) -> Option<(String, bool)> {
+        let inner = self.lock();
+        inner.waiting.iter().find(|w| w.view.id == id && matches!(w.reply, Reply::Files(_))).map(|w| (w.view.session.clone(), w.view.multiple.unwrap_or(false)))
+    }
+
+    /// The user chose files for a file chooser: `paths` are files of the core that the window sent (`files.rs`).
+    pub fn answer_files(&self, id: u64, paths: Vec<PathBuf>) -> Result<(), AnswerError> {
+        {
+            let mut inner = self.lock();
+            let i = inner.waiting.iter().position(|w| w.view.id == id).ok_or(AnswerError::NotFound)?;
+            if !matches!(inner.waiting[i].reply, Reply::Files(_)) {
+                return Err(AnswerError::WrongKind);
+            }
+            let Reply::Files(tx) = inner.waiting.remove(i).reply else { unreachable!("checked above") };
+            drop(tx.send(FileAnswer::Files(paths)));
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// The user's answer to a download's question: keep it or not.
+    pub fn answer_download(&self, id: u64, keep: bool) -> Result<(), AnswerError> {
+        {
+            let mut inner = self.lock();
+            let i = inner.waiting.iter().position(|w| w.view.id == id).ok_or(AnswerError::NotFound)?;
+            if !matches!(inner.waiting[i].reply, Reply::Download(_)) {
+                return Err(AnswerError::WrongKind);
+            }
+            let Reply::Download(tx) = inner.waiting.remove(i).reply else { unreachable!("checked above") };
+            drop(tx.send(if keep { DownloadAnswer::Keep } else { DownloadAnswer::Refuse }));
         }
         self.changed();
         Ok(())
@@ -468,7 +521,28 @@ impl WebResponder for WindowWebPrompts {
         self.ask(view, Reply::User, UserAnswer::Declined)
     }
 
-    // `file_chooser` and `download` keep the trait's defaults: refused without asking (see the module documentation).
+    fn file_chooser(&self, q: FileQuestion) -> Answer<FileAnswer> {
+        let view = WebQuestionView {
+            kind: "file_chooser",
+            session: q.session,
+            origin: q.origin,
+            multiple: Some(q.multiple),
+            ..WebQuestionView::default()
+        };
+        self.ask(view, Reply::Files, FileAnswer::Refuse)
+    }
+
+    fn download(&self, q: DownloadQuestion) -> Answer<DownloadAnswer> {
+        let view = WebQuestionView {
+            kind: "download",
+            session: q.session,
+            origin: q.origin,
+            url: Some(q.url),
+            suggested_name: Some(q.suggested_name),
+            ..WebQuestionView::default()
+        };
+        self.ask(view, Reply::Download, DownloadAnswer::Refuse)
+    }
 }
 
 #[cfg(test)]
@@ -611,6 +685,37 @@ mod tests {
         assert!(p.view().questions.is_empty());
         assert!(matches!(p.secret(secret()).await, SecretAnswer::Cancel), "nothing is asked after the end");
         assert!(p.view().questions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_file_chooser_and_a_download_are_questions_with_their_own_answers() {
+        let (p, _) = prompts();
+        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), multiple: true });
+        let q = p.view().questions[0].clone();
+        assert_eq!((q.kind, q.session.as_str(), q.multiple), ("file_chooser", "ai-web-panel", Some(true)));
+        assert_eq!(p.file_question(q.id), Some(("ai-web-panel".to_string(), true)));
+        assert_eq!(p.answer(q.id, WebChoice::Allow, None, None).unwrap_err(), AnswerError::WrongKind, "files are not allowed by a plain answer");
+        assert_eq!(p.answer_download(q.id, true).unwrap_err(), AnswerError::WrongKind, "a download answer does not answer a chooser");
+        p.answer_files(q.id, vec![PathBuf::from("/run/uploads/u1/report.txt")]).unwrap();
+        assert_eq!(f.await, FileAnswer::Files(vec![PathBuf::from("/run/uploads/u1/report.txt")]));
+        assert_eq!(p.file_question(q.id), None, "answered once");
+
+        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), multiple: false });
+        let id = p.view().questions[0].id;
+        p.answer(id, WebChoice::Refuse, None, None).unwrap();
+        assert_eq!(f.await, FileAnswer::Refuse);
+
+        let d = p.download(DownloadQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), url: "https://panel.example.test/export".into(), suggested_name: "export.csv".into() });
+        let q = p.view().questions[0].clone();
+        assert_eq!((q.kind, q.url.as_deref(), q.suggested_name.as_deref()), ("download", Some("https://panel.example.test/export"), Some("export.csv")));
+        assert_eq!(p.answer_files(q.id, Vec::new()).unwrap_err(), AnswerError::WrongKind);
+        p.answer_download(q.id, true).unwrap();
+        assert_eq!(d.await, DownloadAnswer::Keep);
+
+        let d = p.download(DownloadQuestion { session: "ai-web-panel".into(), origin: "o".into(), url: "u".into(), suggested_name: "n".into() });
+        p.cancel_all();
+        assert_eq!(d.await, DownloadAnswer::Refuse, "the end of the login refuses it");
+        assert_eq!(p.answer_download(99, true).unwrap_err(), AnswerError::NotFound);
     }
 
     #[test]

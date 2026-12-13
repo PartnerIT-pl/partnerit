@@ -16,6 +16,7 @@
 //! - [`responder`]: the shape of the human's answer to a password question ([`PasswordAnswer`]).
 //! - [`tool`]: argument helpers of the tool layer.
 
+pub mod clipboard;
 pub mod ctx;
 pub mod fail;
 pub mod gate;

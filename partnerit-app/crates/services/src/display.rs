@@ -649,6 +649,51 @@ pub async fn display_view_input(services: &Arc<Services>, name: String, events: 
     Ok(skipped)
 }
 
+/// The audit context of the person's own clipboard use in a display session: the user, the session by its name.
+fn clipboard_context(services: &Services) -> partnerit_audit::Context {
+    partnerit_audit::Context { user_id: Some(services.user_label()), ..partnerit_audit::Context::default() }
+}
+
+/// The person's text for the display session's clipboard (`clipboard.rs`): checked for secrets, then sent. The audit
+/// records carry the length only. A display session has no sign of agent control to wait for, like its input.
+pub async fn display_clipboard_set(services: &Arc<Services>, name: String, text: String) -> Result<crate::clipboard::ClipboardSent, ApiError> {
+    use partnerit_desktop_tools::ctx::record_with;
+    let l = layer(services)?;
+    let s = l.session(&name).ok_or_else(|| no_session(&name))?;
+    s.shown().map_err(|e| e.to_api())?;
+    let r = services.require()?;
+    let context = clipboard_context(services);
+    let length = text.chars().count();
+    if let Some(rule) = partnerit_desktop_tools::clipboard::secret_rule(&text, partnerit_desktop_tools::guard::ANY_SHELL) {
+        record_with(r.audit(), &context, &name, "clipboard_blocked", json!({"direction": "to_session", "category": "secret", "rule": rule, "length": length}));
+        return Err(ApiError::with("clipboard_secret", json!({ "rule": rule })));
+    }
+    let sent = s.vnc().set_clipboard_text(&text).await.map_err(|e| match e {
+        partnerit_vnc::SessionError::TooLarge { limit } => ApiError::with("clipboard_too_large", json!({ "limit": limit })),
+        other => ApiError::with("session_failed", json!({ "kind": "clipboard_failed", "detail": other.message() })),
+    })?;
+    record_with(r.audit(), &context, &name, "clipboard_set", json!({"direction": "to_session", "length": length}));
+    Ok(crate::clipboard::ClipboardSent { replaced: sent.replaced })
+}
+
+/// The text the display session last copied (`clipboard.rs`).
+pub async fn display_clipboard_get(services: &Arc<Services>, name: String) -> Result<crate::clipboard::ClipboardText, ApiError> {
+    let l = layer(services)?;
+    let s = l.session(&name).ok_or_else(|| no_session(&name))?;
+    let text = s
+        .vnc()
+        .clipboard_text()
+        .map_err(|e| match e {
+            partnerit_vnc::SessionError::TooLarge { limit } => ApiError::with("clipboard_too_large", json!({ "limit": limit })),
+            other => ApiError::with("session_failed", json!({ "kind": "clipboard_failed", "detail": other.message() })),
+        })?
+        .map(|c| c.text);
+    let r = services.require()?;
+    let length = text.as_ref().map(|t| t.chars().count()).unwrap_or(0);
+    partnerit_desktop_tools::ctx::record_with(r.audit(), &clipboard_context(services), &name, "clipboard_read", json!({"direction": "from_session", "length": length}));
+    Ok(crate::clipboard::ClipboardText { text })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

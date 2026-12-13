@@ -24,17 +24,23 @@
 //!   ([`crate::work_mode`]); after a change has been answered the core stops.
 //! - `ui.call` of an `auth.*` command goes to the core's login ([`crate::login::call`]), never to the services'
 //!   commands: the services' command table has no such name, so an agent's MCP call cannot reach them.
+//! - `files.put {session, name, size}` receives a file of the window's computer for a web session's file chooser,
+//!   `files.get {session, id}` sends a download the person kept in a web session to the window: byte streams of
+//!   `partnerit_link::files`, with an audit record per file (`partnerit_services::files`). The core ends each stream with
+//!   a CLOSE that carries its verdict (`{ok, ...}`); a request that is refused (a file above the limit, a bad name, no
+//!   such session or download) is answered with its error and no stream.
 //! - `relay.open {target: "server"}` opens a TCP connection to the configured server's host and port (the window's
 //!   login view talks TLS to the server through it; the core sees ciphertext only). Every other target, and any other
 //!   parameter, is refused with `relay_refused`; so is every relay of a core in the standalone mode.
 
 use crate::login::{self, Login};
 use partnerit_client::{AttachOptions, Output};
+use partnerit_link::files::{receive_file, send_file};
 use partnerit_link::{ByteSender, CoreView, FrameSender, OpenStream, OpenView, PushError, Request, Requests, StreamItem, ViewEvent, ViewMessage};
 use partnerit_services::dispatch::Commands;
 use partnerit_services::error::ApiError;
 use partnerit_services::ui::{Frame, FrameSink, SinkClosed};
-use partnerit_services::{display, rdp_view, rt, vnc_view, web_view};
+use partnerit_services::{display, files, rdp_view, rt, vnc_view, web_view};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -124,6 +130,8 @@ pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode
                 Request::Attach(open) => attach(&commands, open).await,
                 Request::View(open) => view(&commands, open).await,
                 Request::Relay(open) => relay(login.as_deref().map(Login::server_address), open).await,
+                Request::Put(open) => put(&commands, open).await,
+                Request::Get(open) => get(&commands, open).await,
             }
         });
     }
@@ -208,6 +216,84 @@ async fn relay(server: Option<Option<(String, u16)>>, open: OpenStream) {
     }
     sender.close(None);
     let _ = writing.await;
+}
+
+// ---- files
+
+fn verdict(value: Value) -> Box<serde_json::value::RawValue> {
+    serde_json::value::to_raw_value(&value).expect("serialises")
+}
+
+/// `files.put {session, name, size}`: the window sends a file for the web session `session`. The reply carries the
+/// upload's `id`; the window then sends exactly `size` bytes; the stream ends with CLOSE `{ok: true, id, name, size}`,
+/// or `{ok: false, error}` when the transfer did not finish (no file is left then). The id answers the session's file
+/// chooser (`web_files_answer`).
+async fn put(commands: &Commands, open: OpenStream) {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Params {
+        session: String,
+        name: String,
+        size: u64,
+    }
+    let p: Params = match serde_json::from_str(open.params.get()) {
+        Ok(p) => p,
+        Err(e) => {
+            let e = invalid(e);
+            return open.refuse(e.code, e.data);
+        }
+    };
+    let services = &commands.services;
+    let plan = match files::begin_put(services, &p.session, &p.name, p.size) {
+        Ok(plan) => plan,
+        Err(e) => return open.refuse(e.code, e.data),
+    };
+    let mut stream = open.accept(&verdict(json!({ "id": plan.id })));
+    match receive_file(&mut stream.receiver, &plan.path, p.size, &mut |_| {}).await {
+        Ok(()) => {
+            files::finish_put(services, &p.session, &plan.id, &p.name, p.size);
+            stream.sender.close(Some(&json!({ "ok": true, "id": plan.id, "name": p.name, "size": p.size })));
+        }
+        Err(e) => {
+            files::abort_put(services, &p.session, &plan.id, &p.name, p.size, e.code());
+            stream.sender.close(Some(&json!({ "ok": false, "error": e.code() })));
+        }
+    }
+}
+
+/// `files.get {session, id}`: the window fetches a download the person kept in the web session `session` (`web_downloads`
+/// lists them). The reply carries `{name, size}`; the core then sends exactly `size` bytes and ends the stream with CLOSE
+/// `{ok: true}`, or `{ok: false, error}` when the file could not be read to its end.
+async fn get(commands: &Commands, open: OpenStream) {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Params {
+        session: String,
+        id: String,
+    }
+    let p: Params = match serde_json::from_str(open.params.get()) {
+        Ok(p) => p,
+        Err(e) => {
+            let e = invalid(e);
+            return open.refuse(e.code, e.data);
+        }
+    };
+    let services = &commands.services;
+    let plan = match files::begin_get(services, &p.session, &p.id) {
+        Ok(plan) => plan,
+        Err(e) => return open.refuse(e.code, e.data),
+    };
+    let stream = open.accept(&verdict(json!({ "name": plan.name, "size": plan.size })));
+    match send_file(&stream.sender, &plan.path, plan.size, &mut |_| {}).await {
+        Ok(()) => {
+            files::finish_get(services, &p.session, &plan, Ok(()));
+            stream.sender.close(Some(&json!({ "ok": true })));
+        }
+        Err(e) => {
+            files::finish_get(services, &p.session, &plan, Err(e.code()));
+            stream.sender.close(Some(&json!({ "ok": false, "error": e.code() })));
+        }
+    }
 }
 
 fn invalid(e: serde_json::Error) -> ApiError {

@@ -94,6 +94,15 @@ pub const COMMANDS: &[&str] = &[
     "web_user_tab_close",
     "web_user_tab_new",
     "web_status",
+    "web_files_answer",
+    "web_download_answer",
+    "web_downloads",
+    "rdp_clipboard_set",
+    "rdp_clipboard_get",
+    "vnc_clipboard_set",
+    "vnc_clipboard_get",
+    "display_clipboard_set",
+    "display_clipboard_get",
     "approval_picture",
     "web_view_open",
     "web_view_ack",
@@ -174,6 +183,18 @@ struct Name {
 #[derive(Deserialize)]
 struct View {
     view: u64,
+}
+
+#[derive(Deserialize)]
+struct SessionName {
+    session: String,
+}
+
+/// The text of a `*_clipboard_set`.
+#[derive(Deserialize)]
+struct Text {
+    name: String,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -412,6 +433,40 @@ impl Commands {
                 done(web::web_user_tab_new(s, a.name, a.url).await)
             }
             "web_status" => ok(web::web_status(s)),
+            "web_files_answer" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u64,
+                    uploads: Vec<String>,
+                }
+                let a: A = args(raw)?;
+                done(crate::files::web_files_answer(s, a.id, a.uploads))
+            }
+            "web_download_answer" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u64,
+                    keep: bool,
+                }
+                let a: A = args(raw)?;
+                done(crate::files::web_download_answer(s, a.id, a.keep))
+            }
+            "web_downloads" => done(crate::files::web_downloads(s, args::<SessionName>(raw)?.session)),
+            "rdp_clipboard_set" => {
+                let a: Text = args(raw)?;
+                done(crate::clipboard::rdp_clipboard_set(s, a.name, a.text).await)
+            }
+            "rdp_clipboard_get" => done(crate::clipboard::rdp_clipboard_get(s, args::<Name>(raw)?.name).await),
+            "vnc_clipboard_set" => {
+                let a: Text = args(raw)?;
+                done(crate::clipboard::vnc_clipboard_set(s, a.name, a.text).await)
+            }
+            "vnc_clipboard_get" => done(crate::clipboard::vnc_clipboard_get(s, args::<Name>(raw)?.name).await),
+            "display_clipboard_set" => {
+                let a: Text = args(raw)?;
+                done(display::display_clipboard_set(s, a.name, a.text).await)
+            }
+            "display_clipboard_get" => done(display::display_clipboard_get(s, args::<Name>(raw)?.name).await),
             "approval_picture" => {
                 let png = web::approval_picture(s, args::<Id>(raw)?.id)?;
                 ok(json!({ "png": base64::engine::general_purpose::STANDARD.encode(png) }))
@@ -592,13 +647,13 @@ mod tests {
     }
 
     /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
-    /// `unknown_command`), the list has the 91 commands of the window, and a name outside it is unknown.
+    /// `unknown_command`), the list has the 102 commands of the window, and a name outside it is unknown.
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 91);
+        assert_eq!(COMMANDS.len(), 102);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 91);
+        assert_eq!(unique.len(), 102);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

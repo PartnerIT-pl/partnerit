@@ -143,6 +143,19 @@ impl WindowEnd {
         self.open_bytes("relay.open", params, false).await
     }
 
+    /// Opens a transfer of a file of this computer to the core (`files.put {session, name, size}`): the core's result,
+    /// then a byte stream to send the file's bytes on (`files::send_file`). The core ends the stream with CLOSE and its
+    /// verdict (`PROTOCOL.md` 5.8).
+    pub async fn files_put(&self, params: &RawValue) -> Result<(Box<RawValue>, ByteStream), CallError> {
+        self.open_bytes("files.put", params, false).await
+    }
+
+    /// Opens a transfer of a file of the core to this computer (`files.get {session, id}`): the core's result (the
+    /// file's name and size), then the byte stream its bytes come on (`files::receive_file`).
+    pub async fn files_get(&self, params: &RawValue) -> Result<(Box<RawValue>, ByteStream), CallError> {
+        self.open_bytes("files.get", params, false).await
+    }
+
     /// Opens a desktop view (`view.open`).
     pub async fn view(&self, params: &RawValue) -> Result<(Box<RawValue>, WindowView), CallError> {
         let (tx, rx) = mpsc::unbounded_channel();

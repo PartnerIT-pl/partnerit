@@ -11,6 +11,7 @@ mod core_link;
 mod cores;
 mod desktop_theme;
 mod error;
+mod files;
 mod forward;
 mod links;
 mod login_view;
@@ -98,6 +99,9 @@ macro_rules! commands {
             views::display_view_ack,
             views::display_view_close,
             views::display_view_input,
+            files::files_put,
+            files::files_get,
+            files::files_cancel,
             links::core_question_answer,
             links::core_questions_open,
             ssh_link::ssh_link_prompt_answer,
@@ -148,7 +152,7 @@ fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 }
 
 fn main() {
-    let builder = single_instance(tauri::Builder::default()).manage(Arc::new(terminals::Subscriptions::default())).manage(Arc::new(views::Views::default()));
+    let builder = single_instance(tauri::Builder::default()).manage(Arc::new(terminals::Subscriptions::default())).manage(Arc::new(views::Views::default())).manage(Arc::new(files::Transfers::default()));
     // The commands of the window, and the self-test build's test-only ones; the list is kept on one line because the
     // release check looks for the cfg line just before every line that names the module.
     #[cfg(feature = "ui-selftest")]

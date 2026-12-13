@@ -96,6 +96,8 @@ pub struct WebLayer {
     view_states: Mutex<HashMap<String, Arc<ViewState>>>,
     /// The parent of the profiles and the downloads, removed at the end.
     root: PathBuf,
+    /// The files the window sent for the file choosers (`files.rs`).
+    pub files: crate::files::FileStore,
 }
 
 /// The settings of the window: profiles and downloads under the runtime directory, known certificates under the data
@@ -117,7 +119,8 @@ impl WebLayer {
         let prompts = WindowWebPrompts::new(notify);
         let root = settings.runtime_dir.clone();
         let mgr = WebManager::new(audit, prompts.clone(), settings);
-        Ok(WebLayer { mgr, prompts, views: Views::default(), view_states: Mutex::new(HashMap::new()), root })
+        let files = crate::files::FileStore::new(root.join("uploads"));
+        Ok(WebLayer { mgr, prompts, views: Views::default(), view_states: Mutex::new(HashMap::new()), root, files })
     }
 
     /// The end of the login or of the window. Returns the number of sessions that were running.
@@ -126,6 +129,7 @@ impl WebLayer {
         self.views.close_all();
         let n = self.mgr.end_all(reason).await;
         self.view_states.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.files.clear();
         let _ = std::fs::remove_dir_all(&self.root);
         n
     }
@@ -138,6 +142,7 @@ impl WebLayer {
         self.views.close_all();
         let n = self.mgr.end_all(reason).await;
         self.view_states.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.files.clear();
         n
     }
 

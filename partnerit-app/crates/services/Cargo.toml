@@ -13,6 +13,7 @@ partnerit-audit = { path = "../audit" }
 partnerit-auth = { path = "../auth" }
 partnerit-beads = { path = "../beads" }
 partnerit-core-client = { path = "../core-client" }
+partnerit-desktop-tools = { path = "../desktop-tools" }
 partnerit-display-tools = { path = "../display-tools" }
 # The RFB sources of the display sessions (src/display.rs).
 partnerit-display = { path = "../display" }
@@ -22,6 +23,8 @@ partnerit-feed = { path = "../feed" }
 partnerit-gate = { path = "../gate" }
 partnerit-identity = { path = "../identity" }
 partnerit-kb-tools = { path = "../kb-tools" }
+# The limits and the checks of the files that cross the link (src/files.rs).
+partnerit-link = { path = "../link" }
 partnerit-lease = { path = "../lease" }
 partnerit-mcp = { path = "../mcp" }
 partnerit-rdp = { path = "../rdp" }

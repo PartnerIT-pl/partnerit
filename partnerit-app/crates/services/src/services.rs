@@ -878,6 +878,12 @@ impl Services {
             Arc::new(crate::web::WebLayer::new(audit.clone(), settings, move |view| ui::questions(&*ui, QuestionQueue::Web, view))?)
         };
         web.prompts.set_operator(self.operator.clone());
+        {
+            let ui = self.ui.clone();
+            web.mgr.set_download_listener(Arc::new(move |session, d| {
+                ui::emit(&*ui, crate::files::DOWNLOAD_EVENT, serde_json::json!({ "session": session, "id": d.id, "name": d.name, "size": d.size }));
+            }));
+        }
         web.mgr.set_approvals(approvals.clone());
         partnerit_web_tools::register_tools(host.registry(), &web.mgr).map_err(|e| format!("the web tools: {e:?}"))?;
 

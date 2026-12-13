@@ -654,7 +654,7 @@ export type VncChoice = 'text' | 'cancel'
 export interface WebQuestion {
   core?: string
   id: number
-  kind: 'origin' | 'certificate' | 'secret' | 'auth' | 'ask_user'
+  kind: 'origin' | 'certificate' | 'secret' | 'auth' | 'ask_user' | 'file_chooser' | 'download'
   /** The web session's name (`ai-web-...`). */
   session: string
   /** What the agent opened the session for. */
@@ -688,6 +688,58 @@ export interface WebQuestion {
   /** `ask_user`: the agent's words, already checked for secrets, and the asking conversation. */
   message?: string
   conversation?: string
+  /** `file_chooser`: the page accepts several files. Answered with `webFilesAnswer` (the files first go to the core with `filesPut`). */
+  multiple?: boolean
+  /** `download`: the file's name as the site suggests it (the page's own text); `url` is origin and path. Answered with `webDownloadAnswer`. */
+  suggested_name?: string
+}
+
+/** The progress and the end of one transfer of a file over the link: the event `file-transfer` (`listenCore`). */
+export interface FileTransfer {
+  /** The name the page gave the transfer. */
+  transfer: string
+  /** `put`: a file of this computer to the core; `get`: a download of the core to this computer. */
+  direction: 'put' | 'get'
+  name: string
+  /** The file's size in bytes; 0 for a `get` until the core has said it (the final event carries it). */
+  size: number
+  /** Bytes sent or received so far. */
+  sent: number
+  state: 'running' | 'done' | 'failed' | 'cancelled'
+  /** Set when `state` is `failed`: `file_too_large`, `file_name_invalid`, `not_a_file`, `destination_exists`, `too_many_uploads`,
+   * `file_not_found`, `session_failed`, `transfer_interrupted`, `transfer_size_mismatch`, `transfer_local_error`, `core_not_linked`. */
+  code?: string
+}
+
+/** A file of this computer the core took for a web session's file chooser. */
+export interface FilePut {
+  /** Answers the question: `webFilesAnswer(question, [id])`. */
+  id: string
+  name: string
+  size: number
+}
+
+export interface FileGot {
+  name: string
+  size: number
+}
+
+/** A web download the person kept and that has finished (`webDownloads`, the event `web-download`). */
+export interface WebDownload {
+  id: string
+  name: string
+  size: number
+}
+
+/** The event `web-download`: a kept download finished in `session`. */
+export interface WebDownloadReady extends WebDownload {
+  session: string
+}
+
+/** The result of a clipboard command that sends text to a session. */
+export interface ClipboardSent {
+  /** Characters the session could not take and got as `?` (RFB cut text is Latin-1); 0 for RDP. */
+  replaced: number
 }
 
 export interface WebPromptsView {
@@ -1014,6 +1066,28 @@ export const api = {
   /** `text` only for `prompt`; it is not recorded. */
   webDialogAnswer: (name: string, accept: boolean, text?: string, core?: string | null) => invoke<void>('web_dialog_answer', { name, accept, text, ...on(core) }),
   webStatus: () => invoke<WebStatus>('web_status'),
+  // Files over the link (src-tauri/src/files.rs, work package 9.11): `transfer` is a name the page gives the transfer;
+  // its progress is the event `file-transfer`. The dialogs that choose `path` and `dest` are the page's (9.11b).
+  /** Sends the file at `path` to the web session (`session`) of the core, for its question `file_chooser`. */
+  filesPut: (transfer: string, session: string, path: string, core?: string | null) => invoke<FilePut>('files_put', { transfer, session, path, ...on(core) }),
+  /** Fetches the kept download `id` of the web session into the file `dest`; an existing `dest` is refused unless `overwrite`. */
+  filesGet: (transfer: string, session: string, id: string, dest: string, overwrite?: boolean, core?: string | null) =>
+    invoke<FileGot>('files_get', { transfer, session, id, dest, overwrite, ...on(core) }),
+  filesCancel: (transfer: string, core?: string | null) => invoke<{ cancelled: boolean }>('files_cancel', { transfer, ...on(core) }),
+  /** Answers a `file_chooser` question with the uploads (`filesPut` results); an empty list refuses it. */
+  webFilesAnswer: (id: number, uploads: string[], core?: string | null) => invoke<void>('web_files_answer', { id, uploads, ...on(core) }),
+  /** Answers a `download` question: keep it (it is then fetched with `filesGet`) or not. */
+  webDownloadAnswer: (id: number, keep: boolean, core?: string | null) => invoke<void>('web_download_answer', { id, keep, ...on(core) }),
+  webDownloads: (session: string, core?: string | null) => invoke<WebDownload[]>('web_downloads', { session, ...on(core) }),
+  // The clipboard text of remote desktops, both ways (the core's commands: the text passes secret detection on its way
+  // to a session; `clipboard_secret`, `clipboard_too_large` and, for RDP and VNC, `session_failed` kind `not_paused`
+  // refuse it).
+  rdpClipboardSet: (name: string, text: string, core?: string | null) => invoke<ClipboardSent>('rdp_clipboard_set', { name, text, ...on(core) }),
+  rdpClipboardGet: (name: string, core?: string | null) => invoke<{ text: string | null }>('rdp_clipboard_get', { name, ...on(core) }),
+  vncClipboardSet: (name: string, text: string, core?: string | null) => invoke<ClipboardSent>('vnc_clipboard_set', { name, text, ...on(core) }),
+  vncClipboardGet: (name: string, core?: string | null) => invoke<{ text: string | null }>('vnc_clipboard_get', { name, ...on(core) }),
+  displayClipboardSet: (name: string, text: string, core?: string | null) => invoke<ClipboardSent>('display_clipboard_set', { name, text, ...on(core) }),
+  displayClipboardGet: (name: string, core?: string | null) => invoke<{ text: string | null }>('display_clipboard_get', { name, ...on(core) }),
   /** The PNG picture of the element a held web call is about. */
   approvalPicture: (id: string, core?: string) => invoke<ArrayBuffer>('approval_picture', { id, ...on(core) }),
   // The user's own navigation while in control (work package job-z9y; refused with `not_in_control` otherwise).
