@@ -38,6 +38,8 @@ pub mod link_ui;
 pub mod login;
 pub mod logind;
 pub mod places;
+#[cfg(windows)]
+mod rdp;
 pub mod requests;
 #[cfg(unix)]
 pub mod search_path;
@@ -126,6 +128,9 @@ pub struct Program {
     sweeping: JoinHandle<()>,
     stop: Arc<tokio::sync::Notify>,
     wss: wss::WssLinks,
+    /// For the RDP link ([`Program::serve_rdp_link`]).
+    #[cfg(windows)]
+    links: Links,
     _guard: partnerit_pty::socket::SocketGuard,
 }
 
@@ -236,8 +241,32 @@ impl Program {
             sessions: sessions.clone(),
         };
         let wss = wss::WssLinks::new(switches.wss, &wss_tls, &data_dir, &core, links.clone());
+        #[cfg(windows)]
+        let rdp_links = links.clone();
         let accepting = rt::spawn(accept_loop(listener, links));
-        Ok(Program { services, manager, ui, sessions, login, core, socket, accepting, sweeping, stop, wss, _guard: guard })
+        Ok(Program {
+            services,
+            manager,
+            ui,
+            sessions,
+            login,
+            core,
+            socket,
+            accepting,
+            sweeping,
+            stop,
+            wss,
+            #[cfg(windows)]
+            links: rdp_links,
+            _guard: guard,
+        })
+    }
+
+    /// Windows: serves the RDP link of this session from now on, a link at a time, for as long as the process runs
+    /// (`rdp`). Only for the account's core: the session has one link channel.
+    #[cfg(windows)]
+    pub fn serve_rdp_link(&self) {
+        rdp::spawn(self.links.clone());
     }
 
     /// Where the WSS connections the front listener hands over go ([`front::handoff::handed`] on Linux).

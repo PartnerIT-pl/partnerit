@@ -119,6 +119,7 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
        partnerit-core start [--state-dir <dir>] [settings]
        partnerit-core stop [--state-dir <dir>]
        partnerit-core pair [--state-dir <dir>]
+       partnerit-core pair --for <window key> [--state-dir <dir>] [settings]
        partnerit-core windows list [--data-dir <dir>]
        partnerit-core windows revoke <key> [--data-dir <dir>]
        partnerit-core config show [--on-demand] [settings]
@@ -171,6 +172,10 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
                        pairing_code file in the core's runtime directory and prints it; it replaces the code issued
                        before. Works with or without a running core. While a paired window is attached, a new
                        pairing must also be confirmed in that window.
+  pair --for <key>     The first RDP link of a window, run by the PowerShell worker that window starts in its own RDP
+                       connection: attaches to the core or starts it, as start does, and prints accepted when the core
+                       accepts that window key, code <code> with the valid pairing code (or a new one) otherwise, or
+                       unavailable. The window pairs with it inside the same RDP connection.
   windows list         Lists the window keys this core accepts, with their labels.
   windows revoke <key> Removes a window key (the whole key or at least its first 8 characters). The next link with
                        it is refused, a running core closes its current link within seconds, and the revocation is
@@ -181,7 +186,11 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
                        has (the files and the flags only).
 
   A core on Windows has no SSH transport (no stdio command): a window on this computer links it over its named pipe,
-  a window on another computer over RDP or WSS.
+  a window on another computer over WSS or over RDP. The account's core serves the RDP link of its own Windows
+  session: while an RDP client that registered the link channel PartnerIT::Link is connected to the session, the
+  link runs over that channel of the same connection. When the RDP connection ends, the session stays (disconnected,
+  not logged off), the core and its programs keep running, and the next RDP link resumes the window session. Nothing
+  is installed for the whole computer and nothing needs elevation.
 
   --verbose            Log connections and lifetime events (never terminal content).
   --version, --help
@@ -312,7 +321,6 @@ fn switch_flag(args: Vec<String>, flag: &str) -> (bool, Vec<String>) {
 }
 
 /// `flag <value>` taken out of `args`: the value, and the other arguments.
-#[cfg(unix)]
 fn text_flag(args: Vec<String>, flag: &str) -> Result<(Option<String>, Vec<String>), String> {
     let (mut value, mut rest) = (None, Vec::new());
     let mut it = args.into_iter();
@@ -459,6 +467,10 @@ fn exit_code(r: Result<(), String>) -> i32 {
 
 /// `partnerit-core pair [--state-dir <dir>]`: issues a pairing code and prints it.
 fn pair_main() -> i32 {
+    #[cfg(windows)]
+    if std::env::args_os().skip(2).any(|a| a == "--for") {
+        return pair_for_main();
+    }
     exit_code((|| {
         let (state_dir, rest) = dir_flag(args_after(2)?, "--state-dir")?;
         no_more(&rest)?;
@@ -470,6 +482,42 @@ fn pair_main() -> i32 {
         let minutes = partnerit_link::pairing::CODE_LIFETIME.as_secs() / 60;
         println!("{}", code.grouped().as_str());
         eprintln!("Type this code into the PartnerIT window within {minutes} minutes. It pairs one window, and five wrong attempts spend it.");
+        Ok(())
+    })())
+}
+
+/// `partnerit-core pair --for <window key> [--state-dir <dir>] [settings]` (Windows): the window's first RDP link. The
+/// PowerShell worker the window started in its own RDP connection runs it, so the window pairs inside that connection:
+/// the RDP logon is the proof, and the person types no code (as `stdio --pair-for` does over SSH). It attaches to the
+/// account's core or starts it detached, as `start` does, and prints one line: `accepted` when the core accepts that
+/// public key already, `code <pairing code>` with the core's valid pairing code (or a new one) otherwise, or
+/// `unavailable` when no code could be had. The worker hands the line to the window over the RDP connection's
+/// redirected drive and nothing keeps it here.
+#[cfg(windows)]
+fn pair_for_main() -> i32 {
+    exit_code((|| {
+        let (key, rest) = text_flag(args_after(2)?, "--for")?;
+        let key = key.as_deref().and_then(partnerit_link::WindowKey::from_text).ok_or("--for needs a window's public key")?;
+        let args = serve_args(rest)?;
+        let config = effective(&args, false).map_err(|e| format!("the configuration is not valid: {e}"))?;
+        let places = partnerit_core::places::Places::resolve(args.state_dir.clone(), config.data())?;
+        let program = std::env::current_exe().map_err(|e| format!("this program's path could not be read: {e}"))?;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let attached = rt
+            .block_on(partnerit_link::attach_or_start(&program, &places.link, &args.forwarded, partnerit_link::start::START_TIME_LIMIT))
+            .map_err(|e| format!("the core could not be started: {e}"))?;
+        let accepted = partnerit_link::WindowKeys::accepts(&partnerit_core::authorized::AuthorizedWindows::in_data_dir(&places.data_dir), &key);
+        if accepted {
+            println!("accepted");
+            return Ok(());
+        }
+        match partnerit_link::CodeFile::in_dir(&attached.pairing_dir).current_or_issue() {
+            Ok(code) => println!("code {}", code.as_str()),
+            Err(e) => {
+                log(&format!("the pairing code could not be issued: {e}"));
+                println!("unavailable");
+            }
+        }
         Ok(())
     })())
 }
@@ -669,6 +717,12 @@ fn serve_main() -> i32 {
     log(&format!("serving {} as {}", program.socket().display(), program.core().instance));
     // The account's core links itself to the front listener, which hands it the WSS connections of this account; a core
     // of the tests or of a development build never meets the system's front.
+    // The account's core on Windows serves the RDP link of its session; a test or development core leaves the session's
+    // one link channel alone.
+    #[cfg(windows)]
+    if places.link == partnerit_link::Places::Account {
+        program.serve_rdp_link();
+    }
     #[cfg(target_os = "linux")]
     if places.link == partnerit_link::Places::Account {
         use partnerit_core::front::handoff;
