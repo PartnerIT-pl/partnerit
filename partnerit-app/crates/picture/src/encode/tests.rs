@@ -73,6 +73,32 @@ impl Screen {
         }
     }
 
+    /// A line of subpixel text: each pixel of a glyph has its own level in each channel, so a tile has up to 65
+    /// colours, and the levels depend on the line, so a few lines together have more than 256.
+    fn subpixel_text(&mut self, x: usize, y: usize, n: usize, seed: u64) {
+        self.fill(x, y, n * 8, 16, BG);
+        let base = [(seed * 7 % 50) as u8, (seed * 13 % 50) as u8, (seed * 29 % 50) as u8];
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        for i in 0..n {
+            for gy in 2..14 {
+                for gx in 1..7 {
+                    let v = r.next();
+                    if v % 3 == 0 {
+                        continue;
+                    }
+                    let c = [0, 1, 2].map(|k| 100 + base[k] + ((v >> (8 + 2 * k)) % 4) as u8 * 30);
+                    self.fill(x + i * 8 + gx, y + gy, 1, 1, c);
+                }
+            }
+        }
+    }
+
+    fn subpixel_document(&mut self, top: usize, lines: usize, first: u64) {
+        for l in 0..lines {
+            self.subpixel_text(16, top + l * 16, (self.w - 32) / 8, first + l as u64);
+        }
+    }
+
     fn noise(&mut self, x: usize, y: usize, w: usize, h: usize, seed: u64) {
         let mut r = Rng(seed | 1);
         for yy in y..y + h {
@@ -91,6 +117,24 @@ fn update(enc: &mut Encoder, dec: &mut Decoder, s: &Screen) -> Encoded {
     let e = enc.encode(65);
     check(dec, &e);
     assert_eq!(dec.pixels(), &s.px[..], "the window's picture is the source's");
+    e
+}
+
+/// As [`update`], for text whose bands have more than 256 colours: no JPEG, and the window's picture is the source's
+/// but for a few pixels of rare colours, each drawn as the nearest frequent one.
+fn update_close(enc: &mut Encoder, dec: &mut Decoder, s: &Screen) -> Encoded {
+    enc.paint_frame(&s.px);
+    let e = enc.encode(65);
+    assert!(!formats(&e).contains(&FORMAT_JPEG), "{:?}", formats(&e));
+    check(dec, &e);
+    let (mut off, mut error) = (0usize, 0u64);
+    for (a, b) in dec.pixels().chunks_exact(4).zip(s.px.chunks_exact(4)) {
+        off += usize::from(a != b);
+        error += (0..3).map(|i| u64::from(a[i].abs_diff(b[i]))).sum::<u64>();
+    }
+    let n = s.px.len() / 4;
+    assert!(off * 20 < n, "{off} of {n} pixels differ");
+    assert!(error < (n * 3) as u64, "mean error {} per channel", error as f64 / (n * 3) as f64);
     e
 }
 
@@ -301,6 +345,70 @@ fn many_colours_go_as_jpeg_and_the_text_beside_them_stays_lossless() {
     let mut low = Encoder::new(640, 480);
     low.paint_frame(&s.px);
     assert!(low.encode(30).jpeg_bytes < e.jpeg_bytes);
+}
+
+#[test]
+fn subpixel_text_of_many_colours_is_palettes_and_a_photo_beside_it_is_jpeg() {
+    // The rectangle has more than 256 colours, each tile of text 65 at most: the text is palettes, reduced where a band
+    // has more than 256 colours (job-4lj.125).
+    let mut s = Screen::new(640, 480);
+    s.subpixel_document(0, 30, 1);
+    assert!(Indexed::of(&s.px).is_none(), "the picture has more than 256 colours");
+    let (mut enc, mut dec) = (Encoder::new(640, 480), Decoder::new());
+    let e = update_close(&mut enc, &mut dec, &s);
+    assert!(e.messages.len() <= 10, "one palette a band: {} messages", e.messages.len());
+    // A photo in a corner goes as JPEG, its own tiles only.
+    s.noise(400, 304, 192, 144, 5);
+    let e = encode_lossy(&mut enc, &s);
+    for m in &e.messages {
+        let h = Header::parse(m).unwrap();
+        if h.format == FORMAT_JPEG {
+            assert_eq!((h.x, h.y, h.width, h.height), (400, 304, 192, 144), "the photo's tiles alone");
+        }
+    }
+    assert!(formats(&e).contains(&FORMAT_JPEG));
+}
+
+#[test]
+fn a_scroll_of_subpixel_text_is_palettes_and_no_video() {
+    // A scroll's new lines change in every update; with subpixel text they went as JPEG and a half-page jump was taken
+    // for a video (job-4lj.125).
+    let mut s = Screen::new(800, 600);
+    let (mut enc, mut dec) = (Encoder::new(800, 600), Decoder::new());
+    for k in 1..16 {
+        s.subpixel_document(0, 37, k);
+        let e = update_close(&mut enc, &mut dec, &s);
+        if k > 1 {
+            assert_eq!(formats(&e)[0], FORMAT_COPY, "step {k}");
+        }
+    }
+}
+
+#[test]
+fn a_reduced_palette_keeps_the_frequent_colours_exact() {
+    // 300 colours: 200 frequent ones (4 pixels each) and 100 rare ones (1 pixel each), each rare one next to a frequent.
+    let mut px = Vec::new();
+    for i in 0..200u32 {
+        for _ in 0..4 {
+            px.extend_from_slice(&[i as u8, 0, 7, 255]);
+        }
+    }
+    for i in 0..100u32 {
+        px.extend_from_slice(&[i as u8, 1, 7, 255]);
+    }
+    assert!(Indexed::of(&px).is_none());
+    let (p, off) = Indexed::reduced(&px);
+    assert_eq!(off, 100 - 56, "the rare colours not kept, one pixel each");
+    assert_eq!(p.colours.len(), PALETTE_MAX);
+    for (k, idx) in p.indices.iter().enumerate() {
+        let c = p.colours[usize::from(*idx)];
+        let src = &px[k * 4..k * 4 + 3];
+        if k < 800 {
+            assert_eq!(&c[..], src, "a frequent colour is exact");
+        } else {
+            assert!((0..3).all(|i| c[i].abs_diff(src[i]) <= 1), "a rare colour is drawn as its nearest: {c:?} for {src:?}");
+        }
+    }
 }
 
 #[test]

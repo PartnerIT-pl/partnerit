@@ -94,8 +94,8 @@ pub struct Encoder {
     height: usize,
     /// The source's picture (RGBA).
     cur: Vec<u8>,
-    /// The picture the window holds, as source pixels (a rectangle sent as JPEG counts as its source: the window keeps
-    /// the JPEG's approximation until the source changes there, as it did before this package).
+    /// The picture the window holds, as source pixels (a rectangle sent as JPEG or as a reduced palette counts as its
+    /// source: the window keeps the approximation until the source changes there, as it did before this package).
     prev: Vec<u8>,
     damage: Vec<Rect>,
     key: bool,
@@ -573,52 +573,102 @@ impl Encoder {
         px
     }
 
-    /// A changed rectangle as messages: a palette when it has at most 256 colours. Otherwise a large rectangle is
-    /// looked at in bands of [`BAND`] rows and a band in cells of [`CELL`] columns, so a photo or a gradient in a
-    /// corner does not turn the text around it into JPEG (the spike coded whole damage rectangles; its first picture
-    /// was one rectangle). Neighbouring cells of one kind go together.
+    /// A changed rectangle (on the tile grid) as messages: a palette when it has at most 256 colours. Otherwise the
+    /// choice is made per tile (spike 9.10d, recommendation 3; job-4lj.125): a tile of many colours, or of many colours
+    /// none of which dominates, is a photo's or a video's ([`Encoder::picture_tile`]); the others are text and flat
+    /// colours. The photo tiles go as JPEG and the others as palettes ([`Encoder::few_colours`]), each kind joined into
+    /// rectangles as the changed tiles are. Before, a band of
+    /// 64 rows was cut in cells of 128 columns and a cell of more than 256 colours went as JPEG whole: a cell of
+    /// subpixel text has more (its tiles have 30-128 each), so the new lines of a scroll on a themed desktop went as
+    /// JPEG, 69 % of its bytes.
     fn encode_area(&self, r: Rect, quality: u8) -> Vec<(Rect, u8, Vec<u8>)> {
         if let Some(p) = Indexed::of(&self.pixels(r)) {
             return vec![(r, FORMAT_PALETTE, p.payload())];
         }
-        if r.height <= BAND && r.width <= CELL {
-            return vec![self.many_colours(r, quality)];
+        let (tw, th) = (r.width.div_ceil(TILE), r.height.div_ceil(TILE));
+        let mut many = vec![false; tw * th];
+        for ty in 0..th {
+            for tx in 0..tw {
+                let (x, y) = (r.x + tx * TILE, r.y + ty * TILE);
+                let t = Rect { x, y, width: TILE.min(r.x + r.width - x), height: TILE.min(r.y + r.height - y) };
+                many[ty * tw + tx] = self.picture_tile(t);
+            }
         }
-        let mut out = Vec::new();
-        for y in (r.y..r.y + r.height).step_by(BAND) {
-            let band = Rect { x: r.x, y, width: r.width, height: BAND.min(r.y + r.height - y) };
-            if let Some(p) = Indexed::of(&self.pixels(band)) {
-                out.push((band, FORMAT_PALETTE, p.payload()));
-                continue;
+        // A picture's tiles of few colours (a video's dark parts) would split it into many small JPEGs, each with its
+        // tables (about 600 bytes): a group of picture tiles that fills at least half of its bounding box is one JPEG
+        // of the box, as a video region is.
+        for (g, marked) in groups_of(&many, tw, th, r.width, r.height) {
+            let tiles: Vec<usize> = tiles_of(g, tw).collect();
+            if marked * 2 >= tiles.len() {
+                tiles.into_iter().for_each(|i| many[i] = true);
             }
-            let cells: Vec<(Rect, Option<Indexed>)> = (band.x..band.x + band.width)
-                .step_by(CELL)
-                .map(|x| {
-                    let c = Rect { x, y, width: CELL.min(band.x + band.width - x), height: band.height };
-                    (c, Indexed::of(&self.pixels(c)))
-                })
-                .collect();
-            let mut i = 0;
-            while i < cells.len() {
-                let few = cells[i].1.is_some();
-                let mut j = i + 1;
-                while j < cells.len() && cells[j].1.is_some() == few {
-                    j += 1;
-                }
-                let joined = Rect { x: cells[i].0.x, y, width: cells[j - 1].0.x + cells[j - 1].0.width - cells[i].0.x, height: band.height };
-                if !few {
-                    out.push(self.many_colours(joined, quality));
-                } else if let Some(p) = if j - i > 1 { Indexed::of(&self.pixels(joined)) } else { None } {
-                    out.push((joined, FORMAT_PALETTE, p.payload()));
-                } else {
-                    for (c, p) in &cells[i..j] {
-                        out.push((*c, FORMAT_PALETTE, p.as_ref().expect("a cell of few colours").payload()));
-                    }
-                }
-                i = j;
-            }
+        }
+        let at = |q: Rect| Rect { x: r.x + q.x, y: r.y + q.y, ..q };
+        let mut out: Vec<(Rect, u8, Vec<u8>)> = rects_of(&many, tw, th, r.width, r.height).into_iter().map(|q| self.many_colours(at(q), quality)).collect();
+        let few: Vec<bool> = many.iter().map(|m| !m).collect();
+        for q in rects_of(&few, tw, th, r.width, r.height) {
+            out.extend(self.few_colours(at(q), quality));
         }
         out
+    }
+
+    /// A rectangle of tiles of few colours as palettes: one when it has at most 256 colours, otherwise one per band of
+    /// [`BAND`] rows, exact when the band has at most 256 colours and reduced to 256 when it has more
+    /// ([`Indexed::reduced`]).
+    ///
+    /// Measured on the themed line scroll (job-4lj.125), a band of subpixel text 1104 x 64 pixels with 704-761 colours:
+    /// JPEG at quality 65 7.8 KB; exact palettes over runs of the tiles that one palette holds (13 runs) 15.6 KB, so
+    /// the scene cost 62 % more than with JPEG; a reduced palette 4.3-5.8 KB, with 1-3 % of the pixels off by 0.03-0.07
+    /// on average per channel (at most about 30, at the glyphs' edges), where JPEG blurs every glyph. The window keeps the
+    /// reduced picture until the source changes there, as it keeps a JPEG's. A band in which the reduction would change
+    /// more than one pixel in [`REDUCED_OFF_SHARE`] goes as JPEG.
+    fn few_colours(&self, r: Rect, quality: u8) -> Vec<(Rect, u8, Vec<u8>)> {
+        let px = self.pixels(r);
+        if let Some(p) = Indexed::of(&px) {
+            return vec![(r, FORMAT_PALETTE, p.payload())];
+        }
+        (r.y..r.y + r.height)
+            .step_by(BAND)
+            .map(|y| {
+                let band = Rect { x: r.x, y, width: r.width, height: BAND.min(r.y + r.height - y) };
+                let px = self.pixels(band);
+                if let Some(p) = Indexed::of(&px) {
+                    return (band, FORMAT_PALETTE, p.payload());
+                }
+                let (p, off) = Indexed::reduced(&px);
+                // A band in which the reduction would change many pixels is a picture's (the dark parts of a video
+                // have as few colours a tile as text, 65-128): JPEG, which also marks it for the video detection.
+                if off * REDUCED_OFF_SHARE > px.len() / 4 {
+                    return self.many_colours(band, quality);
+                }
+                (band, FORMAT_PALETTE, p.payload())
+            })
+            .collect()
+    }
+
+    /// A tile is a picture's (a photo, a video) when it has more than [`TILE_FEW`] colours, or more than
+    /// [`TILE_FLAT`] of which the 4 most frequent cover less than half of it. Measured on the recorded scenes
+    /// (job-4lj.125), changed tiles of 9-128 colours: in the themed desktop's text (subpixel) the 4 most frequent colours
+    /// cover at least 54 % of a tile (the background and the text's main shades); in the video 44 % of such tiles have
+    /// less than half (its dark parts), and as palettes the video's first updates, before it counts as a video, cost
+    /// three times as much as JPEG.
+    fn picture_tile(&self, r: Rect) -> bool {
+        let mut counts: HashMap<u32, u16, Colour> = HashMap::with_capacity_and_hasher(TILE_FEW + 1, Colour::default());
+        for y in r.y..r.y + r.height {
+            for p in self.cur[self.row(y, r.x, r.x + r.width)].chunks_exact(4) {
+                *counts.entry(u32::from_le_bytes([p[0], p[1], p[2], 0])).or_default() += 1;
+                if counts.len() > TILE_FEW {
+                    return true;
+                }
+            }
+        }
+        if counts.len() <= TILE_FLAT {
+            return false;
+        }
+        let mut n: Vec<u16> = counts.into_values().collect();
+        n.select_nth_unstable_by(3, |a, b| b.cmp(a));
+        let top: usize = n[..4].iter().map(|v| usize::from(*v)).sum();
+        top * 2 < r.width * r.height
     }
 
     /// A rectangle of more than 256 colours as a JPEG.
@@ -638,10 +688,43 @@ impl Encoder {
     }
 }
 
-/// The rows of a band in which a rectangle of many colours is looked at again.
+/// The rows of a band of tiles of few colours that has one palette when the whole rectangle needs more than one.
 const BAND: usize = 2 * BLOCK;
-/// The columns of a cell of such a band.
-const CELL: usize = 4 * BLOCK;
+/// A tile of at most this many colours goes as a palette. Measured on the recorded scenes (job-4lj.125): a changed tile
+/// of text has at most 64 colours on plain X11 and at most 128 with subpixel text on the themed desktop; 43 % of a
+/// video's tiles have more.
+const TILE_FEW: usize = 128;
+/// A tile of at most this many colours goes as a palette whatever their spread (a gradient's tile has a colour a row).
+const TILE_FLAT: usize = 32;
+/// A band of more than 256 colours goes as a reduced palette when at most one pixel in this many changes colour, as JPEG
+/// otherwise. On the themed scroll's text 1-3 % of the pixels change.
+const REDUCED_OFF_SHARE: usize = 10;
+
+/// The hash of the colour maps: a colour is one `u32`, and the default hasher (SipHash) made counting the colours of
+/// a band the largest part of the encode time.
+type Colour = std::hash::BuildHasherDefault<ColourHasher>;
+
+#[derive(Default)]
+struct ColourHasher(u64);
+
+impl Hasher for ColourHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        // A multiply spreads the colour into the high bits; the table's index is taken from the low bits, which alone
+        // would depend only on the colour's low byte, so the high half is folded into them.
+        let x = u64::from(v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = x ^ (x >> 32);
+    }
+}
 
 /// A fast hash of a row of pixels: a collision only costs a vote, since the band is compared exactly.
 fn row_hash(b: &[u8]) -> u64 {
@@ -779,6 +862,32 @@ impl Indexed {
             return None;
         }
         Some(Indexed { colours, indices })
+    }
+
+    /// Pixels of more than [`PALETTE_MAX`] colours as a palette of their most frequent colours, each other colour
+    /// drawn as the nearest of them (squared RGB distance). Text of few colours a tile (subpixel antialiasing) has its
+    /// background, its foreground and its common shades among them, so few pixels change, and little. Also the number
+    /// of pixels drawn in another colour.
+    fn reduced(px: &[u8]) -> (Indexed, usize) {
+        let key = |p: &[u8]| u32::from_le_bytes([p[0], p[1], p[2], 0]);
+        let mut counts: HashMap<u32, u32, Colour> = HashMap::default();
+        for p in px.chunks_exact(4) {
+            *counts.entry(key(p)).or_default() += 1;
+        }
+        let mut by_count: Vec<(u32, u32)> = counts.iter().map(|(c, n)| (*c, *n)).collect();
+        // The colour breaks ties, so the same pixels give the same palette.
+        by_count.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let colours: Vec<[u8; 3]> = by_count.iter().take(PALETTE_MAX).map(|(c, _)| { let b = c.to_le_bytes(); [b[0], b[1], b[2]] }).collect();
+        let mut index: HashMap<u32, u8, Colour> = colours.iter().enumerate().map(|(i, c)| (u32::from_le_bytes([c[0], c[1], c[2], 0]), i as u8)).collect();
+        for (c, _) in by_count.iter().skip(PALETTE_MAX) {
+            let b = c.to_le_bytes();
+            let d = |k: &[u8; 3]| (0..3).map(|i| (i32::from(k[i]) - i32::from(b[i])).pow(2)).sum::<i32>();
+            let (near, _) = colours.iter().enumerate().min_by_key(|(_, k)| d(k)).expect("a full palette");
+            index.insert(*c, near as u8);
+        }
+        let off = by_count.iter().skip(PALETTE_MAX).map(|(_, n)| *n as usize).sum();
+        let indices = px.chunks_exact(4).map(|p| index[&key(p)]).collect();
+        (Indexed { colours, indices }, off)
     }
 
     /// The payload of [`FORMAT_PALETTE`].

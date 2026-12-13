@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The picture coding of PartnerIT's desktop views: the core sends only what changed and reuses pixels the window already has (copies, a mirrored block cache), codes user interfaces losslessly as a palette plus deflate and uses JPEG only for many-coloured rectangles"
+description = "The picture coding of PartnerIT's desktop views: the core sends only what changed and reuses pixels the window already has (copies, a mirrored block cache), codes user interfaces as a palette plus deflate (exact, or a reduced palette for finely tinted text) and uses JPEG only for picture-like tiles"
 
 # Small on purpose: the services link it for RDP, VNC, display and web views, and its examples (the trace tool of the
 # netem rig, the fixtures of the window's decoder test) build without the rest of the application.

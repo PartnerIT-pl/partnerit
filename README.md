@@ -516,7 +516,7 @@ connection is direct and unencrypted, and names the SSH end for a tunnelled one.
 Each session has a row in the Sessions panel with these actions:
 
 - **View desktop** opens it in a tab, scaled down to fit. While the agents have control, nothing you type is sent.
-  Only what changed travels: text and flat areas exactly and compressed, a scrolled area as a copy of what the tab
+  Only what changed travels: text and flat areas exactly and compressed (finely tinted text of very many colours nearly exactly), a scrolled area as a copy of what the tab
   already shows plus the new lines, a closed menu or a window brought back from the pictures the tab keeps. Photos and
   video go as JPEG, coarser on a slow link so that typing and scrolling stay quick; they sharpen again with the next
   changes once the link allows. The tab's foot line shows the link's measurement (round trip, pictures a second,
@@ -958,7 +958,8 @@ unacknowledged, the pictures in flight stay within about one round trip of the l
 replaces those still waiting, and the page's mouse and keyboard go back on the same stream. The core keeps each view's
 previous picture (`crates/picture`; the web view decodes the browser's lossless screencast for it) and sends what
 changed: a copy inside the page's picture for a scroll, blocks the page keeps in a cache it mirrors, a palette through
-zlib for a rectangle of few colours, and JPEG only for one of many or for a region that keeps changing (a video, sent
+zlib for areas of few colours (text whose bands have more than 256 colours, as subpixel text has, gets a palette of its
+256 most frequent ones), and JPEG only for 16-pixel tiles of a photo or for a region that keeps changing (a video, sent
 as JPEG alone until it is still); numbered messages let the page notice a loss and
 ask for a key picture. The link measures its round trip and throughput and chooses each view's level, the JPEG quality
 from 65 up to 85 on a fast link and down to 45 on a slow one, predicting a level's size from the share of JPEG in the

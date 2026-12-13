@@ -11,8 +11,15 @@
 //!    RGBA) is sent as a reference to the slot. The core mirrors the cache exactly: it chooses the slots and tells the
 //!    window what to keep ([`FORMAT_STORE`]), and it keeps only the blocks' hashes;
 //! 4. **PALETTE**: a rectangle of at most 256 colours (user interfaces: flat colours and antialiased text) goes as a
-//!    palette and one index byte a pixel through zlib (deflate), lossless;
-//! 5. **JPEG** only for a rectangle of more colours (photos, video, gradients) at the view's quality. A region that
+//!    palette and one index byte a pixel through zlib (deflate), lossless. A rectangle of more colours is decided per
+//!    tile (job-4lj.125): a tile of at most 32 colours, or of at most 128 of which the 4 most frequent cover half of it
+//!    (text, also subpixel text, flat colours, a gradient's rows), goes as a palette, in bands of 64 rows. A band of
+//!    more than 256 colours (subpixel text) gets a palette of its 256 most frequent colours, each other colour drawn as
+//!    the nearest of them: on the themed scroll 1-3 % of the pixels change, by 0.03-0.07 per channel on average, and the
+//!    band costs 26-38 % less than as JPEG. When the reduction would change more than a tenth of a band, the band goes as
+//!    JPEG;
+//! 5. **JPEG** only for the tiles of a photo or a video, joined into rectangles (a group of them that fills half of its
+//!    bounding box as that box), at the view's quality. A region that
 //!    changed in most of the last updates and was sent as JPEG lately (a video) goes as one JPEG, without palette
 //!    attempts and without the cache, until it is still; its last picture then stays as the JPEG sent.
 //!
