@@ -4,10 +4,15 @@
 // an HTTP login, the agent's request to the user) and the
 // commands held for the user's approval (the approval panel), and the agent launches with their guard state. Read once, then replaced by the `ssh-prompts` and
 // `approvals` events. No typed answer is ever kept here: the password field's value goes straight to Rust.
-import { listen } from '@tauri-apps/api/event'
-import { reactive } from 'vue'
-import { isStandalone } from './state'
-import { api, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
+//
+// Several cores (src-tauri/src/links.rs): the questions and the held commands are kept per core, since every linked core
+// may ask, and shown together, each with its `core`, so the answer goes to the core that asked. The other lists
+// (sessions, agents, synchronisation, incidents) are the active core's: they are read again when another core becomes
+// active.
+import { reactive, watch } from 'vue'
+import { cores } from './cores'
+import { app, isStandalone } from './state'
+import { api, listenCore, listenShown, shownCore, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
 export interface Held {
   view: HoldView
@@ -104,9 +109,60 @@ export function forgetEnded(terminal: string): void {
   if (i >= 0) services.ended.splice(i, 1)
 }
 
-function setHolds(views: HoldView[]): void {
+/** What each core asks, by core id: the questions and the held commands (see the head of this file). */
+const asked = {
+  prompts: new Map<string, PromptsView>(),
+  rdp: new Map<string, RdpQuestion[]>(),
+  vnc: new Map<string, VncQuestion[]>(),
+  web: new Map<string, WebQuestion[]>(),
+  holds: new Map<string, Held[]>(),
+}
+
+/** Every core's items in one list, each with its core. */
+function merged<T extends { core?: string }>(by: Map<string, T[]>): T[] {
+  return [...by.entries()].flatMap(([core, items]) => items.map((item) => ({ ...item, core })))
+}
+
+function setPrompts(core: string, view: PromptsView): void {
+  asked.prompts.set(core, view)
+  const all = [...asked.prompts.entries()]
+  services.prompts = {
+    questions: all.flatMap(([c, v]) => v.questions.map((q) => ({ ...q, core: c }))),
+    notices: all.flatMap(([c, v]) => v.notices.map((n) => ({ ...n, core: c }))),
+  }
+}
+
+function setRdp(core: string, questions: RdpQuestion[]): void {
+  asked.rdp.set(core, questions)
+  services.rdpPrompts = merged(asked.rdp)
+}
+
+function setVnc(core: string, questions: VncQuestion[]): void {
+  asked.vnc.set(core, questions)
+  services.vncPrompts = merged(asked.vnc)
+}
+
+function setWeb(core: string, questions: WebQuestion[]): void {
+  asked.web.set(core, questions)
+  services.webPrompts = merged(asked.web)
+  forgetAnswered()
+}
+
+function setHolds(core: string, views: HoldView[]): void {
   const now = performance.now()
-  services.holds = views.map((view) => ({ view, received: now }))
+  asked.holds.set(core, views.map((view) => ({ view: { ...view, core }, received: now })))
+  services.holds = [...asked.holds.values()].flat()
+}
+
+/** A core whose link is not up asks nothing: its questions and held commands leave the page. */
+function forgetCore(core: string): void {
+  if (!asked.prompts.has(core) && !asked.rdp.has(core) && !asked.vnc.has(core) && !asked.web.has(core) && !asked.holds.has(core)) return
+  setPrompts(core, { questions: [], notices: [] })
+  setRdp(core, [])
+  setVnc(core, [])
+  setWeb(core, [])
+  setHolds(core, [])
+  for (const by of Object.values(asked)) by.delete(core)
 }
 
 /**
@@ -120,46 +176,74 @@ export function syncShown(): boolean {
 
 /** Subscribes first, then reads, so a change between the two is not lost. */
 export async function initServices(): Promise<void> {
-  await listen<PromptsView>('ssh-prompts', (e) => {
-    services.prompts = e.payload
-  })
-  await listen<RdpPromptsView>('rdp-prompts', (e) => {
-    services.rdpPrompts = e.payload.questions
-  })
-  await listen<VncPromptsView>('vnc-prompts', (e) => {
-    services.vncPrompts = e.payload.questions
-  })
-  await listen<WebPromptsView>('web-prompts', (e) => {
-    services.webPrompts = e.payload.questions
-    forgetAnswered()
-  })
-  await listen<HoldView[]>('approvals', (e) => setHolds(e.payload))
-  await listen<AgentView[]>('agents', (e) => {
-    services.agents = e.payload
+  await listenCore<PromptsView>('ssh-prompts', (view, core) => setPrompts(core, view))
+  await listenCore<RdpPromptsView>('rdp-prompts', (view, core) => setRdp(core, view.questions))
+  await listenCore<VncPromptsView>('vnc-prompts', (view, core) => setVnc(core, view.questions))
+  await listenCore<WebPromptsView>('web-prompts', (view, core) => setWeb(core, view.questions))
+  await listenCore<HoldView[]>('approvals', (views, core) => setHolds(core, views))
+  await listenShown<AgentView[]>('agents', (views) => {
+    services.agents = views
   })
   // Sent before the `agents` event that no longer lists the launch, so its last directory can still be read here.
-  await listen<AgentEnded>('agent_ended', (e) => {
-    forgetEnded(e.payload.terminal)
-    services.ended.push({ ...e.payload, directory: agentOf(e.payload.terminal)?.current_directory ?? null })
+  await listenShown<AgentEnded>('agent_ended', (ended) => {
+    forgetEnded(ended.terminal)
+    services.ended.push({ ...ended, directory: agentOf(ended.terminal)?.current_directory ?? null })
   })
-  await listen<SessionRow[]>('sessions', (e) => setSessions(e.payload))
-  await listen<SyncView>('sync', (e) => {
-    services.sync = e.payload
+  await listenShown<SessionRow[]>('sessions', (rows) => setSessions(rows))
+  await listenShown<SyncView>('sync', (view) => {
+    services.sync = view
   })
-  await listen<IncidentCounts>('incidents', (e) => {
-    services.incidents = e.payload
+  await listenShown<IncidentCounts>('incidents', (counts) => {
+    services.incidents = counts
   })
   await readServices()
+  // Another active core: its lists. A core whose link came up: what it asks; one whose link ended: nothing.
+  watch(
+    () => app.state?.active_core,
+    (core, before) => {
+      if (core !== before) void reloadServices()
+    },
+  )
+  const up = new Set<string>()
+  watch(
+    () => cores.view,
+    (view) => {
+      for (const row of view?.cores ?? []) {
+        const linked = row.link?.state === 'linked'
+        if (linked && !up.has(row.id) && row.id !== shownCore()) void reloadQueues(row.id)
+        if (!linked && !(row.link?.state === 'failed' && row.link.reconnect)) forgetCore(row.id)
+        if (linked) up.add(row.id)
+        else up.delete(row.id)
+      }
+    },
+  )
 }
 
-/** Reads every list the events keep up to date: at the start, and again when the page missed events of the core. */
+/** Reads what the core `core` asks: its questions and held commands. */
+async function readQueues(core: string): Promise<void> {
+  setPrompts(core, await api.promptsPending(core))
+  setRdp(core, (await api.rdpPromptsPending(core)).questions)
+  setVnc(core, (await api.vncPromptsPending(core)).questions)
+  setWeb(core, (await api.webPromptsPending(core)).questions)
+  setHolds(core, await api.approvalsPending(core))
+}
+
+/**
+ * Reads again what a core that is not the active one asks (the page missed its events, or its link came up). A core
+ * that cannot answer now keeps what the page showed; its next event brings it up to date.
+ */
+export async function reloadQueues(core: string): Promise<void> {
+  try {
+    await readQueues(core)
+  } catch {
+    // Not logged in, or the services are not up: the events bring the lists.
+  }
+}
+
+/** Reads every list the events keep up to date: at the start, and again when the page missed events of the active core. */
 async function readServices(): Promise<void> {
-  services.prompts = await api.promptsPending()
-  services.rdpPrompts = (await api.rdpPromptsPending()).questions
-  services.vncPrompts = (await api.vncPromptsPending()).questions
-  services.webPrompts = (await api.webPromptsPending()).questions
-  forgetAnswered()
-  setHolds(await api.approvalsPending())
+  const core = shownCore()
+  if (core) await readQueues(core)
   services.agents = await api.agentsList()
   setSessions(await api.sessionsList())
   await readInbox()
@@ -208,8 +292,8 @@ export function askedInPage(name: string): WebQuestion | undefined {
 
 /** The user gave control of web session `name` back: the agent's request the user did in the page is answered "done". */
 export async function finishAskedInPage(name: string): Promise<void> {
-  const asked = askedInPage(name)
-  if (asked) await api.webPromptAnswer(asked.id, 'done')
+  const question = askedInPage(name)
+  if (question) await api.webPromptAnswer(question.id, 'done', undefined, undefined, question.core)
 }
 
 /** Reads whether an installed browser is found; a failed call leaves the last answer. */

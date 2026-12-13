@@ -164,7 +164,7 @@ async function answerDialog(accept: boolean): Promise<void> {
 
 const decline = async () => {
   const q = asked.value
-  if (q) await act(() => api.webPromptAnswer(q.id, 'declined'))
+  if (q) await act(() => api.webPromptAnswer(q.id, 'declined', undefined, undefined, q.core))
 }
 
 // ---- the window's own drop-down list

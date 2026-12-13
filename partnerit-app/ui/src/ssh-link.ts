@@ -52,7 +52,7 @@ export async function initSshLink(): Promise<void> {
   })
   await listen<SshLinkNotice>('ssh-link-notice', (e) => {
     window.clearTimeout(noticeTimer)
-    sshLink.notice = { kind: e.payload.kind, text: e.payload.text }
+    sshLink.notice = { core: e.payload.core, kind: e.payload.kind, text: e.payload.text }
     noticeTimer = window.setTimeout(clearSshLinkNotice, NOTICE_MS)
   })
   // The link's state changed (linked, failed, another try): a notice of the attempt before is no longer true. The first

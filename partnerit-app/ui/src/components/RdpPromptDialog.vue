@@ -54,7 +54,7 @@ async function send(id: number, choice: RdpChoice): Promise<void> {
   sending.value = id
   problem.value = null
   try {
-    await api.rdpPromptAnswer(q.id, choice, value)
+    await api.rdpPromptAnswer(q.id, choice, value, q.core)
   } catch (e) {
     if (current.value?.id === id) problem.value = errorText(t, te, asApiError(e))
   } finally {

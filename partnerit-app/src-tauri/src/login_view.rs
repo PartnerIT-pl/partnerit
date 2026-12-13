@@ -159,7 +159,7 @@ impl LoginView {
         let server = Url::parse(server).map_err(|_| PageError::new("server_url_invalid"))?;
         let begun = link.call_json("auth.begin", Value::Null).await?;
         let core_url = begun.get("url").and_then(Value::as_str).ok_or_else(|| PageError::new("login_request_invalid"))?;
-        let (shown, target) = prepare(core_url, &server, &link.window_key_text())?;
+        let (shown, target) = prepare(core_url, &server, &link.shared().window_key_text())?;
 
         let log: ProxyLog = Arc::new(|d: &ProxyDecision| match d {
             ProxyDecision::Allowed { method, authority } => eprintln!("[PartnerIT] login view proxy: {method} {authority} relayed through the core"),

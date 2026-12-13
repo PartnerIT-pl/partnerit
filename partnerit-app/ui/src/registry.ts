@@ -8,9 +8,8 @@
 //
 // In the standalone work mode there is no server: the lookup is `not_known_now`, no question is sent, and the dialog
 // offers only the local choices.
-import { listen } from '@tauri-apps/api/event'
 import { reactive } from 'vue'
-import { asApiError, type ApiError } from './api'
+import { asApiError, listenShown, type ApiError } from './api'
 import { kb, reloadKb, selectTarget } from './kb'
 import { kbApi, OBSERVED_EVENT, type AttachReport, type DuplicateRow, type HostRow, type Lookup, type LookupView, type Placement, type SystemRow, type Target } from './kb-api'
 import { showView } from './panels'
@@ -184,10 +183,9 @@ export function resetRegistry(): void {
   registry.placed = null
 }
 
-/** Subscribes to the hosts a connect records. */
+/** Subscribes to the hosts a connect records on the active core. */
 export async function initRegistry(): Promise<void> {
-  await listen<LookupView>(OBSERVED_EVENT, (e) => {
-    const view = e.payload
+  await listenShown<LookupView>(OBSERVED_EVENT, (view) => {
     drop(view.host_id)
     registry.waiting.push(view)
     if (!registry.recent.includes(view.host_id)) registry.recent.push(view.host_id)

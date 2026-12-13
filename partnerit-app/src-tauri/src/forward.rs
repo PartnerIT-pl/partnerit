@@ -1,6 +1,7 @@
-//! The page's commands of the core: every command that is not the window's own (`main.rs`, [`handles`]) is passed to
-//! the local core as `ui.call {command, args}` with the page's arguments unchanged, and the core's result or error goes
-//! back to the page as the command's own ([`invoke`]). The core knows its commands; one it does not know is refused there
+//! The page's commands of the cores: every command that is not the window's own (`main.rs`, [`handles`]) is passed to
+//! a core as `ui.call {command, args}`, and the core's result or error goes back to the page as the command's own
+//! ([`invoke`]). The page names the core in the argument `coreId` (its id on the list of cores), which the window takes
+//! out of the arguments; a command without it goes to the active core (`links.rs`). The other arguments go unchanged. The core knows its commands; one it does not know is refused there
 //! (`unknown_method`), so the window keeps no list of them.
 //!
 //! What does not travel as `ui.call`:
@@ -15,6 +16,7 @@
 //! - `approval_picture` answers the page with the picture's bytes (the core answers `{png: <base64>}`).
 
 use crate::core_link::{CoreLink, PageError};
+use crate::links::Links;
 use base64::Engine as _;
 use partnerit_link::Secret;
 use serde_json::Value;
@@ -33,19 +35,32 @@ fn command_name(path: &str) -> &str {
     path.rsplit(':').next().unwrap_or(path).trim()
 }
 
-/// Passes one command of the page to the core and answers the page with the core's result.
+/// The argument by which the page names the core of a command.
+pub const CORE_ARG: &str = "coreId";
+
+/// Takes the core the page named out of a command's arguments.
+fn take_core(args: &mut Value) -> Option<String> {
+    args.as_object_mut().and_then(|a| a.remove(CORE_ARG)).and_then(|v| v.as_str().map(str::to_string))
+}
+
+/// Passes one command of the page to its core and answers the page with the core's result.
 pub fn invoke<R: Runtime>(invoke: Invoke<R>) {
     let command = invoke.message.command().to_string();
-    let link = invoke.message.webview().app_handle().state::<Arc<CoreLink>>().inner().clone();
-    let args = match invoke.message.payload() {
+    let links = invoke.message.webview().app_handle().state::<Arc<Links>>().inner().clone();
+    let mut args = match invoke.message.payload() {
         InvokeBody::Json(v) => v.clone(),
         InvokeBody::Raw(_) => {
             invoke.resolver.reject(PageError::new("invalid_arguments"));
             return;
         }
     };
+    let core = take_core(&mut args);
     invoke.resolver.respond_async_serialized(async move {
-        forward(&link, &command, args).await.map_err(|e| InvokeError(serde_json::to_value(e).unwrap_or(Value::Null)))
+        let routed = match links.route(core.as_deref()) {
+            Ok(link) => forward(&link, &command, args).await,
+            Err(e) => Err(e),
+        };
+        routed.map_err(|e| InvokeError(serde_json::to_value(e).unwrap_or(Value::Null)))
     });
 }
 
@@ -101,6 +116,16 @@ mod tests {
         for c in ["get_locale", "terminal_ack", "rdp_view_open", "app_state"] {
             assert!(!handles(&own, c), "{c}");
         }
+    }
+
+    #[test]
+    fn the_core_of_a_command_leaves_its_arguments() {
+        let mut args = json!({ "coreId": "wss:op@jump:7443", "name": "s1" });
+        assert_eq!(take_core(&mut args).as_deref(), Some("wss:op@jump:7443"));
+        assert_eq!(args, json!({ "name": "s1" }), "the core receives the page's other arguments unchanged");
+        let mut none = json!({ "name": "s1" });
+        assert_eq!(take_core(&mut none), None);
+        assert_eq!(take_core(&mut Value::Null), None);
     }
 
     #[test]

@@ -1,6 +1,42 @@
 // Typed wrappers of the Rust commands (src-tauri/src/terminals.rs). Errors from Rust are `{ code, data }`; the page
 // translates the code (see `errorText`).
+//
+// Several cores (src-tauri/src/links.rs): every event of a core arrives as `{ core, payload }`, `core` being the core's
+// id on the window's list of cores (`listenCore`). A command about an object of a core (a terminal, a desktop view, a
+// question, a held command) names that core in `coreId`; a command that names none goes to the active core, the one
+// whose workspace the page shows (`shownCore`).
 import { Channel, invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+
+/** An event of one core: its id on the list of cores and the core's own payload. */
+export interface CoreEvent<T> {
+  core: string
+  payload: T
+}
+
+/** Subscribes to an event of every linked core. */
+export function listenCore<T>(event: string, handler: (payload: T, core: string) => void): Promise<UnlistenFn> {
+  return listen<CoreEvent<T>>(event, (e) => handler(e.payload.payload, e.payload.core))
+}
+
+let shown: string | null = null
+
+/** The active core: the one whose workspace the page shows (state.ts keeps it from the application's state). */
+export const shownCore = (): string | null => shown
+
+export function setShownCore(core: string | null): void {
+  shown = core
+}
+
+/** Subscribes to an event of the active core only: the lists the page shows one core at a time. */
+export function listenShown<T>(event: string, handler: (payload: T) => void): Promise<UnlistenFn> {
+  return listenCore<T>(event, (payload, core) => {
+    if (core === shown) handler(payload)
+  })
+}
+
+/** The `coreId` argument of a command about an object of `core`; none for the active core. */
+const on = (core?: string | null): { coreId?: string } => (core ? { coreId: core } : {})
 
 export interface ApiError {
   code: string
@@ -96,6 +132,8 @@ export interface LinkQuality {
  * `summary` is public English text without secrets.
  */
 export interface RefusedStep {
+  /** The core that refused it (set by the page, link.ts). */
+  core?: string
   kind: string
   session: string | null
   conversation: string | null
@@ -120,9 +158,12 @@ export interface CoreRow {
   core?: { instance: string; host: string | null; account: string | null }
   /** The local core: whether its program is installed and whether it runs. */
   local?: { installed: boolean; running: boolean }
+  /** The window links the core at its start, not only when it is made active (the local core always). */
+  connect_at_start: boolean
+  /** The state of the window's link to this core; absent while the window holds no link to it. */
+  link?: CoreLinkState
   /**
-   * The core's login, when the window knows it (job-4lj.49 fills it; until then it is absent and the page says the
-   * login of the core in use from the application's state). `through`: the id of the core on this list whose login
+   * The core's login in the server mode, as the window knows it. `through`: the id of the core on this list whose login
    * signed this one in (single sign-on); null after an interactive login.
    */
   login?: CoreLogin
@@ -153,6 +194,7 @@ export interface WssCoreRequest {
   account: string
   behindProxy?: boolean
   activate?: boolean
+  connectAtStart?: boolean
 }
 
 export interface SshCoreRequest {
@@ -163,6 +205,7 @@ export interface SshCoreRequest {
   forwardX11?: boolean
   forwardAgent?: boolean
   activate?: boolean
+  connectAtStart?: boolean
 }
 
 /** The window's list of cores (src-tauri/src/cores.rs). */
@@ -175,14 +218,14 @@ export const coresApi = {
   /** Revokes the window's key on the core, then removes it; `core_not_unpaired` when the core cannot be reached and `force` is not set. */
   unregister: (id: string, force = false) => invoke<{ revoked: boolean }>('core_unregister', { id, force }),
   activate: (id: string) => invoke<CoresView>('core_activate', { id }),
-  /** Links the active core again without changing the active core in the settings file (the failed-link screen's "Try again"). */
-  retryLink: () => invoke<CoresView>('core_link_retry'),
-  /** Empties the core's list of refused steps once the person has seen them. */
-  refusedStepsClear: () => invoke<{ cleared: number }>('core_refused_steps_clear'),
-  /** The core's open questions, as `core-question` events carry them: for a page that subscribed after they were asked. */
-  questionsOpen: () => invoke<CoreQuestion[]>('core_questions_open'),
+  /** Links a core again (the active one without `id`) without changing the active core in the settings file (the failed-link screen's "Try again"). */
+  retryLink: (id?: string) => invoke<CoresView>('core_link_retry', { id }),
+  /** Empties a core's list of refused steps once the person has seen them. */
+  refusedStepsClear: (core?: string) => invoke<{ cleared: number }>('core_refused_steps_clear', on(core)),
+  /** The cores' open questions, as `core-question` events carry them: for a page that subscribed after they were asked. */
+  questionsOpen: () => invoke<CoreEvent<CoreQuestion>[]>('core_questions_open'),
   /** Answers a `core-question` (`pairing`: `confirm` or `decline`); `question_not_found` once it is answered or withdrawn. */
-  questionAnswer: (id: string, choice: string) => invoke<void>('core_question_answer', { id, choice }),
+  questionAnswer: (id: string, choice: string, core?: string) => invoke<void>('core_question_answer', { id, choice, ...on(core) }),
 }
 
 /**
@@ -191,6 +234,8 @@ export const coresApi = {
  */
 export interface SshLinkQuestion {
   id: number
+  /** The core whose link asks (its id on the list of cores). */
+  core: string
   kind: 'host_key_unknown' | 'host_key_retry' | 'password' | 'passphrase' | 'keyboard_interactive' | 'confirm' | 'su_password' | 'other'
   text: string
   fingerprint: string | null
@@ -201,6 +246,7 @@ export interface SshLinkQuestion {
 
 /** Information of `ssh` while a link is made (the event `ssh-link-notice`), for example a security key waiting for a touch. */
 export interface SshLinkNotice {
+  core: string
   kind: string
   text: string
 }
@@ -223,9 +269,12 @@ export const linkApi = {
 export interface CoreQuestion {
   id: string
   kind: string
-  core: string | null
+  /** The instance of the core that asks, when it names it. */
+  instance: string | null
   session: string | null
   payload: unknown
+  /** The core of the question on the list of cores (the event's `core`; set by the page, cores.ts). */
+  core?: string
 }
 
 export interface OpenRequest {
@@ -253,6 +302,8 @@ export type StreamMessage = ArrayBuffer | Control
 
 /** One question of `ssh` or `su` (src-tauri/src/prompts.rs). Public text only: never an answer. */
 export interface Question {
+  /** The core of the question (set by the page, services.ts). */
+  core?: string
   id: number
   /** `host_key_unknown`, `password`, `su_password`, ... */
   kind: string
@@ -267,6 +318,7 @@ export interface Question {
 }
 
 export interface PromptNotice {
+  core?: string
   id: number
   text: string
   session: string
@@ -305,6 +357,8 @@ export interface HoldSection {
 }
 
 export interface HoldView {
+  /** The core that holds the command (set by the page, services.ts). */
+  core?: string
   id: string
   command: string
   origin: HoldOrigin
@@ -507,6 +561,7 @@ export interface SessionRow {
 
 /** One RDP question (src-tauri/src/rdp_prompts.rs). Public data only: never a password. */
 export interface RdpQuestion {
+  core?: string
   id: number
   kind: 'certificate_unknown' | 'certificate_changed' | 'password'
   /** The RDP session's name (`ai-...`). */
@@ -540,6 +595,7 @@ export type RdpChoice = 'accept' | 'reject' | 'text' | 'cancel'
 
 /** One VNC question (src-tauri/src/vnc_prompts.rs). Public data only: never a password. */
 export interface VncQuestion {
+  core?: string
   id: number
   /** `password`: classic VNC authentication (only the first 8 characters count); `apple_account`: an Apple Remote
    * Desktop server, which may take a macOS account's password or fall back to a VNC password. */
@@ -564,6 +620,7 @@ export type VncChoice = 'text' | 'cancel'
 
 /** One question of a web session (src-tauri/src/web_prompts.rs). Public data only: never a typed answer. */
 export interface WebQuestion {
+  core?: string
   id: number
   kind: 'origin' | 'certificate' | 'secret' | 'auth' | 'ask_user'
   /** The web session's name (`ai-web-...`). */
@@ -851,19 +908,19 @@ export const api = {
   workModeSet: (mode: WorkMode) => invoke<void>('work_mode_set', { mode }),
   coreReady: () => invoke<void>('core_ready'),
   open: (request: OpenRequest) => invoke<{ id: string }>('terminal_open', { request }),
-  subscribe: (id: string, onData: Channel<StreamMessage>) =>
-    invoke<{ subscription: number }>('terminal_subscribe', { id, onData }),
+  subscribe: (id: string, onData: Channel<StreamMessage>, core?: string | null) =>
+    invoke<{ subscription: number }>('terminal_subscribe', { id, onData, ...on(core) }),
   ack: (id: string, subscription: number, count: number) => invoke<void>('terminal_ack', { id, subscription, count }),
-  input: (id: string, data: string) => invoke<void>('terminal_input', { id, data }),
-  resize: (id: string, cols: number, rows: number) => invoke<void>('terminal_resize', { id, cols, rows }),
-  close: (id: string) => invoke<void>('terminal_close', { id }),
+  input: (id: string, data: string, core?: string | null) => invoke<void>('terminal_input', { id, data, ...on(core) }),
+  resize: (id: string, cols: number, rows: number, core?: string | null) => invoke<void>('terminal_resize', { id, cols, rows, ...on(core) }),
+  close: (id: string, core?: string | null) => invoke<void>('terminal_close', { id, ...on(core) }),
   list: () => invoke<TerminalInfo[]>('terminal_list'),
-  promptsPending: () => invoke<PromptsView>('prompts_pending'),
+  promptsPending: (core?: string | null) => invoke<PromptsView>('prompts_pending', on(core)),
   /** `value` only with `choice: 'text'`; it goes to Rust and nowhere else. */
-  promptAnswer: (id: number, choice: PromptChoice, value?: string) => invoke<void>('prompt_answer', { id, choice, value }),
-  promptNoticeDismiss: (id: number) => invoke<void>('prompt_notice_dismiss', { id }),
-  approvalsPending: () => invoke<HoldView[]>('approvals_pending'),
-  approvalDecide: (id: string, decision: 'approve' | 'cancel') => invoke<void>('approval_decide', { id, decision }),
+  promptAnswer: (id: number, choice: PromptChoice, value?: string, core?: string) => invoke<void>('prompt_answer', { id, choice, value, ...on(core) }),
+  promptNoticeDismiss: (id: number, core?: string) => invoke<void>('prompt_notice_dismiss', { id, ...on(core) }),
+  approvalsPending: (core?: string | null) => invoke<HoldView[]>('approvals_pending', on(core)),
+  approvalDecide: (id: string, decision: 'approve' | 'cancel', core?: string) => invoke<void>('approval_decide', { id, decision, ...on(core) }),
   agentStart: (request: AgentStartRequest) => invoke<AgentView>('agent_start', { request }),
   agentsList: () => invoke<AgentView[]>('agents_list'),
   sessionsList: () => invoke<SessionRow[]>('sessions_list'),
@@ -871,24 +928,24 @@ export const api = {
   sessionResume: (name: string) => invoke<void>('session_resume', { name }),
   sessionDisconnect: (name: string) => invoke<void>('session_disconnect', { name }),
   sessionView: (name: string) => invoke<SessionViewOpened>('session_view', { name }),
-  rdpPromptsPending: () => invoke<RdpPromptsView>('rdp_prompts_pending'),
+  rdpPromptsPending: (core?: string | null) => invoke<RdpPromptsView>('rdp_prompts_pending', on(core)),
   /** `value` only with `choice: 'text'` (the password); it goes to Rust and nowhere else. */
-  rdpPromptAnswer: (id: number, choice: RdpChoice, value?: string) => invoke<void>('rdp_prompt_answer', { id, choice, value }),
+  rdpPromptAnswer: (id: number, choice: RdpChoice, value?: string, core?: string) => invoke<void>('rdp_prompt_answer', { id, choice, value, ...on(core) }),
   /** The user takes control of an RDP session: the agents' input is refused until the user gives it back. */
   rdpSessionPause: (name: string) => invoke<void>('rdp_session_pause', { name }),
   rdpSessionResume: (name: string) => invoke<void>('rdp_session_resume', { name }),
   /** Gives the session's lease to one of the window's agents; returns the previous holder's short id. */
   rdpSessionTakeover: (name: string, conversation: string) => invoke<string | null>('rdp_session_takeover', { name, conversation }),
   rdpSessionDisconnect: (name: string) => invoke<void>('rdp_session_disconnect', { name }),
-  rdpViewOpen: (name: string, onFrame: Channel<RdpViewMessage>) => invoke<RdpViewOpened>('rdp_view_open', { name, onFrame }),
-  rdpViewAck: (view: number, count: number) => invoke<void>('rdp_view_ack', { view, count }),
-  rdpViewClose: (view: number) => invoke<void>('rdp_view_close', { view }),
+  rdpViewOpen: (name: string, onFrame: Channel<RdpViewMessage>, core?: string | null) => invoke<RdpViewOpened>('rdp_view_open', { name, onFrame, ...on(core) }),
+  rdpViewAck: (view: number, count: number, core?: string | null) => invoke<void>('rdp_view_ack', { view, count, ...on(core) }),
+  rdpViewClose: (view: number, core?: string | null) => invoke<void>('rdp_view_close', { view, ...on(core) }),
   /** Sent on the view's stream (src-tauri/src/views.rs) and applied only while the user has control; answers 0. Refused
    * (`session_failed`, kind `view_not_open`) when no view of the session is open. */
-  rdpViewInput: (name: string, events: RdpInput[]) => invoke<number>('rdp_view_input', { name, events }),
-  vncPromptsPending: () => invoke<VncPromptsView>('vnc_prompts_pending'),
+  rdpViewInput: (name: string, events: RdpInput[], core?: string | null) => invoke<number>('rdp_view_input', { name, events, ...on(core) }),
+  vncPromptsPending: (core?: string | null) => invoke<VncPromptsView>('vnc_prompts_pending', on(core)),
   /** `value` only with `choice: 'text'` (the password); it goes to Rust and nowhere else. */
-  vncPromptAnswer: (id: number, choice: VncChoice, value?: string) => invoke<void>('vnc_prompt_answer', { id, choice, value }),
+  vncPromptAnswer: (id: number, choice: VncChoice, value?: string, core?: string) => invoke<void>('vnc_prompt_answer', { id, choice, value, ...on(core) }),
   /** The user takes control of a VNC session: the agents' input is refused until the user gives it back. */
   vncSessionPause: (name: string) => invoke<void>('vnc_session_pause', { name }),
   vncSessionResume: (name: string) => invoke<void>('vnc_session_resume', { name }),
@@ -897,24 +954,25 @@ export const api = {
   /** Ends the session and its SSH tunnel. */
   vncSessionDisconnect: (name: string) => invoke<void>('vnc_session_disconnect', { name }),
   // The VNC view (src-tauri/src/vnc_view.rs): the same frames and input as RDP, the commands named `vnc_view_*`.
-  vncViewOpen: (name: string, onFrame: Channel<RdpViewMessage>) => invoke<RdpViewOpened>('vnc_view_open', { name, onFrame }),
-  vncViewAck: (view: number, count: number) => invoke<void>('vnc_view_ack', { view, count }),
-  vncViewClose: (view: number) => invoke<void>('vnc_view_close', { view }),
-  vncViewInput: (name: string, events: RdpInput[]) => invoke<number>('vnc_view_input', { name, events }),
+  vncViewOpen: (name: string, onFrame: Channel<RdpViewMessage>, core?: string | null) => invoke<RdpViewOpened>('vnc_view_open', { name, onFrame, ...on(core) }),
+  vncViewAck: (view: number, count: number, core?: string | null) => invoke<void>('vnc_view_ack', { view, count, ...on(core) }),
+  vncViewClose: (view: number, core?: string | null) => invoke<void>('vnc_view_close', { view, ...on(core) }),
+  vncViewInput: (name: string, events: RdpInput[], core?: string | null) => invoke<number>('vnc_view_input', { name, events, ...on(core) }),
   // The web sessions (src-tauri/src/web.rs, web_prompts.rs, web_view.rs): the same view and input as VNC, plus the
   // questions, the window's own drop-down list, the answers to script dialogs and the user's navigation.
-  webPromptsPending: () => invoke<WebPromptsView>('web_prompts_pending'),
+  webPromptsPending: (core?: string | null) => invoke<WebPromptsView>('web_prompts_pending', on(core)),
   /** `value` (and `account` for HTTP authentication) only with `choice: 'text'`; they go to Rust and nowhere else. */
-  webPromptAnswer: (id: number, choice: WebChoice, value?: string, account?: string) => invoke<void>('web_prompt_answer', { id, choice, value, account }),
+  webPromptAnswer: (id: number, choice: WebChoice, value?: string, account?: string, core?: string) =>
+    invoke<void>('web_prompt_answer', { id, choice, value, account, ...on(core) }),
   webSessionPause: (name: string) => invoke<void>('web_session_pause', { name }),
   webSessionResume: (name: string) => invoke<void>('web_session_resume', { name }),
   webSessionTakeover: (name: string, conversation: string) => invoke<string | null>('web_session_takeover', { name, conversation }),
   /** Ends the session: the browser closes and its profile (cookies, the login) is removed. */
   webSessionDisconnect: (name: string) => invoke<void>('web_session_disconnect', { name }),
-  webViewOpen: (name: string, onFrame: Channel<RdpViewMessage>) => invoke<RdpViewOpened>('web_view_open', { name, onFrame }),
-  webViewAck: (view: number, count: number) => invoke<void>('web_view_ack', { view, count }),
-  webViewClose: (view: number) => invoke<void>('web_view_close', { view }),
-  webViewInput: (name: string, events: RdpInput[]) => invoke<number>('web_view_input', { name, events }),
+  webViewOpen: (name: string, onFrame: Channel<RdpViewMessage>, core?: string | null) => invoke<RdpViewOpened>('web_view_open', { name, onFrame, ...on(core) }),
+  webViewAck: (view: number, count: number, core?: string | null) => invoke<void>('web_view_ack', { view, count, ...on(core) }),
+  webViewClose: (view: number, core?: string | null) => invoke<void>('web_view_close', { view, ...on(core) }),
+  webViewInput: (name: string, events: RdpInput[], core?: string | null) => invoke<number>('web_view_input', { name, events, ...on(core) }),
   /** The page's viewport in CSS pixels (the panel's size). */
   webViewResize: (name: string, width: number, height: number) => invoke<void>('web_view_resize', { name, width, height }),
   webSelectOptions: (name: string) => invoke<WebSelect | null>('web_select_options', { name }),
@@ -923,7 +981,7 @@ export const api = {
   webDialogAnswer: (name: string, accept: boolean, text?: string) => invoke<void>('web_dialog_answer', { name, accept, text }),
   webStatus: () => invoke<WebStatus>('web_status'),
   /** The PNG picture of the element a held web call is about. */
-  approvalPicture: (id: string) => invoke<ArrayBuffer>('approval_picture', { id }),
+  approvalPicture: (id: string, core?: string) => invoke<ArrayBuffer>('approval_picture', { id, ...on(core) }),
   // The user's own navigation while in control (work package job-z9y; refused with `not_in_control` otherwise).
   webTabs: (name: string) => invoke<WebTabs>('web_tabs', { name }),
   webUserNavigate: (name: string, url: string) => invoke<void>('web_user_navigate', { name, url }),

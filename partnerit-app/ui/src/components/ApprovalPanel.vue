@@ -73,10 +73,10 @@ function elementLabel(h: HoldView): string {
 
 const ORIGIN_ICON = { rdp: 'monitor', vnc: 'monitor', web: 'globe', ssh: 'sessions', local: 'terminal', other: 'terminal' } as const
 
-async function decide(id: string, decision: 'approve' | 'cancel'): Promise<void> {
+async function decide(id: string, decision: 'approve' | 'cancel', core?: string): Promise<void> {
   problem.value = null
   try {
-    await api.approvalDecide(id, decision)
+    await api.approvalDecide(id, decision, core)
   } catch (e) {
     problem.value = errorText(t, te, asApiError(e))
   }
@@ -124,7 +124,7 @@ async function decide(id: string, decision: 'approve' | 'cancel'): Promise<void>
       </p>
       <template v-if="isWeb(h.view)">
         <p class="hold-label">{{ t('approvals.element') }}</p>
-        <HoldPicture :id="h.view.id" :label="elementLabel(h.view)" />
+        <HoldPicture :id="h.view.id" :core="h.view.core" :label="elementLabel(h.view)" />
       </template>
       <p class="hold-label">{{ t('approvals.impact') }}</p>
       <p v-if="h.view.forced" class="muted">{{ t('approvals.forced') }}</p>
@@ -140,10 +140,10 @@ async function decide(id: string, decision: 'approve' | 'cancel'): Promise<void>
         <p v-for="(n, j) in s.notes" :key="j" class="muted" data-testid="hold-note">{{ noteText(t, n, isWeb(h.view)) }}</p>
       </section>
       <div class="actions hold-actions">
-        <button type="button" class="btn" data-testid="hold-cancel" @click="decide(h.view.id, 'cancel')">
+        <button type="button" class="btn" data-testid="hold-cancel" @click="decide(h.view.id, 'cancel', h.view.core)">
           <Icon name="x" />{{ t('approvals.cancel') }}
         </button>
-        <button type="button" class="btn btn-danger" data-testid="hold-approve" @click="decide(h.view.id, 'approve')">
+        <button type="button" class="btn btn-danger" data-testid="hold-approve" @click="decide(h.view.id, 'approve', h.view.core)">
           <Icon name="check" />{{ t('approvals.approve') }}
         </button>
       </div>

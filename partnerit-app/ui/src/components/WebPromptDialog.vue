@@ -93,7 +93,7 @@ async function send(id: number, choice: WebChoice): Promise<void> {
   sending.value = id
   problem.value = null
   try {
-    await api.webPromptAnswer(q.id, choice, value, who)
+    await api.webPromptAnswer(q.id, choice, value, who, q.core)
   } catch (e) {
     if (current.value?.id === id) problem.value = errorText(t, te, asApiError(e))
   } finally {

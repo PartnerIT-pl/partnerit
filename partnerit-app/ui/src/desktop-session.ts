@@ -18,7 +18,7 @@
 // answer, so a drop is not reported back; the input call fails only when the view is not open. What is typed is never
 // kept or logged: it may be a password.
 import { markRaw, reactive } from 'vue'
-import { api, asApiError, Channel, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage } from './api'
+import { api, asApiError, Channel, shownCore, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage } from './api'
 import { CanvasSurface, PictureDecoder } from './desktop-picture'
 
 export interface DesktopState {
@@ -102,6 +102,8 @@ const BUTTONS: Record<number, Button> = { 0: 'left', 1: 'middle', 2: 'right', 3:
 export class DesktopSession {
   readonly name: string
   readonly protocol: DesktopProtocol
+  /** The core of the session (its id on the list of cores): the active core when the tab was made. */
+  readonly core: string | null = shownCore()
   readonly state: DesktopState = reactive({ status: 'starting', width: 0, height: 0, pointer: null, reason: null, code: null, error: null, problem: null })
   readonly stats: DesktopStats = { rects: 0, jpeg: 0, palette: 0, copy: 0, refs: 0, bytes: 0, failed: 0, skipped: 0, keysAsked: 0, sent: 0 }
   canvas: HTMLCanvasElement | null = null
@@ -146,9 +148,9 @@ export class DesktopSession {
     try {
       const channel = new Channel<RdpViewMessage>()
       channel.onmessage = (m) => this.onMessage(m)
-      const opened = await VIEW[this.protocol].open(this.name, channel)
+      const opened = await VIEW[this.protocol].open(this.name, channel, this.core)
       if (this.disposed) {
-        void VIEW[this.protocol].close(opened.view).catch(() => {})
+        void VIEW[this.protocol].close(opened.view, this.core).catch(() => {})
         return
       }
       this.view = opened.view
@@ -190,7 +192,7 @@ export class DesktopSession {
     this.queue = []
     this.surface?.dispose()
     const view = this.view
-    if (view !== null) await VIEW[this.protocol].close(view).catch(() => {})
+    if (view !== null) await VIEW[this.protocol].close(view, this.core).catch(() => {})
   }
 
   // ---- the stream
@@ -255,7 +257,7 @@ export class DesktopSession {
   /** Asks the core for a key picture: not the user's input, so it goes whoever has control. */
   private askKey(): void {
     if (this.disposed || this.view === null) return
-    VIEW[this.protocol].input(this.name, [{ type: 'refresh' }]).catch(() => {})
+    VIEW[this.protocol].input(this.name, [{ type: 'refresh' }], this.core).catch(() => {})
   }
 
   /** At most one acknowledgement call at a time; the counts that arrive meanwhile are sent together. */
@@ -265,7 +267,7 @@ export class DesktopSession {
     this.acks = 0
     this.ackBusy = true
     VIEW[this.protocol]
-      .ack(this.view, n)
+      .ack(this.view, n, this.core)
       .catch(() => {})
       .finally(() => {
         this.ackBusy = false
@@ -298,7 +300,7 @@ export class DesktopSession {
         while (this.input.length && !this.disposed) {
           const batch = this.input.splice(0, 512)
           try {
-            await VIEW[this.protocol].input(this.name, batch)
+            await VIEW[this.protocol].input(this.name, batch, this.core)
             this.stats.sent += batch.length
           } catch (e) {
             // Refused (the view is not open, the core is not linked): drop what is waiting.

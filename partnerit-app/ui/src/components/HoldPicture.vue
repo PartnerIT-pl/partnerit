@@ -7,7 +7,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../api'
 
-const props = defineProps<{ id: string; label: string }>()
+const props = defineProps<{ id: string; core?: string; label: string }>()
 const { t } = useI18n()
 const url = ref<string | null>(null)
 const missing = ref(false)
@@ -20,7 +20,7 @@ let gone = false
 onMounted(async () => {
   for (let i = 0; i < TRIES && !gone; i++) {
     try {
-      const bytes = await api.approvalPicture(props.id)
+      const bytes = await api.approvalPicture(props.id, props.core)
       if (gone) return
       url.value = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
       return

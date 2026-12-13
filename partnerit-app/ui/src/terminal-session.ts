@@ -4,7 +4,7 @@ import { Terminal, type ITheme } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { markRaw, reactive } from 'vue'
 import { TOKENS_CHANGED_EVENT } from './desktop-theme'
-import { api, asApiError, Channel, type ApiError, type OpenRequest, type StreamMessage } from './api'
+import { api, asApiError, Channel, shownCore, type ApiError, type OpenRequest, type StreamMessage } from './api'
 
 export interface CloseInfo {
   reason: string
@@ -154,6 +154,8 @@ export class TerminalSession {
   readonly stats: StreamStats = { chunks: 0, bytes: 0, repaints: 0, lagged: 0 }
   /** The core's address of the terminal, once it is open. */
   id: string | null = null
+  /** The core the terminal is opened on (its id on the list of cores): the active core when the tab was made. */
+  readonly core: string | null = shownCore()
   host: HTMLElement | null = null
   /** Set for the view of an SSH session: the view has the session's size and never resizes it. */
   fixedSize: { cols: number; rows: number } | null = null
@@ -220,14 +222,14 @@ export class TerminalSession {
       }
       this.lastSize = `${this.term.cols}x${this.term.rows}`
       if (this.disposed) {
-        void api.close(id).catch(() => {})
+        void api.close(id, this.core).catch(() => {})
         return
       }
       this.term.onData((d) => this.sendInput(d))
       this.term.onResize(() => this.scheduleResize())
       const channel = new Channel<StreamMessage>()
       channel.onmessage = (m) => this.onMessage(m)
-      const { subscription } = await api.subscribe(id, channel)
+      const { subscription } = await api.subscribe(id, channel, this.core)
       this.subscription = subscription
       this.state.status = 'running'
       this.flushAcks()
@@ -262,7 +264,7 @@ export class TerminalSession {
     window.removeEventListener(TOKENS_CHANGED_EVENT, this.onScheme)
     const id = this.id
     this.term.dispose()
-    if (id) await api.close(id).catch(() => {})
+    if (id) await api.close(id, this.core).catch(() => {})
   }
 
   // ---- bytes from Rust
@@ -326,7 +328,7 @@ export class TerminalSession {
         while (this.pendingInput && this.id && !this.disposed) {
           const d = this.pendingInput
           this.pendingInput = ''
-          await api.input(this.id, d).catch(() => {})
+          await api.input(this.id, d, this.core).catch(() => {})
         }
       } finally {
         this.inputBusy = false
@@ -351,7 +353,7 @@ export class TerminalSession {
     const size = `${this.term.cols}x${this.term.rows}`
     if (!this.id || this.fixedSize || size === this.lastSize || this.disposed) return
     this.lastSize = size
-    void api.resize(this.id, this.term.cols, this.term.rows).catch(() => {})
+    void api.resize(this.id, this.term.cols, this.term.rows, this.core).catch(() => {})
   }
 
   // ---- clipboard

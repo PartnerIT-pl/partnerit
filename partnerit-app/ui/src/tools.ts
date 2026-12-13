@@ -2,9 +2,9 @@
 // with a reason, or `signed_out`. Read once, then replaced by every `tools-status` event. Without the tools the window
 // runs without the guards and without the audit, so a failed start is shown in the workspace until it is resolved
 // (ToolsFailed.vue) and the user can start them again.
-import { listen } from '@tauri-apps/api/event'
-import { reactive } from 'vue'
-import { api, asApiError, type ApiError, type ToolsStatus } from './api'
+import { reactive, watch } from 'vue'
+import { api, asApiError, listenShown, type ApiError, type ToolsStatus } from './api'
+import { app } from './state'
 
 export const tools = reactive({
   status: null as ToolsStatus | null,
@@ -32,7 +32,18 @@ export function toolsFailure(): ToolsStatus['reason'] | null {
 /** Subscribes first, then reads, so a change between the two is not lost. An older window without the command
  *  leaves the state unknown, which shows nothing. */
 export async function initTools(): Promise<void> {
-  await listen<ToolsStatus>('tools-status', (e) => set(e.payload))
+  await listenShown<ToolsStatus>('tools-status', (status) => set(status))
+  await readTools()
+  // Another active core: its tools.
+  watch(
+    () => app.state?.active_core,
+    (core, before) => {
+      if (core !== before) void readTools()
+    },
+  )
+}
+
+async function readTools(): Promise<void> {
   try {
     set(await api.toolsStatus())
   } catch {

@@ -20,12 +20,16 @@
 //! `<kind>` is `rdp`, `vnc`, `web` or `display` (a display session of the core, `display-person` or
 //! `display-<conversation>`).
 //!
+//! Session names and view numbers are a core's own: every command names the core of its view (`coreId`, else the
+//! active core, `links.rs`), and the window keeps the views by core, kind and number.
+//!
 //! When the link breaks the page keeps the view's last picture; once the window has linked the same core again, the
 //! view is opened again in place on the same channel (the page keeps the view number it has): its `size` and a whole
 //! picture come first. When the window gives the core up, or the session is no longer there, the page gets a `closed`
 //! message (`code` `core_link_lost`, or the code of the refusal).
 
 use crate::core_link::{CoreLink, LinkMark, PageError};
+use crate::links::Links;
 use partnerit_link::{CloseReason, ViewItem, ViewMessage, WindowView};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -75,14 +79,17 @@ impl Drop for Open {
     }
 }
 
-/// The views the page has open, by their kind and the core's view number.
+/// A view of the page: its core, its kind and the core's view number.
+type Key = (String, Kind, u64);
+
+/// The views the page has open, by their core, kind and the core's view number.
 #[derive(Default)]
 pub struct Views {
-    open: Mutex<BTreeMap<(Kind, u64), Open>>,
+    open: Mutex<BTreeMap<Key, Open>>,
 }
 
 impl Views {
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<(Kind, u64), Open>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<Key, Open>> {
         self.open.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -91,25 +98,25 @@ impl Views {
         let number = serde_json::from_str::<Value>(result.get()).ok().and_then(|r| r.get("view").and_then(Value::as_u64)).ok_or_else(|| PageError::new("parse_error"))?;
         let (tx, rx) = mpsc::unbounded_channel();
         let task = tauri::async_runtime::spawn(follow(link.clone(), kind, name.clone(), mark, view, ch, rx));
-        self.lock().insert((kind, number), Open { session: name, tx, task });
+        self.lock().insert((link.core_id().to_string(), kind, number), Open { session: name, tx, task });
         Ok(result)
     }
 
-    fn ack(&self, kind: Kind, view: u64, count: u32) {
-        if let Some(o) = self.lock().get(&(kind, view)) {
+    fn ack(&self, core: &str, kind: Kind, view: u64, count: u32) {
+        if let Some(o) = self.lock().get(&(core.to_string(), kind, view)) {
             let _ = o.tx.send(ToView::Ack(count));
         }
     }
 
-    fn close(&self, kind: Kind, view: u64) {
-        let gone = self.lock().remove(&(kind, view));
+    fn close(&self, core: &str, kind: Kind, view: u64) {
+        let gone = self.lock().remove(&(core.to_string(), kind, view));
         drop(gone);
     }
 
-    fn input(&self, kind: Kind, name: &str, events: &Value) -> Result<usize, PageError> {
+    fn input(&self, core: &str, kind: Kind, name: &str, events: &Value) -> Result<usize, PageError> {
         let by = self.lock();
         // The most recent view of the session (the highest number) when the page has more than one open.
-        let open = by.iter().rev().find(|((k, _), o)| *k == kind && o.session == name && !o.tx.is_closed()).map(|(_, o)| o);
+        let open = by.iter().rev().find(|((c, k, _), o)| c == core && *k == kind && o.session == name && !o.tx.is_closed()).map(|(_, o)| o);
         let Some(open) = open else {
             return Err(PageError { code: "session_failed".into(), data: json!({ "kind": "view_not_open", "name": name }) });
         };
@@ -206,23 +213,29 @@ async fn pass(mut view: WindowView, ch: &Channel<InvokeResponseBody>, from_page:
 macro_rules! view_commands {
     ($kind:expr, $open:ident, $ack:ident, $close:ident, $input:ident) => {
         #[tauri::command]
-        pub async fn $open(link: State<'_, Arc<CoreLink>>, views: State<'_, Arc<Views>>, name: String, on_frame: Channel<InvokeResponseBody>) -> Result<Box<serde_json::value::RawValue>, PageError> {
-            views.open(link.inner(), $kind, name, on_frame).await
+        pub async fn $open(links: State<'_, Arc<Links>>, views: State<'_, Arc<Views>>, name: String, core_id: Option<String>, on_frame: Channel<InvokeResponseBody>) -> Result<Box<serde_json::value::RawValue>, PageError> {
+            let link = links.route(core_id.as_deref())?;
+            views.open(&link, $kind, name, on_frame).await
         }
 
         #[tauri::command]
-        pub fn $ack(views: State<'_, Arc<Views>>, view: u64, count: u32) {
-            views.ack($kind, view, count)
+        pub fn $ack(links: State<'_, Arc<Links>>, views: State<'_, Arc<Views>>, view: u64, core_id: Option<String>, count: u32) {
+            if let Some(core) = links.core_or_active(core_id.as_deref()) {
+                views.ack(&core, $kind, view, count)
+            }
         }
 
         #[tauri::command]
-        pub fn $close(views: State<'_, Arc<Views>>, view: u64) {
-            views.close($kind, view)
+        pub fn $close(links: State<'_, Arc<Links>>, views: State<'_, Arc<Views>>, view: u64, core_id: Option<String>) {
+            if let Some(core) = links.core_or_active(core_id.as_deref()) {
+                views.close(&core, $kind, view)
+            }
         }
 
         #[tauri::command]
-        pub fn $input(views: State<'_, Arc<Views>>, name: String, events: Value) -> Result<usize, PageError> {
-            views.input($kind, &name, &events)
+        pub fn $input(links: State<'_, Arc<Links>>, views: State<'_, Arc<Views>>, name: String, core_id: Option<String>, events: Value) -> Result<usize, PageError> {
+            let core = links.core_or_active(core_id.as_deref()).ok_or_else(|| PageError::new("core_not_linked"))?;
+            views.input(&core, $kind, &name, &events)
         }
     };
 }
@@ -248,7 +261,7 @@ mod tests {
     #[test]
     fn input_without_an_open_view_is_refused() {
         let views = Views::default();
-        let e = views.input(Kind::Rdp, "r1", &json!([{ "type": "key", "code": "F7", "down": true }])).unwrap_err();
+        let e = views.input("local", Kind::Rdp, "r1", &json!([{ "type": "key", "code": "F7", "down": true }])).unwrap_err();
         assert_eq!((e.code.as_str(), e.data["kind"].as_str()), ("session_failed", Some("view_not_open")));
     }
 
@@ -256,21 +269,23 @@ mod tests {
     fn input_goes_to_the_latest_open_view_of_its_session_and_kind() {
         let views = Views::default();
         let mut receivers = Vec::new();
-        for (kind, number, session) in [(Kind::Rdp, 1, "r1"), (Kind::Rdp, 4, "r1"), (Kind::Vnc, 7, "r1"), (Kind::Rdp, 9, "r2")] {
+        // The same session name and a higher view number on another core: not this core's view.
+        for (core, kind, number, session) in [("local", Kind::Rdp, 1, "r1"), ("local", Kind::Rdp, 4, "r1"), ("local", Kind::Vnc, 7, "r1"), ("local", Kind::Rdp, 9, "r2"), ("wss:op@jump:7443", Kind::Rdp, 8, "r1")] {
             let (tx, rx) = mpsc::unbounded_channel();
             let task = tauri::async_runtime::spawn(async {});
-            views.lock().insert((kind, number), Open { session: session.into(), tx, task });
-            receivers.push(((kind, number), rx));
+            views.lock().insert((core.to_string(), kind, number), Open { session: session.into(), tx, task });
+            receivers.push(((core, kind, number), rx));
         }
-        assert_eq!(views.input(Kind::Rdp, "r1", &json!([{ "type": "key" }])).unwrap(), 0);
-        for ((kind, number), mut rx) in receivers {
+        assert_eq!(views.input("local", Kind::Rdp, "r1", &json!([{ "type": "key" }])).unwrap(), 0);
+        for ((core, kind, number), mut rx) in receivers {
             let got = rx.try_recv().ok().map(|m| match m {
                 ToView::Input(j) => j,
                 ToView::Ack(_) => String::new(),
             });
-            assert_eq!(got.is_some(), (kind, number) == (Kind::Rdp, 4), "{kind:?} {number}");
+            assert_eq!(got.is_some(), (core, kind, number) == ("local", Kind::Rdp, 4), "{core} {kind:?} {number}");
         }
-        views.close(Kind::Rdp, 4);
-        assert!(views.lock().get(&(Kind::Rdp, 4)).is_none());
+        views.close("local", Kind::Rdp, 4);
+        assert!(views.lock().get(&("local".to_string(), Kind::Rdp, 4)).is_none());
+        assert!(views.lock().get(&("wss:op@jump:7443".to_string(), Kind::Rdp, 8)).is_some(), "another core's view stays");
     }
 }

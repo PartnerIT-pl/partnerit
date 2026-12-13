@@ -7,14 +7,22 @@
 // person, or by Rust after its address.
 import { listen } from '@tauri-apps/api/event'
 import { reactive, watch } from 'vue'
-import { coresApi, type ApiError, type CoreLinkState, type CoreLogin, type CoreQuestion, type CoreRow, type CoresView } from './api'
+import { coresApi, listenCore, type ApiError, type CoreLinkState, type CoreLogin, type CoreQuestion, type CoreRow, type CoresView } from './api'
 import { app, isStandalone } from './state'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
 
-/** `questions`: the core's open questions for the page (CoreQuestionDialog.vue), oldest first. */
+/** `questions`: the cores' open questions for the page (CoreQuestionDialog.vue), oldest first, each with its `core`. */
 export const cores = reactive({ view: null as CoresView | null, questions: [] as CoreQuestion[] })
+
+/** Keeps a question of `core` unless the page has it (question ids are each core's own). */
+function addQuestion(q: CoreQuestion, core: string): void {
+  if (!cores.questions.some((o) => o.id === q.id && o.core === core)) cores.questions.push({ ...q, core })
+}
+
+/** Whether the window's link to `core` is up, by its row of the list. */
+const linkUp = (core: string | undefined): boolean => cores.view?.cores.find((c) => c.id === core)?.link?.state === 'linked'
 
 /**
  * Subscribes first, then reads, so a change between the two is not lost. The questions asked before the page
@@ -24,23 +32,19 @@ export async function initCores(): Promise<void> {
   await listen<CoresView>('cores-changed', (e) => {
     cores.view = e.payload
   })
-  await listen<CoreQuestion>('core-question', (e) => {
-    if (!cores.questions.some((q) => q.id === e.payload.id)) cores.questions.push(e.payload)
+  await listenCore<CoreQuestion>('core-question', (q, core) => addQuestion(q, core))
+  await listenCore<{ id: string }>('core-question-withdrawn', (w, core) => {
+    cores.questions = cores.questions.filter((q) => !(q.id === w.id && q.core === core))
   })
-  await listen<{ id: string }>('core-question-withdrawn', (e) => {
-    cores.questions = cores.questions.filter((q) => q.id !== e.payload.id)
-  })
-  // A link that ends takes its questions with it (Rust forgets them without a withdrawal).
+  // A link that ends takes its questions with it.
   watch(
-    () => app.state?.core?.state,
-    (s) => {
-      if (s !== 'linked') cores.questions = []
+    () => cores.view,
+    () => {
+      cores.questions = cores.questions.filter((q) => linkUp(q.core))
     },
   )
   cores.view = await coresApi.list()
-  for (const q of await coresApi.questionsOpen()) {
-    if (!cores.questions.some((o) => o.id === q.id)) cores.questions.push(q)
-  }
+  for (const q of await coresApi.questionsOpen()) addQuestion(q.payload, q.core)
 }
 
 /** The core the window links now. */

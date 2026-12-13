@@ -12,10 +12,14 @@
 //! window gives the core up (another core, another instance of it, the core taken over), or the terminal is no longer
 //! there, the page gets a `closed` message.
 //!
+//! Terminal ids are a core's own: the page names the core of a terminal (`coreId`, else the active core, `links.rs`),
+//! and the window keeps one subscription per core and terminal.
+//!
 //! Every other terminal command (`terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`,
 //! `terminal_list`, `core_ready`) is a command of the core (`forward.rs`).
 
 use crate::core_link::{CoreLink, LinkMark, PageError};
+use crate::links::Links;
 use partnerit_link::{ByteStream, CloseReason, StreamItem};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -30,10 +34,10 @@ const CHUNK: usize = 64 * 1024;
 /// How many chunks the page may have unacknowledged.
 const WINDOW: usize = 16;
 
-/// The page's current subscription of each terminal.
+/// The page's current subscription of each terminal, by core and terminal.
 #[derive(Default)]
 pub struct Subscriptions {
-    by_terminal: Mutex<BTreeMap<String, Sub>>,
+    by_terminal: Mutex<BTreeMap<(String, String), Sub>>,
     next: Mutex<u64>,
 }
 
@@ -56,9 +60,10 @@ pub struct Subscribed {
     pub subscription: u64,
 }
 
-/// Starts (or restarts, after a page reload) the stream of one terminal to the page.
+/// Starts (or restarts, after a page reload) the stream of one terminal of a core to the page.
 #[tauri::command]
-pub async fn terminal_subscribe(link: State<'_, Arc<CoreLink>>, subs: State<'_, Arc<Subscriptions>>, id: String, on_data: Channel<InvokeResponseBody>) -> Result<Subscribed, PageError> {
+pub async fn terminal_subscribe(links: State<'_, Arc<Links>>, subs: State<'_, Arc<Subscriptions>>, id: String, core_id: Option<String>, on_data: Channel<InvokeResponseBody>) -> Result<Subscribed, PageError> {
+    let link = links.route(core_id.as_deref())?;
     let (mark, stream) = link.attach(&id).await?;
     let generation = {
         let mut n = subs.next.lock().unwrap_or_else(|p| p.into_inner());
@@ -66,16 +71,18 @@ pub async fn terminal_subscribe(link: State<'_, Arc<CoreLink>>, subs: State<'_, 
         *n
     };
     let window = Arc::new(Semaphore::new(WINDOW));
-    let task = tauri::async_runtime::spawn(follow(link.inner().clone(), id.clone(), mark, stream, on_data, window.clone()));
-    subs.by_terminal.lock().unwrap_or_else(|p| p.into_inner()).insert(id, Sub { generation, window, task });
+    let key = (link.core_id().to_string(), id.clone());
+    let task = tauri::async_runtime::spawn(follow(link, id, mark, stream, on_data, window.clone()));
+    subs.by_terminal.lock().unwrap_or_else(|p| p.into_inner()).insert(key, Sub { generation, window, task });
     Ok(Subscribed { subscription: generation })
 }
 
-/// The page has written `count` chunks into the terminal view.
+/// The page has written `count` chunks into the terminal view. The subscription's number is the window's own and names
+/// one core's terminal.
 #[tauri::command]
 pub fn terminal_ack(subs: State<'_, Arc<Subscriptions>>, id: String, subscription: u64, count: u32) {
     let by = subs.by_terminal.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(s) = by.get(&id).filter(|s| s.generation == subscription) {
+    if let Some(s) = by.iter().find(|((_, t), s)| *t == id && s.generation == subscription).map(|(_, s)| s) {
         // Never more credits than the window, whatever the page sends.
         let room = WINDOW.saturating_sub(s.window.available_permits());
         s.window.add_permits((count as usize).min(room));

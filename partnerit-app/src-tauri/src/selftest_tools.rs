@@ -40,6 +40,7 @@
 //! Everything answers only when `PARTNERIT_UI_SELFTEST=1`.
 
 use crate::core_link::{CoreLink, PageError};
+use crate::links::Links;
 use crate::error::ApiError;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -108,18 +109,18 @@ pub struct CallResult {
 /// One tool call through the core's test driver, from its test conversation or, with `second`, from its second one (the
 /// sessions case).
 #[tauri::command]
-pub async fn selftest_tool_call(link: State<'_, Arc<CoreLink>>, tool: String, arguments: Value, second: Option<bool>) -> Result<CallResult, PageError> {
+pub async fn selftest_tool_call(links: State<'_, Arc<Links>>, tool: String, arguments: Value, second: Option<bool>) -> Result<CallResult, PageError> {
     enabled()?;
-    let result = link.call_json("test_tool_call", json!({ "tool": tool, "args": arguments, "second": second.unwrap_or(false) })).await?;
+    let result = links.route(None)?.call_json("test_tool_call", json!({ "tool": tool, "args": arguments, "second": second.unwrap_or(false) })).await?;
     serde_json::from_value(result).map_err(|_| PageError::new("parse_error"))
 }
 
 /// What is left of the core's SSH layer (the core's test-only `test_ssh_state`): `{running, sessions, ssh_processes,
 /// askpass_socket}`.
 #[tauri::command]
-pub async fn selftest_ssh_state(link: State<'_, Arc<CoreLink>>) -> Result<Value, PageError> {
+pub async fn selftest_ssh_state(links: State<'_, Arc<Links>>) -> Result<Value, PageError> {
     enabled()?;
-    Ok(link.call_json("test_ssh_state", Value::Null).await?)
+    Ok(links.route(None)?.call_json("test_ssh_state", Value::Null).await?)
 }
 
 /// The test environment's value `name`, when it is set and not empty.
@@ -152,18 +153,18 @@ pub fn core_test_args() -> Vec<std::ffi::OsString> {
 /// Starts an agent like the page's "Start agent", with two test-only options: a first prompt for the CLI and a model
 /// (the paid cases of `tests/e2e-window.sh` use them). The core's `agent_start` cannot be given a prompt or a model.
 #[tauri::command]
-pub async fn selftest_agent_start(link: State<'_, Arc<CoreLink>>, request: Value, prompt: Option<String>, model: Option<String>) -> Result<Value, PageError> {
+pub async fn selftest_agent_start(links: State<'_, Arc<Links>>, request: Value, prompt: Option<String>, model: Option<String>) -> Result<Value, PageError> {
     enabled()?;
-    Ok(link.call_json("test_agent_start", json!({ "request": request, "prompt": prompt, "model": model })).await?)
+    Ok(links.route(None)?.call_json("test_agent_start", json!({ "request": request, "prompt": prompt, "model": model })).await?)
 }
 
 /// The agent launches and their processes (the core's `test_agent_state`), with the test's own settings: the work
 /// directory of the agent case (`PARTNERIT_SELFTEST_AGENT_WORKDIR`), the CLI of a paid run (`PARTNERIT_SELFTEST_AGENT_CLI`)
 /// and its model (`PARTNERIT_SELFTEST_AGENT_MODEL`).
 #[tauri::command]
-pub async fn selftest_agent_state(link: State<'_, Arc<CoreLink>>) -> Result<Value, PageError> {
+pub async fn selftest_agent_state(links: State<'_, Arc<Links>>) -> Result<Value, PageError> {
     enabled()?;
-    let mut state = link.call_json("test_agent_state", Value::Null).await?;
+    let mut state = links.route(None)?.call_json("test_agent_state", Value::Null).await?;
     if let Some(object) = state.as_object_mut() {
         for (key, variable) in [("workdir", "PARTNERIT_SELFTEST_AGENT_WORKDIR"), ("cli", "PARTNERIT_SELFTEST_AGENT_CLI"), ("model", "PARTNERIT_SELFTEST_AGENT_MODEL")] {
             object.insert(key.into(), env(variable).map(Value::from).unwrap_or(Value::Null));
@@ -198,17 +199,17 @@ pub async fn hold_before_complete(link: &CoreLink) {
 /// Where the core keeps its refresh token and whether it holds one (`auth.status`, without the rest), so the stored case
 /// can prove that the core took the window's copy after its restart.
 #[tauri::command]
-pub async fn selftest_core_token(link: State<'_, Arc<CoreLink>>) -> Result<Value, PageError> {
+pub async fn selftest_core_token(links: State<'_, Arc<Links>>) -> Result<Value, PageError> {
     enabled()?;
-    let status = link.call_json("auth.status", Value::Null).await?;
+    let status = links.route(None)?.call_json("auth.status", Value::Null).await?;
     Ok(status.get("refresh_token").cloned().unwrap_or(Value::Null))
 }
 
 /// The running child processes of the self-test's core (none when no core runs).
 #[tauri::command]
-pub fn selftest_core_children(link: State<'_, Arc<CoreLink>>) -> Result<Vec<u32>, ApiError> {
+pub fn selftest_core_children(links: State<'_, Arc<Links>>) -> Result<Vec<u32>, ApiError> {
     enabled()?;
-    let Some(core) = link.test_core() else { return Ok(Vec::new()) };
+    let Some(core) = links.shared().test_core() else { return Ok(Vec::new()) };
     let Ok(dir) = core.places().lock_dir() else { return Ok(Vec::new()) };
     let Some(pid) = partnerit_link::start::probe(&dir).ok().and_then(|h| h.pid()) else { return Ok(Vec::new()) };
     Ok(children_of(pid))

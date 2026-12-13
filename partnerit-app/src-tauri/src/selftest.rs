@@ -10,7 +10,7 @@
 //! Every event sent to the page is copied to `$PARTNERIT_SELFTEST_DIR/events.jsonl`, so the test can prove that no
 //! typed password was in one.
 
-use crate::core_link::CoreLink;
+use crate::links::Links;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -259,14 +259,15 @@ pub fn shut_down(app: &AppHandle) {
     if !enabled() {
         return;
     }
-    if let Some(core) = app.try_state::<Arc<CoreLink>>().and_then(|l| l.test_core().cloned()) {
+    if let Some(core) = app.try_state::<Arc<Links>>().and_then(|l| l.shared().test_core().cloned()) {
         if let Err(e) = crate::core_link::stop_core(&core.places()) {
             eprintln!("[PartnerIT] the self-test's core did not stop: {e}");
         }
     }
 }
 
-/// Keeps a copy of an event sent to the page (self-test runs only).
+/// Keeps a copy of an event sent to the page (self-test runs only): `{event, payload}`, and for a core's event
+/// (`{core, payload}`, core_link.rs) `{event, core, payload}` with the core's own payload.
 #[cfg(feature = "ui-selftest")]
 pub fn record_event<S: Serialize>(event: &str, payload: &S) {
     use std::io::Write;
@@ -274,7 +275,14 @@ pub fn record_event<S: Serialize>(event: &str, payload: &S) {
         return;
     }
     let Some(dir) = std::env::var_os("PARTNERIT_SELFTEST_DIR") else { return };
-    let line = json!({ "event": event, "payload": payload }).to_string();
+    let payload = serde_json::to_value(payload).unwrap_or(Value::Null);
+    let line = match payload.as_object() {
+        Some(m) if m.len() == 2 && m.get("core").is_some_and(Value::is_string) && m.contains_key("payload") => {
+            json!({ "event": event, "core": m["core"], "payload": m["payload"] })
+        }
+        _ => json!({ "event": event, "payload": payload }),
+    }
+    .to_string();
     static FILE: Mutex<()> = Mutex::new(());
     let _one = FILE.lock().unwrap_or_else(|e| e.into_inner());
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("events.jsonl")) {
@@ -313,7 +321,7 @@ fn finish(app: &AppHandle, page: Option<Value>, failure: &str) -> ! {
 
 /// What is left of the self-test's core: (a core process, its socket present).
 fn leftovers(app: &AppHandle) -> (usize, bool) {
-    match app.try_state::<Arc<CoreLink>>().and_then(|l| l.test_core().cloned()) {
+    match app.try_state::<Arc<Links>>().and_then(|l| l.shared().test_core().cloned()) {
         Some(core) => crate::core_link::leftovers(&core.places()),
         None => (0, false),
     }

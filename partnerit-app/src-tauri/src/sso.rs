@@ -9,12 +9,12 @@
 //! its list of cores.
 //!
 //! When the window signs a core in ([`needs_sign_in`]): after it linked a core of the server mode that is not signed in,
-//! and after a core that keeps its refresh token in memory refused the window's copy (it restarted after a rotation the
-//! window had not seen). A new interactive login is needed only when no signed-in core of the same server is left.
+//! after a core that keeps its refresh token in memory refused the window's copy (it restarted after a rotation the
+//! window had not seen), and again whenever another core becomes signed in. A new interactive login is needed only
+//! when no linked core of the same server is signed in.
 //!
-//! The window links one core at a time (`cores.rs`), so the delegating core is reached over a helper link that the
-//! window opens for the delegation and closes after it (`app_state.rs`); [`sign_in`] takes the two ends as they are, so
-//! a window that holds several links at once passes the delegating core's own link instead.
+//! Both cores are reached over the window's own links to them (`links.rs`, `app_state.rs`): the window opens no other
+//! link for a delegation, so it never takes a core over from its own link and raises no `ssh` question of its own.
 
 use crate::core_link::PageError;
 use partnerit_link::{WindowEnd, WindowKeyPair};
@@ -199,6 +199,68 @@ mod tests {
                 let e = sign_in(&c_end, &a_end, &other).await.unwrap_err();
                 assert!(KEY_REFUSALS.contains(&e.code.as_str()), "{e:?}");
                 assert_eq!(fake.state.lock().unwrap().delegations.len(), 1, "no code was issued");
+            });
+        }
+
+        /// The window's own links to both cores (`links.rs`), as the window holds them: the delegation runs over them,
+        /// no other link is opened, and the delegating core's renewed refresh token arrives as that core's own `auth`
+        /// event on its link, from which the window copies it.
+        #[test]
+        fn a_delegation_runs_over_the_window_s_links_and_the_source_s_new_token_is_copied_from_its_own_link() {
+            use crate::core_link::{Change, Shared, Wanted};
+            use crate::links::tests::{dialer_of, pair_and_link, until};
+            use crate::links::Links;
+            use crate::token_copy::{Place, TokenCopies};
+            use std::sync::Mutex;
+
+            let fake = fake::Fake::start(Arc::new(ManualClock::new(SystemClock.now())));
+            let login = || {
+                let mut s = LoginSettings::new(fake.url.clone(), RefreshTokenPlace::Window);
+                s.tick = std::time::Duration::from_millis(200);
+                s
+            };
+            let (a, b) = (TestCore::start_with(Some(&fake.url), Some(login())), TestCore::start_with(Some(&fake.url), Some(login())));
+            let key = WindowKeyPair::generate().unwrap();
+            let window_key = key.public().to_text();
+            let statuses: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+            let seen = statuses.clone();
+            let shared = Shared::for_test(Arc::new(|_, _| {}), key, dialer_of(vec![("a.test", a.dialer()), ("b.test", b.dialer())]));
+            shared.on_change(Arc::new(move |core, change| {
+                if let Change::Auth(status) = change {
+                    seen.lock().unwrap().push((core.to_string(), status));
+                }
+            }));
+            let links = Links::new(shared.clone());
+            let wanted = Wanted { server: Some(fake.url.clone()), key_store: false };
+            let copies = TokenCopies::new(Place::Memory(Mutex::default()));
+            rt::block_on(async {
+                let a_id = pair_and_link(&links, "a.test", &a, &wanted).await;
+                let b_id = pair_and_link(&links, "b.test", &b, &wanted).await;
+                let (a_link, b_link) = (links.get(&a_id).unwrap(), links.get(&b_id).unwrap());
+
+                // A: the interactive login, over A's link.
+                fake.state.lock().unwrap().device_id = "dev-a".into();
+                let url = a_link.call_json("auth.begin", Value::Null).await.unwrap()["url"].as_str().unwrap().to_string();
+                let q: HashMap<String, String> = url::Url::parse(&url).unwrap().query_pairs().into_owned().collect();
+                let code = fake.issue_code_for(&q["client_id"], &q["code_challenge"], Some(&q["redirect_uri"]), Some(&window_key));
+                let callback = format!("{}?code={code}&state={}", q["redirect_uri"], q["state"]);
+                assert_eq!(a_link.call_json("auth.complete", json!({ "callback": callback })).await.unwrap()["state"], "valid");
+                let rotation_of = |core: &str| statuses.lock().unwrap().iter().rev().find(|(c, s)| c == core && signed_in(s)).and_then(|(_, s)| s["refresh_token"]["rotation"].as_u64());
+                until("A's signed-in status on its link", || rotation_of(&a_id).is_some()).await;
+                let before = rotation_of(&a_id).unwrap();
+
+                // B, signed in by delegation from A over the two links the window holds.
+                fake.state.lock().unwrap().device_id = "dev-b".into();
+                let after = sign_in(&b_link.link_end().unwrap(), &a_link.link_end().unwrap(), links.shared().key()).await.expect("signed in by delegation");
+                assert!(signed_in(&after), "{after}");
+                assert!(a_link.is_linked() && b_link.is_linked(), "no other link took either core over");
+
+                // A renewed its ticket for the delegation: its new token is announced on A's own link.
+                until("A's new rotation on its link", || rotation_of(&a_id).is_some_and(|r| r > before)).await;
+                let status = statuses.lock().unwrap().iter().rev().find(|(c, _)| *c == a_id).map(|(_, s)| s.clone()).unwrap();
+                copies.on_status(&a_link, &status);
+                until("the copy of A's new token", || copies.copy_of("dev-a").is_some()).await;
+                assert_eq!(copies.copy_of("dev-a").map(|s| s.expose().to_string()), fake.current_refresh_of("dev-a"), "the window holds A's current token");
             });
         }
     }

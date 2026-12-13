@@ -100,7 +100,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server, its own data) or "server", chosen at the first start, changeable in the settings | works on Linux |
-| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH (the system `ssh`, pairing by itself over the login); removing a core revokes the window's key on it | in progress: the list, pairing, linking the active core over WSS and over SSH, the work-mode rule and the revocation work and are tested; the registration, the list in the settings and the dialog for `ssh`'s questions while a core links over SSH are built; one core is linked at a time, and the forwardings of a registered SSH core cannot be changed yet (remove the core and add it again) |
+| Several cores | the window's list of cores: the local core, found at every start, and remote cores registered over WSS (pairing with a typed code, the core's authority pinned) or SSH (the system `ssh`, pairing by itself over the login); removing a core revokes the window's key on it | in progress: the list, pairing, linking over WSS and over SSH, several cores linked at once with every command, terminal, view, question and event routed by its core, the work-mode rule and the revocation work and are tested; the registration, the list in the settings and the dialog for `ssh`'s questions while a core links over SSH are built; the page still shows one core's workspace at a time (the active core) and has no core labels on tabs yet, "end all and stop" is not built, and the forwardings or the "connect at start" of a registered core cannot be changed yet (remove the core and add it again) |
 | Login | the core is the OAuth 2.0 client (PKCE) of its device; the person signs in on the server's own page in the window's login view, whose only route to the server is the core's relay; one login signs in every further core by delegation (single sign-on), each delegation signed with the window's key | in progress: works on Linux with the local core; single sign-on is tested between two local cores and against the test server, not over a real SSH or WSS link; the page does not show its state yet; Windows and macOS are not tested |
 | Agents in terminals | the agent's CLI started by the application, with the application's tools | works on Linux |
 | `tmux_ssh_*` | SSH in a visible session: session lease, prompt detection, background jobs, `su` with a password window | works on Linux (Unix only); a takeover of the lease by the user is not built |
@@ -383,13 +383,16 @@ said under the line that tells the link is being made. When a link over SSH fail
 the host key refused, the jumphost unreachable, `partnerit-core` missing on the jumphost, the core's SSH switch off) and
 what to do.
 The list is kept in `cores.json` next to `settings.json`,
-without any password, token or code. The window links one core at a time, the active one: the one you chose, else the
-local core, else the first registered one. A remote core is used only when it works in the window's work mode and with
-its server; otherwise its link state says why. Removing a core first revokes the window's key on that core over the
+without any password, token or code. The window links several cores at once: the local core, the active core and every
+core registered with "connect at start"; a core you make active is linked then, and the cores linked before stay
+linked, each linked again by itself after a break. The active core (the one you chose, else the local core, else the
+first registered one) is the one whose workspace the window shows; the questions of every linked core (passwords, host
+keys, approvals) are shown whichever core is active, and each answer goes to the core that asked. A remote core is used
+only when it works in the window's work mode and with its server; otherwise its link state says why. Removing a core first revokes the window's key on that core over the
 link (`window_key_revoked` in its audit log); a core that cannot be reached is removed only when you force it, and its
 key then stays accepted there until `partnerit-core windows revoke` runs on it. With no core at all the window says so
-instead of starting. Status: in progress; the registration and settings views are being built, and the page has no
-dialog for the questions of `ssh` yet (a login by key needs none).
+instead of starting. Status: in progress; the page shows one core's workspace at a time and does not yet label tabs,
+sessions or questions with their core.
 
 **Logging in.** "Log in" opens the login view: a separate window with the server's own page, where you type the
 password and the TOTP code; the core never sees them. The view keeps nothing after it closes (no cookie, no storage)
@@ -397,20 +400,21 @@ and reaches the server only through the core: its network goes to a proxy in the
 server's address over the core's relay; when it cannot, the view shows a short page in the window's language instead of a blank one. When the server redirects to the core's loopback address, the view hands the
 address to the core instead of loading it, the core exchanges the code, and the view closes. The window adds its own
 public key to the login (`window_key`), so the server knows the key for single sign-on. Closing the view or
-"Cancel" cancels the login. "Log out" logs the core out. The local core keeps its refresh token in the workstation's
+"Cancel" cancels the login. "Log out" logs out every linked core of the server mode, and each ends what it runs. The local core keeps its refresh token in the workstation's
 key store (Secret Service, Credential Manager, Keychain); for a core that keeps its token in memory the window keeps
 the copy there and gives it back when that core restarts. Status: in progress. It works on Linux against the local
 core; Windows and macOS were not tested.
 
 **Single sign-on.** You log in once. When the window links a core that is not signed in, or a remote core that
 restarted and refused the window's copy of its refresh token, it signs that core in without typing: it asks another
-core of its list that is signed in with the same server and user (the local core first) for a one-time code, signed
-with the window's key, and hands the code to the new core, which gets its own device and refresh token. The login
-screen stays only when no core of the list could sign it in. A core alone cannot do this: the server takes a delegation
+linked core that is signed in with the same server and user (the local core first) for a one-time code, signed
+with the window's key, and hands the code to the new core, which gets its own device and refresh token. Both cores are
+reached over the window's own links to them, so no core is taken over and no `ssh` question is raised for it. A core
+no linked core could sign in is tried again as soon as another core is signed in. The login screen stays only when no
+linked core could sign it in. A core alone cannot do this: the server takes a delegation
 only with the window's signature, by a key the window sent at an interactive login, and every delegation is recorded on
-the server (`device_delegated`, listed by `GET /api/manager/delegations`). Status: in progress. While the window links one core at a time it
-reaches the signing core over a short extra link, which takes that core over from another window attached to it, and
-the page does not show the state of the single sign-on yet.
+the server (`device_delegated`, listed by `GET /api/manager/delegations`). Status: in progress; each core's login is
+on its row of the list of cores, which the page does not show yet.
 
 **While you work.** The core renews the ticket in the background, also with no window attached. An expired ticket that
 cannot be renewed refuses new work and ends nothing; an administrator's revocation and "Log out" end everything the
@@ -704,9 +708,9 @@ the code with `auth.complete_delegated` (`crates/link/PROTOCOL.md`, section 5.6)
 
 Status: in progress. The core runs on Linux, started on demand, in the standalone mode and, with `--server`, in the
 server mode with its own login and single sign-on by delegation, and the window works as its client with its login
-view; the window's pairing dialog, the window's copies of remote cores' refresh tokens, pairing over
-RDP, X11 forwarding over SSH, the views of the window's list of cores, several cores linked at once, and the core on
-Windows are still to come.
+view, linking several cores at once and keeping a copy of each remote core's refresh token; the window's pairing
+dialog, pairing over RDP, X11 forwarding over SSH, the views of the window's list of cores, and the core on Windows are
+still to come.
 
 The services live in one library without a window, `partnerit-app/crates/services` (`partnerit-services`): the MCP
 host and its tools, the approval gate, the audit log, the leases, secret detection, the SSH, RDP, VNC and web sessions,

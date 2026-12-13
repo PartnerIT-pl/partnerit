@@ -59,7 +59,7 @@ async function send(id: number, choice: VncChoice): Promise<void> {
   sending.value = id
   problem.value = null
   try {
-    await api.vncPromptAnswer(q.id, choice, value)
+    await api.vncPromptAnswer(q.id, choice, value, q.core)
   } catch (e) {
     if (current.value?.id === id) problem.value = errorText(t, te, asApiError(e))
   } finally {

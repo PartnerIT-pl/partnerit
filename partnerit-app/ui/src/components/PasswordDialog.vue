@@ -104,7 +104,7 @@ async function send(id: number, choice: PromptChoice): Promise<void> {
   problem.value = null
   answered = choice === 'text' ? { id: q.id, session: q.session, kind: q.kind, at: performance.now() } : null
   try {
-    await api.promptAnswer(q.id, choice, value)
+    await api.promptAnswer(q.id, choice, value, q.core)
   } catch (e) {
     // The error belongs to the question that was answered; a newer question starts clean.
     if (current.value?.id === id) problem.value = errorText(t, te, asApiError(e))

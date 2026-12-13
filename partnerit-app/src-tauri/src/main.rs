@@ -1,9 +1,10 @@
 // No console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! The PartnerIT window: the interface of the local core. It links the core of this account (`core_link.rs`), passes
-//! the page's commands to it (`forward.rs`), its terminals and desktop views (`terminals.rs`, `views.rs`) and shows its events and questions; the window settings,
-//! the theme and the self-test are the window's own (`app_state.rs`, `desktop_theme.rs`, `selftest.rs`).
+//! The PartnerIT window: the interface of the cores on its list. It links each core it uses, all at once (`links.rs`,
+//! `core_link.rs`), passes the page's commands to the core they name (`forward.rs`), their terminals and desktop views
+//! (`terminals.rs`, `views.rs`) and shows their events and questions; the window settings, the theme and the self-test
+//! are the window's own (`app_state.rs`, `desktop_theme.rs`, `selftest.rs`).
 
 mod app_state;
 mod core_link;
@@ -11,6 +12,7 @@ mod cores;
 mod desktop_theme;
 mod error;
 mod forward;
+mod links;
 mod login_view;
 mod mode;
 mod page;
@@ -96,8 +98,8 @@ macro_rules! commands {
             views::display_view_ack,
             views::display_view_close,
             views::display_view_input,
-            core_link::core_question_answer,
-            core_link::core_questions_open,
+            links::core_question_answer,
+            links::core_questions_open,
             ssh_link::ssh_link_prompt_answer,
             ssh_link::ssh_link_prompts_open,
             cores::cores_list,
@@ -176,11 +178,16 @@ fn main() {
             // The work mode of the window's settings: the environment, else the settings file (a change restarts the
             // window, so it is read once).
             let work = settings::resolve_work_mode(std::env::var(settings::WORK_MODE_ENV_VAR).ok().as_deref(), &settings::load(&config_dir));
-            let link = core_link::CoreLink::new(app.handle().clone(), iso, test_core(iso, selftest_dir.as_deref(), &user), app.path().resource_dir().ok())
+            let emit: core_link::Emit = {
+                let app = app.handle().clone();
+                Arc::new(move |event, payload| page::emit(&app, event, payload))
+            };
+            let shared = core_link::Shared::new(emit, iso, test_core(iso, selftest_dir.as_deref(), &user), app.path().resource_dir().ok())
                 .map_err(|e| format!("the window key could not be read or made: {e}"))?;
-            app.manage(link.ssh().clone());
-            app.manage(link.clone());
-            let controller = app_state::Controller::new(app.handle().clone(), link, config_dir, work, iso == mode::Isolation::User);
+            app.manage(shared.ssh().clone());
+            let links = links::Links::new(shared);
+            app.manage(links.clone());
+            let controller = app_state::Controller::new(app.handle().clone(), links, config_dir, work, iso == mode::Isolation::User);
             app.manage(controller.clone());
             controller.start();
             selftest::setup(app);

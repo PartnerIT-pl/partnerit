@@ -106,9 +106,8 @@
 // Everything is read from the DOM, the xterm buffer and Rust (`terminal_list`, `selftest_leftovers`); nothing looks at
 // the screen. The result goes to Rust (`selftest_report`), which prints it as one JSON object and ends the process.
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
 import type { Terminal } from '@xterm/xterm'
-import { api, type AgentEnded, type AgentView } from './api'
+import { api, listenCore, type AgentEnded, type AgentView } from './api'
 import { audit, POLL_MS } from './audit'
 import { featureReport } from './features'
 import { inbox } from './inbox'
@@ -1667,7 +1666,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const heard: AgentEnded[] = []
       let impact = ''
       let approval = '-'
-      const unlisten = await listen<AgentEnded>('agent_ended', (e) => { heard.push(e.payload) })
+      const unlisten = await listenCore<AgentEnded>('agent_ended', (ended) => { heard.push(ended) })
       try {
         type(tab.session, `/cd ${moved}\r`)
         const cd = await waitFor('the stand-in in the other directory', () => bufferLines(tab.session.term).find((l) => l.startsWith('PARTNERIT-CD: ')))
@@ -1758,7 +1757,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     // Returns what Rust kept and what the page heard, after the launch left both lists.
     async function endsBy(tab: Tab, how: string): Promise<AgentEnded> {
       const heard: AgentEnded[] = []
-      const unlisten = await listen<AgentEnded>('agent_ended', (e) => { heard.push(e.payload) })
+      const unlisten = await listenCore<AgentEnded>('agent_ended', (ended) => { heard.push(ended) })
       try {
         type(tab.session, `${how}\r`)
         const ended = await waitForAsync('the end in Rust', async () => (await agentState()).ended.find((e) => e.terminal === tab.session.id), 45000)

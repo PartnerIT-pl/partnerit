@@ -537,7 +537,7 @@ export const toolsFailures: Record<string, { code: 'audit_locked' | 'audit_unwri
 
 // ---- the list of PartnerIT cores (cores.rs): the local core, a core on a jumphost over WSS, one over SSH. Names,
 // hosts and accounts are visibly fake; nothing here is a key or a code.
-export const coreLocal: CoreRow = { id: 'local', transport: 'local', name: null, active: true, local: { installed: true, running: true } }
+export const coreLocal: CoreRow = { id: 'local', transport: 'local', name: null, active: true, local: { installed: true, running: true }, connect_at_start: true }
 export const coreWss: CoreRow = {
   id: 'wss:operator@jump.example.test:7443',
   transport: 'wss',
@@ -547,6 +547,7 @@ export const coreWss: CoreRow = {
   port: 7443,
   account: 'operator',
   core: { instance: 'core-demo-0002', host: 'jump', account: 'operator' },
+  connect_at_start: false,
 }
 export const coreSsh: CoreRow = {
   id: 'ssh:deploy@build-01.example.test',
@@ -557,6 +558,7 @@ export const coreSsh: CoreRow = {
   options: ['Port=2222'],
   forward_x11: false,
   forward_agent: false,
+  connect_at_start: false,
 }
 
 /** The questions of ssh while the window links the SSH core (`ssh-link-prompt`); fake host, key and fingerprints. */
@@ -564,6 +566,7 @@ const LINK_PURPOSE = `ssh ${coreSsh.destination}`
 export const linkQuestions: Record<string, SshLinkQuestion> = {
   hostkey: {
     id: 41,
+    core: coreSsh.id,
     kind: 'host_key_unknown',
     text:
       "The authenticity of host '[build-01.example.test]:2222 ([192.0.2.41]:2222)' can't be established.\n" +
@@ -574,11 +577,11 @@ export const linkQuestions: Record<string, SshLinkQuestion> = {
     purpose: LINK_PURPOSE,
     yes_no: true,
   },
-  password: { id: 42, kind: 'password', text: "deploy@build-01.example.test's password:", fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
-  passphrase: { id: 43, kind: 'passphrase', text: "Enter passphrase for key '/home/fake-user/.ssh/id_demo_ed25519':", fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
-  code: { id: 44, kind: 'keyboard_interactive', text: '(deploy@build-01.example.test) Verification code:', fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
-  confirm: { id: 45, kind: 'confirm', text: 'Allow use of key /home/fake-user/.ssh/id_demo_ed25519_sk?\nKey fingerprint SHA256:FAKEkeyFAKEkeyFAKEkey00045.', fingerprint: null, purpose: LINK_PURPOSE, yes_no: true },
-  other: { id: 46, kind: 'other', text: 'Enter PIN for ED25519-SK key /home/fake-user/.ssh/id_demo_ed25519_sk:', fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
+  password: { id: 42, core: coreSsh.id, kind: 'password', text: "deploy@build-01.example.test's password:", fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
+  passphrase: { id: 43, core: coreSsh.id, kind: 'passphrase', text: "Enter passphrase for key '/home/fake-user/.ssh/id_demo_ed25519':", fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
+  code: { id: 44, core: coreSsh.id, kind: 'keyboard_interactive', text: '(deploy@build-01.example.test) Verification code:', fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
+  confirm: { id: 45, core: coreSsh.id, kind: 'confirm', text: 'Allow use of key /home/fake-user/.ssh/id_demo_ed25519_sk?\nKey fingerprint SHA256:FAKEkeyFAKEkeyFAKEkey00045.', fingerprint: null, purpose: LINK_PURPOSE, yes_no: true },
+  other: { id: 46, core: coreSsh.id, kind: 'other', text: 'Enter PIN for ED25519-SK key /home/fake-user/.ssh/id_demo_ed25519_sk:', fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
 }
 
 /** What ssh says while a security key waits for a touch (`ssh-link-notice`). */

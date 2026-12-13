@@ -4,13 +4,13 @@
 //! A core started with `--refresh-token window` holds its refresh token in memory only. The window keeps a copy per
 //! core in the workstation's key store (service `partnerit`, account `refresh-token <device id>`):
 //! - every token the server issues raises the core's `rotation` and is announced by the event `auth` (no token in it);
-//!   when the rotation differs from the one this link last fetched, the window fetches the token with
-//!   `auth.refresh_token` and replaces its copy ([`TokenCopies::on_status`]); a new link fetches once;
+//!   when the rotation differs from the one that core's link last fetched, the window fetches the token over that
+//!   link with `auth.refresh_token` and replaces its copy ([`TokenCopies::on_status`]); a new link fetches once. Each
+//!   linked core is followed on its own link, so a core that renewed its ticket to sign another core in (`sso.rs`)
+//!   announces its new token there like any other rotation;
 //! - after a restart the core asks the attached window for its copy with the link question `refresh_token`; the window
-//!   answers `provide` with the copy as the answer's secret value, or `none` ([`TokenCopies::on_question`]);
-//! - the window's logout deletes the copy ([`TokenCopies::forget`]);
-//! - a core that signed another one in by delegation renewed its ticket first: the window copies its new token over the
-//!   helper link of the delegation ([`TokenCopies::copy_from`], `sso.rs`).
+//!   answers `provide` with that core's copy as the answer's secret value, or `none` ([`TokenCopies::on_question`]);
+//! - the window's logout deletes the copies ([`TokenCopies::forget`]).
 //!
 //! A core that keeps its token in the key store itself (`place` `key_store`) is left alone. Development builds keep the
 //! copies in memory; the self-test keeps them in files of its private directory (`selftest_tools.rs`), so that the
@@ -21,8 +21,7 @@ use partnerit_auth::{KeyringTokenStore, MemoryTokenStore, TokenStore};
 use partnerit_link::Secret;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The key store's service of the window's entries (the window key's entry is in the same service).
@@ -46,9 +45,10 @@ pub enum Place {
 
 pub struct TokenCopies {
     place: Place,
-    /// The device and the rotation this link fetched last; cleared when the link ends.
-    seen: Mutex<Option<(String, u64)>>,
-    fetching: AtomicBool,
+    /// By core: the device and the rotation its link fetched last; cleared when the link ends.
+    seen: Mutex<BTreeMap<String, (String, u64)>>,
+    /// The cores whose token is being fetched.
+    fetching: Mutex<BTreeSet<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -65,7 +65,7 @@ struct Fetched {
 
 impl TokenCopies {
     pub fn new(place: Place) -> Arc<TokenCopies> {
-        Arc::new(TokenCopies { place, seen: Mutex::new(None), fetching: AtomicBool::new(false) })
+        Arc::new(TokenCopies { place, seen: Mutex::default(), fetching: Mutex::default() })
     }
 
     fn store(&self, device_id: &str) -> Box<dyn TokenStore> {
@@ -79,20 +79,21 @@ impl TokenCopies {
         }
     }
 
-    /// The link ended or is being made again: the next status fetches the token once more.
-    pub fn link_changed(&self) {
-        *lock(&self.seen) = None;
+    /// The link of `core` ended or is being made again: its next status fetches the token once more.
+    pub fn link_changed(&self, core: &str) {
+        lock(&self.seen).remove(core);
     }
 
-    /// A login status of the core (`auth.status`, the event `auth`): fetches the token when the core keeps it in memory,
-    /// holds one, and its rotation is not the one fetched last on this link.
+    /// A login status of the core of `link` (`auth.status`, the event `auth`): fetches the token over that link when
+    /// the core keeps it in memory, holds one, and its rotation is not the one fetched last on the link.
     pub fn on_status(self: &Arc<Self>, link: &Arc<CoreLink>, status: &Value) {
         let token = &status["refresh_token"];
         let (Some(device), Some(rotation)) = (status["device_id"].as_str(), token["rotation"].as_u64()) else { return };
         if token["place"].as_str() != Some("window") || token["held"].as_bool() != Some(true) {
             return;
         }
-        if lock(&self.seen).as_ref() == Some(&(device.to_string(), rotation)) || self.fetching.swap(true, Ordering::SeqCst) {
+        let core = link.core_id().to_string();
+        if lock(&self.seen).get(&core) == Some(&(device.to_string(), rotation)) || !lock(&self.fetching).insert(core.clone()) {
             return;
         }
         let (me, link) = (self.clone(), link.clone());
@@ -104,7 +105,7 @@ impl TokenCopies {
                         let token = Secret::new(refresh_token);
                         match me.store(&device_id).save(&token) {
                             Ok(()) => {
-                                *lock(&me.seen) = Some((device_id, rotation));
+                                lock(&me.seen).insert(core.clone(), (device_id, rotation));
                                 Ok(())
                             }
                             Err(e) => Err(format!("the copy could not be kept: {e}")),
@@ -114,29 +115,11 @@ impl TokenCopies {
                 },
                 Err(e) => Err(e.code),
             };
-            me.fetching.store(false, Ordering::SeqCst);
+            lock(&me.fetching).remove(&core);
             if let Err(e) = outcome {
-                eprintln!("[PartnerIT] the core's refresh token was not copied: {e}");
+                eprintln!("[PartnerIT] the refresh token of the core {core} was not copied: {e}");
             }
         });
-    }
-
-    /// Copies the refresh token of a core reached over a helper link (the delegating core of the single sign-on, which
-    /// renewed its ticket and so rotated its token while the window was not linked to it). Nothing happens for a core
-    /// that keeps its token in the key store.
-    pub async fn copy_from(&self, end: &partnerit_link::WindowEnd) {
-        let fetched = end.call("auth.refresh_token", &serde_json::value::RawValue::from_string("null".into()).expect("valid")).await;
-        let outcome = match fetched {
-            Ok(raw) => match serde_json::from_str::<Fetched>(raw.get()) {
-                Ok(Fetched { device_id, refresh_token, .. }) => self.store(&device_id).save(&Secret::new(refresh_token)).map_err(|e| format!("the copy could not be kept: {e}")),
-                Err(_) => Err("the core's answer has an unexpected shape".to_string()),
-            },
-            Err(partnerit_link::CallError::Api { code, .. }) if code == "refresh_token_in_key_store" => Ok(()),
-            Err(e) => Err(crate::core_link::PageError::from(e).code),
-        };
-        if let Err(e) = outcome {
-            eprintln!("[PartnerIT] the delegating core's refresh token was not copied: {e}");
-        }
     }
 
     /// The core's question `refresh_token` (payload `{server, device_id}`): answers with the copy, or `none`. Whether a
@@ -160,15 +143,18 @@ impl TokenCopies {
         copy.is_some()
     }
 
+    /// The copy of `device_id`, for the tests.
+    #[cfg(test)]
+    pub fn copy_of(&self, device_id: &str) -> Option<Secret> {
+        self.store(device_id).load().ok().flatten()
+    }
+
     /// Deletes the copy of `device_id` (the window's logout).
     pub fn forget(&self, device_id: &str) {
         if let Err(e) = self.store(device_id).delete() {
             eprintln!("[PartnerIT] the copy of the core's refresh token could not be deleted: {e}");
         }
-        let mut seen = lock(&self.seen);
-        if seen.as_ref().is_some_and(|(d, _)| d == device_id) {
-            *seen = None;
-        }
+        lock(&self.seen).retain(|_, (d, _)| d != device_id);
     }
 }
 

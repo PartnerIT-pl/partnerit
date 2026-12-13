@@ -12,11 +12,11 @@
 //!   `partnerit-core pair` in a login of its own, reads the code and pairs on a second link (`partnerit_link::process`).
 //!   A link after a break never pairs.
 //!
-//! The page's side (to be built by the designer): the event `ssh-link-prompt` `{id, kind, text, fingerprint, purpose,
-//! yes_no}` shows a question and is answered with the command `ssh_link_prompt_answer {id, choice, value}`, `choice`
+//! The page's side (to be built by the designer): the event `ssh-link-prompt` `{id, core, kind, text, fingerprint,
+//! purpose, yes_no}` (`core`: the id of the core on the list of cores whose link asks) shows a question and is answered with the command `ssh_link_prompt_answer {id, choice, value}`, `choice`
 //! being `text` (with `value`), `yes`, `no` or `cancel`; the event `ssh-link-prompt-withdrawn` `{id}` takes the
 //! question away (the login ended or gave up); `ssh-link-notice` `{kind, text}` is information only (for example a
-//! security key waiting for a touch); `ssh_link_prompts_open` lists the questions open now.
+//! security key waiting for a touch; with `core` too); `ssh_link_prompts_open` lists the questions open now.
 
 use crate::core_link::PageError;
 use partnerit_link::process::{self, Remote, Ssh};
@@ -81,6 +81,8 @@ impl Prompts {
 fn shown(req: &PromptRequest) -> Value {
     json!({
         "id": req.id,
+        // The askpass launch of a link is registered under the core's id (`SshLinks::link`).
+        "core": req.session,
         "kind": req.kind.as_str(),
         "text": req.text,
         "fingerprint": req.fingerprint,
@@ -105,7 +107,7 @@ impl PromptResponder for Prompts {
     }
 
     fn notice(&self, req: &PromptRequest) {
-        (self.emit)("ssh-link-notice", json!({ "kind": req.kind.as_str(), "text": req.text }));
+        (self.emit)("ssh-link-notice", json!({ "core": req.session, "kind": req.kind.as_str(), "text": req.text }));
     }
 }
 
@@ -151,12 +153,12 @@ impl SshLinks {
             .map_err(|e| HandshakeError::Refused { code: "ssh_askpass_unavailable".into(), message: format!("the window's endpoint for ssh's questions could not start: {e}") })
     }
 
-    /// The link to the core on the jumphost over the system `ssh`; `again` is a link after a break, which never pairs.
-    /// The questions of every `ssh` this link runs (the login of the link, of `partnerit-core pair`) belong to one
-    /// askpass launch, so a cancel of the person stops the rest.
-    pub async fn link(&self, ssh: &Ssh, hello: &WindowHello<'_>, opts: Options, again: bool) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    /// The link to the core `core` (its id on the list of cores) on the jumphost over the system `ssh`; `again` is a
+    /// link after a break, which never pairs. The questions of every `ssh` this link runs (the login of the link, of
+    /// `partnerit-core pair`) belong to one askpass launch, named by the core, so a cancel of the person stops the rest.
+    pub async fn link(&self, core: &str, ssh: &Ssh, hello: &WindowHello<'_>, opts: Options, again: bool) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
         let service = self.service().await?;
-        let launch = service.register("ssh link", &format!("ssh {}", ssh.destination));
+        let launch = service.register(core, &format!("ssh {}", ssh.destination));
         let env = launch.env();
         let spawn = |remote: Remote| {
             let mut c = ssh.command(&self.program, remote);
@@ -189,7 +191,7 @@ mod tests {
     use partnerit_ssh::askpass::PromptKind;
 
     fn request(id: u64, kind: PromptKind, text: &str) -> PromptRequest {
-        PromptRequest { id, launch: 1, session: "ssh link".into(), purpose: "ssh op@jump".into(), kind, text: text.into(), fingerprint: None }
+        PromptRequest { id, launch: 1, session: "ssh:op@jump".into(), purpose: "ssh op@jump".into(), kind, text: text.into(), fingerprint: None }
     }
 
     fn prompts() -> (Arc<Prompts>, Arc<Mutex<Vec<(String, Value)>>>) {
@@ -204,6 +206,7 @@ mod tests {
         let ask = prompts.ask(request(7, PromptKind::Password, "op@jump's password: "));
         assert_eq!(lock(&log)[0].0, "ssh-link-prompt");
         assert_eq!(lock(&log)[0].1["kind"], "password");
+        assert_eq!(lock(&log)[0].1["core"], "ssh:op@jump", "the question names the core whose link asks");
         assert_eq!(prompts.open().len(), 1);
         prompts.answer(7, "text", Some(Secret::new("fake-password-0001"))).unwrap();
         match ask.await {
@@ -235,7 +238,7 @@ mod tests {
     async fn a_notice_is_information_only() {
         let (prompts, log) = prompts();
         prompts.notice(&request(5, PromptKind::Notice, "Confirm user presence for key ED25519-SK"));
-        assert_eq!(lock(&log)[0], ("ssh-link-notice".to_string(), json!({ "kind": "notice", "text": "Confirm user presence for key ED25519-SK" })));
+        assert_eq!(lock(&log)[0], ("ssh-link-notice".to_string(), json!({ "core": "ssh:op@jump", "kind": "notice", "text": "Confirm user presence for key ED25519-SK" })));
         assert!(prompts.open().is_empty());
     }
     /// A stand-in for `ssh`: asks one question through the askpass program the way `ssh` does (and ends when the answer
@@ -297,14 +300,14 @@ mod tests {
         let hello = WindowHello { id: "w-test", key: &key, resume: None, desktop: None, x11: None };
         let ssh = Ssh { destination: "op@jump.test".into(), options: vec![], forward_agent: false };
 
-        let refused = links.link(&ssh, &hello, Options::default(), true).await.unwrap_err();
+        let refused = links.link("ssh:op@jump.test", &ssh, &hello, Options::default(), true).await.unwrap_err();
         assert_eq!(refused.code(), "window_key_not_accepted", "a link after a break never pairs: {refused}");
-        let (first, end, _q) = links.link(&ssh, &hello, Options::default(), false).await.expect("the first link pairs over the login");
+        let (first, end, _q) = links.link("ssh:op@jump.test", &ssh, &hello, Options::default(), false).await.expect("the first link pairs over the login");
         assert!(first.paired, "the key was paired");
         assert_eq!(first.transport, partnerit_link::Transport::Ssh, "stdio states the transport");
         let instance = first.core.instance.clone();
         end.close();
-        let (second, end, _q) = links.link(&ssh, &hello, Options::default(), true).await.expect("a paired key links again");
+        let (second, end, _q) = links.link("ssh:op@jump.test", &ssh, &hello, Options::default(), true).await.expect("a paired key links again");
         assert!(!second.paired);
         assert_eq!(second.core.instance, instance, "the same core");
         end.close();

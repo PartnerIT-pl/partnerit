@@ -2,16 +2,20 @@
 // replaced by every `app-state` event.
 import { listen } from '@tauri-apps/api/event'
 import { reactive } from 'vue'
-import { api, type AppState } from './api'
+import { api, setShownCore, type AppState } from './api'
 
 export const app = reactive({ state: null as AppState | null })
 
+function setState(state: AppState): void {
+  // The active core is the target of the commands that name no core and the core of the lists shown one core at a time.
+  setShownCore(state.active_core)
+  app.state = state
+}
+
 /** Subscribes first, then reads, so a change between the two is not lost. */
 export async function initAppState(): Promise<void> {
-  await listen<AppState>('app-state', (e) => {
-    app.state = e.payload
-  })
-  app.state = await api.appState()
+  await listen<AppState>('app-state', (e) => setState(e.payload))
+  setState(await api.appState())
 }
 
 /**

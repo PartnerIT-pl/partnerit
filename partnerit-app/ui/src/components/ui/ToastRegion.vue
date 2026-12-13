@@ -14,8 +14,8 @@ import Icon from './Icon.vue'
 const { t } = useI18n()
 const empty = computed(() => !toasts.length && !services.prompts.notices.length)
 
-function dismissNotice(id: number): void {
-  void api.promptNoticeDismiss(id).catch(() => {})
+function dismissNotice(id: number, core?: string): void {
+  void api.promptNoticeDismiss(id, core).catch(() => {})
 }
 
 function run(id: number, action: () => void): void {
@@ -49,7 +49,7 @@ function onFocusOut(e: FocusEvent): void {
           <p class="prompt-text">{{ n.text }}</p>
           <p class="muted">{{ t('prompt.session', { session: n.session }) }} · {{ n.purpose }}</p>
         </div>
-        <button type="button" class="btn btn-quiet btn-sm btn-icon" :aria-label="t('prompt.dismiss')" @click="dismissNotice(n.id)">
+        <button type="button" class="btn btn-quiet btn-sm btn-icon" :aria-label="t('prompt.dismiss')" @click="dismissNotice(n.id, n.core)">
           <Icon name="x" />
         </button>
       </div>

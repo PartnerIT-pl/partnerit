@@ -4,9 +4,8 @@
 // under each of them (the same host, one target). The registry lists everything it knows; the
 // knowledge base adds what is described (facts, notes, a document). While the view is open it follows the `kb_changed`
 // event, which carries no text: the page asks again for what it shows.
-import { listen } from '@tauri-apps/api/event'
 import { reactive } from 'vue'
-import { asApiError, type ApiError } from './api'
+import { asApiError, listenShown, type ApiError } from './api'
 import {
   KB_CHANGED_EVENT,
   kbApi,
@@ -272,9 +271,9 @@ export async function saveSettings(): Promise<boolean> {
   }
 }
 
-/** Subscribes to the changes of the knowledge base. While the view is closed nothing is read: opening it reads. */
+/** Subscribes to the changes of the active core's knowledge base. While the view is closed nothing is read: opening it reads. */
 export async function initKb(): Promise<void> {
-  await listen(KB_CHANGED_EVENT, () => {
+  await listenShown(KB_CHANGED_EVENT, () => {
     if (kb.open) void reloadKb()
   })
 }

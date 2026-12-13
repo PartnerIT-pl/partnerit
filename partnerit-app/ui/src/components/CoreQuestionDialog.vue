@@ -41,7 +41,7 @@ async function answer(q: CoreQuestion, choice: 'confirm' | 'decline'): Promise<v
   sending.value = q.id
   problem.value = null
   try {
-    await coresApi.questionAnswer(q.id, choice)
+    await coresApi.questionAnswer(q.id, choice, q.core)
     forget(q.id)
   } catch (e) {
     const err = asApiError(e)
