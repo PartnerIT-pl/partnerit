@@ -27,6 +27,38 @@ const LOSSY_UPDATES: u8 = 8;
 /// dark and flat parts of a video have few colours and go as palettes until the region is taken as a whole.
 const MOTION_LOSSY_SHARE: usize = 4;
 
+/// How coarse the palettes of an update are at a JPEG quality (job-4lj.131): 0 at the qualities a view starts at and
+/// above (the palettes as before: exact, or reduced to 256 colours), 1 and 2 at the lower half of the levels, where the
+/// link holds a view's picture coarse (`partnerit-link`, `Adapt::coarse`). A view starts at quality 65 and its level
+/// changes only on its updates, so a coarse step there would stay on a still desktop that a fast link could carry.
+fn coarseness(quality: u8) -> u8 {
+    match quality {
+        60.. => 0,
+        50..60 => 1,
+        _ => 2,
+    }
+}
+
+/// Per coarseness step: the largest difference in a channel at which a palette's colour is drawn as a more frequent one
+/// ([`Indexed::merged`]). Measured on the recorded scenes of the 9.10d spike (job-4lj.131), the bytes of the scenes
+/// without video at quality 55 / 45 against 85, with the fast deflate: tolerances 12 / 24 gave 52-90 % / 46-88 %,
+/// 16 / 32 gave 50-89 % / 41-83 %, 24 / 48 gave 46-88 % / 36-82 %; at quality 45 the themed desktop's last picture had
+/// 4-18 %, 7-26 % and 11-28 % of its pixels off by more than 16 in a channel (0-7 % before), most of them in the
+/// gradient wallpaper's bands. With the deflate below, 16 / 32 gave 42-65 % / 35-62 %.
+const TOLERANCE: [u8; 3] = [0, 16, 32];
+
+/// The deflate level of a palette's indices at a coarseness step. At the coarse steps the link is the bottleneck and
+/// merged colours leave long runs that a slower level finds: on the recorded scenes level 6 made the scenes 11-37 %
+/// smaller than the fast level at quality 45 (level 9 1-2 % smaller still, at up to 3 ms more an update), at up to
+/// 2.3 ms more an update and 2-6 ms more for a whole desktop.
+fn deflate_level(step: u8) -> flate2::Compression {
+    if step == 0 {
+        flate2::Compression::fast()
+    } else {
+        flate2::Compression::default()
+    }
+}
+
 /// What one update became.
 #[derive(Debug, Default)]
 pub struct Encoded {
@@ -36,6 +68,8 @@ pub struct Encoded {
     pub bytes: usize,
     /// Bytes of the JPEG messages: the part the view's quality changes.
     pub jpeg_bytes: usize,
+    /// Bytes of the palette messages: at the lower qualities they get coarser too (job-4lj.131).
+    pub palette_bytes: usize,
     /// It is a key update.
     pub key: bool,
 }
@@ -43,8 +77,9 @@ pub struct Encoded {
 /// The block cache as the window holds it: which block content (its hash) is in which slot.
 struct Cache {
     by_hash: HashMap<u128, u16>,
-    /// Per slot: the hash of its block and the number of the store that put it there; `None` when empty.
-    slots: Vec<Option<(u128, u64)>>,
+    /// Per slot: the hash of its block, the number of the store that put it there and how coarse the block was then
+    /// (the most of its tiles' [`Encoder::coarse`]); `None` when empty.
+    slots: Vec<Option<(u128, u64, u8)>>,
     /// The next slot to fill.
     next: usize,
     /// Blocks kept so far.
@@ -68,18 +103,23 @@ impl Cache {
     }
 
     fn stale(&self, slot: u16) -> bool {
-        self.slots[usize::from(slot)].is_some_and(|(_, at)| self.stores - at >= REFRESH_AFTER)
+        self.slots[usize::from(slot)].is_some_and(|(_, at, _)| self.stores - at >= REFRESH_AFTER)
+    }
+
+    /// How coarse the block in the slot is.
+    fn coarse(&self, slot: u16) -> u8 {
+        self.slots[usize::from(slot)].map_or(0, |(_, _, c)| c)
     }
 
     /// Keeps a block in the next slot of the ring; the block that was there is forgotten.
-    fn put(&mut self, hash: u128) -> u16 {
+    fn put(&mut self, hash: u128, coarse: u8) -> u16 {
         let slot = self.next;
-        if let Some((old, _)) = self.slots[slot] {
+        if let Some((old, ..)) = self.slots[slot] {
             if self.by_hash.get(&old) == Some(&(slot as u16)) {
                 self.by_hash.remove(&old);
             }
         }
-        self.slots[slot] = Some((hash, self.stores));
+        self.slots[slot] = Some((hash, self.stores, coarse));
         self.by_hash.insert(hash, slot as u16);
         self.stores += 1;
         self.next = (slot + 1) % SLOTS;
@@ -95,7 +135,8 @@ pub struct Encoder {
     /// The source's picture (RGBA).
     cur: Vec<u8>,
     /// The picture the window holds, as source pixels (a rectangle sent as JPEG or as a reduced palette counts as its
-    /// source: the window keeps the approximation until the source changes there, as it did before this package).
+    /// source: the window keeps the approximation until the source changes there, as it did before this package; a
+    /// coarse palette's tiles are also sent again once an update's quality allows better, see [`Encoder::coarse`]).
     prev: Vec<u8>,
     damage: Vec<Rect>,
     key: bool,
@@ -105,6 +146,9 @@ pub struct Encoder {
     history: Vec<u8>,
     /// Per tile: the updates left until a JPEG that covered it no longer counts as recent.
     lossy: Vec<u8>,
+    /// Per tile: how coarse the palette the window's picture there came from was ([`coarseness`]; 0 for the top
+    /// levels' picture and for JPEG). A tile coarser than an update's quality allows is sent again in it.
+    coarse: Vec<u8>,
 }
 
 impl Encoder {
@@ -123,6 +167,7 @@ impl Encoder {
             cache: Cache::new(),
             history: vec![0; tiles],
             lossy: vec![0; tiles],
+            coarse: vec![0; tiles],
         }
     }
 
@@ -145,6 +190,13 @@ impl Encoder {
     /// Something waits to be sent: damage, or a key.
     pub fn pending(&self) -> bool {
         self.key || !self.damage.is_empty()
+    }
+
+    /// The window holds a part of the picture coarser than an update at `quality` would send (palettes sent at a lower
+    /// quality, job-4lj.131): an update at `quality` sharpens it, even when nothing changed.
+    pub fn coarser_than(&self, quality: u8) -> bool {
+        let step = coarseness(quality);
+        self.coarse.iter().any(|c| *c > step)
     }
 
     /// A changed rectangle of the source, RGBA; the part outside the desktop is ignored.
@@ -181,6 +233,7 @@ impl Encoder {
             return Encoded::default();
         }
         let key = self.key;
+        let step = coarseness(quality);
         let (tw, th) = (self.width.div_ceil(TILE), self.height.div_ceil(TILE));
         let mut dirty = vec![false; tw * th];
         if key {
@@ -202,6 +255,7 @@ impl Encoder {
         if !key && dirty.iter().filter(|d| **d).count() >= SCROLL_MIN_TILES {
             if let Some((dy, band)) = self.find_scroll(&dirty, tw) {
                 self.apply_copy(dy, band);
+                self.copy_coarse(dy, band, tw);
                 copy = Some((dy, band));
                 for ty in 0..th {
                     for tx in 0..tw {
@@ -252,6 +306,16 @@ impl Encoder {
                 video.push(r);
             }
         }
+        // The tiles the window holds coarser than this update's quality are sent again (job-4lj.131): the picture
+        // sharpens once the link allows a better level, also where nothing changed. A JPEG's tiles are not: they
+        // sharpen when the source changes there, as before.
+        if !key {
+            for (i, c) in self.coarse.iter().enumerate() {
+                if *c > step && !in_video[i] {
+                    dirty[i] = true;
+                }
+            }
+        }
 
         // The cache: a changed block the window holds is a reference; the others are kept after this update.
         let (bw, bh) = (self.width / BLOCK, self.height / BLOCK);
@@ -268,11 +332,14 @@ impl Encoder {
                     continue;
                 }
                 let hash = self.block_hash(bx, by);
-                match self.cache.get(hash) {
+                // A block kept coarser than this update's quality allows is sent again, and kept again as sent.
+                match self.cache.get(hash).filter(|slot| self.cache.coarse(*slot) <= step) {
                     Some(slot) => {
                         refs.push((slot, bx * BLOCK, by * BLOCK));
+                        let coarse = self.cache.coarse(slot);
                         for i in tiles() {
                             dirty[i] = false;
+                            self.coarse[i] = coarse;
                         }
                         if self.cache.stale(slot) && keeping.insert(hash) {
                             keep.push((bx, by, hash));
@@ -306,22 +373,24 @@ impl Encoder {
             }
             bodies.push((header(FORMAT_REF, 0, 0, 0, 0), p));
         }
-        let mut areas: Vec<(Rect, u8, Vec<u8>)> = video.into_iter().map(|r| self.many_colours(r, quality)).collect();
+        let mut areas: Vec<Area> = video.into_iter().map(|r| self.many_colours(r, quality)).collect();
         for r in rects_of(&dirty, tw, th, self.width, self.height) {
             areas.extend(self.encode_area(r, quality));
         }
-        for (r, format, body) in areas {
-            if format == FORMAT_JPEG {
-                for i in tiles_of(r, tw) {
+        for Area { rect: r, format, body, coarse } in areas {
+            for i in tiles_of(r, tw) {
+                if format == FORMAT_JPEG {
                     self.lossy[i] = LOSSY_UPDATES;
                 }
+                self.coarse[i] = if coarse { step } else { 0 };
             }
             bodies.push((header(format, r.x, r.y, r.width, r.height), body));
         }
         if !keep.is_empty() {
             let mut runs: Vec<[u16; 4]> = Vec::new();
             for (bx, by, hash) in keep {
-                let slot = self.cache.put(hash);
+                let coarse = (0..per).flat_map(|j| (0..per).map(move |i| (by * per + j) * tw + bx * per + i)).map(|i| self.coarse[i]).max().unwrap_or(0);
+                let slot = self.cache.put(hash, coarse);
                 let (x, y) = ((bx * BLOCK) as u16, (by * BLOCK) as u16);
                 match runs.last_mut() {
                     Some(r) if r[2] == y && usize::from(r[1]) + usize::from(r[3]) * BLOCK == usize::from(x) && usize::from(r[0]) + usize::from(r[3]) == usize::from(slot) => r[3] += 1,
@@ -358,8 +427,10 @@ impl Encoder {
             m.extend_from_slice(&h.bytes());
             m.extend_from_slice(&body);
             out.bytes += m.len();
-            if h.format == FORMAT_JPEG {
-                out.jpeg_bytes += m.len();
+            match h.format {
+                FORMAT_JPEG => out.jpeg_bytes += m.len(),
+                FORMAT_PALETTE => out.palette_bytes += m.len(),
+                _ => {}
             }
             out.messages.push(m);
         }
@@ -556,6 +627,26 @@ impl Encoder {
         }
     }
 
+    /// The window's coarse tiles move with a copy: a tile the band covers is as coarse as the most of the tiles its
+    /// rows come from, and of itself where the band covers it only in part.
+    fn copy_coarse(&mut self, dy: isize, band: Rect, tw: usize) {
+        if self.coarse.iter().all(|c| *c == 0) {
+            return;
+        }
+        let old = self.coarse.clone();
+        let (x0, x1, y0, y1) = (band.x, band.x + band.width, band.y, band.y + band.height);
+        for ty in y0 / TILE..y1.div_ceil(TILE) {
+            let (r0, r1) = ((ty * TILE).max(y0), ((ty + 1) * TILE).min(y1).min(self.height));
+            let (s0, s1) = ((r0 as isize - dy) as usize / TILE, ((r1 as isize - dy) as usize - 1) / TILE);
+            for tx in x0 / TILE..x1.div_ceil(TILE) {
+                let whole = r0 == ty * TILE && r1 == ((ty + 1) * TILE).min(self.height) && x0 <= tx * TILE && ((tx + 1) * TILE).min(self.width) <= x1;
+                let from = (s0..=s1).map(|sy| old[sy * tw + tx]).max().unwrap_or(0);
+                let i = ty * tw + tx;
+                self.coarse[i] = if whole { from } else { from.max(old[i]) };
+            }
+        }
+    }
+
     fn block_hash(&self, bx: usize, by: usize) -> u128 {
         let mut s = siphasher::sip128::SipHasher13::new_with_keys(0x7061_7274_6e65_7269, 0x7420_7069_6374_7572);
         for y in by * BLOCK..(by + 1) * BLOCK {
@@ -581,9 +672,10 @@ impl Encoder {
     /// 64 rows was cut in cells of 128 columns and a cell of more than 256 colours went as JPEG whole: a cell of
     /// subpixel text has more (its tiles have 30-128 each), so the new lines of a scroll on a themed desktop went as
     /// JPEG, 69 % of its bytes.
-    fn encode_area(&self, r: Rect, quality: u8) -> Vec<(Rect, u8, Vec<u8>)> {
-        if let Some(p) = Indexed::of(&self.pixels(r)) {
-            return vec![(r, FORMAT_PALETTE, p.payload())];
+    fn encode_area(&self, r: Rect, quality: u8) -> Vec<Area> {
+        let px = self.pixels(r);
+        if let Some(p) = Indexed::of(&px) {
+            return vec![palette(r, &px, p, coarseness(quality))];
         }
         let (tw, th) = (r.width.div_ceil(TILE), r.height.div_ceil(TILE));
         let mut many = vec![false; tw * th];
@@ -604,7 +696,7 @@ impl Encoder {
             }
         }
         let at = |q: Rect| Rect { x: r.x + q.x, y: r.y + q.y, ..q };
-        let mut out: Vec<(Rect, u8, Vec<u8>)> = rects_of(&many, tw, th, r.width, r.height).into_iter().map(|q| self.many_colours(at(q), quality)).collect();
+        let mut out: Vec<Area> = rects_of(&many, tw, th, r.width, r.height).into_iter().map(|q| self.many_colours(at(q), quality)).collect();
         let few: Vec<bool> = many.iter().map(|m| !m).collect();
         for q in rects_of(&few, tw, th, r.width, r.height) {
             out.extend(self.few_colours(at(q), quality));
@@ -622,10 +714,11 @@ impl Encoder {
     /// on average per channel (at most about 30, at the glyphs' edges), where JPEG blurs every glyph. The window keeps the
     /// reduced picture until the source changes there, as it keeps a JPEG's. A band in which the reduction would change
     /// more than one pixel in [`REDUCED_OFF_SHARE`] goes as JPEG.
-    fn few_colours(&self, r: Rect, quality: u8) -> Vec<(Rect, u8, Vec<u8>)> {
+    fn few_colours(&self, r: Rect, quality: u8) -> Vec<Area> {
+        let step = coarseness(quality);
         let px = self.pixels(r);
         if let Some(p) = Indexed::of(&px) {
-            return vec![(r, FORMAT_PALETTE, p.payload())];
+            return vec![palette(r, &px, p, step)];
         }
         (r.y..r.y + r.height)
             .step_by(BAND)
@@ -633,7 +726,7 @@ impl Encoder {
                 let band = Rect { x: r.x, y, width: r.width, height: BAND.min(r.y + r.height - y) };
                 let px = self.pixels(band);
                 if let Some(p) = Indexed::of(&px) {
-                    return (band, FORMAT_PALETTE, p.payload());
+                    return palette(band, &px, p, step);
                 }
                 let (p, off) = Indexed::reduced(&px);
                 // A band in which the reduction would change many pixels is a picture's (the dark parts of a video
@@ -641,7 +734,7 @@ impl Encoder {
                 if off * REDUCED_OFF_SHARE > px.len() / 4 {
                     return self.many_colours(band, quality);
                 }
-                (band, FORMAT_PALETTE, p.payload())
+                palette(band, &px, p, step)
             })
             .collect()
     }
@@ -672,20 +765,42 @@ impl Encoder {
     }
 
     /// A rectangle of more than 256 colours as a JPEG.
-    fn many_colours(&self, r: Rect, quality: u8) -> (Rect, u8, Vec<u8>) {
+    fn many_colours(&self, r: Rect, quality: u8) -> Area {
         let px = self.pixels(r);
         let mut jpeg = Vec::with_capacity(px.len() / 16);
         match jpeg_encoder::Encoder::new(&mut jpeg, quality).encode(&px, r.width as u16, r.height as u16, jpeg_encoder::ColorType::Rgba) {
-            Ok(()) => (r, FORMAT_JPEG, jpeg),
+            Ok(()) => Area { rect: r, format: FORMAT_JPEG, body: jpeg, coarse: false },
             // Not expected (the library checks only the size, which a desktop's rectangle meets): the rectangle goes
             // at the lowest quality the library takes.
             Err(_) => {
                 let mut jpeg = Vec::new();
                 let _ = jpeg_encoder::Encoder::new(&mut jpeg, 1).encode(&px, r.width as u16, r.height as u16, jpeg_encoder::ColorType::Rgba);
-                (r, FORMAT_JPEG, jpeg)
+                Area { rect: r, format: FORMAT_JPEG, body: jpeg, coarse: false }
             }
         }
     }
+}
+
+/// A rectangle as one message's payload.
+struct Area {
+    rect: Rect,
+    format: u8,
+    body: Vec<u8>,
+    /// The window's picture there will be coarser than the top levels' ([`coarseness`]).
+    coarse: bool,
+}
+
+/// Pixels as a palette at a coarseness step: `top` is their palette at the top levels (exact, or reduced to 256
+/// colours). At a coarse step close colours are merged ([`Indexed::merged`]), which makes the indices repeat more and
+/// deflate smaller; the area is coarse when that changed a pixel's colour.
+fn palette(rect: Rect, px: &[u8], top: Indexed, step: u8) -> Area {
+    if step == 0 {
+        return Area { rect, format: FORMAT_PALETTE, body: top.payload(deflate_level(0)), coarse: false };
+    }
+    let merged = Indexed::merged(px, TOLERANCE[usize::from(step.min(2))]);
+    let coarse = merged.differs(&top);
+    let p = if coarse { merged } else { top };
+    Area { rect, format: FORMAT_PALETTE, body: p.payload(deflate_level(step)), coarse }
 }
 
 /// The rows of a band of tiles of few colours that has one palette when the whole rectangle needs more than one.
@@ -890,14 +1005,49 @@ impl Indexed {
         (Indexed { colours, indices }, off)
     }
 
+    /// Pixels as a palette in which each colour within `tolerance` in every channel of a more frequent colour of the
+    /// palette is drawn as that one (the most frequent colours stay exact: a background, a text's foreground); past
+    /// [`PALETTE_MAX`] colours each further colour is drawn as the nearest.
+    fn merged(px: &[u8], tolerance: u8) -> Indexed {
+        let key = |p: &[u8]| u32::from_le_bytes([p[0], p[1], p[2], 0]);
+        let mut counts: HashMap<u32, u32, Colour> = HashMap::default();
+        for p in px.chunks_exact(4) {
+            *counts.entry(key(p)).or_default() += 1;
+        }
+        let mut by_count: Vec<(u32, u32)> = counts.into_iter().collect();
+        by_count.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut colours: Vec<[u8; 3]> = Vec::new();
+        let mut index: HashMap<u32, u8, Colour> = HashMap::with_capacity_and_hasher(by_count.len(), Colour::default());
+        for (c, _) in by_count {
+            let b = c.to_le_bytes();
+            let near = colours.iter().enumerate().map(|(i, k)| (i, (0..3).map(|j| k[j].abs_diff(b[j])).max().unwrap_or(0))).min_by_key(|(_, d)| *d);
+            match near {
+                Some((i, d)) if d <= tolerance || colours.len() == PALETTE_MAX => {
+                    index.insert(c, i as u8);
+                }
+                _ => {
+                    index.insert(c, colours.len() as u8);
+                    colours.push([b[0], b[1], b[2]]);
+                }
+            }
+        }
+        let indices = px.chunks_exact(4).map(|p| index[&key(p)]).collect();
+        Indexed { colours, indices }
+    }
+
+    /// Some pixel has another colour in the two palettes of the same pixels.
+    fn differs(&self, other: &Indexed) -> bool {
+        self.indices.iter().zip(&other.indices).any(|(a, b)| self.colours[usize::from(*a)] != other.colours[usize::from(*b)])
+    }
+
     /// The payload of [`FORMAT_PALETTE`].
-    fn payload(&self) -> Vec<u8> {
+    fn payload(&self, level: flate2::Compression) -> Vec<u8> {
         let mut out = Vec::with_capacity(1 + self.colours.len() * 3 + self.indices.len() / 8);
         out.push((self.colours.len() - 1) as u8);
         for c in &self.colours {
             out.extend_from_slice(c);
         }
-        let mut z = flate2::write::ZlibEncoder::new(out, flate2::Compression::fast());
+        let mut z = flate2::write::ZlibEncoder::new(out, level);
         // Writing to a vector does not fail.
         z.write_all(&self.indices).expect("writes to memory");
         z.finish().expect("writes to memory")

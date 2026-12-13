@@ -535,3 +535,136 @@ fn rectangles_are_painted_into_the_picture_and_clipped() {
     assert_eq!((h.x, h.y, h.width, h.height), (32, 0, 32, 32), "the changed tiles");
     assert!(matches!(dec.apply(&e.messages[0]), Ok(_)), "a first message is taken");
 }
+
+/// Text antialiased in fine shades: 13 levels from the background towards the foreground, 15 apart in each channel, so
+/// a palette holds it exactly and close shades merge at the low qualities.
+fn fine_text(s: &mut Screen, top: usize, lines: usize, first: u64) {
+    for l in 0..lines {
+        let y = top + l * 16;
+        s.fill(16, y, s.w - 32, 16, BG);
+        let mut r = Rng((first + l as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        for x in 16..s.w - 16 {
+            for gy in 2..14 {
+                let v = r.next();
+                if v % 3 == 0 {
+                    continue;
+                }
+                let k = (v >> 8) % 13;
+                let c = [0, 1, 2].map(|i| (u64::from(BG[i]) + k * 15).min(255) as u8);
+                s.fill(x, y + gy, 1, 1, c);
+            }
+        }
+    }
+}
+
+/// An update at `quality` after the screen is painted whole; the window's picture follows it.
+fn at_quality(enc: &mut Encoder, dec: &mut Decoder, s: &Screen, quality: u8) -> Encoded {
+    enc.paint_frame(&s.px);
+    let e = enc.encode(quality);
+    check(dec, &e);
+    e
+}
+
+/// The mean error per channel of the window's picture and the share of its pixels off by more than 16 in a channel.
+fn error_of(dec: &Decoder, s: &Screen) -> (f64, f64) {
+    let (mut sum, mut off) = (0u64, 0usize);
+    for (a, b) in dec.pixels().chunks_exact(4).zip(s.px.chunks_exact(4)) {
+        sum += (0..3).map(|i| u64::from(a[i].abs_diff(b[i]))).sum::<u64>();
+        off += usize::from((0..3).any(|i| a[i].abs_diff(b[i]) > 16));
+    }
+    let n = s.px.len() / 4;
+    (sum as f64 / (n * 3) as f64, off as f64 / n as f64)
+}
+
+#[test]
+fn text_in_fine_shades_is_coarser_and_smaller_at_the_low_qualities_and_exact_again_when_the_link_recovers() {
+    let mut s = Screen::new(640, 400);
+    s.fill(0, 0, 640, 24, [60, 60, 70]);
+    fine_text(&mut s, 40, 20, 1);
+    let top = at_quality(&mut Encoder::new(640, 400), &mut Decoder::new(), &s, 85);
+    for q in [85, 75, 65] {
+        let (mut enc, mut dec) = (Encoder::new(640, 400), Decoder::new());
+        let e = at_quality(&mut enc, &mut dec, &s, q);
+        assert_eq!(dec.pixels(), &s.px[..], "exact at quality {q}");
+        assert_eq!(e.bytes, top.bytes, "the palettes do not follow the quality from the start level up");
+        assert!(!enc.coarser_than(85));
+    }
+    let mut sizes = Vec::new();
+    for q in [55, 45] {
+        let (mut enc, mut dec) = (Encoder::new(640, 400), Decoder::new());
+        let e = at_quality(&mut enc, &mut dec, &s, q);
+        assert_ne!(dec.pixels(), &s.px[..], "close shades merge at quality {q}");
+        assert!(e.jpeg_bytes == 0 && e.palette_bytes > 0, "{e:?}");
+        sizes.push(e.bytes);
+    }
+    assert!(sizes[0] * 10 < top.bytes * 8, "quality 55 is at least a fifth smaller: {sizes:?} against {}", top.bytes);
+    assert!(sizes[1] <= sizes[0], "{sizes:?}");
+    let (mut enc, mut dec) = (Encoder::new(640, 400), Decoder::new());
+    at_quality(&mut enc, &mut dec, &s, 45);
+    let (err, _) = error_of(&dec, &s);
+    assert!(err > 0.0 && err < 8.0, "coarse, not wrong: mean error {err}");
+    assert!(enc.coarser_than(85) && enc.coarser_than(55) && !enc.coarser_than(45));
+    assert!(!enc.pending(), "nothing changed");
+    assert!(enc.encode(45).messages.is_empty(), "still at quality 45: nothing to send");
+    // The link allows quality 55, then 85: the window's picture sharpens without a change of the source.
+    let mid = enc.encode(55);
+    check(&mut dec, &mid);
+    assert!(!mid.messages.is_empty() && !enc.coarser_than(55) && enc.coarser_than(65));
+    let back = enc.encode(85);
+    check(&mut dec, &back);
+    assert_eq!(dec.pixels(), &s.px[..], "exact again at the top level");
+    assert!(!enc.coarser_than(85));
+    assert!(enc.encode(85).messages.is_empty(), "and then nothing more to send");
+}
+
+#[test]
+fn subpixel_text_is_smaller_at_the_low_qualities_and_as_close_as_the_top_levels_after_the_link_recovers() {
+    let mut s = Screen::new(640, 480);
+    s.subpixel_document(0, 30, 1);
+    let (mut te, mut td) = (Encoder::new(640, 480), Decoder::new());
+    let top = at_quality(&mut te, &mut td, &s, 85);
+    let top_error = error_of(&td, &s);
+    let (mut enc, mut dec) = (Encoder::new(640, 480), Decoder::new());
+    let low = at_quality(&mut enc, &mut dec, &s, 45);
+    assert!(!formats(&low).contains(&FORMAT_JPEG), "{:?}", formats(&low));
+    assert!(low.bytes * 10 < top.bytes * 8, "quality 45 is at least a fifth smaller: {} against {}", low.bytes, top.bytes);
+    let low_error = error_of(&dec, &s);
+    assert!(low_error.0 > top_error.0, "{low_error:?} {top_error:?}");
+    let back = enc.encode(85);
+    check(&mut dec, &back);
+    let back_error = error_of(&dec, &s);
+    assert!(back_error.0 <= top_error.0 * 1.2 + 0.01 && back_error.1 <= top_error.1 * 1.2 + 0.001, "{back_error:?} against the top level's {top_error:?}");
+    assert!(!enc.coarser_than(85));
+}
+
+#[test]
+fn coarse_tiles_moved_by_a_scroll_or_drawn_from_the_cache_sharpen_too() {
+    let mut s = Screen::new(640, 400);
+    let (mut enc, mut dec) = (Encoder::new(640, 400), Decoder::new());
+    // A scroll at quality 45: the coarse lines move with the copy.
+    for k in 1..6 {
+        fine_text(&mut s, 0, 25, k);
+        let e = at_quality(&mut enc, &mut dec, &s, 45);
+        if k > 1 {
+            assert_eq!(formats(&e)[0], FORMAT_COPY, "step {k}");
+        }
+    }
+    // A menu opens and closes at quality 45: the closed menu's blocks come from the cache, as coarse as they were kept.
+    let under = s.px.clone();
+    s.fill(192, 96, 192, 160, [70, 74, 80]);
+    at_quality(&mut enc, &mut dec, &s, 45);
+    s.px = under.clone();
+    let closed = at_quality(&mut enc, &mut dec, &s, 45);
+    assert!(formats(&closed).contains(&FORMAT_REF), "{:?}", formats(&closed));
+    assert_ne!(dec.pixels(), &s.px[..]);
+    // The link recovers: the whole picture is exact.
+    let back = enc.encode(85);
+    check(&mut dec, &back);
+    assert_eq!(dec.pixels(), &s.px[..], "exact again at the top level");
+    // A block kept coarse is not drawn from the cache at the top level: the menu opens and closes exactly.
+    s.fill(192, 96, 192, 160, [70, 74, 80]);
+    at_quality(&mut enc, &mut dec, &s, 85);
+    s.px = under;
+    at_quality(&mut enc, &mut dec, &s, 85);
+    assert_eq!(dec.pixels(), &s.px[..], "exact after the menu closed at the top level");
+}

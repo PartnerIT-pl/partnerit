@@ -17,9 +17,16 @@
 //!    more than 256 colours (subpixel text) gets a palette of its 256 most frequent colours, each other colour drawn as
 //!    the nearest of them: on the themed scroll 1-3 % of the pixels change, by 0.03-0.07 per channel on average, and the
 //!    band costs 26-38 % less than as JPEG. When the reduction would change more than a tenth of a band, the band goes as
-//!    JPEG;
+//!    JPEG. At the two lowest of the link's levels (JPEG quality below 60, job-4lj.131) the palettes are coarser too:
+//!    each colour within 16 (quality 55) or 32 (quality 45) in every channel of a more frequent colour is drawn as that
+//!    one, and the indices are deflated at level 6, which halves the palettes of the recorded scenes (to 47 % and 40 %
+//!    of their bytes at quality 85). The encoder remembers per tile how coarse the window's picture there is, also
+//!    where a copy moved it or a reference drew it from the cache, and sends such tiles again in an update at a better
+//!    quality, also when nothing changed there ([`Encoder::coarser_than`]): the picture sharpens back to the top
+//!    levels' once the link allows. From the start level (quality 65) up the palettes are as before;
 //! 5. **JPEG** only for the tiles of a photo or a video, joined into rectangles (a group of them that fills half of its
-//!    bounding box as that box), at the view's quality. A region that
+//!    bounding box as that box), at the view's quality (a JPEG is not sent again at a better one: it sharpens when the
+//!    source changes there). A region that
 //!    changed in most of the last updates and was sent as JPEG lately (a video) goes as one JPEG, without palette
 //!    attempts and without the cache, until it is still; its last picture then stays as the JPEG sent.
 //!

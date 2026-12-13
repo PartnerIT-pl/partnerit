@@ -591,7 +591,8 @@ Each session has a row in the Sessions panel with these actions:
   Only what changed travels: text and flat areas exactly and compressed (finely tinted text of very many colours nearly exactly), a scrolled area as a copy of what the tab
   already shows plus the new lines, a closed menu or a window brought back from the pictures the tab keeps. Photos and
   video go as JPEG, coarser on a slow link so that typing and scrolling stay quick; they sharpen again with the next
-  changes once the link allows. The tab's foot line shows the link's measurement (round trip, pictures a second,
+  changes once the link allows. On a slow link text and flat areas get coarser too (close shades drawn as one, about
+  half the bytes); once the link holds a better level they are sent again exactly, also where nothing changed. The tab's foot line shows the link's measurement (round trip, pictures a second,
   throughput), and "Coarser picture" while the link holds a view's picture at a coarse level.
 - **Take control** (Ctrl+Shift+D in the desktop's tab) pauses the agents; your mouse and keyboard go to the session.
   Keys the local system would catch are sent as in Microsoft's Remote Desktop client: Ctrl+Alt+End for

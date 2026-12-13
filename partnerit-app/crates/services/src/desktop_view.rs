@@ -23,9 +23,11 @@
 //! browser sends the next picture only then.
 //!
 //! The levels: the link measures how fast updates get through and chooses a level for each view (`partnerit-link`,
-//! `pace.rs`); the level is the JPEG quality of the rectangles of many colours ([`QUALITIES`]). Only that part of an
-//! update follows the level, so the forwarder tells the link the sizes of the levels from the recent share of JPEG
-//! bytes ([`Mix`]).
+//! `pace.rs`); the level is the JPEG quality of the rectangles of many colours ([`QUALITIES`]), and at the two lowest
+//! levels the palettes merge close colours too (job-4lj.131). Only those parts of an update follow the level, so the
+//! forwarder tells the link the sizes of the levels from the recent shares of JPEG and palette bytes ([`Mix`]). When
+//! the link allows a better level than parts of the window's picture were sent at, the forwarder sends them again at
+//! its next pointer tick, also when the desktop is still.
 //!
 //! The pointer message is `{"type":"pointer","x":X,"y":Y,"visible":B}`. RDP reports whether the server hides its
 //! pointer; VNC reports `visible` when the server has sent a cursor shape (VNC servers stop drawing the pointer into the
@@ -313,15 +315,22 @@ pub const QUALITY_SIZES: [f64; 5] = [1.0, 0.81, 0.70, 0.62, 0.56];
 /// The link raises it within a second when it carries more (`partnerit-link`, `pace.rs`).
 pub const START_LEVEL: usize = 2;
 
-/// The share of JPEG bytes in a view's recent updates, and the sizes of the levels it gives the link: only the JPEG
-/// part of an update changes with the level (spike 9.10b: "the size ratios given to adapt must come from the mixed
-/// sizes"). Until the first update the sizes are JPEG's alone, as in 9.10.
+/// The relative size of an update's palette part at each of [`QUALITIES`] (job-4lj.131): the palettes are as at the
+/// best level down to the start level, and merge close colours at the two lower levels (`partnerit-picture`,
+/// `coarseness`). Measured on the recorded scenes of the 9.10d spike, plain and themed desktops: the palette bytes at
+/// quality 55 and 45 were 38-50 % and 30-45 % of those at quality 85, 47 % and 40 % over all scenes.
+pub const PALETTE_SIZES: [f64; 5] = [1.0, 1.0, 1.0, 0.47, 0.40];
+
+/// The shares of JPEG and palette bytes in a view's recent updates, and the sizes of the levels they give the link:
+/// only those parts of an update change with the level (spike 9.10b: "the size ratios given to adapt must come from the
+/// mixed sizes"). Until the first update the sizes are JPEG's alone, as in 9.10.
 #[derive(Debug)]
 pub struct Mix {
     jpeg: f64,
+    palette: f64,
     all: f64,
-    /// The share the link was told last.
-    told: f64,
+    /// The shares the link was told last: JPEG, palettes.
+    told: (f64, f64),
 }
 
 /// How much each update's weight fades: about the last ten updates count.
@@ -331,29 +340,31 @@ const MIX_STEP: f64 = 0.05;
 
 impl Default for Mix {
     fn default() -> Self {
-        Mix { jpeg: 0.0, all: 0.0, told: 1.0 }
+        Mix { jpeg: 0.0, palette: 0.0, all: 0.0, told: (1.0, 0.0) }
     }
 }
 
 impl Mix {
-    /// An update of `bytes` with `jpeg` bytes of JPEG; the levels' sizes when they moved enough to tell the link.
-    pub fn add(&mut self, jpeg: usize, bytes: usize) -> Option<Vec<f64>> {
+    /// An update of `bytes` with `jpeg` bytes of JPEG and `palette` bytes of palettes; the levels' sizes when they moved
+    /// enough to tell the link.
+    pub fn add(&mut self, jpeg: usize, palette: usize, bytes: usize) -> Option<Vec<f64>> {
         self.jpeg = self.jpeg * MIX_FADE + jpeg as f64;
+        self.palette = self.palette * MIX_FADE + palette as f64;
         self.all = self.all * MIX_FADE + bytes as f64;
         if self.all <= 0.0 {
             return None;
         }
-        let share = self.jpeg / self.all;
-        if (share - self.told).abs() < MIX_STEP {
+        let share = (self.jpeg / self.all, self.palette / self.all);
+        if (share.0 - self.told.0).abs() < MIX_STEP && (share.1 - self.told.1).abs() < MIX_STEP {
             return None;
         }
         self.told = share;
-        Some(Mix::sizes(share))
+        Some(Mix::sizes(share.0, share.1))
     }
 
-    /// The levels' sizes when `share` of an update is JPEG.
-    pub fn sizes(share: f64) -> Vec<f64> {
-        QUALITY_SIZES.iter().map(|q| 1.0 - share + share * q).collect()
+    /// The levels' sizes when `jpeg` of an update is JPEG and `palette` of it palettes.
+    pub fn sizes(jpeg: f64, palette: f64) -> Vec<f64> {
+        QUALITY_SIZES.iter().zip(PALETTE_SIZES).map(|(q, p)| 1.0 - jpeg - palette + jpeg * q + palette * p).collect()
     }
 }
 
@@ -396,7 +407,13 @@ impl Forward {
                     if !send_pointer(&mut pointer) {
                         return;
                     }
-                    continue;
+                    // The link may allow a better level than the one the window's picture was sent at in part: an
+                    // update at it sharpens that part, also on a still desktop (job-4lj.131).
+                    let now = ch.level().map_or(level, |l| l.min(QUALITIES.len() - 1));
+                    if !encoder.as_ref().is_some_and(|e| e.coarser_than(QUALITIES[now])) {
+                        continue;
+                    }
+                    None
                 }
                 _ = self.refresh.notified() => {
                     if let Some(e) = encoder.as_mut() {
@@ -433,7 +450,8 @@ impl Forward {
                 }
             }
             let Some(e) = encoder.take() else { continue };
-            if !e.pending() {
+            let now = ch.level().map_or(level, |l| l.min(QUALITIES.len() - 1));
+            if !e.pending() && !e.coarser_than(QUALITIES[now]) {
                 encoder = Some(e);
                 continue;
             }
@@ -467,7 +485,7 @@ impl Forward {
                     hook(frames);
                 }
             } else {
-                if let Some(sizes) = mix.add(out.jpeg_bytes, out.bytes) {
+                if let Some(sizes) = mix.add(out.jpeg_bytes, out.palette_bytes, out.bytes) {
                     ch.level_sizes(sizes);
                 }
                 for m in out.messages {
@@ -490,8 +508,9 @@ mod tests {
     use std::time::Duration;
 
     /// A source of `n` updates of five 32 x 32 rectangles each, then nothing. `noise`: the rectangles are noise (JPEG),
-    /// else flat colours (a palette); `still`: every update after the first repaints the same pixels. It counts the
-    /// updates the page drew, as the browser's screencast does.
+    /// else flat colours 12 apart in red (a palette, exact down to the start level, merged at the coarse levels);
+    /// `still`: every update after the first repaints the same pixels. It counts the updates the page drew, as the
+    /// browser's screencast does.
     struct Fake {
         n: usize,
         noise: bool,
@@ -525,7 +544,7 @@ mod tests {
                             if noise {
                                 (0..32 * 32 * 4u32).map(|p| (p.wrapping_mul(2_654_435_761).wrapping_add(u32::from(i) * 97 + k * 7919) >> 13) as u8).collect()
                             } else {
-                                [(i * 40) as u8, (k * 30) as u8, 7, 255].repeat(32 * 32)
+                                [(i * 12) as u8, (k * 30) as u8, 7, 255].repeat(32 * 32)
                             }
                         };
                         let rects = (0..5).map(|i| Rect { x: i * 32, y: 0, width: 32, height: 32, rgba: px(i) }).collect();
@@ -620,6 +639,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_picture_sent_coarse_sharpens_when_the_link_allows_a_better_level() {
+        let views = Views::default();
+        let sink = Arc::new(Sink::default());
+        *sink.level.lock().unwrap() = Some(QUALITIES.len() - 1);
+        let opened = views.open(fake(1, false, false).0, false, sink.clone());
+        settle().await;
+        let mut exact = vec![0u8; 320 * 32 * 4];
+        for (n, p) in exact.chunks_exact_mut(4).enumerate() {
+            let x = n % 320;
+            p.copy_from_slice(&if x < 160 { [(x / 32 * 12) as u8, 30, 7, 255] } else { [0, 0, 0, 255] });
+        }
+        let mut dec = Decoder::new();
+        let raw = sink.messages();
+        assert_eq!(updates(&raw), 1);
+        for m in &raw {
+            dec.apply(m).unwrap();
+        }
+        assert_ne!(dec.pixels(), &exact[..], "at quality 45 close colours merge");
+        // Still at the lowest level: nothing more goes.
+        settle().await;
+        assert_eq!(sink.messages().len(), raw.len());
+        // The link allows the best level: the forwarder sharpens the picture on its own, the source being still.
+        *sink.level.lock().unwrap() = Some(0);
+        settle().await;
+        let more = sink.messages();
+        assert_eq!(updates(&more), 2, "one update sharpens it");
+        for m in &more[raw.len()..] {
+            dec.apply(m).unwrap();
+        }
+        assert_eq!(dec.pixels(), &exact[..], "exact at the best level");
+        settle().await;
+        assert_eq!(sink.messages().len(), more.len(), "and then nothing more");
+        views.close(opened.view);
+    }
+
+    #[tokio::test]
     async fn an_update_without_change_gives_its_place_back_and_lets_the_source_go_on() {
         let views = Views::default();
         let sink = Arc::new(Sink::default());
@@ -663,16 +718,26 @@ mod tests {
     #[test]
     fn the_levels_sizes_follow_the_share_of_jpeg() {
         let mut m = Mix::default();
-        let lossless = m.add(0, 10_000).expect("from JPEG alone to none: worth telling");
-        assert_eq!(lossless, vec![1.0; 5]);
-        assert_eq!(m.add(0, 10_000), None, "no change, nothing to tell");
+        let fixed = m.add(0, 0, 10_000).expect("from JPEG alone to none: worth telling");
+        assert_eq!(fixed, vec![1.0; 5], "copies and references do not change with the level");
+        assert_eq!(m.add(0, 0, 10_000), None, "no change, nothing to tell");
         let mut half = None;
         for _ in 0..40 {
-            half = m.add(5_000, 10_000).or(half);
+            half = m.add(5_000, 0, 10_000).or(half);
         }
         let half = half.expect("the share moved to a half");
         assert!((half[4] - (0.5 + 0.5 * QUALITY_SIZES[4])).abs() < 0.03, "{half:?}");
-        assert_eq!(Mix::sizes(1.0), QUALITY_SIZES.to_vec());
+        assert_eq!(Mix::sizes(1.0, 0.0), QUALITY_SIZES.to_vec());
+        // Palettes get smaller only at the coarse levels (job-4lj.131).
+        let palettes = Mix::sizes(0.0, 1.0);
+        assert_eq!(palettes, PALETTE_SIZES.to_vec());
+        assert_eq!(palettes[..=START_LEVEL], [1.0; START_LEVEL + 1]);
+        let mut text = None;
+        for _ in 0..40 {
+            text = m.add(0, 8_000, 10_000).or(text);
+        }
+        let text = text.expect("the palettes' share moved");
+        assert!((text[4] - (0.2 + 0.8 * PALETTE_SIZES[4])).abs() < 0.03, "{text:?}");
     }
 
     #[test]
