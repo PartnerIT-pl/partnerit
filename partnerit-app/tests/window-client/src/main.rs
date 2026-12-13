@@ -62,6 +62,19 @@ Steps, in the order given, once the link is open:
   --view <json> --frames <n> [--save <dir>]
                                Open a desktop view, count <n> binary messages (at most 20 s), save each to <dir>.
   --hold <seconds>             Keep the link open.
+Single sign-on (the link is the signed-in source core; the target is named with --target-ssh):
+  --sso-begin <file>           `auth.begin` on the link's core; the authorization URL with the window's key added as
+                               `window_key` is written to <file> (the person's browser steps run outside this
+                               program).
+  --sso-complete <file>        Waits (at most 120 s) for the redirect the person's browser step wrote to <file>,
+                               deletes the file and runs `auth.complete`; reports the login's status.
+  --sso-delegate               Signs the target core in by delegation: `auth.challenge` to the target, the window's
+                               signature, `auth.delegate` to the link's core, `auth.complete_delegated` to the target;
+                               reports the target's status and whether its services started. No code or token is
+                               reported.
+  --target-ssh <[user@]host> [--target-option <Key=Value>]...
+                               The target of --sso-delegate: a link over the system `ssh` (by key, as `ssh` does
+                               without --askpass) with the same window key; pairs in its SSH login when needed.
 Answers to the core's questions, for the whole run:
   --answer <kind>=<choice>[:<variable>]
                                Answer every question of <kind> with <choice>; the value, when one is needed, is
@@ -144,6 +157,9 @@ enum Step {
     Attach { terminal: String, history: Option<u32>, wait: u64 },
     View { params: String, frames: usize, save: Option<PathBuf> },
     Hold(u64),
+    SsoBegin(PathBuf),
+    SsoComplete(PathBuf),
+    SsoDelegate,
 }
 
 struct Rule {
@@ -158,6 +174,8 @@ struct Script {
     link: Link,
     steps: Vec<Step>,
     rules: Vec<Rule>,
+    /// The target of `--sso-delegate`.
+    target: Option<Ssh>,
 }
 
 fn parse(args: Vec<String>) -> Result<Script, String> {
@@ -168,6 +186,7 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
     let (mut destination, mut options, mut forward_agent, mut pairing) = (None, Vec::new(), false, true);
     let (mut askpass_helper, mut askpass_answers) = (None, Vec::new());
     let (mut steps, mut rules) = (Vec::new(), Vec::new());
+    let (mut target_destination, mut target_options) = (None, Vec::new());
     let value = |it: &mut std::iter::Peekable<std::vec::IntoIter<String>>, flag: &str| it.next().ok_or(format!("{flag} needs a value"));
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -217,6 +236,11 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
                     *save = Some(PathBuf::from(v));
                 }
             }
+            "--sso-begin" => steps.push(Step::SsoBegin(PathBuf::from(value(&mut it, &a)?))),
+            "--sso-complete" => steps.push(Step::SsoComplete(PathBuf::from(value(&mut it, &a)?))),
+            "--sso-delegate" => steps.push(Step::SsoDelegate),
+            "--target-ssh" => target_destination = Some(value(&mut it, &a)?),
+            "--target-option" => target_options.push(value(&mut it, &a)?),
             "--hold" => steps.push(Step::Hold(value(&mut it, &a)?.parse().map_err(|_| "--hold needs seconds".to_string())?)),
             "--answer" => {
                 let v = value(&mut it, &a)?;
@@ -247,7 +271,11 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
         }
         _ => return Err("name the link: local, wss-pair, wss or ssh".into()),
     };
-    Ok(Script { key, id, link, steps, rules })
+    let target = target_destination.map(|destination| Ssh { destination, options: target_options, forward_agent: false });
+    if steps.iter().any(|s| matches!(s, Step::SsoDelegate)) && target.is_none() {
+        return Err("--sso-delegate needs --target-ssh".into());
+    }
+    Ok(Script { key, id, link, steps, rules, target })
 }
 
 /// A program named without a directory is looked up on PATH, as a window finds its core.
@@ -489,6 +517,84 @@ async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd,
     }
 }
 
+/// `auth.begin` with the window's key added to the authorization request, as the login view adds it; the URL goes to
+/// `file` (mode 0600).
+async fn sso_begin(window: &WindowEnd, key: &WindowKeyPair, file: &Path) -> Result<Value, Value> {
+    let begun = call_value(window, "auth.begin", json!({})).await?;
+    let mut url = url::Url::parse(begun["url"].as_str().unwrap_or_default()).map_err(|e| json!({"code": "bad_authorization_url", "message": e.to_string()}))?;
+    let kept: Vec<(String, String)> = url.query_pairs().filter(|(k, _)| k != "window_key").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    url.query_pairs_mut().clear().extend_pairs(kept).append_pair("window_key", &key.public().to_text());
+    use std::os::unix::fs::OpenOptionsExt;
+    let written = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(file).and_then(|mut f| io::Write::write_all(&mut f, url.as_str().as_bytes()));
+    written.map_err(|e| json!({"code": "file_not_written", "message": e.to_string()}))?;
+    Ok(json!({"written": file.display().to_string()}))
+}
+
+/// Waits for the redirect the person's browser step left in `file`, completes the login with it and reports the
+/// status (it holds no token).
+async fn sso_complete(window: &WindowEnd, file: &Path) -> Result<Value, Value> {
+    let mut callback = None;
+    for _ in 0..240 {
+        match std::fs::read_to_string(file) {
+            Ok(text) if !text.trim().is_empty() => {
+                callback = Some(text.trim().to_string());
+                break;
+            }
+            _ => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+    }
+    let callback = callback.ok_or_else(|| json!({"code": "no_redirect"}))?;
+    let _ = std::fs::remove_file(file);
+    call_value(window, "auth.complete", json!({ "callback": callback })).await
+}
+
+async fn call_value(window: &WindowEnd, command: &str, args: Value) -> Result<Value, Value> {
+    let r = window.call(command, &raw(&args)).await.map_err(|e| call_error(&e))?;
+    Ok(serde_json::from_str(r.get()).unwrap_or(Value::Null))
+}
+
+/// Single sign-on: the link's core is signed in; the target core (a second link, the same window key) is signed in by
+/// delegation. Nothing but states is reported; the one-time code stays in this function.
+async fn sso_delegate(source: &WindowEnd, key: &WindowKeyPair, script: &Script) -> Result<Value, Value> {
+    let ssh = script.target.clone().ok_or_else(|| json!({"code": "no_target"}))?;
+    let second = Script { key: script.key.clone(), id: script.id.clone(), link: Link::Ssh { ssh, pairing: true, askpass: None }, steps: Vec::new(), rules: Vec::new(), target: None };
+    let (_, target, target_questions) = open(&second, key).await.map_err(|e| json!({"code": "target_link_failed", "error": e}))?;
+    answer_questions(target.clone(), target_questions, Vec::new(), Arc::new(Mutex::new(Vec::new())));
+    let result = async {
+        let source_device = call_value(source, "auth.status", json!({})).await?["device_id"].as_str().unwrap_or_default().to_string();
+        let challenge = call_value(&target, "auth.challenge", json!({})).await?;
+        let (target_device, code_challenge) = (challenge["device_id"].as_str().unwrap_or_default().to_string(), challenge["code_challenge"].as_str().unwrap_or_default().to_string());
+        if source_device.is_empty() || target_device.is_empty() || code_challenge.is_empty() {
+            return Err(json!({"code": "no_device_or_challenge"}));
+        }
+        let signed_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let signed = key.sign_delegation(&source_device, &target_device, &code_challenge, signed_at);
+        let request = json!({ "client_id": target_device, "code_challenge": code_challenge, "window_key": signed.window_key, "signed_at": signed.signed_at, "signature": signed.signature });
+        let delegated = call_value(source, "auth.delegate", request).await?;
+        let status = call_value(&target, "auth.complete_delegated", json!({ "code": delegated["code"] })).await?;
+        // The login record is written when the target's services start.
+        let mut ready = false;
+        for _ in 0..120 {
+            if call_value(&target, "tools_status", Value::Null).await.is_ok_and(|s| s["state"] == "ready") {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let target_status = call_value(&target, "auth.status", json!({})).await?;
+        Ok(json!({
+            "source_device": source_device,
+            "target_device": target_device,
+            "target_state": status["state"],
+            "target_owner": target_status["owner"],
+            "target_services_ready": ready,
+        }))
+    }
+    .await;
+    target.close();
+    result
+}
+
 async fn run(mut script: Script) -> (bool, Value) {
     let rules = std::mem::take(&mut script.rules);
     let key = match WindowKeyPair::load_or_create(&FileStore(script.key.clone())) {
@@ -514,6 +620,9 @@ async fn run(mut script: Script) -> (bool, Value) {
             Step::Events(n) => ("events", events(&window, *n).await),
             Step::Attach { terminal, history, wait } => ("attach", attach(&window, terminal, *history, *wait).await),
             Step::View { params, frames, save } => ("view", view(&window, params, *frames, save.as_deref()).await),
+            Step::SsoBegin(file) => ("sso-begin", sso_begin(&window, &key, file).await),
+            Step::SsoComplete(file) => ("sso-complete", sso_complete(&window, file).await),
+            Step::SsoDelegate => ("sso-delegate", sso_delegate(&window, &key, &script).await),
             Step::Hold(seconds) => {
                 tokio::time::sleep(Duration::from_secs(*seconds)).await;
                 ("hold", if window.is_closed() { Err(json!({"code": "link_lost"})) } else { Ok(json!({"seconds": seconds})) })

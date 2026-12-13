@@ -72,7 +72,14 @@
 #                only connection is the link. The browser on the operator's computer (local-browser mode) cannot be driven
 #                by the headless window client: not covered.
 #   agent        a real `claude -p` on the jumphost: SKIPPED (no Claude Code login can be put in the container).
-#   Not covered: `sso` (single sign-on over a real link needs the login helper with its test account and a browser).
+#   sso          single sign-on over the real SSH link: the window's own core (in the client container) is signed in
+#                interactively against a test server built from the working tree; the window client opens a second
+#                link, over the system `ssh`, to the account's core on the jumphost and signs it in by delegation
+#                (`auth.challenge`, the window's signature, `auth.delegate`, `auth.complete_delegated`); the jumphost
+#                core's audit records the services login with the method `delegated`, the server records the
+#                delegation, and no password, TOTP secret, code, refresh token or ticket (but the core's own
+#                `ticket.json`) is in a report, a file or a journal of the jumphost or the client. Over WSS: not
+#                covered (the delegation steps open their second link over SSH only).
 #   Later cases use `jh_exec`/`client_exec`, `jh_as <account>`, the published SSH port of the jumphost
 #   ($CORE_SSH_PORT) and of its front ($CORE_WSS_PORT).
 #
@@ -985,8 +992,170 @@ case_agent() {
   echo "# SKIPPED: the agent case needs Claude Code logged in inside the jumphost container; none can be put there"
 }
 
+# ---- sso (9.14b): single sign-on over a real SSH link
+#
+# The window's own core (in the client container, started by the window client over the local transport) is signed in
+# interactively against a test server built from the working tree (the released image is older than the delegation, so
+# the case builds its own and removes it). The core of the account operator on the jumphost is signed in without
+# typing: the window client opens a second link to it over the system `ssh`, takes its challenge, signs the delegation
+# with the window's key, has the signed-in core delegate and hands the code to the jumphost core. The person's part of
+# the interactive login (the server's two HTTP steps) is `tests/auth/helper.mjs login-view`, run in a container on the
+# front network, the one place besides the cores where the server's name resolves. The server joins the front network
+# for this case only and leaves it again, so the other cases keep their picture of the bed.
+SSO_SERVER=partnerit-jh-sso-server
+SSO_IMAGE=partnerit-jh-sso-server:worktree
+SSO_DB_NAME=partnerit_sso
+SSO_URL="http://$SSO_SERVER:3000"
+SSO_EMAIL=alice@example.invalid
+# The visibly fake password of the test account (partnerit-server/tests/lib/fake.mjs, USER_PASSWORD).
+SSO_USER_PASSWORD=test-only-fake-user-password-9
+
+# sso_helper <helper command…>: tests/auth/helper.mjs in a node container on the front network (the repository
+# read-only, $WORK/sso as its work directory).
+sso_helper() {
+  docker run --rm --network "$NET_FRONT" --user "$(id -u):$(id -g)" -v "$ROOT:/repo:ro" -v "$WORK/sso:/work" \
+    -e E2E_BASE_URL="$SSO_URL" -e E2E_WORK=/work -e E2E_ADMIN_TOTP_FILE=/work/admin-totp \
+    --entrypoint node "$SSO_IMAGE" /repo/partnerit-app/tests/auth/helper.mjs "$@"
+}
+
+# sso_up: the server, its account and the cores' configuration; leaves SSO_AUTH_SECRET set for the seeder only.
+sso_up() {
+  local secret db_ip waited
+  mkdir -p "$WORK/sso" && chmod 777 "$WORK/sso" || return 1
+  [ -d "$ROOT/partnerit-server/node_modules" ] || { echo "FAIL: sso: $ROOT/partnerit-server/node_modules is missing (npm ci there, or link it from the main checkout in a worktree)"; return 1; }
+  echo "# sso: building the server image from the working tree"
+  "${LIM[@]}" docker build -q -t "$SSO_IMAGE" "$ROOT/partnerit-server" >/dev/null || { echo "FAIL: sso: docker build of the server"; return 1; }
+  docker exec "$C_DB" psql -h 127.0.0.1 -U partnerit -d partnerit -qc "create database $SSO_DB_NAME" || return 1
+  secret=$(head -c 32 /dev/urandom | base64)
+  docker run --rm --network "$NET_TARGETS" -e DATABASE_URL="postgres://partnerit:test-only-fake-pg-password@$C_DB:5432/$SSO_DB_NAME" "$SSO_IMAGE" node scripts/migrate.mjs >"$WORK/sso-migrate.log" 2>&1 \
+    || { echo "FAIL: sso: the migration"; tail -5 "$WORK/sso-migrate.log"; return 1; }
+  # The test administrator, as tests/fixture.sh seeds it, from this computer into the database over the targets network.
+  db_ip=$(ip_of "$C_DB" "$NET_TARGETS")
+  (cd "$ROOT/partnerit-server" && env -u NODE_ENV DATABASE_URL="postgres://partnerit:test-only-fake-pg-password@$db_ip:5432/$SSO_DB_NAME" AUTH_SECRET="$secret" BASE_URL="$SSO_URL" \
+    "${LIM[@]}" npx tsx tests/seed.ts "$WORK/sso/admin-totp" >"$WORK/sso-seed.log" 2>&1) || { echo "FAIL: sso: seeding the administrator"; tail -5 "$WORK/sso-seed.log"; return 1; }
+  # TRUST_PROXY: the helper plays several browsers with their own addresses, as tests/fixture.sh does.
+  docker run -d --name "$SSO_SERVER" --network "$NET_TARGETS" -e DATABASE_URL="postgres://partnerit:test-only-fake-pg-password@$C_DB:5432/$SSO_DB_NAME" \
+    -e AUTH_SECRET="$secret" -e BASE_URL="$SSO_URL" -e TRUST_PROXY=true "$SSO_IMAGE" >/dev/null || return 1
+  docker network connect "$NET_FRONT" "$SSO_SERVER" || return 1
+  waited=0
+  until client_exec curl -s "$SSO_URL/api/health" 2>/dev/null | grep -q '"status":"ok"'; do
+    waited=$((waited+1)); [ $waited -gt 120 ] && { echo "FAIL: sso: the server did not become healthy"; docker logs "$SSO_SERVER" 2>&1 | tail -5; return 1; }; sleep 0.5
+  done
+  sso_helper ensure-user "$SSO_EMAIL" manager,operator >/dev/null || { echo "FAIL: sso: the test account was not created"; return 1; }
+
+  # The cores: the server in each account's file (a core started on demand has a cleared environment).
+  docker cp "$CORE_PROGRAM" "$C_CLIENT:$CLIENT_BIN/partnerit-core" >/dev/null || return 1
+  client_exec chmod 755 "$CLIENT_BIN/partnerit-core" || return 1
+  client_exec sh -c "rm -rf /home/window/.local/share/partnerit-core /home/window/.local/state/partnerit-core /home/window/sso*.key /home/window/known_hosts; mkdir -p /home/window/.config/partnerit-core && printf 'server = \"$SSO_URL\"\n' > /home/window/.config/partnerit-core/core.toml && chown -R window:window /home/window/.config"
+  docker cp "$WORK/operator-key" "$C_CLIENT:/home/window/jh-key" >/dev/null || return 1
+  client_exec chown window:window /home/window/jh-key && client_exec chmod 600 /home/window/jh-key
+  jh_exec loginctl enable-linger operator >/dev/null 2>&1
+  stop_core operator
+  SSO_OPERATOR_TOML=$(jh_as operator sh -c 'cat ~/.config/partnerit-core/core.toml 2>/dev/null')
+  jh_as operator sh -c "printf '%s\nserver = \"$SSO_URL\"\n' '$SSO_OPERATOR_TOML' > ~/.config/partnerit-core/core.toml" || return 1
+}
+
+# sso_down: everything the case set up, also after a failure.
+sso_down() {
+  client_exec su -s /bin/sh window -c "$CLIENT_BIN/partnerit-core stop" >/dev/null 2>&1 || true
+  stop_core operator
+  client_exec rm -rf /home/window/.config/partnerit-core /home/window/.local/share/partnerit-core /home/window/.local/state/partnerit-core "$CLIENT_BIN/partnerit-core" /home/window/sso-url /home/window/sso-redirect
+  if [ -n "${SSO_OPERATOR_TOML+x}" ]; then
+    jh_as operator sh -c "printf '%s\n' '$SSO_OPERATOR_TOML' > ~/.config/partnerit-core/core.toml"
+    jh_as operator sh -c 'rm -rf ~/.local/share/partnerit-core ~/.local/state/partnerit-core'
+  fi
+  unset SSO_OPERATOR_TOML
+  docker rm -fv "$SSO_SERVER" >/dev/null 2>&1
+  docker exec "$C_DB" psql -h 127.0.0.1 -U partnerit -d partnerit -qc "drop database if exists $SSO_DB_NAME" >/dev/null 2>&1
+  [ "${PARTNERIT_E2E_KEEP:-0}" = 1 ] || docker rmi "$SSO_IMAGE" >/dev/null 2>&1
+}
+
+# sso_absent <container> <needle> <dirs…>: the text is in no file under the directories (the core's own `ticket.json`
+# is the one file allowed to hold a ticket, so it is not searched for tickets) and in no journal line of the container.
+sso_absent() {
+  local c=$1 needle=$2; shift 2
+  ! docker exec "$c" grep -rqsF -- "$needle" "$@" && ! docker exec "$c" sh -c 'journalctl -q -o cat --no-pager 2>/dev/null' | grep -qF -- "$needle"
+}
+# sso_no_ticket <container> <dirs…>: no file other than `ticket.json` and no journal line holds a ticket (a JWT).
+sso_no_ticket() {
+  local c=$1; shift
+  local shape='eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.'
+  ! docker exec "$c" grep -rqsE --exclude=ticket.json -- "$shape" "$@" && ! docker exec "$c" sh -c 'journalctl -q -o cat --no-pager 2>/dev/null' | grep -qE -- "$shape"
+}
+# sso_login_methods <audit text>: the methods of the login records, space-separated.
+sso_login_methods() {
+  python3 -c 'import json,sys
+for l in sys.stdin:
+    try:
+        r = json.loads(l)
+    except ValueError:
+        continue
+    if r.get("kind") == "login":
+        print(r.get("data", {}).get("method"), end=" ")' <<<"$1"
+}
+# client_audit: every audit record of the window's own core, one JSON object per line.
+client_audit() { client_exec su -s /bin/sh window -c 'cat ~/.local/share/partnerit-core/*/audit/*.jsonl ~/.local/share/partnerit-core/audit/*.jsonl 2>/dev/null'; }
+
+case_sso() {
+  sso_up && sso_checks
+  sso_down
+}
+
+sso_checks() {
+  local pid i report after owner refresh code methods totp
+  local target_opts=(--target-option IdentityFile=/home/window/jh-key --target-option IdentitiesOnly=yes --target-option BatchMode=yes
+    --target-option StrictHostKeyChecking=accept-new --target-option UserKnownHostsFile=/home/window/known_hosts)
+  window --key /home/window/sso.key local --core "$CLIENT_BIN/partnerit-core" \
+    --sso-begin /home/window/sso-url --sso-complete /home/window/sso-redirect --sso-delegate --target-ssh "operator@$IP_CORE_FRONT" "${target_opts[@]}" >"$WORK/sso-report.json" 2>&1 &
+  pid=$!
+  # The person's part: the authorization URL the core answered, the server's login steps, the redirect back.
+  for i in $(seq 120); do docker cp "$C_CLIENT:/home/window/sso-url" "$WORK/sso/url" >/dev/null 2>&1 && break; sleep 1; done
+  if [ -s "$WORK/sso/url" ]; then
+    sso_helper login-view "$(cat "$WORK/sso/url")" "$SSO_EMAIL" /work/redirect >"$WORK/sso/login-view.json" 2>&1
+    docker cp "$WORK/sso/redirect" "$C_CLIENT:/home/window/sso-redirect.tmp" >/dev/null 2>&1 \
+      && client_exec sh -c 'chown window:window /home/window/sso-redirect.tmp && mv /home/window/sso-redirect.tmp /home/window/sso-redirect'
+  fi
+  wait "$pid"
+  report=$(cat "$WORK/sso-report.json")
+
+  check "sso: the window's core signs in interactively with the window's key in the authorization request" is valid "$report" steps.1.result.state || show "$report"
+  check "sso: the delegation steps ran over a second link, an SSH link to the jumphost core" is true "$report" ok || show "$report"
+  check "sso: the jumphost core is signed in without typing" is valid "$report" steps.2.result.target_state || show "$report"
+  check "sso: the jumphost core belongs to the user of the window's core" bash -c '[ -n "$1" ] && [ "$1" = "$2" ]' _ "$(jget "$report" steps.1.result.owner)" "$(jget "$report" steps.2.result.target_owner)" || show "$report"
+  check "sso: the two cores have devices of their own" bash -c '[ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]' _ "$(jget "$report" steps.2.result.source_device)" "$(jget "$report" steps.2.result.target_device)"
+  check "sso: the jumphost core's services started after the delegated login" is true "$report" steps.2.result.target_services_ready
+
+  after=$(window_ssh sso.key --no-pairing --call auth.status '{}')
+  check "sso: a later link to the jumphost core finds it signed in" is valid "$after" steps.0.result.result.state || show "$after"
+  methods=$(sso_login_methods "$(operator_audit)")
+  check "sso: the jumphost core's audit records the services login with the method delegated" bash -c '[[ " $1" == *" delegated "* && "$1" != *"interactive"* && "$1" != *"stored"* ]]' _ "$methods" || echo "#   methods: $methods"
+  methods=$(sso_login_methods "$(client_audit)")
+  check "sso: the window's own core records its login as interactive" bash -c '[[ " $1" == *" interactive "* ]]' _ "$methods" || echo "#   methods: $methods"
+  check "sso: the server holds the device_delegated record from the window's core to the jumphost core" bash -c '[ "$(printf %s "$1" | python3 -c "import json,sys; r=json.load(sys.stdin); print(r[0][\"kind\"] if r else \"\")")" = device_delegated ]' _ \
+    "$(sso_helper delegations "$(jget "$report" steps.2.result.source_device)" "$(jget "$report" steps.2.result.target_device)")"
+
+  # What must not be left anywhere: the account's password and TOTP secret, the authorization code of the redirect, the
+  # refresh token of the jumphost core (it lives in the window and in the core's memory only) and a ticket outside the
+  # core's own ticket file.
+  refresh=$(jget "$(window_ssh sso.key --no-pairing --call auth.refresh_token '{}')" steps.0.result.result.refresh_token)
+  code=$(python3 -c 'import sys,urllib.parse as u; print(u.parse_qs(u.urlparse(open(sys.argv[1]).read().strip()).query).get("code", [""])[0])' "$WORK/sso/redirect" 2>/dev/null)
+  totp=$(cat "$WORK/sso/$SSO_EMAIL.totp" 2>/dev/null)
+  check "sso: the test makes a refresh token and a code to look for" bash -c '[ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ]' _ "$refresh" "$code" "$totp"
+  check "sso: the redirect file with the code is gone from the client" bash -c '! docker exec "$1" test -e /home/window/sso-redirect' _ "$C_CLIENT"
+  local needle
+  for needle in "$SSO_USER_PASSWORD" "$totp" "$code" "$refresh"; do
+    [ -n "$needle" ] || continue
+    check "sso: a password, secret, code or token is in no report" bash -c '[[ "$1" != *"$2"* ]]' _ "$report$after" "$needle"
+    check "sso: ... and in no file or journal line on the jumphost" sso_absent "$C_CORE" "$needle" /home/operator /run/user /tmp /var/log
+    check "sso: ... and in no file or journal line on the client" sso_absent "$C_CLIENT" "$needle" /home/window /tmp
+  done
+  check "sso: no ticket outside ticket.json on the jumphost" sso_no_ticket "$C_CORE" /home/operator /run/user /tmp /var/log
+  check "sso: no ticket outside ticket.json on the client" sso_no_ticket "$C_CLIENT" /home/window /tmp
+  check "sso: no ticket in a report" bash -c '! grep -qE "eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\." <<<"$1"' _ "$report$after"
+}
+
 bed_up || { echo "FAIL: the test bed did not come up"; docker ps -a --filter 'name=^partnerit-jh-' --format '#   {{.Names}} {{.Status}}'; exit 1; }
-if want client || want wss || want wss-accounts || want ssh || want ssh-password || want no-window || want core-killed || want negative || want display || want web; then
+if want client || want wss || want wss-accounts || want ssh || want ssh-password || want sso || want no-window || want core-killed || want negative || want display || want web; then
   { build_programs && install_programs; } || { echo "FAIL: the programs could not be installed"; exit 1; }
 fi
 if want no-window || want core-killed || want display || want web; then
@@ -999,6 +1168,7 @@ run_case wss case_wss
 run_case wss-accounts case_wss_accounts
 run_case ssh case_ssh
 run_case ssh-password case_ssh_password
+run_case sso case_sso
 run_case no-window case_no_window
 run_case core-killed case_core_killed
 run_case negative case_negative
