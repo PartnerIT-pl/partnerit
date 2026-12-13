@@ -134,8 +134,18 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
+# The test bed is taken before any heavy build, and this script takes the heavy-build lock only for its builds. A run
+# started under an outer `run-limited.sh --heavy` already holds that lock: waiting for the bed would then block the run
+# that holds the bed and waits for the heavy lock, so such a run does not wait.
 : >>"$LOCK" 2>/dev/null && exec {LOCK_FD}>"$LOCK" && {
-  flock -n "$LOCK_FD" || { echo "# another jumphost run is in progress; waiting"; flock -w 900 "$LOCK_FD" || { echo "FAIL: another run holds the test bed"; exit 1; }; }
+  flock -n "$LOCK_FD" || {
+    [ -n "${PARTNERIT_HEAVY_LOCK_HELD:-}" ] && {
+      echo "FAIL: another run holds the test bed, and this run holds the heavy-build lock; run this script without run-limited.sh --heavy"
+      exit 1
+    }
+    echo "# another jumphost run is in progress; waiting"
+    flock -w 900 "$LOCK_FD" || { echo "FAIL: another run holds the test bed"; exit 1; }
+  }
 }
 
 FAILS=0
