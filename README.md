@@ -713,9 +713,9 @@ programs can be shown; while the account is not logged on the task starts nothin
 The window shows the front's refusals with their reasons: `front_account_not_served` (an unknown account, or one outside
 the group), `front_no_core` (the core's WSS switch is off, or it has not run with the switch set) and
 `no_interactive_session`. Status: in progress; checked by hand on the win11 test VM (Windows 11 Pro) with the headless
-window client (see the Windows rows under "Building and testing"); not tested: an account that is not logged on (the
-`no_interactive_session` path was seen only once, by accident), Windows Home, IPv6, domain accounts, two accounts at
-once, and a reboot with the service set to start automatically; no script repeats the check yet.
+window client, and with the window's own code by the `win11_wss` checks (a signed-out account gets
+`no_interactive_session` after 10 s; see the Windows rows under "Building and testing"); not tested: Windows Home,
+IPv6, domain accounts, two accounts at once, and a reboot with the service set to start automatically.
 
 A window's key gets into `authorized_windows` by pairing. Each window installation has one Ed25519 window key, made at
 first use, whose secret half stays in the workstation's key store. `partnerit-core pair` prints a
