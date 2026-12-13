@@ -65,11 +65,18 @@ pub struct RefusedStep {
     pub at_ms: u64,
     /// Public text only (see the module documentation), redacted.
     pub summary: String,
+    /// Why, for the kinds that carry a reason (`relay_refused`: the relay rule's `not_public`, `not_resolved`, ...). A
+    /// fixed word, never user text.
+    pub reason: Option<String>,
 }
 
 impl RefusedStep {
     pub fn to_json(&self) -> Value {
-        json!({ "kind": self.kind, "session": self.session, "conversation": self.conversation, "at_ms": self.at_ms, "summary": self.summary })
+        let mut v = json!({ "kind": self.kind, "session": self.session, "conversation": self.conversation, "at_ms": self.at_ms, "summary": self.summary });
+        if let Some(reason) = &self.reason {
+            v["reason"] = json!(reason);
+        }
+        v
     }
 }
 
@@ -125,6 +132,11 @@ impl Operator {
     /// Records a refused step: an audit record and an entry of the list. `summary` must be public text (see the module
     /// documentation); it is redacted again and cut.
     pub fn refuse(&self, kind: &str, session: Option<&str>, conversation: Option<&str>, summary: &str) -> RefusedStep {
+        self.refuse_because(kind, session, conversation, None, summary)
+    }
+
+    /// [`Operator::refuse`] with a `reason`: a fixed word that says why (see [`RefusedStep::reason`]).
+    pub fn refuse_because(&self, kind: &str, session: Option<&str>, conversation: Option<&str>, reason: Option<&str>, summary: &str) -> RefusedStep {
         let mut summary = self.redactor.redact(summary).text;
         if summary.chars().count() > MAX_SUMMARY {
             summary = summary.chars().take(MAX_SUMMARY - 3).collect::<String>() + "...";
@@ -135,6 +147,7 @@ impl Operator {
             conversation: conversation.map(str::to_string),
             at_ms: now_ms(),
             summary,
+            reason: reason.map(str::to_string),
         };
         if let Some((writer, user)) = self.audit.read().unwrap_or_else(|p| p.into_inner()).clone() {
             let ctx = Context {
@@ -143,7 +156,10 @@ impl Operator {
                 session_key: session.map(str::to_string),
                 ..Context::default()
             };
-            let data = json!({ "kind": step.kind, "session": step.session, "summary": step.summary, FIELD: OperatorWindow::None.as_str() });
+            let mut data = json!({ "kind": step.kind, "session": step.session, "summary": step.summary, FIELD: OperatorWindow::None.as_str() });
+            if let Some(reason) = &step.reason {
+                data["reason"] = json!(reason);
+            }
             if let Err(e) = writer.append(&ctx, Event::Unknown { kind: REFUSED_RECORD.into(), data }) {
                 eprintln!("[PartnerIT] the record of a refused step could not be written: {e}");
             }
@@ -218,6 +234,17 @@ mod tests {
         assert!(all.iter().all(|s| s.summary.chars().count() <= MAX_SUMMARY));
         assert_eq!(op.clear_refused(), MAX_REFUSED);
         assert!(op.refused_steps().is_empty());
+    }
+
+    #[test]
+    fn the_reason_is_listed_only_when_there_is_one() {
+        let op = Operator::always_attached();
+        op.refuse("approval", None, None, "x");
+        op.refuse_because("relay_refused", Some("web-1"), None, Some("not_public"), "y");
+        let steps = op.refused_steps();
+        assert!(steps[0].to_json().get("reason").is_none());
+        assert_eq!(steps[1].to_json()["reason"], "not_public");
+        assert_eq!(steps[1].reason.as_deref(), Some("not_public"));
     }
 
     #[test]

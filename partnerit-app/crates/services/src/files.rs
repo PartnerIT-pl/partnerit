@@ -167,7 +167,7 @@ pub fn begin_put(services: &Arc<Services>, session: &str, name: &str, size: u64)
         let r = services.require_login()?;
         match r.web.mgr.session(session) {
             None => return Err(crate::web_view::no_session(session)),
-            Some(s) if s.placement() == partnerit_web_tools::Placement::Local => return Err(local_files()),
+            Some(s) if s.placement() == partnerit_web_tools::Placement::Local => return Err(local_files(&r, &s, "upload")),
             Some(_) => {}
         }
         r.web.files.retain_sessions(|s| r.web.mgr.session(s).is_some());
@@ -209,7 +209,7 @@ pub fn begin_get(services: &Arc<Services>, session: &str, id: &str) -> Result<Ge
         let r = services.require_login()?;
         let s = r.web.mgr.session(session).ok_or_else(|| crate::web_view::no_session(session))?;
         if s.placement() == partnerit_web_tools::Placement::Local {
-            return Err(local_files());
+            return Err(local_files(&r, &s, "download"));
         }
         let d = s.kept_download(id).ok_or_else(|| ApiError::with("file_not_found", json!({ "id": id })))?;
         // The size now: the file is read as far as the size the window is told.
@@ -258,7 +258,17 @@ pub fn web_files_answer(services: &Arc<Services>, id: u64, uploads: Vec<String>)
 }
 
 /// A local session's files stay on the window's computer.
-fn local_files() -> ApiError {
+///
+/// While no window is attached the refusal is also a refused step of the core's list (`web_files_local`); the summary
+/// is the session's purpose and a fixed sentence: no file name, no host.
+fn local_files(r: &crate::services::Running, s: &partnerit_web_tools::Session, direction: &str) -> ApiError {
+    r.web.prompts.record_step(
+        "web_files_local",
+        Some(&s.name()),
+        None,
+        None,
+        &format!("{}: a file {direction} of a session whose browser runs on the window's computer; its files stay there", s.purpose()),
+    );
     ApiError::with("web_files_local", json!({ "detail": "the session's browser runs on the window's computer; its files stay there" }))
 }
 

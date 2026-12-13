@@ -279,6 +279,11 @@ impl WindowWebPrompts {
         self.operator.refuse(&format!("web_{}", view.kind), &view.session, view.conversation.as_deref(), &summary);
     }
 
+    /// Records the refusal of a call of a local session while no window is attached (see [`OperatorSlot::refuse_unattended`]).
+    pub fn record_step(&self, kind: &str, session: Option<&str>, conversation: Option<&str>, reason: Option<&str>, summary: &str) {
+        self.operator.refuse_unattended(kind, session, conversation, reason, summary);
+    }
+
     /// The window detached: every open question is refused (recorded) and gets the safe answer. Later questions are
     /// refused at once while no window is attached.
     pub fn refuse_open(&self) {
@@ -451,6 +456,10 @@ impl WindowWebPrompts {
 impl WebResponder for WindowWebPrompts {
     fn operator_attached(&self) -> bool {
         self.operator.attached()
+    }
+
+    fn record_refused(&self, kind: &str, session: &str, conversation: Option<&str>, summary: &str) {
+        self.record_step(kind, Some(session), conversation, None, summary);
     }
 
     fn host(&self, q: HostQuestion) -> Answer<OriginAnswer> {

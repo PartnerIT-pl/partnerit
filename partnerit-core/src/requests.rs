@@ -15,7 +15,7 @@
 //! - The commands of the core itself, also by `ui.call`: `core_end_all` ends every session and agent launch of the core
 //!   and cancels its held approvals while the login and the services stay (`core_ended_all`); `core_refused_steps`
 //!   lists the steps refused while no window was attached (`{operator_window, steps: [{kind, session, conversation,
-//!   at_ms, summary}]}`, oldest first, no secret in them) and `core_refused_steps_clear` empties that list once the
+//!   at_ms, summary, reason?}]}`, oldest first, no secret in them; `reason` only on `relay_refused`; kinds of the local-browser mode: `web_window_detached`, `web_files_local`, `relay_refused`) and `core_refused_steps_clear` empties that list once the
 //!   person has seen it (`{cleared}`).
 //! - `core_web_local_set {core, web_local}`: the window's switch for the local-browser mode of this core, sent on every
 //!   link and when the person changes it (`PROTOCOL.md` section 5.9). It replaces the core's own `web_local` setting,

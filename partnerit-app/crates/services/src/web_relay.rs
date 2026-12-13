@@ -32,6 +32,21 @@ fn refuse(open: OpenStream, reason: &str) {
     open.refuse("relay_refused", json!({ "reason": reason }));
 }
 
+/// Refuses the stream and, while no window is attached, records the refused step `relay_refused` with the relay's
+/// `reason`. The summary names the session's purpose only: no host, no port, no URL.
+fn refuse_recorded(services: &Arc<Services>, open: OpenStream, session: &str, reason: &str) {
+    if let Some(r) = services.running() {
+        let purpose = r.web.mgr.session(session).map(|s| s.purpose().to_string());
+        let known = purpose.is_some().then_some(session);
+        let summary = match purpose {
+            Some(p) => format!("{p}: a connection of a local session's browser was refused"),
+            None => "a connection of a local session's browser was refused".to_string(),
+        };
+        r.web.prompts.record_step("relay_refused", known, None, Some(reason), &summary);
+    }
+    refuse(open, reason);
+}
+
 fn raw(v: serde_json::Value) -> Box<serde_json::value::RawValue> {
     serde_json::value::to_raw_value(&v).expect("serialises")
 }
@@ -57,13 +72,13 @@ pub async fn cdp(services: &Arc<Services>, open: OpenStream) {
         token: String,
         browser: String,
     }
-    let Ok(p) = serde_json::from_str::<Params>(open.params.get()) else { return refuse(open, "invalid_target") };
+    let Ok(p) = serde_json::from_str::<Params>(open.params.get()) else { return refuse_recorded(services, open, "", "invalid_target") };
     let Some(r) = services.running() else { return refuse(open, "no_session") };
     let plugged = match r.web.mgr.local_browsers().plug(&p.session, &p.token, &p.browser) {
         Ok(x) => x,
         Err(detail) => {
             eprintln!("[PartnerIT] a DevTools stream was refused: {detail}");
-            return refuse(open, "no_session");
+            return refuse_recorded(services, open, &p.session, "no_session");
         }
     };
     let (channel, generation, mut out) = (plugged.channel, plugged.generation, plugged.out);
@@ -127,11 +142,11 @@ pub async fn web(services: &Arc<Services>, open: OpenStream) {
         host: String,
         port: u16,
     }
-    let Ok(p) = serde_json::from_str::<Params>(open.params.get()) else { return refuse(open, "invalid_target") };
+    let Ok(p) = serde_json::from_str::<Params>(open.params.get()) else { return refuse_recorded(services, open, "", "invalid_target") };
     let Some(r) = services.running() else { return refuse(open, "no_session") };
     let addrs = match r.web.mgr.relay_decide(&p.session, &p.token, &p.host, p.port).await {
         Ok(a) => a,
-        Err(e) => return refuse(open, e.reason),
+        Err(e) => return refuse_recorded(services, open, &p.session, e.reason),
     };
     let tcp = match tokio::time::timeout(CONNECT_LIMIT, tokio::net::TcpStream::connect(&addrs[..])).await {
         Ok(Ok(t)) => t,

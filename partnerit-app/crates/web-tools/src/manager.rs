@@ -608,12 +608,19 @@ impl WebManager {
         }
     }
 
-    fn alive(&self, s: &Session) -> Result<(), Fail> {
+    fn alive(&self, s: &Session, who: Option<&ConversationId>) -> Result<(), Fail> {
         if s.ended() {
             let why = s.web.end_reason().map(|r| r.message()).unwrap_or_else(|| "the session was closed".into());
             return Err(Fail::new(code::NOT_AVAILABLE, "session_ended", format!("Web session '{}' has ended ({why}). Nothing was done. {}", s.name(), Self::setup_instructions())));
         }
         if s.placement == Placement::Local && !s.window_attached() {
+            // The summary is the session's purpose and a fixed sentence: no host, no URL.
+            self.responder.record_refused(
+                "web_window_detached",
+                &s.name(),
+                who.map(|w| w.as_str()),
+                &format!("{}: the session's browser runs on the window's computer, and no window is connected", s.purpose),
+            );
             return Err(Self::detached().with("session", json!(s.name())));
         }
         Ok(())
@@ -1402,7 +1409,7 @@ impl WebManager {
         let mut sh = self.shield(&s, who, "tmux_web_snapshot");
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
-            self.alive(&s)?;
+            self.alive(&s, Some(who))?;
             self.not_paused(&s)?;
             let _g = self.action(&s).await?;
             self.not_paused(&s)?;
@@ -1439,7 +1446,7 @@ impl WebManager {
         let mut png = Vec::new();
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
-            self.alive(&s)?;
+            self.alive(&s, Some(who))?;
             self.not_paused(&s)?;
             if reference.is_some() {
                 self.baseline(&s, who)?;
@@ -1499,7 +1506,7 @@ impl WebManager {
         let r = async {
             let timeout = timeout.min(MAX_WAIT);
             let t = self.lease(&s, who, timeout + Duration::from_secs(30))?;
-            self.alive(&s)?;
+            self.alive(&s, Some(who))?;
             self.not_paused(&s)?;
             let tab = s.current_tab();
             let start = Instant::now();
@@ -1553,7 +1560,7 @@ impl WebManager {
             let origin = Self::check_url(url)?;
             let wait = if s.web.origin_decision(&origin).is_some() { self.settings.load_wait } else { self.settings.question_timeout + self.settings.load_wait };
             let t = self.lease(&s, who, wait + Duration::from_secs(30))?;
-            self.alive(&s)?;
+            self.alive(&s, Some(who))?;
             self.not_paused(&s)?;
             if s.web.origin_decision(&origin) == Some(false) {
                 return Err(self.fail(&s, WebError::NavigationRefused(origin)));
@@ -1579,7 +1586,7 @@ impl WebManager {
         let r = async {
             let wait = self.settings.question_timeout + self.settings.load_wait;
             let t = self.lease(&s, who, wait + Duration::from_secs(30))?;
-            self.alive(&s)?;
+            self.alive(&s, Some(who))?;
             self.not_paused(&s)?;
             let _g = self.action(&s).await?;
             self.not_paused(&s)?;
@@ -1610,7 +1617,7 @@ impl WebManager {
         let sh = self.shield(&s, who, "tmux_web_click");
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(60))?;
-            self.alive(&s)?;
+            self.alive(&s, Some(who))?;
             self.not_paused(&s)?;
             let el = self.element(&s, who, reference).await?;
             let origin = s.origin_of_tab(&el.tab);
@@ -1649,7 +1656,7 @@ impl WebManager {
         let sh = self.shield(&s, who, "tmux_web_type");
         let r = async {
             let t = self.lease(&s, who, self.settings.question_timeout + Duration::from_secs(60))?;
-            self.alive(&s)?;
+            self.alive(&s, Some(who))?;
             self.not_paused(&s)?;
             let el = self.element(&s, who, reference).await?;
             if el.secret.is_some() {
@@ -1693,7 +1700,7 @@ impl WebManager {
         let sh = self.shield(&s, who, "tmux_web_select");
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(60))?;
-            self.alive(&s)?;
+            self.alive(&s, Some(who))?;
             self.not_paused(&s)?;
             let el = self.element(&s, who, reference).await?;
             let info = s.web.select_options(reference).await.map_err(|e| self.fail(&s, e))?;
@@ -1753,7 +1760,7 @@ impl WebManager {
                 ))
             })?;
             let t = self.lease(&s, who, self.settings.question_timeout + Duration::from_secs(60))?;
-            self.alive(&s)?;
+            self.alive(&s, Some(who))?;
             self.not_paused(&s)?;
             let tab = match reference {
                 Some(_) => None,
@@ -1844,7 +1851,7 @@ impl WebManager {
         let sh = self.shield(&s, who, "tmux_web_dialog");
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(60))?;
-            self.alive(&s)?;
+            self.alive(&s, Some(who))?;
             self.not_paused(&s)?;
             let tab = s.current_tab();
             let d = s.web.dialog(&tab).ok_or_else(|| self.fail(&s, WebError::NoDialog))?;
@@ -1893,7 +1900,7 @@ impl WebManager {
         let sh = self.shield(&s, who, "tmux_web_tabs");
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
-            self.alive(&s)?;
+            self.alive(&s, Some(who))?;
             let list = s.web.tabs();
             let pick = |want: Option<&str>| -> Result<String, Fail> {
                 let want = want.ok_or_else(|| Fail::usage("parameter `tab` is required: a tab's id or its number from the list"))?;
@@ -1961,7 +1968,7 @@ impl WebManager {
             }
             let wait = timeout.unwrap_or(self.settings.question_timeout).min(MAX_ASK);
             let t = self.lease(&s, who, wait + Duration::from_secs(30))?;
-            self.alive(&s)?;
+            self.alive(&s, Some(who))?;
             if let Some(secret) = guard::text_secret(message) {
                 let call = GateCall {
                     tool: "ask_user",
@@ -2207,7 +2214,7 @@ impl WebManager {
         let Some(s) = self.by_name(name) else {
             return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no web session '{}'.", shown(name))));
         };
-        self.alive(&s)?;
+        self.alive(&s, None)?;
         if !s.paused() {
             return Err(Fail::new(code::BUSY, "not_in_control", "The agents control this session: take control (pause) before navigating.").with("session", json!(s.name())));
         }

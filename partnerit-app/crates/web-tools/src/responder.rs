@@ -236,4 +236,7 @@ pub trait WebResponder: Send + Sync {
     fn operator_attached(&self) -> bool {
         true
     }
+    /// Records a refused call of a local session (`web_window_detached`) in the list of refused steps, when no window
+    /// is attached. `summary` is public text only. Nothing by default.
+    fn record_refused(&self, _kind: &str, _session: &str, _conversation: Option<&str>, _summary: &str) {}
 }
