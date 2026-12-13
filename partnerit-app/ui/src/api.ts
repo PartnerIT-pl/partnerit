@@ -100,7 +100,8 @@ export interface Delegation {
 
 /**
  * Where the link to the active core stands. `failed` carries a code (`cores.link.<code>`) and an English detail that may
- * name hosts or versions; `core_link_lost` is a link that was up and ended.
+ * name hosts or versions; `core_link_lost` is a link that was up and ended, `core_link_stopped` a link the core
+ * ended because it stopped (no reconnect).
  */
 export type CoreLinkState =
   | { state: 'none' }
@@ -273,6 +274,18 @@ export const coresApi = {
    */
   setForwarding: (id: string, change: { forwardAgent?: boolean; forwardX11?: boolean; x11Trusted?: boolean }) =>
     invoke<SetForwardingResult>('core_set_forwarding', { id, ...change }),
+  /**
+   * Sets whether a registered core is linked at the window's start; the links that are up stay as they are. Answers the
+   * list. Error: `core_not_found` (the local core has no entry on the list).
+   */
+  setConnectAtStart: (id: string, connectAtStart: boolean) => invoke<CoresView>('core_set_connect_at_start', { id, connectAtStart }),
+  /**
+   * "End all and stop": the core ends every terminal, agent and display session (with the audit records ending each
+   * writes) and then stops. Goes to the core `core` (the active one without it); the core refuses (`not_current_window`)
+   * unless this window is the one it is linked to. Afterwards the core's link is `failed` with the code
+   * `core_link_stopped` and does not reconnect; `retryLink(id)` links the core again when it runs.
+   */
+  endAllAndStop: (core?: string) => invoke<{ ended: Record<string, number>; stopping: true }>('core_end_all_and_stop', on(core)),
   /** Revokes the window's key on the core, then removes it; `core_not_unpaired` when the core cannot be reached and `force` is not set. */
   unregister: (id: string, force = false) => invoke<{ revoked: boolean }>('core_unregister', { id, force }),
   activate: (id: string) => invoke<CoresView>('core_activate', { id }),

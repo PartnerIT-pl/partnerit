@@ -229,7 +229,7 @@ impl Program {
             }
         });
         let stop = Arc::new(tokio::sync::Notify::new());
-        let mode = Arc::new(requests::Mode { config: work_mode, stop: stop.clone() });
+        let mode = Arc::new(requests::Mode { config: work_mode, stop: stop.clone(), sessions: sessions.clone() });
         let links = Links {
             acceptor,
             ui: ui.clone(),
@@ -310,11 +310,14 @@ impl Program {
         self.sessions.current_generation()
     }
 
-    /// Stops listening, ends the services (their sessions, agents, the last upload) and the terminals' programs, and
+    /// Stops listening, tells the linked windows the core is stopping (`closing`, reason `core_stopping`), ends the services (their sessions, agents, the last upload) and the terminals' programs, and
     /// removes the socket. Call it from a thread that is not a runtime worker.
     pub fn stop_blocking(self) {
         self.accepting.abort();
         self.sweeping.abort();
+        // Every window is told first that the core is stopping, so it shows "the core stopped" instead of a lost link
+        // it would link again.
+        self.sessions.close_for_stop();
         if let Some(login) = &self.login {
             login.stop();
         }

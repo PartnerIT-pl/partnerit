@@ -172,7 +172,7 @@ token resumes at most once, and a token the window did not receive (the link bro
 The core keeps the token in memory only; a core that starts again has no session. The window keeps it in memory for the
 core it links. The core's program writes one audit record per link: `core_link_opened` for a new session,
 `core_link_resumed`, and `core_link_closed` when the link ends, with the reason (`ended`, `taken_over`, `replaced`,
-`superseded`, `window_key_revoked`); each names the window (`{key, id, transport}`), the session and the generation.
+`superseded`, `window_key_revoked`, `core_stopping`); each names the window (`{key, id, transport}`), the session and the generation.
 
 **Generations.** Every link gets the next generation. Values that belong to a link, the hello's `desktop` and the
 statement's `x11`, are given to programs only while that link is the current one: a newer link replaces them, and when
@@ -334,7 +334,10 @@ The window's requests: `ui.call`, `ui.subscribe`, `terminal.attach`, `relay.open
 ```
 
 `reason` `taken_over`: another window took the core over (`data` names it); `window_key_revoked`: the window's key was
-revoked (`partnerit-core windows revoke`, or the window's own `core_window_unpair`). A link that ends without it broke,
+revoked (`partnerit-core windows revoke`, or the window's own `core_window_unpair`); `core_stopping`: the core stops
+(`partnerit-core stop`, a signal, the Windows stop event, a change of the work mode, `core_end_all_and_stop`), and
+every linked window gets it before its link ends. A window that gets it shows that the core stopped and does not link
+it again by itself. A link that ends without it broke,
 or the window closed it.
 
 Errors:

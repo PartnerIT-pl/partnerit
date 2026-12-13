@@ -29,7 +29,7 @@
 //!   the core a delegation came `through`, `signed_out`, or `needs_login` when no linked core could sign it in).
 //!
 //! Commands of the page: `cores_list`, `cores_detect`, `core_register_wss`, `core_register_ssh`, `core_register_rdp`,
-//! `core_set_forwarding`,
+//! `core_set_forwarding`, `core_set_connect_at_start`,
 //! `core_unregister`, `core_activate`, `core_link_retry`; the event `cores-changed` carries the same view as `cores_list` whenever it
 //! changes.
 
@@ -694,6 +694,19 @@ impl Cores {
         Ok(entry)
     }
 
+    /// Sets whether the registered core `id` is linked at the window's start (`connect_at_start`) and keeps it; the
+    /// entry as it is now. The local core is found at every start and has no entry: `core_not_found`.
+    pub fn set_connect_at_start(&self, id: &str, connect: bool) -> Result<Entry, PageError> {
+        let mut st = lock(&self.state);
+        let mut file = st.file.clone();
+        let entry = file.cores.iter_mut().find(|c| c.id == id).ok_or_else(|| PageError::new("core_not_found"))?;
+        entry.connect_at_start = connect;
+        let entry = entry.clone();
+        save(&self.dir, &file).map_err(not_saved)?;
+        st.file = file;
+        Ok(entry)
+    }
+
     /// Removes an entry; when it was active, the next core is chosen as at the start. The active core's id after it.
     pub fn remove(&self, id: &str) -> Result<Option<String>, PageError> {
         let mut st = lock(&self.state);
@@ -771,6 +784,14 @@ pub async fn core_register_rdp(controller: State<'_, Arc<Controller>>, core: Rdp
 #[tauri::command]
 pub fn core_set_forwarding(controller: State<'_, Arc<Controller>>, id: String, forward_agent: Option<bool>, forward_x11: Option<bool>, x11_trusted: Option<bool>) -> Result<ForwardingResult, ApiErrorOut> {
     controller.set_forwarding(&id, &ForwardingChange { forward_agent, forward_x11, x11_trusted })
+}
+
+/// Changes whether a registered core is linked at the window's start (`connectAtStart`). It takes effect at the next
+/// start of the window: the links that are up stay as they are. Answers the list (`cores_list`); `core_not_found`
+/// when the id is not on the list (the local core has no entry).
+#[tauri::command]
+pub fn core_set_connect_at_start(controller: State<'_, Arc<Controller>>, id: String, connect_at_start: bool) -> Result<View, ApiErrorOut> {
+    controller.set_connect_at_start(&id, connect_at_start)
 }
 
 /// Revokes the window's key on a core and removes it from the list (`force`: remove it also when the core cannot be
@@ -892,6 +913,19 @@ pub(crate) mod tests {
         assert_eq!(cores.set_forwarding("wss:op@jump.example:7443", &ForwardingChange::default()).unwrap_err().code, "core_not_ssh");
         let row = cores.view().cores.into_iter().find(|r| r.id == "ssh:op@db1").unwrap();
         assert_eq!((row.forward_x11, row.x11_trusted, row.forward_agent), (Some(false), Some(false), Some(true)));
+    }
+
+    #[test]
+    fn whether_a_core_links_at_the_start_is_changed_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let cores = Cores::new(dir.path());
+        let ssh = SshRequest { name: None, destination: "op@db1".into(), options: vec![], forward_x11: false, x11_trusted: false, forward_agent: false, activate: false, connect_at_start: false };
+        cores.put(ssh_entry(&ssh).unwrap()).unwrap();
+        let entry = cores.set_connect_at_start("ssh:op@db1", true).unwrap();
+        assert!(entry.connect_at_start);
+        assert!(load(dir.path()).cores.iter().any(|c| c.id == "ssh:op@db1" && c.connect_at_start), "kept in the file");
+        assert!(!cores.set_connect_at_start("ssh:op@db1", false).unwrap().connect_at_start);
+        assert_eq!(cores.set_connect_at_start("ssh:nobody", true).unwrap_err().code, "core_not_found");
     }
 
     #[test]

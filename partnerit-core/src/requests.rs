@@ -17,6 +17,10 @@
 //!   lists the steps refused while no window was attached (`{operator_window, steps: [{kind, session, conversation,
 //!   at_ms, summary}]}`, oldest first, no secret in them) and `core_refused_steps_clear` empties that list once the
 //!   person has seen it (`{cleared}`).
+//! - `core_end_all_and_stop` does what `core_end_all` does, answers `{ended, stopping: true}` and then stops the core
+//!   (its terminals' programs end with it, and every window is told `core_stopping`). Refused with `not_current_window`
+//!   unless the caller's link is the core's current one. It is not in the services' command table: an agent's call
+//!   cannot stop the core.
 //! - `core_window_unpair` revokes the key of the window on this link: the window removes this core from its list of
 //!   cores. The key leaves `authorized_windows`, the change is journalled and audited (`window_key_revoked`, `by`
 //!   `window`) and the link closes at the next sweep; a next link with the key must pair again (`{revoked}`).
@@ -55,6 +59,8 @@ pub const MAX_HISTORY: u32 = 10_000;
 
 /// The command that ends every session and launch of the core.
 pub const END_ALL: &str = "core_end_all";
+/// The command that ends every session and launch like [`END_ALL`] and then stops the core.
+pub const END_ALL_AND_STOP: &str = "core_end_all_and_stop";
 /// The command that lists the refused steps.
 pub const REFUSED_STEPS: &str = "core_refused_steps";
 /// The command that empties the list of refused steps.
@@ -70,6 +76,8 @@ pub type Unpair = Arc<dyn Fn() -> Result<bool, ApiError> + Send + Sync>;
 pub struct Mode {
     pub config: crate::work_mode::WorkModeConfig,
     pub stop: Arc<tokio::sync::Notify>,
+    /// The window sessions: [`END_ALL_AND_STOP`] is served only for the current link.
+    pub sessions: Arc<crate::window_session::WindowSessions>,
 }
 
 /// Serves the requests of one link until it ends. `login` is `None` in the standalone mode; `window` names the window
@@ -114,6 +122,21 @@ pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode
                 Request::Call(call) if call.command == crate::test_driver::AGENT_STATE => call.reply.ok(&crate::test_driver::agent_state(&commands)),
                 #[cfg(feature = "test-driver")]
                 Request::Call(call) if call.command == crate::test_driver::SSH_STATE => call.reply.ok(&crate::test_driver::ssh_state(&commands)),
+                Request::Call(call) if call.command == END_ALL_AND_STOP => {
+                    if mode.sessions.current_generation() != Some(generation) {
+                        call.reply.err("not_current_window", json!({ "detail": "only the window the core is linked to now may stop it" }));
+                    } else {
+                        match commands.services.end_all_work(window).await {
+                            Ok(ended) => {
+                                call.reply.ok(&serde_json::value::to_raw_value(&json!({ "ended": ended, "stopping": true })).expect("serialises"));
+                                // The answer is queued first; stopping tells every window (`core_stopping`) and ends the
+                                // terminals' programs and the services.
+                                mode.stop.notify_one();
+                            }
+                            Err(e) => call.reply.err(e.code, e.data),
+                        }
+                    }
+                }
                 Request::Call(call) if [END_ALL, REFUSED_STEPS, REFUSED_STEPS_CLEAR].contains(&call.command.as_str()) => {
                     match core_command(&commands, &call.command, window).await {
                         Ok(result) => call.reply.ok(&result),

@@ -645,6 +645,13 @@ impl Controller {
         Ok(cores::ForwardingResult { applies: "next_link", linked: link.is_some_and(|l| l.is_linked()), view: self.cores_view() })
     }
 
+    /// Keeps whether the registered core `id` is linked at the window's start (`core_set_connect_at_start`).
+    pub(crate) fn set_connect_at_start(&self, id: &str, connect: bool) -> Result<cores::View, ApiErrorOut> {
+        self.cores.set_connect_at_start(id, connect).map_err(api)?;
+        self.emit_if_changed();
+        Ok(self.cores_view())
+    }
+
     /// Revokes the window's key on a registered core (`core_window_unpair`) over the window's link to it, or over a
     /// link made for this when the window holds none; then ends the link and removes the core from the list with the
     /// window's copy of its refresh token. A core that cannot be reached is removed only with `force`; its key then

@@ -59,6 +59,10 @@
 //! - **One window per core.** When another window takes the core over, the core tells this one (`closing` with the
 //!   reason `taken_over`) and ends the link: the window forgets its token, shows `core_link_taken_over` and does not
 //!   link again by itself; "Try again" takes the core back.
+//! - **A core that stops.** A stopping core tells every window (`closing` with the reason `core_stopping`) and ends the
+//!   link. The window shows `core_link_stopped` (the core stopped, by a person's "end all and stop", a stop signal or a
+//!   change of its work mode), forgets its token and does not link again by itself; "Try again" links the core when
+//!   it runs again.
 
 use crate::error::ApiError;
 use crate::mode::Isolation;
@@ -175,7 +179,7 @@ pub enum LinkState {
         x11: Option<X11State>,
     },
     /// The core could not be started or linked (`code`, `detail`), or the link ended (`core_link_lost`), or another
-    /// window took the core over (`core_link_taken_over`). With `reconnect` the window links the core again by itself
+    /// window took the core over (`core_link_taken_over`), or the core stopped (`core_link_stopped`). With `reconnect` the window links the core again by itself
     /// and keeps the workspace meanwhile.
     Failed {
         code: String,
@@ -1060,7 +1064,7 @@ impl CoreLink {
             if current {
                 inner.end = None;
                 withdrawn = inner.forget_questions();
-                if closing.as_ref().is_some_and(|c| c.reason == "taken_over") {
+                if closing.as_ref().is_some_and(|c| matches!(c.reason.as_str(), "taken_over" | "core_stopping")) {
                     // This window gave the core up: a later link opens a new session and takes the core back.
                     inner.resume = None;
                 }
@@ -1074,6 +1078,9 @@ impl CoreLink {
         match closing {
             Some(c) if c.reason == "taken_over" => {
                 self.set_state(LinkState::taken_over(&c.data));
+            }
+            Some(c) if c.reason == "core_stopping" => {
+                self.set_state(LinkState::failed("core_link_stopped", "the core stopped"));
             }
             Some(c) if c.reason == "window_key_revoked" => {
                 self.set_state(LinkState::failed("window_key_not_accepted", "this window's key was revoked on the core; pair the window again"));

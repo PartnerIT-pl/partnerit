@@ -17,7 +17,7 @@
 //! - **Audit.** `core_link_opened` (a new session) or `core_link_resumed`, `core_link_taken_over` (with the window that
 //!   was attached before) and `core_link_closed` (with the reason: `ended` when the link ended or the window closed it,
 //!   `taken_over`, `replaced` by the same session's next link, `superseded` for a link that lost the race to a newer
-//!   one, `window_key_revoked`). Each names the window (`{key, id, transport}`), the session and the generation.
+//!   one, `window_key_revoked`, `core_stopping` when the core stops). Each names the window (`{key, id, transport}`), the session and the generation.
 
 use crate::link_ui::LinkUi;
 use partnerit_audit::{Context, Event};
@@ -38,6 +38,9 @@ pub const CLOSED: &str = "core_link_closed";
 pub const TAKEN_OVER_REASON: &str = "taken_over";
 /// The reason of the `closing` notification a window gets when its key was revoked.
 pub const REVOKED_REASON: &str = "window_key_revoked";
+/// The reason of the `closing` notification every window gets when the core stops. The window shows "the core
+/// stopped" and does not link it again by itself.
+pub const CORE_STOPPING_REASON: &str = "core_stopping";
 
 struct Session {
     id: String,
@@ -233,6 +236,25 @@ impl WindowSessions {
         let end = l.end.clone();
         drop(st);
         end.close_because(REVOKED_REASON, &json!({}));
+    }
+
+    /// Closes every link that is still open because the core is stopping, telling each window why
+    /// ([`CORE_STOPPING_REASON`]).
+    pub fn close_for_stop(&self) {
+        let mut st = self.lock();
+        let ends: Vec<CoreEnd> = st
+            .live
+            .values_mut()
+            .filter(|l| !l.end.is_closed())
+            .map(|l| {
+                l.reason = Some(CORE_STOPPING_REASON);
+                l.end.clone()
+            })
+            .collect();
+        drop(st);
+        for end in ends {
+            end.close_because(CORE_STOPPING_REASON, &json!({}));
+        }
     }
 
     /// The generation of the current link; `None` while no window is attached.

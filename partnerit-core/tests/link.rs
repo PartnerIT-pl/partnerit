@@ -370,3 +370,45 @@ fn a_terminal_is_a_byte_stream_with_its_paint_first() {
     });
     core.stop();
 }
+
+#[test]
+fn a_stopping_core_tells_its_window_and_ends_the_link_at_once() {
+    let core = Core::start(Default::default());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    let window = rt::block_on(async { link(&socket, &key).await.unwrap().1 });
+    let stopped = std::time::Instant::now();
+    core.stop();
+    rt::block_on(async {
+        timeout(Duration::from_secs(5), window.closed()).await.expect("the link ends with the core, not 30 seconds later");
+        let closing = window.closing().expect("the window is told why");
+        assert_eq!(closing.reason, "core_stopping");
+    });
+    assert!(stopped.elapsed() < Duration::from_secs(20), "{:?}", stopped.elapsed());
+}
+
+#[test]
+fn end_all_and_stop_ends_the_work_stops_the_core_and_tells_the_window() {
+    let core = Core::start(Default::default());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    let window = rt::block_on(async {
+        let (_, window, _q) = link(&socket, &key).await.unwrap();
+        let opened = call(&window, "terminal_open", json!({"request": {"argv": ["sh", "-c", "sleep 60"], "cols": 80, "rows": 24}})).await;
+        assert!(opened["id"].is_string());
+        let answer = call(&window, "core_end_all_and_stop", json!(null)).await;
+        assert_eq!(answer["stopping"], true, "{answer}");
+        assert!(answer["ended"].is_object(), "{answer}");
+        timeout(Duration::from_secs(10), core.program().stop_requested()).await.expect("the core is asked to stop");
+        let core_data = core.data.clone();
+        until("end all is recorded", || !records(&core_data, "core_ended_all").is_empty()).await;
+        window
+    });
+    core.stop();
+    rt::block_on(async {
+        timeout(Duration::from_secs(5), window.closed()).await.expect("the link ends");
+        assert_eq!(window.closing().expect("the window is told why").reason, "core_stopping");
+    });
+}

@@ -447,6 +447,24 @@ mockIPC(
         emitCores()
         return { revoked: !args.force }
       }
+      case 'core_set_connect_at_start': {
+        const row = coresList.cores.find((c) => c.id === args.id)
+        if (!row) throw { code: 'core_not_found', data: {} }
+        coresList = { ...coresList, cores: coresList.cores.map((c) => (c.id === row.id ? { ...c, connect_at_start: Boolean(args.connectAtStart) } : c)) }
+        emitCores()
+        return coresList
+      }
+      case 'core_end_all_and_stop': {
+        // The core answers, stops and tells the window: its link then reads `core_link_stopped`.
+        if (q.get('stop') === 'refused') throw { code: 'not_current_window', data: { detail: 'only the window the core is linked to now may stop it' } }
+        const id = (args.coreId as string | undefined) ?? coresList.active
+        coresList = {
+          ...coresList,
+          cores: coresList.cores.map((c) => (c.id === id ? { ...c, link: { state: 'failed', code: 'core_link_stopped', detail: 'the core stopped' } } : c)),
+        }
+        emitCores()
+        return { ended: { agents: 1, ssh: 2, rdp: 0, vnc: 0, web: 0, display: 1, holds: 0 }, stopping: true }
+      }
       case 'core_set_forwarding': {
         // The change is kept on the row; the window holds a link to the core when its row says so.
         const row = coresList.cores.find((c) => c.id === args.id)
