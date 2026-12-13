@@ -486,7 +486,7 @@ export const chosenPaths = ['/home/demo/Documents/tenant-import-2026-12.csv', '/
 export const DISPLAY_AGENT = 'display-conv-demo-0001'
 export const DISPLAY_PERSON = 'display-person'
 export const displays: DisplayView[] = [
-  { name: DISPLAY_AGENT, owner: 'conversation', conversation: 'conv-demo-0001', display: ':7', width: 1024, height: 640, state: 'active', started_ms: now - 12 * 60_000, programs: ['term-display-1', 'term-display-2'] },
+  { name: DISPLAY_AGENT, owner: 'conversation', conversation: 'conv-demo-0001', display: ':7', width: 1024, height: 640, state: 'active', started_ms: now - 12 * 60_000, programs: [{ terminal: 'term-display-1', program: 'gedit' }, { terminal: 'term-display-2', program: 'firefox' }] },
   { name: DISPLAY_PERSON, owner: 'person', conversation: null, display: ':5', width: 1280, height: 800, state: 'active', started_ms: now - 50 * 60_000, programs: [] },
 ]
 

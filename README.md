@@ -744,9 +744,14 @@ brings it back. The choice is remembered per program (by the program's file name
 settings directory). The core's `display_resize {name, width, height}` sets a display's size (RandR through `xrandr` on
 Linux, from `x11-xserver-utils`), so a window can have the size of its program. Status: in progress. The tab, the window
 and the rows were checked in the page's preview with a simulated core, not yet with a real `Xvnc` in the running window;
-the separate window's system title names the program but not the core, the core gives no program names (the rows name
-the agent instead), nothing yet measures the program's windows to size the display by itself, and a disconnected Windows
+nothing yet measures the program's windows to size the display by itself, and a disconnected Windows
 session cannot be reconnected from the window.
+The page tells the window when it closes a display tab (`display_tab_closed {name, coreId}`), so `display_places`
+forgets it. A separate window is titled "`<program>` – `<core name>` – PartnerIT" (the local core has no name:
+"`<program>` – PartnerIT"). The core's list of display sessions names each program it started (`programs: [{terminal,
+program}]`, the executable's file name). The window offers the system dialogs for choosing files (`tauri-plugin-dialog`,
+`pickFiles()` and `pickSavePath()` in `ui/src/dialogs.ts`, allowed for the main window only); the interface does not use
+them yet.
 
 An agent sees and operates its conversation's display session only through the `tmux_display_*` tools:
 `tmux_display_open`, `tmux_display_run`, `tmux_display_screenshot`, `tmux_display_click`, `tmux_display_type`,

@@ -266,8 +266,42 @@ pub struct DisplayView {
     /// `active`, or `disconnected` while the source's desktop is gone.
     pub state: &'static str,
     pub started_ms: u64,
-    /// The core's terminals of the programs `tmux_display_run` started in it: the person sees them in the window.
-    pub programs: Vec<String>,
+    /// The programs `tmux_display_run` started in it: the person sees their terminals in the window.
+    pub programs: Vec<DisplayProgram>,
+}
+
+/// A program started in a display session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DisplayProgram {
+    /// The core's terminal of the program (its address).
+    pub terminal: String,
+    /// The executable's file name (see [`program_name`]); empty when the command names none.
+    pub program: String,
+}
+
+/// The executable's file name of a shell command line: its first word that is not a variable assignment, without
+/// quotes and directories (`FOO=1 "/opt/My App/gimp" -x` gives `gimp`, `C:\Tools\app.exe` gives `app.exe`).
+pub fn program_name(command: &str) -> String {
+    let mut rest = command.trim_start();
+    loop {
+        let quoted = rest.starts_with(['"', '\'']);
+        let (word, after) = match rest.chars().next() {
+            Some(q) if quoted => match rest[1..].find(q) {
+                Some(end) => (&rest[1..1 + end], &rest[end + 2..]),
+                None => (&rest[1..], ""),
+            },
+            _ => match rest.find(char::is_whitespace) {
+                Some(end) => (&rest[..end], &rest[end..]),
+                None => (rest, ""),
+            },
+        };
+        let assignment = !quoted && word.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        if assignment && !after.trim().is_empty() {
+            rest = after.trim_start();
+            continue;
+        }
+        return word.rsplit(['/', '\\']).next().unwrap_or("").trim().to_string();
+    }
 }
 
 /// One display session: the running display and the core's VNC client on it.
@@ -278,7 +312,7 @@ pub struct DisplaySession {
     vnc: Arc<Session>,
     started_ms: u64,
     /// The terminals of the programs `tmux_display_run` started in this display.
-    programs: Mutex<Vec<String>>,
+    programs: Mutex<Vec<DisplayProgram>>,
 }
 
 impl DisplaySession {
@@ -496,10 +530,10 @@ impl DisplayLayer {
     }
 
     /// A program of `tmux_display_run` runs in `terminal` for the display session `name`: the list the page reads
-    /// names it, so the person can open that terminal.
-    pub fn note_program(&self, name: &str, terminal: &str) {
+    /// names it (by the executable's file name of `command`), so the person can open that terminal.
+    pub fn note_program(&self, name: &str, terminal: &str, command: &str) {
         let Some(s) = lock(&self.sessions).get(name).cloned() else { return };
-        lock(&s.programs).push(terminal.to_string());
+        lock(&s.programs).push(DisplayProgram { terminal: terminal.to_string(), program: program_name(command) });
         self.emit();
     }
 
@@ -623,7 +657,7 @@ impl partnerit_display_tools::DisplayBackend for ToolBackend {
             let spec = partnerit_core_client::RunSpec { argv: shell_argv(command), cwd: home, env, labels, size: Some((120, 30)), name: None };
             let failed = |e: ApiError| partnerit_display_tools::Refusal::new("display_run_failed", format!("The program's terminal could not be opened ({})", e.code));
             let t = crate::terminals::open_spec(&self.manager, &self.gate, spec).await.map_err(failed)?;
-            self.layer.note_program(&session.name, &t.address);
+            self.layer.note_program(&session.name, &t.address, command);
             // A program that did not start ends at once: say so, with its exit code.
             let core = self.manager.core_now().map_err(failed)?;
             let deadline = std::time::Instant::now() + EARLY_EXIT_WAIT;
@@ -780,6 +814,21 @@ mod tests {
 
     fn raw(v: serde_json::Value) -> Box<RawValue> {
         serde_json::value::to_raw_value(&v).unwrap()
+    }
+
+    #[test]
+    fn a_program_is_named_by_the_executables_file_name() {
+        for (command, name) in [
+            ("gimp", "gimp"),
+            ("  /usr/bin/gimp --new", "gimp"),
+            ("FOO=1 BAR=x \"/opt/My App/gimp\" -x", "gimp"),
+            ("'C:\\Tools\\app.exe' /s", "app.exe"),
+            ("python3 /tmp/app.py out", "python3"),
+            ("A=1", "A=1"),
+            ("", ""),
+        ] {
+            assert_eq!(program_name(command), name, "{command:?}");
+        }
     }
 
     #[test]
@@ -1201,7 +1250,7 @@ r.mainloop()
                 assert!(v.get("exit_code").is_none(), "the program is running: {v}");
                 let terminal = v["terminal"].as_str().unwrap().to_string();
                 let session = layer.session("display-conversa").expect("the conversation's display session");
-                assert_eq!(layer.list()[0].programs, vec![terminal.clone()], "the page can open the program's terminal");
+                assert_eq!(layer.list()[0].programs, vec![DisplayProgram { terminal: terminal.clone(), program: "python3".into() }], "the page can open the program's terminal and names it");
                 assert!(wait_red(&session).await, "the program's window is not in the display");
 
                 // `open` returns the same session.

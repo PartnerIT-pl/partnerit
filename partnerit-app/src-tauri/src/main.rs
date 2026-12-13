@@ -108,6 +108,7 @@ macro_rules! commands {
             display_windows::display_choice,
             display_windows::display_choice_set,
             display_windows::display_places,
+            display_windows::display_tab_closed,
             display_windows::display_window_fit,
             display_windows::display_window_info,
             links::core_question_answer,
@@ -161,7 +162,7 @@ fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 }
 
 fn main() {
-    let builder = single_instance(tauri::Builder::default()).manage(Arc::new(terminals::Subscriptions::default())).manage(Arc::new(views::Views::default())).manage(Arc::new(files::Transfers::default()));
+    let builder = single_instance(tauri::Builder::default()).plugin(tauri_plugin_dialog::init()).manage(Arc::new(terminals::Subscriptions::default())).manage(Arc::new(views::Views::default())).manage(Arc::new(files::Transfers::default()));
     // The commands of the window, and the self-test build's test-only ones; the list is kept on one line because the
     // release check looks for the cfg line just before every line that names the module.
     #[cfg(feature = "ui-selftest")]

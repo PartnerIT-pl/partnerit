@@ -1162,10 +1162,20 @@ export const api = {
   displayChoiceSet: (program: string, place: DisplayPlace) => invoke<void>('display_choice_set', { program, place }),
   /** The sessions that are shown now (read once; `DISPLAY_PLACE_EVENT` follows). */
   displayPlaces: () => invoke<DisplayShown[]>('display_places'),
+  /** The page closed the session's tab: `displayPlaces` forgets it (a session in a separate window is not touched). */
+  displayTabClosed: (name: string, core?: string | null) => invoke<void>('display_tab_closed', { name, ...on(core) }),
   /** Gives the session's separate window the size of its desktop (logical pixels). */
   displayWindowFit: (name: string, width: number, height: number, core?: string | null) => invoke<void>('display_window_fit', { name, width, height, ...on(core) }),
   /** The session a separate window shows (asked by the window's own page). */
   displayWindowInfo: () => invoke<DisplayShown>('display_window_info'),
+}
+
+/** A program started in a display session (`display_sessions` of the core). */
+export interface DisplayProgram {
+  /** The core's terminal of the program. */
+  terminal: string
+  /** The executable's file name; empty when the command names none. */
+  program: string
 }
 
 /** A display session of a core: a desktop the core owns for the programs with a graphical interface of a conversation
@@ -1184,8 +1194,8 @@ export interface DisplayView {
   /** `disconnected` while the source's desktop is gone (a disconnected or locked Windows session). */
   state: 'active' | 'disconnected'
   started_ms: number
-  /** The core's terminals of the programs started in it. */
-  programs: string[]
+  /** The programs started in it: the core's terminal and the executable's file name. */
+  programs: DisplayProgram[]
 }
 
 /** Where a display session is shown. */

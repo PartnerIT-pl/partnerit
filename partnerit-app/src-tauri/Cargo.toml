@@ -61,6 +61,8 @@ partnerit-pipe = { path = "../crates/pipe" }
 # plugin uses the D-Bus session bus (zbus, already in the tree through the key ring) and starts normally without one.
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "=2.5.5"
+# The system dialogs for opening and saving files (`pickFiles`, `pickSavePath` of the page, job-4lj.116).
+tauri-plugin-dialog = "=2.9.0"
 
 [dev-dependencies]
 # The mock runtime: the windows of display sessions are tested without a screen (src/display_windows.rs).

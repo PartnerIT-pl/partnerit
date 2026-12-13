@@ -649,8 +649,10 @@ export async function webCase(k: WebKit): Promise<void> {
     byId('confirm-ok')!.click()
     await waitFor('the page to say the session ended', () => byId('desktop-ended'), 15000)
     await waitFor('the row to leave', () => !row(), 15000)
+    // The view's end message may arrive after the row left: wait for the code and for the page to show it.
+    const code = await waitFor('the end code of the view', () => page()?.desktop.state.code, 15000)
     const tab = page()!
-    const code = tab.desktop.state.code
+    await waitFor('the end text', () => byId('desktop-end')?.textContent?.trim(), 15000)
     const shown = byId('desktop-end')?.textContent?.trim() ?? ''
     if (code !== 'client_disconnected' && code !== 'browser_ended') throw new Error(`the end's code is ${code}`)
     if (shown !== tr(`desktop.end.${code}`)) throw new Error(`the end reads "${shown}"`)

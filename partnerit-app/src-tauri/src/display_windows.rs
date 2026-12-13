@@ -14,6 +14,8 @@
 //!   remembered for its program.
 //! - `display_choice {program}` reads the remembered choice (`"tab"`, `"window"` or `null`), `display_choice_set
 //!   {program, place}` stores one without opening anything, `display_places` lists the sessions that are shown now,
+//!   `display_tab_closed {name, coreId?}` tells the window the page closed the session's tab (the session leaves
+//!   `display_places`; a session in a separate window is not touched),
 //!   `display_window_fit {name, width, height, coreId?}` gives the session's separate window the desktop's size (the
 //!   page calls it when the view reports a new `size`; the display itself is sized by the core's `display_resize`),
 //!   `display_window_info` answers a separate window's page which session it shows.
@@ -26,6 +28,7 @@
 //! A separate window is labelled `display-<n>` and keeps the core of its session; the events of every core reach it
 //! as they reach the main window.
 
+use crate::app_state::Controller;
 use crate::error::ApiError;
 use crate::links::Links;
 use serde::{Deserialize, Serialize};
@@ -177,6 +180,17 @@ impl DisplayPlaces {
         lock(&self.shown).remove(&(core.to_string(), name.to_string())).map(|e| Self::view(core, name, &e))
     }
 
+    /// The session left its tab: it is off the list when it was shown in one; `true` when something was forgotten.
+    fn forget_tab(&self, core: &str, name: &str) -> bool {
+        let mut shown = lock(&self.shown);
+        let key = (core.to_string(), name.to_string());
+        if shown.get(&key).is_some_and(|e| e.place == Place::Tab) {
+            shown.remove(&key);
+            return true;
+        }
+        false
+    }
+
     fn label(&self) -> String {
         format!("{LABEL_PREFIX}{}", self.next.fetch_add(1, Ordering::SeqCst))
     }
@@ -192,12 +206,21 @@ fn announce<R: Runtime>(app: &AppHandle<R>, change: &Shown) {
     let _ = app.emit(EVENT, change);
 }
 
+/// The title of a separate window: the program, the core the session runs on and the product. The local core has no
+/// name of its own (the page names it), so its windows carry only the program.
+pub fn window_title(program: &str, core_name: Option<&str>) -> String {
+    match core_name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(core) => format!("{program} \u{2013} {core} \u{2013} PartnerIT"),
+        None => format!("{program} \u{2013} PartnerIT"),
+    }
+}
+
 /// Opens the separate window of a session and watches for the person closing it.
-fn open_window<R: Runtime>(app: &AppHandle<R>, places: &Arc<DisplayPlaces>, program: &str, size: Option<(u32, u32)>) -> Result<WebviewWindow<R>, ApiError> {
+fn open_window<R: Runtime>(app: &AppHandle<R>, places: &Arc<DisplayPlaces>, program: &str, core_name: Option<&str>, size: Option<(u32, u32)>) -> Result<WebviewWindow<R>, ApiError> {
     let label = places.label();
     let (w, h) = clamp_size(size);
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
-        .title(format!("{program} - PartnerIT"))
+        .title(window_title(program, core_name))
         .inner_size(w, h)
         .build()
         .map_err(|e| ApiError::with("window_failed", json!({ "detail": e.to_string() })))?;
@@ -220,7 +243,7 @@ fn window_gone<R: Runtime>(app: &AppHandle<R>, places: &DisplayPlaces, label: &s
 
 /// Shows session `name` of `core` in `place`, remembering the choice when `remember` is set. Already there: a window
 /// is focused, a tab is announced again so the page selects it.
-fn show<R: Runtime>(app: &AppHandle<R>, places: &Arc<DisplayPlaces>, core: &str, name: &str, program: &str, place: Place, remember: bool, size: Option<(u32, u32)>) -> Result<Shown, ApiError> {
+fn show<R: Runtime>(app: &AppHandle<R>, places: &Arc<DisplayPlaces>, core: &str, core_name: Option<&str>, name: &str, program: &str, place: Place, remember: bool, size: Option<(u32, u32)>) -> Result<Shown, ApiError> {
     let program = program_key(program).ok_or_else(|| ApiError::new("invalid_program"))?;
     if remember {
         places.remember(&program, place)?;
@@ -236,7 +259,7 @@ fn show<R: Runtime>(app: &AppHandle<R>, places: &Arc<DisplayPlaces>, core: &str,
         }
     }
     let window = match place {
-        Place::Window => Some(open_window(app, places, &program, size)?),
+        Place::Window => Some(open_window(app, places, &program, core_name, size)?),
         Place::Tab => None,
     };
     // The entry is replaced before the old window is closed, so closing it announces nothing.
@@ -264,6 +287,7 @@ fn size_of(width: Option<u32>, height: Option<u32>) -> Option<(u32, u32)> {
 pub async fn display_open(
     app: AppHandle,
     links: State<'_, Arc<Links>>,
+    controller: State<'_, Arc<Controller>>,
     places: State<'_, Arc<DisplayPlaces>>,
     name: String,
     program: String,
@@ -274,7 +298,7 @@ pub async fn display_open(
 ) -> Result<Shown, ApiError> {
     let core = route(&links, core_id.as_deref())?;
     let chosen = place.or_else(|| places.choice(&program)).unwrap_or(Place::Tab);
-    show(&app, &places, &core, &name, &program, chosen, place.is_some(), size_of(width, height))
+    show(&app, &places, &core, controller.core_name(&core).as_deref(), &name, &program, chosen, place.is_some(), size_of(width, height))
 }
 
 /// Moves a shown display session to a tab or a separate window and remembers the choice for its program.
@@ -282,6 +306,7 @@ pub async fn display_open(
 pub async fn display_move(
     app: AppHandle,
     links: State<'_, Arc<Links>>,
+    controller: State<'_, Arc<Controller>>,
     places: State<'_, Arc<DisplayPlaces>>,
     name: String,
     to: Place,
@@ -291,7 +316,16 @@ pub async fn display_move(
 ) -> Result<Shown, ApiError> {
     let core = route(&links, core_id.as_deref())?;
     let now = places.get(&core, &name).ok_or_else(|| ApiError::with("display_not_shown", json!({ "name": name })))?;
-    show(&app, &places, &core, &name, &now.program, to, true, size_of(width, height))
+    show(&app, &places, &core, controller.core_name(&core).as_deref(), &name, &now.program, to, true, size_of(width, height))
+}
+
+/// The page closed the tab of a display session: the session is no longer shown in a tab, so `display_places` forgets
+/// it. A session shown in a separate window is left as it is (that window announces its own end); nothing is announced.
+#[tauri::command]
+pub fn display_tab_closed(links: State<'_, Arc<Links>>, places: State<'_, Arc<DisplayPlaces>>, name: String, core_id: Option<String>) -> Result<(), ApiError> {
+    let core = route(&links, core_id.as_deref())?;
+    places.forget_tab(&core, &name);
+    Ok(())
 }
 
 /// The place remembered for a program: `"tab"`, `"window"` or `null`.
@@ -386,12 +420,12 @@ mod tests {
         let seen = collect(&app);
 
         // A program with no choice opens in a tab.
-        let tab = show(&handle, &places, "core-a", "display-person", "gimp", places.choice("gimp").unwrap_or(Place::Tab), false, None).unwrap();
+        let tab = show(&handle, &places, "core-a", None, "display-person", "gimp", places.choice("gimp").unwrap_or(Place::Tab), false, None).unwrap();
         assert_eq!((tab.place, tab.window.clone()), ("tab", None));
         assert_eq!(places.choice("gimp"), None, "an open without a given place remembers nothing");
 
         // The person moves it to a window: a window of the application with its own label and the program in its title.
-        let moved = show(&handle, &places, "core-a", "display-person", "gimp", Place::Window, true, Some((420, 260))).unwrap();
+        let moved = show(&handle, &places, "core-a", None, "display-person", "gimp", Place::Window, true, Some((420, 260))).unwrap();
         let label = moved.window.clone().expect("a window");
         assert!(label.starts_with(LABEL_PREFIX) && moved.place == "window");
         assert!(handle.get_webview_window(&label).is_some(), "the second window exists");
@@ -399,24 +433,24 @@ mod tests {
         assert_eq!(places.choice("gimp"), Some(Place::Window));
 
         // Opened again in a window: the same window, no second one.
-        let again = show(&handle, &places, "core-a", "display-person", "gimp", Place::Window, true, None).unwrap();
+        let again = show(&handle, &places, "core-a", None, "display-person", "gimp", Place::Window, true, None).unwrap();
         assert_eq!(again.window, Some(label.clone()));
         assert_eq!(handle.webview_windows().keys().filter(|l| l.starts_with(LABEL_PREFIX)).count(), 1);
 
         // Back to a tab: the window is closed and the choice follows.
-        let back = show(&handle, &places, "core-a", "display-person", "gimp", Place::Tab, true, None).unwrap();
+        let back = show(&handle, &places, "core-a", None, "display-person", "gimp", Place::Tab, true, None).unwrap();
         assert_eq!((back.place, back.window), ("tab", None));
         // The window's destruction is asked of the runtime (the mock keeps the window listed); the session is off it.
         assert!(places.by_window(&label).is_none(), "the session left the window with the move to a tab");
         assert_eq!(places.choice("gimp"), Some(Place::Tab));
 
         // And to a window again: a new window.
-        let second = show(&handle, &places, "core-a", "display-person", "gimp", Place::Window, true, None).unwrap().window.unwrap();
+        let second = show(&handle, &places, "core-a", None, "display-person", "gimp", Place::Window, true, None).unwrap().window.unwrap();
         assert_ne!(second, label);
         assert!(handle.get_webview_window(&second).is_some());
 
         // The same session of another core is another session.
-        let other = show(&handle, &places, "core-b", "display-person", "gimp", Place::Window, false, None).unwrap().window.unwrap();
+        let other = show(&handle, &places, "core-b", None, "display-person", "gimp", Place::Window, false, None).unwrap().window.unwrap();
         assert_ne!(other, second);
         assert_eq!(places.list().len(), 2);
 
@@ -435,7 +469,7 @@ mod tests {
         let app = app();
         let handle = app.handle().clone();
         let seen = collect(&app);
-        let label = show(&handle, &places, "core-a", "display-person", "xterm", Place::Window, true, None).unwrap().window.unwrap();
+        let label = show(&handle, &places, "core-a", None, "display-person", "xterm", Place::Window, true, None).unwrap().window.unwrap();
         // The person closes the window: the runtime's destroyed event (the mock runtime sends none) reaches the handler.
         handle.get_webview_window(&label).unwrap().destroy().unwrap();
         window_gone(&handle, &places, &label);
@@ -447,15 +481,44 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_tab_is_forgotten_but_a_separate_window_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let places = DisplayPlaces::load(dir.path());
+        let app = app();
+        let handle = app.handle().clone();
+        show(&handle, &places, "core-a", None, "display-one", "xterm", Place::Tab, false, None).unwrap();
+        show(&handle, &places, "core-a", None, "display-two", "xterm", Place::Window, false, None).unwrap();
+        assert_eq!(places.list().len(), 2);
+        assert!(!places.forget_tab("core-b", "display-one"), "another core's session of that name is not this one");
+        assert!(places.forget_tab("core-a", "display-one"));
+        assert!(!places.forget_tab("core-a", "display-one"), "forgotten once");
+        assert!(!places.forget_tab("core-a", "display-two"), "a window is not a tab");
+        assert_eq!(places.list().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["display-two"]);
+    }
+
+    #[test]
+    fn the_title_of_a_separate_window_names_the_program_and_the_core() {
+        assert_eq!(window_title("gimp", Some("Jumphost A")), "gimp \u{2013} Jumphost A \u{2013} PartnerIT");
+        assert_eq!(window_title("gimp", None), "gimp \u{2013} PartnerIT");
+        assert_eq!(window_title("gimp", Some("  ")), "gimp \u{2013} PartnerIT");
+        // The mock runtime keeps no window title, so the window itself is not read back; a window with a core name opens.
+        let dir = tempfile::tempdir().unwrap();
+        let places = DisplayPlaces::load(dir.path());
+        let app = app();
+        let shown = show(app.handle(), &places, "core-a", Some("Jumphost A"), "display-one", "gimp", Place::Window, false, None).unwrap();
+        assert!(shown.window.is_some());
+    }
+
+    #[test]
     fn a_window_is_fitted_to_the_desktop_only_while_it_is_shown_there() {
         let dir = tempfile::tempdir().unwrap();
         let places = DisplayPlaces::load(dir.path());
         let app = app();
         let handle = app.handle().clone();
         assert!(fit(&handle, &places, "core-a", "display-person", 400, 300).is_err());
-        show(&handle, &places, "core-a", "display-person", "xterm", Place::Tab, false, None).unwrap();
+        show(&handle, &places, "core-a", None, "display-person", "xterm", Place::Tab, false, None).unwrap();
         assert_eq!(fit(&handle, &places, "core-a", "display-person", 400, 300).unwrap_err().code, "display_not_shown");
-        let label = show(&handle, &places, "core-a", "display-person", "xterm", Place::Window, false, Some((800, 600))).unwrap().window.unwrap();
+        let label = show(&handle, &places, "core-a", None, "display-person", "xterm", Place::Window, false, Some((800, 600))).unwrap().window.unwrap();
         fit(&handle, &places, "core-a", "display-person", 420, 260).unwrap();
         assert!(handle.get_webview_window(&label).is_some());
         assert_eq!(clamp_size(Some((10, 99999))), (160.0, 4096.0));

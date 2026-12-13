@@ -474,6 +474,11 @@ impl Controller {
         self.emit_if_changed();
     }
 
+    /// The display name of a registered core (the local core has none: the page names it).
+    pub fn core_name(&self, id: &str) -> Option<String> {
+        self.cores.entry(id).map(|e| e.name)
+    }
+
     /// The list of cores as the page reads it: every row with the state of its link and its login.
     pub fn cores_view(&self) -> cores::View {
         let mut view = self.cores.view();
