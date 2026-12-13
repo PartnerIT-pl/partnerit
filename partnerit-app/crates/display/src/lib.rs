@@ -9,8 +9,12 @@
 //! - **Linux**: [`XvncSource`], TigerVNC `Xvnc`, an X server that is its own RFB server, one per display session, on a
 //!   Unix socket in the core's private directory, with its own cookie and its display number from `-displayfd`
 //!   (spike 9.16a). Programs started with its [`RunningDisplay::child_env`] (`DISPLAY`, `XAUTHORITY`) appear in it.
-//! - **Windows**: the core's own capture source, an RFB server on a named pipe inside the account's interactive
-//!   session (spike 9.16b). Its session can be disconnected or locked; [`RunningDisplay::state`] then says
+//! - **Windows**: `WindowsSource`, the core's own capture source inside the account's interactive session (spike
+//!   9.16b): Desktop Duplication for the pixels, `SendInput` for input and the Win32 clipboard for text, served by the
+//!   RFB server of [`rfb`] on a named pipe that only the account can open and that refuses remote clients. The account
+//!   has one desktop, so every display session of the core shows it: the person's display session and the display
+//!   session of one conversation at a time (a second conversation is refused with [`StartError::Held`]). Programs
+//!   need no variables to appear on it. Its session can be disconnected or locked; [`RunningDisplay::state`] then says
 //!   [`SourceState::Disconnected`] and the display tools answer `display_session_disconnected`.
 //!
 //! A later source that is one program plus one RFB socket (a headless Wayland compositor with its own RFB server for a
@@ -19,8 +23,14 @@
 //! The crate starts and stops the display servers and nothing more: which display a program gets, the VNC client, the
 //! views and the end of a session belong to the session manager of the services (`partnerit-services`, `display.rs`).
 
+pub mod rfb;
+#[cfg(windows)]
+mod win;
 #[cfg(target_os = "linux")]
 mod xvnc;
+
+#[cfg(windows)]
+pub use win::{connect_pipe, WindowsSource};
 
 #[cfg(target_os = "linux")]
 pub use xvnc::{find_xvnc, XvncSource};
@@ -38,6 +48,10 @@ pub enum Endpoint {
     /// A Unix stream socket in the core's private directory, read with `partnerit_vnc::connect_unix`.
     #[cfg(unix)]
     Unix(PathBuf),
+    /// A named pipe (`\\.\pipe\…`) that only the account can open, read with `partnerit_pipe::connect` and
+    /// `partnerit_vnc::connect_stream`.
+    #[cfg(windows)]
+    Pipe(String),
 }
 
 /// Whether a display shows a desktop now.
@@ -60,6 +74,9 @@ pub struct StartRequest<'a> {
     pub name: &'a str,
     pub width: u16,
     pub height: u16,
+    /// Whether the display session is the person's (otherwise a conversation's). A source whose displays all show one
+    /// desktop (Windows) lets the person's share it with the display session of one conversation.
+    pub person: bool,
 }
 
 /// A source of displays: one per platform.
@@ -123,6 +140,8 @@ pub enum StartError {
     Unsupported(String),
     /// The server did not start (its own message, when it gave one).
     Failed(String),
+    /// The computer's one desktop is held by the display session `by` of another conversation (Windows).
+    Held { by: String },
 }
 
 impl StartError {
@@ -132,6 +151,7 @@ impl StartError {
             StartError::NotInstalled { .. } => "display_source_missing",
             StartError::Unsupported(_) => "display_unsupported",
             StartError::Failed(_) => "display_start_failed",
+            StartError::Held { .. } => "display_desktop_held",
         }
     }
 }
@@ -144,6 +164,10 @@ impl fmt::Display for StartError {
             }
             StartError::Unsupported(why) => f.write_str(why),
             StartError::Failed(why) => write!(f, "the display could not start: {why}"),
+            StartError::Held { by } => write!(
+                f,
+                "this computer has one desktop for display sessions and the display session {by} of another conversation holds it; it is free again when that conversation closes it (tmux_display_close) or ends"
+            ),
         }
     }
 }
@@ -156,17 +180,21 @@ pub fn platform_source() -> Box<dyn RfbSource> {
     {
         Box::new(XvncSource::new())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        Box::new(WindowsSource::new())
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         Box::new(NoSource)
     }
 }
 
 /// The source of a platform this core has no display source for: every start is refused with the reason.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 struct NoSource;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl RfbSource for NoSource {
     fn kind(&self) -> &'static str {
         "none"

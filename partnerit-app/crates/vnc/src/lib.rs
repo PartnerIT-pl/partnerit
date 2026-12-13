@@ -78,7 +78,7 @@ mod wire;
 
 #[cfg(unix)]
 pub use connect::connect_unix;
-pub use connect::{connect, ConnectInfo, ConnectOptions, Security};
+pub use connect::{connect, connect_stream, ConnectInfo, ConnectOptions, Security};
 pub use credentials::{CredentialAnswer, CredentialFuture, CredentialKind, CredentialRequest, CredentialSource, Credentials};
 pub use error::{security_type_name, ConnectError, EndReason, SessionError, Stage};
 pub use keys::{char_keysym, text_events, Combo, InputEvent, Key, Modifier, MouseButton};

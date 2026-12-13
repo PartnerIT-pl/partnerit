@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use socket2::{SockRef, TcpKeepalive};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use vnc::{PixelFormat, VncConnector, VncEncoding, VncError, VncEvent};
@@ -118,14 +118,30 @@ pub async fn connect_unix(
     connect_with(target, Endpoint::Unix(socket), options, credentials, Arc::new(NoObserver)).await
 }
 
+/// Connects over a byte stream the caller has already opened: a source of RFB inside this process or on this machine
+/// (the core's display sessions read the Windows capture source's named pipe this way). As with `connect_unix`,
+/// `target` only names the server and the loopback check does not apply: the caller decides where the stream goes.
+pub async fn connect_stream<S>(
+    stream: S,
+    target: &Target,
+    options: &ConnectOptions,
+    credentials: &dyn CredentialSource<CredentialRequest, CredentialAnswer>,
+) -> Result<Session, ConnectError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
+{
+    connect_with(target, Endpoint::Opened(Box::new(stream)), options, credentials, Arc::new(NoObserver)).await
+}
+
 /// How the stream to the server is opened.
-#[derive(Clone, Copy)]
 pub(crate) enum Endpoint<'a> {
     /// TCP to the target's host and port.
     Tcp,
     /// The Unix stream socket at this path (the target only names the server).
     #[cfg(unix)]
     Unix(&'a Path),
+    /// A stream the caller opened (the target only names the server).
+    Opened(Box<dyn Stream>),
     #[cfg(not(unix))]
     #[allow(dead_code)]
     Never(std::marker::PhantomData<&'a ()>),
@@ -154,6 +170,7 @@ pub(crate) async fn connect_with(
         }
         #[cfg(unix)]
         Endpoint::Unix(path) => Box::new(unix(path, options).await?),
+        Endpoint::Opened(stream) => stream,
         #[cfg(not(unix))]
         Endpoint::Never(_) => unreachable!(),
     };

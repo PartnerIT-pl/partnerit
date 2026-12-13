@@ -19,7 +19,9 @@
 //!   environment cannot change once it runs; the start takes about 50 ms), and the program gets `DISPLAY` and
 //!   `XAUTHORITY` of it. When display sessions are switched off (the core's `display` setting) or cannot
 //!   start (Xvnc is not installed), the program starts without graphical variables and the agent launch carries the
-//!   reason among its warnings;
+//!   reason among its warnings. On Windows the display session is the account's one desktop, where every program
+//!   opens anyway: the person's terminals start the person's display session (so the window can show the desktop),
+//!   an agent launch starts none, and a conversation's display session starts with its first display tool;
 //! - **no link yet**: the core's own environment.
 //!
 //! # Lifetime
@@ -433,6 +435,10 @@ impl DisplayLayer {
             LinkPlace::Local { desktop } if desktop.is_empty() => GraphicalEnv::Inherited,
             LinkPlace::Local { desktop } => GraphicalEnv::Desktop(desktop),
             LinkPlace::Remote { x11 } if *owner == Owner::Person && !x11.is_empty() => GraphicalEnv::Forwarded(x11),
+            // On Windows every program of the core's session opens on the account's one desktop whatever its
+            // environment, and one conversation's display session at a time may show it: an agent launch does not
+            // take it, the conversation's display session starts with its first display tool.
+            LinkPlace::Remote { .. } if cfg!(windows) && *owner != Owner::Person => GraphicalEnv::Inherited,
             LinkPlace::Remote { .. } => match self.open(owner).await {
                 Ok(s) => GraphicalEnv::Display { name: s.name.clone(), vars: s.child_env() },
                 Err(e) => {
@@ -462,7 +468,8 @@ impl DisplayLayer {
         source.check().map_err(|e| DisplayError::new(e.code(), e.to_string()))?;
         let dir = self.root.join(&name);
         let desktop = format!("PartnerIT {name}");
-        let started = crate::rt::spawn_blocking(move || source.start(&StartRequest { dir: &dir, name: &desktop, width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT })).await;
+        let person = *owner == Owner::Person;
+        let started = crate::rt::spawn_blocking(move || source.start(&StartRequest { dir: &dir, name: &desktop, width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT, person })).await;
         let display = match started {
             Ok(Ok(d)) => d,
             Ok(Err(e)) => return Err(DisplayError::new(e.code(), e.to_string())),
@@ -478,6 +485,7 @@ impl DisplayLayer {
         let session = Arc::new(DisplaySession { name: name.clone(), owner: owner.clone(), display, vnc, started_ms: now_ms(), programs: Mutex::new(Vec::new()) });
         lock(&self.sessions).insert(name.clone(), session.clone());
         self.watch(&session);
+        self.follow_state(&session);
         eprintln!("[PartnerIT] display session {name} started on {}", session.label());
         self.emit();
         Ok(session)
@@ -501,6 +509,31 @@ impl DisplayLayer {
                 eprintln!("[PartnerIT] display session {} ended by itself", session.name);
                 session.end().await;
                 layer.emit();
+            }
+        });
+    }
+
+    /// Follows the source's state once a second: when the desktop goes or comes back (a Windows session disconnected,
+    /// locked, connected again), the list the page reads says so.
+    fn follow_state(&self, session: &Arc<DisplaySession>) {
+        let (me, weak) = (self.me.clone(), Arc::downgrade(session));
+        crate::rt::spawn(async move {
+            let mut last: Option<SourceState> = None;
+            loop {
+                {
+                    let (Some(layer), Some(s)) = (me.upgrade(), weak.upgrade()) else { return };
+                    if !s.live() {
+                        return;
+                    }
+                    let now = s.display.state();
+                    if last.is_some_and(|l| l != now) {
+                        let what = if now == SourceState::Active { "is shown again" } else { "is disconnected or locked" };
+                        eprintln!("[PartnerIT] the desktop of display session {} {what}", s.name);
+                        layer.emit();
+                    }
+                    last = Some(now);
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
         });
     }
@@ -581,6 +614,11 @@ async fn connect(display: &dyn RunningDisplay) -> Result<Arc<Session>, DisplayEr
             .await
             .map(Arc::new)
             .map_err(|e| failed(e.to_string())),
+        #[cfg(windows)]
+        Endpoint::Pipe(name) => {
+            let pipe = partnerit_display::connect_pipe(&name).await.map_err(|e| failed(e.to_string()))?;
+            partnerit_vnc::connect_stream(pipe, &target, &partnerit_vnc::ConnectOptions::default(), &NoCredentials).await.map(Arc::new).map_err(|e| failed(e.to_string()))
+        }
     }
 }
 
@@ -619,8 +657,11 @@ fn shell_argv(command: &str) -> Vec<String> {
     }
     #[cfg(not(unix))]
     {
+        // PowerShell does not wait for a program with a window that ends a pipeline; piped onward it does. So the
+        // terminal runs as long as the program, as `sh -c` does on Linux, and the program's processes stay in the
+        // terminal's job (they end with it).
         let mut argv = crate::terminals::default_argv(None);
-        argv.extend(["-NoProfile".into(), "-Command".into(), command.into()]);
+        argv.extend(["-NoProfile".into(), "-Command".into(), format!("& {{ {command} }} | Out-Default")]);
         argv
     }
 }

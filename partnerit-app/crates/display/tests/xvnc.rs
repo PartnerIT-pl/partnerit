@@ -38,7 +38,7 @@ fn a_display_runs_on_its_private_socket_takes_only_its_cookie_and_stops_cleanly(
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("display-test");
     let t = Instant::now();
-    let display = source.start(&StartRequest { dir: &dir, name: "PartnerIT test", width: 640, height: 480 }).unwrap();
+    let display = source.start(&StartRequest { dir: &dir, name: "PartnerIT test", width: 640, height: 480, person: false }).unwrap();
     println!("started {} in {:?}", display.label(), t.elapsed());
     assert!(display.alive());
     let Endpoint::Unix(socket) = display.endpoint();
@@ -74,7 +74,7 @@ fn the_sweep_stops_a_server_an_earlier_core_left_and_removes_its_directory() {
     let Some(source) = xvnc() else { return };
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("left-over");
-    let display = source.start(&StartRequest { dir: &dir, name: "PartnerIT test", width: 320, height: 240 }).unwrap();
+    let display = source.start(&StartRequest { dir: &dir, name: "PartnerIT test", width: 320, height: 240, person: false }).unwrap();
     let pid: u32 = std::fs::read_to_string(dir.join("pid")).unwrap().split_whitespace().next().unwrap().parse().unwrap();
     // A core killed with its displays running: the handle is forgotten, its server and directory stay.
     std::mem::forget(display);

@@ -9,10 +9,29 @@ description = "The RFB sources of the core's display sessions: a desktop the cor
 [dependencies]
 # The cookie of an Xvnc display (16 random bytes); the version the services use.
 getrandom = "0.3"
+# The RFB server of the capture source (src/rfb.rs) on any byte stream.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "io-util"] }
 
 [target.'cfg(unix)'.dependencies]
 # The pipe of `-displayfd`, the child's file descriptor 3, its own session and the stop signal.
 libc = "=0.2.191"
 
+# Windows: the capture source (src/win): the owner-only named pipe, Desktop Duplication through DXGI and Direct3D 11
+# (the COM interfaces from `windows`, the version already in the lock file), and the session's state.
+[target.'cfg(windows)'.dependencies]
+partnerit-pipe = { path = "../pipe" }
+tokio = { version = "1", features = ["net"] }
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    # The monitor handle in an output's description (`IDXGIOutput::GetDesc`).
+    "Win32_Graphics_Gdi",
+] }
+
 [dev-dependencies]
 tempfile = "=3.27.0"
+# The capture source's RFB server read by the core's own VNC client (tests/rfb.rs).
+partnerit-vnc = { path = "../vnc" }

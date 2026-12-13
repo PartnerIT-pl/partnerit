@@ -501,7 +501,7 @@ mod tests {
         fs::write(&fake, "#!/bin/sh\necho 'fatal: no screens here' >&2\nexit 1\n").unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
         let dir = d.path().join("displays").join("one");
-        let e = XvncSource::with_program(&fake).start(&StartRequest { dir: &dir, name: "test", width: 640, height: 480 }).err().unwrap();
+        let e = XvncSource::with_program(&fake).start(&StartRequest { dir: &dir, name: "test", width: 640, height: 480, person: false }).err().unwrap();
         assert_eq!(e.code(), "display_start_failed");
         assert!(e.to_string().contains("no screens here"), "{e}");
         assert!(!dir.exists(), "the directory of a failed start is removed");
