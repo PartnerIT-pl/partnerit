@@ -139,12 +139,35 @@ jh_down() {
 if [ "${1:-}" = down ]; then jh_down; echo "# every partnerit-jh-* container and network removed"; exit 0; fi
 
 WORK=$(mktemp -d)
+# A trap runs only between two commands: a signal that arrives while a child runs in the foreground waits for the child
+# to finish (a docker build or a cargo build takes minutes). So the long steps go through `fg_run`, which runs the
+# command in the background and waits for it with `wait`, which a trapped signal interrupts at once.
+kill_tree() { # kill_tree <pid>: the process and all its descendants
+  local c
+  for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done
+  kill -TERM "$1" 2>/dev/null
+  return 0
+}
+fg_run() {
+  "$@" &
+  wait $!
+}
+in_dir() { cd "$1" && shift && "$@"; }   # in_dir <directory> <command…>: for fg_run, whose background copy keeps its own directory
+CLEANED=0
 cleanup() {
+  [ "$CLEANED" = 1 ] && return   # the signal handler runs it, and the EXIT trap after it must not run it again
+  CLEANED=1
+  trap '' INT TERM HUP
+  local c
+  for c in $(pgrep -P $$ 2>/dev/null); do kill_tree "$c"; done
   [ "${PARTNERIT_E2E_KEEP:-0}" = 1 ] || jh_down
   rm -rf "$WORK"
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+# After the cleanup the script exits with 128 plus the signal number; the bed lock is released when the process ends.
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 129' HUP
 
 # The test bed is taken before any heavy build, and this script takes the heavy-build lock only for its builds. A run
 # started under an outer `run-limited.sh --heavy` already holds that lock: waiting for the bed would then block the run
@@ -156,7 +179,7 @@ trap 'exit 130' INT TERM
       exit 1
     }
     echo "# another jumphost run is in progress; waiting"
-    flock -w 900 "$LOCK_FD" || { echo "FAIL: another run holds the test bed"; exit 1; }
+    fg_run flock -w 900 "$LOCK_FD" || { echo "FAIL: another run holds the test bed"; exit 1; }
   }
 }
 
@@ -226,7 +249,7 @@ wait_tcp() { # wait_tcp <container> <ip> <port>
 }
 
 # ---- the test bed
-build() { "${LIM[@]}" docker build -q "$@" >/dev/null; }
+build() { fg_run "${LIM[@]}" docker build -q "$@" >/dev/null; }
 bed_up() {
   jh_down
   echo "# images"
@@ -303,9 +326,9 @@ bed_up() {
 # feature), WINDOW_PROGRAM, ASKPASS_PROGRAM and the two bridges to copies of the built executables.
 build_programs() {
   echo "# building partnerit-core and partnerit-test-window"
-  (cd "$APP" && "${HEAVY[@]}" cargo build -q -p partnerit-core -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge \
+  fg_run in_dir "$APP" "${HEAVY[@]}" cargo build -q -p partnerit-core -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge \
     -p partnerit-test-window --features partnerit-test-window/test-driver \
-    --message-format=json >"$WORK/cargo-build.json" 2>"$WORK/cargo-build.log") \
+    --message-format=json >"$WORK/cargo-build.json" 2>"$WORK/cargo-build.log" \
     || { echo "FAIL: the build of partnerit-core and partnerit-test-window"; tail -20 "$WORK/cargo-build.log"; return 1; }
   built() { grep -o "\"executable\":\"[^\"]*/$1\"" "$WORK/cargo-build.json" | tail -1 | cut -d'"' -f4; }
   # The copies matter: a second build (build_td_core) replaces target/debug/partnerit-core.
@@ -327,8 +350,8 @@ build_programs() {
 # start agent launches. A separate build from the release-like core of the other cases; sets TD_CORE_PROGRAM.
 build_td_core() {
   echo "# building partnerit-core with its test-driver feature"
-  (cd "$APP" && "${HEAVY[@]}" cargo build -q -p partnerit-core --features partnerit-core/test-driver \
-    --message-format=json >"$WORK/cargo-build-td.json" 2>"$WORK/cargo-build-td.log") \
+  fg_run in_dir "$APP" "${HEAVY[@]}" cargo build -q -p partnerit-core --features partnerit-core/test-driver \
+    --message-format=json >"$WORK/cargo-build-td.json" 2>"$WORK/cargo-build-td.log" \
     || { echo "FAIL: the build of partnerit-core with the test-driver feature"; tail -20 "$WORK/cargo-build-td.log"; return 1; }
   cp "$(grep -o '"executable":"[^"]*/partnerit-core"' "$WORK/cargo-build-td.json" | tail -1 | cut -d'"' -f4)" "$WORK/programs/partnerit-core-td" 2>/dev/null \
     || { echo "FAIL: the built partnerit-core with the test-driver feature was not found"; return 1; }
@@ -1232,7 +1255,7 @@ case_agent() {
   mkdir -p "$(dirname "$PAID_LOG")" && echo "$(date -Is) claude agent (e2e-jumphost)" >>"$PAID_LOG"
   mapfile -t ssh_cmd < <(jh_ssh)
   echo "# agent: a paid claude -p run (haiku) on this workstation, its MCP server and hooks on the jumphost"
-  "${LIM[@]}" python3 "$APP/tests/jumphost/workstation-claude.py" --launch "$WORK/agent/argv.json" --files "$WORK/agent/files" \
+  fg_run "${LIM[@]}" python3 "$APP/tests/jumphost/workstation-claude.py" --launch "$WORK/agent/argv.json" --files "$WORK/agent/files" \
     --workdir "$WORK/agent/cwd" --out "$WORK/agent/result.json" --model haiku --max-turns 8 --max-budget-usd 0.50 --timeout 300 \
     -- "${ssh_cmd[@]}" >/dev/null 2>"$WORK/agent/runner.err"
   res=$(cat "$WORK/agent/result.json" 2>/dev/null)
@@ -1307,15 +1330,15 @@ sso_up() {
   mkdir -p "$WORK/sso" && chmod 777 "$WORK/sso" || return 1
   [ -d "$ROOT/partnerit-server/node_modules" ] || { echo "FAIL: sso: $ROOT/partnerit-server/node_modules is missing (npm ci there, or link it from the main checkout in a worktree)"; return 1; }
   echo "# sso: building the server image from the working tree"
-  "${LIM[@]}" docker build -q -t "$SSO_IMAGE" "$ROOT/partnerit-server" >/dev/null || { echo "FAIL: sso: docker build of the server"; return 1; }
+  fg_run "${LIM[@]}" docker build -q -t "$SSO_IMAGE" "$ROOT/partnerit-server" >/dev/null || { echo "FAIL: sso: docker build of the server"; return 1; }
   docker exec "$C_DB" psql -h 127.0.0.1 -U partnerit -d partnerit -qc "create database $SSO_DB_NAME" || return 1
   secret=$(head -c 32 /dev/urandom | base64)
   docker run --rm --network "$NET_TARGETS" -e DATABASE_URL="postgres://partnerit:test-only-fake-pg-password@$C_DB:5432/$SSO_DB_NAME" "$SSO_IMAGE" node scripts/migrate.mjs >"$WORK/sso-migrate.log" 2>&1 \
     || { echo "FAIL: sso: the migration"; tail -5 "$WORK/sso-migrate.log"; return 1; }
   # The test administrator, as tests/fixture.sh seeds it, from this computer into the database over the targets network.
   db_ip=$(ip_of "$C_DB" "$NET_TARGETS")
-  (cd "$ROOT/partnerit-server" && env -u NODE_ENV DATABASE_URL="postgres://partnerit:test-only-fake-pg-password@$db_ip:5432/$SSO_DB_NAME" AUTH_SECRET="$secret" BASE_URL="$SSO_URL" \
-    "${LIM[@]}" npx tsx tests/seed.ts "$WORK/sso/admin-totp" >"$WORK/sso-seed.log" 2>&1) || { echo "FAIL: sso: seeding the administrator"; tail -5 "$WORK/sso-seed.log"; return 1; }
+  fg_run in_dir "$ROOT/partnerit-server" env -u NODE_ENV DATABASE_URL="postgres://partnerit:test-only-fake-pg-password@$db_ip:5432/$SSO_DB_NAME" AUTH_SECRET="$secret" BASE_URL="$SSO_URL" \
+    "${LIM[@]}" npx tsx tests/seed.ts "$WORK/sso/admin-totp" >"$WORK/sso-seed.log" 2>&1 || { echo "FAIL: sso: seeding the administrator"; tail -5 "$WORK/sso-seed.log"; return 1; }
   # TRUST_PROXY: the helper plays several browsers with their own addresses, as tests/fixture.sh does.
   docker run -d --name "$SSO_SERVER" --network "$NET_TARGETS" -e DATABASE_URL="postgres://partnerit:test-only-fake-pg-password@$C_DB:5432/$SSO_DB_NAME" \
     -e AUTH_SECRET="$secret" -e BASE_URL="$SSO_URL" -e TRUST_PROXY=true "$SSO_IMAGE" >/dev/null || return 1
